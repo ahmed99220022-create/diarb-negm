@@ -15,6 +15,30 @@
 // races are made deterministic with a direct DB lock (E2E_DB_*,
 // same pattern as stale-orders.e2e-spec.ts).
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  code: string;
+  data: ApiBody;
+  escalated: number;
+  id: string;
+  items: ApiBody[];
+  length: number;
+  onlinePayableTotal: number;
+  orderId: string;
+  phone: string;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  total: number;
+  totalPrice: number;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -34,7 +58,7 @@ async function req(
   });
   return {
     status: res.status,
-    body: (await res.json().catch(() => ({}))) as any,
+    body: (await res.json().catch(() => ({}))) as ApiBody,
   };
 }
 const phone = () =>
@@ -55,10 +79,16 @@ async function freshUser(name: string) {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone: ph, token: v.body.token as string };
+  return { id: r.body.id, phone: ph, token: v.body.token };
 }
 async function dbClient() {
-  const { Client } = (await import('pg')) as typeof import('pg');
+  const { Client } = (await import('pg')) as unknown as {
+    Client: new (config: Record<string, unknown>) => {
+      connect: () => Promise<void>;
+      query: (sql: string, params?: unknown[]) => Promise<unknown>;
+      end: () => Promise<void>;
+    };
+  };
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5531'),
@@ -71,9 +101,13 @@ async function dbClient() {
 
 describe('R1 team15 — escalation claim + booking stale-save races', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
 
-  async function makeVendor(owner: any, slug: string, name: string) {
+  async function makeVendor(
+    owner: Awaited<ReturnType<typeof freshUser>>,
+    slug: string,
+    name: string,
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -114,7 +148,8 @@ describe('R1 team15 — escalation claim + booking stale-save races', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of (await req('GET', '/categories', admin))
+      .body as unknown as ApiBody[])
       cats[c.slug] = c.id;
   });
 
@@ -155,9 +190,11 @@ describe('R1 team15 — escalation claim + booking stale-save races', () => {
     expect([200, 201]).toContain(sub.status);
     const bellsOf = async () => {
       const r = await req('GET', '/notifications?limit=100', admin);
-      const items = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+      const items = Array.isArray(r.body)
+        ? (r.body as unknown as ApiBody[])
+        : (r.body.items ?? []);
       return items.filter(
-        (n: any) =>
+        (n: ApiBody) =>
           n.data?.orderId === order.body.id &&
           String(n.titleAr).includes('تصعيد'),
       ).length;

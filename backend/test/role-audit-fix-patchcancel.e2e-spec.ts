@@ -29,11 +29,43 @@
 // - PATCH-cancel detaches the delivery task (coordinator follow-up
 //   on the adjacent gap): a confirmed COD order's pool job is
 //   cancelled and the courier freed, exactly like POST /cancel.
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amount: number;
+  balance: number;
+  code: string;
+  courierId: string | null;
+  groupOrderIds: string[];
+  id: string;
+  items: ApiBody[];
+  length: number;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orderDeleted: boolean;
+  orderId: string;
+  orderNumber: string;
+  paymentStatus: string;
+  payoutState: string;
+  perVendor: ApiBody[];
+  refund: ApiBody;
+  requestNumber: string;
+  rule: string;
+  status: string;
+  token: string;
+  total: number;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -51,7 +83,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -65,7 +97,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -93,7 +125,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -103,20 +135,22 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001', seedPassword());
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiBody[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  )!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -165,17 +199,21 @@ async function makePaidOrder(
 async function refundsMine(token: string) {
   const r = await req('GET', '/refunds/mine', token);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body)
+    ? (r.body as unknown as ApiBody[])
+    : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list;
 }
 
 async function refundsAll(admin: string) {
   const r = await req('GET', '/refunds', admin);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body)
+    ? (r.body as unknown as ApiBody[])
+    : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list;
 }
 
 describe('Role-audit fix round — PATCH-cancel creates a refund request', () => {
@@ -216,7 +254,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     // The customer sees it in their own refunds list, with the
     // order-number snapshot.
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mine.find((r: ApiBody) => r.orderId === order.id)!;
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(paidTotal);
     expect(rf.status).toBe('approved');
@@ -227,15 +265,15 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(rf.payoutState).toBe('awaiting_vendor_payment');
     // And the owner sees it in the platform-wide list.
     const all = await refundsAll(admin);
-    expect(all.some((r: any) => r.requestNumber === rf.requestNumber)).toBe(
+    expect(all.some((r: ApiBody) => r.requestNumber === rf.requestNumber)).toBe(
       true,
     );
     // And the wallet actually holds the money for this vendor.
     const w = await req('GET', '/wallet/mine', customer.token);
     expect(w.status).toBe(200);
     const pv = (w.body.perVendor || []).find(
-      (p: any) => p.vendorId === vendor.id,
-    );
+      (p: ApiBody) => p.vendorId === vendor.id,
+    )!;
     expect(pv).toBeTruthy();
     expect(Number(pv.balance)).toBe(paidTotal);
   }, 120000);
@@ -264,7 +302,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(cancel.body.refund.requestNumber).toBeTruthy();
 
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mine.find((r: ApiBody) => r.orderId === order.id)!;
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(0);
     expect(rf.status).toBe('rejected');
@@ -299,7 +337,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(second.body.refund).toBeFalsy();
 
     const mine = await refundsMine(customer.token);
-    const rows = mine.filter((r: any) => r.orderId === order.id);
+    const rows = mine.filter((r: ApiBody) => r.orderId === order.id);
     expect(rows.length).toBe(1);
     expect(rows[0].requestNumber).toBe(first.body.refund.requestNumber);
   }, 120000);
@@ -326,13 +364,15 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     async function taskForOrder() {
       const r = await req('GET', '/deliveries', admin);
       expect(r.status).toBe(200);
-      const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+      const list = Array.isArray(r.body)
+        ? (r.body as unknown as ApiBody[])
+        : (r.body.items ?? []);
       return list.find(
-        (d: any) =>
+        (d: ApiBody) =>
           d.orderId === order.id ||
           (Array.isArray(d.groupOrderIds) &&
             d.groupOrderIds.includes(order.id)),
-      );
+      )!;
     }
     const before = await taskForOrder();
     expect(before).toBeTruthy();

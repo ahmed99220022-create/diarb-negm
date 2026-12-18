@@ -11,6 +11,30 @@
 //  3. OptionalJwtGuard must treat a revoked (logout/tokenVersion),
 //     suspended, or must-change-password token as a GUEST on public
 //     reads (seeker phone numbers are registered-only).
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  code: string;
+  employee: ApiBody;
+  employeeId: string;
+  id: string;
+  jobTitle: string;
+  length: number;
+  managerEmployeeId: string;
+  perms: string[];
+  phone: string | null;
+  role: string;
+  specialization: string;
+  status: string;
+  tempPassword: string;
+  token: string;
+  userId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -28,8 +52,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `011${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -41,7 +65,7 @@ async function ownerToken(): Promise<string> {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function loginPhone(phone: string, password: string) {
   return req('POST', '/auth/login', undefined, { phone, password });
@@ -59,7 +83,7 @@ async function freshCustomer() {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string };
+  return { id: r.body.id, phone, token: v.body.token };
 }
 /** Owner creates an employee (optionally under a manager + with a
  *  custom role) and returns a usable session for him. */
@@ -79,9 +103,8 @@ async function makeStaff(
     ...(opts.managerEmployeeId ? { managerId: opts.managerEmployeeId } : {}),
   });
   expect(created.status).toBe(201);
-  const employeeId = created.body.employee.id as string;
-  const userId = (created.body.employee.userId ??
-    created.body.userId) as string;
+  const employeeId = created.body.employee.id;
+  const userId = created.body.employee.userId ?? created.body.userId;
   if (opts.perms?.length) {
     const role = await req('POST', '/admin/roles', owner, {
       name: `rbac-esc-${Date.now()}-${seq++}`,
@@ -94,7 +117,7 @@ async function makeStaff(
     });
     expect([200, 201]).toContain(asg.status);
   }
-  const temp = created.body.tempPassword as string;
+  const temp = created.body.tempPassword;
   const login = await loginPhone(phone, temp);
   expect([200, 201]).toContain(login.status);
   const changed = await req('POST', '/auth/change-password', login.body.token, {
@@ -104,7 +127,7 @@ async function makeStaff(
   expect([200, 201]).toContain(changed.status);
   const relogin = await loginPhone(phone, PW);
   expect([200, 201]).toContain(relogin.status);
-  return { employeeId, userId, phone, token: relogin.body.token as string };
+  return { employeeId, userId, phone, token: relogin.body.token };
 }
 
 describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () => {
@@ -309,9 +332,11 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
         token,
       );
       expect(list.status).toBe(200);
-      const row = (list.body as any[]).find((s) => s.specialization === spec);
+      const row = (list.body as unknown as ApiBody[]).find(
+        (s) => s.specialization === spec,
+      )!;
       expect(row).toBeTruthy();
-      return row.phone as string | null;
+      return row.phone;
     };
     // Guest: hidden. Registered: visible.
     expect(await phoneFor()).toBeNull();
@@ -354,7 +379,9 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
     const owner = await ownerToken();
     const users = await req('GET', '/admin/users', owner);
     expect(users.status).toBe(200);
-    const ownerRow = (users.body as any[]).find((u) => u.role === 'admin');
+    const ownerRow = (users.body as unknown as ApiBody[]).find(
+      (u) => u.role === 'admin',
+    )!;
     expect(ownerRow?.id).toBeTruthy();
     const reset = await req(
       'POST',

@@ -6,6 +6,49 @@
 // lines; no match = empty, never unfiltered; scoped callers cannot
 // widen by naming someone else. Real HTTP; seeded DB; OWNER_PASSWORD.
 import { lettersOnlyName } from './letters-name';
+
+/** Counters the report reconciles against its own lines. */
+interface ApiReconciliation {
+  byCustomer: number;
+  bySection: number;
+  byVendor: number;
+  lines: number;
+}
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  byCustomer: ApiBody[];
+  bySection: Record<string, number>;
+  byVendor: ApiBody[];
+  code: string;
+  costs: number;
+  count: number;
+  customerId: string;
+  filters: ApiBody;
+  gross: number;
+  id: string;
+  items: ApiBody[];
+  length: number;
+  lines: ApiBody[];
+  name: string;
+  nameAr: string;
+  narrowActive: boolean;
+  orderId: string;
+  phone: string;
+  productId: string;
+  reconciliation: ApiReconciliation;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totals: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -24,11 +67,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = txt as unknown as ApiBody;
   }
   return { status: res.status, body, txt };
 }
@@ -48,9 +91,9 @@ async function customer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: lettersOnlyName(name),
   };
 }
@@ -59,15 +102,17 @@ const enc = encodeURIComponent;
 describe('slice B finance report/ledger filters', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let actA: any;
-  let actB: any;
-  let cust1: any;
-  let cust2: any;
-  let coCourier: any;
+  type TestUser = Awaited<ReturnType<typeof customer>>;
+  type Activity = Awaited<ReturnType<typeof makeActivity>>;
+  let owner: TestUser;
+  let actA: Activity;
+  let actB: Activity;
+  let cust1: TestUser;
+  let cust2: TestUser;
+  let coCourier: TestUser;
   let coCourierId = '';
-  let company: any;
-  let freeCourier: any;
+  let company: ApiBody;
+  let freeCourier: TestUser;
   let freeCourierId = '';
   const tag = String(Date.now() % 100000);
 
@@ -82,7 +127,7 @@ describe('slice B finance report/ledger filters', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendorId = join.body.id as string;
+    const vendorId = join.body.id;
     expect([200, 201]).toContain(
       (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
     );
@@ -106,9 +151,9 @@ describe('slice B finance report/ledger filters', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { vendorId, productId: prod.body.id as string, nameAr };
+    return { vendorId, productId: prod.body.id, nameAr };
   }
-  async function order(cust: any, act: any, deliveryType: string) {
+  async function order(cust: TestUser, act: Activity, deliveryType: string) {
     const o = await req('POST', '/orders', cust.token, {
       vendorId: act.vendorId,
       items: [{ productId: act.productId, quantity: 1 }],
@@ -123,7 +168,7 @@ describe('slice B finance report/ledger filters', () => {
   async function assignCourier(
     orderId: string,
     courierId: string,
-    courier: any,
+    courier: TestUser,
   ) {
     expect(
       (
@@ -134,7 +179,9 @@ describe('slice B finance report/ledger filters', () => {
       ).status,
     ).toBe(200);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((d) => d.orderId === orderId);
+    const task = (pool.body as unknown as ApiBody[]).find(
+      (d) => d.orderId === orderId,
+    )!;
     expect(task).toBeTruthy();
     expect([200, 201]).toContain(
       (
@@ -159,15 +206,16 @@ describe('slice B finance report/ledger filters', () => {
     return r.body;
   };
   // Every surface derives from the same filtered lines.
-  const reconciles = (r: any) => {
+  const reconciles = (r: ApiBody) => {
     expect(r.totals.count).toBe(r.lines.length);
     expect(r.reconciliation.lines).toBe(r.lines.length);
     expect(r.reconciliation.byVendor).toBe(r.lines.length);
     expect(r.reconciliation.byCustomer).toBe(r.lines.length);
     expect(r.reconciliation.bySection).toBe(r.lines.length);
     const gross =
-      Math.round(r.lines.reduce((a: number, l: any) => a + l.gross, 0) * 100) /
-      100;
+      Math.round(
+        r.lines.reduce((a: number, l: ApiBody) => a + l.gross, 0) * 100,
+      ) / 100;
     expect(r.totals.gross).toBe(gross);
   };
 
@@ -178,7 +226,8 @@ describe('slice B finance report/ledger filters', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of (await req('GET', '/categories', admin))
+      .body as unknown as ApiBody[])
       cats[c.slug] = c.id;
 
     owner = await customer(`تاجر عنوان التقارير ${tag}`);
@@ -282,7 +331,9 @@ describe('slice B finance report/ledger filters', () => {
     );
     reconciles(c1);
     expect(c1.lines).toHaveLength(2);
-    expect(c1.lines.every((l: any) => l.customerId === cust1.id)).toBe(true);
+    expect(c1.lines.every((l: ApiBody) => l.customerId === cust1.id)).toBe(
+      true,
+    );
     const none = await fin(`customerName=${enc('عميل لا يوجد أبدًا')}`);
     reconciles(none);
     expect(none.lines).toHaveLength(0);
@@ -326,7 +377,9 @@ describe('slice B finance report/ledger filters', () => {
     );
     expect(mine.total).toBe(mine.items.length);
     expect(mine.items.length).toBeGreaterThanOrEqual(1);
-    expect(mine.items.every((r: any) => r.customerId === cust1.id)).toBe(true);
+    expect(mine.items.every((r: ApiBody) => r.customerId === cust1.id)).toBe(
+      true,
+    );
     const other = await ledger(
       `customerName=${enc(cust2.name)}&vendorName=${enc(owner.name)}`,
     );
@@ -358,6 +411,8 @@ describe('slice B finance report/ledger filters', () => {
     expect(asCust1.lines).toHaveLength(0);
     const own = await fin(`customerName=${enc(cust1.name)}`, cust1.token);
     expect(own.lines.length).toBeGreaterThanOrEqual(2);
-    expect(own.lines.every((l: any) => l.customerId === cust1.id)).toBe(true);
+    expect(own.lines.every((l: ApiBody) => l.customerId === cust1.id)).toBe(
+      true,
+    );
   });
 });

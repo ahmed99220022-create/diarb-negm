@@ -24,6 +24,47 @@
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  action: string;
+  actorName: string;
+  allowedNow: boolean;
+  backendHealth: ApiBody;
+  billingUrl: string;
+  cardRequired: boolean;
+  creditLimitUsd: number;
+  current: boolean;
+  currentProvider: string;
+  dailyBurnUsd: number;
+  details: ApiBody;
+  freeNoteAr: string;
+  healthOk: boolean;
+  id: string;
+  length: number;
+  messageAr: string;
+  newBaseUrl: string;
+  noteAr: string;
+  pending: ApiBody;
+  percentUsed: number;
+  phone: string;
+  plan: string;
+  planPriceUsd: number;
+  provider: string;
+  providers: ApiBody[];
+  remainingUsd: number;
+  resourceType: string;
+  source: string;
+  status: string;
+  token: string;
+  tokenConnected: boolean;
+  usedUsd: number;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 jest.setTimeout(60000);
@@ -42,8 +83,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 
 function ownerPassword(): string {
@@ -64,17 +105,17 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
+  const row = ((users.body as unknown as ApiBody[]) ?? []).find(
     (u) => u.phone === phone,
-  ) as Record<string, unknown> | undefined;
+  )!;
   expect(row?.id).toBeTruthy();
-  return row!.id as string;
+  return row.id;
 }
 
 async function loginPhone(phone: string, password: string) {
@@ -92,7 +133,7 @@ async function makeStaff(
     description: 'hosting panel probe role',
   });
   expect([200, 201]).toContain(role.status);
-  const roleId = role.body.id as string;
+  const roleId = role.body.id;
   expect(roleId).toBeTruthy();
   const phone = freshPhone();
   const reg = await req('POST', '/auth/register', undefined, {
@@ -110,7 +151,7 @@ async function makeStaff(
   expect([200, 201]).toContain(asg.status);
   const login = await loginPhone(phone, 'InitPass123');
   expect([200, 201]).toContain(login.status);
-  return login.body.token as string;
+  return login.body.token;
 }
 
 describe('hosting panel — permission matrix + status', () => {
@@ -137,7 +178,7 @@ describe('hosting panel — permission matrix + status', () => {
     expect(typeof body.dailyBurnUsd).toBe('number');
     expect(body.source).toBe('estimate');
     expect(body.tokenConnected).toBe(false);
-    expect((body.backendHealth as Record<string, unknown>).status).toBe('ok');
+    expect(body.backendHealth.status).toBe('ok');
     expect(Number(body.remainingUsd)).toBeGreaterThanOrEqual(0);
     expect(Number(body.percentUsed)).toBeGreaterThanOrEqual(0);
     expect(Number(body.percentUsed)).toBeLessThanOrEqual(100);
@@ -151,11 +192,7 @@ describe('hosting panel — permission matrix + status', () => {
     );
     expect(status).toBe(200);
     expect(body.currentProvider).toBe('railway');
-    const providers = body.providers as {
-      id: string;
-      current: boolean;
-      freeNoteAr: string;
-    }[];
+    const providers = body.providers;
     expect(providers.map((p) => p.id)).toEqual(['railway', 'render', 'zeabur']);
     expect(providers.find((p) => p.id === 'railway')?.current).toBe(true);
     for (const p of providers) expect(p.freeNoteAr.length).toBeGreaterThan(10);
@@ -300,7 +337,7 @@ describe('hosting panel — payment initiate + switch request', () => {
     expect(typeof body.noteAr).toBe('string');
     const after = await req('GET', '/admin/hosting/switch/status', admin);
     expect(after.status).toBe(200);
-    const pending = after.body.pending as Record<string, unknown>;
+    const pending = after.body.pending;
     expect(pending).toBeTruthy();
     expect(pending.provider).toBe('render');
     expect(pending.newBaseUrl).toBe(url);
@@ -320,7 +357,7 @@ describe('hosting panel — payment initiate + switch request', () => {
     expect(JSON.stringify(body)).toContain('NEW_BACKEND_HEALTH_CHECK_FAILED');
     // The healthy pending request from H-9 is untouched.
     const after = await req('GET', '/admin/hosting/switch/status', admin);
-    const pending = after.body.pending as Record<string, unknown>;
+    const pending = after.body.pending;
     expect(pending.provider).toBe('render');
   });
 
@@ -358,14 +395,14 @@ describe('hosting panel — payment initiate + switch request', () => {
   it('H-13 both writes leave audit rows with the actor', async () => {
     const { status, body } = await req('GET', '/admin/audit-log', admin);
     expect(status).toBe(200);
-    const rows = body as unknown as Record<string, unknown>[];
-    const actions = rows.map((r) => r.action as string);
+    const rows = body as unknown as ApiBody[];
+    const actions = rows.map((r) => r.action);
     expect(actions).toContain('hosting.payment_requested');
     expect(actions).toContain('hosting.switch_requested');
     const payRow = rows.find((r) => r.action === 'hosting.payment_requested')!;
     expect(payRow.resourceType).toBe('hosting');
     expect(payRow.actorName).toBeTruthy();
     const swRow = rows.find((r) => r.action === 'hosting.switch_requested')!;
-    expect((swRow.details as Record<string, unknown>).provider).toBe('render');
+    expect(swRow.details.provider).toBe('render');
   });
 });

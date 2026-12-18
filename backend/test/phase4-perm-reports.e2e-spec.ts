@@ -7,6 +7,32 @@
 // for own vendor only; owner finance total = A + B, scoped = A;
 // profession+gender titles.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  code: string;
+  gross: number;
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  orders: number;
+  ownerTitle: string | null;
+  phone: string;
+  productId: string;
+  scope: string;
+  slug: string;
+  status: string;
+  tempPassword: string;
+  token: string;
+  totals: ApiBody;
+  users: ApiBody[] | null;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -25,11 +51,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = txt as unknown as ApiBody;
   }
   return { status: res.status, body, txt };
 }
@@ -50,9 +76,9 @@ async function customer(name: string, gender?: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: lettersOnlyName(name),
   };
 }
@@ -60,10 +86,14 @@ async function customer(name: string, gender?: string) {
 describe('phase4 perm/isolation + reports', () => {
   let admin = '';
   let restId = '';
-  let A: any;
-  let B: any;
-  let cust: any;
-  let scoped: any;
+  type VendorFixture = Awaited<ReturnType<typeof makeVendor>> & {
+    orderId?: string;
+    orderNumber?: string;
+  };
+  let A: VendorFixture;
+  let B: VendorFixture;
+  let cust: Awaited<ReturnType<typeof customer>>;
+  let scoped: { token: string; phone: string };
 
   async function makeVendor(ownerName: string, biz: string, price: number) {
     const owner = await customer(ownerName);
@@ -77,7 +107,7 @@ describe('phase4 perm/isolation + reports', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendorId = join.body.id as string;
+    const vendorId = join.body.id;
     expect([200, 201]).toContain(
       (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
     );
@@ -101,7 +131,7 @@ describe('phase4 perm/isolation + reports', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { ...owner, vendorId, productId: prod.body.id as string };
+    return { ...owner, vendorId, productId: prod.body.id };
   }
 
   beforeAll(async () => {
@@ -112,7 +142,9 @@ describe('phase4 perm/isolation + reports', () => {
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
     const cats = await req('GET', '/categories', admin);
-    restId = (cats.body as any[]).find((c) => c.slug === 'restaurants').id;
+    restId = (cats.body as unknown as ApiBody[]).find(
+      (c) => c.slug === 'restaurants',
+    )!.id;
     A = await makeVendor('أحمد محمد علي ألفا', 'مطعم ألفا المميز', 100);
     B = await makeVendor('محمود محمد علي بيتا', 'مطعم بيتا المميز', 200);
     cust = await customer('عميل محمد علي الاختبار');
@@ -171,7 +203,9 @@ describe('phase4 perm/isolation + reports', () => {
     });
     expect([200, 201]).toContain(emp.status);
     const users = await req('GET', '/admin/users', admin);
-    const row = (users.body as any[]).find((u) => u.phone === phone);
+    const row = (users.body as unknown as ApiBody[]).find(
+      (u) => u.phone === phone,
+    )!;
     const asg = await req('POST', `/admin/users/${row.id}/assign-role`, admin, {
       customRoleId: role.body.id,
       scopeVendorId: A.vendorId,
@@ -189,7 +223,7 @@ describe('phase4 perm/isolation + reports', () => {
       phone,
       password: 'ProbePass2026!',
     });
-    scoped = { token: l2.body.token as string, phone };
+    scoped = { token: l2.body.token, phone };
     expect(scoped.token).toBeTruthy();
   });
 
@@ -329,10 +363,14 @@ describe('phase4 perm/isolation + reports', () => {
     ).toBe(403);
     const list = await req('GET', '/settlements', scoped.token);
     expect(list.status).toBe(200);
-    expect((list.body as any[]).every((x) => x.vendorId === A.vendorId)).toBe(
-      true,
-    );
-    expect((list.body as any[]).some((x) => x.id === own.body.id)).toBe(true);
+    expect(
+      (list.body as unknown as ApiBody[]).every(
+        (x) => x.vendorId === A.vendorId,
+      ),
+    ).toBe(true);
+    expect(
+      (list.body as unknown as ApiBody[]).some((x) => x.id === own.body.id),
+    ).toBe(true);
   });
 
   it('viewing.view scoped employee lists own vendor only', async () => {
@@ -349,7 +387,7 @@ describe('phase4 perm/isolation + reports', () => {
   it('profession+gender titles; unknown gender never guessed', async () => {
     const cats = await req('GET', '/categories', admin);
     const bySlug = Object.fromEntries(
-      (cats.body as any[]).map((c) => [c.slug, c.id]),
+      (cats.body as unknown as ApiBody[]).map((c) => [c.slug, c.id]),
     );
     async function titled(
       slug: string,
@@ -369,7 +407,7 @@ describe('phase4 perm/isolation + reports', () => {
       });
       await req('POST', `/vendors/${join.body.id}/approve`, admin, {});
       const g = await req('GET', `/vendors/${join.body.id}`);
-      return g.body.ownerTitle as string | null;
+      return g.body.ownerTitle;
     }
     expect(
       await titled('doctors', 'female', 'سارة محمد علي حسن', 'عيادة الأسنان'),

@@ -13,6 +13,39 @@
 // غير مضبوطة برسوم افتراضية غير صفرية → استلام ذاتي بلا مهمة.
 // Real HTTP against $API_BASE, seeded DB.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  cashHeld: number;
+  cashOnDeliveryFee: number;
+  code: string;
+  companyId: string | null;
+  courier: ApiBody;
+  courierHasLocation: boolean;
+  courierLastLocationAt: string | null;
+  courierLat: number | null;
+  courierLng: number | null;
+  deliveryCode: string | null;
+  deliveryCodeLocked: boolean;
+  deliveryId: string;
+  fee: number;
+  freelance: boolean;
+  handoverPending: boolean;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  pickupInfo: string;
+  rows: ApiBody[];
+  status: string;
+  token: string;
+  total: number;
+  totalFee: number;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -29,7 +62,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -41,7 +74,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -51,7 +84,7 @@ async function seedLogin(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -69,7 +102,7 @@ async function freshCustomer(name: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد التسليم + GPS الموقوف أثناء مهمته', () => {
@@ -79,14 +112,14 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const admin = await ownerToken();
     const vendorTok = await seedLogin('01000000001');
     const vendors = await req('GET', '/vendors');
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
-    );
+    const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    )!;
     expect(vendor).toBeTruthy();
     const prods = await req('GET', `/vendors/${vendor.id}/products`);
-    const product = (prods.body as any[]).find((p) =>
+    const product = (prods.body as unknown as ApiBody[]).find((p) =>
       p.nameAr.includes('فراخ'),
-    );
+    )!;
     expect(product).toBeTruthy();
 
     // طلب يكون مندوب (حر) — بلا إقرار GPS مرفوض، وpending بلا مجمّع/GPS.
@@ -105,7 +138,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     expect([200, 201]).toContain(reg.status);
     expect(reg.body.status).toBe('pending_approval');
     expect(reg.body.companyId ?? null).toBeNull();
-    const courierId = reg.body.id as string;
+    const courierId = reg.body.id;
     expect((await req('GET', '/deliveries/pool', courier.token)).status).toBe(
       403,
     );
@@ -150,7 +183,9 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     });
     expect([200, 201]).toContain(conf.status);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const delivery = (pool.body as unknown as ApiBody[]).find(
+      (d) => d.orderId === order.id,
+    )!;
     expect(delivery).toBeTruthy();
     expect(Number(delivery.fee)).toBe(Number(order.cashOnDeliveryFee));
 
@@ -165,7 +200,9 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const myRow = async () => {
       const mine = await req('GET', '/deliveries/my-orders', customer.token);
       expect(mine.status).toBe(200);
-      return (mine.body as any[]).find((d) => d.id === delivery.id);
+      return (mine.body as unknown as ApiBody[]).find(
+        (d) => d.id === delivery.id,
+      )!;
     };
     const code = String((await myRow()).deliveryCode);
     expect(code).toMatch(/^[0-9]{6}$/);
@@ -292,9 +329,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const st = await req('GET', '/couriers/me/statement', courier.token);
     expect(st.status).toBe(200);
     expect(st.body.courier.freelance).toBe(true);
-    const row = (st.body.rows as any[]).find(
-      (r) => r.deliveryId === delivery.id,
-    );
+    const row = st.body.rows.find((r) => r.deliveryId === delivery.id)!;
     expect(row).toBeTruthy();
     expect(Number(row.fee)).toBe(Number(order.cashOnDeliveryFee));
     expect(Number(row.cashHeld)).toBe(Number(order.total));
@@ -308,13 +343,13 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const admin = await ownerToken();
     const vendorTok = await seedLogin('01000000001');
     const vendors = await req('GET', '/vendors');
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
-    );
+    const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    )!;
     const prods = await req('GET', `/vendors/${vendor.id}/products`);
-    const product = (prods.body as any[]).find((p) =>
+    const product = (prods.body as unknown as ApiBody[]).find((p) =>
       p.nameAr.includes('فراخ'),
-    );
+    )!;
 
     const courier = await freshCustomer('مندوب موقوف');
     const reg = await req('POST', '/couriers/register', courier.token, {
@@ -322,7 +357,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
       coverageAreas: ['ديرب نجم'],
       gpsAcknowledged: true,
     });
-    const courierId = reg.body.id as string;
+    const courierId = reg.body.id;
     await req('PATCH', `/couriers/${courierId}/approve`, admin, {});
     await req('PATCH', '/couriers/me/availability', courier.token, {
       availability: 'available',
@@ -342,7 +377,9 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
       prepMinutes: 0,
     });
     const pool = await req('GET', '/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const delivery = (pool.body as unknown as ApiBody[]).find(
+      (d) => d.orderId === order.id,
+    )!;
     expect(delivery).toBeTruthy();
     expect([200, 201]).toContain(
       (await req('POST', `/deliveries/${delivery.id}/accept`, courier.token))
@@ -393,7 +430,9 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     });
     const pool2 = await req('GET', '/deliveries/pool', admin);
     expect(
-      (pool2.body as any[]).some((d) => d.orderId === pickRes.body.id),
+      (pool2.body as unknown as ApiBody[]).some(
+        (d) => d.orderId === pickRes.body.id,
+      ),
     ).toBe(false);
   });
 });

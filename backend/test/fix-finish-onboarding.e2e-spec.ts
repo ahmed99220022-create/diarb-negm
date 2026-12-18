@@ -16,6 +16,32 @@
 // Per-test timeout is 60 s: each test builds a whole journey (several
 // bcrypt + sequential HTTP calls) and the shared VM is slow.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  addressId: string;
+  bodyAr: string;
+  code: string;
+  courierId: string;
+  id: string;
+  message: string;
+  orderId: string;
+  orderNumber: string;
+  phone: string;
+  productId: string;
+  role: string;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  vehicleType: string;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 const T = 60000;
 
@@ -33,7 +59,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 const get = (p: string, t?: string) => req('GET', p, t);
@@ -50,7 +76,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -72,10 +98,10 @@ async function freshPhoneUser(fullName: string) {
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return {
-    id: v.body.id as string,
+    id: v.body.id,
     phone,
     password,
-    token: v.body.token as string,
+    token: v.body.token,
   };
 }
 
@@ -99,7 +125,7 @@ async function freshJoinFormCourier() {
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
   expect(ap.body.status).toBe('approved');
-  return { ...u, courierId: body.id as string };
+  return { ...u, courierId: body.id };
 }
 
 async function freshVendorWithProduct() {
@@ -110,8 +136,9 @@ async function freshVendorWithProduct() {
   // وهو قسم حجوزات بلا دفع داخل التطبيق — مسار طلب COD يحتاج قسمًا بيعيًا
   // (مطاعم)، فالتاجر هنا مطعم صراحةً مش أول قسم في القائمة.
   const catId = (
-    (cats.body as any[]).find((c: any) => c.slug === 'restaurants') ||
-    (cats.body as any[])[0]
+    (cats.body as unknown as ApiBody[]).find(
+      (c: ApiBody) => c.slug === 'restaurants',
+    ) || (cats.body as unknown as ApiBody[])[0]
   ).id;
   const nameAr = `متجر البوابة ${Date.now().toString().slice(-6)}`;
   const { status, body } = await req('POST', '/vendors', u.token, {
@@ -124,7 +151,7 @@ async function freshVendorWithProduct() {
     lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
-  const vendorId = body.id as string;
+  const vendorId = body.id;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
@@ -146,7 +173,7 @@ async function freshVendorWithProduct() {
     categoryId: catId,
   });
   expect([200, 201]).toContain(pr.status);
-  return { ...u, vendorId, productId: pr.body.id as string };
+  return { ...u, vendorId, productId: pr.body.id };
 }
 
 async function freshCustomerWithAddress() {
@@ -161,7 +188,7 @@ async function freshCustomerWithAddress() {
     isDefault: true,
   });
   expect([200, 201]).toContain(a.status);
-  return { ...u, addressId: a.body.id as string };
+  return { ...u, addressId: a.body.id };
 }
 
 // One confirmed COD order against the vendor → one pending delivery task.
@@ -179,13 +206,13 @@ async function confirmedCodOrder(
     deliveryType: 'delivery',
   });
   expect([200, 201]).toContain(o.status);
-  const orderId = o.body.id as string;
+  const orderId = o.body.id;
   const conf = await req('PATCH', `/orders/${orderId}/status`, vendorTok, {
     status: 'confirmed',
   });
   expect(conf.status).toBe(200);
   expect(conf.body.status).toBe('confirmed');
-  return { orderId, orderNumber: o.body.orderNumber as string };
+  return { orderId, orderNumber: o.body.orderNumber };
 }
 
 describe('Finish-line onboarding — courier delivery-profile gate', () => {
@@ -206,10 +233,12 @@ describe('Finish-line onboarding — courier delivery-profile gate', () => {
       const c = await freshJoinFormCourier();
       const notes = await get('/notifications', c.token);
       expect(notes.status).toBe(200);
-      const list = Array.isArray(notes.body) ? notes.body : [];
+      const list = Array.isArray(notes.body)
+        ? (notes.body as unknown as ApiBody[])
+        : [];
       const approval = list.find(
-        (n: any) => n.titleAr === 'تم اعتماد حساب التوصيل',
-      );
+        (n: ApiBody) => n.titleAr === 'تم اعتماد حساب التوصيل',
+      )!;
       expect(approval).toBeTruthy();
       expect(String(approval.bodyAr || '')).toContain('أكمل بيانات التوصيل');
     },
@@ -231,13 +260,17 @@ describe('Finish-line onboarding — courier delivery-profile gate', () => {
         v.token,
       );
       expect(free.status).toBe(200);
-      const rows = Array.isArray(free.body) ? free.body : [];
-      expect(rows.some((r: any) => r.id === c.courierId)).toBe(false);
+      const rows = Array.isArray(free.body)
+        ? (free.body as unknown as ApiBody[])
+        : [];
+      expect(rows.some((r: ApiBody) => r.id === c.courierId)).toBe(false);
       // The pending task exists (owner pool sees it)…
       const admin = await ownerToken();
       const pool = await get('/deliveries/pool', admin);
       expect(pool.status).toBe(200);
-      const task = (pool.body as any[]).find((t: any) => t.orderId === orderId);
+      const task = (pool.body as unknown as ApiBody[]).find(
+        (t: ApiBody) => t.orderId === orderId,
+      )!;
       expect(task).toBeTruthy();
       // …but offering it to the incomplete courier is refused.
       const asg = await req('POST', `/deliveries/${task.id}/assign`, v.token, {
@@ -261,7 +294,9 @@ describe('Finish-line onboarding — courier delivery-profile gate', () => {
       );
       const admin = await ownerToken();
       const pool = await get('/deliveries/pool', admin);
-      const task = (pool.body as any[]).find((t: any) => t.orderId === orderId);
+      const task = (pool.body as unknown as ApiBody[]).find(
+        (t: ApiBody) => t.orderId === orderId,
+      )!;
       expect(task).toBeTruthy();
       const acc0 = await req(
         'POST',
@@ -281,7 +316,9 @@ describe('Finish-line onboarding — courier delivery-profile gate', () => {
       const pool2 = await get('/deliveries/pool', c.token);
       expect(pool2.status).toBe(200);
       expect(
-        (pool2.body as any[]).some((t: any) => t.orderId === orderId),
+        (pool2.body as unknown as ApiBody[]).some(
+          (t: ApiBody) => t.orderId === orderId,
+        ),
       ).toBe(true);
       const acc = await req(
         'POST',
@@ -292,9 +329,11 @@ describe('Finish-line onboarding — courier delivery-profile gate', () => {
       expect([200, 201]).toContain(acc.status);
       const mine = await get('/deliveries/mine', c.token);
       expect(mine.status).toBe(200);
-      expect((mine.body as any[]).some((t: any) => t.orderId === orderId)).toBe(
-        true,
-      );
+      expect(
+        (mine.body as unknown as ApiBody[]).some(
+          (t: ApiBody) => t.orderId === orderId,
+        ),
+      ).toBe(true);
     },
     T,
   );
@@ -340,9 +379,11 @@ describe('Finish-line onboarding — customer first-order journey', () => {
       expect(o.body.orderNumber).toMatch(/^DN-/);
       const mine = await get('/orders/mine', cust.token);
       expect(mine.status).toBe(200);
-      expect((mine.body as any[]).some((x: any) => x.id === o.body.id)).toBe(
-        true,
-      );
+      expect(
+        (mine.body as unknown as ApiBody[]).some(
+          (x: ApiBody) => x.id === o.body.id,
+        ),
+      ).toBe(true);
       const conf = await req('PATCH', `/orders/${o.body.id}/status`, v.token, {
         status: 'confirmed',
       });
@@ -356,7 +397,9 @@ describe('Finish-line onboarding — customer first-order journey', () => {
       const pool = await get('/deliveries/pool', c.token);
       expect(pool.status).toBe(200);
       expect(
-        (pool.body as any[]).some((t: any) => t.orderId === o.body.id),
+        (pool.body as unknown as ApiBody[]).some(
+          (t: ApiBody) => t.orderId === o.body.id,
+        ),
       ).toBe(true);
     },
     T,

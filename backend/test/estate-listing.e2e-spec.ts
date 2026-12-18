@@ -11,6 +11,28 @@
 // Runs against the live local API (like app.e2e-spec.ts): start it first
 // (fresh local DB, SEED=true). Cleans up after itself: deletes the test
 // listings.
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  code: string;
+  fromTime: string | null;
+  id: string;
+  listingFee: number | null;
+  message: string;
+  nameAr: string;
+  paidAmount: number | null;
+  paymentStatus: string | null;
+  price: number;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -27,7 +49,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -41,7 +63,7 @@ async function login(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 // Owner login: same env-first pattern as app.e2e-spec.ts (the R35
 // seed has no password fallback — OWNER_PASSWORD is required).
@@ -81,7 +103,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { token: v.body.token as string };
+  return { token: v.body.token };
 }
 
 // Next Friday at least 30 days out (UTC, matching the backend's
@@ -100,7 +122,7 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     try {
       const admin = await ownerToken();
       const list = await get('/ads', admin);
-      const mine = ((list.body as any[]) || []).filter(
+      const mine = ((list.body as unknown as ApiBody[]) || []).filter(
         (a) => typeof a.titleAr === 'string' && a.titleAr.includes('R35'),
       );
       for (const a of mine) await req('DELETE', `/ads/${a.id}`, admin);
@@ -116,17 +138,17 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     const poster = await login('01000000010', seedPassword());
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    const estateCat = (cats.body as any[]).find(
+    const estateCat = (cats.body as unknown as ApiBody[]).find(
       (c) => c.slug === 'real-estate',
-    );
+    )!;
     expect(estateCat).toBeTruthy();
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const estateVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('مكتب النجم للعقارات'),
-    );
+    const estateVendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('مكتب النجم للعقارات'),
+    )!;
     expect(estateVendor).toBeTruthy();
-    const vendorId = estateVendor.id as string;
+    const vendorId = estateVendor.id;
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
     // عشان الاختبار يختبر رسم النشر مش البوابة.
@@ -158,7 +180,7 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     expect('listingFee' in ad).toBe(false);
     expect(ad.paymentStatus).toBe('unpaid');
     expect(ad.status).toBe('pending');
-    const adId = ad.id as string;
+    const adId = ad.id;
 
     // Owner approval works directly — no fee gate anymore — and the
     // listing goes public.
@@ -172,7 +194,9 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     expect(approved.status).toBe('approved');
     const activeAfter = await get('/ads/active');
     expect(activeAfter.status).toBe(200);
-    expect((activeAfter.body as any[]).some((a) => a.id === adId)).toBe(true);
+    expect(
+      (activeAfter.body as unknown as ApiBody[]).some((a) => a.id === adId),
+    ).toBe(true);
 
     // Cleanup: delete the test ad.
     const del = await req('DELETE', `/ads/${adId}`, admin);
@@ -224,9 +248,9 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
   it('D-05 is untouched: a non-estate ad without payment is still rejected', async () => {
     const poster = await login('01000000010', seedPassword());
     const cats = await get('/categories');
-    const classifiedCat = (cats.body as any[]).find(
+    const classifiedCat = (cats.body as unknown as ApiBody[]).find(
       (c) => c.slug === 'classifieds',
-    );
+    )!;
     expect(classifiedCat).toBeTruthy();
     // Resident posting (no vendorId — filed under the merged ads
     // activity), so the one-section gate does not fire first and the
@@ -251,10 +275,10 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     const poster = await login('01000000010', seedPassword());
     const customer = await freshCustomer();
     const vendors = await get('/vendors');
-    const estateVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('مكتب النجم للعقارات'),
-    );
-    const vendorId = estateVendor.id as string;
+    const estateVendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('مكتب النجم للعقارات'),
+    )!;
+    const vendorId = estateVendor.id;
     // Owner sets viewing hours Fri+Sat 10:00-18:00 (the state the R14
     // suite already tolerates for this vendor).
     const { status: hs } = await req(
@@ -300,10 +324,10 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     const poster = await login('01000000010', seedPassword());
     const customer = await freshCustomer();
     const vendors = await get('/vendors');
-    const estateVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('مكتب النجم للعقارات'),
-    );
-    const vendorId = estateVendor.id as string;
+    const estateVendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('مكتب النجم للعقارات'),
+    )!;
+    const vendorId = estateVendor.id;
     // Set hours first (order-independent: this test must not rely on
     // the previous test having left hours set).
     const { status: hs } = await req(

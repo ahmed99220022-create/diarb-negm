@@ -18,6 +18,37 @@
 // the VM is loaded, so the hook gets 180 s and every test 120 s
 // (same precedent as app.e2e-spec.ts / finish-notifs.e2e-spec.ts).
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  already: boolean;
+  area: string;
+  code: string;
+  data: ApiBody;
+  distanceKm: number | null;
+  id: string;
+  inMyZone: boolean;
+  isFavorite: boolean;
+  lat: number;
+  length: number;
+  lng: number;
+  nameAr: string;
+  pinned: boolean;
+  productId: string;
+  products: ApiBody[];
+  removed: boolean;
+  status: string;
+  stock: number;
+  token: string;
+  type: string;
+  vendors: ApiBody[];
+  watching: boolean;
+}
 jest.setTimeout(120000);
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
@@ -35,7 +66,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -46,7 +77,7 @@ async function login(phone: string, pw: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -73,7 +104,7 @@ async function freshCustomer(tag: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 // Diarb Negm city centre (the frontend's map centre).
@@ -81,7 +112,6 @@ const CITY = { lat: 30.751545, lng: 31.457491 };
 
 describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
   let admin: string;
-  let vendorTok: string;
   let restId: string;
   let farVendorId: string;
   let prodId: string;
@@ -93,26 +123,26 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
     if (!ownerPassword)
       throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
     admin = await login('01000000000', ownerPassword);
-    vendorTok = await login('01000000001', seedPassword());
+    await login('01000000001', seedPassword());
     const { status: vs, body: vendors } = await req('GET', '/vendors', admin);
     expect(vs).toBe(200);
-    const rest = (vendors as any[]).find((v) =>
+    const rest = (vendors as unknown as ApiBody[]).find((v) =>
       String(v.nameAr).includes('الشيف'),
-    );
+    )!;
     expect(rest).toBeTruthy();
     restId = rest.id;
     // A second approved vendor for the far point + a no-coords vendor
     // (every seed vendor starts without coordinates).
-    const others = (vendors as any[]).filter(
+    const others = (vendors as unknown as ApiBody[]).filter(
       (v) => v.id !== restId && v.status === 'approved',
     );
     expect(others.length).toBeGreaterThan(0);
     farVendorId = others[0].id;
     // Zone-fallback areas: one far-village area + one city area, both
     // present in the seed (searched dynamically, never hardcoded ids).
-    const farAreaVendor = (vendors as any[]).find((v) =>
+    const farAreaVendor = (vendors as unknown as ApiBody[]).find((v) =>
       String(v.area || '').includes('بهنيا'),
-    );
+    )!;
     expect(farAreaVendor).toBeTruthy();
     zoneArea = farAreaVendor.area;
     // Pin real coordinates on the two test vendors (admin profile edit).
@@ -134,7 +164,9 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       admin,
     );
     expect(ps).toBe(200);
-    const stocked = (prods as any[]).filter((p) => Number(p.stock) > 0);
+    const stocked = (prods as unknown as ApiBody[]).filter(
+      (p) => Number(p.stock) > 0,
+    );
     expect(stocked.length).toBeGreaterThanOrEqual(2);
     prodId = stocked[0].id;
     prodInStockId = stocked[1].id;
@@ -192,20 +224,24 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
     // «مفضلتي» lists both, and the vendor list carries isFavorite.
     const { status: gs, body: mine } = await req('GET', '/favorites', a.token);
     expect(gs).toBe(200);
-    expect(mine.vendors.map((v: any) => v.id)).toContain(restId);
-    expect(mine.products.map((p: any) => p.id)).toContain(prodId);
+    expect(mine.vendors.map((v: ApiBody) => v.id)).toContain(restId);
+    expect(mine.products.map((p: ApiBody) => p.id)).toContain(prodId);
     const { status: vs, body: vendors } = await req('GET', '/vendors', a.token);
     expect(vs).toBe(200);
-    const pinnedRow = (vendors as any[]).find((v) => v.id === restId);
+    const pinnedRow = (vendors as unknown as ApiBody[]).find(
+      (v) => v.id === restId,
+    )!;
     expect(pinnedRow.isFavorite).toBe(true);
     expect(
-      (vendors as any[]).find((v) => v.id === farVendorId).isFavorite,
+      (vendors as unknown as ApiBody[]).find((v) => v.id === farVendorId)!
+        .isFavorite,
     ).toBe(false);
     // Guests get no star state (false, never an error).
     const { status: gvs, body: guestVendors } = await req('GET', '/vendors');
     expect(gvs).toBe(200);
     expect(
-      (guestVendors as any[]).find((v) => v.id === restId).isFavorite,
+      (guestVendors as unknown as ApiBody[]).find((v) => v.id === restId)!
+        .isFavorite,
     ).toBe(false);
 
     // favoritesFirst: the pinned vendor/product sort first.
@@ -215,15 +251,15 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       a.token,
     );
     expect(fs).toBe(200);
-    expect((favFirst as any[])[0].id).toBe(restId);
+    expect((favFirst as unknown as ApiBody[])[0].id).toBe(restId);
     const { status: fps, body: favProds } = await req(
       'GET',
       `/products?vendorId=${restId}&favoritesFirst=1`,
       a.token,
     );
     expect(fps).toBe(200);
-    expect((favProds as any[])[0].id).toBe(prodId);
-    expect((favProds as any[])[0].isFavorite).toBe(true);
+    expect((favProds as unknown as ApiBody[])[0].id).toBe(prodId);
+    expect((favProds as unknown as ApiBody[])[0].isFavorite).toBe(true);
 
     // Unpin: removed, gone from the list, flag cleared (idempotent).
     const { status: d1, body: db1 } = await req(
@@ -258,7 +294,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       `/vendors?sort=nearest&lat=${CITY.lat}&lng=${CITY.lng}`,
     );
     expect(status).toBe(200);
-    const rows = vendors as any[];
+    const rows = vendors as unknown as ApiBody[];
     const nearIdx = rows.findIndex((v) => v.id === restId);
     const farIdx = rows.findIndex((v) => v.id === farVendorId);
     expect(nearIdx).toBeGreaterThanOrEqual(0);
@@ -273,7 +309,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
     expect(withCoords.length).toBeGreaterThanOrEqual(2);
     for (let i = 1; i < withCoords.length; i++) {
       expect(withCoords[i].distanceKm).toBeGreaterThanOrEqual(
-        withCoords[i - 1].distanceKm,
+        withCoords[i - 1].distanceKm!,
       );
     }
     // ...and every coordinate-less vendor sorts after them, with null.
@@ -300,7 +336,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       `/vendors?sort=nearest&area=${encodeURIComponent(zoneArea)}`,
     );
     expect(status).toBe(200);
-    const rows = vendors as any[];
+    const rows = vendors as unknown as ApiBody[];
     const firstZone = rows.findIndex((v) =>
       String(v.area || '').includes('بهنيا'),
     );
@@ -326,7 +362,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       a.token,
     );
     expect(fs).toBe(200);
-    expect((favZone as any[])[0].id).toBe(farVendorId);
+    expect((favZone as unknown as ApiBody[])[0].id).toBe(farVendorId);
     await req('DELETE', `/favorites/vendor/${farVendorId}`, a.token);
   });
 
@@ -339,7 +375,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
         a.token,
       );
       expect(status).toBe(200);
-      return (body as any[]).filter(
+      return (body as unknown as ApiBody[]).filter(
         (n) => n.type === 'back_in_stock' && n.data?.productId === prodId,
       ).length;
     };

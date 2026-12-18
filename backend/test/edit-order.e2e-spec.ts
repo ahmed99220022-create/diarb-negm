@@ -4,6 +4,37 @@
 // بإيصال 409، عميل تاني 403، مخزون غير كافٍ 400، إشعار التاجر +
 // سجل التدقيق. منتجات اختبار بمخزون ضخم تُنشأ كل تشغيل فالاختبار
 // قابل لإعادة التشغيل على نفس قاعدة البيانات.
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  action: string;
+  amountDueOnline: number;
+  canEdit: boolean;
+  cashOnDeliveryFee: number;
+  categoryId: string;
+  code: string;
+  data: ApiBody;
+  history: ApiBody[];
+  id: string;
+  items: ApiBody[];
+  message: string;
+  nameAr: string;
+  note: string;
+  orderId: string;
+  paymentStatus: string;
+  resourceId: string;
+  status: string;
+  stock: number;
+  subtotal: number;
+  titleAr: string;
+  token: string;
+  total: number;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -20,7 +51,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -45,7 +76,7 @@ async function login(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -64,7 +95,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 let receiptSeq = 0;
@@ -80,12 +111,12 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
   let otherCustomer: string;
   let vendorId: string;
   let categoryId: string;
-  let prodA: any;
-  let prodB: any;
-  let otherVendorProd: any;
+  let prodA: ApiBody;
+  let prodB: ApiBody;
+  let otherVendorProd: ApiBody;
   let addressId: string;
-  let codOrder: any;
-  let directOrder: any;
+  let codOrder: ApiBody;
+  let directOrder: ApiBody;
 
   beforeAll(async () => {
     adminToken = await login('01000000000', ownerPassword());
@@ -95,12 +126,12 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
 
     const { status, body: vendors } = await get('/vendors');
     expect(status).toBe(200);
-    const rest = (vendors as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
-    );
+    const rest = (vendors as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    )!;
     expect(rest).toBeTruthy();
-    vendorId = rest.id as string;
-    categoryId = rest.categoryId as string;
+    vendorId = rest.id;
+    categoryId = rest.categoryId;
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر البذري لم يدفع
     // اشتراكًا بعد — المالك يسمح له بالنشر الأول عشان الاختبار يختبر تعديل
     // الطلبات مش البوابة (نفس النمط في fix-f32-api-contract).
@@ -111,14 +142,14 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
       { days: 365 },
     );
     expect([200, 201]).toContain(allow.status);
-    const otherVendor = (vendors as any[]).find((v) =>
-      (v.nameAr as string).includes('النور'),
-    );
+    const otherVendor = (vendors as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('النور'),
+    )!;
     expect(otherVendor).toBeTruthy();
     const { body: otherProds } = await get(
       `/vendors/${otherVendor.id}/products`,
     );
-    otherVendorProd = (otherProds as any[])[0];
+    otherVendorProd = (otherProds as unknown as ApiBody[])[0];
     expect(otherVendorProd).toBeTruthy();
 
     // منتجا اختبار بمخزون ضخم وأسماء فريدة لكل تشغيل.
@@ -157,7 +188,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
       },
     );
     expect([200, 201]).toContain(aStatus);
-    addressId = addr.id as string;
+    addressId = addr.id;
   }, 120000);
 
   async function productStock(productId: string): Promise<number> {
@@ -166,7 +197,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
       vendorToken,
     );
     expect(status).toBe(200);
-    const p = (prods as any[]).find((x) => x.id === productId);
+    const p = (prods as unknown as ApiBody[]).find((x) => x.id === productId)!;
     expect(p).toBeTruthy();
     return Number(p.stock);
   }
@@ -209,7 +240,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     expect(body.items).toHaveLength(2);
     expect(body.canEdit).toBe(true);
     // سجل الحالة يسجّل التعديل.
-    const hist = (body.history as any[]) || [];
+    const hist = body.history || [];
     expect(hist.some((h) => String(h.note || '').includes('عدّل الطلب'))).toBe(
       true,
     );
@@ -297,7 +328,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     );
     expect(status).toBe(200);
     expect(
-      (notifs as any[]).some(
+      (notifs as unknown as ApiBody[]).some(
         (n) =>
           n.titleAr === 'تم تعديل الطلب' && n.data?.orderId === codOrder.id,
       ),
@@ -305,7 +336,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     const audit = await get('/admin/audit-log', adminToken);
     expect(audit.status).toBe(200);
     expect(
-      (audit.body as any[]).some(
+      (audit.body as unknown as ApiBody[]).some(
         (r) => r.action === 'order.edited' && r.resourceId === codOrder.id,
       ),
     ).toBe(true);
