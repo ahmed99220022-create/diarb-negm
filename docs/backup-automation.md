@@ -67,20 +67,24 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
 - Fail-closed validation: required-but-not-enabled,
   enabled-but-incomplete, enabled-without-encryption-required, and
   traversal-shaped prefix are all config errors.
-- After each ready nightly the service computes an export **plan**
-  (`offsiteExportPlan`): deterministic object key
+- After each ready backup (manual and nightly) the service computes
+  an export **plan** (`offsiteExportPlan`): deterministic object key
   `<prefix>/database/<file>.enc` + `.sha256` + `.manifest.json`
   sidecars, verify-after-PUT, never delete the local copy. Plaintext,
   missing-sha256, empty, or path-bearing file names are refused.
-- The service performs **no upload** and holds no destination
-  credentials in this phase: a plan is audited
-  `backup.offsite_planned` (explicitly "plan only"), a refusal is
-  audited `backup.offsite_refused` and alerts the owner. The actual
-  exporter remains the operator CLI
-  (`backend/tools/media-backup.js export-db`, plus media
-  backup/restore/reconcile) until activation wires a service-side
-  exporter behind the same plan. Enabling the flag therefore can
-  never masquerade as a completed offsite copy.
+- The service **performs the upload itself** (wired 2026-12-18,
+  `backend/src/backup/offsite-upload.ts`): SigV4 S3 PUT of the
+  encrypted backup + sidecars, then HEAD verification of size and
+  sha256 metadata. Success is audited `backup.offsite_uploaded`
+  only after verification; refusal is audited
+  `backup.offsite_refused`, upload failure `backup.offsite_failed`,
+  and both alert the owner. Before this wiring the hook only
+  audited a plan and the first production activation attempt left
+  the bucket at 0 files — enabling the flag alone never was, and
+  still is not, proof of an offsite copy; the audit row plus a
+  bucket listing are. The operator CLI
+  (`backend/tools/media-backup.js export-db`) remains available
+  for drills/reconcile.
 
 ## Alerting hooks
 
@@ -112,6 +116,6 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
    only then consider `BACKUP_RETENTION_TIERS_ENABLED`.
 4. Optionally set the alert webhook (https) and send a test alert.
 5. Set `PLATFORM_BACKUP_ENABLED=true`; watch the first nightly,
-   its audit rows (`backup.created`, `backup.offsite_planned`), and
+   its audit rows (`backup.created`, `backup.offsite_uploaded`), and
    run the quarterly restore drill before calling RPO ≤ 24 h.
    Until then production RPO remains unbounded.

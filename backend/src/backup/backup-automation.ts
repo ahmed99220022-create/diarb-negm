@@ -352,12 +352,13 @@ export type OffsiteExportPlan =
       deleteLocalAfterExport: false;
     };
 
-/** Plan (never perform) the offsite export of one ready DB backup.
- *  The actual S3 upload stays in the operator CLI
- *  (backend/tools/media-backup.js export-db) until activation wires a
- *  service-side exporter behind this same plan; the service audits
- *  'planned' vs 'refused' so enabling the flag can never silently
- *  look like a completed offsite copy. Plaintext is always refused. */
+/** Plan the offsite export of one ready DB backup. The service
+ *  performs the upload itself behind this plan (offsite-upload.ts,
+ *  wired 2026-12-18 after the first activation attempt proved the
+ *  old plan-only hook put nothing in the bucket) and audits
+ *  'backup.offsite_uploaded' only after HEAD verification, so
+ *  enabling the flag can never silently look like a completed
+ *  offsite copy. Plaintext is always refused. */
 export function offsiteExportPlan(
   input: OffsiteExportInput,
   config: BackupAutomationConfig,
@@ -399,6 +400,7 @@ export type BackupAlertType =
   | 'backup_quota'
   | 'backup_config_invalid'
   | 'backup_offsite_refused'
+  | 'backup_offsite_failed'
   | 'backup_failed';
 export interface BackupAlertEvent {
   type: BackupAlertType;
