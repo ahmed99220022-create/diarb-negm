@@ -1122,10 +1122,8 @@ export class ExpansionCenterService {
       autoApplyAr: EXPANSION_SERVICE_META[def.id]?.autoApplyAr ?? '',
       externalStepAr: EXPANSION_SERVICE_META[def.id]?.externalStepAr ?? '',
       fields: [...ACCOUNT_FIELDS, ...def.fields],
-      accountEmail:
-        state.account?.email ?? active?.accountEmail ?? null,
-      accountMobile:
-        state.account?.mobile ?? active?.accountMobile ?? null,
+      accountEmail: state.account?.email ?? active?.accountEmail ?? null,
+      accountMobile: state.account?.mobile ?? active?.accountMobile ?? null,
       active: publicConfig(active),
       previous: publicConfig(state.previous),
       draft: publicConfig(state.draft),

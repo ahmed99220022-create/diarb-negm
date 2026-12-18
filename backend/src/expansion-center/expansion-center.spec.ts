@@ -1,4 +1,5 @@
 import { readFileSync } from 'fs';
+import { Script, createContext } from 'vm';
 import { join } from 'path';
 import type { DataSource, Repository } from 'typeorm';
 import type { AuthedUser } from '../common';
@@ -363,30 +364,17 @@ describe('expansion center', () => {
       accountEmail: 'owner@example.com',
       accountMobile: '+201000000000',
     }));
-    const factory = new Function(
-      'w4IsOwner',
-      'W4',
-      'apiGet',
-      'esc',
-      'render',
-      's2pol',
-      code + '; return adminServersControl;',
-    ) as (
-      a: () => boolean,
-      b: unknown,
-      c: unknown,
-      d: (v: unknown) => string,
-      e: () => void,
-      f: (v: string) => string,
-    ) => () => string;
-    const fn = factory(
-      () => true,
-      { expansionCenter: { services } },
-      () => Promise.resolve({}),
-      (v) => String(v ?? ''),
-      () => undefined,
-      (v: string) => v,
-    );
+    const ctx = createContext({
+      w4IsOwner: () => true,
+      W4: { expansionCenter: { services } },
+      apiGet: () => Promise.resolve({}),
+      esc: (v: unknown) =>
+        typeof v === 'string' || typeof v === 'number' ? String(v) : '',
+      render: () => undefined,
+      s2pol: (v: string) => v,
+    });
+    new Script(code).runInContext(ctx);
+    const fn = ctx.adminServersControl as () => string;
     const out = fn();
     expect(out).toContain('سيرفرات التحكم في التطبيق');
     expect(out).toContain('id="ec-search"');
@@ -424,9 +412,7 @@ describe('expansion center', () => {
       findOne: ({ where }: { where: { key: string } }) =>
         Promise.resolve(rows.get(where.key) ?? null),
     };
-    const links = await expansionPublicLinks(
-      repo as never,
-    );
+    const links = await expansionPublicLinks(repo as never);
     expect(links.maps?.provider).toBe('OpenStreetMap');
     expect(links.database).toBeUndefined();
     const json = JSON.stringify(links);
@@ -446,14 +432,9 @@ describe('expansion center', () => {
       'utf8',
     );
     const literals = new Set(
-      [...mod.matchAll(/'([^'\n]*[\u0600-\u06FF][^'\n]*)'/g)].map(
-        (m) => m[1],
-      ),
+      [...mod.matchAll(/'([^'\n]*[\u0600-\u06FF][^'\n]*)'/g)].map((m) => m[1]),
     );
-    const missing = [...literals].filter(
-      (x) => !html.includes(`'${x}':`),
-    );
+    const missing = [...literals].filter((x) => !html.includes(`'${x}':`));
     expect(missing).toEqual([]);
   });
-
 });
