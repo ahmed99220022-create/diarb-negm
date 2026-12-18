@@ -24,6 +24,11 @@
 # that a synchronize boot drops (they are not in entity metadata —
 # verified 2026-12-12), so "applied once" is not proof they exist.
 # The file is idempotent and cheap when everything is present.
+# platform-backup.sql is convergent for the same reason: its two
+# tables are excluded from every backup, so a restored DB carries
+# the registry row but not the tables — "applied" there is not
+# proof they exist either (the restore tool recreates them too;
+# this is the belt-and-braces path for any other gap).
 #
 # Release workflow (synchronize-off): run this BEFORE deploying code
 # that needs the new schema, then gate on tools/schema-drift.js.
@@ -124,6 +129,11 @@ CONVERGENT=(
   # Audit append-only triggers: re-asserted every run (a dropped
   # trigger must not stay dropped because the file once applied).
   audit-append-only.sql
+  # Backup-storage tables: excluded from every backup, so a restored
+  # DB has the registry row without the tables and the chain SKIP
+  # above would leave production unable to boot (RLS gate: missing).
+  # Also stays in FILES for chain order + checksum immutability.
+  platform-backup.sql
 )
 
 # Orphan guard (gap audit 2026-12-15): a migration file on disk that

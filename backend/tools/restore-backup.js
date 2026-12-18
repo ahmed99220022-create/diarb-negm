@@ -19,6 +19,13 @@
 // غير ملتقطة أصلًا (لا شيء منها في التطبيق حاليًا).
 // المنح (grants) لا تُعاد عمياءً: تُراجَع يدويًا بفحص RLS في الدليل،
 // ولا يُمنح PUBLIC/anon شيئًا من هنا.
+// جداول تخزين النسخ (platform_backups/platform_backup_chunks)
+// مستبعدة من كل نسخة بالتصميم (EXCLUDED_TABLES في backup.service)،
+// فالاستعادة تعيد إنشاءها فارغة (RLS مفعّلة) داخل نفس المعاملة —
+// وإلا رفض إقلاع production بوابة RLS (missing) واحتاج المشغّل
+// تطبيق migrations/platform-backup.sql يدويًا، وهو ما لا يصلحه
+// run-all.sh لأن سجل schema_migrations المستعاد يعدّه مطبقًا (SKIP).
+// Restore ثم إقلاع = بلا أي خطوة يدوية.
 'use strict';
 const fs = require('fs');
 const zlib = require('zlib');
@@ -56,6 +63,66 @@ function unwrapBackupFile(
 
 function quoteIdent(name) {
   return '"' + String(name).replace(/"/g, '""') + '"';
+}
+
+/** Backup-storage tables excluded from every backup by design
+ *  (EXCLUDED_TABLES in src/backup/backup.service.ts). A restore
+ *  must recreate them empty or the production RLS boot gate
+ *  refuses to boot ("platform_backups: missing") and run-all.sh
+ *  cannot fix it — the restored schema_migrations already records
+ *  platform-backup.sql as applied, so it SKIPs. The DDL below is
+ *  migrations/platform-backup.sql verbatim (statements, not
+ *  comments); src/backup/restore-no-manual.spec.ts fails if the
+ *  two drift. Embedded rather than read from disk so the tool
+ *  still works copied standalone, away from the repo. */
+const PLATFORM_BACKUP_TABLES = ['platform_backups', 'platform_backup_chunks'];
+const PLATFORM_BACKUP_DDL = `
+CREATE TABLE IF NOT EXISTS public.platform_backups (
+  "id" uuid NOT NULL DEFAULT gen_random_uuid(),
+  "kind" varchar(10) NOT NULL,
+  "status" varchar(10) NOT NULL DEFAULT 'running',
+  "nightlyDateCairo" date,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  "finishedAt" timestamptz,
+  "createdBy" uuid,
+  "fileName" varchar NOT NULL,
+  "sizeBytes" bigint NOT NULL DEFAULT 0,
+  "sha256" varchar(64),
+  "formatVersion" int NOT NULL DEFAULT 1,
+  "appCommit" varchar NOT NULL,
+  "tablesCount" int NOT NULL DEFAULT 0,
+  "rowsTotal" bigint NOT NULL DEFAULT 0,
+  "manifest" jsonb,
+  "error" varchar,
+  "attemptNo" int NOT NULL DEFAULT 1,
+  "heartbeatAt" timestamptz,
+  "leaseToken" uuid,
+  CONSTRAINT "PK_platform_backups" PRIMARY KEY ("id")
+);
+CREATE TABLE IF NOT EXISTS public.platform_backup_chunks (
+  "backupId" uuid NOT NULL,
+  "seq" int NOT NULL,
+  "data" bytea NOT NULL,
+  CONSTRAINT "PK_platform_backup_chunks" PRIMARY KEY ("backupId", "seq"),
+  CONSTRAINT "FK_platform_backup_chunks_backup" FOREIGN KEY ("backupId")
+    REFERENCES public.platform_backups ("id") ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
+  ON public.platform_backups ((1)) WHERE "status" = 'running';
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
+  ON public.platform_backups ("nightlyDateCairo")
+  WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready');
+CREATE INDEX IF NOT EXISTS "IDX_platform_backups_status_created"
+  ON public.platform_backups ("status", "createdAt");
+ALTER TABLE public.platform_backups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_backup_chunks ENABLE ROW LEVEL SECURITY;
+`;
+
+/** Which excluded backup-storage tables the manifest does NOT
+ *  carry (normally both) and the restore must therefore recreate. */
+function backupStorageTablesToCreate(manifestTableNames) {
+  const present = new Set(manifestTableNames || []);
+  return PLATFORM_BACKUP_TABLES.filter((name) => !present.has(name));
 }
 
 /** Normalize a manifest field that is a Postgres array in the catalog.
@@ -568,6 +635,23 @@ async function main() {
     for (const v of objs.views || []) {
       await client.query(`SELECT * FROM public.${quoteIdent(v.name)} LIMIT 0`);
     }
+    // 8) جداول تخزين النسخ المستبعدة من النسخة بالتصميم: تُعاد
+    // فارغة داخل نفس المعاملة (DDL idempotent) فلا يحتاج الإقلاع
+    // أي خطوة يدوية — بوابة RLS عند إقلاع production ترفض غيابها،
+    // وrun-all.sh يتخطى platform-backup.sql لأن السجل المستعاد
+    // يعدّه مطبقًا. عند فشل التحقق أعلاه لا إنشاء: التراجع يمسح
+    // كل شيء أصلًا.
+    if (!failures) {
+      const toCreate = backupStorageTablesToCreate(
+        doc.manifest.tables.map((t) => t.name),
+      );
+      if (toCreate.length) {
+        await client.query(PLATFORM_BACKUP_DDL);
+        console.log(
+          `backup-storage tables recreated empty (excluded from backup by design): ${toCreate.join(', ')} — boot needs no manual migration step`,
+        );
+      }
+    }
     const rls = await client.query(
       `SELECT count(*)::int AS total,
               count(*) FILTER (WHERE rowsecurity)::int AS rls_on
@@ -605,4 +689,7 @@ module.exports = {
   unwrapBackupFile,
   parsePgTextArray,
   policyRolesSql,
+  PLATFORM_BACKUP_TABLES,
+  PLATFORM_BACKUP_DDL,
+  backupStorageTablesToCreate,
 };
