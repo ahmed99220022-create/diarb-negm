@@ -85,6 +85,36 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     }
   });
 
+  it('connect-src allows loopback http only, never general http (gate/dev backend)', () => {
+    // The gate/dev environment serves the backend over plain http on
+    // loopback; without these two entries the meta CSP blocks it
+    // (Chromium Arabic 6/15 on the 5acd601e gate first run).
+    // Loopback-only: production (https) is unaffected and no general
+    // http:/ws:/* opening is introduced.
+    const headerLine = HEADERS.split('\n').find((l) =>
+      l.trim().startsWith('Content-Security-Policy:'),
+    );
+    const headerPolicy = (headerLine as string)
+      .split('Content-Security-Policy:')[1]
+      .trim();
+    for (const policy of [metaCsp(), headerPolicy]) {
+      const connect = directives(policy).get('connect-src') ?? [];
+      expect(connect).toContain("'self'");
+      expect(connect).toContain('https:');
+      expect(connect).toContain('wss:');
+      expect(connect).toContain('http://127.0.0.1:*');
+      expect(connect).toContain('http://localhost:*');
+      expect(connect).not.toContain('http:');
+      expect(connect).not.toContain('ws:');
+      expect(connect).not.toContain('*');
+      for (const src of connect) {
+        if (src.startsWith('http://')) {
+          expect(['http://127.0.0.1:*', 'http://localhost:*']).toContain(src);
+        }
+      }
+    }
+  });
+
   it('referrer meta is no-referrer (Pages serves no Referrer-Policy)', () => {
     expect(HTML).toContain('<meta name="referrer" content="no-referrer"');
   });
