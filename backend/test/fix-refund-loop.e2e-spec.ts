@@ -316,8 +316,9 @@ async function walletMine(token: string) {
 }
 
 function walletBalanceFor(wallet: ApiRow, vendorId: string): number {
-  const pv = mustRow(
-    asRows(wallet.perVendor).find((p: ApiRow) => p.vendorId === vendorId),
+  // No per-vendor wallet row yet means a zero balance, not an error.
+  const pv = asRows(wallet.perVendor).find(
+    (p: ApiRow) => p.vendorId === vendorId,
   );
   return pv ? Number(pv.balance) : 0;
 }

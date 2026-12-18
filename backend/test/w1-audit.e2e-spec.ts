@@ -789,8 +789,9 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     });
     expect(cancel.status).toBe(400);
     const refunds = await get('/refunds/mine', c.token);
-    const mine = mustRow(
-      asRows(asRows(refunds.body)).find((x) => x.orderId === order.id),
+    // No refund row may exist after a blocked cancel: absence asserted.
+    const mine = asRows(asRows(refunds.body)).find(
+      (x) => x.orderId === order.id,
     );
     expect(mine).toBeFalsy();
     const back = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, {

@@ -4969,9 +4969,8 @@ describe('S3 — owner-managed delivery fees', () => {
   ): Promise<string | null> {
     const { status, body } = await req('GET', '/admin/delivery-fees', admin);
     expect(status).toBe(200);
-    const row = mustRow(
-      asRows(asRows(body)).find((f) => f.placeName === place),
-    );
+    // Absence is legitimate (deleted / never added): caller expects null.
+    const row = asRows(asRows(body)).find((f) => f.placeName === place);
     return row ? row.id : null;
   }
   async function setDefaultFee(admin: string, fee: number) {
@@ -5200,9 +5199,8 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
   ): Promise<string | null> {
     const { status, body } = await req('GET', '/admin/delivery-fees', admin);
     expect(status).toBe(200);
-    const row = mustRow(
-      asRows(asRows(body)).find((f) => f.placeName === place),
-    );
+    // Absence is legitimate (deleted / never added): caller expects null.
+    const row = asRows(asRows(body)).find((f) => f.placeName === place);
     return row ? row.id : null;
   }
   async function setFee(admin: string, place: string, fee: number) {
