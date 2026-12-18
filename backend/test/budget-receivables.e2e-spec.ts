@@ -128,6 +128,7 @@ describe('budget-receivables (ليه وعليه)', () => {
   let hallBalance = 0;
   let refundNo = '';
   let codOrderNo = '';
+  let settlementNet = 0;
   let today = '';
 
   beforeAll(async () => {
@@ -242,13 +243,15 @@ describe('budget-receivables (ليه وعليه)', () => {
     refundNo = (cancelled.body.refund.requestNumber ?? cancelled.body.refund.refundRequestNumber) as string;
     expect(refundNo).toBeTruthy();
 
-    // (هـ) تسوية تاجر بانتظار الصرف (صافٍ 120).
+    // (هـ) تسوية تاجر بانتظار الصرف — RC-F1: الصافي بيحسبه الخادم
+    // من المصدر، فبنلتقطه من الرد بدل افتراض رقم.
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id, period: '2026-12',
-      sales: 240, refundsAmt: 120, net: 120,
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');
+    settlementNet = Number(st.body.net);
+    expect(settlementNet).toBeGreaterThan(0);
   }, 180000);
 
   async function receivables(token?: string) {
@@ -294,10 +297,10 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(sal).toBeTruthy();
     expect(Number(sal.amount)).toBe(5000);
     expect(sal.status).toBe('due_soon');
-    // تسوية بانتظار الصرف: 120.
-    const stl = d.dueFromUs.items.find((i: any) => i.kind === 'settlement');
+    // تسوية بانتظار الصرف: بنفس صافي الخادم الملتقط عند الإنشاء.
+    const stl = d.dueFromUs.items.find((i: any) => i.kind === 'settlement' && i.ref === '2026-12');
     expect(stl).toBeTruthy();
-    expect(Number(stl.amount)).toBe(120);
+    expect(Number(stl.amount)).toBe(settlementNet);
     expect(stl.ref).toBe('2026-12');
     // الإجماليات = مجموع البنود، والصافي = ليه − عليه.
     const sum = (items: any[]) => items.reduce((a, i) => a + Number(i.amount), 0);

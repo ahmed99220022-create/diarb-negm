@@ -307,7 +307,6 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // (و) تسوية تاجر بانتظار الصرف (صافٍ 120) — قادمة للمالك + التاجر.
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id, period: '2026-12',
-      sales: 240, refundsAmt: 120, net: 120,
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');

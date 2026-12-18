@@ -14014,6 +14014,8 @@ function adminFinance(){
     + S.businesses.map(function(b){ return '<option value="'+b.id+'"'+(STL.biz===b.id?' selected':'')+'>'+esc(dnPick(b.nameAr || b.name, b.nameEn || b.name))+'</option>'; }).join('')
     + '</select></div>'
     + '<div class="field"><label for="stl-period">الفترة</label><input id="stl-period" placeholder="مثال: نوفمبر 2026" value="الشهر الحالي" /></div>'
+    + '<div class="field"><label for="stl-start">من تاريخ (اختياري)</label><input id="stl-start" type="date" /></div>'
+    + '<div class="field"><label for="stl-end">إلى تاريخ (اختياري)</label><input id="stl-end" type="date" /></div>'
     + '</div>'
     + (sb ? '<div style="margin-top:10px"><div class="kv"><span>إجمالي المبيعات (مدفوعات المستخدمين المرتبطة بالنشاط)</span><b>'+egp(payGrossBiz(sb.id))+'</b></div>'
     + '<div class="kv"><span>إجمالي المبالغ المستردة المعتمدة</span><b>− '+egp(refundsBiz(sb.id))+'</b></div>'
@@ -14138,7 +14140,7 @@ function w35SettlementName(userId){
 }
 function w35SettlementFromServer(s){
   var fmt = (typeof w3FmtCairo === 'function') ? w3FmtCairo : function(x){ return x || ''; };
-  return {id: s.id, no: 'STL-' + String(s.id).slice(0,8).toUpperCase(), biz: s.vendorId, period: s.period, sales: Number(s.sales)||0, refundsAmt: Number(s.refundsAmt)||0, net: Number(s.net)||0, status: s.status, by: w35SettlementName(s.createdBy), created: fmt(s.createdAt), paidDate: s.paidDate ? fmt(s.paidDate) : '', paidBy: s.paidBy ? w35SettlementName(s.paidBy) : ''};
+  return {id: s.id, no: 'STL-' + String(s.id).slice(0,8).toUpperCase(), biz: s.vendorId, period: s.period, periodStart: s.periodStart || null, periodEnd: s.periodEnd || null, sales: Number(s.sales)||0, refundsAmt: Number(s.refundsAmt)||0, commissionAmt: (s.commissionAmt==null?null:Number(s.commissionAmt)), net: Number(s.net)||0, status: s.status, by: w35SettlementName(s.createdBy), created: fmt(s.createdAt), paidDate: s.paidDate ? fmt(s.paidDate) : '', paidBy: s.paidBy ? w35SettlementName(s.paidBy) : ''};
 }
 function w35RefreshSettlements(){
   return apiGet('/settlements').then(function(rows){
@@ -14152,18 +14154,29 @@ function createSettlement(){
   if(guardCode('subscriptions.manage','إنشاء التسويات المالية')) return;
   var bizId = document.getElementById('stl-biz').value;
   var period = document.getElementById('stl-period').value.trim() || 'الشهر الحالي';
+  var stlStart = (document.getElementById('stl-start')||{}).value || '';
+  var stlEnd = (document.getElementById('stl-end')||{}).value || '';
+  if(!!stlStart !== !!stlEnd){ toast('لازم تختار تاريخ بداية الفترة ونهايتها مع بعض، أو تسيبهم فاضيين.', true); return; }
   var net = vendorDue(bizId);
-  if(net<=0){ toast('صافي مستحقات هذا صاحب النشاط '+egp(net)+' — لا توجد تسوية مستحقة الآن.', true); return; }
+  /* RC-F1: with a server session the server recomputes the net —
+     the local estimate must not gate creation. Offline/local mode
+     keeps the old local check. */
+  if(!(typeof getToken === 'function' && getToken()) && net<=0){ toast('صافي مستحقات هذا صاحب النشاط '+egp(net)+' — لا توجد تسوية مستحقة الآن.', true); return; }
   /* QA-fix M17: no duplicate settlement for the same vendor + period while one is open/paid */
   var dupS = null; S.settlements.forEach(function(x){ if(x.biz===bizId && x.period===period && (x.status==='review' || x.status==='paid')) dupS=x; });
   if(dupS){ toast('توجد تسوية '+(dupS.status==='paid'?'مدفوعة':'قيد المراجعة')+' بالفعل لهذا صاحب النشاط عن فترة «'+period+'» ('+dupS.no+') — ماينفعش إنشاء تسوية مكررة.', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    return apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
+    /* RC-F1: send ONLY vendorId + period (+dates) — never amounts;
+       the server recomputes and its response is what we display. */
+    var payload = {vendorId: bizId, period: period};
+    if(stlStart && stlEnd){ payload.periodStart = stlStart; payload.periodEnd = stlEnd; }
+    return apiPost('/settlements', payload).then(function(s){
       return w35RefreshSettlements().then(function(){ return s; });
     }).then(function(s){
       var disp = s ? w35SettlementFromServer(s) : null;
-      addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(net)+' — الحالة: قيد المراجعة.');
-      toast('اتعملت التسوية '+(disp?disp.no:'')+' بصافي '+egp(net)+' — سجّلها «مدفوعة» من القائمة بعد صرفها.');
+      var srvNet = disp ? disp.net : net;
+      addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(srvNet)+' (حساب الخادم) — الحالة: قيد المراجعة.');
+      toast('اتعملت التسوية '+(disp?disp.no:'')+' بصافي '+egp(srvNet)+' بحساب الخادم — سجّلها «مدفوعة» من القائمة بعد صرفها.');
     }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نإنشاء التسوية — حاول مرة أخرى.'), true); });
   }
   S.seq.stl++;

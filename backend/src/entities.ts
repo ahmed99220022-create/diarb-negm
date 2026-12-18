@@ -4079,8 +4079,41 @@ export class Settlement {
   @Column({ type: 'varchar', nullable: true }) createdBy?: string | null;
   @Column({ type: 'varchar', nullable: true }) paidDate?: string | null;
   @Column({ type: 'varchar', nullable: true }) paidBy?: string | null;
+  /** RC-F1 (2026-12-18): server-recomputed settlements. Nullable so
+   *  legacy rows (client-snapshot era) stay valid with no backfill;
+   *  a legacy review row without dates blocks new creation (its
+   *  overlap is unknowable). periodStart/periodEnd are Cairo calendar
+   *  days 'YYYY-MM-DD'; commissionAmt is the commission owed deducted
+   *  in the calculation; fingerprint is the SHA-256 of the canonical
+   *  signed source lines, re-verified at mark-paid; calcVersion pins
+   *  the formula version. Migration: rc-f1-settlement-recalc.sql. */
+  @Column({ type: 'date', nullable: true }) periodStart?: string | null;
+  @Column({ type: 'date', nullable: true }) periodEnd?: string | null;
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  commissionAmt?: number | null;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  fingerprint?: string | null;
+  @Column({ type: 'int', nullable: true }) calcVersion?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** RC-F1: one signed source line of a server-recomputed settlement
+ *  (order/booking paid +, approved refund −, commission owed −,
+ *  prior paid settlement −, review-reserved −). Σ amount = net.
+ *  Lines are the auditable provenance of the fingerprint; deleting a
+ *  review settlement deletes its lines in the same transaction. */
+@Entity('settlement_lines')
+@Index('IDX_settlement_lines_settlement', ['settlementId'])
+export class SettlementLine {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) settlementId!: string;
+  @Column({ type: 'varchar', length: 32 }) kind!: string;
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  sourceType?: string | null;
+  @Column({ type: 'varchar', nullable: true }) sourceId?: string | null;
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** تكاليف المنصة (جولة إصلاح تدقيق الأدوار 2026-12-07، S1) —
@@ -4921,6 +4954,7 @@ export const ALL_ENTITIES = [
   ServiceRequest,
   Banner,
   Settlement,
+  SettlementLine,
   Review,
   PushSubscription,
   Favorite,

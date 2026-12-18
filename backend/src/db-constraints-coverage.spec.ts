@@ -53,7 +53,7 @@ const ckRows = [
 describe('db constraints coverage', () => {
   it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
-    expect(classB.length).toBe(31); // +card gateway (4)
+    expect(classB.length).toBe(32); // +card gateway (4) +RC-F1 settlement_lines.settlementId
     for (const c of classB) {
       const fk = fkRows.find(
         (f) => f.table === c.table && f.column === c.column,
@@ -78,7 +78,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(182); // +content_translations.reviewedBy (E-actor); entityId is D polymorphic, unscanned
+    expect(expected.length).toBe(183); // +content_translations.reviewedBy (E-actor); entityId is D polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -103,6 +103,7 @@ describe('db constraints coverage', () => {
     const signedByDesign = new Set([
       'wallet_ledger.amount',
       'settlements.net',
+      'settlement_lines.amount', // RC-F1 signed source lines (+paid / -refund/commission/prior/reserved)
       'points_ledger_entries.points',
     ]);
     const checked = new Set(ckRows.map((c) => `${c.table}.${c.column}`));
@@ -143,7 +144,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(31); // +card gateway (4)
-    expect(ckRows.length).toBe(129); // +card gateway amounts (5)
+    expect(fkRows.length).toBe(32); // +card gateway (4) +RC-F1 settlement_lines
+    expect(ckRows.length).toBe(131); // +card gateway amounts (5) +RC-F1 commissionAmt/calcVersion (2)
   });
 });

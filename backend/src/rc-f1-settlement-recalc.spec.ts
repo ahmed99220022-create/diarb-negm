@@ -1,0 +1,338 @@
+// RC-F1 — settlement amounts are recomputed by the server, never
+// trusted from the client. RED first: on 79f5b62c create() stored the
+// client-sent sales/refundsAmt/net verbatim (a fake net of 99999 was
+// accepted for a vendor whose real balance is 800). These specs pin
+// the approved minimal-safe design: canonical recalculation
+// (orderMoney/bookingMoney paid − approved refunds − commission owed
+// from PeopleService.subscriptionSummary − prior paid settlements −
+// review-reserved), signed settlement_lines, SHA-256 fingerprint
+// re-verified at mark-paid, period overlap 409s, atomic audit.
+import { SettlementsService } from './settlements/settlements.module';
+import { User } from './entities';
+
+const VID = '22222222-2222-4222-8222-222222222222';
+const UID = '33333333-3333-4333-8333-333333333333';
+const OID = '11111111-1111-4111-8111-111111111111';
+const BID = '44444444-4444-4444-8444-444444444444';
+const RID = '55555555-5555-4555-8555-555555555555';
+const admin = { id: UID, role: 'admin' } as never;
+
+type Row = Record<string, unknown>;
+
+function build(
+  seed: Record<string, Row[]> = {},
+  commission = { accrued: 130, paid: 30 },
+) {
+  const store = new Map<string, Row[]>();
+  let seq = 0;
+  const rowsOf = (name: string) => {
+    if (!store.has(name)) store.set(name, [...(seed[name] ?? [])]);
+    return store.get(name)!;
+  };
+  const match = (row: Row, where: Row = {}) =>
+    Object.entries(where).every(([k, v]) => row[k] === v);
+  const repoFor = (entity: { name: string }) => ({
+    find: (opts: { where?: Row } = {}) =>
+      Promise.resolve(rowsOf(entity.name).filter((r) => match(r, opts.where))),
+    findOne: (opts: { where?: Row } = {}) => {
+      if (entity === (User as never))
+        return Promise.resolve({
+          id: UID,
+          role: 'admin',
+          status: 'active',
+          accountStatus: 'active',
+          fullName: 'مالك',
+          customRoleId: null,
+          scopeVendorId: null,
+        });
+      return Promise.resolve(
+        rowsOf(entity.name).find((r) => match(r, opts.where)) ?? null,
+      );
+    },
+    create: (x: Row) => x,
+    save: (x: Row | Row[]) => {
+      const saveOne = (r: Row) => {
+        if (!r.id)
+          r.id = `66666666-6666-4666-8666-${String(++seq).padStart(12, '0')}`;
+        r.createdAt = r.createdAt ?? new Date();
+        r.updatedAt = new Date();
+        const rows = rowsOf(entity.name);
+        const i = rows.findIndex((y) => y.id === r.id);
+        if (i >= 0) rows[i] = r;
+        else rows.push(r);
+        return r;
+      };
+      return Promise.resolve(Array.isArray(x) ? x.map(saveOne) : saveOne(x));
+    },
+    update: (criteria: Row, partial: Row) => {
+      let affected = 0;
+      for (const r of rowsOf(entity.name))
+        if (match(r, criteria)) {
+          Object.assign(r, partial);
+          affected++;
+        }
+      return Promise.resolve({ affected });
+    },
+    delete: (criteria: Row) => {
+      const rows = rowsOf(entity.name);
+      const kept = rows.filter((r) => !match(r, criteria));
+      store.set(entity.name, kept);
+      return Promise.resolve({ affected: rows.length - kept.length });
+    },
+    count: () => Promise.resolve(rowsOf(entity.name).length),
+  });
+  const tx = {
+    query: () => Promise.resolve([]),
+    getRepository: repoFor,
+    find: (e: { name: string }, o?: { where?: Row }) => repoFor(e).find(o),
+    findOne: (e: { name: string }, o?: { where?: Row }) =>
+      repoFor(e).findOne(o),
+    create: (_e: unknown, x: Row) => x,
+    save: (e: { name: string } | Row, x?: Row) =>
+      x ? repoFor(e as { name: string }).save(x) : Promise.resolve(e),
+    update: (e: { name: string }, c: Row, p: Row) => repoFor(e).update(c, p),
+    delete: (e: { name: string }, c: Row) => repoFor(e).delete(c),
+  };
+  const svc = Object.create(SettlementsService.prototype) as Record<
+    string,
+    unknown
+  > & {
+    create: (u: never, dto: Row) => Promise<Row>;
+    markPaid: (id: string, u: never) => Promise<Row>;
+    deleteSettlement: (id: string, u: never) => Promise<Row>;
+  };
+  Object.assign(svc, {
+    settlements: repoFor({ name: 'Settlement' }),
+    vendors: {
+      findOne: () =>
+        Promise.resolve({
+          id: VID,
+          ownerId: 'owner-9',
+          nameAr: 'نشاط',
+          categoryId: 'c1',
+        }),
+    },
+    users: { findOne: () => Promise.resolve({ id: UID, fullName: 'مالك' }) },
+    audit: repoFor({ name: 'AuditLog' }),
+    notifications: repoFor({ name: 'Notification' }),
+    push: { sendToUser: () => Promise.resolve(undefined) },
+    notifyVendorOwner: () => Promise.resolve(undefined),
+    people: {
+      subscriptionSummary: () =>
+        Promise.resolve({
+          commissionAccrued: commission.accrued,
+          commissionPaid: commission.paid,
+          commissionOwed: Math.max(0, commission.accrued - commission.paid),
+        }),
+    },
+    ds: {
+      getRepository: repoFor,
+      transaction: (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+    },
+  });
+  return { svc, store, rowsOf };
+}
+
+const orderRow = (): Row => ({
+  id: OID,
+  vendorId: VID,
+  status: 'delivered',
+  paymentMethod: 'instapay',
+  paymentStatus: 'paid',
+  total: 1000,
+  subtotal: 1000,
+  cashOnDeliveryFee: 0,
+  deliveryFee: 0,
+  createdAt: new Date('2026-12-10T10:00:00Z'),
+});
+const bookingRow = (): Row => ({
+  id: BID,
+  vendorId: VID,
+  status: 'completed',
+  paymentMethod: 'instapay',
+  paymentStatus: 'paid',
+  totalPrice: 500,
+  paidAmount: 500,
+  paidOnlineAmount: 500,
+  paidCashAmount: 0,
+  createdAt: new Date('2026-12-11T10:00:00Z'),
+});
+const refundRow = (): Row => ({
+  id: RID,
+  vendorId: VID,
+  kind: 'order',
+  orderId: OID,
+  status: 'approved',
+  amount: 200,
+  originalTotal: 1000,
+  createdAt: new Date('2026-12-12T10:00:00Z'),
+});
+
+describe('RC-F1 settlement server recalculation', () => {
+  it('ignores fake client amounts and stores the recomputed net + signed lines', async () => {
+    const { svc, rowsOf } = build({
+      Order: [orderRow()],
+      Booking: [bookingRow()],
+      RefundRequest: [refundRow()],
+      Settlement: [
+        {
+          id: 'prior-paid',
+          vendorId: VID,
+          period: '2026-11-01..2026-11-30',
+          periodStart: '2026-11-01',
+          periodEnd: '2026-11-30',
+          net: 300,
+          status: 'paid',
+        },
+        {
+          id: 'prior-review',
+          vendorId: VID,
+          period: '2026-10-01..2026-10-31',
+          periodStart: '2026-10-01',
+          periodEnd: '2026-10-31',
+          net: 100,
+          status: 'review',
+        },
+      ],
+    });
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      period: '2026-12',
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+      sales: 99999,
+      refundsAmt: 0,
+      net: 99999,
+    });
+    // 1500 paid − 200 refund − 100 commission owed − 300 prior paid
+    // − 100 review reserved = 800. Client 99999 must not survive.
+    expect(created).toMatchObject({
+      sales: 1500,
+      refundsAmt: 200,
+      commissionAmt: 100,
+      net: 800,
+      period: '2026-12',
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+      calcVersion: 1,
+    });
+    expect(String(created.fingerprint)).toMatch(/^[0-9a-f]{64}$/);
+    const lines = rowsOf('SettlementLine').filter(
+      (l) => l.settlementId === created.id,
+    );
+    expect(lines.length).toBeGreaterThanOrEqual(5);
+    expect(
+      Math.round(lines.reduce((a, l) => a + Number(l.amount), 0) * 100) / 100,
+    ).toBe(800);
+    expect(
+      rowsOf('AuditLog').some((a) => a.action === 'settlement.created'),
+    ).toBe(true);
+  });
+
+  it('rejects when the computed net is not positive, whatever the client claims', async () => {
+    const { svc } = build({
+      Order: [],
+      Booking: [],
+      RefundRequest: [],
+      Settlement: [],
+    });
+    await expect(
+      svc.create(admin, {
+        vendorId: VID,
+        period: '2026-12',
+        sales: 5000,
+        net: 5000,
+      }),
+    ).rejects.toThrow(/صافي التسوية/);
+  });
+
+  it('blocks overlapping paid/review periods and legacy undated review with 409', async () => {
+    const overlap = build({
+      Order: [orderRow()],
+      Settlement: [
+        {
+          id: 'x1',
+          vendorId: VID,
+          period: '2026-12-15..2027-01-15',
+          periodStart: '2026-12-15',
+          periodEnd: '2027-01-15',
+          net: 10,
+          status: 'paid',
+        },
+      ],
+    });
+    await expect(
+      overlap.svc.create(admin, {
+        vendorId: VID,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    const legacy = build({
+      Order: [orderRow()],
+      Settlement: [
+        {
+          id: 'x2',
+          vendorId: VID,
+          period: 'الشهر الحالي',
+          net: 10,
+          status: 'review',
+        },
+      ],
+    });
+    await expect(
+      legacy.svc.create(admin, {
+        vendorId: VID,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('mark-paid re-verifies the fingerprint: changed source 409s, unchanged pays', async () => {
+    const order = orderRow();
+    const { svc, rowsOf } = build(
+      { Order: [order], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 0, paid: 0 },
+    );
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+    });
+    expect(created.net).toBe(1000);
+    order.total = 1200;
+    order.subtotal = 1200;
+    await expect(svc.markPaid(String(created.id), admin)).rejects.toMatchObject(
+      {
+        status: 409,
+      },
+    );
+    order.total = 1000;
+    order.subtotal = 1000;
+    const paid = await svc.markPaid(String(created.id), admin);
+    expect(paid.status).toBe('paid');
+    expect(
+      rowsOf('AuditLog').some((a) => a.action === 'settlement.marked_paid'),
+    ).toBe(true);
+  });
+
+  it('delete of a review settlement removes its lines and audits atomically', async () => {
+    const { svc, rowsOf } = build(
+      { Order: [orderRow()], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 0, paid: 0 },
+    );
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      period: '2026-12',
+    });
+    expect(rowsOf('SettlementLine').length).toBeGreaterThan(0);
+    await svc.deleteSettlement(String(created.id), admin);
+    expect(rowsOf('Settlement')).toHaveLength(0);
+    expect(rowsOf('SettlementLine')).toHaveLength(0);
+    expect(
+      rowsOf('AuditLog').some((a) => a.action === 'settlement.deleted'),
+    ).toBe(true);
+  });
+});

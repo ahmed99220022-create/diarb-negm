@@ -307,9 +307,67 @@ describe('Task-B commission cash piastre + exact cap', () => {
   });
 });
 
-describe('Task-B settlement piastre rounding', () => {
-  function build() {
+describe('Task-B settlement piastre rounding (RC-F1 server recalc)', () => {
+  // RC-F1: client amounts are ignored; the stored figures are the
+  // server recomputation from source rows. One paid order is seeded
+  // through the transaction fake.
+  function build(orderTotal: number | null) {
     const created: Record<string, unknown>[] = [];
+    const txRepo = (entity: { name: string }) => {
+      if (entity.name === 'Order')
+        return {
+          find: () =>
+            Promise.resolve(
+              orderTotal == null
+                ? []
+                : [
+                    {
+                      id: OID,
+                      vendorId: VID,
+                      status: 'delivered',
+                      paymentMethod: 'instapay',
+                      paymentStatus: 'paid',
+                      total: orderTotal,
+                      subtotal: orderTotal,
+                      cashOnDeliveryFee: 0,
+                      createdAt: new Date(),
+                    },
+                  ],
+            ),
+        };
+      if (entity.name === 'User')
+        return {
+          findOne: () =>
+            Promise.resolve({
+              id: UID,
+              role: 'admin',
+              accountStatus: 'active',
+              fullName: 'مالك',
+            }),
+          find: () => Promise.resolve([]),
+        };
+      if (entity.name === 'Settlement')
+        return {
+          find: () => Promise.resolve([]),
+          create: (x: Record<string, unknown>) => x,
+          save: (x: Record<string, unknown>) => {
+            created.push(x);
+            return Promise.resolve({
+              id: OID,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              status: 'review',
+              ...x,
+            });
+          },
+        };
+      return {
+        find: () => Promise.resolve([]),
+        findOne: () => Promise.resolve(null),
+        create: (x: Record<string, unknown>) => x,
+        save: (x: unknown) => Promise.resolve(x),
+      };
+    };
     const s = svc(SettlementsService, {
       vendors: {
         findOne: () =>
@@ -322,43 +380,17 @@ describe('Task-B settlement piastre rounding', () => {
       },
       notifyVendorOwner: () => Promise.resolve(undefined),
       ds: {
-        getRepository: () => ({
-          findOne: () =>
-            Promise.resolve({
-              id: UID,
-              role: 'admin',
-              accountStatus: 'active',
-            }),
-          find: () => Promise.resolve([]),
-        }),
+        getRepository: txRepo,
         transaction: (fn: (tx: unknown) => Promise<unknown>) =>
-          Promise.resolve(
-            fn({
-              query: () => Promise.resolve([]),
-              findOne: () => Promise.resolve(null),
-              create: (_e: unknown, x: Record<string, unknown>) => x,
-              save: (x: Record<string, unknown>) => {
-                created.push(x);
-                return Promise.resolve({
-                  id: OID,
-                  createdAt: new Date(),
-                  updatedAt: new Date(),
-                  status: 'review',
-                  ...x,
-                });
-              },
-            }),
-          ),
+          fn({ query: () => Promise.resolve([]), getRepository: txRepo }),
       },
     });
-    // effectivePermissions reads ds; stub via prototype override is
-    // not possible (module fn) — ds.query above returns [] rows.
     return { s, created };
   }
   const admin = { id: UID, role: 'admin' } as never;
 
-  it('rejects net 0.001 (stored 0.00 before)', async () => {
-    const { s, created } = build();
+  it('client net 0.001 with no source money computes 0 and is rejected', async () => {
+    const { s, created } = build(null);
     await expect(
       s.create(admin, {
         vendorId: VID,
@@ -371,14 +403,14 @@ describe('Task-B settlement piastre rounding', () => {
     expect(created).toHaveLength(0);
   });
 
-  it('rounds sales/refunds/net to the piastre before storing', async () => {
-    const { s, created } = build();
+  it('stored amounts are the recomputed piastre-exact source figures', async () => {
+    const { s, created } = build(10.01);
     await s.create(admin, {
       vendorId: VID,
       period: '2026-12',
-      sales: 10.005,
+      sales: 999,
       refundsAmt: 0.004,
-      net: 10.005,
+      net: 999,
     });
     expect(created[0]).toMatchObject({
       sales: 10.01,
