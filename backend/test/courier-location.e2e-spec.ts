@@ -6,10 +6,150 @@
 // test-e2e.py; this spec is the fast public-surface smoke test.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
+// Typed view of the JSON this spec reads over HTTP. parseApiBody
+// validates every field the spec relies on (present fields must
+// have the declared type; a mismatch fails the test loudly
+// instead of flowing through as `any`), and returns the payload
+// itself so array/object shape assertions stay honest.
+interface ApiNested {
+  [key: string]: unknown;
+  affiliationLabel?: string | null;
+  coverageAreas?: string[];
+  lastLocationAt?: string | null;
+  lat?: number | string | null;
+  lng?: number | string | null;
+  vehicleType?: string | null;
+}
+interface ApiRow {
+  [key: string]: unknown;
+  courier?: ApiNested | null;
+  distanceKm?: number | null;
+  hasFreshLocation?: boolean;
+  hasLocation?: boolean;
+  id?: string;
+  lastLocationAt?: string | null;
+  lat?: number | string | null;
+  lng?: number | string | null;
+  nameAr?: string;
+  status?: string;
+}
+interface ApiBody extends Array<ApiRow>, ApiRow {
+  token?: string;
+  code?: string;
+}
+const API_FIELD_KINDS: Record<string, string[]> = {
+  boolean: ['hasFreshLocation', 'hasLocation'],
+  nullableNumber: ['distanceKm'],
+  nullableNumeric: ['lat', 'lng'],
+  nullableString: ['affiliationLabel', 'lastLocationAt', 'vehicleType'],
+  record: ['courier'],
+  string: ['code', 'id', 'nameAr', 'status', 'token'],
+  strings: ['coverageAreas'],
+};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
+  for (const [kind, names] of Object.entries(API_FIELD_KINDS)) {
+    for (const name of names) {
+      if (!top && (name === 'token' || name === 'code')) continue;
+      const value = record[name];
+      if (value === undefined || kind === 'unknown') continue;
+      const bad = (want: string): TypeError =>
+        new TypeError(`API field ${name}: expected ${want}`);
+      switch (kind) {
+        case 'string':
+          if (typeof value !== 'string') throw bad('string');
+          break;
+        case 'nullableString':
+          if (value !== null && typeof value !== 'string')
+            throw bad('string | null');
+          break;
+        case 'number':
+          if (typeof value !== 'number') throw bad('number');
+          break;
+        case 'numeric':
+          if (typeof value !== 'number' && typeof value !== 'string')
+            throw bad('number | string');
+          break;
+        case 'nullableNumeric':
+          if (
+            value !== null &&
+            typeof value !== 'number' &&
+            typeof value !== 'string'
+          )
+            throw bad('number | string | null');
+          break;
+        case 'nullableNumber':
+          if (value !== null && typeof value !== 'number')
+            throw bad('number | null');
+          break;
+        case 'boolean':
+          if (typeof value !== 'boolean') throw bad('boolean');
+          break;
+        case 'message':
+          if (
+            typeof value !== 'string' &&
+            !(Array.isArray(value) && value.every((v) => typeof v === 'string'))
+          )
+            throw bad('string | string[]');
+          break;
+        case 'strings':
+          if (
+            !Array.isArray(value) ||
+            !value.every((v) => typeof v === 'string')
+          )
+            throw bad('string[]');
+          break;
+        case 'rows':
+          if (!Array.isArray(value)) throw bad('array');
+          for (const row of value) {
+            if (!isRecord(row)) throw bad('array of objects');
+            checkApiRecord(row, false);
+          }
+          break;
+        case 'record':
+          if (value !== null) {
+            if (!isRecord(value)) throw bad('object | null');
+            checkApiRecord(value, false);
+          }
+          break;
+        case 'sections':
+          if (!isRecord(value)) throw bad('object');
+          for (const v of Object.values(value))
+            if (typeof v !== 'number') throw bad('Record<string, number>');
+          break;
+      }
+    }
+  }
+}
+function parseApiBody(value: unknown): ApiBody {
+  if (Array.isArray(value)) {
+    for (const row of value) {
+      if (!isRecord(row)) throw new TypeError('API list row: expected object');
+      checkApiRecord(row, false);
+    }
+    return value as ApiBody;
+  }
+  if (isRecord(value)) {
+    checkApiRecord(value, true);
+    return value as ApiBody;
+  }
+  return parseApiBody({});
+}
+function rowsOf(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function mustRow(row: ApiRow | undefined, label: string): ApiRow {
+  if (!row) throw new Error(`expected API row not found: ${label}`);
+  return row;
+}
+
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 
 async function req(
@@ -26,8 +166,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 
 async function ownerToken(): Promise<string> {
@@ -83,8 +223,9 @@ async function freshCustomer() {
 async function restaurantId(): Promise<string> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const rest = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const rest = mustRow(
+    rowsOf(vendors.body).find((v) => (v.nameAr ?? '').includes('الشيف')),
+    'seeded restaurant vendor',
   );
   expect(rest).toBeTruthy();
   return rest.id as string;
@@ -147,12 +288,12 @@ describe('courier live GPS (R53)', () => {
     expect([200, 201]).toContain(status);
     const c = body.courier;
     expect(c).toBeTruthy();
-    expect(typeof c.lat).toBe('number');
-    expect(typeof c.lng).toBe('number');
-    expect(c.lastLocationAt).toBeTruthy();
-    expect(c.vehicleType).toBe('motorcycle');
-    expect(c.coverageAreas).toEqual(['ديرب نجم', 'قرية بهنيا', 'عزبة النور']);
-    expect(c.affiliationLabel).toBe('حر');
+    expect(typeof c?.lat).toBe('number');
+    expect(typeof c?.lng).toBe('number');
+    expect(c?.lastLocationAt).toBeTruthy();
+    expect(c?.vehicleType).toBe('motorcycle');
+    expect(c?.coverageAreas).toEqual(['ديرب نجم', 'قرية بهنيا', 'عزبة النور']);
+    expect(c?.affiliationLabel).toBe('حر');
   }, 60000);
 
   it('non-courier GET /couriers/me/location returns the documented empty state', async () => {
@@ -213,11 +354,15 @@ describe('courier live GPS (R53)', () => {
       vendor,
     );
     expect(status).toBe(200);
-    const rows = body as any[];
-    const seedRow = rows.find(
-      (c) => c.lat != null && Number(c.lat) === 30.7515,
+    const rows = rowsOf(body);
+    const seedRow = mustRow(
+      rows.find((c) => c.lat != null && Number(c.lat) === 30.7515),
+      'seed courier row',
     );
-    const farRow = rows.find((c) => c.id === reg.body.id);
+    const farRow = mustRow(
+      rows.find((c) => c.id === reg.body.id),
+      'far courier row',
+    );
     expect(seedRow).toBeTruthy();
     expect(farRow).toBeTruthy();
     expect(rows.indexOf(seedRow)).toBeLessThan(rows.indexOf(farRow));
