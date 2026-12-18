@@ -1119,9 +1119,13 @@ export function ensureLocalTranslation(
 /** النسخة الإنجليزية من نص أصلي: عربي يُترجم، وإنجليزي/أرقام
  *  يفضل حرفيًا كما كتبه صاحبه (هو نفسه النسخة الإنجليزية). */
 function englishVersionOf(primary: string): string {
-  return detectContentLang(primary) === 'ar'
+  if (detectContentLang(primary) !== 'ar') return primary;
+  // مصدر بلا حروف قابلة للترجمة (تنوين وحده): المترجم المباشر
+  // يرجع فاضيًا، ونطق سلسلة الأمان له («An») ليس ترجمة تُخزن —
+  // يفضل الحقل فاضيًا وتسجل دورة الحياة failed بسببها.
+  return translateArToEn(primary).trim()
     ? ensureLocalTranslation(primary, 'en')
-    : primary;
+    : '';
 }
 
 /** النسخة العربية من نص أصلي (فجوة EN->AR 2026-12-16): إنجليزي
@@ -1129,9 +1133,10 @@ function englishVersionOf(primary: string): string {
  *  الإنجليزي كان بيتخزن إنجليزي في الجهتين فالمشاهد العربي يشوف
  *  إنجليزي — دلوقتي الترجمة العربية مخزنة دايمًا في حقلها. */
 function arabicVersionOf(primary: string): string {
-  return detectContentLang(primary) === 'en'
+  if (detectContentLang(primary) !== 'en') return primary;
+  return translateEnToAr(primary).trim()
     ? ensureLocalTranslation(primary, 'ar')
-    : primary;
+    : '';
 }
 
 export interface BilingualPair {
@@ -1184,6 +1189,34 @@ export function resolveBilingualUpdate(
   const nAr = arProvided ? String(newAr).trim() : oAr;
   const nEn = enProvided ? String(newEn).trim() : oEn;
   if (arProvided && enProvided && nAr !== oAr && nEn !== oEn) {
+    // حفظان متزامنان من نسختين قديمتين (R2): النسخة الأخيرة تحمل
+    // ترجمة مولدة من الأصل قبل التعديلين، فتختلف الجهتان عن صف
+    // قاعدة البيانات الحالي دون أن يعدّل صاحب المحتوى الترجمة
+    // يدويًا. علامتها: الترجمة الحالية في DB مولدة من أصلها،
+    // والقادمة صيغة مولدة حرفيًا (ذهاب وعودة ثابت) لأصل آخر غير
+    // الجديد — فتتجدد من الأصل الجديد بدل أن تُقرأ يدوية stale.
+    // تعديل يدوي حقيقي للجهتين بصياغة غير مولدة يفضل كما هو.
+    const oldEnWasAuto =
+      !!oEn && (oEn === englishVersionOf(oAr) || oAr === arabicVersionOf(oEn));
+    const newEnStaleAuto =
+      oldEnWasAuto &&
+      detectContentLang(nAr) === 'ar' &&
+      nEn !== englishVersionOf(nAr) &&
+      englishVersionOf(arabicVersionOf(nEn)) === nEn &&
+      arabicVersionOf(nEn) !== nAr;
+    if (newEnStaleAuto) {
+      return { ar: arabicVersionOf(nAr), en: englishVersionOf(nAr) };
+    }
+    const oldArWasAuto = !!oAr && oAr === arabicVersionOf(oEn);
+    const newArStaleAuto =
+      oldArWasAuto &&
+      detectContentLang(nEn) === 'en' &&
+      nAr !== arabicVersionOf(nEn) &&
+      arabicVersionOf(englishVersionOf(nAr)) === nAr &&
+      englishVersionOf(nAr) !== nEn;
+    if (newArStaleAuto) {
+      return { ar: arabicVersionOf(nEn), en: englishVersionOf(nEn) };
+    }
     return bilingualPair(nAr, nEn);
   }
   if (arProvided && nAr !== oAr) {

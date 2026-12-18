@@ -121,8 +121,15 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              WHERE e.id = $2::uuid
                AND trim(coalesce(e.${q(srcCol)}::text, ''))
                    = $4::text
-               AND trim(coalesce(e.${q(tgtCol)}::text, ''))
-                   = coalesce($7::text, ''))`
+               AND (trim(coalesce(e.${q(tgtCol)}::text, ''))
+                     = coalesce($7::text, '')
+                    -- فشل صريح لنتيجة فارغة: حقل الترجمة يحمل
+                    -- الأصل نفسه كبديل أخير بينما سجل الحالة
+                    -- translatedText=null — لا يُرفض تسجيل الفشل.
+                    OR ($9::varchar = 'failed'
+                        AND $12::varchar = 'empty_translation_result'
+                        AND trim(coalesce(e.${q(tgtCol)}::text, ''))
+                            = $4::text)))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
       const updateOrderGuard = reliableOrder
