@@ -1557,6 +1557,9 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
+/* خانة الخادم في لوحة المالك: الرابط المفعّل بعد فحص صحة ناجح يتحفظ
+   هنا ويتطبق من أول فتح جاي — لا تبديل مفاجئ وسط جلسة شغالة. */
+try{ var __dnApiOverride = localStorage.getItem('dn_api_base_override'); if(__dnApiOverride && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(:[0-9]+)?$/i.test(__dnApiOverride)) API_BASE = __dnApiOverride; }catch(e){}
 /* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
@@ -3348,6 +3351,14 @@ function applyPublicSettings(ps){
     if(!S.settings) S.settings = {};
     if(typeof ps.newsVisible === 'boolean') S.settings.newsVisible = !!ps.newsVisible;
     S.settings.cardPaymentAvailable = ps.cardPaymentAvailable === true;
+    if(ps.expansionLinks && typeof ps.expansionLinks === 'object'){
+      window.__expansionLinks = ps.expansionLinks;
+      try{
+        var __be = ps.expansionLinks.backend;
+        if(__be && __be.link && !__be.frozen) localStorage.setItem('dn_api_base_override', String(__be.link).replace(/\/$/,''));
+        else localStorage.removeItem('dn_api_base_override');
+      }catch(e){}
+    }
     if(ps.vendorVisibility && typeof ps.vendorVisibility === 'object') S.settings.vendorVisibility = ps.vendorVisibility;
     if(ps.city && typeof ps.city === 'object'){
       var c = {};
@@ -6422,7 +6433,17 @@ function sortBizNearest(list, fromId){
 /* رابط «الموقع» في جوجل مابس نفسه (بحث/عرض المكان) — روابط Google Maps URLs الرسمية:
    بلا أي مفتاح API وبلا بطاقة، وتفتح تطبيق جوجل مابس على الموبايل أو موقعه في تبويب جديد.
    بالإحداثيات إن سجّلها النشاط، وإلا بحثًا بالاسم + المنطقة + المدينة. */
+function expansionMapsBase(){
+  var m = window.__expansionLinks && window.__expansionLinks.maps;
+  if(m && m.link && !m.frozen && m.link.indexOf('google.com/maps') === -1) return String(m.link).replace(/\/$/,'');
+  return null;
+}
 function locationUrl(b){
+  var custom = expansionMapsBase();
+  if(custom){
+    var cq = hasRealCoords(b) ? (b.lat + ',' + b.lng) : (b.name + '، ' + (b.area || '') + '، ' + cityName());
+    return custom + '/?q=' + encodeURIComponent(cq);
+  }
   if(hasRealCoords(b)) return 'https://www.google.com/maps/search/?api=1&query=' + b.lat + ',' + b.lng;
   var q = b.name + '، ' + (b.area || '') + '، ' + cityName();
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
@@ -11540,8 +11561,9 @@ function adminSettings(){
       apiGet('/admin/expansion-center/status').then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
     }
     var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
-    h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">مركز تحكم التوسع <span class="demo-badge">للمالك بس</span></h3>'
-      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم دلوقتي واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
+    h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">المواقع والخدمات — خانات التغيير <span class="demo-badge">للمالك بس</span></h3>'
+      + '<p class="small muted" style="margin:0 0 12px">الدومين والهوست والمراية وكل المواقع والخدمات في مكان واحد. كل خانة فيها المزود الحالي واللينك الشغال ولوحة المزود والبدائل وإيميل ورقم موبايل الحساب. اكتب البديل، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس. الأسرار بتتحفظ مشفرة ومش بتظهر تاني، وكلمات السر لا تُكتب هنا أبدًا.</p>';
+    h += '<div class="field" style="margin:0 0 4px"><label for="ec-search">ابحث عن موقع أو خدمة</label><input id="ec-search" type="search" placeholder="مثال: دومين، هوست، مراية، نسخ، إيميل" oninput="expansionFilter(this.value)" /></div>';
     if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
     else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
     else h += (__ec.services || []).map(function(svc){
@@ -11562,6 +11584,11 @@ function adminSettings(){
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
         + '<div class="small" style="margin:6px 0">المستخدم دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
+        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(svc.dashboardLink ? ' — <a href="'+esc(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
+        + ((svc.alternativesAr && svc.alternativesAr.length) ? '<div class="small muted" style="margin:6px 0">بدائل ممكنة: '+svc.alternativesAr.map(function(a){ return esc(a); }).join('، ')+'</div>' : '')
+        + (svc.autoApplyAr ? '<div class="small" style="margin:6px 0">بيتضبط تلقائيًا من الخانة: '+esc(svc.autoApplyAr)+'</div>' : '')
+        + (svc.externalStepAr ? '<div class="small muted" style="margin:6px 0">خطوة خارجية لازمة (مش تلقائية): '+esc(svc.externalStepAr)+'. تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا.</div>' : '')
+        + ((svc.envVars && svc.envVars.length) ? '<div class="small muted" style="margin:6px 0">أسماء متغيرات الخادم المرتبطة (أسماء بس، من غير قيم): <span dir="ltr">'+svc.envVars.map(function(v){ return esc(v); }).join(', ')+'</span></div>' : '')
         + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
         + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
         + (svc.lastTest ? '<div class="small" style="margin-top:10px">آخر اختبار: <b>'+(svc.lastTest.ok?'ناجح ✓':'مش ناجح ✗')+'</b> — '+esc(svc.lastTest.messageAr || '')+'</div>' : '<div class="small muted" style="margin-top:10px">لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.</div>')
@@ -11882,6 +11909,12 @@ function expansionCopyLink(serviceId){
   var svc = ((W4.expansionCenter && W4.expansionCenter.services) || []).filter(function(s){ return s.id === serviceId; })[0];
   if(!svc || !svc.currentLink) return;
   if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(svc.currentLink).then(function(){ toast('اتنسخ اللينك الشغال.'); });
+}
+function expansionFilter(q){
+  q = String(q || '').trim();
+  document.querySelectorAll('#expansion-center-owner-card details[id^="expansion-service-"]').forEach(function(el){
+    el.style.display = (!q || el.textContent.indexOf(q) !== -1) ? '' : 'none';
+  });
 }
 function adminDash(){
   /* D-12: إعادة إطلاق أي مزامنة عالقة (عدّادات «…») — بحد أقصى مرة كل 15 ثانية لكل مصدر */

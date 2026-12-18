@@ -204,5 +204,83 @@ describe('expansion center', () => {
     );
     expect(html).toContain("svc.id==='domain'?'open':''");
     expect(html).toContain("apiGet('/admin/expansion-center/status')");
+    expect(html).toContain('المواقع والخدمات — خانات التغيير');
+    expect(html).toContain('ابحث عن موقع أو خدمة');
+    expect(html).toContain('فتح لوحة المزود');
+    expect(html).toContain('بدائل ممكنة:');
+    expect(html).toContain('expansionFilter');
+    expect(html).toContain('بيتضبط تلقائيًا من الخانة:');
+    expect(html).toContain('خطوة خارجية لازمة (مش تلقائية):');
+    expect(html).toContain('dn_api_base_override');
+    expect(html).toContain('expansionMapsBase');
+    expect(html).toContain('window.__expansionLinks = ps.expansionLinks');
+  });
+  it('covers domain/host/mirror and every external site with email+mobile fields', async () => {
+    const { svc } = makeSvc();
+    const st = await svc.getStatus(owner);
+    expect(st.services.length).toBeGreaterThanOrEqual(22);
+    for (const id of [
+      'domain',
+      'frontend',
+      'frontend_mirror',
+      'backend',
+      'database',
+      'offsite_backup',
+      'monitoring',
+      'redis_cache',
+      'ci_tests',
+      'translation',
+    ]) {
+      expect(service(st, id)).toBeTruthy();
+    }
+    for (const s of st.services) {
+      expect(s.categoryAr).not.toBe('');
+      expect(s.alternativesAr.length).toBeGreaterThan(0);
+      const keys = s.fields.map((f) => f.key);
+      expect(keys).toContain('accountEmail');
+      expect(keys).toContain('accountMobile');
+      expect(keys).toContain('provider');
+      expect(s.autoApplyAr).not.toBe('');
+      expect(s.externalStepAr).not.toBe('');
+    }
+    expect(service(st, 'offsite_backup').currentProvider).toContain(
+      'Backblaze B2',
+    );
+    expect(service(st, 'offsite_backup').envVars).toContain(
+      'BACKUP_OFFSITE_BUCKET',
+    );
+  });
+  it('account email/mobile saved owner-only, validated, never in audit', async () => {
+    const { svc, auditRows } = makeSvc();
+    const drafted = await svc.saveDraft(owner, {
+      serviceId: 'frontend_mirror',
+      provider: 'Cloudflare Pages',
+      link: 'https://diarb-negm.pages.dev',
+      accountEmail: 'owner@example.com',
+      accountMobile: '+201000000000',
+    });
+    expect(service(drafted, 'frontend_mirror').draft?.accountEmail).toBe(
+      'owner@example.com',
+    );
+    expect(service(drafted, 'frontend_mirror').draft?.accountMobile).toBe(
+      '+201000000000',
+    );
+    expect(JSON.stringify(auditRows)).not.toContain('owner@example.com');
+    await expect(
+      svc.saveDraft(owner, {
+        serviceId: 'frontend_mirror',
+        provider: 'X',
+        link: 'https://x.example.com',
+        accountEmail: 'not-an-email',
+      }),
+    ).rejects.toThrow();
+    await expect(
+      svc.saveDraft(owner, {
+        serviceId: 'frontend_mirror',
+        provider: 'X',
+        link: 'https://x.example.com',
+        accountMobile: 'abc',
+      }),
+    ).rejects.toThrow();
   });
 });

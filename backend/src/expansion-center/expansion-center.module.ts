@@ -64,6 +64,12 @@ export interface ExpansionServiceDef {
   testKind: 'link' | 'backend_health' | 'config';
   activationNoteAr: string;
   fields: ExpansionField[];
+  categoryAr?: string;
+  dashboardLink?: string | null;
+  alternativesAr?: string[];
+  envVars?: string[];
+  autoApplyAr?: string;
+  externalStepAr?: string;
 }
 const providerField = (helpAr: string): ExpansionField => ({
   key: 'provider',
@@ -517,12 +523,369 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
       ),
     ],
   },
+  {
+    id: 'offsite_backup',
+    titleAr: 'النسخ الخارجي المشفر',
+    purposeAr: 'نسخة مشفرة بره السيرفر للرجوع وقت الطوارئ',
+    currentProvider: 'Backblaze B2 — Europe Central (eu-central-003)',
+    currentLink: 'https://secure.backblaze.com/b2_buckets.htm',
+    status: 'standby',
+    critical: false,
+    freezeAllowed: true,
+    testKind: 'config',
+    activationNoteAr:
+      'التفعيل يجهز وجهة النسخ الخارجية؛ لا تعتبر كاملة إلا بعد أول نسخة توصل فعلًا واسترجاع تجريبي ناجح. مفتاح التشفير نفسه لا يظهر هنا أبدًا.',
+    fields: [
+      providerField('اكتب مزود النسخ الخارجي الجديد، مثال Backblaze B2.'),
+      linkField(
+        'رابط خدمة النسخ — مطلوب',
+        'الصق رابط endpoint من لوحة المزود ويبدأ بـ https.',
+      ),
+      accountField(
+        'اسم الحاوية Bucket والمنطقة — اختياري',
+        'اكتب اسم الحاوية والمنطقة زي ما ظهروا في لوحة المزود.',
+      ),
+      secretField(
+        'مفتاح النسخ الخارجي السري — مطلوب',
+        'انسخه من لوحة المزود بمفتاح مقيد بالحاوية بس. هيتحفظ مشفر ومش هيظهر تاني.',
+        true,
+      ),
+    ],
+  },
+  {
+    id: 'monitoring',
+    titleAr: 'المراقبة والتنبيهات',
+    purposeAr: 'فحص إن التطبيق شغال وتنبيه عند الوقوع',
+    currentProvider: 'GitHub Actions — فحص كل 30 دقيقة',
+    currentLink: 'https://github.com/ahmed99220022-create/diarb-negm/actions',
+    status: 'active',
+    critical: false,
+    freezeAllowed: true,
+    testKind: 'link',
+    activationNoteAr:
+      'التفعيل يثبت رابط المراقبة الجديد بعد نجاح فتحه؛ وصول تنبيه الفشل بالإيميل لازم يتجرب لوحده.',
+    fields: [
+      providerField('اكتب مزود المراقبة الجديد.'),
+      linkField(
+        'رابط لوحة المراقبة — مطلوب',
+        'الصق رابط لوحة المراقبة ويبدأ بـ https.',
+      ),
+      secretField(
+        'مفتاح المراقبة السري — اختياري',
+        'الصقه بس لو المزود طلبه؛ هيتحفظ مشفر ومش هيظهر تاني.',
+      ),
+    ],
+  },
+  {
+    id: 'redis_cache',
+    titleAr: 'الكاش والطوابير Redis',
+    purposeAr: 'تسريع التكرار وتوزيع الشغل عند كبر عدد المستخدمين',
+    currentProvider: 'مقفول — كاش داخل الخادم بس',
+    currentLink: null,
+    status: 'off',
+    critical: false,
+    freezeAllowed: true,
+    testKind: 'config',
+    activationNoteAr:
+      'التفعيل يجهز Redis؛ تشغيله الفعلي يحتاج ضبط متغيرات الخادم واختبار تعدد النسخ قبل الاعتماد عليه.',
+    fields: [
+      providerField('اكتب مزود Redis الجديد.'),
+      secretField(
+        'رابط اتصال Redis السري — مطلوب',
+        'انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.',
+        true,
+      ),
+    ],
+  },
+  {
+    id: 'ci_tests',
+    titleAr: 'الاختبارات والنشر الآلي CI',
+    purposeAr: 'تشغيل الاختبارات التقيلة قبل أي نشر',
+    currentProvider: 'GitHub Actions وCircleCI',
+    currentLink: 'https://github.com/ahmed99220022-create/diarb-negm/actions',
+    status: 'active',
+    critical: false,
+    freezeAllowed: true,
+    testKind: 'link',
+    activationNoteAr:
+      'التفعيل يثبت رابط الاختبارات الجديد بعد نجاح فتحه؛ نقل خطوات الاختبار نفسه يتم في مستودع الكود.',
+    fields: [
+      providerField('اكتب مزود الاختبارات الجديد.'),
+      linkField(
+        'رابط لوحة الاختبارات — مطلوب',
+        'الصق رابط لوحة CI ويبدأ بـ https.',
+      ),
+    ],
+  },
+  {
+    id: 'translation',
+    titleAr: 'الترجمة عربي/إنجليزي',
+    purposeAr: 'ترجمة المنتجات والخدمات حسب لغة الشاشة',
+    currentProvider: 'ترجمة داخل التطبيق مع قاموس محلي',
+    currentLink: null,
+    status: 'active',
+    critical: false,
+    freezeAllowed: true,
+    testKind: 'config',
+    activationNoteAr:
+      'التفعيل يجهز مزود ترجمة جديد؛ الأصل يفضل محفوظ، ولو الترجمة فشلت يظهر الأصل مع توضيح لغته.',
+    fields: [
+      providerField('اكتب مزود الترجمة الجديد.'),
+      linkField(
+        'رابط خدمة الترجمة — اختياري',
+        'الصق رابط API لو المزود له رابط خاص.',
+        false,
+      ),
+      secretField(
+        'مفتاح الترجمة السري — اختياري',
+        'الصقه بس لو المزود طلبه؛ هيتحفظ مشفر ومش هيظهر تاني.',
+      ),
+    ],
+  },
+];
+
+// بيانات توضيحية لكل موقع/خدمة: التصنيف ولوحة المزود والبدائل وأسماء
+// متغيرات الخادم بس — أسماء من غير أي قيم أو أسرار.
+export const EXPANSION_SERVICE_META: Record<
+  string,
+  {
+    categoryAr: string;
+    dashboardLink: string | null;
+    alternativesAr: string[];
+    envVars: string[];
+    autoApplyAr: string;
+    externalStepAr: string;
+  }
+> = {
+  domain: {
+    categoryAr: 'العنوان والدومين',
+    dashboardLink: 'https://nic.eu.org',
+    alternativesAr: [
+      'EU.org المجاني (منتظر)',
+      'Cloudflare Registrar',
+      'Namecheap',
+    ],
+    envVars: [],
+    autoApplyAr: 'روابط المشاركة والعنوان الأساسي داخل التطبيق تتحدث من الخانة',
+    externalStepAr:
+      'ربط DNS وشهادة HTTPS عند مزود الدومين — خطوة خارجية لا تتم من هنا',
+  },
+  frontend: {
+    categoryAr: 'الهوست والواجهة',
+    dashboardLink:
+      'https://github.com/ahmed99220022-create/diarb-negm/settings/pages',
+    alternativesAr: ['Cloudflare Pages', 'Surge', 'Netlify'],
+    envVars: [],
+    autoApplyAr: 'الرابط الشغال وروابط الرجوع في اللوحة تتحدث فور التفعيل',
+    externalStepAr:
+      'نشر ملفات الواجهة على الهوست الجديد نفسه — خطوة نشر خارجية',
+  },
+  frontend_mirror: {
+    categoryAr: 'الهوست والواجهة',
+    dashboardLink: 'https://dash.cloudflare.com',
+    alternativesAr: ['GitHub Pages', 'Surge', 'Netlify'],
+    envVars: [],
+    autoApplyAr: 'رابط المرآة في اللوحة والروابط العامة يتحدث فور التفعيل',
+    externalStepAr: 'نشر نسخة الواجهة على المرآة الجديدة — خطوة نشر خارجية',
+  },
+  backend: {
+    categoryAr: 'الهوست والخادم',
+    dashboardLink: 'https://railway.com/dashboard',
+    alternativesAr: ['Render', 'Koyeb', 'Fly.io'],
+    envVars: ['DATABASE_URL', 'JWT_SECRET', 'NODE_ENV'],
+    autoApplyAr:
+      'رابط الخادم الجديد يتحفظ ويتطبق على التطبيق من أول فتح جاي بعد نجاح فحص الصحة',
+    externalStepAr:
+      'تشغيل الخادم الجديد ومتغيراته عند المزود — خطوة خارجية قبل التفعيل',
+  },
+  database: {
+    categoryAr: 'قاعدة البيانات',
+    dashboardLink: 'https://supabase.com/dashboard',
+    alternativesAr: ['Aiven PostgreSQL', 'Neon', 'Railway PostgreSQL'],
+    envVars: ['DATABASE_URL'],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للنقل',
+    externalStepAr:
+      'نقل البيانات وضبط DATABASE_URL وإعادة تشغيل الخادم — خطوة خارجية مجدولة، لا تتم تلقائيًا',
+  },
+  database_fallback: {
+    categoryAr: 'قاعدة البيانات',
+    dashboardLink: 'https://console.aiven.io',
+    alternativesAr: ['Neon', 'Supabase', 'Railway PostgreSQL'],
+    envVars: ['DATABASE_URL'],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للنقل',
+    externalStepAr: 'نقل البيانات والتبديل الفعلي — خطوة خارجية مجدولة',
+  },
+  storage: {
+    categoryAr: 'التخزين والصور',
+    dashboardLink: 'https://supabase.com/dashboard',
+    alternativesAr: ['Backblaze B2', 'Cloudflare R2', 'داخل قاعدة البيانات'],
+    envVars: ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr: 'نسخ الصور القديمة وضبط متغيرات التخزين — خطوة خارجية',
+  },
+  email: {
+    categoryAr: 'التواصل',
+    dashboardLink: 'https://console.cloud.google.com',
+    alternativesAr: ['Brevo', 'Mailjet', 'SMTP أي مزود'],
+    envVars: [
+      'GMAIL_CLIENT_ID',
+      'GMAIL_CLIENT_SECRET',
+      'GMAIL_REFRESH_TOKEN',
+      'SMTP_HOST',
+    ],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr:
+      'ضبط متغيرات الإيميل على الخادم واختبار وصول حقيقي — خطوة خارجية',
+  },
+  push: {
+    categoryAr: 'التواصل',
+    dashboardLink: null,
+    alternativesAr: ['Firebase Cloud Messaging', 'OneSignal'],
+    envVars: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'],
+    autoApplyAr: 'التجميد يوقف الاعتماد على الخدمة في اللوحة',
+    externalStepAr: 'مفاتيح VAPID على الخادم واشتراكات الأجهزة — خطوة خارجية',
+  },
+  maps: {
+    categoryAr: 'الخرائط والموقع',
+    dashboardLink: 'https://www.google.com/maps',
+    alternativesAr: ['OpenStreetMap', 'Mapbox'],
+    envVars: [],
+    autoApplyAr: 'روابط الخرائط والاتجاهات في التطبيق تتحدث فور التفعيل',
+    externalStepAr: 'لا خطوة خارجية لو الرابط عام؛ مفتاح API لو المزود طلبه',
+  },
+  whatsapp: {
+    categoryAr: 'التواصل',
+    dashboardLink: 'https://business.facebook.com/wa/manage',
+    alternativesAr: ['Twilio WhatsApp', 'رسائل SMS'],
+    envVars: ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID'],
+    autoApplyAr: 'التجميد والحالة يظهران في اللوحة',
+    externalStepAr: 'ربط Meta وتشغيل الإرسال من خانة واتساب — خطوة خارجية',
+  },
+  card_payment: {
+    categoryAr: 'المدفوعات',
+    dashboardLink: null,
+    alternativesAr: ['Kashier', 'Paymob', 'بوابة مستضافة عامة'],
+    envVars: [],
+    autoApplyAr: 'تسجيل المزود والحالة في اللوحة',
+    externalStepAr:
+      'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة — خطوة خارجية عند البوابة',
+  },
+  ai: {
+    categoryAr: 'الذكاء الاصطناعي',
+    dashboardLink: null,
+    alternativesAr: ['Cloudflare Workers AI', 'Gemini', 'مزود صور آخر'],
+    envVars: [],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr: 'ضبط متغيرات المزود على الخادم — خطوة خارجية',
+  },
+  backup: {
+    categoryAr: 'النسخ والاسترجاع',
+    dashboardLink: null,
+    alternativesAr: ['نسخ خارجي مشفر', 'نسخ يدوي من اللوحة'],
+    envVars: ['PLATFORM_BACKUP_ENABLED', 'BACKUP_ENCRYPTION_REQUIRED'],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr: 'جدولة النسخ واختبار استرجاع فعلي — خطوة خارجية',
+  },
+  analytics: {
+    categoryAr: 'المراقبة والقياس',
+    dashboardLink: null,
+    alternativesAr: ['Plausible', 'Umami', 'Google Analytics'],
+    envVars: [],
+    autoApplyAr: 'الحالة والتجميد في اللوحة',
+    externalStepAr: 'ربط كود القياس عند المزود — خطوة خارجية',
+  },
+  sms: {
+    categoryAr: 'التواصل',
+    dashboardLink: null,
+    alternativesAr: ['Twilio', 'مزود SMS مصري', 'واتساب'],
+    envVars: [],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr: 'رصيد واسم مرسل معتمد عند المزود — خطوة خارجية',
+  },
+  code: {
+    categoryAr: 'الكود والنشر',
+    dashboardLink: 'https://github.com/ahmed99220022-create/diarb-negm',
+    alternativesAr: ['GitLab', 'Bitbucket'],
+    envVars: [],
+    autoApplyAr: 'رابط الكود في اللوحة يتحدث فور التفعيل',
+    externalStepAr: 'نقل المستودع نفسه عند مزود الكود — خطوة خارجية',
+  },
+  offsite_backup: {
+    categoryAr: 'النسخ والاسترجاع',
+    dashboardLink: 'https://secure.backblaze.com/b2_buckets.htm',
+    alternativesAr: ['Cloudflare R2', 'Supabase Storage', 'أي تخزين S3'],
+    envVars: [
+      'BACKUP_OFFSITE_ENABLED',
+      'BACKUP_OFFSITE_ENDPOINT',
+      'BACKUP_OFFSITE_BUCKET',
+      'BACKUP_OFFSITE_REGION',
+      'BACKUP_OFFSITE_ACCESS_KEY_ID',
+      'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+    ],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr:
+      'ضبط متغيرات النسخ على الخادم وجدولة الرفع وأول استرجاع تجريبي — خطوة خارجية',
+  },
+  monitoring: {
+    categoryAr: 'المراقبة والقياس',
+    dashboardLink: 'https://github.com/ahmed99220022-create/diarb-negm/actions',
+    alternativesAr: ['UptimeRobot', 'Better Stack', 'Healthchecks'],
+    envVars: [],
+    autoApplyAr: 'رابط المراقبة في اللوحة يتحدث فور التفعيل',
+    externalStepAr:
+      'إنشاء فحوصات المزود الجديد واختبار وصول تنبيه الفشل — خطوة خارجية',
+  },
+  redis_cache: {
+    categoryAr: 'الأداء والتوسع',
+    dashboardLink: null,
+    alternativesAr: ['Upstash Redis', 'Redis Cloud', 'كاش داخل الخادم'],
+    envVars: ['SCALE_REDIS_ENABLED', 'REDIS_URL'],
+    autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للربط',
+    externalStepAr:
+      'ضبط REDIS_URL وتفعيل SCALE_REDIS_ENABLED واختبار تعدد النسخ — خطوة خارجية',
+  },
+  ci_tests: {
+    categoryAr: 'الكود والنشر',
+    dashboardLink: 'https://github.com/ahmed99220022-create/diarb-negm/actions',
+    alternativesAr: ['CircleCI', 'GitHub Actions', 'تشغيل محلي'],
+    envVars: [],
+    autoApplyAr: 'رابط الاختبارات في اللوحة يتحدث فور التفعيل',
+    externalStepAr: 'نقل خطوات الاختبار للمزود الجديد — خطوة خارجية',
+  },
+  translation: {
+    categoryAr: 'اللغة والمحتوى',
+    dashboardLink: null,
+    alternativesAr: ['قاموس محلي', 'مزود ترجمة API', 'ترجمة يدوية'],
+    envVars: ['TRANSLATION_DISPLAY_POLICY'],
+    autoApplyAr: 'الحالة والبيانات في اللوحة، والأصل محفوظ دائمًا',
+    externalStepAr: 'ضبط متغيرات مزود الترجمة على الخادم — خطوة خارجية',
+  },
+};
+const ACCOUNT_FIELDS: ExpansionField[] = [
+  {
+    key: 'accountEmail',
+    labelAr: 'إيميل حساب الخدمة — اختياري',
+    helpAr:
+      'الإيميل المسجل به الحساب عند المزود. لتغييره: غيّره الأول من لوحة المزود (إعدادات الحساب)، وبعد تأكيد الإيميل الجديد اكتبه هنا واحفظ. لا تكتب كلمة السر هنا أبدًا.',
+    required: false,
+    type: 'text',
+  },
+  {
+    key: 'accountMobile',
+    labelAr: 'رقم موبايل حساب الخدمة — اختياري',
+    helpAr:
+      'رقم الموبايل المرتبط بالحساب عند المزود للتحقق والاسترداد. لتغييره: حدّثه الأول من لوحة المزود وأكد الكود اللي هيوصلك، وبعدها اكتب الرقم الجديد هنا واحفظ.',
+    required: false,
+    type: 'text',
+  },
 ];
 
 interface ExpansionConfig {
   provider: string;
   link: string | null;
   accountId: string | null;
+  accountEmail?: string | null;
+  accountMobile?: string | null;
   secretEncrypted: string | null;
   secretPresent: boolean;
   fingerprint: string;
@@ -551,6 +914,8 @@ export class ExpansionDraftDto {
   @IsOptional() @IsString() @MaxLength(160) provider?: string;
   @IsOptional() @IsString() @MaxLength(2048) link?: string;
   @IsOptional() @IsString() @MaxLength(512) accountId?: string;
+  @IsOptional() @IsString() @MaxLength(254) accountEmail?: string;
+  @IsOptional() @IsString() @MaxLength(32) accountMobile?: string;
   @IsOptional() @IsString() @MaxLength(4096) secret?: string;
 }
 export class ExpansionActionDto {
@@ -651,6 +1016,8 @@ function publicConfig(cfg?: ExpansionConfig | null) {
     provider: cfg.provider,
     link: cfg.link,
     accountId: cfg.accountId,
+    accountEmail: cfg.accountEmail ?? null,
+    accountMobile: cfg.accountMobile ?? null,
     secretPresent: cfg.secretPresent,
     fingerprint: cfg.fingerprint,
     savedAt: cfg.savedAt,
@@ -747,7 +1114,13 @@ export class ExpansionCenterService {
       critical: def.critical,
       freezeAllowed: def.freezeAllowed,
       activationNoteAr: def.activationNoteAr,
-      fields: def.fields,
+      categoryAr: EXPANSION_SERVICE_META[def.id]?.categoryAr ?? 'خدمة خارجية',
+      dashboardLink: EXPANSION_SERVICE_META[def.id]?.dashboardLink ?? null,
+      alternativesAr: EXPANSION_SERVICE_META[def.id]?.alternativesAr ?? [],
+      envVars: EXPANSION_SERVICE_META[def.id]?.envVars ?? [],
+      autoApplyAr: EXPANSION_SERVICE_META[def.id]?.autoApplyAr ?? '',
+      externalStepAr: EXPANSION_SERVICE_META[def.id]?.externalStepAr ?? '',
+      fields: [...ACCOUNT_FIELDS, ...def.fields],
       active: publicConfig(active),
       previous: publicConfig(state.previous),
       draft: publicConfig(state.draft),
@@ -781,6 +1154,20 @@ export class ExpansionCenterService {
       throw new BadRequestException('اكتب اسم المزود الجديد جنب خانته');
     const link = normalizeLink(clean(dto.link), def.id);
     const accountId = clean(dto.accountId, 512);
+    const accountEmail =
+      clean(dto.accountEmail, 254) ?? existing?.accountEmail ?? null;
+    if (accountEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accountEmail))
+      throw new BadRequestException(
+        'إيميل حساب الخدمة شكله مش مظبوط — راجعه واحفظ تاني',
+      );
+    const accountMobile =
+      clean(dto.accountMobile, 32)?.replace(/[\s-]/g, '') ??
+      existing?.accountMobile ??
+      null;
+    if (accountMobile && !/^\+?[0-9]{8,15}$/.test(accountMobile))
+      throw new BadRequestException(
+        'رقم موبايل حساب الخدمة شكله مش مظبوط — اكتبه بأرقام بس مع كود الدولة لو بره مصر',
+      );
     const secret = clean(dto.secret, 4096);
     for (const field of def.fields) {
       if (!field.required) continue;
@@ -794,6 +1181,8 @@ export class ExpansionCenterService {
       provider,
       link,
       accountId,
+      accountEmail,
+      accountMobile,
       secretEncrypted: secret
         ? encryptSecret(secret)
         : (existing?.secretEncrypted ?? null),
