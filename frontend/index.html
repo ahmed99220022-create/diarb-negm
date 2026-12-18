@@ -5500,7 +5500,7 @@ function navHash(){
 }
 function dnScreenTabs(kind){
   if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
-  if(kind === 'admin') return ['dash','wallet','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
+  if(kind === 'admin') return ['dash','wallet','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','servers','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
   if(kind === 'mine') return ['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx','loyalty','addresses','baskets','apps','ads','tickets','newticket','help','join','profile','settings'];
   return [];
 }
@@ -11353,6 +11353,7 @@ function renderAdmin(){
     + atb('tasks','المهام الداخلية ('+(S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length+' نشطة)')
     + atb('settings','إعدادات المنصة')
     + atb('hosting','الاستضافة والرصيد')
+    + atb('servers','سيرفرات التحكم في التطبيق')
     + atb('comm','العمولات')
     + atb('log','سجل العمليات')
     + atb('loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)'))
@@ -11388,6 +11389,7 @@ function renderAdmin(){
   else if(adminTab==='sessionpolicy') h += adminSessionPolicy();
   else if(adminTab==='ownerprofile') h += adminOwnerProfile();
   else if(adminTab==='hosting') h += adminHosting();
+  else if(adminTab==='servers') h += adminServersControl();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
   else if(adminTab==='budget-planning') h += adminBudgetPlanning();
@@ -11407,7 +11409,68 @@ function adminSettings(){
     + '</div>'
     + '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>شروط العربون الثابتة المعلنة للمستخدم قبل الدفع: يُخصم من الفاتورة عند الحضور، يُسترد عند الإلغاء قبل 24 ساعة، ولا يُسترد عند عدم الحضور. الدفع <b>مباشر لصاحب النشاط</b> ببيانات دفعه المسجلة — بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني بس (لا نقدي).</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveSettings()">حفظ إعدادات المنصة</button></div></section>';
-  /* R35 (S12-D-02): the local city form is GONE — it mutated S.zones
+  /* سيرفرات التحكم في التطبيق — صفحة مستقلة للمالك بس (أحمد
+   2026-12-18): خانات كل المواقع والخدمات لوحدها، الضغط عليها
+   من قائمة اللوحة يفتحها صفحة لوحدها لهم. */
+function adminServersControl(){
+  var h = '';
+  /* مركز تحكم التوسع — مالك المنصة بس: كل خدمة جنبها المستخدم
+     دلوقتي واللينك الشغال وخانات البديل والمطلوب، واختبار وتفعيل
+     ونقل وتجميد ورجوع للسابق. كتابة بديل لا تغيّر الشغال. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner()){
+    if(typeof W4 !== 'undefined' && W4 && !W4.expansionCenter && !W4._expansionLoading && typeof apiGet === 'function'){
+      W4._expansionLoading = true;
+      apiGet('/admin/expansion-center/status').then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
+    }
+    var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
+    h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">سيرفرات التحكم في التطبيق <span class="demo-badge">للمالك بس</span></h3>'
+      + '<p class="small muted" style="margin:0 0 12px">الدومين والهوست والمراية وكل المواقع والخدمات في مكان واحد. كل خانة فيها المزود الحالي واللينك الشغال ولوحة المزود والبدائل وإيميل ورقم موبايل الحساب. اكتب البديل، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس. الأسرار بتتحفظ مشفرة ومش بتظهر تاني، وكلمات السر لا تُكتب هنا أبدًا.</p>';
+    h += '<div class="field" style="margin:0 0 4px"><label for="ec-search">ابحث عن موقع أو خدمة</label><input id="ec-search" type="search" placeholder="مثال: دومين، هوست، مراية، نسخ، إيميل" oninput="expansionFilter(this.value)" /></div>';
+    if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
+    else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
+    else h += (__ec.services || []).map(function(svc){
+      var draft = svc.draft || {};
+      var fields = (svc.fields || []).map(function(f){
+        var id = 'ec-' + svc.id + '-' + f.key;
+        var val = f.secret ? '' : (draft[f.key] || '');
+        var ph = f.secret && draft.secretPresent ? 'محفوظ ومشفّر — سيبه فاضي لو مش هتغيّره' : 'اكتب المطلوب هنا';
+        return '<div class="field"><label for="'+id+'">'+esc(f.labelAr)+'</label>'
+          + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
+          + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
+      }).join('');
+      var currentLink = svc.currentLink
+        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
+        : 'رابط داخلي سري — مش بيظهر';
+      return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
+        + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
+        + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
+        + '<div class="small" style="margin:6px 0">المستخدم دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
+        + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
+        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(svc.dashboardLink ? ' — <a href="'+esc(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
+        + ((svc.alternativesAr && svc.alternativesAr.length) ? '<div class="small muted" style="margin:6px 0">بدائل ممكنة: '+svc.alternativesAr.map(function(a){ return esc(a); }).join('، ')+'</div>' : '')
+        + (svc.autoApplyAr ? '<div class="small" style="margin:6px 0">بيتضبط تلقائيًا من الخانة: '+esc(svc.autoApplyAr)+'</div>' : '')
+        + (svc.externalStepAr ? '<div class="small muted" style="margin:6px 0">خطوة خارجية لازمة (مش تلقائية): '+esc(svc.externalStepAr)+'. تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا.</div>' : '')
+        + ((svc.envVars && svc.envVars.length) ? '<div class="small muted" style="margin:6px 0">أسماء متغيرات الخادم المرتبطة (أسماء بس، من غير قيم): <span dir="ltr">'+svc.envVars.map(function(v){ return esc(v); }).join(', ')+'</span></div>' : '')
+        + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
+        + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
+        + (svc.lastTest ? '<div class="small" style="margin-top:10px">آخر اختبار: <b>'+(svc.lastTest.ok?'ناجح ✓':'مش ناجح ✗')+'</b> — '+esc(svc.lastTest.messageAr || '')+'</div>' : '<div class="small muted" style="margin-top:10px">لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.</div>')
+        + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
+        + '<button class="btn" onclick="expansionSave(\''+svc.id+'\')">حفظ البديل</button>'
+        + '<button class="btn" onclick="expansionTest(\''+svc.id+'\')">اختبار البديل</button>'
+        + '<button class="btn btn-green" onclick="expansionActivate(\''+svc.id+'\')"'+(svc.canActivate?'':' disabled aria-disabled="true" title="لازم اختبار البديل ينجح الأول"')+'>تفعيل ونقل</button>'
+        + (svc.freezeAllowed
+            ? '<button class="btn" onclick="expansionFreeze(\''+svc.id+'\','+(svc.status==='frozen'?'false':'true')+')">'+(svc.status==='frozen'?'فك التجميد':'تجميد')+'</button>'
+            : '<span class="small muted">خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش</span>')
+        + (svc.previous ? '<button class="btn" onclick="expansionRollback(\''+svc.id+'\')">رجوع للسابق</button>' : '<button class="btn" disabled aria-disabled="true" title="لسه مفيش سابق محفوظ — فعّل بديل الأول والشغال الحالي هيتحفظ للرجوع">رجوع للسابق</button>')
+        + '</div>'
+        + '<div class="small muted" style="margin-top:8px">'+esc(svc.activationNoteAr)+'</div>'
+        + '</details>';
+    }).join('');
+    h += '</section>';
+  }
+  return h;
+}
+/* R35 (S12-D-02): the local city form is GONE — it mutated S.zones
      in memory only and its toast lied ("تم حفظ إعدادات المدينة").
      The ONE city form is the server-backed section the W4 override
      appends below (w4-city-* inputs → POST /admin/config). */
@@ -11551,60 +11614,6 @@ function adminSettings(){
       + '<div class="small muted" id="cg-test-note" style="margin-top:8px'+(__cgMode==='live'?';display:none':'')+'">انت في الوضع التجريبي (Test): تقدر تحفظ وتختبر الاتصال، لكن زر «تفعيل الآن» مقفول ومش هيظهر الدفع بالبطاقة لحد. عشان تفعّل بجد بدّل للوضع الحقيقي (Live) والصق المفاتيح الحقيقية.</div>'
       + (__cgCheck ? '<div style="margin-top:12px"><b class="small">جاهزية البوابة:</b>'+__cgCheck+'</div>' : '')
       + '</section>';
-  }
-  /* مركز تحكم التوسع — مالك المنصة بس: كل خدمة جنبها المستخدم
-     دلوقتي واللينك الشغال وخانات البديل والمطلوب، واختبار وتفعيل
-     ونقل وتجميد ورجوع للسابق. كتابة بديل لا تغيّر الشغال. */
-  if(typeof w4IsOwner === 'function' && w4IsOwner()){
-    if(typeof W4 !== 'undefined' && W4 && !W4.expansionCenter && !W4._expansionLoading && typeof apiGet === 'function'){
-      W4._expansionLoading = true;
-      apiGet('/admin/expansion-center/status').then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
-    }
-    var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
-    h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">المواقع والخدمات — خانات التغيير <span class="demo-badge">للمالك بس</span></h3>'
-      + '<p class="small muted" style="margin:0 0 12px">الدومين والهوست والمراية وكل المواقع والخدمات في مكان واحد. كل خانة فيها المزود الحالي واللينك الشغال ولوحة المزود والبدائل وإيميل ورقم موبايل الحساب. اكتب البديل، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس. الأسرار بتتحفظ مشفرة ومش بتظهر تاني، وكلمات السر لا تُكتب هنا أبدًا.</p>';
-    h += '<div class="field" style="margin:0 0 4px"><label for="ec-search">ابحث عن موقع أو خدمة</label><input id="ec-search" type="search" placeholder="مثال: دومين، هوست، مراية، نسخ، إيميل" oninput="expansionFilter(this.value)" /></div>';
-    if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
-    else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
-    else h += (__ec.services || []).map(function(svc){
-      var draft = svc.draft || {};
-      var fields = (svc.fields || []).map(function(f){
-        var id = 'ec-' + svc.id + '-' + f.key;
-        var val = f.secret ? '' : (draft[f.key] || '');
-        var ph = f.secret && draft.secretPresent ? 'محفوظ ومشفّر — سيبه فاضي لو مش هتغيّره' : 'اكتب المطلوب هنا';
-        return '<div class="field"><label for="'+id+'">'+esc(f.labelAr)+'</label>'
-          + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
-          + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
-      }).join('');
-      var currentLink = svc.currentLink
-        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
-        : 'رابط داخلي سري — مش بيظهر';
-      return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
-        + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
-        + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
-        + '<div class="small" style="margin:6px 0">المستخدم دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
-        + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
-        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(svc.dashboardLink ? ' — <a href="'+esc(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
-        + ((svc.alternativesAr && svc.alternativesAr.length) ? '<div class="small muted" style="margin:6px 0">بدائل ممكنة: '+svc.alternativesAr.map(function(a){ return esc(a); }).join('، ')+'</div>' : '')
-        + (svc.autoApplyAr ? '<div class="small" style="margin:6px 0">بيتضبط تلقائيًا من الخانة: '+esc(svc.autoApplyAr)+'</div>' : '')
-        + (svc.externalStepAr ? '<div class="small muted" style="margin:6px 0">خطوة خارجية لازمة (مش تلقائية): '+esc(svc.externalStepAr)+'. تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا.</div>' : '')
-        + ((svc.envVars && svc.envVars.length) ? '<div class="small muted" style="margin:6px 0">أسماء متغيرات الخادم المرتبطة (أسماء بس، من غير قيم): <span dir="ltr">'+svc.envVars.map(function(v){ return esc(v); }).join(', ')+'</span></div>' : '')
-        + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
-        + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
-        + (svc.lastTest ? '<div class="small" style="margin-top:10px">آخر اختبار: <b>'+(svc.lastTest.ok?'ناجح ✓':'مش ناجح ✗')+'</b> — '+esc(svc.lastTest.messageAr || '')+'</div>' : '<div class="small muted" style="margin-top:10px">لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.</div>')
-        + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
-        + '<button class="btn" onclick="expansionSave(\''+svc.id+'\')">حفظ البديل</button>'
-        + '<button class="btn" onclick="expansionTest(\''+svc.id+'\')">اختبار البديل</button>'
-        + '<button class="btn btn-green" onclick="expansionActivate(\''+svc.id+'\')"'+(svc.canActivate?'':' disabled aria-disabled="true" title="لازم اختبار البديل ينجح الأول"')+'>تفعيل ونقل</button>'
-        + (svc.freezeAllowed
-            ? '<button class="btn" onclick="expansionFreeze(\''+svc.id+'\','+(svc.status==='frozen'?'false':'true')+')">'+(svc.status==='frozen'?'فك التجميد':'تجميد')+'</button>'
-            : '<span class="small muted">خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش</span>')
-        + (svc.previous ? '<button class="btn" onclick="expansionRollback(\''+svc.id+'\')">رجوع للسابق</button>' : '<button class="btn" disabled aria-disabled="true" title="لسه مفيش سابق محفوظ — فعّل بديل الأول والشغال الحالي هيتحفظ للرجوع">رجوع للسابق</button>')
-        + '</div>'
-        + '<div class="small muted" style="margin-top:8px">'+esc(svc.activationNoteAr)+'</div>'
-        + '</details>';
-    }).join('');
-    h += '</section>';
   }
   return h;
 }
@@ -21935,7 +21944,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', wallet:'wallet', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__', broadcast:'__owner__', sessionpolicy:'__owner__', ownerprofile:'__owner__'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', wallet:'wallet', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', servers:'__owner__', 'receipt-review':'__owner__', broadcast:'__owner__', sessionpolicy:'__owner__', ownerprofile:'__owner__'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -28180,7 +28189,7 @@ function renderAdmin(){
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['wallet','محفظة الاستردادات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount((S.listings||[]).filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
-    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['broadcast','إعلان عام — إشعار للكل'],['sessionpolicy','سياسة الجلسات'],['ownerprofile','حسابي — ملف المالك'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
+    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['broadcast','إعلان عام — إشعار للكل'],['sessionpolicy','سياسة الجلسات'],['ownerprofile','حسابي — ملف المالك'],['hosting','الاستضافة والرصيد'],['servers','سيرفرات التحكم في التطبيق'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
     var inner = '';
@@ -28245,6 +28254,7 @@ function renderAdmin(){
   else if(adminTab==='sessionpolicy') h += adminSessionPolicy();
   else if(adminTab==='ownerprofile') h += adminOwnerProfile();
   else if(adminTab==='hosting') h += adminHosting();
+  else if(adminTab==='servers') h += adminServersControl();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
   else if(adminTab==='budget-planning') h += adminBudgetPlanning();
@@ -63304,7 +63314,7 @@ var DICT = {
 'الطلبات والحجوزات':'Orders & bookings','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء':'Manage jobs, service requests, viewings & doctors',
 'الفريق والإعدادات':'Team & settings','منح الصلاحيات وتغيير النشاط':'Grant permissions & change business',
 'إعدادات المنصة':'Platform settings','إعلان عام — إشعار للكل':'General announcement — notify everyone',
-'سياسة الجلسات':'Session policy','حسابي — ملف المالك':'My account — owner profile','الاستضافة والرصيد':'Hosting & balance',
+'سياسة الجلسات':'Session policy','حسابي — ملف المالك':'My account — owner profile','الاستضافة والرصيد':'Hosting & balance','سيرفرات التحكم في التطبيق':'App control servers',
 'النقاط والمكافآت (مخفية)':'Points & rewards (hidden)','سجل العمليات':'Operations log','قسم اللوحة':'Panel section',
 'آخر تحديث:':'Last updated:','مسح التاريخ — عرض الكل':'Clear dates — show all',
 'مع تحديد تاريخ، تُعرض بس الطلبات والحجوزات ذات التاريخ ضمن النطاق، والمستخدمون المسجَّلون ضمن النطاق.':'With dates set, only orders and bookings dated within the range, and users registered within it, are shown.',

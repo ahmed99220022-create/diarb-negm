@@ -204,7 +204,21 @@ describe('expansion center', () => {
     );
     expect(html).toContain("svc.id==='domain'?'open':''");
     expect(html).toContain("apiGet('/admin/expansion-center/status')");
-    expect(html).toContain('المواقع والخدمات — خانات التغيير');
+    expect(html).toContain('سيرفرات التحكم في التطبيق');
+    // صفحة مستقلة لوحدها (أحمد 2026-12-18): تبويب خاص يفتحها لوحدها،
+    // للمالك بس، ومش جزء من صفحة إعدادات المنصة.
+    expect(html).toContain('function adminServersControl()');
+    expect(html).toContain("['servers','سيرفرات التحكم في التطبيق']");
+    expect(html).toContain(
+      "else if(adminTab==='servers') h += adminServersControl();",
+    );
+    expect(html).toContain("servers:'__owner__'");
+    expect(html).toContain("'settings','backup','hosting','servers','comm'");
+    const settingsFn = html.slice(
+      html.indexOf('function adminSettings()'),
+      html.indexOf('function adminServersControl()'),
+    );
+    expect(settingsFn).not.toContain('expansion-center-owner-card');
     expect(html).toContain('ابحث عن موقع أو خدمة');
     expect(html).toContain('فتح لوحة المزود');
     expect(html).toContain('بدائل ممكنة:');
