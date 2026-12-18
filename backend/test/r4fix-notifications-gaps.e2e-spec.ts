@@ -4,6 +4,66 @@
 // payments.view (تصعيد العمولة للمفوَّض/المالك بس — بند 22 غير محسوم). دلتا معرّفات بالضبط لكل مراقب.
 // HTTP حقيقي على $API_BASE بقاعدة مزروعة طازجة (نفس نمط r4fix).
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  delEmp: number;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  full: number;
+  groupOrderIds: string[];
+  handoverPending: boolean;
+  id: string;
+  items: ApiRow[];
+  length: number;
+  name: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  payEmp: number;
+  phone: string;
+  product: ApiRow;
+  reviewEmp: number;
+  slug: string;
+  status: string;
+  statusEmp: number;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  totalPrice: number;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  victim: number;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -21,8 +81,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -32,9 +92,9 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
-async function freshCustomer(name: string) {
+async function freshCustomer(name: string): Promise<ApiRow> {
   name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, {
@@ -49,25 +109,25 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
-  };
+  } as ApiRow;
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return asRows(Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []));
 }
-async function snap(people: Record<string, any>) {
+async function snap(people: Record<string, ApiRow>) {
   const out: Record<string, Set<string>> = {};
   for (const [k, p] of Object.entries(people))
     out[k] = new Set((await bell(p.token)).map((n) => n.id));
   return out;
 }
 async function delta(
-  people: Record<string, any>,
+  people: Record<string, ApiRow>,
   before: Record<string, Set<string>>,
 ) {
   const counts: Record<string, number> = {};
@@ -84,34 +144,34 @@ const datePlus = (days: number) =>
 
 describe('r4fix notifications gaps D411-D419', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let vendorOwner: any;
-  let vendor: any;
-  let product: any;
-  let eduOwner: any;
-  let eduVendor: any;
-  let eduProduct: any;
-  let companyOwner: any;
-  let companyVendor: any;
-  let customer: any;
-  let full: any;
-  let statusEmp: any;
-  let delEmp: any;
-  let payEmp: any;
-  let refundEmp: any;
-  let bookPayEmp: any;
-  let reviewEmp: any;
-  let courierUser: any;
+  const cats: Record<string, string> = {};
+  let vendorOwner: ApiRow;
+  let vendor: ApiRow;
+  let product: ApiRow;
+  let eduOwner: ApiRow;
+  let eduVendor: ApiRow;
+  let eduProduct: ApiRow;
+  let companyOwner: ApiRow;
+  let companyVendor: ApiRow;
+  let customer: ApiRow;
+  let full: ApiRow;
+  let statusEmp: ApiRow;
+  let delEmp: ApiRow;
+  let payEmp: ApiRow;
+  let refundEmp: ApiRow;
+  let bookPayEmp: ApiRow;
+  let reviewEmp: ApiRow;
+  let courierUser: ApiRow;
   let courierId = '';
-  let courier2User: any;
+  let courier2User: ApiRow;
   let courier2Id = '';
 
   async function makeVendor(
-    owner: any,
+    owner: ApiRow,
     slug: string,
     name: string,
     withProduct = true,
-  ) {
+  ): Promise<ApiRow> {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -135,7 +195,7 @@ describe('r4fix notifications gaps D411-D419', () => {
       commissionPercent: 0,
     });
     expect([200, 201]).toContain(ap.status);
-    let prod: any = null;
+    let prod: ApiRow | undefined;
     if (withProduct) {
       const p = await req(
         'POST',
@@ -153,12 +213,12 @@ describe('r4fix notifications gaps D411-D419', () => {
       expect([200, 201]).toContain(p.status);
       prod = p.body;
     }
-    return { vendor: join.body, product: prod };
+    return { vendor: join.body, product: prod as ApiRow } as ApiRow;
   }
   async function inviteAndAccept(
-    owner: any,
+    owner: ApiRow,
     vendorId: string,
-    emp: any,
+    emp: ApiRow,
     permissions: string[],
   ) {
     const inv = await req(
@@ -222,7 +282,7 @@ describe('r4fix notifications gaps D411-D419', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     vendorOwner = await freshCustomer('صاحب نشاط فجوات إشعارات اختبار');
     ({ vendor, product } = await makeVendor(
       vendorOwner,
@@ -282,7 +342,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     // إعادة الإسناد له 400 «المندوب رفض مهمة التوصيل دي»)، فإعادة
     // الإسناد في D412/D413 تروح لمندوب الشركة الثاني. عيب إعداد
     // لا كود؛ مصفوفات الشركة/الفريق كما هي بالضبط.
-    async function addCompanyCourier(user: any) {
+    async function addCompanyCourier(user: ApiRow) {
       const inv = await req(
         'POST',
         `/vendors/${companyVendor.id}/delivery-company/couriers`,
@@ -314,7 +374,7 @@ describe('r4fix notifications gaps D411-D419', () => {
         availability: 'available',
       });
       expect([200, 201]).toContain(av.status);
-      return id as string;
+      return id;
     }
     courierUser = await freshCustomer('مندوب شركة فجوات إشعارات اختبار');
     courierId = await addCompanyCourier(courierUser);
@@ -424,7 +484,9 @@ describe('r4fix notifications gaps D411-D419', () => {
     const o = await prepaidOrder();
     await confirmPrepaid(o.id, vendorOwner.token);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((t) => t.orderId === o.id);
+    const task = mustRow(
+      asRows(asRows(pool.body)).find((t) => t.orderId === o.id),
+    );
     expect(task).toBeTruthy();
     const asg = await req(
       'POST',
@@ -450,9 +512,9 @@ describe('r4fix notifications gaps D411-D419', () => {
     );
     expect([200, 201]).toContain(rj.status);
     let d = await delta(people, before);
-    expect(d.counts.company).toBe(1);
+    expect(Number(d.counts.company)).toBe(1);
     expect(d.counts.delEmp).toBe(1);
-    expect(d.counts.courier).toBe(0);
+    expect(Number(d.counts.courier)).toBe(0);
 
     // إعادة إسناد لمندوب الشركة الثاني (الرافض لا تُعاد عليه
     // المهمة قصدًا — R35 S10-D2) وقبول ثم picked_up/on_way.
@@ -489,9 +551,9 @@ describe('r4fix notifications gaps D411-D419', () => {
       );
       expect([200, 201]).toContain(st.status);
       d = await delta(people, before);
-      expect(d.counts.company).toBe(1);
+      expect(Number(d.counts.company)).toBe(1);
       expect(d.counts.delEmp).toBe(1);
-      expect(d.counts.courier).toBe(0);
+      expect(Number(d.counts.courier)).toBe(0);
     }
 
     // دلتا مراجعة D413: الوصول (طلب تأكيد بالكود) ثم اكتمال
@@ -517,7 +579,9 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d.titles.company).toEqual(['المندوب وصل للعميل']);
 
     const mine = await req('GET', '/deliveries/my-orders', customer.token);
-    const myD = (mine.body as any[]).find((x) => x.id === task.id);
+    const myD = mustRow(
+      asRows(asRows(mine.body)).find((x) => x.id === task.id),
+    );
     expect(myD?.deliveryCodeSet).toBe(true);
     before = await snap(people);
     const confCode = await req(
@@ -581,8 +645,8 @@ describe('r4fix notifications gaps D411-D419', () => {
     );
     expect([200, 201]).toContain(mp.status);
     const d = await delta(people, before);
-    expect(d.counts.bookPayEmp).toBe(1);
-    expect(d.counts.owner).toBe(1);
+    expect(Number(d.counts.bookPayEmp)).toBe(1);
+    expect(Number(d.counts.owner)).toBe(1);
 
     // التقييم مشروط بمعاملة مكتملة مع النشاط (طلب مسلَّم) — طلب
     // D412/D413 المسلَّم فوق هو الشرط؛ من غيره 403 قصدًا
@@ -607,7 +671,9 @@ describe('r4fix notifications gaps D411-D419', () => {
       `/vendors/${vendor.id}/team`,
       vendorOwner.token,
     );
-    const row = (team.body as any[]).find((m) => m.userId === victim.id);
+    const row = mustRow(
+      asRows(asRows(team.body)).find((m) => m.userId === victim.id),
+    );
     expect(row).toBeTruthy();
     const people = { owner: vendorOwner, victim };
     let before = await snap(people);
@@ -638,7 +704,9 @@ describe('r4fix notifications gaps D411-D419', () => {
       `/vendors/${vendor.id}/team`,
       vendorOwner.token,
     );
-    const row2 = (team2.body as any[]).find((m) => m.userId === victim2.id);
+    const row2 = mustRow(
+      asRows(asRows(team2.body)).find((m) => m.userId === victim2.id),
+    );
     const people2 = { owner: vendorOwner, victim: victim2 };
     before = await snap(people2);
     const del2 = await req(
@@ -714,14 +782,14 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect([200, 201]).toContain(cx.status);
     const d = await delta(people, before);
     expect(d.counts.full).toBeGreaterThanOrEqual(1);
-    expect(d.counts.refundEmp).toBe(1);
+    expect(Number(d.counts.refundEmp)).toBe(1);
     // العميل الفاعل يأخذ نسخة إلغاء واحدة قصدًا لا مرآة زائدة:
     // قاعدة الإشعارات 2026-12-08 (كل طرف يُنبَّه بما يخصه، وصف
     // الجرس سجل الإلغاء وطلب الاسترداد بقيمته) — finish-notifs
     // وfinish-notifs-f32 حالة (d) وr3fix-receipt-atomicity D128
     // تتوقعها بالضبط وخضراء في البوابة نفسها. التوقع صفر كان
     // الغلط؛ إصلاحه لواحد بعنوانه، لا إضعاف.
-    expect(d.counts.customer).toBe(1);
+    expect(Number(d.counts.customer)).toBe(1);
     expect(d.titles.customer).toEqual(['تم إلغاء الطلب']);
   });
 
@@ -763,7 +831,9 @@ describe('r4fix notifications gaps D411-D419', () => {
     const o = await prepaidOrder();
     await confirmPrepaid(o.id, vendorOwner.token);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((t) => t.orderId === o.id);
+    const task = mustRow(
+      asRows(asRows(pool.body)).find((t) => t.orderId === o.id),
+    );
     expect(task).toBeTruthy();
     const asg = await req(
       'POST',
@@ -790,7 +860,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     }
     const mine = await req('GET', '/deliveries/my-orders', customer.token);
     const code = String(
-      (mine.body as any[]).find((x) => x.id === task.id)?.deliveryCode,
+      asRows(asRows(mine.body)).find((x) => x.id === task.id)?.deliveryCode,
     );
     expect(code).toMatch(/^[0-9]{6}$/);
     const wrongCode = code === '000000' ? '000001' : '000000';
@@ -849,7 +919,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     // إتمام التسليم بالكود الجديد لتحرير المندوب.
     const mine2 = await req('GET', '/deliveries/my-orders', customer.token);
     const fresh = String(
-      (mine2.body as any[]).find((x) => x.id === task.id)?.deliveryCode,
+      asRows(asRows(mine2.body)).find((x) => x.id === task.id)?.deliveryCode,
     );
     expect(fresh).toMatch(/^[0-9]{6}$/);
     const ok = await req(
@@ -902,7 +972,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     );
     expect([200, 201]).toContain(agree.status);
     d = await delta(people, before);
-    expect(d.counts.owner).toBe(1);
+    expect(Number(d.counts.owner)).toBe(1);
     expect(d.titles.owner).toEqual(['وافقت على الرسوم الجديدة']);
 
     const sub1 = await req(

@@ -9,6 +9,78 @@
 // إزالة ترجع عميل + إعادة دعوة، موظف لا يحذف مديره/نشاطه،
 // وتعديل دور الفريق لقيمة غير صالحة/مندوب عند نشاط غير شركة.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  _text: string;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  doctor: ApiRow;
+  e1: ApiRow;
+  e2: ApiRow;
+  e3: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  found: boolean;
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  length: number;
+  lines: ApiRow[];
+  name: string | null;
+  nameAr: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerId: string;
+  ownerToken: string;
+  patient: ApiRow;
+  permissions: string[];
+  phone: string;
+  price: number;
+  product: ApiRow;
+  role: string;
+  slug: string;
+  st: number;
+  st3: number;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  totalPrice: number;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asStrings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -27,17 +99,17 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
+  let body: ApiRow;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiRow;
   } catch {
-    body = { _text: text };
+    body = { _text: text } as ApiRow;
   }
   return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
-async function freshCustomer(name: string) {
+async function freshCustomer(name: string): Promise<ApiRow> {
   name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, {
@@ -52,37 +124,37 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
-  };
+  } as ApiRow;
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return asRows(Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []));
 }
 const titles = async (token: string) =>
-  (await bell(token)).map((n) => n.titleAr as string);
+  (await bell(token)).map((n) => n.titleAr);
 const datePlus = (days: number) =>
   new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 
 describe('r1of3 vendor employees (3 varied permissions)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let owner: any;
-  let vendor: any;
-  let product: any;
-  let otherOwner: any;
-  let otherVendor: any;
-  let customer: any;
-  let e1: any;
-  let e2: any;
-  let e3: any;
-  let cand: any;
-  const rows: Record<string, any> = {};
-  let order1: any;
+  const cats: Record<string, string> = {};
+  let owner: ApiRow;
+  let vendor: ApiRow;
+  let product: ApiRow;
+  let otherOwner: ApiRow;
+  let otherVendor: ApiRow;
+  let customer: ApiRow;
+  let e1: ApiRow;
+  let e2: ApiRow;
+  let e3: ApiRow;
+  let cand: ApiRow;
+  const rows: Record<string, ApiRow> = {};
+  let order1: ApiRow;
 
   const E1 = ['orders.view', 'bookings.view', 'products.view', 'payments.view'];
   const E2 = [
@@ -102,7 +174,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   ];
   const E3 = ['products.view'];
 
-  async function makeVendor(o: any, name: string) {
+  async function makeVendor(o: ApiRow, name: string) {
     const join = await req('POST', '/vendors', o.token, {
       nameAr: name,
       categoryId: cats['pharmacies'],
@@ -129,9 +201,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     return join.body;
   }
   async function invite(
-    o: any,
+    o: ApiRow,
     vendorId: string,
-    emp: any,
+    emp: ApiRow,
     permissions: string[],
   ) {
     return req('POST', `/vendors/${vendorId}/team-invitations`, o.token, {
@@ -141,7 +213,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       permissions,
     });
   }
-  async function inviteAccept(emp: any, permissions: string[]) {
+  async function inviteAccept(emp: ApiRow, permissions: string[]) {
     const inv = await invite(owner, vendor.id, emp, permissions);
     expect([200, 201]).toContain(inv.status);
     expect(inv.body.status).toBe('pending');
@@ -153,7 +225,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendor.id}/team`, owner.token);
-    const row = (team.body as any[]).find((m) => m.userId === emp.id);
+    const row = asRows(asRows(team.body)).find((m) => m.userId === emp.id);
     expect(row).toBeTruthy();
     return row;
   }
@@ -188,7 +260,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     expect([200, 201]).toContain(r.status);
     admin = r.body.token;
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     owner = await freshCustomer('صاحب صيدلية جولة واحد اختبار');
     vendor = await makeVendor(owner, 'صيدلية جولة واحد موظفين');
     const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
@@ -217,20 +289,20 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`,
         tok,
       );
-    expect((await search(e2.name, e2.phone)).body).toEqual({
+    expect((await search(String(e2.name), e2.phone)).body).toEqual({
       found: true,
       name: e2.name,
-    });
+    } as ApiRow);
     // صيغة دولية لنفس الرقم = نفس الموبايل 100٪
-    expect((await search(e2.name, `+20${e2.phone.slice(1)}`)).body.found).toBe(
-      true,
-    );
-    expect((await search(e2.name, `0020${e2.phone.slice(1)}`)).body.found).toBe(
-      true,
-    );
+    expect(
+      (await search(String(e2.name), `+20${e2.phone.slice(1)}`)).body.found,
+    ).toBe(true);
+    expect(
+      (await search(String(e2.name), `0020${e2.phone.slice(1)}`)).body.found,
+    ).toBe(true);
     // رقم مختلف برقم واحد + اسم مطابق = لا نتيجة
     const wrong = e2.phone.slice(0, -1) + (e2.phone.endsWith('9') ? '8' : '9');
-    expect((await search(e2.name, wrong)).body).toEqual({
+    expect((await search(String(e2.name), wrong)).body).toEqual({
       found: false,
       name: null,
     });
@@ -256,17 +328,19 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       (
         await req(
           'GET',
-          `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(e2.name)}`,
+          `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(String(e2.name))}`,
           owner.token,
         )
       ).status,
     ).toBe(400);
     // صاحب نشاط آخر ما يبحثش عند نشاطي
-    expect((await search(e2.name, e2.phone, otherOwner.token)).status).toBe(
-      403,
-    );
+    expect(
+      (await search(String(e2.name), e2.phone, otherOwner.token)).status,
+    ).toBe(403);
     // عميل عادي ما يبحثش
-    expect((await search(e2.name, e2.phone, customer.token)).status).toBe(403);
+    expect(
+      (await search(String(e2.name), e2.phone, customer.token)).status,
+    ).toBe(403);
   });
 
   it('(2) دعوة: أخطاء الإدخال، تكرار معلّقة، رفض ثم إعادة، إلغاء، وقبول الغلط', async () => {
@@ -301,7 +375,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         )
       ).status,
     ).toBe(404);
-    expect((await invite(owner, vendor.id, owner, [])).status).toBe(400);
+    expect((await invite(owner, vendor.id, owner, asStrings([]))).status).toBe(
+      400,
+    );
     // صلاحية admin-only في الدعوة = 400
     expect((await invite(owner, vendor.id, cand, ['admin.users'])).status).toBe(
       400,
@@ -346,7 +422,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     const meBefore = await req('GET', '/auth/me', cand.token);
     expect(
       (meBefore.body.teamMemberships ?? []).some(
-        (m: any) => m.vendorId === vendor.id,
+        (m: ApiRow) => m.vendorId === vendor.id,
       ),
     ).toBe(false);
     // رفض → إشعار للتاجر، والقبول بعد الرفض = 409
@@ -391,11 +467,11 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   });
 
   it('(3) قبول الموظفين التلاتة + عضوية/أسماء + إشعار قبول للتاجر + دعوة عضو نشط 409', async () => {
-    rows.e1 = await inviteAccept(e1, E1);
-    rows.e2 = await inviteAccept(e2, E2);
-    rows.e3 = await inviteAccept(e3, E3);
+    rows.e1 = mustRow(await inviteAccept(e1, E1));
+    rows.e2 = mustRow(await inviteAccept(e2, E2));
+    rows.e3 = mustRow(await inviteAccept(e3, E3));
     const team = await req('GET', `/vendors/${vendor.id}/team`, owner.token);
-    const names = (team.body as any[]).map((m) => m.name);
+    const names = asRows(asRows(team.body)).map((m) => m.name);
     expect(names).toEqual(expect.arrayContaining([e1.name, e2.name, e3.name]));
     for (const [emp, perms] of [
       [e1, E1],
@@ -403,8 +479,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       [e3, E3],
     ] as const) {
       const me = await req('GET', '/auth/me', emp.token);
-      const mem = (me.body.teamMemberships ?? []).find(
-        (m: any) => m.vendorId === vendor.id,
+      const mem = mustRow(
+        (me.body.teamMemberships ?? []).find(
+          (m: ApiRow) => m.vendorId === vendor.id,
+        ),
       );
       expect(mem).toBeTruthy();
       expect([...mem.permissions].sort()).toEqual([...perms].sort());
@@ -440,10 +518,14 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     // قراءة الطلبات: e1/e2 يشوفوا طلب النشاط، e3 لا
     for (const emp of [e1, e2]) {
       const list = await req('GET', '/orders', emp.token);
-      expect((list.body as any[]).some((o) => o.id === order1.id)).toBe(true);
+      expect(asRows(asRows(list.body)).some((o) => o.id === order1.id)).toBe(
+        true,
+      );
     }
     const list3 = await req('GET', '/orders', e3.token);
-    expect((list3.body as any[]).some((o) => o.id === order1.id)).toBe(false);
+    expect(asRows(asRows(list3.body)).some((o) => o.id === order1.id)).toBe(
+      false,
+    );
 
     // تعديل: e1 قراءة فقط ما يغيّرش حالة ولا يضيف/يعدّل/يمسح منتج
     expect(
@@ -524,9 +606,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     // e1 (payments.view بلا confirm) ما يشوفش المعلّق ولا يأكد/يرفض
     const pend1 = await req('GET', '/payments/pending-receipts', e1.token);
     expect(pend1.status).toBe(200);
-    expect((pend1.body as any[]).some((r) => r.orderId === order1.id)).toBe(
-      false,
-    );
+    expect(
+      asRows(asRows(pend1.body)).some((r) => r.orderId === order1.id),
+    ).toBe(false);
     expect(
       (await req('POST', `/orders/${order1.id}/confirm-receipt`, e1.token, {}))
         .status,
@@ -544,9 +626,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     ).toBe(403);
     // e2 بالصلاحية الصريحة يشوف ويأكد
     const pend2 = await req('GET', '/payments/pending-receipts', e2.token);
-    expect((pend2.body as any[]).some((r) => r.orderId === order1.id)).toBe(
-      true,
-    );
+    expect(
+      asRows(asRows(pend2.body)).some((r) => r.orderId === order1.id),
+    ).toBe(true);
     const cf = await req(
       'POST',
       `/orders/${order1.id}/confirm-receipt`,
@@ -648,7 +730,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       owner.token,
     );
     expect(payOwner.status).toBe(200);
-    const sum = (rows: any[]) =>
+    const sum = (rows: ApiRow[]) =>
       Math.round(rows.reduce((a, p) => a + Number(p.amount), 0) * 100) / 100;
     for (const emp of [e1, e2]) {
       const pay = await req(
@@ -657,8 +739,8 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         emp.token,
       );
       expect(pay.status).toBe(200);
-      expect(sum(pay.body)).toBe(sum(payOwner.body));
-      expect((pay.body as any[]).length).toBe((payOwner.body as any[]).length);
+      expect(sum(asRows(pay.body))).toBe(sum(asRows(payOwner.body)));
+      expect(asRows(pay.body).length).toBe(asRows(payOwner.body).length);
     }
     expect(
       (await req('GET', `/payments/vendor?vendorId=${vendor.id}`, e3.token))
@@ -677,14 +759,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     // التقرير المالي: e1 يشوف سطور نشاطه، e3 ما يشوفش سطور النشاط
     const rep1 = await req('GET', '/finance/report', e1.token);
     expect(rep1.status).toBe(200);
-    expect(
-      (rep1.body.lines as any[]).some((l) => l.vendorId === vendor.id),
-    ).toBe(true);
+    expect(rep1.body.lines.some((l) => l.vendorId === vendor.id)).toBe(true);
     const rep3 = await req('GET', '/finance/report', e3.token);
     expect(rep3.status).toBe(200);
-    expect(
-      (rep3.body.lines as any[]).some((l) => l.vendorId === vendor.id),
-    ).toBe(false);
+    expect(rep3.body.lines.some((l) => l.vendorId === vendor.id)).toBe(false);
     // اختيار نشاط غير مخوّل في التقرير = 403
     expect(
       (
@@ -711,11 +789,14 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       `/finance/vendor-account?vendorId=${vendor.id}`,
       '/finance/ledger',
     ]) {
-      expect({ path, st: (await req('GET', path, e1.token)).status }).toEqual({
+      expect({
+        path,
+        st: (await req('GET', String(path), e1.token)).status,
+      }).toEqual({
         path,
         st: 200,
       });
-      const st3 = (await req('GET', path, e3.token)).status;
+      const st3 = (await req('GET', String(path), e3.token)).status;
       // e3 بلا payments.view: لا أرقام نشاط (403 أو نطاق عميل فارغ في ledger)
       if (path === '/finance/ledger') expect([200, 403]).toContain(st3);
       else expect({ path, st3 }).toEqual({ path, st3: 403 });
@@ -739,12 +820,12 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   });
 
   it('(7) موظف لا يمنح صلاحيات حد مهما كانت صلاحياته (e2 معاه vendor_team.manage)', async () => {
-    const attempt = async (r: { status: number; body: any }) => {
+    const attempt = (r: { status: number; body: ApiRow }) => {
       expect(r.status).toBe(403);
       expect(JSON.stringify(r.body)).toContain('صاحب النشاط بس');
     };
-    await attempt(await invite(e2, vendor.id, cand, ['orders.view']));
-    await attempt(
+    attempt(await invite(e2, vendor.id, cand, ['orders.view']));
+    attempt(
       await req('POST', `/vendors/${vendor.id}/team`, e2.token, {
         name: cand.name,
         phone: cand.phone,
@@ -752,36 +833,36 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         permissions: ['orders.view'],
       }),
     );
-    await attempt(
+    attempt(
       await req(
         'GET',
-        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(cand.name)}&phone=${cand.phone}`,
+        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(String(cand.name))}&phone=${cand.phone}`,
         e2.token,
       ),
     );
-    await attempt(
+    attempt(
       await req('PATCH', `/vendors/${vendor.id}/team/${rows.e1.id}`, e2.token, {
         permissions: ['orders.view', 'orders.confirm_payment'],
       }),
     );
     // حتى صلاحياته هو ما يعدّلهاش
-    await attempt(
+    attempt(
       await req('PATCH', `/vendors/${vendor.id}/team/${rows.e2.id}`, e2.token, {
         permissions: [...E2, 'products.delete'],
       }),
     );
-    await attempt(
+    attempt(
       await req('PATCH', `/vendors/${vendor.id}/team/${rows.e3.id}`, e2.token, {
         status: 'inactive',
       }),
     );
-    await attempt(
+    attempt(
       await req('DELETE', `/vendors/${vendor.id}/team/${rows.e3.id}`, e2.token),
     );
     // إلغاء دعوة معلّقة دعاها التاجر
     const inv = await invite(owner, vendor.id, cand, ['orders.view']);
     expect([200, 201]).toContain(inv.status);
-    await attempt(
+    attempt(
       await req(
         'DELETE',
         `/vendors/${vendor.id}/team-invitations/${inv.body.id}`,
@@ -799,7 +880,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     // صلاحيات e1 زي ما هي بعد كل المحاولات
     const team = await req('GET', `/vendors/${vendor.id}/team`, owner.token);
-    const r1 = (team.body as any[]).find((m) => m.userId === e1.id);
+    const r1 = mustRow(
+      asRows(asRows(team.body)).find((m) => m.userId === e1.id),
+    );
     expect([...r1.permissions].sort()).toEqual([...E1].sort());
   });
 
@@ -887,7 +970,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect([200, 201]).toContain(grant.status);
     const list = await req('GET', '/orders', e3.token);
-    expect((list.body as any[]).some((o) => o.id === order1.id)).toBe(true);
+    expect(asRows(asRows(list.body)).some((o) => o.id === order1.id)).toBe(
+      true,
+    );
     // سحبها → يختفي فورًا
     const revoke = await req(
       'PATCH',
@@ -897,7 +982,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect([200, 201]).toContain(revoke.status);
     const list2 = await req('GET', '/orders', e3.token);
-    expect((list2.body as any[]).some((o) => o.id === order1.id)).toBe(false);
+    expect(asRows(asRows(list2.body)).some((o) => o.id === order1.id)).toBe(
+      false,
+    );
     // أكواد المنصة عند التعديل = 400 والصلاحيات ما تتغيرش؛
     // وrefunds.execute قابلة للمنح لموظف النشاط (2026-12-15) ثم ترجع.
     expect(
@@ -936,7 +1023,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect([200, 201]).toContain(off.status);
     const list = await req('GET', '/orders', e1.token);
-    expect((list.body as any[]).some((o) => o.id === order1.id)).toBe(false);
+    expect(asRows(asRows(list.body)).some((o) => o.id === order1.id)).toBe(
+      false,
+    );
     expect(
       (await req('GET', `/payments/vendor?vendorId=${vendor.id}`, e1.token))
         .status,
@@ -944,7 +1033,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     const me = await req('GET', '/auth/me', e1.token);
     expect(
       (me.body.teamMemberships ?? []).some(
-        (m: any) => m.vendorId === vendor.id,
+        (m: ApiRow) => m.vendorId === vendor.id,
       ),
     ).toBe(false);
     const on = await req(
@@ -955,7 +1044,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect([200, 201]).toContain(on.status);
     const list2 = await req('GET', '/orders', e1.token);
-    expect((list2.body as any[]).some((o) => o.id === order1.id)).toBe(true);
+    expect(asRows(asRows(list2.body)).some((o) => o.id === order1.id)).toBe(
+      true,
+    );
   });
 
   it('(12) إزالة موظف ترجّعه عميل عادي فورًا + إشعار، وإعادة دعوته تنفع', async () => {
@@ -970,7 +1061,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     expect(me.status).toBe(200);
     expect(
       (me.body.teamMemberships ?? []).some(
-        (m: any) => m.vendorId === vendor.id,
+        (m: ApiRow) => m.vendorId === vendor.id,
       ),
     ).toBe(false);
     // صلاحيات الفريق راحت: لا منتج ولا طلبات نشاط ولا تقارير
@@ -1004,11 +1095,11 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     });
     expect([200, 201]).toContain(own.status);
     // إعادة دعوة وقبول بعد الإزالة
-    rows.e3 = await inviteAccept(e3, E3);
+    rows.e3 = mustRow(await inviteAccept(e3, E3));
     const me2 = await req('GET', '/auth/me', e3.token);
     expect(
       (me2.body.teamMemberships ?? []).some(
-        (m: any) => m.vendorId === vendor.id,
+        (m: ApiRow) => m.vendorId === vendor.id,
       ),
     ).toBe(true);
     // إزالة أخيرة نظيفة

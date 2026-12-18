@@ -1,3 +1,64 @@
+type ApiRow = {
+  [key: string]: unknown;
+  action: string;
+  alreadySettled: boolean;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  details: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  kind: string;
+  length: number;
+  message: string;
+  name: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptMonth: string;
+  resourceId: string;
+  revenueModel: string;
+  settledVia: string;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  subscribers: ApiRow[];
+  subscriptionId: string;
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 // Revenue-followup-2 W1 — STUCK COMMISSION RECEIPT.
 // Live defect (build dc25f5c, re-check f59d6108): vendor B submitted a
 // 1 EGP cash commission receipt; the owner then settled B's commission
@@ -25,7 +86,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -43,7 +104,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -57,11 +118,11 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
-async function freshUser() {
+async function freshUser(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -77,7 +138,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token } as ApiRow;
 }
 
 async function login(phone: string): Promise<string> {
@@ -87,7 +148,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -99,20 +160,22 @@ const curMonth = () => {
 
 describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending receipt', () => {
   let admin: string;
-  let restCat: any;
+  let restCat: ApiRow;
   let customer: { token: string };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = mustRow(
+      asRows(asRows(cats.body)).find((c) => c.slug === 'restaurants'),
+    );
     expect(restCat).toBeTruthy();
     customer = await freshUser();
   });
 
   async function makePendingVendor(
-    owner: any,
+    owner: ApiRow,
     categoryId: string,
     nameAr: string,
   ) {
@@ -129,7 +192,11 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     return body;
   }
 
-  async function approveVendor(vendorId: string, ownerId: string, body: any) {
+  async function approveVendor(
+    vendorId: string,
+    ownerId: string,
+    body: Partial<ApiRow>,
+  ) {
     return req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId,
       ...body,
@@ -191,7 +258,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
 
   // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
   // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
-  async function payOrder(order: any, vendorOwnerToken: string) {
+  async function payOrder(order: ApiRow, vendorOwnerToken: string) {
     const sub = await req(
       'POST',
       `/orders/${order.id}/receipt`,
@@ -226,34 +293,36 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     const led = await req('GET', '/subscriptions/admin/payments', admin);
     expect(led.status).toBe(200);
     expect(Array.isArray(led.body)).toBe(true);
-    return (led.body as any[]).filter((r) => r.vendorId === vendorId);
+    return asRows(asRows(led.body)).filter((r) => r.vendorId === vendorId);
   }
 
   async function queueRowFor(receiptId: string) {
     const queue = await req('GET', '/subscriptions/receipts/pending', admin);
     expect(queue.status).toBe(200);
-    return (queue.body as any[]).find((r) => r.id === receiptId);
+    return asRows(asRows(queue.body)).find((r) => r.id === receiptId);
   }
 
-  async function auditRowsFor(action: string, match: (r: any) => boolean) {
+  async function auditRowsFor(action: string, match: (r: ApiRow) => boolean) {
     const log = await req('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
     expect(Array.isArray(log.body)).toBe(true);
-    return (log.body as any[]).filter((r) => r.action === action && match(r));
+    return asRows(asRows(log.body)).filter(
+      (r) => r.action === action && match(r),
+    );
   }
 
   async function subscriptionIdFor(vendorId: string) {
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect(subs.status).toBe(200);
-    const row = (subs.body.subscribers as any[]).find(
-      (r) => r.vendorId === vendorId,
+    const row = mustRow(
+      subs.body.subscribers.find((r) => r.vendorId === vendorId),
     );
     expect(row).toBeTruthy();
     expect(row.subscriptionId).toBeTruthy();
-    return row.subscriptionId as string;
+    return row.subscriptionId;
   }
 
-  async function makeCommissionVendor(price: number) {
+  async function makeCommissionVendor(price: number): Promise<ApiRow> {
     const owner = await freshUser();
     const pending = await makePendingVendor(
       owner,
@@ -281,10 +350,10 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     await payOrder(order, ownerTok);
     const owed = await commissionOwed(pending.id);
     expect(owed).toBeGreaterThan(0);
-    return { id: pending.id, owner, ownerToken: ownerTok, owed };
+    return { id: pending.id, owner, ownerToken: ownerTok, owed } as ApiRow;
   }
 
-  async function makeSubscriptionVendor() {
+  async function makeSubscriptionVendor(): Promise<ApiRow> {
     const owner = await freshUser();
     const pending = await makePendingVendor(
       owner,
@@ -299,7 +368,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('subscription');
     const ownerTok = await login(owner.phone);
-    return { id: pending.id, owner, ownerToken: ownerTok };
+    return { id: pending.id, owner, ownerToken: ownerTok } as ApiRow;
   }
 
   it('(i) LIVE FLOW: 1 EGP receipt + manual settle first → queue confirm clears it, no double ledger row', async () => {
@@ -317,7 +386,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     );
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.status).toBe('pending');
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     expect(await queueRowFor(receiptId)).toBeTruthy();
     // The owner settles via the MANUAL control (as happened live).
     const paid = await req(
@@ -358,19 +427,19 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     // confirm, so '*.receipt_confirmed' must NOT be written for it).
     const cashPaid = await auditRowsFor(
       'commission.cash_paid',
-      (r) => r.resourceId === v.id,
+      (r: ApiRow) => r.resourceId === v.id,
     );
     expect(cashPaid.length).toBeGreaterThanOrEqual(1);
     const receiptSettled = await auditRowsFor(
       'commission.receipt_already_settled',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptSettled).toHaveLength(1);
     expect(receiptSettled[0].details?.amount).toBe(1);
     expect(receiptSettled[0].details?.settledVia).toBe('commission.cash_paid');
     const receiptConfirmed = await auditRowsFor(
       'commission.receipt_confirmed',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptConfirmed).toHaveLength(0);
     // Re-confirm is still 409.
@@ -396,8 +465,8 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       },
     );
     expect([200, 201]).toContain(submitted.status);
-    const receiptId = submitted.body.id as string;
-    const row = await queueRowFor(receiptId);
+    const receiptId = submitted.body.id;
+    const row = mustRow(await queueRowFor(receiptId));
     expect(row).toBeTruthy();
     expect(row.kind).toBe('commission');
     expect(row.status).toBe('pending');
@@ -418,14 +487,14 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(Number(rows[0].amount)).toBeCloseTo(10, 2);
     const receiptConfirmed = await auditRowsFor(
       'commission.receipt_confirmed',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptConfirmed).toHaveLength(1);
     expect(receiptConfirmed[0].details?.amount).toBe(10);
     // The normal (money-settling) confirm writes NO already-settled row.
     const receiptSettled = await auditRowsFor(
       'commission.receipt_already_settled',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptSettled).toHaveLength(0);
   });
@@ -486,7 +555,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       },
     );
     expect([200, 201]).toContain(submitted.status);
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     // Owner records only 4 of the 10 — the receipt genuinely is not
     // fully covered yet, so confirm must still refuse.
     const paid4 = await req(
@@ -591,7 +660,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.kind).toBe('subscription');
     expect(submitted.body.status).toBe('pending');
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     expect(await queueRowFor(receiptId)).toBeTruthy();
     // The owner records the same month's payment manually.
     const subId = await subscriptionIdFor(v.id);
@@ -629,19 +698,19 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     // confirm, so '*.receipt_confirmed' must NOT be written for it).
     const paid = await auditRowsFor(
       'subscription.paid',
-      (r) => r.resourceId === subId,
+      (r: ApiRow) => r.resourceId === subId,
     );
     expect(paid.length).toBeGreaterThanOrEqual(1);
     const receiptSettled = await auditRowsFor(
       'subscription.receipt_already_settled',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptSettled).toHaveLength(1);
     expect(receiptSettled[0].details?.receiptMonth).toBe(curMonth());
     expect(receiptSettled[0].details?.settledVia).toBe('manual');
     const receiptConfirmed = await auditRowsFor(
       'subscription.receipt_confirmed',
-      (r) => r.resourceId === receiptId,
+      (r: ApiRow) => r.resourceId === receiptId,
     );
     expect(receiptConfirmed).toHaveLength(0);
   });
@@ -658,7 +727,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       },
     );
     expect([200, 201]).toContain(submitted.status);
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     const confirmed = await req(
       'POST',
       `/subscriptions/receipts/${receiptId}/confirm`,

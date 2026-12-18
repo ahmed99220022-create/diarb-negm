@@ -7,10 +7,112 @@
 // أي اختلاف بين تقرير وصفوفه = فشل صريح برقميه.
 // تاجر واحد: نموذج both (اشتراك 300 + عمولة 10٪)، منتج/حجز 100.
 import { lettersOnlyName } from './letters-name';
+import { Client } from 'pg';
+
+type ApiRow = {
+  [key: string]: unknown;
+  a: number;
+  accrued: number;
+  all: ApiRow;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  bookings: ApiRow[];
+  byVendor: ApiRow[];
+  code: string;
+  comm: number;
+  commissionAccrued: number;
+  commissionOwed: number;
+  commissionPaid: number;
+  commissions: number;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  label: string;
+  length: number;
+  n: number;
+  name: string;
+  netDue: number;
+  orange: string;
+  order: ApiRow;
+  orders: ApiRow[];
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  p: number;
+  paid: number;
+  paidAmount: number;
+  paidSales: number;
+  patient: ApiRow;
+  pendingRefundDeductions: number | ApiRow;
+  period: string;
+  phone: string;
+  product: ApiRow;
+  refund: ApiRow;
+  refundRequestId: string;
+  refundsOwed: number;
+  revenue: number;
+  rows: ApiRow[];
+  s: number;
+  settledCustomerTotal: number;
+  slug: string;
+  st: number;
+  statements: ApiRow[];
+  status: string;
+  storageFailedPaths: string[];
+  sub: number;
+  subscribers: ApiRow[];
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  totalPaidLifetime: number;
+  totalPrice: number;
+  totals: ApiRow;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: ApiRow[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+type TestGlobals = {
+  __refundId?: string;
+};
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { Client } = require('pg');
 
 async function req(
   method: string,
@@ -26,8 +128,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -37,17 +139,17 @@ const r2 = (n: number) => Math.round(Number(n) * 100) / 100;
 
 describe('idea1 financial verification (employee work -> vendor reports)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let owner: any;
-  let vendor: any;
-  let product: any;
-  let customer: any;
-  let emp: any;
-  let empR: any; // empR: receipts only, no payments.view
-  let db: any;
+  const cats: Record<string, string> = {};
+  let owner: ApiRow;
+  let vendor: ApiRow;
+  let product: ApiRow;
+  let customer: ApiRow;
+  let emp: ApiRow;
+  let empR: ApiRow; // empR: receipts only, no payments.view
+  let db: DbClient;
   const log: string[] = [];
 
-  async function freshCustomer(name: string) {
+  async function freshCustomer(name: string): Promise<ApiRow> {
     name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
@@ -62,13 +164,13 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
-    };
+    } as ApiRow;
   }
-  async function inviteAccept(who: any, permissions: string[]) {
+  async function inviteAccept(who: ApiRow, permissions: string[]) {
     const inv = await req(
       'POST',
       `/vendors/${vendor.id}/team-invitations`,
@@ -187,21 +289,23 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       const pays = await req('GET', `/payments/vendor?vendorId=${vid}`, tok);
       expect(pays.status).toBe(200);
       const sum = r2(
-        (pays.body as any[]).reduce((a, p) => a + Number(p.amount), 0),
+        Number(
+          asRows(asRows(pays.body)).reduce((a, p) => a + Number(p.amount), 0),
+        ),
       );
       expect({ label, who, sum }).toEqual({ label, who, sum: dbPaidSales });
-      expect((pays.body as any[]).length).toBe(dbPaidCount);
+      expect(asRows(pays.body).length).toBe(dbPaidCount);
       // المعلّق
       const pend = await req('GET', '/payments/pending-receipts', tok);
-      const mine = (pend.body as any[]).filter((r) => r.vendorId === vid);
-      expect(r2(mine.reduce((a, r) => a + Number(r.amount), 0))).toBe(
+      const mine = asRows(asRows(pend.body)).filter((r) => r.vendorId === vid);
+      expect(r2(Number(mine.reduce((a, r) => a + Number(r.amount), 0)))).toBe(
         r2(dbPending.s),
       );
       expect(mine.length).toBe(dbPending.n);
       // تسوية الاستردادات
       const stl = await req('GET', `/refunds/settlement/${vid}`, tok);
       expect(stl.status).toBe(200);
-      expect(r2(stl.body.pendingRefundDeductions.total)).toBe(
+      expect(r2(asRow(stl.body.pendingRefundDeductions).total)).toBe(
         r2(dbRefundPend.s),
       );
       expect(r2(stl.body.totals.settledCustomerTotal)).toBe(
@@ -215,7 +319,9 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       expect(r2(sub.body.commissionOwed)).toBe(
         r2(Math.max(0, dbAccrued - dbSubPay.comm)),
       );
-      expect(r2(sub.body.pendingRefundDeductions)).toBe(r2(dbRefundPend.s));
+      expect(r2(Number(sub.body.pendingRefundDeductions))).toBe(
+        r2(dbRefundPend.s),
+      );
       expect(r2(sub.body.totalPaidLifetime)).toBe(r2(dbSubPay.sub));
     }
     // تفصيل العمولة (تاجر + موظف)
@@ -237,11 +343,11 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       admin,
     );
     expect(rev.status).toBe(200);
-    const row = (rev.body.byVendor as any[]).find((r) => r.vendorId === vid);
+    const row = mustRow(rev.body.byVendor.find((r) => r.vendorId === vid));
     expect(row).toBeTruthy();
     expect(r2(row.revenue)).toBe(dbRevenueAll);
-    expect(row.orders).toBe(dbRevOrders.n);
-    expect(row.bookings).toBe(dbRevBk.n);
+    expect(Number(row.orders)).toBe(dbRevOrders.n);
+    expect(Number(row.bookings)).toBe(dbRevBk.n);
     expect(r2(row.commissions)).toBe(dbAccrued);
     expect(r2(row.refundsOwed)).toBe(r2(dbRefundPend.s));
     expect(r2(row.netDue)).toBe(r2(dbRevenueAll - dbRefundPend.s));
@@ -249,15 +355,17 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     // مشتركو المالك: نفس دفتر العمولة/الاسترداد
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect(subs.status).toBe(200);
-    const srow = (
-      (subs.body.subscribers ?? subs.body.rows ?? subs.body) as any[]
-    ).find((r) => r.vendorId === vid);
+    const srow = mustRow(
+      asRows(subs.body.subscribers ?? subs.body.rows ?? subs.body).find(
+        (r) => r.vendorId === vid,
+      ),
+    );
     expect(srow).toBeTruthy();
     expect(r2(srow.commissionAccrued)).toBe(dbAccrued);
     expect(r2(srow.commissionOwed)).toBe(
       r2(Math.max(0, dbAccrued - dbSubPay.comm)),
     );
-    expect(r2(srow.pendingRefundDeductions)).toBe(r2(dbRefundPend.s));
+    expect(r2(Number(srow.pendingRefundDeductions))).toBe(r2(dbRefundPend.s));
 
     log.push(
       `${label}: paid=${dbPaidSales}(${dbPaidCount}) pending=${r2(dbPending.s)}(${dbPending.n}) ` +
@@ -268,7 +376,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
 
   beforeAll(async () => {
     expect(process.env.IDEA1FIN_DB_URL).toBeTruthy();
-    db = new Client({ connectionString: process.env.IDEA1FIN_DB_URL });
+    db = new PgClient({ connectionString: process.env.IDEA1FIN_DB_URL });
     await db.connect();
     const r = await req('POST', '/auth/login', undefined, {
       phone: '01000000000',
@@ -277,7 +385,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     expect([200, 201]).toContain(r.status);
     admin = r.body.token;
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     owner = await freshCustomer('صاحب صيدلية تحقق مالي فكرة واحد');
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: 'صيدلية تحقق مالي فكرة واحد',
@@ -613,11 +721,11 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       ordersAll: 2,
       bookingsAll: 1,
     });
-    (globalThis as any).__refundId = cx.body.refund.refundRequestId;
+    (globalThis as TestGlobals).__refundId = cx.body.refund.refundRequestId;
   });
 
   it('(5) الموظف يسوّي الاسترداد بصلاحيته (حجز كاش + إثبات تحويل) والعميل يؤكد الاستلام', async () => {
-    const refundId = (globalThis as any).__refundId as string;
+    const refundId = (globalThis as TestGlobals).__refundId as string;
     expect(refundId).toBeTruthy();
     const hold = await req(
       'POST',
@@ -683,9 +791,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       { period },
     );
     expect([200, 201]).toContain(run.status);
-    const mine = (run.body.statements as any[]).filter(
-      (s) => s.vendorId === vendor.id,
-    );
+    const mine = run.body.statements.filter((s) => s.vendorId === vendor.id);
     expect(mine.length).toBe(1);
     expect(r2(mine[0].amount)).toBe(10);
     for (const tok of [owner.token, emp.token]) {
@@ -695,7 +801,9 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
         tok,
       );
       expect(list.status).toBe(200);
-      const st = (list.body as any[]).find((s) => s.period === period);
+      const st = mustRow(
+        asRows(asRows(list.body)).find((s) => s.period === period),
+      );
       expect(st).toBeTruthy();
       expect(r2(st.amount)).toBe(10);
       expect(r2(st.paidAmount)).toBe(0);

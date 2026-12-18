@@ -37,6 +37,92 @@
 //   S4   vendor + owner pending rows carry amount, reference, method,
 //         customer name + phone, receipt photo, order number, time
 import * as http from 'http';
+type ApiRow = {
+  [key: string]: unknown;
+  actionKind: string;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commissionPercent: number;
+  company: ApiRow;
+  courier: ApiRow;
+  crossMethodDuplicate: boolean;
+  customer: ApiRow;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  data: ApiRow;
+  description: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  escalated: number;
+  escalationNotifiedAt: unknown;
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  message: string;
+  method: string;
+  name: string;
+  nameAr: string;
+  onlinePayableTotal: number;
+  onlinePayLocked: boolean;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  payDetailsChanged: boolean;
+  payeeMismatch: boolean;
+  paymentMethod: string;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptDeadlineAt: unknown;
+  receiptEscalated: boolean;
+  receiptFraudStrikes: number;
+  receiptNumber: string;
+  receiptPhotoUrl: string;
+  receiptStatus: string;
+  reference: string;
+  refundDestination: ApiRow;
+  slug: string;
+  status: string;
+  stock: number;
+  storageFailedPaths: string[];
+  strikes: number;
+  submittedAt: unknown;
+  subscriptionAmount: number;
+  subscriptionOwedAmount: number;
+  teamMemberships: ApiRow[];
+  ticketId: string;
+  ticketNumber: string;
+  token: string;
+  url: string;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorName: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+  writeHead: unknown;
+  wrongfulRejectStrikes: unknown;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 
 // Each test does many real HTTP round-trips against the local API;
 // the default 5 s jest timeout is too tight for the slowest ones.
@@ -46,7 +132,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -64,7 +150,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -82,7 +168,7 @@ async function ownerToken(): Promise<string> {
   );
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -93,7 +179,7 @@ function seedPassword(): string {
 }
 
 let phoneSeq = 0;
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -109,7 +195,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -119,15 +205,15 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
-const vendorToken = () => seedLogin('01000000001', seedPassword());
+const vendorToken = () => seedLogin('01000000001', String(seedPassword()));
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
@@ -135,7 +221,7 @@ async function seededRestaurant() {
   // Pick the highest-stock product: repeated runs deplete stock (the
   // old 'فراخ' pick hit 0 and every makeOrder 400'd), and restock it
   // so the suite stays re-runnable against the same DB.
-  const product = [...(prods.body as any[])].sort(
+  const product = [...asRows(prods.body)].sort(
     (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
   )[0];
   expect(product).toBeTruthy();
@@ -144,7 +230,7 @@ async function seededRestaurant() {
     stock: 100,
   });
   expect([200, 201]).toContain(restock.status);
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 
 let receiptSeq = 0;
@@ -179,7 +265,7 @@ async function submitReceipt(
 async function pendingRow(token: string, orderId: string) {
   const pending = await req('GET', '/payments/pending-receipts', token);
   expect(pending.status).toBe(200);
-  return (pending.body as any[]).find((r) => r.orderId === orderId);
+  return asRows(asRows(pending.body)).find((r) => r.orderId === orderId);
 }
 
 // Tiny local image server: the receipt-photo hash check needs real
@@ -213,7 +299,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     await new Promise<void>((resolve) =>
       imgServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    imgBase = `http://127.0.0.1:${(imgServer.address() as any).port}`;
+    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
@@ -250,7 +336,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
     expect(String(dup.body.message || '')).toContain('مستخدم قبل كده');
     // Leave orderA confirmed so the fixture ends paid.
     const conf = await req(
@@ -291,7 +377,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
     const conf = await req(
       'POST',
       `/orders/${orderA.id}/confirm-receipt`,
@@ -331,7 +417,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
     const conf = await req(
       'POST',
       `/orders/${orderA.id}/confirm-receipt`,
@@ -373,10 +459,10 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     });
     expect([200, 201]).toContain(ok.status);
     // The pending row for the vendor AND the owner carries the warning flag.
-    const vRow = await pendingRow(vTok, orderB.id);
+    const vRow = mustRow(await pendingRow(vTok, orderB.id));
     expect(vRow).toBeTruthy();
     expect(vRow.crossMethodDuplicate).toBe(true);
-    const oRow = await pendingRow(admin, orderB.id);
+    const oRow = mustRow(await pendingRow(admin, orderB.id));
     expect(oRow).toBeTruthy();
     expect(oRow.crossMethodDuplicate).toBe(true);
     // Clean up: confirm both.
@@ -433,7 +519,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
     const conf = await req(
       'POST',
       `/orders/${orderA.id}/confirm-receipt`,
@@ -474,7 +560,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       receiptPhotoUrl: `${imgBase}/receipt-a.png`,
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_PHOTO');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_PHOTO');
     // A genuinely different photo is fine.
     const ok = await submitReceipt(customer.token, orderB.id, {
       method: 'instapay',
@@ -562,7 +648,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect([200, 201]).toContain(sub.status);
     // The pending row carries the deadline (submittedAt + 1h) and is
     // not yet escalated.
-    const before = await pendingRow(vTok, order.id);
+    const before = mustRow(await pendingRow(vTok, order.id));
     expect(before).toBeTruthy();
     expect(before.receiptDeadlineAt).toBeTruthy();
     expect(before.receiptEscalated).toBe(false);
@@ -576,7 +662,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     );
     expect([200, 201]).toContain(sweep.status);
     expect(Number(sweep.body.escalated)).toBeGreaterThanOrEqual(1);
-    const after = await pendingRow(admin, order.id);
+    const after = mustRow(await pendingRow(admin, order.id));
     expect(after).toBeTruthy();
     expect(after.receiptEscalated).toBe(true);
     expect(after.escalationNotifiedAt).toBeTruthy();
@@ -620,8 +706,8 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(disp.body.ticketId).toBeTruthy();
     const tickets = await req('GET', '/tickets', admin);
     expect(tickets.status).toBe(200);
-    const ticket = (tickets.body as any[]).find(
-      (t) => t.id === disp.body.ticketId,
+    const ticket = mustRow(
+      asRows(asRows(tickets.body)).find((t) => t.id === disp.body.ticketId),
     );
     expect(ticket).toBeTruthy();
     expect(String(ticket.description || '')).toContain(rn);
@@ -729,7 +815,9 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(guestSingle.body.wrongfulRejectStrikes).toBeUndefined();
     const liveList = await req('GET', '/vendors', customer.token);
     expect(liveList.status).toBe(200);
-    const liveRow = (liveList.body as any[]).find((v) => v.id === vendor.id);
+    const liveRow = mustRow(
+      asRows(asRows(liveList.body)).find((v) => v.id === vendor.id),
+    );
     expect(liveRow).toBeTruthy();
     expect(JSON.stringify(liveRow)).not.toContain('محمد أحمد علي حسن');
     expect(JSON.stringify(liveRow)).toContain('سارة خالد محمود إبراهيم');
@@ -757,7 +845,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       ocrPayeeNumber: '01001234567',
     });
     expect([200, 201]).toContain(subA.status);
-    const rowA = await pendingRow(vTok, orderA.id);
+    const rowA = mustRow(await pendingRow(vTok, orderA.id));
     expect(rowA).toBeTruthy();
     expect(rowA.payeeMismatch).toBe(false);
     // A completely different recipient name: strong warning on the row,
@@ -777,7 +865,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       ocrPayeeNumber: '01001234567',
     });
     expect([200, 201]).toContain(subB.status);
-    const rowB = await pendingRow(vTok, orderB.id);
+    const rowB = mustRow(await pendingRow(vTok, orderB.id));
     expect(rowB).toBeTruthy();
     expect(rowB.payeeMismatch).toBe(true);
     expect([200, 201]).toContain(
@@ -913,7 +1001,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     });
     expect([200, 201]).toContain(sub.status);
     for (const tok of [vTok, admin]) {
-      const row = await pendingRow(tok, order.id);
+      const row = mustRow(await pendingRow(tok, order.id));
       expect(row).toBeTruthy();
       expect(Number(row.amount)).toBe(Number(order.onlinePayableTotal));
       expect(row.receiptNumber).toBe(rn);
@@ -963,7 +1051,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(rf.body.refundDestination).toEqual({
       method: 'vodafone_cash',
       reference: rn,
-    });
+    } as ApiRow);
     // The pin is visible to the customer, the vendor and the owner.
     for (const tok of [customer.token, vTok, admin]) {
       const view = await req('GET', `/refunds/${rf.body.id}`, tok);
@@ -971,7 +1059,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       expect(view.body.refundDestination).toEqual({
         method: 'vodafone_cash',
         reference: rn,
-      });
+      } as ApiRow);
     }
     // Approval keeps the pin (and verifies/heals it against the
     // confirmed receipt before crediting).
@@ -980,7 +1068,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(appr.body.refundDestination).toEqual({
       method: 'vodafone_cash',
       reference: rn,
-    });
+    } as ApiRow);
   });
 
   it('G8 (fix-s4-n1): exactly 2 fake-reject strikes flag the customer to the owner', async () => {
@@ -1014,10 +1102,12 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     // the 3rd strike — S4b.9).
     const notes = await req('GET', '/notifications?limit=100', admin);
     expect(notes.status).toBe(200);
-    const flag = (notes.body as any[]).find(
-      (n) =>
-        n.data?.actionKind === 'customer_flagged' &&
-        n.data?.customerId === customer.id,
+    const flag = mustRow(
+      asRows(asRows(notes.body)).find(
+        (n) =>
+          n.data?.actionKind === 'customer_flagged' &&
+          n.data?.customerId === customer.id,
+      ),
     );
     expect(flag).toBeTruthy();
     expect(Number(flag.data.strikes)).toBe(2);
@@ -1095,8 +1185,8 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect([200, 201]).toContain(disp.status);
     const tickets = await req('GET', '/tickets', admin);
     expect(tickets.status).toBe(200);
-    const ticket = (tickets.body as any[]).find(
-      (t) => t.id === disp.body.ticketId,
+    const ticket = mustRow(
+      asRows(asRows(tickets.body)).find((t) => t.id === disp.body.ticketId),
     );
     expect(ticket).toBeTruthy();
     expect(String(ticket.description || '')).toContain(customer.phone);

@@ -15,7 +15,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -33,7 +33,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -50,7 +50,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD.
@@ -62,7 +62,7 @@ function seedPassword(): string {
 }
 
 let phoneSeq = 0;
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   // Unique 11-digit phone per run (ms clock + sequence, no collisions
   // across re-runs on the same DB).
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
@@ -82,7 +82,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token } as ApiRow;
 }
 
 async function seededServiceProduct() {
@@ -92,13 +92,17 @@ async function seededServiceProduct() {
   // backfill) — match by vendor + name, not by kind.
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('أبو يوسف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) =>
+      String(v.nameAr).includes('أبو يوسف'),
+    ),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const prod = (prods.body as any[]).find((p) => p.nameAr === 'محمود السباك');
+  const prod = mustRow(
+    asRows(asRows(prods.body)).find((p) => p.nameAr === 'محمود السباك'),
+  );
   expect(prod).toBeTruthy();
   // R35 (D-48) — the seeded demo vendor has NO registered payment
   // details (the old phone-derived heal is gone), so a service booking
@@ -109,8 +113,8 @@ async function seededServiceProduct() {
   // the env seed password (R35 D-40 — never a hardcoded literal).
   // This is the test acting as the owner registering an explicit
   // detail — not the seed inventing one.
-  await registerServiceVendorWallet(vendor.id as string);
-  return { vendorId: vendor.id as string, productId: prod.id as string };
+  await registerServiceVendorWallet(vendor.id);
+  return { vendorId: vendor.id, productId: prod.id };
 }
 
 async function registerServiceVendorWallet(vendorId: string) {
@@ -155,7 +159,7 @@ async function createServiceBooking(
   });
   expect(status).toBe(201);
   expect(body.id).toBeTruthy();
-  return body.id as string;
+  return body.id;
 }
 
 describe('Diarb Negm API (e2e smoke)', () => {
@@ -191,8 +195,11 @@ describe('Diarb Negm API (e2e smoke)', () => {
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
     expect(body.length).toBeGreaterThan(0);
-    for (const p of body) expect(['service', 'product']).toContain(p.kind);
-    const maint = body.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    for (const p of asRows(body))
+      expect(['service', 'product']).toContain(p.kind);
+    const maint = asRows(body).filter((p: ApiRow) =>
+      p.nameAr?.startsWith('صيانة سيارات'),
+    );
     expect(maint.length).toBe(4);
     for (const p of maint) expect(p.kind).toBe('service');
   });
@@ -229,7 +236,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     });
     expect(body.adPackages).toEqual([
       { id: 'mo', name: 'شهري', days: 30, price: 200 },
-    ]);
+    ] as ApiRow[]);
     expect(body.policyTexts).toEqual({
       fieldCancel: null,
       tableCancel: null,
@@ -270,7 +277,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     expect(del.body.deleted).toBe(true);
     const { status, body } = await req('GET', '/bookings', admin);
     expect(status).toBe(200);
-    expect((body as any[]).some((b) => b.id === bookingId)).toBe(false);
+    expect(asRows(asRows(body)).some((b) => b.id === bookingId)).toBe(false);
   });
 
   it('(d) owner DELETE /bookings/:id works for a service booking', async () => {
@@ -287,7 +294,9 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     expect(del.body.deleted).toBe(true);
     const list = await req('GET', '/bookings', admin);
     expect(list.status).toBe(200);
-    expect((list.body as any[]).some((b) => b.id === bookingId)).toBe(false);
+    expect(asRows(asRows(list.body)).some((b) => b.id === bookingId)).toBe(
+      false,
+    );
     const gone = await req('GET', `/bookings/${bookingId}`, admin);
     expect(gone.status).toBe(404);
     // Tidy up the probe account (the booking is already gone).
@@ -315,18 +324,20 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
   async function homeServiceVendorProducts(vendorNamePart: string) {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes(vendorNamePart),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes(vendorNamePart),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    return prods.body as any[];
+    return asRows(prods.body);
   }
 
   it('(a) «محمود السباك» has kind service', async () => {
     const prods = await homeServiceVendorProducts('أبو يوسف');
-    const plumber = prods.find((p) => p.nameAr === 'محمود السباك');
+    const plumber = mustRow(prods.find((p) => p.nameAr === 'محمود السباك'));
     expect(plumber).toBeTruthy();
     expect(plumber.kind).toBe('service');
     expect(Number(plumber.price)).toBe(200);
@@ -344,14 +355,14 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
   it('(c) total service-kind products is 36 (21 home + 4 car + 5 mobile repair + 3 transport + 3 events photo; seed baseline, R36 DECISION 4)', async () => {
     const { status, body } = await get('/products');
     expect(status).toBe(200);
-    const services = (body as any[]).filter((p) => p.kind === 'service');
+    const services = asRows(asRows(body)).filter((p) => p.kind === 'service');
     expect(services.length).toBe(36);
-    const maint = services.filter((p: any) =>
+    const maint = services.filter((p: ApiRow) =>
       p.nameAr?.startsWith('صيانة سيارات'),
     );
     expect(maint.length).toBe(4);
     const mobRepair = services.filter(
-      (p: any) =>
+      (p: ApiRow) =>
         p.nameAr?.startsWith('تغيير') ||
         p.nameAr?.startsWith('إصلاح منفذ') ||
         p.nameAr?.startsWith('صيانة برمجية'),
@@ -379,41 +390,46 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
-  const vendorToken = () => seedLogin('01000000001', seedPassword());
-  const customerToken = () => seedLogin('01000000003', seedPassword());
+  const vendorToken = () => seedLogin('01000000001', String(seedPassword()));
+  const customerToken = () => seedLogin('01000000003', String(seedPassword()));
   // The field vendor «ملعب النجوم الخماسي» is owned by 01000000006
   // (seed), not by the restaurant owner — a booking receipt for the
   // field must be confirmed with the FIELD owner's token.
-  const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
+  const fieldOwnerToken = () =>
+    seedLogin('01000000006', String(seedPassword()));
 
-  async function seededRestaurant() {
+  async function seededRestaurant(): Promise<ApiRow> {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('الشيف'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    const product = (prods.body as any[]).find((p) =>
-      p.nameAr.includes('فراخ'),
+    const product = mustRow(
+      asRows(asRows(prods.body)).find((p) => String(p.nameAr).includes('فراخ')),
     );
     expect(product).toBeTruthy();
-    return { vendor, product };
+    return { vendor, product } as ApiRow;
   }
-  async function seededPharmacy() {
+  async function seededPharmacy(): Promise<ApiRow> {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('النور'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('النور'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    expect((prods.body as any[]).length).toBeGreaterThan(0);
-    return { vendor, product: (prods.body as any[])[0] };
+    expect(asRows(prods.body).length).toBeGreaterThan(0);
+    return { vendor, product: asRows(asRows(prods.body))[0] } as ApiRow;
   }
   let receiptSeq = 0;
   const receiptNo = () => `R14-${Date.now()}-${receiptSeq++}`;
@@ -457,7 +473,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(body.paymentDetails?.instapay).toBe('chef@instapay');
     expect(String(body.paymentDetails?.bankAccount ?? '')).toMatch(/^EG00/);
     const byMethod = new Map(
-      (body.details as any[]).map((d) => [d.method, d.value]),
+      asRows(asRows(body.details)).map((d) => [d.method, d.value] as const),
     );
     expect(byMethod.get('vodafone_cash')).toBe('01001234567');
     expect(byMethod.get('etisalat_cash')).toBe('01111234567');
@@ -480,7 +496,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     );
     expect(pub.status).toBe(200);
     expect(pub.body.paymentMethods).toContain('instapay');
-    expect(pub.body.paymentDetails).toEqual({});
+    expect(pub.body.paymentDetails).toEqual({} as ApiRow);
     expect(pub.body.details).toEqual([]);
     expect(JSON.stringify(pub.body)).not.toContain('01001234567');
   });
@@ -516,7 +532,9 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     );
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     expect(pending.status).toBe(200);
-    const row = (pending.body as any[]).find((r) => r.orderId === order.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((r) => r.orderId === order.id),
+    );
     expect(row).toBeTruthy();
     expect(row.customerName).toBeTruthy();
     expect(row.customerPhone).toBe('01000000003');
@@ -531,7 +549,9 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const admin = await ownerToken();
     const pool = await req('GET', '/deliveries/pool', admin);
     expect(pool.status).toBe(200);
-    expect((pool.body as any[]).some((d) => d.orderId === order.id)).toBe(true);
+    expect(asRows(asRows(pool.body)).some((d) => d.orderId === order.id)).toBe(
+      true,
+    );
   });
 
   it('(c) receipt guards: wrong amount 400, COD 400, second pending 409, stranger 403, customer confirm 403', async () => {
@@ -610,7 +630,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const inPool = async (orderId: string) => {
       const pool = await req('GET', '/deliveries/pool', admin);
       expect(pool.status).toBe(200);
-      return (pool.body as any[]).find((d) => d.orderId === orderId);
+      return asRows(asRows(pool.body)).find((d) => d.orderId === orderId);
     };
     // 1) COD delivery order, still new: no task in the pool.
     const cod = await makeOrder(
@@ -627,7 +647,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(acc.status);
     expect(acc.body.status).toBe('confirmed');
-    const task = await inPool(cod.id);
+    const task = mustRow(await inPool(cod.id));
     expect(task).toBeTruthy();
     expect(Number(task.fee)).toBe(15);
     // 3) Pickup order, confirmed: still no task — the customer collects it.
@@ -691,7 +711,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const vTok = await fieldOwnerToken();
     const resources = await get('/resources?type=field');
     expect(resources.status).toBe(200);
-    const field = (resources.body as any[])[0];
+    const field = asRows(asRows(resources.body))[0];
     expect(field).toBeTruthy();
     const days = 100 + Math.floor(Math.random() * 50);
     const date = new Date(Date.now() + days * 86400000)
@@ -727,7 +747,9 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(sub.body.receiptStatus).toBe('pending');
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     expect(pending.status).toBe(200);
-    const row = (pending.body as any[]).find((r) => r.bookingId === body.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((r) => r.bookingId === body.id),
+    );
     expect(row).toBeTruthy();
     expect(row.customerPhone).toBe('01000000003');
     expect(row.receiptNumber).toBe(rn);
@@ -787,11 +809,11 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(s2.status);
     const pending = await req('GET', '/payments/pending-receipts', vTok);
-    const rows = (pending.body as any[]).filter(
+    const rows = asRows(asRows(pending.body)).filter(
       (r) => r.orderId === leg1.id || r.orderId === leg2.id,
     );
     expect(rows.length).toBe(2);
-    expect(new Set(rows.map((r) => r.receiptNumber)).size).toBe(2);
+    expect(Number(new Set(rows.map((r) => r.receiptNumber)).size)).toBe(2);
     const c1 = await req('POST', `/orders/${leg1.id}/confirm-receipt`, vTok);
     expect(c1.body.paymentStatus).toBe('paid');
     const c2 = await req('POST', `/orders/${leg2.id}/confirm-receipt`, vTok);
@@ -805,8 +827,10 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
   // uploads.service.spec.ts accept-'receipt' case.
   const photoUrl = (tag: string, token: string) => {
     // Audit-api-edge H1: the owner segment must be the submitter.
-    const sub = JSON.parse(
-      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    const sub = (
+      JSON.parse(
+        Buffer.from(token.split('.')[1], 'base64url').toString(),
+      ) as ApiRow
     ).sub;
     return `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/receipt/${sub}/r60-${tag}.jpg`; // finance #3: photo must be fetchable
   };
@@ -845,7 +869,9 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(view.body.customerPhone).toBe('01000000003');
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     expect(pending.status).toBe(200);
-    const row = (pending.body as any[]).find((r) => r.orderId === order.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((r) => r.orderId === order.id),
+    );
     expect(row).toBeTruthy();
     expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     expect(row.receiptNumber).toBeNull();
@@ -853,9 +879,11 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     // «إيصال رقم undefined» for a photo-only receipt.
     const bell = await req('GET', '/notifications?limit=100', vTok);
     expect(bell.status).toBe(200);
-    const note = (bell.body as any[]).find(
-      (n) =>
-        n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب',
+    const note = mustRow(
+      asRows(asRows(bell.body)).find(
+        (n) =>
+          n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب',
+      ),
     );
     expect(note).toBeTruthy();
     expectSignedReceiptPhoto(note.data.receiptPhotoUrl, photo);
@@ -870,8 +898,10 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     // order is being prepared.
     const cbell = await req('GET', '/notifications?limit=100', customer);
     expect(cbell.status).toBe(200);
-    const cnote = (cbell.body as any[]).find(
-      (n) => n.data?.orderId === order.id && n.titleAr === 'تم تأكيد الدفع',
+    const cnote = mustRow(
+      asRows(asRows(cbell.body)).find(
+        (n) => n.data?.orderId === order.id && n.titleAr === 'تم تأكيد الدفع',
+      ),
     );
     expect(cnote).toBeTruthy();
     expect(cnote.bodyAr).toContain('استلم مبلغ الطلب');
@@ -895,14 +925,18 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(sub.body.receiptNumber).toBe(rn);
     expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     const pending = await req('GET', '/payments/pending-receipts', vTok);
-    const row = (pending.body as any[]).find((r) => r.orderId === order.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((r) => r.orderId === order.id),
+    );
     expect(row).toBeTruthy();
     expect(row.receiptNumber).toBe(rn);
     expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     const bell = await req('GET', '/notifications?limit=100', vTok);
-    const note = (bell.body as any[]).find(
-      (n) =>
-        n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب',
+    const note = mustRow(
+      asRows(asRows(bell.body)).find(
+        (n) =>
+          n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب',
+      ),
     );
     expect(note).toBeTruthy();
     expect(note.bodyAr).toContain('إيصال رقم');
@@ -984,7 +1018,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const vTok = await fieldOwnerToken();
     const resources = await get('/resources?type=field');
     expect(resources.status).toBe(200);
-    const field = (resources.body as any[])[0];
+    const field = asRows(asRows(resources.body))[0];
     expect(field).toBeTruthy();
     const days = 100 + Math.floor(Math.random() * 50);
     const date = new Date(Date.now() + days * 86400000)
@@ -1020,7 +1054,9 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     expect(sub.body.receiptNumber).toBeNull();
     const pending = await req('GET', '/payments/pending-receipts', vTok);
-    const row = (pending.body as any[]).find((r) => r.bookingId === body.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((r) => r.bookingId === body.id),
+    );
     expect(row).toBeTruthy();
     expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     const conf = await req(
@@ -1034,8 +1070,10 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     // D2: bookings are neutral — «حجزك مؤكد», never preparation/delivery wording.
     const cbell = await req('GET', '/notifications?limit=100', customer);
     expect(cbell.status).toBe(200);
-    const cnote = (cbell.body as any[]).find(
-      (n) => n.data?.bookingId === body.id && n.titleAr === 'تم تأكيد الحجز',
+    const cnote = mustRow(
+      asRows(asRows(cbell.body)).find(
+        (n) => n.data?.bookingId === body.id && n.titleAr === 'تم تأكيد الحجز',
+      ),
     );
     expect(cnote).toBeTruthy();
     expect(cnote.bodyAr).toContain('استلم المبلغ');
@@ -1054,21 +1092,23 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
-  const vendorTok = () => seedLogin('01000000001', seedPassword());
+  const vendorTok = () => seedLogin('01000000001', String(seedPassword()));
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('الشيف'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    const product = (prods.body as any[]).find((p) =>
-      p.nameAr.includes('فراخ'),
+    const product = mustRow(
+      asRows(asRows(prods.body)).find((p) => String(p.nameAr).includes('فراخ')),
     );
     expect(product).toBeTruthy();
     return { vendor, product };
@@ -1145,7 +1185,7 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(Number(cancelled.body.refund.amount)).toBe(total);
     expect(cancelled.body.refund.rule).toBe('order_preparing_full');
     expect(cancelled.body.refund.status).toBe('pending');
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     expect(requestId).toBeTruthy();
     // No money moves before admin approval (note 18: the wallet is empty until then).
     expect(Number((await wallet(customer.token)).totalBalance)).toBe(0);
@@ -1154,8 +1194,8 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(approved.body.status).toBe('approved');
     const w = await wallet(customer.token);
     expect(Number(w.totalBalance)).toBe(total);
-    const perVendor = (w.perVendor as any[]).find(
-      (p) => p.vendorId === vendor.id,
+    const perVendor = mustRow(
+      w.perVendor.find((p) => p.vendorId === vendor.id),
     );
     expect(perVendor).toBeTruthy();
     expect(Number(perVendor.balance)).toBe(total);
@@ -1198,7 +1238,7 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
       customer.token,
       {},
     );
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     await req('POST', `/refunds/${requestId}/approve`, owner);
     expect(Number((await wallet(customer.token)).totalBalance)).toBe(total);
     const next = await req('POST', '/orders', customer.token, {
@@ -1225,7 +1265,7 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     const owner = await ownerToken();
     const resources = await get('/resources?type=field');
     expect(resources.status).toBe(200);
-    const field = (resources.body as any[])[0];
+    const field = asRows(asRows(resources.body))[0];
     expect(field).toBeTruthy();
     const date = new Date(Date.now() + 60 * 86400000)
       .toISOString()
@@ -1269,11 +1309,11 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(cancelled.body.status).toBe('cancelled');
     expect(Number(cancelled.body.refund.amount)).toBe(totalPrice);
     expect(cancelled.body.refund.rule).toBe('field_full_48h');
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     await req('POST', `/refunds/${requestId}/approve`, owner);
     const w = await wallet(customer.token);
-    const perVendor = (w.perVendor as any[]).find(
-      (p) => p.vendorId === field.vendorId,
+    const perVendor = mustRow(
+      w.perVendor.find((p) => p.vendorId === field.vendorId),
     );
     expect(perVendor).toBeTruthy();
     expect(Number(perVendor.balance)).toBe(totalPrice);
@@ -1292,7 +1332,7 @@ describe('Round 14 — doctors: follow-up defaults, availability settings, booki
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
     expect(body.length).toBeGreaterThan(0);
-    return body[0] as any;
+    return mustRow(asRows(body)[0]);
   }
 
   it('(a) seeded doctor carries follow-up defaults (count 2, prices [0, 50])', async () => {
@@ -1360,7 +1400,7 @@ describe('Round 14 — doctors: follow-up defaults, availability settings, booki
     const admin = await ownerToken();
     const { status, body } = await get('/resources?type=field');
     expect(status).toBe(200);
-    const field = (body as any[])[0];
+    const field = asRows(asRows(body))[0];
     expect(field).toBeTruthy();
     const patched = await req('PATCH', `/resources/${field.id}`, admin, {
       followUpCount: 2,
@@ -1382,7 +1422,7 @@ describe('Round 15 — doctors: dual-casing follow-ups + GET /resources/:id/foll
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
     expect(body.length).toBeGreaterThan(0);
-    return body[0] as any;
+    return mustRow(asRows(body)[0]);
   }
 
   it('(a) resource reads return BOTH follow-up casings with identical values', async () => {
@@ -1413,7 +1453,7 @@ describe('Round 15 — doctors: dual-casing follow-ups + GET /resources/:id/foll
     );
     expect(body.patient).toBeNull();
     expect(body.followUps.length).toBe(body.followUpCount);
-    expect(body.followUps.map((f: any) => Number(f.price))).toEqual(
+    expect(body.followUps.map((f: ApiRow) => Number(f.price))).toEqual(
       doc.followUpPrices.map(Number),
     );
   });
@@ -1449,7 +1489,7 @@ describe('Round 15 — doctors: dual-casing follow-ups + GET /resources/:id/foll
   it('(e) GET followups on a non-doctor resource -> 400', async () => {
     const { status, body } = await get('/resources?type=field');
     expect(status).toBe(200);
-    const field = (body as any[])[0];
+    const field = asRows(asRows(body))[0];
     expect(field).toBeTruthy();
     const res = await get(`/resources/${field.id}/followups`);
     expect(res.status).toBe(400);
@@ -1472,7 +1512,7 @@ describe('Round 14 — halls/ads (B4)', () => {
   async function hallResource() {
     const { status, body } = await get('/resources?type=hall');
     expect(status).toBe(200);
-    const hall = (body as any[])[0];
+    const hall = asRows(asRows(body))[0];
     expect(hall).toBeTruthy();
     return hall;
   }
@@ -1480,16 +1520,16 @@ describe('Round 14 — halls/ads (B4)', () => {
   it('(a) GET /ads/types is public: 20+ general types', async () => {
     const { status, body } = await get('/ads/types');
     expect(status).toBe(200);
-    expect((body as any).count).toBeGreaterThanOrEqual(20);
+    expect(body.count).toBeGreaterThanOrEqual(20);
     for (const t of ['بيع', 'شراء', 'إيجار', 'حيوانات', 'مفقودات', 'عقارات']) {
-      expect((body as any).types).toContain(t);
+      expect(body.types).toContain(t);
     }
   });
 
   it('(b) GET /ads/areas is public: «الكل» first, then city + villages', async () => {
     const { status, body } = await get('/ads/areas');
     expect(status).toBe(200);
-    const areas = (body as any).areas as string[];
+    const areas = body.areas;
     expect(areas[0]).toBe('الكل');
     for (const a of [
       'ديرب نجم',
@@ -1507,11 +1547,11 @@ describe('Round 14 — halls/ads (B4)', () => {
   it('(c) GET /ads/unified is public: one merged section', async () => {
     const { status, body } = await get('/ads/unified');
     expect(status).toBe(200);
-    expect((body as any).section).toBe('unified');
+    expect(body.section).toBe('unified');
     // Fix round 15, R-18 — the single merged section is now named
     // «الإعلانات المبوبة» (was «إعلانات أهالي ديرب» in round 14).
-    expect((body as any).sectionNameAr).toBe('الإعلانات المبوبة');
-    expect(Array.isArray((body as any).ads)).toBe(true);
+    expect(body.sectionNameAr).toBe('الإعلانات المبوبة');
+    expect(Array.isArray(body.ads)).toBe(true);
   });
 
   it('(d) hall price quote: Thursday costs more (premium applied)', async () => {
@@ -1530,18 +1570,16 @@ describe('Round 14 — halls/ads (B4)', () => {
       `/resources/${hall.id}/hall-price?date=${date}&timeOfDay=night`,
     );
     expect(status).toBe(200);
-    expect((body as any).season).toBe('winter');
-    expect((body as any).isThursday).toBe(true);
-    expect(Number((body as any).thursdayPremiumPercent)).toBeGreaterThan(0);
-    expect(Number((body as any).price)).toBe(
+    expect(body.season).toBe('winter');
+    expect(body.isThursday).toBe(true);
+    expect(Number(body.thursdayPremiumPercent)).toBeGreaterThan(0);
+    expect(Number(body.price)).toBe(
       Math.round(
-        Number((body as any).basePrice) *
-          (1 + Number((body as any).thursdayPremiumPercent) / 100),
+        Number(body.basePrice) *
+          (1 + Number(body.thursdayPremiumPercent) / 100),
       ),
     );
-    expect(Number((body as any).price)).toBeGreaterThan(
-      Number((body as any).basePrice),
-    );
+    expect(Number(body.price)).toBeGreaterThan(Number(body.basePrice));
     const noDate = await get(
       `/resources/${hall.id}/hall-price?timeOfDay=night`,
     );
@@ -1551,21 +1589,23 @@ describe('Round 14 — halls/ads (B4)', () => {
   it('(e) viewing hours read is public and shaped', async () => {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const hallVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('ليالينا'),
+    const hallVendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('ليالينا'),
+      ),
     );
     expect(hallVendor).toBeTruthy();
     const { status, body } = await get(
       `/vendors/${hallVendor.id}/viewing-hours`,
     );
     expect(status).toBe(200);
-    expect((body as any).vendorId).toBe(hallVendor.id);
+    expect(body.vendorId).toBe(hallVendor.id);
     // Unset (defaults) or set by the E2E run (Fri+Sat 10:00-18:00) — both are valid states.
-    if ((body as any).set === false) {
-      expect((body as any).fromTime).toBeNull();
+    if (body.set === false) {
+      expect(body.fromTime).toBeNull();
     } else {
-      expect((body as any).fromTime).toBe('10:00');
-      expect((body as any).days).toEqual(expect.arrayContaining([5, 6]));
+      expect(body.fromTime).toBe('10:00');
+      expect(body.days).toEqual(expect.arrayContaining([5, 6]));
     }
   });
 });
@@ -1575,11 +1615,7 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     const admin = await ownerToken();
     const me = await req('GET', '/auth/me', admin);
     expect(me.status).toBe(200);
-    const { status } = await req(
-      'DELETE',
-      `/admin/users/${(me.body as any).id}`,
-      admin,
-    );
+    const { status } = await req('DELETE', `/admin/users/${me.body.id}`, admin);
     expect(status).toBe(403);
   });
 
@@ -1587,7 +1623,7 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     const admin = await ownerToken();
     const plans = await req('GET', '/subscriptions/plans', admin);
     expect(plans.status).toBe(200);
-    const planId = ((plans.body as any[])[0] as any).id as string;
+    const planId = asRows(asRows(plans.body))[0].id;
     const bad = await req('PATCH', `/subscriptions/plans/${planId}`, admin, {
       priceMonthly: -5,
     });
@@ -1609,12 +1645,12 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
       admin,
     );
     expect(status).toBe(200);
-    expect((body as any).rows).toEqual([]);
+    expect(body.rows).toEqual([]);
     // R35 (D-3) — totals carry the second refund number too
     // (`refundsOwed`, still-owed on approved requests), 0 here.
     // audit-decisions-6 (F-A3): pendingOwed سطر منفصل جديد — صفر
     // هنا لأنه لا توجد طلبات استرداد معلّقة في هذه القاعدة.
-    expect((body as any).totals).toEqual({
+    expect(body.totals).toEqual({
       bookings: 0,
       orders: 0,
       revenue: 0,
@@ -1622,7 +1658,7 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
       refunds: 0,
       refundsOwed: 0,
       pendingOwed: 0,
-    });
+    } as ApiRow);
   });
 
   it('(d) merchant / employee search with no match returns empty', async () => {
@@ -1647,9 +1683,9 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
       admin,
     );
     expect([200, 201]).toContain(status);
-    expect((body as any).deleted).toBeDefined();
-    expect((body as any).deletedVendors).toBeDefined();
-    expect((body as any).deletedTickets).toBeDefined();
+    expect(body.deleted).toBeDefined();
+    expect(body.deletedVendors).toBeDefined();
+    expect(body.deletedTickets).toBeDefined();
   });
 
   it('(f) approving a non-existent vendor is 404', async () => {
@@ -1682,9 +1718,9 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     const { status, body } = await req('GET', '/admin/reports/revenue', admin);
     expect(status).toBe(200);
     for (const w of ['today', 'week', 'all']) {
-      expect((body as any)[w].revenue).toBeDefined();
-      expect((body as any)[w].orders).toBeDefined();
-      expect((body as any)[w].bookings).toBeDefined();
+      expect(asRow(body[w]).revenue).toBeDefined();
+      expect(asRow(body[w]).orders).toBeDefined();
+      expect(asRow(body[w]).bookings).toBeDefined();
     }
     const vendorLogin = await req('POST', '/auth/login', undefined, {
       phone: '01000000001',
@@ -1694,7 +1730,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     const denied = await req(
       'GET',
       '/admin/reports/revenue',
-      vendorLogin.body.token as string,
+      vendorLogin.body.token,
     );
     expect(denied.status).toBe(403);
   });
@@ -1704,7 +1740,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     const one = await req('GET', '/notifications?limit=1', admin);
     expect(one.status).toBe(200);
     expect(Array.isArray(one.body)).toBe(true);
-    expect((one.body as any[]).length).toBeLessThanOrEqual(1);
+    expect(asRows(one.body).length).toBeLessThanOrEqual(1);
     const bad = await req('GET', '/notifications?before=not-a-date', admin);
     expect(bad.status).toBe(400);
   });
@@ -1736,11 +1772,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
       phone: '01000000001',
       password: seedPassword(),
     });
-    const denied = await req(
-      'GET',
-      '/deliveries',
-      vendorLogin.body.token as string,
-    );
+    const denied = await req('GET', '/deliveries', vendorLogin.body.token);
     expect(denied.status).toBe(403);
   });
 });
@@ -1760,23 +1792,19 @@ describe('Round 47 (a) — ticket category persisted on the server', () => {
       priority: 'medium',
     });
     expect([200, 201]).toContain(created.status);
-    expect((created.body as any).category).toBe('suggestion');
-    expect((created.body as any).type).toBe('other');
+    expect(created.body.category).toBe('suggestion');
+    expect(created.body.type).toBe('other');
     const admin = await ownerToken();
     const list = await req('GET', '/tickets', admin);
     expect(list.status).toBe(200);
-    const found = (list.body as any[]).find(
-      (t) => t.id === (created.body as any).id,
+    const found = mustRow(
+      asRows(asRows(list.body)).find((t) => t.id === created.body.id),
     );
     expect(found).toBeTruthy();
     expect(found.category).toBe('suggestion');
-    const detail = await req(
-      'GET',
-      `/tickets/${(created.body as any).id}`,
-      admin,
-    );
+    const detail = await req('GET', `/tickets/${created.body.id}`, admin);
     expect(detail.status).toBe(200);
-    expect((detail.body as any).category).toBe('suggestion');
+    expect(detail.body.category).toBe('suggestion');
   });
 
   it('(b) POST /tickets without category stores null (pre-R47 rows stay unlabelled)', async () => {
@@ -1788,7 +1816,7 @@ describe('Round 47 (a) — ticket category persisted on the server', () => {
       priority: 'medium',
     });
     expect([200, 201]).toContain(created.status);
-    expect((created.body as any).category == null).toBe(true);
+    expect(created.body.category == null).toBe(true);
   });
 
   it('(c) POST /tickets with an invalid category is 400', async () => {
@@ -1812,8 +1840,8 @@ describe('Round 47 (a) — ticket category persisted on the server', () => {
       priority: 'medium',
     });
     expect([200, 201]).toContain(created.status);
-    expect((created.body as any).type).toBe('other');
-    expect((created.body as any).category).toBe('suggestion');
+    expect(created.body.type).toBe('other');
+    expect(created.body.category).toBe('suggestion');
   });
 });
 
@@ -1840,9 +1868,9 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
       phone,
     });
     expect([200, 201]).toContain(reg.status);
-    expect((reg.body as any).sent).toBe(true);
-    expect((reg.body as any).token).toBeFalsy();
-    return { id: (reg.body as any).id as string, email, phone };
+    expect(reg.body.sent).toBe(true);
+    expect(reg.body.token).toBeFalsy();
+    return { id: reg.body.id, email, phone };
   }
 
   it('(a) email account with phone is pending: login refused, directory + details show pending, phone stored', async () => {
@@ -1852,17 +1880,19 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
       password: 'TestPass2026!',
     });
     expect(login.status).toBe(401);
-    expect(String((login.body as any).message || '')).toMatch(/غير مفعّل/);
+    expect(String(login.body.message || '')).toMatch(/غير مفعّل/);
     const owner = await ownerToken();
     const pending = await req('GET', '/admin/users?pending=true', owner);
     expect(pending.status).toBe(200);
-    const row = (pending.body as any[]).find((u: any) => u.id === acc.id);
+    const row = mustRow(
+      asRows(asRows(pending.body)).find((u: ApiRow) => u.id === acc.id),
+    );
     expect(row).toBeTruthy();
     expect(row.activationStatus).toBe('pending');
     expect(row.phone).toBe(acc.phone);
     const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
     expect(det.status).toBe(200);
-    expect((det.body as any).user.activationStatus).toBe('pending');
+    expect(det.body.user.activationStatus).toBe('pending');
   });
 
   it('(b) owner POST /admin/users/:id/activate flips the flag — login works right after', async () => {
@@ -1870,17 +1900,17 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     const owner = await ownerToken();
     const act = await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
     expect([200, 201]).toContain(act.status);
-    expect((act.body as any).activated).toBe(true);
-    expect((act.body as any).wasPending).toBe(true);
-    expect((act.body as any).activationStatus).toBe('active');
+    expect(act.body.activated).toBe(true);
+    expect(act.body.wasPending).toBe(true);
+    expect(act.body.activationStatus).toBe('active');
     const login = await req('POST', '/auth/login-email', undefined, {
       email: acc.email,
       password: 'TestPass2026!',
     });
     expect([200, 201]).toContain(login.status);
-    expect((login.body as any).token).toBeTruthy();
+    expect(login.body.token).toBeTruthy();
     const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
-    expect((det.body as any).user.activationStatus).toBe('active');
+    expect(det.body.user.activationStatus).toBe('active');
   });
 
   it('(c) activate is owner-only: customer 403, anonymous 401', async () => {
@@ -1903,7 +1933,7 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     // Still pending after the refused attempts.
     const owner = await ownerToken();
     const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
-    expect((det.body as any).user.activationStatus).toBe('pending');
+    expect(det.body.user.activationStatus).toBe('pending');
   });
 
   it('(d) activate is idempotent on an already-active account', async () => {
@@ -1915,7 +1945,7 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
       owner,
       {},
     );
-    expect((first.body as any).activated).toBe(true);
+    expect(first.body.activated).toBe(true);
     const second = await req(
       'POST',
       `/admin/users/${acc.id}/activate`,
@@ -1923,8 +1953,8 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
       {},
     );
     expect([200, 201]).toContain(second.status);
-    expect((second.body as any).activated).toBe(true);
-    expect((second.body as any).wasPending).toBe(false);
+    expect(second.body.activated).toBe(true);
+    expect(second.body.wasPending).toBe(false);
     const login = await req('POST', '/auth/login-email', undefined, {
       email: acc.email,
       password: 'TestPass2026!',
@@ -1942,14 +1972,14 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
       {},
     );
     expect([200, 201]).toContain(reset.status);
-    expect((reset.body as any).tempPassword).toBeTruthy();
-    expect((reset.body as any).activated).toBe(true);
+    expect(reset.body.tempPassword).toBeTruthy();
+    expect(reset.body.activated).toBe(true);
     const login = await req('POST', '/auth/login-email', undefined, {
       email: acc.email,
-      password: (reset.body as any).tempPassword,
+      password: reset.body.tempPassword,
     });
     expect([200, 201]).toContain(login.status);
-    expect((login.body as any).token).toBeTruthy();
+    expect(login.body.token).toBeTruthy();
   });
 
   it('(f) activate of an unknown user is 404', async () => {
@@ -1969,8 +1999,10 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
     const audit = await req('GET', '/admin/audit-log', owner);
     expect(audit.status).toBe(200);
-    const row = (audit.body as any[]).find(
-      (a: any) => a.action === 'user.activated' && a.resourceId === acc.id,
+    const row = mustRow(
+      asRows(asRows(audit.body)).find(
+        (a: ApiRow) => a.action === 'user.activated' && a.resourceId === acc.id,
+      ),
     );
     expect(row).toBeTruthy();
   });
@@ -1984,8 +2016,8 @@ describe('R56 F8 — vendor imageUrl (D-V1b-1)', () => {
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
     const food =
-      (cats.body as any[]).find((c: any) => c.slug === 'food') ||
-      (cats.body as any[])[0];
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'food') ||
+      asRows(asRows(cats.body))[0];
     expect(food).toBeTruthy();
     const name = 'نشاط صورة R56 F8 ' + Date.now();
     const { status, body } = await req('POST', '/vendors', me.token, {
@@ -1997,38 +2029,40 @@ describe('R56 F8 — vendor imageUrl (D-V1b-1)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
-    expect((body as any).imageUrl).toBe(IMG);
-    const again = await req('GET', `/vendors/${(body as any).id}`, me.token);
+    expect(body.imageUrl).toBe(IMG);
+    const again = await req('GET', `/vendors/${body.id}`, me.token);
     expect(again.status).toBe(200);
-    expect((again.body as any).imageUrl).toBe(IMG);
+    expect(again.body.imageUrl).toBe(IMG);
   });
 
   it('PATCH /vendors/:id persists imageUrl, and a later PATCH without it leaves it untouched', async () => {
     const owner = await ownerToken();
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('أبو يوسف'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('أبو يوسف'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const patched = await req('PATCH', `/vendors/${vendor.id}`, owner, {
       imageUrl: IMG,
     });
     expect(patched.status).toBe(200);
-    expect((patched.body as any).imageUrl).toBe(IMG);
+    expect(patched.body.imageUrl).toBe(IMG);
     // A PATCH that does not mention imageUrl must not wipe it.
     const untouched = await req('PATCH', `/vendors/${vendor.id}`, owner, {});
     expect(untouched.status).toBe(200);
-    expect((untouched.body as any).imageUrl).toBe(IMG);
+    expect(untouched.body.imageUrl).toBe(IMG);
     const again = await req('GET', `/vendors/${vendor.id}`, owner);
     expect(again.status).toBe(200);
-    expect((again.body as any).imageUrl).toBe(IMG);
+    expect(again.body.imageUrl).toBe(IMG);
     // Restore the shared e2e DB to its seed shape.
     const cleared = await req('PATCH', `/vendors/${vendor.id}`, owner, {
       imageUrl: null,
     });
     expect(cleared.status).toBe(200);
-    expect((cleared.body as any).imageUrl).toBeNull();
+    expect(cleared.body.imageUrl).toBeNull();
   });
 });
 
@@ -2046,10 +2080,11 @@ describe('Round 63 — per-vendor payment methods', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
-  const customerToken = () => seedLogin('01000000003', seedPassword());
-  const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
+  const customerToken = () => seedLogin('01000000003', String(seedPassword()));
+  const fieldOwnerToken = () =>
+    seedLogin('01000000006', String(seedPassword()));
 
   // S4b — a name is now mandatory with every number (the OCR payee
   // check compares against it), so the fixture carries names too.
@@ -2072,8 +2107,8 @@ describe('Round 63 — per-vendor payment methods', () => {
   ) {
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = mustRow(
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
     );
     expect(rest).toBeTruthy();
     const name = `نشاط R63 ${tag} ` + Date.now();
@@ -2086,7 +2121,7 @@ describe('Round 63 — per-vendor payment methods', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
-    const vendorId = body.id as string;
+    const vendorId = body.id;
     const admin = await ownerToken();
     const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
       amountMonthly: 500,
@@ -2125,14 +2160,14 @@ describe('Round 63 — per-vendor payment methods', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { vendorId, productId: prod.body.id as string };
+    return { vendorId, productId: prod.body.id };
   }
 
   async function setMethods(
     vendorId: string,
     token: string,
     enabled: string[] | null,
-    details: any = R63_DETAILS,
+    details: Record<string, unknown> = R63_DETAILS,
   ) {
     return req('PATCH', `/vendors/${vendorId}/payment-details`, token, {
       paymentDetails: details,
@@ -2142,7 +2177,7 @@ describe('Round 63 — per-vendor payment methods', () => {
   async function listMethods(vendorId: string, token: string) {
     const r = await req('GET', `/vendors/${vendorId}/payment-methods`, token);
     expect(r.status).toBe(200);
-    return r.body.paymentMethods as string[];
+    return r.body.paymentMethods;
   }
   async function orderAs(
     token: string,
@@ -2170,14 +2205,14 @@ describe('Round 63 — per-vendor payment methods', () => {
     // Legacy mode first: the vendor's own full read reports null.
     const before = await req('GET', `/vendors/${vendorId}`, owner.token);
     expect(before.status).toBe(200);
-    expect((before.body as any).enabledPaymentMethods).toBeNull();
+    expect(before.body.enabledPaymentMethods).toBeNull();
     const set = await setMethods(vendorId, owner.token, [
       'cash_on_delivery',
       'vodafone_cash',
       'instapay',
     ]);
     expect(set.status).toBe(200);
-    expect((set.body as any).enabledPaymentMethods).toEqual([
+    expect(set.body.enabledPaymentMethods).toEqual([
       'cash_on_delivery',
       'vodafone_cash',
       'instapay',
@@ -2200,9 +2235,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     ]);
     const bad = await orderAs(customer, vendorId, productId, 'instapay');
     expect(bad.status).toBe(400);
-    expect(String((bad.body as any).message ?? '')).toMatch(
-      /مش بيوفّر طريقة الدفع دي/,
-    );
+    expect(String(bad.body.message ?? '')).toMatch(/مش بيوفّر طريقة الدفع دي/);
     const ok = await orderAs(customer, vendorId, productId, 'vodafone_cash');
     expect([200, 201]).toContain(ok.status);
     expect(ok.body.id).toBeTruthy();
@@ -2217,7 +2250,7 @@ describe('Round 63 — per-vendor payment methods', () => {
       'orange_cash',
     ]);
     expect(noNumber.status).toBe(400);
-    expect(String((noNumber.body as any).message ?? '')).toMatch(
+    expect(String(noNumber.body.message ?? '')).toMatch(
       /orange_cash.*تحتاج رقمًا مسجلًا/,
     );
     const stranger = await freshCustomer();
@@ -2225,14 +2258,14 @@ describe('Round 63 — per-vendor payment methods', () => {
       'orange_cash',
     );
     expect((await setMethods(vendorId, owner.token, [])).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['fawry'])).status).toBe(
+      400,
+    );
+    expect((await setMethods(vendorId, owner.token, ['visa'])).status).toBe(
+      400,
+    );
     expect(
-      (await setMethods(vendorId, owner.token, ['fawry'] as any)).status,
-    ).toBe(400);
-    expect(
-      (await setMethods(vendorId, owner.token, ['visa'] as any)).status,
-    ).toBe(400);
-    expect(
-      (await setMethods(vendorId, owner.token, ['cash_on_site'] as any)).status,
+      (await setMethods(vendorId, owner.token, ['cash_on_site'])).status,
     ).toBe(400);
     expect(
       (
@@ -2249,7 +2282,7 @@ describe('Round 63 — per-vendor payment methods', () => {
       { wallets: { vodafone: '12345' } },
     );
     expect(badFormat.status).toBe(400);
-    expect(String((badFormat.body as any).message ?? '')).toMatch(
+    expect(String(badFormat.body.message ?? '')).toMatch(
       /الرقم المسجل.*vodafone_cash/,
     );
     // A valid save still works after the rejections.
@@ -2272,14 +2305,16 @@ describe('Round 63 — per-vendor payment methods', () => {
     // The audit row exists, carries names + editedBy, never the numbers.
     const log = await req('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
-    const row = (log.body as any[]).find(
-      (r) =>
-        r.action === 'vendor.payment_methods_updated' &&
-        r.resourceId === vendorId,
+    const row = mustRow(
+      asRows(asRows(log.body)).find(
+        (r) =>
+          r.action === 'vendor.payment_methods_updated' &&
+          r.resourceId === vendorId,
+      ),
     );
     expect(row).toBeTruthy();
-    expect(row.details.enabled).toContain('vodafone_cash');
-    expect(row.details.editedBy).toBe('owner');
+    expect(asRow(row.details).enabled).toContain('vodafone_cash');
+    expect(asRow(row.details).editedBy).toBe('owner');
     expect(JSON.stringify(row)).not.toContain('01001234567');
     expect(JSON.stringify(row)).not.toContain('EG001234567890123456789');
     // The vendor's own edit is audited as editedBy 'vendor'.
@@ -2290,13 +2325,15 @@ describe('Round 63 — per-vendor payment methods', () => {
     ]);
     expect(own.status).toBe(200);
     const log2 = await req('GET', '/admin/audit-log', admin);
-    const row2 = (log2.body as any[]).find(
-      (r) =>
-        r.action === 'vendor.payment_methods_updated' &&
-        r.resourceId === vendorId,
+    const row2 = mustRow(
+      asRows(asRows(log2.body)).find(
+        (r) =>
+          r.action === 'vendor.payment_methods_updated' &&
+          r.resourceId === vendorId,
+      ),
     );
     expect(row2).toBeTruthy();
-    expect(row2.details.editedBy).toBe('vendor');
+    expect(asRow(row2.details).editedBy).toBe('vendor');
     // A different vendor's owner — and a plain customer — both 403.
     const otherVendorOwner = await fieldOwnerToken();
     expect(
@@ -2397,8 +2434,10 @@ describe('Round 63 — per-vendor payment methods', () => {
     // refuse the (disabled) direct method — both 400.
     const fieldTok = await fieldOwnerToken();
     const vendors = await get('/vendors');
-    const field = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('ملعب النجوم'),
+    const field = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('ملعب النجوم'),
+      ),
     );
     expect(field).toBeTruthy();
     const full = await req(
@@ -2425,7 +2464,7 @@ describe('Round 63 — per-vendor payment methods', () => {
       ).toBe(200);
       const resources = await get('/resources?type=field');
       expect(resources.status).toBe(200);
-      const res = (resources.body as any[])[0];
+      const res = asRows(asRows(resources.body))[0];
       expect(res).toBeTruthy();
       const date = new Date(Date.now() + 300 * 86400000)
         .toISOString()
@@ -2446,7 +2485,7 @@ describe('Round 63 — per-vendor payment methods', () => {
         paymentMethod: 'vodafone_cash',
       });
       expect(directBk.status).toBe(400);
-      expect(String((directBk.body as any).message ?? '')).toMatch(
+      expect(String(directBk.body.message ?? '')).toMatch(
         /مش بيوفّر طريقة الدفع دي/,
       );
     } finally {
@@ -2569,8 +2608,8 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
   ) {
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = mustRow(
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
     );
     expect(rest).toBeTruthy();
     const name = `نشاط R64f-W2 ${tag} ` + Date.now();
@@ -2583,7 +2622,7 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
-    const vendorId = body.id as string;
+    const vendorId = body.id;
     const admin = await ownerToken();
     const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
       amountMonthly: 500,
@@ -2615,8 +2654,8 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     expect([200, 201]).toContain(prod.status);
     return {
       vendorId,
-      productId: prod.body.id as string,
-      categoryId: rest.id as string,
+      productId: prod.body.id,
+      categoryId: rest.id,
     };
   }
 
@@ -2631,17 +2670,16 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     expect(rej.status).toBe(200);
     const v = await req('GET', `/vendors/${vendorId}`, admin);
     expect(v.status).toBe(200);
-    expect((v.body as any).status).toBe('rejected');
-    const inList = (arr: any[]) =>
-      (arr as any[]).some((p) => p.id === productId);
+    expect(v.body.status).toBe('rejected');
+    const inList = (arr: ApiRow[]) => arr.some((p) => p.id === productId);
     // Public (logged out) and a stranger still see approved-only.
     const pub = await get('/products');
     expect(pub.status).toBe(200);
-    expect(inList(pub.body as any[])).toBe(false);
+    expect(inList(asRows(pub.body))).toBe(false);
     const stranger = await freshCustomer();
     const asStranger = await req('GET', '/products', stranger.token);
     expect(asStranger.status).toBe(200);
-    expect(inList(asStranger.body as any[])).toBe(false);
+    expect(inList(asRows(asStranger.body))).toBe(false);
     // The vendor's owner still sees his own pending/rejected product…
     const asOwner = await req(
       'GET',
@@ -2649,27 +2687,27 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
       owner.token,
     );
     expect(asOwner.status).toBe(200);
-    expect(inList(asOwner.body as any[])).toBe(true);
+    expect(inList(asRows(asOwner.body))).toBe(true);
     // …and the platform owner now sees it too (the fix: before, the
     // admin list applied the same approved-only filter as the public).
     const asAdmin = await req('GET', '/products', admin);
     expect(asAdmin.status).toBe(200);
-    expect(inList(asAdmin.body as any[])).toBe(true);
+    expect(inList(asRows(asAdmin.body))).toBe(true);
     const asAdminFiltered = await req(
       'GET',
       `/products?vendorId=${vendorId}`,
       admin,
     );
     expect(asAdminFiltered.status).toBe(200);
-    expect(inList(asAdminFiltered.body as any[])).toBe(true);
+    expect(inList(asRows(asAdminFiltered.body))).toBe(true);
     // The per-vendor and by-id reads already treated admin as
     // privileged — unchanged behaviour, asserted so a regression shows.
     const byVendor = await req('GET', `/vendors/${vendorId}/products`, admin);
     expect(byVendor.status).toBe(200);
-    expect(inList(byVendor.body as any[])).toBe(true);
+    expect(inList(asRows(byVendor.body))).toBe(true);
     const byId = await req('GET', `/products/${productId}`, admin);
     expect(byId.status).toBe(200);
-    expect((byId.body as any).id).toBe(productId);
+    expect(byId.body.id).toBe(productId);
     const byIdPublic = await get(`/products/${productId}`);
     expect(byIdPublic.status).toBe(404);
   });
@@ -2678,13 +2716,13 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     const admin = await ownerToken();
     const counts = await req('GET', '/admin/reports/bookings-counts', admin);
     expect(counts.status).toBe(200);
-    expect(typeof (counts.body as any).ordersTotal).toBe('number');
-    expect(typeof (counts.body as any).ordersCancelled).toBe('number');
+    expect(typeof counts.body.ordersTotal).toBe('number');
+    expect(typeof counts.body.ordersCancelled).toBe('number');
     const orders = await req('GET', '/orders', admin);
     expect(orders.status).toBe(200);
-    expect(
-      (counts.body as any).ordersTotal + (counts.body as any).ordersCancelled,
-    ).toBe((orders.body as any[]).length);
+    expect(counts.body.ordersTotal + counts.body.ordersCancelled).toBe(
+      asRows(orders.body).length,
+    );
     // Cancelling one order moves exactly one row from ordersTotal to
     // ordersCancelled; the sum (the dashboard headline) does not move.
     const owner = await freshCustomer();
@@ -2698,21 +2736,17 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(created.status);
-    expect((created.body as any).status).not.toBe('cancelled');
+    expect(created.body.status).not.toBe('cancelled');
     const afterCreate = await req(
       'GET',
       '/admin/reports/bookings-counts',
       admin,
     );
-    expect((afterCreate.body as any).ordersTotal).toBe(
-      (counts.body as any).ordersTotal + 1,
-    );
-    expect((afterCreate.body as any).ordersCancelled).toBe(
-      (counts.body as any).ordersCancelled,
-    );
+    expect(afterCreate.body.ordersTotal).toBe(counts.body.ordersTotal + 1);
+    expect(afterCreate.body.ordersCancelled).toBe(counts.body.ordersCancelled);
     const cx = await req(
       'POST',
-      `/orders/${(created.body as any).id}/cancel`,
+      `/orders/${created.body.id}/cancel`,
       buyer.token,
       { reason: 'إلغاء اختبار W2' },
     );
@@ -2722,27 +2756,20 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
       '/admin/reports/bookings-counts',
       admin,
     );
-    expect((afterCancel.body as any).ordersTotal).toBe(
-      (counts.body as any).ordersTotal,
-    );
-    expect((afterCancel.body as any).ordersCancelled).toBe(
-      (counts.body as any).ordersCancelled + 1,
+    expect(afterCancel.body.ordersTotal).toBe(counts.body.ordersTotal);
+    expect(afterCancel.body.ordersCancelled).toBe(
+      counts.body.ordersCancelled + 1,
     );
     expect(
-      (afterCancel.body as any).ordersTotal +
-        (afterCancel.body as any).ordersCancelled,
-    ).toBe(
-      (counts.body as any).ordersTotal +
-        (counts.body as any).ordersCancelled +
-        1,
-    );
+      afterCancel.body.ordersTotal + afterCancel.body.ordersCancelled,
+    ).toBe(counts.body.ordersTotal + counts.body.ordersCancelled + 1);
     // X1 consistency is untouched: ordersTotal still equals the
     // details-table TOTAL and windows.all.orders.
-    expect((afterCancel.body as any).ordersTotal).toBe(
-      ((afterCancel.body as any).totals || {}).orders,
+    expect(afterCancel.body.ordersTotal).toBe(
+      asRow(afterCancel.body.totals || {}).orders,
     );
-    expect((afterCancel.body as any).ordersTotal).toBe(
-      (((afterCancel.body as any).windows || {}).all || {}).orders,
+    expect(afterCancel.body.ordersTotal).toBe(
+      asRow(asRow(afterCancel.body.windows || {}).all || {}).orders,
     );
   });
 });
@@ -2756,6 +2783,223 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
 // this file starts (port 3999); they skip when API_BASE_FAIL is
 // unset.
 import * as http from 'http';
+import * as fs from 'fs';
+import * as path from 'path';
+
+type ApiRow = {
+  [key: string]: unknown;
+  sub: string;
+  action: string;
+  activated: boolean;
+  activationStatus: string;
+  addressId: string;
+  adPackages: ApiRow[];
+  ads: ApiRow[];
+  amount: number;
+  amountDueOnline: number;
+  app: string;
+  approveBody: ApiRow;
+  area: string;
+  areas: string[];
+  balance: number;
+  bankAccount: string;
+  basePrice: number;
+  body: string;
+  bodyAr: string;
+  booking: ApiRow;
+  bookingId: string;
+  bookings: number;
+  bucketPath: string;
+  cashOnDeliveryFee: number;
+  category: string;
+  categoryId: string;
+  checkedByDefault: unknown;
+  city: ApiRow;
+  code: string;
+  commissions: number;
+  commit: unknown;
+  company: ApiRow;
+  configured: unknown;
+  consultationPrice: number;
+  count: number;
+  courier: ApiRow;
+  couriers: ApiRow[];
+  coverage: number | null;
+  createdAt: string;
+  customer: ApiRow;
+  customerFee: number;
+  customerName: string;
+  customerPhone: string;
+  data: ApiRow;
+  dayOff: boolean;
+  days: number;
+  defaultDeliveryFee: number;
+  deleted: boolean | number;
+  deletedTickets: ApiRow[];
+  deletedVendors: ApiRow[];
+  deliveries: ApiRow[];
+  deliveryGroupId: string;
+  details: ApiRow[] | ApiRow;
+  doctor: ApiRow;
+  doctorSettings: ApiRow;
+  editedBy: string;
+  email: string;
+  employee: ApiRow;
+  enabled: string;
+  enabledPaymentMethods: string[];
+  entries: ApiRow[];
+  errors: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  failed: ApiRow[];
+  fee: number;
+  followupCount: number;
+  followUpCount: number;
+  followupPrices: ApiRow[];
+  followUpPrices: ApiRow[];
+  followUps: ApiRow[];
+  fromTime: string;
+  governorate: string | null;
+  groupOrderIds: string[];
+  health: string;
+  id: string;
+  idempotentReplay: boolean;
+  imageUrl: string;
+  instapay: string;
+  isThursday: boolean;
+  kind: string;
+  label: string;
+  length: number;
+  message: string;
+  method: string;
+  mode: string;
+  name: string;
+  nameAr: string | null;
+  nameEn: string | null;
+  newsVisible: boolean;
+  no: string;
+  noTopUp: boolean;
+  offers: ApiRow[];
+  onlinePayableTotal: number;
+  openIssues: ApiRow;
+  orange: string;
+  order: ApiRow;
+  orderDeleted: boolean;
+  orderId: string;
+  orderNumber: string;
+  orders: number;
+  ordersCancelled: number;
+  ordersTotal: number;
+  owed: number;
+  owner: ApiRow;
+  OWNER_PASSWORD: string;
+  ownerToken: string;
+  paidAt: string;
+  path: unknown;
+  patient: ApiRow;
+  paymentDetails: ApiRow;
+  paymentMethod: string;
+  paymentMethods: string[];
+  paymentStatus: string;
+  pendingOwed: number;
+  perVendor: ApiRow[];
+  phone: string;
+  place: string;
+  placeName: string;
+  plans: unknown;
+  policyTexts: ApiRow;
+  price: number;
+  pricePerUnit: string;
+  product: ApiRow;
+  productId: string;
+  quotes: ApiRow[];
+  reachable: unknown;
+  reason: string;
+  receiptAmount: number;
+  receiptMethod: string;
+  receiptNumber: string;
+  receiptPhotoUrl: string;
+  receipts: ApiRow[];
+  receiptStatus: string;
+  refund: ApiRow;
+  refundRequestId: string;
+  refunds: number;
+  refundsOwed: number;
+  requestId: string;
+  reset: boolean;
+  resourceId: string;
+  revenue: number;
+  review: unknown;
+  rows: ApiRow[];
+  rule: string;
+  season: string;
+  section: string;
+  sectionNameAr: string;
+  seeded: ApiRow;
+  seedError: string;
+  sent: boolean;
+  skip: unknown;
+  slug: string;
+  spared: ApiRow;
+  stage: unknown;
+  stars: number;
+  status: string;
+  storage: ApiRow;
+  storageFailed: number;
+  storageFailedPaths: string[];
+  subscription: ApiRow;
+  teamMemberships: ApiRow[];
+  tempPassword: string;
+  thursdayPremiumPercent: number;
+  tickets: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  totalBalance: number;
+  totalPrice: number;
+  totals: ApiRow;
+  transport: unknown;
+  type: string;
+  types: unknown;
+  url: string;
+  user: ApiRow;
+  users: string[];
+  value: number | string;
+  vendor: ApiRow;
+  vendorId: string;
+  vendors: number | ApiRow[];
+  vendorVisibility: unknown;
+  vodafone: string;
+  walletCreditApplied: number;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  wasPending: boolean;
+  we: string;
+  windows: ApiRow;
+  workingDay: boolean;
+  writeHead: unknown;
+  zoneId: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+type TestGlobals = {
+  __d6AddrId?: string;
+  __d6Place?: string;
+  __d6SafatAddr2Id?: string;
+  __d6SafatAddrId?: string;
+  __d6SafatOrderId?: string;
+  __s3OrderId?: string;
+};
 
 // R64 tests run against a SECOND API ($API_BASE_FAIL, own DB): the
 // reset tests WIPE their database, so they must never share the main
@@ -2778,12 +3022,12 @@ async function reqB(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function getB(path: string) {
   const res = await fetch(FAIL_BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function ownerTokenB(): Promise<string> {
@@ -2796,10 +3040,10 @@ async function ownerTokenB(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 let phoneSeqB = 0;
-async function freshCustomerB() {
+async function freshCustomerB(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeqB++ % 10}`;
   const { status, body } = await reqB('POST', '/auth/register', undefined, {
     phone,
@@ -2815,7 +3059,7 @@ async function freshCustomerB() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token } as ApiRow;
 }
 
 r64Describe('Round 64 — owner deletes (D0–D5)', () => {
@@ -2827,11 +3071,10 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
-  const customerToken = () => seedLoginB('01000000003', seedPassword());
-  const vendorToken = () => seedLoginB('01000000001', seedPassword());
-  const courierToken = () => seedLoginB('01000000004', seedPassword());
+  const customerToken = () => seedLoginB('01000000003', String(seedPassword()));
+  const courierToken = () => seedLoginB('01000000004', String(seedPassword()));
   // S4b — names mandatory with numbers (see R63_DETAILS above).
   const R64_DETAILS = {
     bankAccount: 'EG001234567890123456789',
@@ -2852,8 +3095,8 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
   ) {
     const cats = await getB('/categories');
     expect(cats.status).toBe(200);
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = mustRow(
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
     );
     expect(rest).toBeTruthy();
     const name = nameAr ?? `نشاط R64 ${tag} ` + Date.now();
@@ -2866,7 +3109,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
-    const vendorId = body.id as string;
+    const vendorId = body.id;
     const admin = await ownerTokenB();
     const ap = await reqB('POST', `/vendors/${vendorId}/approve`, admin, {
       amountMonthly: 500,
@@ -2904,7 +3147,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { vendorId, productId: prod.body.id as string };
+    return { vendorId, productId: prod.body.id };
   }
   let r64Seq = 0;
   const r64ReceiptNo = () => `R64-${Date.now()}-${r64Seq++}`;
@@ -2949,12 +3192,12 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.paymentStatus).toBe('paid');
-    return order.body as any;
+    return order.body;
   }
   async function auditRows(admin: string) {
     const log = await reqB('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
-    return log.body as any[];
+    return asRows(log.body);
   }
 
   it('(a) owner deletes a review -> {deleted:true}, row gone, audit row; non-owner -> 403', async () => {
@@ -2975,7 +3218,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     });
     expect([200, 201]).toContain(review.status);
     // POST /reviews يرد {created, review: {...}} — المعرف داخل review.
-    const reviewId = (review.body.review as any).id as string;
+    const reviewId = asRow(review.body.review).id;
     expect(reviewId).toBeTruthy();
     expect(
       (await reqB('DELETE', `/reviews/${reviewId}`, customer)).status,
@@ -2986,11 +3229,13 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect((await reqB('DELETE', `/reviews/${reviewId}`, admin)).status).toBe(
       404,
     );
-    const row = (await auditRows(admin)).find(
-      (r) => r.action === 'review.deleted' && r.resourceId === reviewId,
+    const row = mustRow(
+      (await auditRows(admin)).find(
+        (r) => r.action === 'review.deleted' && r.resourceId === reviewId,
+      ),
     );
     expect(row).toBeTruthy();
-    expect(row.details.stars).toBe(5);
+    expect(asRow(row.details).stars).toBe(5);
   });
 
   it('(a2) audit-followup-4 W2 (RP-101): owner deletes a user report -> {deleted:true}, row gone, audit row; non-owner -> 403', async () => {
@@ -3004,7 +3249,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       reason: 'محتوى مخالف — اختبار RP-101',
     });
     expect([200, 201]).toContain(rep.status);
-    const reportId = (rep.body as any).id as string;
+    const reportId = rep.body.id;
     expect(reportId).toBeTruthy();
     expect(
       (await reqB('DELETE', `/admin/user-reports/${reportId}`, customer))
@@ -3018,11 +3263,13 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     ).toBe(404);
     const listed = await reqB('GET', '/reports', admin);
     expect(listed.status).toBe(200);
-    expect((listed.body as any[]).some((r: any) => r.id === reportId)).toBe(
-      false,
-    );
-    const row = (await auditRows(admin)).find(
-      (r) => r.action === 'user_report.deleted' && r.resourceId === reportId,
+    expect(
+      asRows(asRows(listed.body)).some((r: ApiRow) => r.id === reportId),
+    ).toBe(false);
+    const row = mustRow(
+      (await auditRows(admin)).find(
+        (r) => r.action === 'user_report.deleted' && r.resourceId === reportId,
+      ),
     );
     expect(row).toBeTruthy();
   });
@@ -3034,15 +3281,17 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
         phone: '01000000000',
         password: process.env.OWNER_PASSWORD,
       })
-    ).body.id as string;
+    ).body.id;
     expect(
       (await reqB('DELETE', `/admin/users/${adminId}`, admin)).status,
     ).toBe(403);
     // Seed courier 01000000004: find his user id via the admin users list.
     const users = await reqB('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
-    const list = (users.body as any).users ?? users.body;
-    const courier = (list as any[]).find((u: any) => u.phone === '01000000004');
+    const list = users.body.users ?? users.body;
+    const courier = mustRow(
+      asRows(asRows(list)).find((u: ApiRow) => u.phone === '01000000004'),
+    );
     expect(courier).toBeTruthy();
     expect(
       (await reqB('DELETE', `/admin/users/${courier.id}`, admin)).status,
@@ -3061,14 +3310,16 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
         phone: '01000000007',
         code: reg.body.code,
       });
-      sevenId = reg.body.id as string;
+      sevenId = reg.body.id;
     } else {
       // Already registered by an earlier run — find it.
       const u2 = await reqB('GET', '/admin/users', admin);
-      const l2 = (u2.body as any).users ?? u2.body;
-      const found = (l2 as any[]).find((u: any) => u.phone === '01000000007');
+      const l2 = u2.body.users ?? u2.body;
+      const found = mustRow(
+        asRows(asRows(l2)).find((u: ApiRow) => u.phone === '01000000007'),
+      );
       expect(found).toBeTruthy();
-      sevenId = found.id as string;
+      sevenId = found.id;
     }
     const delSeven = await reqB('DELETE', `/admin/users/${sevenId}`, admin);
     expect(delSeven.status).toBe(200);
@@ -3086,9 +3337,13 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const o2 = await paidOrder(customer, owner.token, vendorId, productId);
     const dels = await reqB('GET', `/deliveries?vendorId=${vendorId}`, admin);
     expect(dels.status).toBe(200);
-    const rows = (dels.body as any).deliveries ?? dels.body;
-    const d1 = (rows as any[]).find((d: any) => d.orderId === o1.id);
-    const d2 = (rows as any[]).find((d: any) => d.orderId === o2.id);
+    const rows = dels.body.deliveries ?? dels.body;
+    const d1 = mustRow(
+      asRows(asRows(rows)).find((d: ApiRow) => d.orderId === o1.id),
+    );
+    const d2 = mustRow(
+      asRows(asRows(rows)).find((d: ApiRow) => d.orderId === o2.id),
+    );
     expect(d1).toBeTruthy();
     expect(d2).toBeTruthy();
     const acc = await reqB('POST', `/deliveries/${d1.id}/accept`, courier);
@@ -3107,7 +3362,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       reason: 'غيرت رأيي',
     });
     expect([200, 201]).toContain(cancelled.status);
-    const refundId = cancelled.body.refund.refundRequestId as string;
+    const refundId = cancelled.body.refund.refundRequestId;
     expect(refundId).toBeTruthy();
     expect((await reqB('DELETE', `/refunds/${refundId}`, admin)).status).toBe(
       409,
@@ -3143,9 +3398,9 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       owner.token,
     );
     expect(pending.status).toBe(200);
-    const rows = (pending.body as any).receipts ?? pending.body;
-    const receipt = (rows as any[]).find(
-      (r: any) => r.orderId === order.body.id,
+    const rows = pending.body.receipts ?? pending.body;
+    const receipt = mustRow(
+      asRows(asRows(rows)).find((r: ApiRow) => r.orderId === order.body.id),
     );
     expect(receipt).toBeTruthy();
     expect(
@@ -3178,7 +3433,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       description: 'اختبار R64',
     });
     expect([200, 201]).toContain(sr.status);
-    const srId = sr.body.id as string;
+    const srId = sr.body.id;
     expect(
       (await reqB('DELETE', `/service-requests/${srId}`, customer)).status,
     ).toBe(403);
@@ -3197,13 +3452,13 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const { vendorId } = await makeR64Vendor(owner, 'sub');
     const plans = await reqB('GET', '/subscriptions/plans', admin);
     expect(plans.status).toBe(200);
-    const planList = (plans.body as any).plans ?? plans.body;
-    expect((planList as any[]).length).toBeGreaterThan(0);
+    const planList = plans.body.plans ?? plans.body;
+    expect(asRows(planList).length).toBeGreaterThan(0);
     const sub = await reqB('POST', `/subscriptions/vendor/${vendorId}`, admin, {
-      planId: (planList as any[])[0].id,
+      planId: asRows(asRows(planList))[0].id,
     });
     expect([200, 201]).toContain(sub.status);
-    const subId = (sub.body as any).id ?? (sub.body as any).subscription?.id;
+    const subId = sub.body.id ?? sub.body.subscription?.id;
     expect(subId).toBeTruthy();
     expect(
       (await reqB('DELETE', `/subscriptions/${subId}`, owner.token)).status,
@@ -3215,8 +3470,9 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     // RC-F1: net is server-recomputed, so seed a real paid order
     // (product 50) before creating settlements for this vendor.
     const { productId: stlProductId } = {
-      productId: (await reqB('GET', `/vendors/${vendorId}/products`, admin))
-        .body[0].id as string,
+      productId: asRows(
+        (await reqB('GET', `/vendors/${vendorId}/products`, admin)).body,
+      )[0].id,
     };
     const stlCustomer = await freshCustomerB();
     await paidOrder(stlCustomer.token, owner.token, vendorId, stlProductId);
@@ -3225,7 +3481,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       period: '2026-12',
     });
     expect([200, 201]).toContain(st1.status);
-    const st1Id = st1.body.id as string;
+    const st1Id = st1.body.id;
     expect((await reqB('DELETE', `/settlements/${st1Id}`, admin)).status).toBe(
       200,
     );
@@ -3234,7 +3490,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       period: '2026-11',
     });
     expect([200, 201]).toContain(st2.status);
-    const st2Id = st2.body.id as string;
+    const st2Id = st2.body.id;
     const paid = await reqB('POST', `/settlements/${st2Id}/mark-paid`, admin);
     expect([200, 201]).toContain(paid.status);
     expect((await reqB('DELETE', `/settlements/${st2Id}`, admin)).status).toBe(
@@ -3312,14 +3568,17 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     // D3: the seeded field vendor has a confirmed booking by another
     // customer -> 409, vendor survives.
     const vendors = await getB('/vendors');
-    const field = (vendors.body as any[]).find((v: any) =>
-      (v.nameAr as string).includes('ملعب النجوم'),
+    const field = mustRow(
+      asRows(asRows(vendors.body)).find((v: ApiRow) =>
+        String(v.nameAr).includes('ملعب النجوم'),
+      ),
     );
     expect(field).toBeTruthy();
     const resources = await getB('/resources?type=field');
     const res =
-      (resources.body as any[]).find((r: any) => r.vendorId === field.id) ??
-      (resources.body as any[])[0];
+      asRows(asRows(resources.body)).find(
+        (r: ApiRow) => r.vendorId === field.id,
+      ) ?? asRows(asRows(resources.body))[0];
     expect(res).toBeTruthy();
     const date = new Date(Date.now() + 90 * 86400000)
       .toISOString()
@@ -3363,7 +3622,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       { reason: 'إلغاء' },
     );
     expect([200, 201]).toContain(cancelled.status);
-    const refundId = cancelled.body.refund.refundRequestId as string;
+    const refundId = cancelled.body.refund.refundRequestId;
     expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(
       200,
     );
@@ -3385,22 +3644,26 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       {
         description: 'وصف منتج اختبار',
         nameAr: 'منتج للحذف R64',
-        categoryId: (await getB('/categories')).body.find(
-          (c: any) => c.slug === 'restaurants',
+        categoryId: mustRow(
+          asRows(asRows((await getB('/categories')).body)).find(
+            (c: ApiRow) => c.slug === 'restaurants',
+          ),
         ).id,
         price: 10,
         stock: 5,
       },
     );
     expect([200, 201]).toContain(prod.status);
-    const prodId = prod.body.id as string;
+    const prodId = prod.body.id;
     const delProd = await reqB('DELETE', `/products/${prodId}`, owner.token);
     expect(delProd.status).toBe(200);
-    const prodRow = (await auditRows(admin)).find(
-      (r) => r.action === 'product.deleted' && r.resourceId === prodId,
+    const prodRow = mustRow(
+      (await auditRows(admin)).find(
+        (r) => r.action === 'product.deleted' && r.resourceId === prodId,
+      ),
     );
     expect(prodRow).toBeTruthy();
-    expect(prodRow.details.editedBy).toBe('vendor');
+    expect(asRow(prodRow.details).editedBy).toBe('vendor');
     // D5: category / news / department deletes audited.
     const cat = await reqB('POST', '/categories', admin, {
       nameAr: 'قسم اختبار R64',
@@ -3467,19 +3730,21 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     // is the same row the frontend delete button reads.
     const rows = await reqB('GET', '/couriers', admin);
     expect(rows.status).toBe(200);
-    const list = (rows.body as any[]).length
-      ? (rows.body as any[])
-      : ((rows.body as any).couriers ?? []);
-    const ahmed = (list as any[]).find((c: any) => c.phone === '01000000004');
+    const list = asRows(rows.body).length
+      ? asRows(rows.body)
+      : (rows.body.couriers ?? []);
+    const ahmed = mustRow(
+      asRows(asRows(list)).find((c: ApiRow) => c.phone === '01000000004'),
+    );
     expect(ahmed).toBeTruthy();
     const refused = await reqB('DELETE', `/couriers/${ahmed.id}`, admin);
     expect(refused.status).toBe(403);
-    expect(String((refused.body as any).message ?? '')).toContain('محمي');
+    expect(String(refused.body.message ?? '')).toContain('محمي');
     // The courier row survives the refusal.
-    const stillThere = (await reqB('GET', '/couriers', admin)).body as any[];
-    expect((stillThere as any[]).some((c: any) => c.id === ahmed.id)).toBe(
-      true,
-    );
+    const stillThere = asRows((await reqB('GET', '/couriers', admin)).body);
+    expect(
+      asRows(asRows(stillThere)).some((c: ApiRow) => c.id === ahmed.id),
+    ).toBe(true);
     // An ordinary courier deletes cleanly (the guard is identity-based).
     const fresh = await freshCustomerB();
     const reg = await reqB('POST', '/couriers/register', fresh.token, {
@@ -3487,7 +3752,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       vehicleType: 'motorcycle',
     });
     expect([200, 201]).toContain(reg.status);
-    const rowId = (reg.body as any).id as string;
+    const rowId = reg.body.id;
     expect(rowId).toBeTruthy();
     const del = await reqB('DELETE', `/couriers/${rowId}`, admin);
     expect(del.status).toBe(200);
@@ -3497,18 +3762,18 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
   it('(k) R64-followup W1: vendor owned by a named protected identity -> 403; admin-owned scratch vendor still deletable (R11)', async () => {
     const admin = await ownerTokenB();
     const cats = await getB('/categories');
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = mustRow(
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
     );
     expect(rest).toBeTruthy();
     const users = await reqB('GET', '/admin/users', admin);
-    const list = (users.body as any).users ?? users.body;
-    const courierUser = (list as any[]).find(
-      (u: any) => u.phone === '01000000004',
+    const list = users.body.users ?? users.body;
+    const courierUser = mustRow(
+      asRows(asRows(list)).find((u: ApiRow) => u.phone === '01000000004'),
     );
     expect(courierUser).toBeTruthy();
-    const adminUser = (list as any[]).find(
-      (u: any) => u.phone === '01000000000',
+    const adminUser = mustRow(
+      asRows(asRows(list)).find((u: ApiRow) => u.phone === '01000000000'),
     );
     expect(adminUser).toBeTruthy();
     // Vendor owned by Ahmed's courier account (01000000004): refused.
@@ -3522,7 +3787,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(prot.status);
-    const protId = (prot.body as any).id as string;
+    const protId = prot.body.id;
     expect((await reqB('DELETE', `/vendors/${protId}`, admin)).status).toBe(
       403,
     );
@@ -3539,7 +3804,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(scratch.status);
-    const scratchId = (scratch.body as any).id as string;
+    const scratchId = scratch.body.id;
     const del = await reqB('DELETE', `/vendors/${scratchId}`, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
@@ -3562,12 +3827,12 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
       password,
     });
     expect([200, 201]).toContain(status);
-    return body.token as string;
+    return body.token;
   }
   async function preview(admin: string, mode: string) {
     const r = await reqB('GET', `/admin/reset-preview?mode=${mode}`, admin);
     expect(r.status).toBe(200);
-    return r.body as any;
+    return r.body;
   }
   async function reset(admin: string, body: Record<string, unknown>) {
     return reqB('POST', '/admin/reset', admin, body);
@@ -3581,19 +3846,21 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     const factory = await preview(admin, 'factory');
     expect(demo.mode).toBe('demo');
     expect(factory.mode).toBe('factory');
-    expect(factory.deleted.vendors).toBeGreaterThanOrEqual(
-      demo.deleted.vendors,
+    expect(Number(asRow(factory.deleted).vendors)).toBeGreaterThanOrEqual(
+      Number(asRow(demo.deleted).vendors),
     );
-    expect(factory.deleted.users).toBeGreaterThan(demo.deleted.users);
-    expect(demo.spareCandidates.length).toBeGreaterThan(0);
-    expect(demo.spareCandidates.every((c: any) => c.checkedByDefault)).toBe(
-      true,
+    expect(Number(asRow(factory.deleted).users)).toBeGreaterThan(
+      Number(asRow(demo.deleted).users),
     );
-    expect(factory.spareCandidates.every((c: any) => !c.checkedByDefault)).toBe(
-      true,
-    );
-    expect(demo.standingAccounts.rule).toBe('kept');
-    expect(factory.standingAccounts.rule).toBe('deleted');
+    expect(asRows(demo.spareCandidates).length).toBeGreaterThan(0);
+    expect(
+      asRows(demo.spareCandidates).every((c: ApiRow) => c.checkedByDefault),
+    ).toBe(true);
+    expect(
+      asRows(factory.spareCandidates).every((c: ApiRow) => !c.checkedByDefault),
+    ).toBe(true);
+    expect(asRow(demo.standingAccounts).rule).toBe('kept');
+    expect(asRow(factory.standingAccounts).rule).toBe('deleted');
     expect(
       (await reqB('GET', '/admin/reset-preview?mode=bogus', admin)).status,
     ).toBe(400);
@@ -3642,15 +3909,17 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     expect(bad.status).toBe(401);
     const log = await reqB('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
-    const row = (log.body as any[]).find(
-      (r) => r.action === 'admin.reset_password_failed',
+    const row = mustRow(
+      asRows(asRows(log.body)).find(
+        (r) => r.action === 'admin.reset_password_failed',
+      ),
     );
     expect(row).toBeTruthy();
-    expect(row.details.mode).toBe('demo');
+    expect(asRow(row.details).mode).toBe('demo');
     expect(JSON.stringify(row)).not.toContain('definitely-wrong-password');
     const after = await preview(admin, 'demo');
     expect(after.deleted).toEqual(before.deleted);
-    const vendorTok = await seedLoginB('01000000001', seedPassword());
+    const vendorTok = await seedLoginB('01000000001', String(seedPassword()));
     expect(
       (
         await reset(vendorTok, {
@@ -3678,8 +3947,8 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     // reset has something to spare.
     const owner = await freshCustomerB();
     const cats = await getB('/categories');
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = mustRow(
+      asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
     );
     const v = await reqB('POST', '/vendors', owner.token, {
       nameAr: 'عربيات',
@@ -3696,8 +3965,8 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     });
     const pre = await preview(admin, 'demo');
     expect(
-      pre.spareCandidates.some(
-        (c: any) => c.kind === 'vendor' && c.label.includes('عربيات'),
+      asRows(pre.spareCandidates).some(
+        (c: ApiRow) => c.kind === 'vendor' && c.label.includes('عربيات'),
       ),
     ).toBe(true);
     const r = await reset(admin, {
@@ -3709,16 +3978,18 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     expect(r.body.reset).toBe(true);
     expect(r.body.mode).toBe('demo');
     expect(r.body.seeded).toBeTruthy();
-    expect((r.body.seeded as any).vendors).toBeGreaterThan(0);
-    expect((r.body.seeded as any).orders).toBeGreaterThan(0);
-    expect((r.body.seeded as any).bookings).toBeGreaterThan(0);
-    expect((r.body.seeded as any).errors).toEqual([]);
+    expect(Number(r.body.seeded.vendors)).toBeGreaterThan(0);
+    expect(r.body.seeded.orders).toBeGreaterThan(0);
+    expect(r.body.seeded.bookings).toBeGreaterThan(0);
+    expect(r.body.seeded.errors).toEqual([]);
     expect(r.body.seedError).toBeNull();
-    expect(r.body.spared.vendors).toContain('عربيات');
+    expect(asRows(r.body.spared.vendors)).toContain('عربيات');
     expect(JSON.stringify(r.body)).not.toContain(pw);
     const log = await reqB('GET', '/admin/audit-log', admin);
-    const row = (log.body as any[]).find(
-      (x) => x.action === 'admin.reset' && x.details?.mode === 'demo',
+    const row = mustRow(
+      asRows(asRows(log.body)).find(
+        (x) => x.action === 'admin.reset' && asRow(x.details)?.mode === 'demo',
+      ),
     );
     expect(row).toBeTruthy();
     expect(JSON.stringify(row)).not.toContain(pw);
@@ -3726,13 +3997,15 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     const stillThere = await reqB('GET', `/vendors/${v.body.id}`, admin);
     expect(stillThere.status).toBe(200);
     const post = await preview(admin, 'demo');
-    expect(post.deleted.vendors).toBeGreaterThan(0);
+    expect(Number(asRow(post.deleted).vendors)).toBeGreaterThan(0);
   });
 
   it('(e) factory with keepIds: the checked vendor survives, everything else goes', async () => {
     const admin = await ownerTokenB();
     const pre = await preview(admin, 'factory');
-    const arabiyat = pre.spareCandidates.find((c: any) => c.kind === 'vendor');
+    const arabiyat = mustRow(
+      asRows(pre.spareCandidates).find((c: ApiRow) => c.kind === 'vendor'),
+    );
     expect(arabiyat).toBeTruthy();
     const r = await reset(admin, {
       mode: 'factory',
@@ -3742,7 +4015,7 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     });
     expect(r.status).toBe(201);
     expect(r.body.reset).toBe(true);
-    expect(r.body.spared.vendors).toContain('عربيات');
+    expect(asRows(r.body.spared.vendors)).toContain('عربيات');
     expect(r.body.seeded).toBeNull();
     const stillThere = await reqB(
       'GET',
@@ -3764,11 +4037,11 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     expect(r.body.spared.users).toEqual(['أحمد — مالك المنصة']);
     expect(r.body.spared.vendors).toEqual([]);
     const post = await preview(admin, 'factory');
-    expect(post.deleted.orders).toBe(0);
-    expect(post.deleted.bookings).toBe(0);
-    expect(post.deleted.users).toBe(0);
-    expect(post.deleted.products).toBe(0);
-    expect(post.deleted.notifications).toBe(0);
+    expect(asRow(post.deleted).orders).toBe(0);
+    expect(asRow(post.deleted).bookings).toBe(0);
+    expect(asRow(post.deleted).users).toBe(0);
+    expect(Number(asRow(post.deleted).products)).toBe(0);
+    expect(Number(asRow(post.deleted).notifications)).toBe(0);
     // Owner still signs in; the courier account is gone.
     expect(
       (
@@ -3821,7 +4094,7 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     const pw = ownerPassword();
     const log = await reqB('GET', '/admin/audit-log?limit=100', admin);
     expect(log.status).toBe(200);
-    const resetRows = (log.body as any[]).filter((r) =>
+    const resetRows = asRows(asRows(log.body)).filter((r) =>
       String(r.action ?? '').startsWith('admin.reset'),
     );
     expect(resetRows.length).toBeGreaterThan(0);
@@ -3850,7 +4123,7 @@ beforeAll(async () => {
       url.startsWith('/storage/v1/object/photos/')
     ) {
       const p = decodeURIComponent(
-        url.slice('/storage/v1/object/photos/'.length),
+        String(url.slice('/storage/v1/object/photos/'.length)),
       );
       if (fakeStorageFail) {
         resMsg.writeHead(500, { 'Content-Type': 'application/json' });
@@ -3888,7 +4161,7 @@ beforeAll(async () => {
   // Without an error handler the promise never settles and jest reports a
   // 120s hook timeout with all tests failing and no cause.
   await new Promise<void>((resolve, reject) => {
-    fakeStorageServer!.once('error', (err: any) =>
+    fakeStorageServer!.once('error', (err: Error) =>
       reject(
         new Error(
           `fake storage listen on :${FAKE_STORAGE_PORT} failed: ${err?.message ?? err} (port already in use? set FAKE_STORAGE_PORT to a free port)`,
@@ -3922,7 +4195,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       },
       ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
     });
-    const body = await res.json().catch(() => ({}));
+    const body = (await res.json().catch(() => ({}))) as ApiRow;
     return { status: res.status, body };
   }
   async function failOwnerToken(): Promise<string> {
@@ -3933,12 +4206,12 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       password: pw,
     });
     expect([200, 201]).toContain(status);
-    return body.token as string;
+    return body.token;
   }
 
   it('bucket failure no longer aborts the wipe: DB commits, failed paths are recorded; success deletes the object (WGF2 GAP-3)', async () => {
     const admin = await failOwnerToken();
-    const pw = process.env.OWNER_PASSWORD as string;
+    const pw = process.env.OWNER_PASSWORD;
     // Fixture: a vendor + product whose imageUrl is a bucket object.
     async function makeBucketFixture(tag: string) {
       const owner = await (async () => {
@@ -3959,11 +4232,11 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
           code: body.code,
         });
         expect([200, 201]).toContain(v.status);
-        return { id: body.id as string, token: v.body.token as string };
+        return { id: body.id, token: v.body.token };
       })();
       const cats = await freq('GET', '/categories');
-      const rest = (cats.body as any[]).find(
-        (c: any) => c.slug === 'restaurants',
+      const rest = mustRow(
+        asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
       );
       const v = await freq('POST', '/vendors', owner.token, {
         nameAr: `نشاط دلو R64 ${tag} ${Date.now()}`,
@@ -4017,10 +4290,10 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       requestId: `r64-bucket-fail-${Date.now()}`,
     });
     expect(failed.status).toBe(201);
-    expect((failed.body as any).reset).toBe(true);
-    expect(
-      ((failed.body as any).storage.failed as any[]).map((f: any) => f.path),
-    ).toContain(f1.bucketPath);
+    expect(failed.body.reset).toBe(true);
+    expect(failed.body.storage.failed.map((f: ApiRow) => f.path)).toContain(
+      f1.bucketPath,
+    );
     expect((await freq('GET', `/vendors/${f1.vendor.id}`, admin)).status).toBe(
       404,
     );
@@ -4033,16 +4306,18 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     // Audit details are redacted on read (long digit runs inside UUIDs
     // collapse to [redacted-number]), so match the reset row by its
     // failed-storage count + product path shape, not the exact path.
-    const row = (log.body as any[]).find(
-      (x) =>
-        x.action === 'admin.reset' &&
-        x.details?.storageFailed > 0 &&
-        (x.details?.storageFailedPaths as string[] | undefined)?.some(
-          (p) => p.startsWith('product/') && p.endsWith('.jpg'),
-        ),
+    const row = mustRow(
+      asRows(asRows(log.body)).find(
+        (x) =>
+          x.action === 'admin.reset' &&
+          asRow(x.details)?.storageFailed > 0 &&
+          (asRow(x.details)?.storageFailedPaths as string[] | undefined)?.some(
+            (p) => p.startsWith('product/') && p.endsWith('.jpg'),
+          ),
+      ),
     );
     expect(row).toBeTruthy();
-    expect(row.details.storageFailed).toBeGreaterThan(0);
+    expect(asRow(row.details).storageFailed).toBeGreaterThan(0);
     // OK mode: a fresh fixture's object is deleted after the commit.
     fakeStorageFail = false;
     const f2 = await makeBucketFixture('ok');
@@ -4052,8 +4327,8 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       requestId: `r64-bucket-ok-${Date.now()}`,
     });
     expect(ok.status).toBe(201);
-    expect((ok.body as any).reset).toBe(true);
-    expect((ok.body as any).storage.deleted).toBeGreaterThan(0);
+    expect(ok.body.reset).toBe(true);
+    expect(Number(ok.body.storage.deleted)).toBeGreaterThan(0);
     expect(fakeStorageDeletes).toContain(f2.bucketPath);
     expect((await freq('GET', `/vendors/${f2.vendor.id}`, admin)).status).toBe(
       404,
@@ -4072,7 +4347,7 @@ describe('W3 audit — owner directory search by registration dates (note 47)', 
     expect(all.status).toBe(200);
     expect(Array.isArray(all.body)).toBe(true);
     expect(
-      (all.body as any[]).some((u: any) => u.phone === '01000000003'),
+      asRows(asRows(all.body)).some((u: ApiRow) => u.phone === '01000000003'),
     ).toBe(true);
     const future = await req(
       'GET',
@@ -4099,7 +4374,7 @@ describe('W3 audit — owner directory search by registration dates (note 47)', 
     );
     expect(wide.status).toBe(200);
     expect(
-      (wide.body as any[]).some((u: any) => u.phone === '01000000003'),
+      asRows(asRows(wide.body)).some((u: ApiRow) => u.phone === '01000000003'),
     ).toBe(true);
   });
 
@@ -4112,7 +4387,7 @@ describe('W3 audit — owner directory search by registration dates (note 47)', 
     );
     expect(bad.status).toBe(200);
     expect(
-      (bad.body as any[]).some((u: any) => u.phone === '01000000003'),
+      asRows(asRows(bad.body)).some((u: ApiRow) => u.phone === '01000000003'),
     ).toBe(true);
     const cust = await req('POST', '/auth/login', undefined, {
       phone: '01000000003',
@@ -4138,14 +4413,15 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     const list = await req('GET', '/admin/users', admin);
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body)).toBe(true);
-    expect((list.body as any[]).length).toBeGreaterThan(0);
+    expect(asRows(list.body).length).toBeGreaterThan(0);
     expect(
-      (list.body as any[]).every(
-        (u: any) => typeof u.createdAt === 'string' && u.createdAt.length >= 10,
+      asRows(asRows(list.body)).every(
+        (u: ApiRow) =>
+          typeof u.createdAt === 'string' && u.createdAt.length >= 10,
       ),
     ).toBe(true);
     expect(
-      (list.body as any[]).some((u: any) => u.phone === '01000000003'),
+      asRows(asRows(list.body)).some((u: ApiRow) => u.phone === '01000000003'),
     ).toBe(true);
   });
 
@@ -4162,8 +4438,10 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     const admin = await ownerToken();
     const ops = await req('GET', '/ops/center', admin);
     expect(ops.status).toBe(200);
-    const found = ((ops.body as any).openIssues?.tickets as any[]).find(
-      (t) => t.id === (created.body as any).id,
+    const found = mustRow(
+      asRows(ops.body.openIssues?.tickets).find(
+        (t) => t.id === created.body.id,
+      ),
     );
     expect(found).toBeTruthy();
     expect(found.customerName).toBe('R واحد واحد test user عام');
@@ -4186,12 +4464,12 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
       description: 'AF1 4.11 owner row',
     });
     expect([200, 201]).toContain(sr.status);
-    const srId = (sr.body as any).id as string;
-    expect(((sr.body as any).no as string) || '').toMatch(/^SR-/);
+    const srId = sr.body.id;
+    expect(sr.body.no || '').toMatch(/^SR-/);
     const admin = await ownerToken();
     const all = await req('GET', '/service-requests?status=all', admin);
     expect(all.status).toBe(200);
-    const row = (all.body as any[]).find((r) => r.id === srId);
+    const row = mustRow(asRows(asRows(all.body)).find((r) => r.id === srId));
     expect(row).toBeTruthy();
     expect(String(row.no || '')).toMatch(/^SR-/);
     expect(Array.isArray(row.offers)).toBe(true);
@@ -4209,11 +4487,13 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     });
     expect([200, 201]).toContain(poster.status);
     const vendors = await get('/vendors');
-    const estateVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('مكتب النجم للعقارات'),
+    const estateVendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('مكتب النجم للعقارات'),
+      ),
     );
     expect(estateVendor).toBeTruthy();
-    const vendorId = estateVendor.id as string;
+    const vendorId = estateVendor.id;
     const hs = await req(
       'PATCH',
       `/vendors/${vendorId}/viewing-hours`,
@@ -4235,15 +4515,15 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
       startTime: '17:00',
     });
     expect(vr.status).toBe(201);
-    expect((vr.body as any).status).toBe('pending');
+    expect(vr.body.status).toBe('pending');
     const cx = await req(
       'PATCH',
-      `/viewing-requests/${(vr.body as any).id}/status`,
+      `/viewing-requests/${vr.body.id}/status`,
       admin,
       { status: 'cancelled' },
     );
     expect([200, 201]).toContain(cx.status);
-    expect((cx.body as any).status).toBe('cancelled');
+    expect(cx.body.status).toBe('cancelled');
   });
 
   it('(e) viewing: status transition map — rejected only from pending, cancelled/rejected terminal', async () => {
@@ -4259,11 +4539,13 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     });
     expect([200, 201]).toContain(poster.status);
     const vendors = await get('/vendors');
-    const estateVendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('مكتب النجم للعقارات'),
+    const estateVendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('مكتب النجم للعقارات'),
+      ),
     );
     expect(estateVendor).toBeTruthy();
-    const vendorId = estateVendor.id as string;
+    const vendorId = estateVendor.id;
     const hs = await req(
       'PATCH',
       `/vendors/${vendorId}/viewing-hours`,
@@ -4292,8 +4574,8 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
         startTime: '11:00',
       });
       expect(vr.status).toBe(201);
-      expect((vr.body as any).status).toBe('pending');
-      return (vr.body as any).id as string;
+      expect(vr.body.status).toBe('pending');
+      return vr.body.id;
     };
     const setStatus = (id: string, status: string) =>
       req('PATCH', `/viewing-requests/${id}/status`, admin, { status });
@@ -4301,7 +4583,7 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     const vr1 = await mk(fridays[0]);
     const rj = await setStatus(vr1, 'rejected');
     expect([200, 201]).toContain(rj.status);
-    expect((rj.body as any).status).toBe('rejected');
+    expect(rj.body.status).toBe('rejected');
     // confirmed -> rejected: 400 — no «رفض» on a confirmed row.
     const vr2 = await mk(fridays[1]);
     const cf = await setStatus(vr2, 'confirmed');
@@ -4310,7 +4592,7 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     // confirmed -> cancelled: 200 — the «إلغاء» on a confirmed row.
     const cx = await setStatus(vr2, 'cancelled');
     expect([200, 201]).toContain(cx.status);
-    expect((cx.body as any).status).toBe('cancelled');
+    expect(cx.body.status).toBe('cancelled');
     // cancelled is terminal: confirmed/rejected/reschedule all 400.
     expect((await setStatus(vr2, 'confirmed')).status).toBe(400);
     expect((await setStatus(vr2, 'rejected')).status).toBe(400);
@@ -4347,8 +4629,8 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
       description: 'F16 e2e role',
     });
     expect(status).toBe(201);
-    expect((body as any).id).toBeTruthy();
-    return body as any;
+    expect(body.id).toBeTruthy();
+    return body;
   }
 
   async function assignRole(
@@ -4369,7 +4651,7 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
   async function firstVendorWithProduct() {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    for (const v of vendors.body as any[]) {
+    for (const v of asRows(vendors.body)) {
       const prods = await get(`/vendors/${v.id}/products`);
       if (
         prods.status === 200 &&
@@ -4377,8 +4659,8 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
         prods.body.length
       ) {
         return {
-          vendorId: v.id as string,
-          productId: prods.body[0].id as string,
+          vendorId: v.id,
+          productId: asRows(prods.body)[0].id,
         };
       }
     }
@@ -4398,8 +4680,8 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(status);
-    expect((body as any).id).toBeTruthy();
-    return body as any;
+    expect(body.id).toBeTruthy();
+    return body;
   }
 
   it('unscoped staff with orders/bookings.view see all rows + true counters; scoped staff stay in scope; plain customers see only their own', async () => {
@@ -4410,7 +4692,9 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
 
     const ownerOrders = await req('GET', '/orders', admin);
     expect(ownerOrders.status).toBe(200);
-    const ownerOrderIds = (ownerOrders.body as any[]).map((o: any) => o.id);
+    const ownerOrderIds = asRows(asRows(ownerOrders.body)).map(
+      (o: ApiRow) => o.id,
+    );
     expect(ownerOrderIds).toContain(order.id);
     const ownerBookings = await req('GET', '/bookings', admin);
     expect(ownerBookings.status).toBe(200);
@@ -4425,7 +4709,7 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
     await assignRole(admin, staff.id, role.id);
     const staffOrders = await req('GET', '/orders', staff.token);
     expect(staffOrders.status).toBe(200);
-    expect((staffOrders.body as any[]).map((o: any) => o.id)).toEqual(
+    expect(asRows(asRows(staffOrders.body)).map((o: ApiRow) => o.id)).toEqual(
       ownerOrderIds,
     );
     expect((await req('GET', `/orders/${order.id}`, staff.token)).status).toBe(
@@ -4433,8 +4717,8 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
     );
     const staffBookings = await req('GET', '/bookings', staff.token);
     expect(staffBookings.status).toBe(200);
-    expect((staffBookings.body as any[]).length).toBe(
-      (ownerBookings.body as any[]).length,
+    expect(asRows(staffBookings.body).length).toBe(
+      asRows(ownerBookings.body).length,
     );
     const counters = await req(
       'GET',
@@ -4442,20 +4726,18 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
       staff.token,
     );
     expect(counters.status).toBe(200);
-    expect(typeof (counters.body as any).orders).toBe('number');
-    expect((counters.body as any).orders).toBe(
-      (staffOrders.body as any[]).length,
-    );
-    expect(typeof (counters.body as any).bookings).toBe('number');
-    expect((counters.body as any).users).toBeNull();
+    expect(typeof counters.body.orders).toBe('number');
+    expect(counters.body.orders).toBe(asRows(staffOrders.body).length);
+    expect(typeof counters.body.bookings).toBe('number');
+    expect(counters.body.users).toBeNull();
 
     // Plain customer (no custom role) sees only their own orders.
     const stranger = await freshCustomer();
     const strangerOrders = await req('GET', '/orders', stranger.token);
     expect(strangerOrders.status).toBe(200);
-    expect((strangerOrders.body as any[]).map((o: any) => o.id)).not.toContain(
-      order.id,
-    );
+    expect(
+      asRows(asRows(strangerOrders.body)).map((o: ApiRow) => o.id),
+    ).not.toContain(order.id);
     // R22 (W3): a plain customer (no custom role) gets 403 on the
     // counters — they are a staff surface, not a customer one.
     const strangerCounters = await req(
@@ -4479,25 +4761,29 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
       catsOnly.token,
     );
     expect(catsCounters.status).toBe(200);
-    expect((catsCounters.body as any).orders).toBeNull();
-    expect((catsCounters.body as any).bookings).toBeNull();
+    expect(catsCounters.body.orders).toBeNull();
+    expect(catsCounters.body.bookings).toBeNull();
 
     // Scoped staff: scope to another vendor -> the order disappears;
     // scope to the order's vendor -> it reappears.
     const vendors = await get('/vendors');
-    const v2 = (vendors.body as any[]).find((v: any) => v.id !== v1);
+    const v2 = mustRow(
+      asRows(asRows(vendors.body)).find((v: ApiRow) => v.id !== v1),
+    );
     expect(v2).toBeTruthy();
     const scoped = await freshCustomer();
     await assignRole(admin, scoped.id, role.id, v2.id);
     const scopedOut = await req('GET', '/orders', scoped.token);
     expect(scopedOut.status).toBe(200);
-    expect((scopedOut.body as any[]).map((o: any) => o.id)).not.toContain(
-      order.id,
-    );
+    expect(
+      asRows(asRows(scopedOut.body)).map((o: ApiRow) => o.id),
+    ).not.toContain(order.id);
     await assignRole(admin, scoped.id, role.id, v1);
     const scopedIn = await req('GET', '/orders', scoped.token);
     expect(scopedIn.status).toBe(200);
-    expect((scopedIn.body as any[]).map((o: any) => o.id)).toContain(order.id);
+    expect(asRows(asRows(scopedIn.body)).map((o: ApiRow) => o.id)).toContain(
+      order.id,
+    );
   });
 });
 
@@ -4506,11 +4792,11 @@ describe('F26 — mail transport status (admin-only, no mail sent)', () => {
     const admin = await ownerToken();
     const { status, body } = await req('GET', '/admin/mail-status', admin);
     expect(status).toBe(200);
-    expect(['gmail-api', 'smtp', 'none']).toContain((body as any).transport);
-    expect(typeof (body as any).configured).toBe('boolean');
-    expect(typeof (body as any).reachable).toBe('boolean');
+    expect(['gmail-api', 'smtp', 'none']).toContain(body.transport);
+    expect(typeof body.configured).toBe('boolean');
+    expect(typeof body.reachable).toBe('boolean');
     expect(['token-refresh', 'smtp-connect', 'not-configured']).toContain(
-      (body as any).stage,
+      body.stage,
     );
     // Never a credential, token or response body in the payload.
     expect(JSON.stringify(body)).not.toMatch(
@@ -4534,12 +4820,10 @@ describe('F26 — mail transport status (admin-only, no mail sent)', () => {
 // NOTE: the endpoint has NO last-error field; the UI derives its
 // diagnosis line from stage+reachable instead of inventing one.
 describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
-  const fs = require('fs');
-  const path = require('path');
   const fe = fs.readFileSync(
     path.join(__dirname, '..', '..', 'frontend', 'index.html'),
     'utf-8',
-  ) as string;
+  );
   const fnSpan = (name: string): string => {
     const i = fe.indexOf('function ' + name);
     if (i < 0) return '';
@@ -4591,7 +4875,7 @@ describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
     const ctrl = fs.readFileSync(
       path.join(__dirname, '..', 'src', 'mail', 'mail-admin.controller.ts'),
       'utf-8',
-    ) as string;
+    );
     expect(ctrl).toContain('@UseGuards(JwtAuthGuard, PermissionsGuard)');
     expect(ctrl).toContain("@RequirePermissions('admin.config')");
     expect(ctrl).toContain("@Get('mail-status')");
@@ -4621,24 +4905,26 @@ describe('S3 — owner-managed delivery fees', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
   const ownerTok = () =>
-    login('01000000000', process.env.OWNER_PASSWORD as string);
-  const customerTok = () => login('01000000003', seedPassword());
-  const vendorTok = () => login('01000000001', seedPassword());
+    login('01000000000', String(process.env.OWNER_PASSWORD));
+  const customerTok = () => login('01000000003', String(seedPassword()));
+  const vendorTok = () => login('01000000001', String(seedPassword()));
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('الشيف'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    const product = (prods.body as any[]).find((p) =>
-      p.nameAr.includes('فراخ'),
+    const product = mustRow(
+      asRows(asRows(prods.body)).find((p) => String(p.nameAr).includes('فراخ')),
     );
     expect(product).toBeTruthy();
     return { vendor, product };
@@ -4683,8 +4969,10 @@ describe('S3 — owner-managed delivery fees', () => {
   ): Promise<string | null> {
     const { status, body } = await req('GET', '/admin/delivery-fees', admin);
     expect(status).toBe(200);
-    const row = (body as any[]).find((f) => f.placeName === place);
-    return row ? (row.id as string) : null;
+    const row = mustRow(
+      asRows(asRows(body)).find((f) => f.placeName === place),
+    );
+    return row ? row.id : null;
   }
   async function setDefaultFee(admin: string, fee: number) {
     const { status } = await req('POST', '/admin/config', admin, {
@@ -4709,7 +4997,9 @@ describe('S3 — owner-managed delivery fees', () => {
     expect(Number(created.body.fee)).toBe(20);
     const list = await get('/delivery-fees');
     expect(list.status).toBe(200);
-    const row = (list.body as any[]).find((f) => f.placeName === S3_PLACE);
+    const row = mustRow(
+      asRows(asRows(list.body)).find((f) => f.placeName === S3_PLACE),
+    );
     expect(row).toBeTruthy();
     expect(Number(row.fee)).toBe(20);
     expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(20);
@@ -4733,11 +5023,13 @@ describe('S3 — owner-managed delivery fees', () => {
     expect(conf.body.status).toBe('confirmed');
     const pool = await req('GET', '/deliveries/pool', admin);
     expect(pool.status).toBe(200);
-    const task = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const task = mustRow(
+      asRows(asRows(pool.body)).find((d) => d.orderId === order.id),
+    );
     expect(task).toBeTruthy();
     expect(Number(task.fee)).toBe(20);
     // Keep the order id for (b): the stored fee must not move.
-    (globalThis as any).__s3OrderId = order.id;
+    (globalThis as TestGlobals).__s3OrderId = order.id;
   });
 
   it('(b) owner changes the fee -> new quotes follow, the old order keeps its stored fee', async () => {
@@ -4753,7 +5045,7 @@ describe('S3 — owner-managed delivery fees', () => {
     expect(patched.status).toBe(200);
     expect(Number(patched.body.fee)).toBe(30);
     expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(30);
-    const orderId = (globalThis as any).__s3OrderId as string;
+    const orderId = (globalThis as TestGlobals).__s3OrderId as string;
     expect(orderId).toBeTruthy();
     const view = await req('GET', `/orders/${orderId}`, vTok);
     expect(view.status).toBe(200);
@@ -4790,9 +5082,9 @@ describe('S3 — owner-managed delivery fees', () => {
     expect(off.status).toBe(200);
     expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(22);
     const listOff = await get('/delivery-fees');
-    expect((listOff.body as any[]).some((f) => f.placeName === S3_PLACE)).toBe(
-      false,
-    );
+    expect(
+      asRows(asRows(listOff.body)).some((f) => f.placeName === S3_PLACE),
+    ).toBe(false);
     const on = await req('PATCH', `/admin/delivery-fees/${rowId}`, admin, {
       isActive: true,
     });
@@ -4841,24 +5133,26 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
-    return body.token as string;
+    return body.token;
   }
   const ownerTok = () =>
-    login('01000000000', process.env.OWNER_PASSWORD as string);
-  const customerTok = () => login('01000000003', seedPassword());
-  const vendorTok = () => login('01000000001', seedPassword());
+    login('01000000000', String(process.env.OWNER_PASSWORD));
+  const customerTok = () => login('01000000003', String(seedPassword()));
+  const vendorTok = () => login('01000000001', String(seedPassword()));
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
+    const vendor = mustRow(
+      asRows(asRows(vendors.body)).find((v) =>
+        String(v.nameAr).includes('الشيف'),
+      ),
     );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    const product = (prods.body as any[]).find((p) =>
-      p.nameAr.includes('فراخ'),
+    const product = mustRow(
+      asRows(asRows(prods.body)).find((p) => String(p.nameAr).includes('فراخ')),
     );
     expect(product).toBeTruthy();
     return { vendor, product };
@@ -4879,7 +5173,7 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
       body,
     );
     expect([200, 201]).toContain(status);
-    return Number((res as any).customerFee);
+    return Number(res.customerFee);
   }
   async function makeOrderAt(
     token: string,
@@ -4897,8 +5191,8 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     if (opts.addressId) body.addressId = opts.addressId;
     const { status, body: res } = await req('POST', '/orders', token, body);
     expect([200, 201]).toContain(status);
-    expect((res as any).id).toBeTruthy();
-    return res as any;
+    expect(res.id).toBeTruthy();
+    return res;
   }
   async function feeRowId(
     admin: string,
@@ -4906,8 +5200,10 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
   ): Promise<string | null> {
     const { status, body } = await req('GET', '/admin/delivery-fees', admin);
     expect(status).toBe(200);
-    const row = (body as any[]).find((f) => f.placeName === place);
-    return row ? (row.id as string) : null;
+    const row = mustRow(
+      asRows(asRows(body)).find((f) => f.placeName === place),
+    );
+    return row ? row.id : null;
   }
   async function setFee(admin: string, place: string, fee: number) {
     const rowId = await feeRowId(admin, place);
@@ -4919,7 +5215,7 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
       { fee },
     );
     expect(status).toBe(200);
-    expect(Number((body as any).fee)).toBe(fee);
+    expect(Number(body.fee)).toBe(fee);
   }
   async function setDefaultFee(admin: string, fee: number) {
     const { status } = await req('POST', '/admin/config', admin, {
@@ -4928,10 +5224,10 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     });
     expect([200, 201]).toContain(status);
   }
-  async function myAddresses(token: string): Promise<any[]> {
+  async function myAddresses(token: string): Promise<ApiRow[]> {
     const { status, body } = await req('GET', '/addresses', token);
     expect(status).toBe(200);
-    return body as any[];
+    return asRows(body);
   }
 
   it('D5(a) default fee 15 -> 20 moves the quote AND the created order to 20', async () => {
@@ -4971,23 +5267,23 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     });
     expect([200, 201]).toContain(status);
     const oAddr = await makeOrderAt(customer, vendor.id, product.id, {
-      addressId: (addr as any).id,
+      addressId: addr.id,
     });
     expect(Number(oAddr.cashOnDeliveryFee)).toBe(20);
     await setFee(admin, CITY, 30);
     expect(await quoteFee(customer, vendor.id, CITY)).toBe(30);
     const view = await req('GET', `/orders/${oPlace.id}`, vTok);
     expect(view.status).toBe(200);
-    expect(Number((view.body as any).cashOnDeliveryFee)).toBe(20);
+    expect(Number(view.body.cashOnDeliveryFee)).toBe(20);
     const view2 = await req('GET', `/orders/${oAddr.id}`, vTok);
-    expect(Number((view2.body as any).cashOnDeliveryFee)).toBe(20);
+    expect(Number(view2.body.cashOnDeliveryFee)).toBe(20);
     const oNew = await makeOrderAt(customer, vendor.id, product.id, {
       place: CITY,
     });
     expect(Number(oNew.cashOnDeliveryFee)).toBe(30);
     await setFee(admin, CITY, 15);
     expect(await quoteFee(customer, vendor.id, CITY)).toBe(15);
-    const del = await req('DELETE', `/addresses/${(addr as any).id}`, customer);
+    const del = await req('DELETE', `/addresses/${addr.id}`, customer);
     expect(del.status).toBe(200);
   });
 
@@ -5004,7 +5300,7 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     expect([200, 201]).toContain(created.status);
     const list = await get('/delivery-fees');
     expect(
-      (list.body as any[]).some(
+      asRows(asRows(list.body)).some(
         (f) => f.placeName === D6_PLACE && Number(f.fee) === 28,
       ),
     ).toBe(true);
@@ -5017,20 +5313,18 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
       placeName: D6_PLACE,
     });
     expect([200, 201]).toContain(status);
-    const saved = (await myAddresses(customer)).find(
-      (a) => a.id === (addr as any).id,
+    const saved = mustRow(
+      (await myAddresses(customer)).find((a) => a.id === addr.id),
     );
     expect(saved).toBeTruthy();
     expect(saved.placeName).toBe(D6_PLACE);
-    expect(
-      await quoteFee(customer, vendor.id, undefined, (addr as any).id),
-    ).toBe(28);
-    (globalThis as any).__d6AddrId = (addr as any).id;
-    (globalThis as any).__d6Place = D6_PLACE;
+    expect(await quoteFee(customer, vendor.id, undefined, addr.id)).toBe(28);
+    (globalThis as TestGlobals).__d6AddrId = addr.id;
+    (globalThis as TestGlobals).__d6Place = D6_PLACE;
   });
 
   it('D6(b) chosen tier zone survives the round-trip and prices with it even when the district text has no keyword', async () => {
-    const admin = await ownerTok();
+    await ownerTok();
     const { vendor, product } = await seededRestaurant();
     const customer = await customerTok();
     // The fill-test repro: district text that no keyword maps to a zone,
@@ -5045,35 +5339,35 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
       zoneId: 'z-near',
     });
     expect([200, 201]).toContain(status);
-    const saved = (await myAddresses(customer)).find(
-      (a) => a.id === (addr as any).id,
+    const saved = mustRow(
+      (await myAddresses(customer)).find((a) => a.id === addr.id),
     );
     expect(saved).toBeTruthy();
     expect(saved.placeName).toBe(SAFAT);
     expect(saved.zoneId).toBe('z-near');
     expect(saved.area).toBe(D6_NOWHERE);
-    expect(
-      await quoteFee(customer, vendor.id, undefined, (addr as any).id),
-    ).toBe(25);
+    expect(await quoteFee(customer, vendor.id, undefined, addr.id)).toBe(25);
     const order = await makeOrderAt(customer, vendor.id, product.id, {
-      addressId: (addr as any).id,
+      addressId: addr.id,
     });
     expect(Number(order.cashOnDeliveryFee)).toBe(25);
-    (globalThis as any).__d6SafatAddrId = (addr as any).id;
-    (globalThis as any).__d6SafatOrderId = order.id;
+    (globalThis as TestGlobals).__d6SafatAddrId = addr.id;
+    (globalThis as TestGlobals).__d6SafatOrderId = order.id;
   });
 
   it('D6(c) PATCH-ing the address to another zone moves the stored zone and the quote with it', async () => {
     const { vendor } = await seededRestaurant();
     const customer = await customerTok();
-    const addrId = (globalThis as any).__d6SafatAddrId as string;
+    const addrId = (globalThis as TestGlobals).__d6SafatAddrId as string;
     expect(addrId).toBeTruthy();
     const { status } = await req('PATCH', `/addresses/${addrId}`, customer, {
       placeName: FAR,
       zoneId: 'z-far',
     });
     expect(status).toBe(200);
-    const saved = (await myAddresses(customer)).find((a) => a.id === addrId);
+    const saved = mustRow(
+      (await myAddresses(customer)).find((a) => a.id === addrId),
+    );
     expect(saved.placeName).toBe(FAR);
     expect(saved.zoneId).toBe('z-far');
     expect(await quoteFee(customer, vendor.id, undefined, addrId)).toBe(35);
@@ -5097,18 +5391,14 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
       zoneId: 'z-near',
     });
     expect([200, 201]).toContain(status);
-    expect(
-      await quoteFee(customer, vendor.id, undefined, (addr as any).id),
-    ).toBe(28);
-    const oldId = (globalThis as any).__d6SafatOrderId as string;
+    expect(await quoteFee(customer, vendor.id, undefined, addr.id)).toBe(28);
+    const oldId = (globalThis as TestGlobals).__d6SafatOrderId as string;
     const view = await req('GET', `/orders/${oldId}`, vTok);
     expect(view.status).toBe(200);
-    expect(Number((view.body as any).cashOnDeliveryFee)).toBe(25);
+    expect(Number(view.body.cashOnDeliveryFee)).toBe(25);
     await setFee(admin, SAFAT, 25);
-    expect(
-      await quoteFee(customer, vendor.id, undefined, (addr as any).id),
-    ).toBe(25);
-    (globalThis as any).__d6SafatAddr2Id = (addr as any).id;
+    expect(await quoteFee(customer, vendor.id, undefined, addr.id)).toBe(25);
+    (globalThis as TestGlobals).__d6SafatAddr2Id = addr.id;
   });
 
   it('D6(e) cleanup: test place + test addresses removed, fees restored', async () => {
@@ -5121,9 +5411,9 @@ describe('Fix round 2 — D5 default fee + D6 address zone', () => {
     }
     expect(await feeRowId(admin, D6_PLACE)).toBeNull();
     for (const id of [
-      (globalThis as any).__d6AddrId,
-      (globalThis as any).__d6SafatAddrId,
-      (globalThis as any).__d6SafatAddr2Id,
+      (globalThis as TestGlobals).__d6AddrId,
+      (globalThis as TestGlobals).__d6SafatAddrId,
+      (globalThis as TestGlobals).__d6SafatAddr2Id,
     ]) {
       if (!id) continue;
       const del = await req('DELETE', `/addresses/${id}`, customer);

@@ -11,6 +11,61 @@
 // courier status / own password via the admin reset path).
 // Real HTTP against $API_BASE with a fresh seeded synthetic DB.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  couriers: ApiRow[];
+  customer: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  employeeId: string;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  length: number;
+  name: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  phone: string;
+  product: ApiRow;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  tempPassword: string;
+  token: string;
+  total: number;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -29,13 +84,13 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any;
+  let body: ApiRow | string;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiRow;
   } catch {
     body = text;
   }
-  return { status: res.status, body };
+  return { status: res.status, body: body as ApiRow };
 }
 const freshPhone = () =>
   `015${String(20000000 + Math.floor(Math.random() * 70000000))}`;
@@ -45,9 +100,9 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
-async function freshCustomer(name: string) {
+async function freshCustomer(name: string): Promise<ApiRow> {
   name = lettersOnlyName(name);
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, {
@@ -62,11 +117,11 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
-  };
+  } as ApiRow;
 }
 const ALL_TEAM_PERMS = [
   'vendors.create',
@@ -123,13 +178,17 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
   let admin = '';
   const cats: Record<string, string> = {};
   const tag = `${Date.now()}`;
-  let vAuser: any, vA: any, vBuser: any, vB: any, empA: any;
-  let compUser: any, comp: any, courier: any, customer: any, customer2: any;
-  let platEmp: any,
+  let vAuser: ApiRow, vA: ApiRow, vBuser: ApiRow, vB: ApiRow, empA: ApiRow;
+  let compUser: ApiRow,
+    comp: ApiRow,
+    courier: ApiRow,
+    customer: ApiRow,
+    customer2: ApiRow;
+  let platEmp: ApiRow,
     salaryCatId = '',
     expenseId = '',
     budgetId = '';
-  let order: any, refund: any, product: any, courierRow: any;
+  let order: ApiRow, refund: ApiRow, product: ApiRow, courierRow: ApiRow;
   const actors = () =>
     ({
       guest: undefined,
@@ -148,12 +207,12 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
     names = Object.keys(actors()),
   ) => {
     for (const name of names) {
-      const r = await req(method, path, actors()[name], payload);
+      const r = await req(method, path, String(actors()[name]), payload);
       expect([401, 403]).toContain(r.status);
     }
   };
 
-  async function makeVendor(owner: any, slug: string, name: string) {
+  async function makeVendor(owner: ApiRow, slug: string, name: string) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -174,9 +233,9 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
     return join.body;
   }
   async function inviteAccept(
-    owner: any,
+    owner: ApiRow,
     vendorId: string,
-    emp: any,
+    emp: ApiRow,
     permissions: string[],
     role = 'staff',
   ) {
@@ -197,7 +256,7 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
     return inv.body;
   }
   let seq = 0;
-  async function makeStaff(perms: string[]) {
+  async function makeStaff(perms: string[]): Promise<ApiRow> {
     const phone = freshPhone();
     const created = await req('POST', '/admin/employees/with-user', admin, {
       phone,
@@ -205,8 +264,7 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
       jobTitle: 'موظف اختبار',
     });
     expect(created.status).toBe(201);
-    const userId = (created.body.employee.userId ??
-      created.body.userId) as string;
+    const userId = created.body.employee.userId ?? created.body.userId;
     const role = await req('POST', '/admin/roles', admin, {
       name: `taskc-${Date.now()}-${seq++}`,
       description: 'taskc probe',
@@ -236,10 +294,10 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
     expect([200, 201]).toContain(re.status);
     return {
       id: userId,
-      employeeId: created.body.employee.id as string,
+      employeeId: created.body.employee.id,
       phone,
-      token: re.body.token as string,
-    };
+      token: re.body.token,
+    } as ApiRow;
   }
   async function grantRole(userId: string, perms: string[]) {
     const role = await req('POST', '/admin/roles', admin, {
@@ -259,7 +317,7 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
 
   beforeAll(async () => {
     admin = await ownerToken();
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of asRows((await req('GET', '/categories', admin)).body))
       cats[c.slug] = c.id;
     vAuser = await freshCustomer('صاحب نشاط ألف صلاحيات');
     vA = await makeVendor(vAuser, 'pharmacies', `صيدلية ألف ${tag}`);
@@ -300,9 +358,11 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
     ]);
     // Salary expense + salary budget (owner-seeded sensitive objects).
     const expCats = await req('GET', '/finance/expense-categories', admin);
-    salaryCatId = (expCats.body as any[]).find((c) =>
-      String(c.name).includes('رواتب'),
-    )?.id;
+    salaryCatId = mustRow(
+      asRows(asRows(expCats.body)).find((c) =>
+        String(c.name).includes('رواتب'),
+      ),
+    ).id;
     expect(salaryCatId).toBeTruthy();
     const today = new Date().toISOString().slice(0, 10);
     const exp = await req('POST', '/finance/expenses', admin, {
@@ -380,17 +440,20 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
       ).status,
     );
     const mine = await req('GET', '/refunds/mine', customer.token);
-    refund = (
-      Array.isArray(mine.body) ? mine.body : mine.body.items || []
-    ).find((r: any) => r.orderId === order.id);
+    refund = mustRow(
+      (Array.isArray(mine.body)
+        ? asRows(mine.body)
+        : mine.body.items || []
+      ).find((r: ApiRow) => r.orderId === order.id),
+    );
     expect(refund?.id).toBeTruthy();
     const compView = await req(
       'GET',
       `/vendors/${comp.id}/delivery-company`,
       compUser.token,
     );
-    courierRow = (compView.body.couriers as any[]).find(
-      (c) => c.userId === courier.id,
+    courierRow = mustRow(
+      compView.body.couriers.find((c) => c.userId === courier.id),
     );
     expect(courierRow?.id).toBeTruthy();
   });
@@ -449,7 +512,7 @@ describe('taskc-authz-negative (all roles, cross-tenant)', () => {
         '/finance/export/report.csv',
         '/finance/export/ledger.csv',
       ]) {
-        const r = await req('GET', p, actors()[name]);
+        const r = await req('GET', String(p), String(actors()[name]));
         expect(JSON.stringify(r.body)).not.toContain('راتب سري');
         expect(JSON.stringify(r.body)).not.toContain(order.orderNumber);
       }

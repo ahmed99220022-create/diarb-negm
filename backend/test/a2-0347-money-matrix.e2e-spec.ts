@@ -14,6 +14,111 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 import { Client } from 'pg';
+type ApiRow = {
+  [key: string]: unknown;
+  amount: number;
+  amountDueNow: number;
+  amountDueOnline: number;
+  approveBody: ApiRow;
+  balance: number;
+  balanceDue: number;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commission: number;
+  commissionRateSnapshot: number | string;
+  company: ApiRow;
+  confirmed: boolean;
+  courier: ApiRow;
+  customer: ApiRow;
+  dep: number;
+  doctor: ApiRow;
+  employee: ApiRow;
+  enabledPaymentMethods: string[];
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  fullyPaid: number;
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  line: ApiRow;
+  lines: ApiRow[];
+  m: number;
+  n: number;
+  name: string;
+  nameAr: string;
+  netSales: number;
+  no: unknown;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  paid: number;
+  patient: ApiRow;
+  paymentDetails: ApiRow;
+  paymentMode: string;
+  paymentStatus: string;
+  pct: number;
+  perVendor: unknown;
+  phone: string;
+  price: number;
+  product: ApiRow;
+  receiptNumber: string;
+  receiptStatus: string;
+  refund: ApiRow;
+  refundAmount: number;
+  refunded: number;
+  refundId: string;
+  refundRequestId: string;
+  revenueModel: unknown;
+  rows: ApiRow[];
+  s: number;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorId: string;
+  vendorText: string;
+  vodafone: string;
+  walletCreditApplied: number;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: ApiRow[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+type UiSandbox = {
+  [key: string]: (...args: unknown[]) => unknown;
+  dnConfirmedPaidAmount: (...args: unknown[]) => boolean;
+  dnIsFullyPaid: (...args: unknown[]) => boolean;
+  dnPayLineHTML: (...args: unknown[]) => string;
+  dnVendorPayText: (...args: unknown[]) => string;
+  dnVendorReceiptBtnsHTML: (...args: unknown[]) => string;
+};
 
 jest.setTimeout(60000);
 
@@ -34,8 +139,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 const ok = (s: number) => expect([200, 201]).toContain(s);
 
@@ -53,7 +158,7 @@ async function ownerToken(): Promise<string> {
   });
   ok(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
@@ -62,14 +167,14 @@ async function seedLogin(phone: string): Promise<string> {
   });
   ok(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
 let receiptSeq = 0;
 const receiptNo = (tag = 'A2') => `${tag}-${Date.now()}-${receiptSeq++}`;
 const PHONE_SALT = String(Math.floor(Math.random() * 9000) + 1000);
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${PHONE_SALT}${String(phoneSeq++).padStart(4, '0')}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -83,11 +188,11 @@ async function freshCustomer() {
   });
   ok(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 // ---------- direct DB ----------
-let db: Client;
+let db: DbClient;
 async function dbOrder(id: string) {
   const r = await db.query(
     `SELECT status, "paymentStatus", "receiptStatus", "receiptNumber",
@@ -135,7 +240,7 @@ function slice(from: string, to: string): string {
   expect(b).toBeGreaterThan(a);
   return HTML.slice(a, b);
 }
-const ui: any = (() => {
+const ui: UiSandbox = (() => {
   const src = slice(
     'function dnPayTotalOf(ent, hint){',
     'function dnTrackModel(o, t, d){',
@@ -143,14 +248,14 @@ const ui: any = (() => {
   const sandbox: Record<string, unknown> = {
     console,
     egp: (n: number) => `${Number(n) || 0} ج.م`,
-    esc: (s: unknown) => String(s ?? ''),
+    esc: (s: string | number | null | undefined) => String(s ?? ''),
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox);
-  return sandbox;
+  return sandbox as UiSandbox;
 })();
 /** UI truth for an API order payload: confirmed money + pay line + vendor buttons. */
-function uiTruth(order: any) {
+function uiTruth(order: ApiRow) {
   return {
     confirmed: ui.dnConfirmedPaidAmount(order, Number(order.total)),
     fullyPaid: ui.dnIsFullyPaid(order),
@@ -160,31 +265,33 @@ function uiTruth(order: any) {
       null,
       'الطلب',
       'عند الاستلام',
-    ) as string,
+    ),
     vendorBtns: ui.dnVendorReceiptBtnsHTML(
       'order',
       order,
       true,
       Number(order.total),
-    ) as string,
-    vendorText: ui.dnVendorPayText(order, Number(order.total)) as string,
+    ),
+    vendorText: ui.dnVendorPayText(order, Number(order.total)),
   };
 }
 
 // ---------- shared fixtures ----------
 let owner = '';
 let vTok = ''; // restaurant vendor owner (01000000001)
-let vendor: any; // مطعم الشيف
-let product: any;
-let vendor2: any; // another activity with products + instapay
-let product2: any;
-let origTerms: any = null;
-let origPolicy: any = null;
+let vendor: ApiRow; // مطعم الشيف
+let product: ApiRow;
+let vendor2: ApiRow; // another activity with products + instapay
+let product2: ApiRow;
+let origTerms: ApiRow;
+let origPolicy: Partial<ApiRow>;
 
 async function financeLine(orderNumber: string) {
   const r = await req('GET', '/finance/report', owner);
   expect(r.status).toBe(200);
-  const line = (r.body.lines || []).find((l: any) => l.no === orderNumber);
+  const line = mustRow(
+    (r.body.lines || []).find((l: ApiRow) => l.no === orderNumber),
+  );
   return line ?? null;
 }
 async function getOrder(id: string, token: string) {
@@ -248,8 +355,7 @@ async function customerWithBalance() {
   return {
     customer,
     balance,
-    refundId: (cancel.body.refund.refundRequestId ??
-      cancel.body.refund.id) as string,
+    refundId: cancel.body.refund.refundRequestId ?? cancel.body.refund.id,
   };
 }
 async function walletMine(token: string) {
@@ -257,25 +363,26 @@ async function walletMine(token: string) {
   expect(r.status).toBe(200);
   return r.body;
 }
-const walletBal = (w: any, vendorId: string) =>
+const walletBal = (w: ApiRow, vendorId: string) =>
   Number(
-    (w.perVendor || []).find((p: any) => p.vendorId === vendorId)?.balance ?? 0,
+    asRows(w.perVendor).find((p: ApiRow) => p.vendorId === vendorId)?.balance ??
+      0,
   );
 
 beforeAll(async () => {
-  db = new Client({ connectionString: process.env.A2_DB_URL });
+  db = new PgClient({ connectionString: process.env.A2_DB_URL });
   await db.connect();
   owner = await ownerToken();
   vTok = await seedLogin('01000000001');
   const vendors = await req('GET', '/vendors');
   expect(vendors.status).toBe(200);
-  vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await req('GET', `/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const sorted = [...(prods.body as any[])].sort(
+  const sorted = [...asRows(prods.body)].sort(
     (a, b) => Number(b.price) - Number(a.price),
   );
   product = sorted[0];
@@ -285,12 +392,12 @@ beforeAll(async () => {
   });
   ok(restock.status);
   // second activity: pharmacy (priced products + instapay enabled)
-  vendor2 = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('صيدلية النور'),
+  vendor2 = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('صيدلية النور')),
   );
   expect(vendor2).toBeTruthy();
   const ps2 = await req('GET', `/vendors/${vendor2.id}/products`);
-  product2 = ((ps2.body as any[]) || []).find((x) => Number(x.price) > 0);
+  product2 = mustRow((asRows(ps2.body) || []).find((x) => Number(x.price) > 0));
   expect(vendor2).toBeTruthy();
   const row = await db.query(
     `SELECT "commissionPercent"::float AS pct, "revenueModel", "paymentMode",
@@ -338,9 +445,9 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     const t = uiTruth(o);
     expect(t.confirmed).toBe(0);
     expect(t.fullyPaid).toBe(false);
-    expect(t.line).toContain('لسه ما دفعتش');
-    expect(t.vendorBtns).not.toContain('تم استلام المبلغ');
-    expect(t.vendorBtns).toContain('لسه ما بعتش العميل الإيصال');
+    expect(String(t.line)).toContain('لسه ما دفعتش');
+    expect(String(t.vendorBtns)).not.toContain('تم استلام المبلغ');
+    expect(String(t.vendorBtns)).toContain('لسه ما بعتش العميل الإيصال');
   });
 
   it('02 pending بإيصال: receipt_submitted/pending, money NOT confirmed', async () => {
@@ -363,8 +470,8 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     const t = uiTruth(sub.body);
     expect(t.confirmed).toBe(0);
     expect(t.fullyPaid).toBe(false);
-    expect(t.line).toContain('بانتظار تأكيد صاحب النشاط');
-    expect(t.vendorBtns).toContain('تم استلام المبلغ');
+    expect(String(t.line)).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(String(t.vendorBtns)).toContain('تم استلام المبلغ');
   });
 
   it('03 إيصال مرفوض: rejected, back to unpaid, UI says resend', async () => {
@@ -385,8 +492,8 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     if (line) expect(Number(line.paid)).toBe(0);
     const t = uiTruth(after);
     expect(t.confirmed).toBe(0);
-    expect(t.line).toContain('الإيصال مرفوض');
-    expect(t.vendorBtns).not.toContain('تم استلام المبلغ');
+    expect(String(t.line)).toContain('الإيصال مرفوض');
+    expect(String(t.vendorBtns)).not.toContain('تم استلام المبلغ');
   });
 
   it('04 لا إيصال: confirm/reject without a receipt are refused server-side', async () => {
@@ -453,7 +560,7 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
       const t = uiTruth(after);
       expect(t.confirmed).toBe(deposit);
       expect(t.fullyPaid).toBe(false);
-      expect(t.line).toContain('مدفوع جزئيًا — العربون مؤكد');
+      expect(String(t.line)).toContain('مدفوع جزئيًا — العربون مؤكد');
     });
 
     it('06 partially_paid عربون معلق: pending deposit confirms NOTHING; pending balance keeps deposit only', async () => {
@@ -481,8 +588,8 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
       expect(Number(line.paid)).toBe(deposit);
       const t = uiTruth(after);
       expect(t.confirmed).toBe(deposit);
-      expect(t.line).toContain('إيصال الباقي اتبعت');
-      expect(t.vendorBtns).toContain('تم استلام باقي المبلغ');
+      expect(String(t.line)).toContain('إيصال الباقي اتبعت');
+      expect(String(t.vendorBtns)).toContain('تم استلام باقي المبلغ');
     });
 
     it('10 إلغاء بعد عربون: refund = confirmed deposit only', async () => {
@@ -522,8 +629,8 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     const t = uiTruth(o);
     expect(t.confirmed).toBe(Number(o.total));
     expect(t.fullyPaid).toBe(true);
-    expect(t.line).toContain('مدفوع');
-    expect(t.vendorBtns).not.toContain('تم استلام المبلغ');
+    expect(String(t.line)).toContain('مدفوع');
+    expect(String(t.vendorBtns)).not.toContain('تم استلام المبلغ');
   });
 
   it('08 كامل ثم رفض إيصال: reject after confirm refused, stays paid', async () => {
@@ -599,7 +706,9 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     const w = await walletMine(c.token);
     expect(walletBal(w, vendor.id)).toBe(0);
     const mine = await req('GET', '/refunds/mine', c.token);
-    const rf = (mine.body as any[]).find((r) => r.orderId === o.id);
+    const rf = mustRow(
+      asRows(asRows(mine.body)).find((r) => r.orderId === o.id),
+    );
     expect(rf.status).toBe('pending');
     expect(Number(rf.amount)).toBe(Number(rows[0].amount));
   });
@@ -645,7 +754,9 @@ describe('A2-03 payment/receipt matrix (15 cases)', () => {
     expect(rows[0].status).toBe('rejected');
     expect(await dbWalletSum(c.id, vendor.id)).toBe(0);
     const mine = await req('GET', '/refunds/mine', c.token);
-    const rf = (mine.body as any[]).find((r) => r.orderId === o.id);
+    const rf = mustRow(
+      asRows(asRows(mine.body)).find((r) => r.orderId === o.id),
+    );
     expect(rf.status).toBe('rejected');
     const line = await financeLine(o.orderNumber);
     if (line) expect(Number(line.refunded)).toBe(0);
@@ -761,7 +872,7 @@ describe('A2-04 wallet/deduction/commission (direct server)', () => {
       ['POST', `/orders/${o.id}/refund`, { amount: 1 }],
       ['PATCH', `/vendors/${vendor.id}/terms`, { commissionPercent: 99 }],
     ] as const) {
-      const r = await req(m, p, staff.token, b);
+      const r = await req(String(m), String(p), staff.token, b);
       expect(r.status).toBe(403);
     }
     // finance report is scope-bound (not 403): only his vendor's lines,
@@ -943,8 +1054,10 @@ describe('A2-07 negative API (financial/display routes)', () => {
       ['POST', `/orders/${o.id}/cancel`, { reason: 'x' }],
     ];
     for (const [m, p, b] of routes) {
-      expect((await req(m, p, undefined, b)).status).toBe(401);
-      expect((await req(m, p, 'garbage-token', b)).status).toBe(401);
+      expect((await req(String(m), String(p), undefined, b)).status).toBe(401);
+      expect((await req(String(m), String(p), 'garbage-token', b)).status).toBe(
+        401,
+      );
     }
   });
 
@@ -999,7 +1112,7 @@ describe('A2-07 negative API (financial/display routes)', () => {
   it('wallet has no top-up / no client-set balance; refund of unpaid refused', async () => {
     const c = await freshCustomer();
     for (const p of ['/wallet/topup', '/wallet/credit', '/wallet/deposit']) {
-      const r = await req('POST', p, c.token, {
+      const r = await req('POST', String(p), c.token, {
         amount: 1000,
         vendorId: vendor.id,
       });
@@ -1012,7 +1125,7 @@ describe('A2-07 negative API (financial/display routes)', () => {
       total: 1,
       paymentStatus: 'paid',
       status: 'confirmed',
-    } as any);
+    });
     expect(Number(o.walletCreditApplied ?? 0)).toBe(0);
     expect(Number(o.total)).toBe(Number(product.price));
     expect(o.paymentStatus).toBe('awaiting_payment_confirmation');
@@ -1093,7 +1206,7 @@ describe('A2-07 negative API (financial/display routes)', () => {
     const theirs = await makePaidOrder(other.token);
     const rep = await req('GET', '/finance/report', c.token);
     expect(rep.status).toBe(200);
-    const nos = (rep.body.lines || []).map((l: any) => l.no);
+    const nos = (rep.body.lines || []).map((l: ApiRow) => l.no);
     expect(nos).toContain(mine.orderNumber);
     expect(nos).not.toContain(theirs.orderNumber);
     expect(
@@ -1110,7 +1223,7 @@ describe('A2-07 negative API (financial/display routes)', () => {
       ['POST', `/refunds/${fake}/approve`, owner, undefined],
       ['GET', `/refunds/${fake}`, owner, undefined],
     ] as const) {
-      const r = await req(m, p, t, b);
+      const r = await req(String(m), String(p), String(t), b);
       expect(r.status).toBeGreaterThanOrEqual(400);
       expect(r.status).toBeLessThan(500);
     }

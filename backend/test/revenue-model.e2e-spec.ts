@@ -1,3 +1,91 @@
+type ApiRow = {
+  [key: string]: unknown;
+  accrued: number;
+  action: string;
+  amountMonthly: unknown;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  both: ApiRow;
+  byModel: ApiRow;
+  byVendor: ApiRow[];
+  code: string;
+  commission: number | ApiRow;
+  commissionOwed: number;
+  commissionPercent: number;
+  commissions: number;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  details: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  kind: string;
+  length: number;
+  name: string;
+  nameAr: string;
+  needsAgreement: unknown;
+  needsPayment: unknown;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  orders: ApiRow[];
+  orderTotal: number;
+  overdue: ApiRow[];
+  owed: number;
+  owedAmount: number;
+  owner: ApiRow;
+  ownerName: string;
+  ownerTitle: string;
+  ownerToken: string;
+  paid: number;
+  patient: ApiRow;
+  paymentStatus: string;
+  pendingTerms: ApiRow;
+  phone: string;
+  product: ApiRow;
+  products: ApiRow[];
+  resourceId: string;
+  revenueModel: string;
+  slug: string;
+  standing: string;
+  status: string;
+  storageFailedPaths: string[];
+  subscribers: ApiRow[];
+  subscription: ApiRow;
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  totals: ApiRow;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorCount: number;
+  vendorId: string;
+  vendors: ApiRow[];
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 // R65 — per-vendor revenue-model choice (e2e over HTTP).
 //
 // Ahmed 2026-12-06: subscription AND commission both exist; the OWNER
@@ -9,7 +97,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -27,7 +115,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -41,11 +129,11 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
-async function freshUser() {
+async function freshUser(): Promise<ApiRow> {
   // Unique 11-digit phone per run (ms clock + sequence, no collisions
   // across re-runs on the same DB).
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
@@ -63,7 +151,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token } as ApiRow;
 }
 
 async function login(phone: string): Promise<string> {
@@ -73,7 +161,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -89,7 +177,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -97,27 +185,46 @@ const uniqName = (base: string) => `${base} R65 ${Date.now()}-${nameSeq++}`;
 
 describe('R65 — per-vendor revenue-model choice', () => {
   let admin: string;
-  let restCat: any;
-  let doctorsCat: any;
+  let restCat: ApiRow;
+  let doctorsCat: ApiRow;
   let customer: { token: string };
   // One fresh vendor per model, created in the approve tests below.
-  let comm: { id: string; owner: any; ownerToken: string; orderTotal?: number };
-  let sub: { id: string; owner: any; ownerToken: string; orderTotal?: number };
-  let both: { id: string; owner: any; ownerToken: string; orderTotal?: number };
+  let comm: {
+    id: string;
+    owner: ApiRow;
+    ownerToken: string;
+    orderTotal?: number;
+  };
+  let sub: {
+    id: string;
+    owner: ApiRow;
+    ownerToken: string;
+    orderTotal?: number;
+  };
+  let both: {
+    id: string;
+    owner: ApiRow;
+    ownerToken: string;
+    orderTotal?: number;
+  };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
-    doctorsCat = (cats.body as any[]).find((c) => c.slug === 'doctors');
+    restCat = mustRow(
+      asRows(asRows(cats.body)).find((c) => c.slug === 'restaurants'),
+    );
+    doctorsCat = mustRow(
+      asRows(asRows(cats.body)).find((c) => c.slug === 'doctors'),
+    );
     expect(restCat).toBeTruthy();
     expect(doctorsCat).toBeTruthy();
     customer = await freshUser();
   });
 
   async function makePendingVendor(
-    owner: any,
+    owner: ApiRow,
     categoryId: string,
     nameAr: string,
   ) {
@@ -134,7 +241,11 @@ describe('R65 — per-vendor revenue-model choice', () => {
     return body;
   }
 
-  async function approveVendor(vendorId: string, ownerId: string, body: any) {
+  async function approveVendor(
+    vendorId: string,
+    ownerId: string,
+    body: Partial<ApiRow>,
+  ) {
     return req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId,
       ...body,
@@ -241,7 +352,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
 
   // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
   // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
-  async function payOrder(order: any, vendorOwnerToken: string) {
+  async function payOrder(order: ApiRow, vendorOwnerToken: string) {
     const sub = await req(
       'POST',
       `/orders/${order.id}/receipt`,
@@ -371,7 +482,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(unpaid.body.accrued)).toBe(0);
     expect(Number(unpaid.body.owed)).toBe(0);
     expect(
-      ((unpaid.body.orders as any[]) ?? []).find((o) => o.orderId === order.id)
+      (unpaid.body.orders ?? []).find((o) => o.orderId === order.id)
         ?.commission ?? 0,
     ).toBe(0);
     await payOrder(order, comm.ownerToken);
@@ -386,9 +497,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
     expect(Number(detail.body.owed)).toBeCloseTo(expected, 2);
     expect(Number(detail.body.paid)).toBe(0);
-    const row = (detail.body.orders as any[]).find(
-      (o) => o.orderId === order.id,
-    );
+    const row = mustRow(detail.body.orders.find((o) => o.orderId === order.id));
     expect(row).toBeTruthy();
     expect(row.orderNumber).toBe(order.orderNumber);
     expect(Number(row.total)).toBeCloseTo(comm.orderTotal, 2);
@@ -411,14 +520,12 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // Subscribers + dues skip commission-only vendors entirely.
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect(subs.status).toBe(200);
-    expect(
-      (subs.body.subscribers as any[]).some((r) => r.vendorId === comm.id),
-    ).toBe(false);
+    expect(subs.body.subscribers.some((r) => r.vendorId === comm.id)).toBe(
+      false,
+    );
     const dues = await req('GET', '/subscriptions/admin/dues', admin);
     expect(dues.status).toBe(200);
-    expect(
-      (dues.body.overdue as any[]).some((r) => r.vendorId === comm.id),
-    ).toBe(false);
+    expect(dues.body.overdue.some((r) => r.vendorId === comm.id)).toBe(false);
   });
 
   it('commission receipt: over-owed 400, second pending 409, confirm writes the ledger, cash-paid caps at owed', async () => {
@@ -589,8 +696,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // activated the vendor for real (agree + pay first month 500 +
     // owner confirm), so nothing is owed now.
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
-    const row = (subs.body.subscribers as any[]).find(
-      (r) => r.vendorId === sub.id,
+    const row = mustRow(
+      subs.body.subscribers.find((r) => r.vendorId === sub.id),
     );
     expect(row).toBeTruthy();
     expect(row.revenueModel).toBe('subscription');
@@ -641,8 +748,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     );
     expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
-    const row = (subs.body.subscribers as any[]).find(
-      (r) => r.vendorId === both.id,
+    const row = mustRow(
+      subs.body.subscribers.find((r) => r.vendorId === both.id),
     );
     expect(row).toBeTruthy();
     expect(row.revenueModel).toBe('both');
@@ -679,9 +786,9 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const expected = 0;
     expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
-    expect(
-      (subs.body.subscribers as any[]).some((r) => r.vendorId === sub.id),
-    ).toBe(false);
+    expect(subs.body.subscribers.some((r) => r.vendorId === sub.id)).toBe(
+      false,
+    );
     // commission -> both: dues resume, commission keeps accruing.
     const toBoth = await req('PATCH', `/vendors/${sub.id}/terms`, admin, {
       revenueModel: 'both',
@@ -689,8 +796,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(toBoth.status).toBe(200);
     expect(toBoth.body.vendor.revenueModel).toBe('both');
     const subs2 = await req('GET', '/subscriptions/admin/subscribers', admin);
-    const row = (subs2.body.subscribers as any[]).find(
-      (r) => r.vendorId === sub.id,
+    const row = mustRow(
+      subs2.body.subscribers.find((r) => r.vendorId === sub.id),
     );
     expect(row).toBeTruthy();
     // The first month was already paid at activation; flipping back
@@ -820,8 +927,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
       admin,
     );
     expect(rep.status).toBe(200);
-    const commRow = (rep.body.byVendor as any[]).find(
-      (r) => r.vendorId === comm.id,
+    const commRow = mustRow(
+      rep.body.byVendor.find((r) => r.vendorId === comm.id),
     );
     expect(commRow).toBeTruthy();
     expect(commRow.revenueModel).toBe('commission');
@@ -831,8 +938,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
       `/admin/reports/revenue?vendorId=${sub.id}`,
       admin,
     );
-    const subRow = (subRep.body.byVendor as any[]).find(
-      (r) => r.vendorId === sub.id,
+    const subRow = mustRow(
+      subRep.body.byVendor.find((r) => r.vendorId === sub.id),
     );
     expect(subRow).toBeTruthy();
     expect(subRow.revenueModel).toBe('subscription');
@@ -842,8 +949,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
       `/admin/reports/revenue?vendorId=${both.id}`,
       admin,
     );
-    const bothRow = (bothRep.body.byVendor as any[]).find(
-      (r) => r.vendorId === both.id,
+    const bothRow = mustRow(
+      bothRep.body.byVendor.find((r) => r.vendorId === both.id),
     );
     expect(bothRow).toBeTruthy();
     expect(bothRow.revenueModel).toBe('both');
@@ -855,12 +962,12 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const byModel = all.body.byModel;
     const sumCounts =
       byModel.subscription.vendorCount +
-      byModel.commission.vendorCount +
+      asRow(byModel.commission).vendorCount +
       byModel.both.vendorCount;
-    expect(sumCounts).toBe((all.body.byVendor as any[]).length);
+    expect(sumCounts).toBe(all.body.byVendor.length);
     const sumComm =
       byModel.subscription.commissions +
-      byModel.commission.commissions +
+      asRow(byModel.commission).commissions +
       byModel.both.commissions;
     expect(sumComm).toBeCloseTo(Number(all.body.totals.commissions), 2);
     expect(Number(byModel.subscription.commissions)).toBe(0);
@@ -880,9 +987,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
       admin,
     );
     expect(rep.status).toBe(200);
-    const row = (rep.body.byVendor as any[]).find(
-      (r) => r.vendorId === comm.id,
-    );
+    const row = mustRow(rep.body.byVendor.find((r) => r.vendorId === comm.id));
     expect(row).toBeTruthy();
     expect('ownerName' in row).toBe(true);
     expect('ownerTitle' in row).toBe(true);
@@ -893,8 +998,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
       `/admin/reports/revenue?vendorId=${both.id}`,
       admin,
     );
-    const rowBoth = (repBoth.body.byVendor as any[]).find(
-      (r) => r.vendorId === both.id,
+    const rowBoth = mustRow(
+      repBoth.body.byVendor.find((r) => r.vendorId === both.id),
     );
     expect(rowBoth).toBeTruthy();
     expect('ownerName' in rowBoth).toBe(true);
@@ -963,8 +1068,12 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // otherwise reports show 10% while the endpoint accrues 0.
     const list = await req('GET', '/vendors', admin);
     expect(list.status).toBe(200);
-    const rows = Array.isArray(list.body) ? list.body : list.body.vendors;
-    const pharm = (rows as any[]).find((v) => v.nameAr === 'صيدلية النور');
+    const rows = Array.isArray(list.body)
+      ? asRows(list.body)
+      : list.body.vendors;
+    const pharm = mustRow(
+      asRows(asRows(rows)).find((v) => v.nameAr === 'صيدلية النور'),
+    );
     expect(pharm).toBeTruthy();
     const full = await req('GET', `/vendors/${pharm.id}`, admin);
     expect(full.status).toBe(200);
@@ -989,9 +1098,11 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const accruedBefore = Number(beforeOrder.body.accrued);
     const owedBefore = Number(beforeOrder.body.owed);
     const prods = await req('GET', `/vendors/${pharm.id}/products`, admin);
-    const plist = Array.isArray(prods.body) ? prods.body : prods.body.products;
-    const vitamin = (plist as any[]).find(
-      (pr) => pr.nameAr === 'فيتامين سي 1000',
+    const plist = Array.isArray(prods.body)
+      ? asRows(prods.body)
+      : prods.body.products;
+    const vitamin = mustRow(
+      asRows(asRows(plist)).find((pr) => pr.nameAr === 'فيتامين سي 1000'),
     );
     expect(vitamin).toBeTruthy();
     const order = await makeOrder(pharm.id, vitamin.id);
@@ -1022,7 +1133,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
   it('terms audit rows carry the revenueModel', async () => {
     const audit = await req('GET', '/admin/audit-log', admin);
     expect(audit.status).toBe(200);
-    const rows = (audit.body as any[]).filter(
+    const rows = asRows(asRows(audit.body)).filter(
       (a) =>
         a.action === 'vendor.terms_set' &&
         (a.resourceId === comm.id || a.resourceId === both.id),

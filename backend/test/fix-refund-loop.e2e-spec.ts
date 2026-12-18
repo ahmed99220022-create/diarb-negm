@@ -15,6 +15,110 @@
 // server MUST be booted with ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 (or
 // NODE_ENV=test) — same as the S4 photo tests.
 import * as http from 'http';
+type ApiRow = {
+  [key: string]: unknown;
+  amount: number;
+  approveBody: ApiRow;
+  balance: number;
+  body: string;
+  booking: ApiRow;
+  bookingId: string;
+  bookingNumber: string;
+  byVendor: ApiRow[];
+  cancelledItems: ApiRow[];
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  data: ApiRow;
+  date: string;
+  depositAmount: number;
+  disputeReason: string;
+  disputeTicketId: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  length: number;
+  lines: ApiRow[];
+  lineTotal: number;
+  name: string;
+  nameAr: string;
+  netSales: number;
+  no: unknown;
+  number: unknown;
+  offer: ApiRow;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orderDetail: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  originalTotal: number;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  paid: number;
+  paidAmount: number;
+  partialOffer: ApiRow;
+  patient: ApiRow;
+  paymentStatus: string;
+  payoutMethod: string;
+  payoutState: string;
+  pendingRefundDeductions: ApiRow;
+  perVendor: unknown;
+  phone: string;
+  price: number;
+  priceAr: string;
+  product: ApiRow;
+  product2: ApiRow;
+  productId: string;
+  proofImageSha: unknown;
+  proofImageUrl: string;
+  proofSubmittedAt: unknown;
+  proposedRefund: number;
+  receiptNumber: string;
+  refund: ApiRow;
+  refunded: number;
+  refundRequestId: string;
+  requestNumber: string;
+  rule: string;
+  settledCustomerTotal: number;
+  slug: string;
+  status: string;
+  stock: number;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  totalPrice: number;
+  totals: ApiRow;
+  url: string;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vendorId: string;
+  vendorName: string;
+  vodafone: string;
+  walletBalancesOwed: number;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+  writeHead: unknown;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 
 jest.setTimeout(30000);
 
@@ -22,7 +126,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -40,7 +144,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -54,7 +158,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -74,7 +178,7 @@ const receiptNo = (tag = 'RL') => `${tag}-${Date.now()}-${receiptSeq++}`;
 // rule), breaking makePaidOrder. The salt makes every run's phones
 // unique; the counter makes them unique inside the run.
 const PHONE_SALT = String(Math.floor(Math.random() * 9000) + 1000);
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${PHONE_SALT}${String(phoneSeq++).padStart(4, '0')}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -90,7 +194,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -100,22 +204,22 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
-const vendorToken = () => seedLogin('01000000001', seedPassword());
+const vendorToken = () => seedLogin('01000000001', String(seedPassword()));
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
   // Pick the two highest-stock products: repeated runs deplete stock,
   // and restock them so the suite stays re-runnable on the same DB.
-  const sorted = [...(prods.body as any[])].sort(
+  const sorted = [...asRows(prods.body)].sort(
     (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
   );
   expect(sorted.length).toBeGreaterThanOrEqual(2);
@@ -126,7 +230,7 @@ async function seededRestaurant() {
     });
     expect([200, 201]).toContain(restock.status);
   }
-  return { vendor, product: sorted[0], product2: sorted[1] };
+  return { vendor, product: sorted[0], product2: sorted[1] } as ApiRow;
 }
 
 async function makeOrder(
@@ -177,46 +281,50 @@ async function makePaidOrder(
 async function refundsMine(token: string) {
   const r = await req('GET', '/refunds/mine', token);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return asRows(list);
 }
 // المرتجع السالب + قاعدة الإشعارات (2026-12-08): جرس كل طرف.
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return asRows(r.body);
 }
-function findNote(rows: any[], key: string, id: string, titleAr: string) {
-  return rows.find((n: any) => n.data?.[key] === id && n.titleAr === titleAr);
+function findNote(rows: ApiRow[], key: string, id: string, titleAr: string) {
+  return rows.find(
+    (n: ApiRow) => n.data?.[key] === id && n.titleAr === titleAr,
+  );
 }
 // تقرير المالية الكامل (بلا فلاتر تاريخ = كل السطور) + صف التاجر + سطر برقمه.
 async function financeReport(token: string) {
   const r = await req('GET', '/finance/report', token);
   expect(r.status).toBe(200);
-  return r.body as any;
+  return r.body;
 }
-function vendorRow(report: any, vendorId: string) {
-  return (report.byVendor || []).find((row: any) => row.id === vendorId);
+function vendorRow(report: ApiRow, vendorId: string) {
+  return (report.byVendor || []).find((row: ApiRow) => row.id === vendorId);
 }
-function reportLine(report: any, no: string) {
-  return (report.lines || []).find((l: any) => l.no === no);
+function reportLine(report: ApiRow, no: string) {
+  return (report.lines || []).find((l: ApiRow) => l.no === no);
 }
 
 async function walletMine(token: string) {
   const r = await req('GET', '/wallet/mine', token);
   expect(r.status).toBe(200);
-  return r.body as any;
+  return r.body;
 }
 
-function walletBalanceFor(wallet: any, vendorId: string): number {
-  const pv = (wallet.perVendor || []).find((p: any) => p.vendorId === vendorId);
+function walletBalanceFor(wallet: ApiRow, vendorId: string): number {
+  const pv = mustRow(
+    asRows(wallet.perVendor).find((p: ApiRow) => p.vendorId === vendorId),
+  );
   return pv ? Number(pv.balance) : 0;
 }
 
 // doCancelOrder / cancelBooking return a SHAPED refund block whose id
 // field is `refundRequestId` (presentRefund rows carry `id` instead).
-function cancelRefundId(cancelBody: any): string {
+function cancelRefundId(cancelBody: Partial<ApiRow>): string {
   return (cancelBody?.refund?.refundRequestId ??
     cancelBody?.refund?.id) as string;
 }
@@ -233,8 +341,8 @@ async function createRole(token: string, name: string, permissions: string[]) {
     description: 'refund-loop e2e role',
   });
   expect(status).toBe(201);
-  expect((body as any).id).toBeTruthy();
-  return body as any;
+  expect(body.id).toBeTruthy();
+  return body;
 }
 
 async function assignRole(
@@ -279,7 +387,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     await new Promise<void>((resolve) =>
       imgServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    imgBase = `http://127.0.0.1:${(imgServer.address() as any).port}`;
+    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
@@ -317,7 +425,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // order details (items, date, original amount) — «كل جنيه من مين
     // وعن إيه».
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mustRow(mine.find((r: ApiRow) => r.orderId === order.id));
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(paidTotal);
     expect(rf.status).toBe('approved');
@@ -325,7 +433,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(rf.vendorName).toBeTruthy();
     expect(rf.orderNumber).toBe(order.orderNumber);
     expect(rf.orderDetail).toBeTruthy();
-    expect(rf.orderDetail.number).toBe(order.orderNumber);
+    expect(String(rf.orderDetail.number)).toBe(order.orderNumber);
     expect(Number(rf.orderDetail.originalTotal)).toBe(paidTotal);
     expect(rf.orderDetail.date).toBeTruthy();
     expect(Array.isArray(rf.orderDetail.items)).toBe(true);
@@ -340,8 +448,8 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // And it shows in the «awaiting» section, not only in pending.
     expect(Array.isArray(wallet.awaitingRefunds)).toBe(true);
     expect(
-      wallet.awaitingRefunds.some(
-        (r: any) => r.requestNumber === rf.requestNumber,
+      asRows(wallet.awaitingRefunds).some(
+        (r: ApiRow) => r.requestNumber === rf.requestNumber,
       ),
     ).toBe(true);
 
@@ -350,14 +458,16 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(st.status).toBe(200);
     expect(
       st.body.pendingRefundDeductions.items.some(
-        (r: any) => r.requestNumber === rf.requestNumber,
+        (r: ApiRow) => r.requestNumber === rf.requestNumber,
       ),
     ).toBe(true);
     expect(
       Number(st.body.pendingRefundDeductions.total),
     ).toBeGreaterThanOrEqual(paidTotal);
-    const owed = (st.body.walletBalancesOwed || []).find(
-      (o: any) => o.userId === customer.id,
+    const owed = mustRow(
+      asRows(st.body.walletBalancesOwed).find(
+        (o: ApiRow) => o.userId === customer.id,
+      ),
     );
     expect(owed).toBeTruthy();
     expect(Number(owed.balance)).toBe(paidTotal);
@@ -417,9 +527,12 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // The order is untouched — the customer can still see it live.
     const mine2 = await req('GET', '/orders/mine', customer2.token);
     expect(mine2.status).toBe(200);
-    const stillLive = (
-      Array.isArray(mine2.body) ? mine2.body : (mine2.body.items ?? [])
-    ).find((o: any) => o.id === order2.id);
+    const stillLive = mustRow(
+      (Array.isArray(mine2.body)
+        ? asRows(mine2.body)
+        : (mine2.body.items ?? [])
+      ).find((o: ApiRow) => o.id === order2.id),
+    );
     expect(stillLive).toBeTruthy();
     expect(stillLive.status).not.toBe('cancelled');
   }, 30000);
@@ -599,8 +712,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const wallet = await walletMine(customer.token);
     expect(walletBalanceFor(wallet, vendor.id)).toBe(0);
     // The ledger carries the vendor_payout debit.
-    const entry = (wallet.entries || []).find(
-      (e: any) => e.refundRequestId === refundId && e.kind === 'vendor_payout',
+    const entry = mustRow(
+      (wallet.entries || []).find(
+        (e: ApiRow) =>
+          e.refundRequestId === refundId && e.kind === 'vendor_payout',
+      ),
     );
     expect(entry).toBeTruthy();
     expect(Number(entry.amount)).toBe(-paidTotal);
@@ -617,7 +733,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(walletBalanceFor(wallet2, vendor.id)).toBe(0);
     expect(
       (wallet2.entries || []).filter(
-        (e: any) =>
+        (e: ApiRow) =>
           e.refundRequestId === refundId && e.kind === 'vendor_payout',
       ).length,
     ).toBe(1);
@@ -627,7 +743,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(st.status).toBe(200);
     expect(
       st.body.pendingRefundDeductions.items.some(
-        (r: any) => r.requestNumber === cancel.body.refund.requestNumber,
+        (r: ApiRow) => r.requestNumber === cancel.body.refund.requestNumber,
       ),
     ).toBe(false);
     expect(Number(st.body.totals.settledCustomerTotal)).toBeGreaterThanOrEqual(
@@ -636,7 +752,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
 
     // المبيعات تفضل مخصومة بعد التسوية النهائية — تأكيد العميل «تم»
     // لا يرجّع المرتجع السالب.
-    const rowAfter = vendorRow(await financeReport(admin), vendor.id);
+    const rowAfter = mustRow(vendorRow(await financeReport(admin), vendor.id));
     expect(Number(rowAfter.netSales) - beforeNet).toBe(-paidTotal);
   }, 30000);
 
@@ -776,7 +892,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const wallet = await walletMine(customer.token);
     expect(
       (wallet.entries || []).some(
-        (e: any) =>
+        (e: ApiRow) =>
           e.refundRequestId === refundId &&
           e.kind === 'vendor_payout' &&
           Number(e.amount) === -paidTotal,
@@ -826,12 +942,12 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect([200, 201]).toContain(offer.status);
     expect(offer.body.status).toBe('pending');
     expect(Number(offer.body.proposedRefund)).toBeGreaterThan(0);
-    expect(offer.body.items.some((i: any) => i.productId === product2.id)).toBe(
-      true,
-    );
-    expect(offer.body.items.some((i: any) => i.productId === product.id)).toBe(
-      false,
-    );
+    expect(
+      offer.body.items.some((i: ApiRow) => i.productId === product2.id),
+    ).toBe(true);
+    expect(
+      offer.body.items.some((i: ApiRow) => i.productId === product.id),
+    ).toBe(false);
 
     // Second pending offer on the same order → 409.
     const second = await req(
@@ -881,13 +997,13 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
       originalTotal - Number(accept.body.refund.amount),
     );
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mustRow(mine.find((r: ApiRow) => r.orderId === order.id));
     expect(rf).toBeTruthy();
     expect(rf.status).toBe('approved');
     expect(Number(rf.orderDetail.originalTotal)).toBe(originalTotal);
     expect(Array.isArray(rf.cancelledItems)).toBe(true);
     expect(
-      rf.cancelledItems.some((i: any) => i.productId === product2.id),
+      rf.cancelledItems.some((i: ApiRow) => i.productId === product2.id),
     ).toBe(true);
     // The partial credit is in the wallet.
     expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(
@@ -896,7 +1012,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // سطر الطلب في التقرير: مدفوع = الإجمالي الأصلي المستلم، والمسترد
     // = مبلغ القبول الجزئي مرة واحدة، والصافي = ما يحتفظ به التاجر.
     const rep = await financeReport(admin);
-    const line = reportLine(rep, order.orderNumber);
+    const line = mustRow(reportLine(rep, order.orderNumber));
     expect(line).toBeTruthy();
     expect(Number(line.paid)).toBe(originalTotal);
     expect(Number(line.refunded)).toBe(Number(accept.body.refund.amount));
@@ -963,8 +1079,10 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const admin = await ownerToken();
     const resources = await req('GET', '/resources?type=hall', customer.token);
     expect(resources.status).toBe(200);
-    const hall = (resources.body as any[]).find(
-      (x: any) => x.nameAr === 'قاعة ليالينا للأفراح',
+    const hall = mustRow(
+      asRows(asRows(resources.body)).find(
+        (x: ApiRow) => x.nameAr === 'قاعة ليالينا للأفراح',
+      ),
     );
     expect(hall).toBeTruthy();
     const deposit = Number(hall.depositAmount);
@@ -1012,14 +1130,16 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(Number(cancel.body.refund.amount)).toBe(deposit);
     expect(cancel.body.refund.status).toBe('approved');
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.bookingId === booking.body.id);
+    const rf = mustRow(
+      mine.find((r: ApiRow) => r.bookingId === booking.body.id),
+    );
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(deposit);
     expect(rf.orderDetail).toBeTruthy();
-    expect(rf.orderDetail.number).toBe(booking.body.bookingNumber);
+    expect(String(rf.orderDetail.number)).toBe(booking.body.bookingNumber);
     // سطر الحجز في التقرير: مدفوع = العربون المستلم، والمسترد = العربون، والصافي صفر.
     const rep = await financeReport(admin);
-    const line = reportLine(rep, booking.body.bookingNumber);
+    const line = mustRow(reportLine(rep, booking.body.bookingNumber));
     expect(line).toBeTruthy();
     expect(Number(line.paid)).toBe(deposit);
     expect(Number(line.refunded)).toBe(deposit);
@@ -1041,7 +1161,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
       reason: 'مش متوفر',
     });
     const refundId = cancelRefundId(cancel.body);
-    const reqNo = cancel.body.refund.requestNumber as string;
+    const reqNo = cancel.body.refund.requestNumber;
 
     // Approved with no proof → overdue (awaiting vendor payment).
     const overdue = await req(
@@ -1051,9 +1171,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     );
     expect(overdue.status).toBe(200);
     const oList = Array.isArray(overdue.body)
-      ? overdue.body
+      ? asRows(overdue.body)
       : (overdue.body.items ?? []);
-    expect(oList.some((r: any) => r.requestNumber === reqNo)).toBe(true);
+    expect(asRows(oList).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      true,
+    );
     const notYet = await req(
       'GET',
       '/refunds?status=awaiting_customer_confirmation',
@@ -1061,9 +1183,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     );
     expect(notYet.status).toBe(200);
     const nList = Array.isArray(notYet.body)
-      ? notYet.body
+      ? asRows(notYet.body)
       : (notYet.body.items ?? []);
-    expect(nList.some((r: any) => r.requestNumber === reqNo)).toBe(false);
+    expect(asRows(nList).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      false,
+    );
 
     // After the vendor submits proof → awaiting the customer.
     await req('POST', `/refunds/${refundId}/payout-proof`, vTok, {
@@ -1077,18 +1201,22 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     );
     expect(waiting.status).toBe(200);
     const wList = Array.isArray(waiting.body)
-      ? waiting.body
+      ? asRows(waiting.body)
       : (waiting.body.items ?? []);
-    expect(wList.some((r: any) => r.requestNumber === reqNo)).toBe(true);
+    expect(asRows(wList).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      true,
+    );
     const noLongerOverdue = await req(
       'GET',
       '/refunds?status=awaiting_vendor_payment',
       admin,
     );
     const dList = Array.isArray(noLongerOverdue.body)
-      ? noLongerOverdue.body
+      ? asRows(noLongerOverdue.body)
       : (noLongerOverdue.body.items ?? []);
-    expect(dList.some((r: any) => r.requestNumber === reqNo)).toBe(false);
+    expect(asRows(dList).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      false,
+    );
 
     // After the customer confirms → in neither queue.
     await req('POST', `/refunds/${refundId}/confirm-received`, customer.token);
@@ -1098,18 +1226,22 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
       admin,
     );
     const d1 = Array.isArray(done1.body)
-      ? done1.body
+      ? asRows(done1.body)
       : (done1.body.items ?? []);
-    expect(d1.some((r: any) => r.requestNumber === reqNo)).toBe(false);
+    expect(asRows(d1).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      false,
+    );
     const done2 = await req(
       'GET',
       '/refunds?status=awaiting_customer_confirmation',
       admin,
     );
     const d2 = Array.isArray(done2.body)
-      ? done2.body
+      ? asRows(done2.body)
       : (done2.body.items ?? []);
-    expect(d2.some((r: any) => r.requestNumber === reqNo)).toBe(false);
+    expect(asRows(d2).some((r: ApiRow) => r.requestNumber === reqNo)).toBe(
+      false,
+    );
   }, 30000);
 
   it('negative return FIRST (2026-12-08): vendor cancel deducts the refund from sales (netSales −amount) and only then credits the wallet', async () => {
@@ -1127,7 +1259,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
 
     // بعد الدفع وقبل الإلغاء: صافي مبيعات التاجر يشمل الطلب كاملًا.
     const before = await financeReport(admin);
-    const beforeRow = vendorRow(before, vendor.id);
+    const beforeRow = mustRow(vendorRow(before, vendor.id));
     expect(beforeRow).toBeTruthy();
     const beforeNet = Number(beforeRow.netSales);
     const beforeTotalsNet = Number(before.totals?.netSales ?? 0);
@@ -1143,7 +1275,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // سطر الطلب يبقى مدفوعًا بالإجمالي المستلم فعلًا، والمسترد يُخصم
     // مرة واحدة — لا صفر + مسترد (خصم مضاعف) ولا محفظة بلا خصم.
     const after = await financeReport(admin);
-    const afterRow = vendorRow(after, vendor.id);
+    const afterRow = mustRow(vendorRow(after, vendor.id));
     expect(Number(afterRow.paid) - Number(beforeRow.paid)).toBe(0);
     expect(Number(afterRow.refunded) - Number(beforeRow.refunded)).toBe(
       paidTotal,
@@ -1152,14 +1284,14 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(Number(after.totals?.netSales ?? 0) - beforeTotalsNet).toBe(
       -paidTotal,
     );
-    const line = reportLine(after, order.orderNumber);
+    const line = mustRow(reportLine(after, order.orderNumber));
     expect(line).toBeTruthy();
     expect(Number(line.paid)).toBe(paidTotal);
     expect(Number(line.refunded)).toBe(paidTotal);
     expect(Number(line.netSales)).toBe(0);
     // والتاجر نفسه يرى المرتجع السالب في تقريره.
     const vAfter = await financeReport(vTok);
-    const vRow = vendorRow(vAfter, vendor.id);
+    const vRow = mustRow(vendorRow(vAfter, vendor.id));
     expect(vRow).toBeTruthy();
     expect(Number(vRow.netSales)).toBe(Number(afterRow.netSales));
     // والمحفظة نزل فيها المبلغ (بعد الخصم من المبيعات).
@@ -1169,7 +1301,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const wallet = await walletMine(customer.token);
     expect(
       (wallet.entries || []).some(
-        (e: any) =>
+        (e: ApiRow) =>
           e.refundRequestId === refundId &&
           e.kind === 'refund_credit' &&
           Number(e.amount) === paidTotal,

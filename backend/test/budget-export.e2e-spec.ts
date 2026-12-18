@@ -18,13 +18,85 @@
 //     للمنح، والكود الوهمي 400؛ وbudget.manage يسجل تكلفة.
 //  5. بلا توكن: الثلاث 401.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  adRevenue: number;
+  amount: number;
+  amountDueOnline: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commission: number;
+  company: ApiRow;
+  contentType: string;
+  costs: number;
+  count: number;
+  courier: ApiRow;
+  customer: ApiRow;
+  direction: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  label: string;
+  length: number;
+  name: string;
+  nameAr: string;
+  orange: string;
+  order: ApiRow;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  paid: number;
+  patient: ApiRow;
+  permissions: string[];
+  phone: string;
+  product: ApiRow;
+  profit: number;
+  profitFormula: unknown;
+  refunded: number;
+  scope: string;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  subscription: number;
+  teamMemberships: ApiRow[];
+  tempPassword: string;
+  text: string;
+  token: string;
+  total: number;
+  totals: ApiRow;
+  truncated: boolean;
+  type: string;
+  user: ApiRow;
+  value: number | string;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -65,7 +137,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -79,7 +151,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -94,7 +166,7 @@ function freshPhone(): string {
   return `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
 }
 
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -110,7 +182,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -120,23 +192,25 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
-const vendorToken = () => seedLogin('01000000001', seedPassword());
+const vendorToken = () => seedLogin('01000000001', String(seedPassword()));
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = asRows(asRows(prods.body)).find((p) =>
+    p.nameAr.includes('فراخ'),
+  );
   expect(product).toBeTruthy();
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 
 async function createRole(admin: string, name: string, permissions: string[]) {
@@ -151,11 +225,11 @@ async function createRole(admin: string, name: string, permissions: string[]) {
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
-    (u) => u.phone === phone,
-  ) as Record<string, unknown> | undefined;
+  const row = mustRow(
+    (asRows(users.body) ?? []).find((u) => u.phone === phone),
+  );
   expect(row?.id).toBeTruthy();
-  return row!.id as string;
+  return row.id;
 }
 
 async function mkEmployeeWithRole(
@@ -166,7 +240,7 @@ async function mkEmployeeWithRole(
 ): Promise<string> {
   const role = await createRole(admin, roleName, permissions);
   expect(role.status).toBe(201);
-  expect((role.body as any).id).toBeTruthy();
+  expect(role.body.id).toBeTruthy();
   const phone = freshPhone();
   const { status, body } = await req(
     'POST',
@@ -179,11 +253,11 @@ async function mkEmployeeWithRole(
     },
   );
   expect([200, 201]).toContain(status);
-  const temp = body.tempPassword as string;
+  const temp = body.tempPassword;
   expect(temp).toMatch(/^Diarb-Temp-/);
   const userId = await userIdByPhone(admin, phone);
   const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
-    customRoleId: (role.body as any).id,
+    customRoleId: role.body.id,
     scopeVendorId: null,
   });
   expect([200, 201]).toContain(asg.status);
@@ -192,15 +266,10 @@ async function mkEmployeeWithRole(
     password: temp,
   });
   expect([200, 201]).toContain(login.status);
-  const ch = await req(
-    'POST',
-    '/auth/change-password',
-    login.body.token as string,
-    {
-      currentPassword: temp,
-      newPassword: 'BudgetExp123',
-    },
-  );
+  const ch = await req('POST', '/auth/change-password', login.body.token, {
+    currentPassword: temp,
+    newPassword: 'BudgetExp123',
+  });
   expect([200, 201]).toContain(ch.status);
   const relogin = await req('POST', '/auth/login', undefined, {
     phone,
@@ -208,7 +277,7 @@ async function mkEmployeeWithRole(
   });
   expect([200, 201]).toContain(relogin.status);
   expect(relogin.body.token).toBeTruthy();
-  return relogin.body.token as string;
+  return relogin.body.token;
 }
 
 const r2 = (n: number) => Math.round(Number(n || 0) * 100) / 100;
@@ -286,8 +355,8 @@ function totalsMap(rows: string[][]): Map<string, string> {
 describe('budget-export — تصدير التقارير CSV/PDF', () => {
   let owner = '';
   let vTok = '';
-  let customer: { id: string; token: string; phone: string };
-  let restaurant: { vendor: any; product: any };
+  let customer: ApiRow;
+  let restaurant: { vendor: ApiRow; product: ApiRow };
   let orderNo = '';
   let pendingNo = '';
   let viewerTok = '';
@@ -317,7 +386,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     );
     expect([200, 201]).toContain(status);
     expect(order.id).toBeTruthy();
-    orderNo = order.orderNumber as string;
+    orderNo = order.orderNumber;
     const receiptNo = `RCPT-BEXP-${Date.now()}`;
     const rc = await req(
       'POST',
@@ -342,7 +411,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(p.status);
-    pendingNo = (p.body as any).orderNumber as string;
+    pendingNo = p.body.orderNumber;
     expect(pendingNo).toBeTruthy();
 
     // --- تكاليف: اثنتان اليوم + واحدة قديمة خارج فترة اليوم.
@@ -385,7 +454,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const csv = await getText('/finance/export/report.csv', owner);
     expect(csv.status).toBe(200);
     expect(csv.contentType).toMatch(/text\/csv/);
-    expect(csv.disposition).toMatch(/attachment/);
+    expect(String(csv.disposition)).toMatch(/attachment/);
     expect(hasBom(csv)).toBe(true);
     const rows = parseCsv(csv.text);
     // ترويسة السطور العربية.
@@ -398,7 +467,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     // الإجماليات من JSON نفسه.
     const rep = await get('/finance/report', owner);
     expect(rep.status).toBe(200);
-    const t = (rep.body as any).totals;
+    const t = rep.body.totals;
     const tm = totalsMap(rows);
     expect(Number(tm.get('مدفوع'))).toBe(r2(t.paid));
     expect(Number(tm.get('اشتراكات'))).toBe(r2(t.subscription));
@@ -435,10 +504,8 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const rep = await get(`/finance/report?from=${d}&to=${d}`, owner);
     expect(rep.status).toBe(200);
     const tm = totalsMap(parseCsv(csv.text));
-    expect(Number(tm.get('عدد السطور'))).toBe((rep.body as any).totals.count);
-    expect(Number(tm.get('صافي الربح'))).toBe(
-      r2((rep.body as any).totals.profit),
-    );
+    expect(Number(tm.get('عدد السطور'))).toBe(rep.body.totals.count);
+    expect(Number(tm.get('صافي الربح'))).toBe(r2(rep.body.totals.profit));
     expect(csv.text).not.toContain('تكلفة قديمة تصدير');
 
     const badRange = await getText(
@@ -476,8 +543,8 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const rep = await get('/finance/report', vTok);
     expect(rep.status).toBe(200);
     const tm = totalsMap(parseCsv(csv.text));
-    const t = (rep.body as any).totals;
-    expect((rep.body as any).scope).toBe('vendor');
+    const t = rep.body.totals;
+    expect(rep.body.scope).toBe('vendor');
     expect(Number(tm.get('عدد السطور'))).toBe(t.count);
     expect(Number(tm.get('صافي الربح'))).toBe(r2(t.profit));
     expect(Number(tm.get('تكاليف المنصة'))).toBe(0);
@@ -490,8 +557,8 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const rep = await get('/finance/report', customer.token);
     expect(rep.status).toBe(200);
     const tm = totalsMap(parseCsv(csv.text));
-    const t = (rep.body as any).totals;
-    expect((rep.body as any).scope).toBe('customer');
+    const t = rep.body.totals;
+    expect(rep.body.scope).toBe('customer');
     expect(Number(tm.get('عدد السطور'))).toBe(t.count);
     expect(Number(tm.get('تكاليف المنصة'))).toBe(0);
     expect(csv.text).toContain(orderNo);
@@ -502,10 +569,8 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     expect(csv.status).toBe(200);
     const rep = await get('/finance/report', owner);
     const tm = totalsMap(parseCsv(csv.text));
-    expect(Number(tm.get('عدد السطور'))).toBe((rep.body as any).totals.count);
-    expect(Number(tm.get('صافي الربح'))).toBe(
-      r2((rep.body as any).totals.profit),
-    );
+    expect(Number(tm.get('عدد السطور'))).toBe(rep.body.totals.count);
+    expect(Number(tm.get('صافي الربح'))).toBe(r2(rep.body.totals.profit));
     const costs = await get('/finance/costs', viewerTok);
     expect(costs.status).toBe(200);
     const cc = await getText('/finance/export/costs.csv', viewerTok);
@@ -522,7 +587,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     expect(csv.status).toBe(200);
     const rep = await get('/finance/report', expensesTok);
     const tm = totalsMap(parseCsv(csv.text));
-    expect(Number(tm.get('عدد السطور'))).toBe((rep.body as any).totals.count);
+    expect(Number(tm.get('عدد السطور'))).toBe(rep.body.totals.count);
     expect(Number(tm.get('تكاليف المنصة'))).toBe(0);
   });
 
@@ -531,7 +596,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     expect(csv.status).toBe(200);
     const rep = await get('/finance/report', contentTok);
     const tm = totalsMap(parseCsv(csv.text));
-    expect(Number(tm.get('عدد السطور'))).toBe((rep.body as any).totals.count);
+    expect(Number(tm.get('عدد السطور'))).toBe(rep.body.totals.count);
     expect(Number(tm.get('تكاليف المنصة'))).toBe(0);
     const cc = await getText('/finance/export/costs.csv', contentTok);
     expect(cc.status).toBe(403);
@@ -554,26 +619,24 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     // الدفتر مصفّح: الرد {items,total,truncated} لا مصفوفة (سقف
     // الصفحة 500) — لكن التصدير كامل بلا سقف (F32: كان مقطوعًا
     // صامتًا عند 500)، فصفوف CSV = total كله لا صفحة واحدة.
-    const items = (led.body as any).items as any[];
+    const items = led.body.items;
     expect(Array.isArray(items)).toBe(true);
-    expect((led.body as any).total).toBeGreaterThanOrEqual(items.length);
-    expect(items.length).toBe(Math.min((led.body as any).total, 500));
-    expect((led.body as any).truncated).toBe(
-      (led.body as any).total > items.length,
-    );
+    expect(led.body.total).toBeGreaterThanOrEqual(items.length);
+    expect(items.length).toBe(Math.min(led.body.total, 500));
+    expect(led.body.truncated).toBe(led.body.total > items.length);
     // كل صفوف JSON عبر الصفحات — مرجع المقارنة الكامل للملف.
     const allItems = [...items];
-    while (allItems.length < (led.body as any).total) {
+    while (allItems.length < led.body.total) {
       const page = await get(
         `/finance/ledger?limit=500&offset=${allItems.length}`,
         owner,
       );
       expect(page.status).toBe(200);
-      const pageItems = (page.body as any).items as any[];
+      const pageItems = page.body.items;
       expect(pageItems.length).toBeGreaterThan(0);
       allItems.push(...pageItems);
     }
-    expect(allItems.length).toBe((led.body as any).total);
+    expect(allItems.length).toBe(led.body.total);
     const dataRows = rows.filter(
       (r) =>
         r.length >= 8 &&
@@ -589,17 +652,21 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
       expect(csv.text).toContain(String(allItems[allItems.length - 1].label));
     }
     const inSum = r2(
-      allItems
-        .filter((x) => x.direction === 'in')
-        .reduce((s, x) => s + Number(x.amount), 0),
+      Number(
+        allItems
+          .filter((x) => x.direction === 'in')
+          .reduce((s, x) => s + Number(x.amount), 0),
+      ),
     );
     const outSum = r2(
-      allItems
-        .filter((x) => x.direction === 'out')
-        .reduce((s, x) => s + Number(x.amount), 0),
+      Number(
+        allItems
+          .filter((x) => x.direction === 'out')
+          .reduce((s, x) => s + Number(x.amount), 0),
+      ),
     );
     const tot = (label: string) => {
-      const row = rows.find((r) => r[0] === label);
+      const row = mustRow(rows.find((r) => r[0] === label));
       return row ? Number(row[1]) : NaN;
     };
     expect(tot('إجمالي الداخل (ج.م)')).toBe(inSum);
@@ -636,14 +703,14 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
         r[2] === 'غير مصنّف' &&
         /^\d{4}-\d{2}-\d{2}$/.test(r[0]),
     );
-    const sum = r2(dataRows.reduce((s, r) => s + Number(r[3]), 0));
-    const totalRow = rows.find((r) => r[0] === 'الإجمالي العام');
+    const sum = r2(Number(dataRows.reduce((s, r) => s + Number(r[3]), 0)));
+    const totalRow = mustRow(rows.find((r) => r[0] === 'الإجمالي العام'));
     expect(totalRow).toBeTruthy();
-    expect(Number(totalRow![1])).toBe(dataRows.length);
-    expect(Number(totalRow![2])).toBe(sum);
+    expect(Number(totalRow[1])).toBe(dataRows.length);
+    expect(Number(totalRow[2])).toBe(sum);
     // الإجمالي العام يطابق totals.costs في تقرير المالك لنفس الفترة.
     const rep = await get('/finance/report', owner);
-    expect(sum).toBe(r2((rep.body as any).totals.costs));
+    expect(sum).toBe(r2(rep.body.totals.costs));
     // فترة اليوم تستبعد التكلفة القديمة.
     const d = today();
     const ranged = await getText(
@@ -666,7 +733,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
       'expenses.view',
     ]);
     expect(ok.status).toBe(201);
-    expect(((ok.body as any).permissions as string[]).sort()).toEqual([
+    expect(ok.body.permissions.sort()).toEqual([
       'budget.view',
       'expenses.view',
     ]);
@@ -686,7 +753,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
       '/finance/export/ledger.csv',
       '/finance/export/costs.csv',
     ]) {
-      const r = await getText(p);
+      const r = await getText(String(p));
       expect(r.status).toBe(401);
     }
   });

@@ -1,3 +1,74 @@
+type ApiRow = {
+  [key: string]: unknown;
+  affiliationLabel: string;
+  approveBody: ApiRow;
+  availability: string;
+  body: string;
+  booking: ApiRow;
+  cashOnDeliveryFee: number;
+  code: string;
+  company: string;
+  courier: ApiRow;
+  courierId: string;
+  coverageAreas: string[];
+  customer: ApiRow;
+  data: ApiRow;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  deliveryFee: number;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  fee: number;
+  groupOrderIds: string[];
+  handoverPending: boolean;
+  hasLocation: boolean;
+  id: string;
+  isPickup: boolean;
+  items: ApiRow[];
+  lastLocationAt: unknown;
+  lat: number;
+  length: number;
+  lines: ApiRow[];
+  lng: number;
+  name: string;
+  nameAr: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  phone: string;
+  product: ApiRow;
+  productId: string;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  totals: ApiRow;
+  user: ApiRow;
+  vehicleType: string;
+  vehicleTypeLabelAr: string;
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 // Finish-32 COURIER-DEEP — the full courier journey over real HTTP
 // against $API_BASE (default http://localhost:3000), seeded DB
 // (SEED=true), exactly like app.e2e-spec.ts. Every test creates its
@@ -21,7 +92,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -39,7 +110,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -53,7 +124,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -70,12 +141,12 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001');
 
 let phoneSeq = 0;
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -91,21 +162,23 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = mustRow(
+    asRows(asRows(prods.body)).find((p) => p.nameAr.includes('فراخ')),
+  );
   expect(product).toBeTruthy();
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 
 async function makeOrder(
@@ -159,7 +232,7 @@ async function freshCourier(
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
   expect(ap.body.status).toBe('approved');
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 /** One fresh vendor (owner = a fresh customer) with one product.
@@ -169,7 +242,9 @@ async function freshVendor(tag: string) {
   const owner = await freshCustomer();
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+  const rest = mustRow(
+    asRows(asRows(cats.body)).find((c: ApiRow) => c.slug === 'restaurants'),
+  );
   expect(rest).toBeTruthy();
   const name = `نشاط F32 ${tag} ` + Date.now();
   const { status, body } = await req('POST', '/vendors', owner.token, {
@@ -181,7 +256,7 @@ async function freshVendor(tag: string) {
     lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
-  const vendorId = body.id as string;
+  const vendorId = body.id;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
     amountMonthly: 500,
@@ -206,23 +281,23 @@ async function freshVendor(tag: string) {
     stock: 100000,
   });
   expect([200, 201]).toContain(prod.status);
-  return { vendorId, productId: prod.body.id as string, owner };
+  return { vendorId, productId: prod.body.id, owner };
 }
 
 async function pool(token: string) {
   const r = await req('GET', '/deliveries/pool', token);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return asRows(list);
 }
 
 async function taskForOrder(admin: string, orderId: string) {
   const r = await req('GET', '/deliveries', admin);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
-  return list.find(
-    (d: any) =>
+  const list = Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []);
+  return asRows(list).find(
+    (d: ApiRow) =>
       d.orderId === orderId ||
       (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(orderId)),
   );
@@ -233,7 +308,7 @@ async function earnings(token: string) {
   expect(r.status).toBe(200);
   expect(Array.isArray(r.body.lines)).toBe(true);
   expect(r.body.totals).toBeTruthy();
-  return r.body as { lines: any[]; totals: any };
+  return r.body as { lines: ApiRow[]; totals: ApiRow };
 }
 
 async function confirmCod(orderId: string, token: string) {
@@ -306,9 +381,11 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     const bell = await req('GET', '/notifications?limit=100', admin);
     expect(bell.status).toBe(200);
     const notes = Array.isArray(bell.body)
-      ? bell.body
+      ? asRows(bell.body)
       : (bell.body.items ?? []);
-    expect(notes.some((n: any) => n?.data?.courierId === body.id)).toBe(true);
+    expect(
+      asRows(notes).some((n: ApiRow) => n?.data?.courierId === body.id),
+    ).toBe(true);
     // Pending courier cannot post a location (GPS gate, auth side).
     const loc = await req('POST', '/couriers/me/location', customer.token, {
       lat: 30.75,
@@ -472,7 +549,7 @@ describe('F32 courier-deep — pool rules', () => {
     const order = await makeOrder(customer.token, vendor.id, product.id);
     expect(order.status).toBe('new');
     const inPool = (await pool(courier.token)).filter(
-      (d: any) =>
+      (d: ApiRow) =>
         d.orderId === order.id || (d.groupOrderIds ?? []).includes(order.id),
     );
     expect(inPool.length).toBe(0);
@@ -490,7 +567,7 @@ describe('F32 courier-deep — pool rules', () => {
     });
     await confirmCod(order.id, vTok);
     const inPool = (await pool(courier.token)).filter(
-      (d: any) =>
+      (d: ApiRow) =>
         d.orderId === order.id || (d.groupOrderIds ?? []).includes(order.id),
     );
     expect(inPool.length).toBe(0);
@@ -505,7 +582,7 @@ describe('F32 courier-deep — pool rules', () => {
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     expect(task).toBeTruthy();
     expect(task.status).toBe('pending');
     expect(Number(task.fee)).toBe(Number(order.cashOnDeliveryFee));
@@ -513,7 +590,7 @@ describe('F32 courier-deep — pool rules', () => {
     // City rate: the seeded default delivery fee for ديرب نجم is 15.
     expect(Number(task.fee)).toBe(15);
     const inPool = (await pool(courier.token)).filter(
-      (d: any) => d.id === task.id,
+      (d: ApiRow) => d.id === task.id,
     );
     expect(inPool.length).toBe(1);
     expect(inPool[0].isPickup).toBe(false);
@@ -558,18 +635,18 @@ describe('F32 courier-deep — pool rules', () => {
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     expect(task).toBeTruthy();
     const offered = await req('POST', `/deliveries/${task.id}/assign`, admin, {
       courierId: a.courierId,
     });
     expect([200, 201]).toContain(offered.status);
     expect(offered.body.courierId).toBe(a.courierId);
-    const bPool = (await pool(b.token)).filter((d: any) => d.id === task.id);
+    const bPool = (await pool(b.token)).filter((d: ApiRow) => d.id === task.id);
     expect(bPool.length).toBe(0);
     const bAccept = await req('POST', `/deliveries/${task.id}/accept`, b.token);
     expect([403, 409]).toContain(bAccept.status);
-    const aPool = (await pool(a.token)).filter((d: any) => d.id === task.id);
+    const aPool = (await pool(a.token)).filter((d: ApiRow) => d.id === task.id);
     expect(aPool.length).toBe(1);
   }, 180000);
 
@@ -582,21 +659,21 @@ describe('F32 courier-deep — pool rules', () => {
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     expect(task).toBeTruthy();
     await req('POST', `/deliveries/${task.id}/assign`, admin, {
       courierId: a.courierId,
     });
     const rej = await req('POST', `/deliveries/${task.id}/reject`, a.token);
     expect([200, 201]).toContain(rej.status);
-    const after = await taskForOrder(admin, order.id);
+    const after = mustRow(await taskForOrder(admin, order.id));
     expect(after.status).toBe('pending');
     expect(after.courierId ?? null).toBeNull();
     expect(
-      (await pool(a.token)).filter((d: any) => d.id === task.id).length,
+      (await pool(a.token)).filter((d: ApiRow) => d.id === task.id).length,
     ).toBe(0);
     expect(
-      (await pool(b.token)).filter((d: any) => d.id === task.id).length,
+      (await pool(b.token)).filter((d: ApiRow) => d.id === task.id).length,
     ).toBe(1);
   }, 180000);
 });
@@ -611,7 +688,7 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     const acc = await req(
       'POST',
       `/deliveries/${task.id}/accept`,
@@ -634,7 +711,7 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     expect([403, 409]).toContain(second.status);
     const order2 = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order2.id, vTok);
-    const task2 = await taskForOrder(admin, order2.id);
+    const task2 = mustRow(await taskForOrder(admin, order2.id));
     const busy = await req(
       'POST',
       `/deliveries/${task2.id}/accept`,
@@ -651,7 +728,7 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
     for (const st of ['picked_up', 'on_way']) {
       const r = await req(
@@ -679,7 +756,9 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const ordPending = await req('GET', `/orders/${order.id}`, admin);
     expect(ordPending.body.status).not.toBe('delivered');
     const mine0 = await req('GET', '/deliveries/my-orders', customer.token);
-    const myD = (mine0.body as any[]).find((d) => d.id === task.id);
+    const myD = mustRow(
+      asRows(asRows(mine0.body)).find((d) => d.id === task.id),
+    );
     expect(myD?.deliveryCodeSet).toBe(true);
     const conf = await req(
       'POST',
@@ -695,9 +774,13 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     expect(me.body.availability).toBe('available');
     const mine = await req('GET', '/deliveries/mine', courier.token);
     expect(mine.status).toBe(200);
-    const rows = Array.isArray(mine.body) ? mine.body : (mine.body.items ?? []);
+    const rows = Array.isArray(mine.body)
+      ? asRows(mine.body)
+      : (mine.body.items ?? []);
     expect(
-      rows.some((d: any) => d.id === task.id && d.status === 'delivered'),
+      asRows(rows).some(
+        (d: ApiRow) => d.id === task.id && d.status === 'delivered',
+      ),
     ).toBe(true);
   }, 180000);
 
@@ -710,19 +793,19 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     // Zeros: a fresh courier's report is empty and totals are 0.
     const zero = await earnings(courier.token);
     expect(zero.lines.length).toBe(0);
-    expect(zero.totals.count).toBe(0);
+    expect(Number(zero.totals.count)).toBe(0);
     expect(Number(zero.totals.paid)).toBe(0);
     expect(Number(zero.totals.hold)).toBe(0);
     expect(Number(zero.totals.gross)).toBe(0);
     // One accepted (not yet delivered) task: hold = fee, paid = 0.
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
     const held = await earnings(courier.token);
     expect(held.lines.length).toBe(1);
-    expect(held.lines[0].kind).toBe('delivery');
-    expect(held.lines[0].bucket).toBe('pending');
+    expect(String(held.lines[0].kind)).toBe('delivery');
+    expect(String(held.lines[0].bucket)).toBe('pending');
     expect(Number(held.totals.paid)).toBe(0);
     expect(Number(held.totals.hold)).toBe(15);
     // Delivered (مراحل بالترتيب + كود العميل): paid = fee, hold = 0,
@@ -737,7 +820,9 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
       expect([200, 201]).toContain(step.status);
     }
     const mine = await req('GET', '/deliveries/my-orders', customer.token);
-    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    const myD = mustRow(
+      asRows(asRows(mine.body)).find((d) => d.id === task.id),
+    );
     expect(myD?.deliveryCodeSet).toBe(true);
     const conf = await req(
       'POST',
@@ -749,7 +834,7 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     expect(conf.body.status).toBe('delivered');
     const paid = await earnings(courier.token);
     expect(paid.lines.length).toBe(1);
-    expect(paid.lines[0].bucket).toBe('sold');
+    expect(String(paid.lines[0].bucket)).toBe('sold');
     expect(Number(paid.lines[0].amount)).toBe(15);
     expect(Number(paid.totals.paid)).toBe(15);
     expect(Number(paid.totals.hold)).toBe(0);
@@ -809,7 +894,7 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
     const cancel = await req(
       'POST',
@@ -819,13 +904,14 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     );
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
-    const after = await taskForOrder(admin, order.id);
+    const after = mustRow(await taskForOrder(admin, order.id));
     expect(after.status).toBe('cancelled');
     expect(after.courierId ?? null).toBeNull();
     const me = await req('GET', '/couriers/me', courier.token);
     expect(me.body.availability).toBe('available');
     expect(
-      (await pool(courier.token)).filter((d: any) => d.id === task.id).length,
+      (await pool(courier.token)).filter((d: ApiRow) => d.id === task.id)
+        .length,
     ).toBe(0);
   }, 180000);
 
@@ -837,14 +923,14 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     const vTok = await vendorToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
-    const task = await taskForOrder(admin, order.id);
+    const task = mustRow(await taskForOrder(admin, order.id));
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
     const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, {
       status: 'cancelled',
     });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
-    const after = await taskForOrder(admin, order.id);
+    const after = mustRow(await taskForOrder(admin, order.id));
     expect(after.status).toBe('cancelled');
     expect(after.courierId ?? null).toBeNull();
     const me = await req('GET', '/couriers/me', courier.token);
@@ -867,7 +953,7 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     // Confirm both: the second joins the first's job (ONE trip, ONE fee).
     await confirmCod(o1.id, admin);
     await confirmCod(o2.id, admin);
-    const job = await taskForOrder(admin, o1.id);
+    const job = mustRow(await taskForOrder(admin, o1.id));
     expect(job).toBeTruthy();
     expect(job.groupOrderIds).toEqual(expect.arrayContaining([o1.id, o2.id]));
     expect(job.groupOrderIds.length).toBe(2);
@@ -887,7 +973,7 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
       reason: 'F32 group probe',
     });
     expect([200, 201]).toContain(cx1.status);
-    const jobAfter1 = await taskForOrder(admin, o2.id);
+    const jobAfter1 = mustRow(await taskForOrder(admin, o2.id));
     expect(jobAfter1).toBeTruthy();
     expect(jobAfter1.id).toBe(job.id);
     expect(['accepted', 'picked_up', 'on_way']).toContain(jobAfter1.status);
@@ -903,7 +989,7 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
       reason: 'F32 group probe 2',
     });
     expect([200, 201]).toContain(cx2.status);
-    const jobAfter2 = await taskForOrder(admin, o2.id);
+    const jobAfter2 = mustRow(await taskForOrder(admin, o2.id));
     expect(jobAfter2.status).toBe('cancelled');
     expect(jobAfter2.courierId ?? null).toBeNull();
     const meFree = await req('GET', '/couriers/me', courier.token);

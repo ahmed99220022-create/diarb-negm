@@ -3,6 +3,78 @@
 // OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env. No sleeps: expiry is
 // proven with stored past/future windows.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  after: unknown;
+  amount: number;
+  approveBody: ApiRow;
+  before: unknown;
+  body: string;
+  booking: ApiRow;
+  categorySlug: string;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  details: ApiRow;
+  doctor: ApiRow;
+  effectivePermissions: string[];
+  effectiveStatus: string;
+  employee: ApiRow;
+  endsAt: string;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  labelAr: string;
+  length: number;
+  moneySensitive: boolean;
+  name: string;
+  options: ApiRow[];
+  orange: string;
+  order: ApiRow;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  permissions: string[];
+  permissionWindows: ApiRow[];
+  pharmacies: unknown;
+  phone: string;
+  product: ApiRow;
+  productId: string;
+  refund: ApiRow;
+  refundRequestId: string;
+  slug: string;
+  startsAt: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+  window: ApiRow;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
@@ -20,8 +92,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 const H = 60 * 60 * 1000;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
@@ -43,7 +115,7 @@ async function loginAs(phone: string): Promise<string> {
     password: seedPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
@@ -53,10 +125,10 @@ async function ownerToken(): Promise<string> {
     password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 let SEQ = 0;
-async function freshUser() {
+async function freshUser(): Promise<ApiRow> {
   SEQ += 1;
   const phone = `015${String(Date.now() % 1000).padStart(3, '0')}${String(50000 + SEQ).slice(-5)}`;
   const name = lettersOnlyName(`موظف نوافذ ${SEQ} اختبار مدة`);
@@ -73,15 +145,15 @@ async function freshUser() {
   expect([200, 201]).toContain(v.status);
   return {
     phone,
-    id: r.body.id as string,
-    token: v.body.token as string,
+    id: r.body.id,
+    token: v.body.token,
     name,
-  };
+  } as ApiRow;
 }
 async function makeVendor(
   owner: { token: string },
   name: string,
-  cats: any,
+  cats: Record<string, string>,
   admin: string,
 ) {
   const v = await req('POST', '/vendors', owner.token, {
@@ -100,7 +172,7 @@ async function makeVendor(
     },
   });
   expect([200, 201]).toContain(v.status);
-  const vid = v.body.id as string;
+  const vid = v.body.id;
   const ap = await req('POST', `/vendors/${vid}/approve`, admin, {
     categoryId: cats.pharmacies,
     revenueModel: 'subscription',
@@ -135,7 +207,7 @@ async function makeVendor(
     kind: 'product',
   });
   expect([200, 201]).toContain(p.status);
-  return { id: vid, productId: p.body.id as string };
+  return { id: vid, productId: p.body.id };
 }
 async function addMember(
   ownerTok: string,
@@ -161,7 +233,9 @@ async function addMember(
   );
   expect([200, 201]).toContain(acc.status);
   const team = await req('GET', `/vendors/${vendorId}/team`, ownerTok);
-  const row = (team.body as any[]).find((m: any) => m.userId === member.id);
+  const row = mustRow(
+    asRows(asRows(team.body)).find((m: ApiRow) => m.userId === member.id),
+  );
   expect(row).toBeTruthy();
   return row;
 }
@@ -197,13 +271,13 @@ async function paidOrder(
 describe('vendor team timed permission windows', () => {
   let admin: string;
   let customer: string;
-  let cats: any;
-  let ownerA: any;
-  let ownerB: any;
+  let cats: Record<string, string>;
+  let ownerA: ApiRow;
+  let ownerB: ApiRow;
   let vendorA: { id: string; productId: string };
   let vendorB: { id: string; productId: string };
-  let orderA: any;
-  let m: any;
+  let orderA: ApiRow;
+  let m: ApiRow;
   let mRowId: string;
 
   beforeAll(async () => {
@@ -211,7 +285,7 @@ describe('vendor team timed permission windows', () => {
     customer = await loginAs('01000000003');
     const c = await req('GET', '/categories', customer);
     cats = Object.fromEntries(
-      (c.body as any[]).map((x: any) => [x.slug, x.id]),
+      asRows(asRows(c.body)).map((x: ApiRow) => [x.slug, x.id] as const),
     );
     ownerA = await freshUser();
     ownerB = await freshUser();
@@ -240,7 +314,7 @@ describe('vendor team timed permission windows', () => {
     expect(cat.status).toBe(200);
     expect(cat.body.categorySlug).toBe('pharmacies');
     const byCode = Object.fromEntries(
-      cat.body.options.map((o: any) => [o.code, o]),
+      cat.body.options.map((o: ApiRow) => [o.code, o] as const),
     );
     expect(byCode['payments.view'].moneySensitive).toBe(true);
     expect(byCode['payments.view'].labelAr).toMatch(/[\u0600-\u06FF]/);
@@ -391,9 +465,11 @@ describe('vendor team timed permission windows', () => {
     expect([200, 201]).toContain(past.status);
     expect((await mk()).status).toBe(403);
     const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
-    const row = (team.body as any[]).find((x: any) => x.id === mRowId);
+    const row = mustRow(
+      asRows(asRows(team.body)).find((x: ApiRow) => x.id === mRowId),
+    );
     expect(
-      row.permissionWindows.some((w: any) => w.id === past.body.window.id),
+      row.permissionWindows.some((w: ApiRow) => w.id === past.body.window.id),
     ).toBe(false);
   });
 
@@ -443,14 +519,16 @@ describe('vendor team timed permission windows', () => {
       200,
     );
     const me = await req('GET', '/auth/me', m.token);
-    const membership = (me.body.teamMemberships ?? []).find(
-      (x: any) => x.vendorId === vendorA.id,
+    const membership = mustRow(
+      (me.body.teamMemberships ?? []).find(
+        (x: ApiRow) => x.vendorId === vendorA.id,
+      ),
     );
     expect(membership).toBeTruthy();
     expect(membership.effectivePermissions).not.toContain('payments.view');
     expect(
       membership.permissionWindows.some(
-        (w: any) => w.id === deny.body.window.id,
+        (w: ApiRow) => w.id === deny.body.window.id,
       ),
     ).toBe(true);
     const del = await req(
@@ -480,7 +558,7 @@ describe('vendor team timed permission windows', () => {
     const meOff = await req('GET', '/auth/me', m.token);
     expect(
       (meOff.body.teamMemberships ?? []).some(
-        (x: any) => x.vendorId === vendorA.id,
+        (x: ApiRow) => x.vendorId === vendorA.id,
       ),
     ).toBe(false);
     await req(
@@ -600,7 +678,9 @@ describe('vendor team timed permission windows', () => {
         .status,
     ).toBe(200);
     const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
-    const row = (team.body as any[]).find((x: any) => x.userId === inv3.id);
+    const row = mustRow(
+      asRows(asRows(team.body)).find((x: ApiRow) => x.userId === inv3.id),
+    );
     expect(row.effectivePermissions).toContain('payments.view');
     expect(row.effectivePermissions).not.toContain('orders.view');
     expect(row.permissionWindows).toHaveLength(2);
@@ -633,7 +713,7 @@ describe('vendor team timed permission windows', () => {
         admin,
       );
       expect(log.status).toBe(200);
-      const rows = (log.body as any[]).filter((r: any) =>
+      const rows = asRows(asRows(log.body)).filter((r: ApiRow) =>
         JSON.stringify(r.details ?? {}).includes(vendorA.id),
       );
       expect(rows.length).toBeGreaterThan(0);
@@ -705,12 +785,16 @@ describe('vendor team timed permission windows', () => {
     expect([200, 201]).toContain(patch.status);
     expect([200, 201]).toContain(deny.status);
     const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
-    const row = (team.body as any[]).find((x: any) => x.id === mRowId);
+    const row = mustRow(
+      asRows(asRows(team.body)).find((x: ApiRow) => x.id === mRowId),
+    );
     expect(row.permissions).toEqual(
       expect.arrayContaining(['orders.view', 'payments.view', 'products.view']),
     );
     expect(
-      row.permissionWindows.some((w: any) => w.id === deny.body.window.id),
+      row.permissionWindows.some(
+        (w: ApiRow) => w.id === asRow(deny.body).window.id,
+      ),
     ).toBe(true);
     expect(row.effectivePermissions).not.toContain('payments.view');
     expect(
@@ -736,7 +820,7 @@ describe('vendor team timed permission windows', () => {
     ).toBe(403);
     const del = await req(
       'DELETE',
-      `/vendors/${vendorA.id}/team/${mRowId}/windows/${deny.body.window.id}`,
+      `/vendors/${vendorA.id}/team/${mRowId}/windows/${asRow(deny.body).window.id}`,
       ownerA.token,
     );
     expect([200, 201]).toContain(del.status);
@@ -760,7 +844,9 @@ describe('vendor team timed permission windows', () => {
     expect([200, 201]).toContain(inv.status);
     // المدعو يشوف المعروض عليه قبل القبول
     const mine = await req('GET', '/team-invitations/mine', invUser.token);
-    const card = (mine.body as any[]).find((x: any) => x.id === inv.body.id);
+    const card = mustRow(
+      asRows(asRows(mine.body)).find((x: ApiRow) => x.id === inv.body.id),
+    );
     expect(card.permissions).toContain('orders.view');
     expect(card.permissionWindows).toHaveLength(1);
     const beforeAccept = Date.now();
@@ -772,9 +858,11 @@ describe('vendor team timed permission windows', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
-    const row = (team.body as any[]).find((x: any) => x.userId === invUser.id);
-    const w = row.permissionWindows.find(
-      (x: any) => x.code === 'payments.view',
+    const row = mustRow(
+      asRows(asRows(team.body)).find((x: ApiRow) => x.userId === invUser.id),
+    );
+    const w = mustRow(
+      row.permissionWindows.find((x: ApiRow) => x.code === 'payments.view'),
     );
     expect(w).toBeTruthy();
     expect(Date.parse(w.startsAt)).toBeGreaterThanOrEqual(beforeAccept - 5000);
