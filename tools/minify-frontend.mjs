@@ -26,7 +26,9 @@ import { fileURLToPath } from 'node:url';
 
 const [inputPath, outputPath] = process.argv.slice(2);
 if (!inputPath || !outputPath) {
-  console.error('usage: node tools/minify-frontend.mjs <input.html> <output.html>');
+  console.error(
+    'usage: node tools/minify-frontend.mjs <input.html> <output.html>',
+  );
   process.exit(2);
 }
 
@@ -71,7 +73,10 @@ function minifyCss(css) {
         if (css[j] === '\\') j++;
         j++;
       }
-      segments.push({ str: true, text: css.slice(i, Math.min(j + 1, css.length)) });
+      segments.push({
+        str: true,
+        text: css.slice(i, Math.min(j + 1, css.length)),
+      });
       i = j + 1;
     } else if (ch === '/' && css[i + 1] === '*') {
       const end = css.indexOf('*/', i + 2);
@@ -162,7 +167,8 @@ async function main() {
   // حتى لا يلمسها تصغير HTML؛ أي بلوك بخصائص غير متوقعة (src أو type
   // غير JS/CSS) يمرّ كما هو من غير تصغير بدل تخمين معناه.
   const token = '\u0000DNMIN';
-  if (html.includes(token)) throw new Error('minify: placeholder token already in input');
+  if (html.includes(token))
+    throw new Error('minify: placeholder token already in input');
   const blocks = [];
   const blockRe = /<(script|style|pre|textarea)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi;
   let skeleton = '';
@@ -170,7 +176,12 @@ async function main() {
   let m;
   while ((m = blockRe.exec(html)) !== null) {
     skeleton += html.slice(last, m.index) + token + blocks.length + '\u0000';
-    blocks.push({ tag: m[1].toLowerCase(), attrs: m[2] || '', code: m[3], raw: m[0] });
+    blocks.push({
+      tag: m[1].toLowerCase(),
+      attrs: m[2] || '',
+      code: m[3],
+      raw: m[0],
+    });
     last = m.index + m[0].length;
   }
   skeleton += html.slice(last);
@@ -178,7 +189,9 @@ async function main() {
   // لو بقي وسم إغلاق script/style في الهيكل فمعناه بلوك لم يُلتقط
   // (مثلًا سلسلة فيها </script>) — نقف بدل نشر ملف مشوّه.
   if (/<\/?(script|style)\b/i.test(skeleton)) {
-    throw new Error('minify: unmatched <script>/<style> tag outside extracted blocks');
+    throw new Error(
+      'minify: unmatched <script>/<style> tag outside extracted blocks',
+    );
   }
 
   let jsBlocks = 0;
@@ -187,8 +200,13 @@ async function main() {
   for (const b of blocks) {
     const typeMatch = /\btype\s*=\s*["']([^"']*)["']/i.exec(b.attrs);
     const type = typeMatch ? typeMatch[1].toLowerCase() : '';
-    if (b.tag === 'script' && !/\bsrc\s*=/i.test(b.attrs) &&
-        (type === '' || type === 'text/javascript' || type === 'application/javascript')) {
+    if (
+      b.tag === 'script' &&
+      !/\bsrc\s*=/i.test(b.attrs) &&
+      (type === '' ||
+        type === 'text/javascript' ||
+        type === 'application/javascript')
+    ) {
       const result = await Terser.minify(b.code, {
         compress: { toplevel: false },
         mangle: { toplevel: false, keep_fnames: true },
@@ -197,12 +215,14 @@ async function main() {
       if (result.error) throw result.error;
       // تحليل نحوي للخرج قبل قبوله، ورفض أي خرج فيه إغلاق وسم مبكر.
       new vm.Script(result.code);
-      if (/<\/script/i.test(result.code)) throw new Error('minify: JS output contains </script>');
+      if (/<\/script/i.test(result.code))
+        throw new Error('minify: JS output contains </script>');
       b.out = '<script' + b.attrs + '>' + result.code + '</script>';
       jsBlocks++;
     } else if (b.tag === 'style' && (type === '' || type === 'text/css')) {
       const css = minifyCss(b.code);
-      if (/<\/style/i.test(css)) throw new Error('minify: CSS output contains </style>');
+      if (/<\/style/i.test(css))
+        throw new Error('minify: CSS output contains </style>');
       b.out = '<style' + b.attrs + '>' + css + '</style>';
       cssBlocks++;
     } else {
@@ -225,7 +245,9 @@ async function main() {
   const assignIn = (html.match(/DN_BUILD\s*=\s*['"][^'"]*['"]/g) || []).length;
   const assignOut = (out.match(/DN_BUILD\s*=\s*['"][^'"]*['"]/g) || []).length;
   if (assignIn !== assignOut) {
-    throw new Error(`minify: DN_BUILD assignment count changed ${assignIn} -> ${assignOut}`);
+    throw new Error(
+      `minify: DN_BUILD assignment count changed ${assignIn} -> ${assignOut}`,
+    );
   }
   if (count(html, '__DN_BUILD__') > 0 && count(out, '__DN_BUILD__') === 0) {
     throw new Error('minify: __DN_BUILD__ version guard placeholder was lost');

@@ -47,14 +47,28 @@ const MAX_HEADER_BYTES = 64 * 1024;
 
 function assertKey(key) {
   if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) {
-    throw new Error('backup-encryption-key-invalid: key must be 32 bytes (base64 or hex)');
+    throw new Error(
+      'backup-encryption-key-invalid: key must be 32 bytes (base64 or hex)',
+    );
   }
   return key;
 }
 
+function hasControlChar(value) {
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function assertContext(context) {
-  if (typeof context !== 'string' || context.length === 0 || context.length > 512
-    || /[\u0000-\u001f\u007f]/.test(context)) {
+  if (
+    typeof context !== 'string' ||
+    context.length === 0 ||
+    context.length > 512 ||
+    hasControlChar(context)
+  ) {
     throw new Error('backup-encryption-context-invalid');
   }
   return context;
@@ -74,7 +88,9 @@ function parseBackupKey(material) {
   if (/^[0-9a-fA-F]{64}$/.test(s)) buf = Buffer.from(s, 'hex');
   else if (/^[A-Za-z0-9+/]{43}=$/.test(s)) buf = Buffer.from(s, 'base64');
   if (!buf || buf.length !== KEY_BYTES) {
-    throw new Error('backup-encryption-key-invalid: expected 32-byte key as base64 (openssl rand -base64 32) or 64-char hex');
+    throw new Error(
+      'backup-encryption-key-invalid: expected 32-byte key as base64 (openssl rand -base64 32) or 64-char hex',
+    );
   }
   return buf;
 }
@@ -89,11 +105,15 @@ function loadBackupKeyFromEnv(env = process.env, { required = false } = {}) {
   const inline = env.BACKUP_ENCRYPTION_KEY;
   const file = env.BACKUP_ENCRYPTION_KEY_FILE;
   if (inline && file) {
-    throw new Error('backup-encryption-key-invalid: set only one of BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE');
+    throw new Error(
+      'backup-encryption-key-invalid: set only one of BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE',
+    );
   }
   if (!inline && !file) {
     if (required) {
-      throw new Error('backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)');
+      throw new Error(
+        'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',
+      );
     }
     return null;
   }
@@ -102,10 +122,14 @@ function loadBackupKeyFromEnv(env = process.env, { required = false } = {}) {
   try {
     stat = fs.statSync(file);
   } catch {
-    throw new Error('backup-encryption-key-missing: BACKUP_ENCRYPTION_KEY_FILE does not exist or is unreadable');
+    throw new Error(
+      'backup-encryption-key-missing: BACKUP_ENCRYPTION_KEY_FILE does not exist or is unreadable',
+    );
   }
   if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
-    throw new Error('backup-encryption-key-invalid: key file permissions must be 0600 (not group/world-readable)');
+    throw new Error(
+      'backup-encryption-key-invalid: key file permissions must be 0600 (not group/world-readable)',
+    );
   }
   return parseBackupKey(fs.readFileSync(file, 'utf8'));
 }
@@ -115,8 +139,11 @@ function encryptionRequiredFromEnv(env = process.env) {
 }
 
 function isEncryptedBackup(buf) {
-  return Buffer.isBuffer(buf) && buf.length > MAGIC.length + 4
-    && buf.subarray(0, MAGIC.length).equals(MAGIC);
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length > MAGIC.length + 4 &&
+    buf.subarray(0, MAGIC.length).equals(MAGIC)
+  );
 }
 
 function buildHeaderPrefix(key, context, plaintextSize, plaintextSha256) {
@@ -142,10 +169,18 @@ function buildHeaderPrefix(key, context, plaintextSize, plaintextSha256) {
 function encryptBackupBuffer(plaintext, key, { context } = {}) {
   assertKey(key);
   assertContext(context);
-  if (!Buffer.isBuffer(plaintext)) throw new Error('encryptBackupBuffer plaintext must be a Buffer');
+  if (!Buffer.isBuffer(plaintext))
+    throw new Error('encryptBackupBuffer plaintext must be a Buffer');
   const sha = crypto.createHash('sha256').update(plaintext).digest('hex');
-  const { prefix, nonce } = buildHeaderPrefix(key, context, plaintext.length, sha);
-  const cipher = crypto.createCipheriv(ALG, key, nonce, { authTagLength: TAG_BYTES });
+  const { prefix, nonce } = buildHeaderPrefix(
+    key,
+    context,
+    plaintext.length,
+    sha,
+  );
+  const cipher = crypto.createCipheriv(ALG, key, nonce, {
+    authTagLength: TAG_BYTES,
+  });
   cipher.setAAD(prefix);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return Buffer.concat([prefix, ciphertext, cipher.getAuthTag()]);
@@ -156,13 +191,21 @@ function encryptBackupBuffer(plaintext, key, { context } = {}) {
  *  backup-decryption-failed for malformed/truncated envelopes. */
 function parseEnvelope(buf) {
   if (!isEncryptedBackup(buf)) {
-    throw new Error('backup-not-encrypted: file is not a diarb-negm encrypted backup envelope');
+    throw new Error(
+      'backup-not-encrypted: file is not a diarb-negm encrypted backup envelope',
+    );
   }
   const headerLen = buf.readUInt32BE(MAGIC.length);
   const headerStart = MAGIC.length + 4;
   const headerEnd = headerStart + headerLen;
-  if (headerLen === 0 || headerLen > MAX_HEADER_BYTES || buf.length < headerEnd + TAG_BYTES) {
-    throw new Error('backup-decryption-failed: truncated or malformed envelope');
+  if (
+    headerLen === 0 ||
+    headerLen > MAX_HEADER_BYTES ||
+    buf.length < headerEnd + TAG_BYTES
+  ) {
+    throw new Error(
+      'backup-decryption-failed: truncated or malformed envelope',
+    );
   }
   let header;
   try {
@@ -170,9 +213,14 @@ function parseEnvelope(buf) {
   } catch {
     throw new Error('backup-decryption-failed: malformed envelope header');
   }
-  if (!header || header.format !== ENVELOPE_FORMAT || header.version !== ENVELOPE_VERSION
-    || header.alg !== ALG || typeof header.context !== 'string'
-    || typeof header.nonce !== 'string') {
+  if (
+    !header ||
+    header.format !== ENVELOPE_FORMAT ||
+    header.version !== ENVELOPE_VERSION ||
+    header.alg !== ALG ||
+    typeof header.context !== 'string' ||
+    typeof header.nonce !== 'string'
+  ) {
     throw new Error('backup-decryption-failed: unsupported envelope header');
   }
   const nonce = Buffer.from(header.nonce, 'base64');
@@ -190,31 +238,44 @@ function parseEnvelope(buf) {
 
 function decryptBackupBuffer(buf, key, { context } = {}) {
   if (!key) {
-    throw new Error('backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)');
+    throw new Error(
+      'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',
+    );
   }
   assertKey(key);
   const { header, nonce, prefix, ciphertext, tag } = parseEnvelope(buf);
   // Gap 2026-12-17: explicit key_id check (custody mixups fail
   // closed before any decrypt attempt, same error as wrong key).
   if (header.key_id !== undefined && header.key_id !== keyFingerprint(key)) {
-    throw new Error('backup-decryption-failed: wrong key or corrupted/tampered backup');
+    throw new Error(
+      'backup-decryption-failed: wrong key or corrupted/tampered backup',
+    );
   }
   if (context !== undefined && header.context !== context) {
-    throw new Error('backup-decryption-failed: envelope context mismatch (file replayed under a different purpose)');
+    throw new Error(
+      'backup-decryption-failed: envelope context mismatch (file replayed under a different purpose)',
+    );
   }
   let plaintext;
   try {
-    const decipher = crypto.createDecipheriv(ALG, key, nonce, { authTagLength: TAG_BYTES });
+    const decipher = crypto.createDecipheriv(ALG, key, nonce, {
+      authTagLength: TAG_BYTES,
+    });
     decipher.setAAD(prefix);
     decipher.setAuthTag(tag);
     plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
     // Wrong key, tamper and truncation are deliberately
     // indistinguishable; no partial plaintext ever escapes.
-    throw new Error('backup-decryption-failed: wrong key or corrupted/tampered backup');
+    throw new Error(
+      'backup-decryption-failed: wrong key or corrupted/tampered backup',
+    );
   }
-  if (header.plaintext_size !== null && header.plaintext_size !== undefined
-    && plaintext.length !== header.plaintext_size) {
+  if (
+    header.plaintext_size !== null &&
+    header.plaintext_size !== undefined &&
+    plaintext.length !== header.plaintext_size
+  ) {
     throw new Error('backup-decryption-failed: plaintext size mismatch');
   }
   if (header.plaintext_sha256) {
@@ -227,9 +288,16 @@ function decryptBackupBuffer(buf, key, { context } = {}) {
 }
 
 module.exports = {
-  MAGIC, ENVELOPE_FORMAT, ENVELOPE_VERSION,
-  parseBackupKey, loadBackupKeyFromEnv, encryptionRequiredFromEnv,
-  keyFingerprint, isEncryptedBackup,
-  encryptBackupBuffer, decryptBackupBuffer, parseEnvelope,
+  MAGIC,
+  ENVELOPE_FORMAT,
+  ENVELOPE_VERSION,
+  parseBackupKey,
+  loadBackupKeyFromEnv,
+  encryptionRequiredFromEnv,
+  keyFingerprint,
+  isEncryptedBackup,
+  encryptBackupBuffer,
+  decryptBackupBuffer,
+  parseEnvelope,
   buildHeaderPrefix,
 };

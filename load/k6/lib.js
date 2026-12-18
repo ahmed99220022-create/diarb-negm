@@ -6,23 +6,37 @@ import http from 'k6/http';
 import { check } from 'k6';
 
 export const BASE = (__ENV.BASE_URL || '').replace(/\/$/, '');
-const PROD_HOSTS = ['diarb-negm-production.up.railway.app', 'ahmed99220022-create.github.io', 'diarb-negm.pages.dev'];
+const PROD_HOSTS = [
+  'diarb-negm-production.up.railway.app',
+  'ahmed99220022-create.github.io',
+  'diarb-negm.pages.dev',
+];
 
 export function guardBaseUrl() {
-  if (!BASE) throw new Error('BASE_URL is required (staging URL, e.g. http://localhost:3001)');
+  if (!BASE)
+    throw new Error(
+      'BASE_URL is required (staging URL, e.g. http://localhost:3001)',
+    );
   // Parse properly (Phase3 Team C): string splitting let
   // https://anything@<prod-host> slip past the guard because the
   // "host" segment carried userinfo. URL parsing + scheme and
   // userinfo refusal close that; trailing-dot hostnames too.
   let u;
-  try { u = new URL(BASE); } catch { throw new Error(`BASE_URL is not a valid URL: ${BASE}`); }
+  try {
+    u = new URL(BASE);
+  } catch {
+    throw new Error(`BASE_URL is not a valid URL: ${BASE}`);
+  }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new Error(`BASE_URL must be http(s), got ${u.protocol}`);
   }
-  if (u.username || u.password) throw new Error('BASE_URL must not carry credentials');
+  if (u.username || u.password)
+    throw new Error('BASE_URL must not carry credentials');
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (PROD_HOSTS.includes(host) && __ENV.ALLOW_PROD_LOAD !== 'I_UNDERSTAND') {
-    throw new Error(`Refusing to load-test production host ${host}. Use staging, or set ALLOW_PROD_LOAD=I_UNDERSTAND for an approved window.`);
+    throw new Error(
+      `Refusing to load-test production host ${host}. Use staging, or set ALLOW_PROD_LOAD=I_UNDERSTAND for an approved window.`,
+    );
   }
 }
 
@@ -31,7 +45,10 @@ export function authHeaders(token) {
 }
 
 export function getOk(path, params, label) {
-  const res = http.get(`${BASE}${path}`, { ...params, tags: { journey: label } });
+  const res = http.get(`${BASE}${path}`, {
+    ...params,
+    tags: { journey: label },
+  });
   check(res, { [`${label} ${path} 200`]: (r) => r.status === 200 });
   return res;
 }
@@ -43,7 +60,11 @@ export const journeys = {
     getOk('/categories', {}, 'guest');
     getOk('/vendors?limit=100', {}, 'guest');
     getOk('/products?limit=100', {}, 'guest');
-    getOk('/vendors?q=' + encodeURIComponent(__ENV.SEARCH_TERM || 'مطعم'), {}, 'guest-search');
+    getOk(
+      '/vendors?q=' + encodeURIComponent(__ENV.SEARCH_TERM || 'مطعم'),
+      {},
+      'guest-search',
+    );
   },
   customer(token) {
     const p = authHeaders(token);
@@ -66,7 +87,10 @@ export const journeys = {
   sseHold(token) {
     const res = http.get(`${BASE}/push/events`, {
       ...authHeaders(token),
-      headers: { ...(authHeaders(token).headers || {}), Accept: 'text/event-stream' },
+      headers: {
+        ...(authHeaders(token).headers || {}),
+        Accept: 'text/event-stream',
+      },
       timeout: __ENV.SSE_HOLD || '60s',
       tags: { journey: 'sse-hold' },
     });
