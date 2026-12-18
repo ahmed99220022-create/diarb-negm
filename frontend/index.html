@@ -56886,7 +56886,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false, retryUntil:0, retryToken:'' };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -56911,6 +56911,7 @@ function dnRtRefresh(){
 function dnRtStop(){
   try{ if(__dnRt.ctrl) __dnRt.ctrl.abort(); }catch(e){}
   __dnRt.ctrl = null; __dnRt.token = '';
+  __dnRt.retryUntil = 0; __dnRt.retryToken = '';
 }
 function dnRtConnect(){
   try{
@@ -56919,6 +56920,7 @@ function dnRtConnect(){
     if(__dnRt.deadToken && __dnRt.deadToken === tok) return; /* 401: stop until token changes */
     if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return; /* evicted tab parks 5min: no eviction rotation */
     if(Date.now() < __dnRt.shedUntil) return; /* 503 shed: park for the server Retry-After, polling covers the gap */
+    if(__dnRt.retryToken === tok && Date.now() < __dnRt.retryUntil) return; /* jittered-backoff park: the 5s check must not defeat it (new token = not parked) */
     if(__dnRt.ctrl && __dnRt.token === tok) return;
     dnRtStop();
     __dnRt.token = tok;
@@ -56936,9 +56938,7 @@ function dnRtConnect(){
       }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
       __dnRt.backoff = 2000;
-      /* Reconnect resync: signals missed while down are recovered
-         immediately on reconnect, not at the next slow poll. */
-      dnRtRefresh();
+      if(__dnRt.connectedOnce) dnRtRefresh(); /* resync on reconnect (not first connect): missed signal self-heals now, not at the 2-4min poll; refresh is hidden-tab aware + 3s throttled */
       __dnRt.connectedOnce = true;
       var reader = res.body.getReader();
       var dec = new TextDecoder();
@@ -56966,11 +56966,13 @@ function dnRtConnect(){
       if(__dnRt.evicted){ __dnRt.evicted = false; __dnRt.evictedToken = tok; __dnRt.evictedUntil = Date.now() + 300000; return; }
       if(__dnRt.draining){ __dnRt.draining = false; setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, Math.floor(Math.random() * 5000)); return; } /* deploy drain: reconnect jittered to the new instance */
       if(__dnRt.shedWait){ var sw = __dnRt.shedWait; __dnRt.shedWait = 0; __dnRt.shedUntil = Date.now() + sw; setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, sw + Math.floor(Math.random() * 2000)); return; }
-      /* إعادة اتصال بتراجع 2ث→30ث مع full jitter عشان الزحمة
-         متتزامنش؛ polling البطيء بيغطي الفجوة */
+      /* إعادة اتصال بتراجع كامل العشوائية (full jitter): الانتظار
+         عشوائي بين 0 وسقف التراجع 2ث→30ث، عشان انقطاع جماعي
+         ما يرجعش كله في نفس اللحظة؛ polling البطيء بيغطي الفجوة */
       var wait = Math.floor(Math.random() * __dnRt.backoff);
       __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);
-      setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, wait);
+      __dnRt.retryToken = tok; __dnRt.retryUntil = Date.now() + wait;
+      setTimeout(function(){ __dnRt.retryUntil = 0; try{ dnRtConnect(); }catch(e){} }, wait);
     });
   }catch(e){}
 }
