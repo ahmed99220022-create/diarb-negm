@@ -17558,7 +17558,7 @@ function submitRx(){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || '', img.length, img.slice(0, 64), img.slice(-64)].join('|'))};
+    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة'+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', [biz, note, place || '', serverAddrId || '', img.length, img.slice(0, 64), img.slice(-64)].join('|'))};
     if(img) body.rxImageDataUrl = img;
     return dnCreatePost('/orders', body);  }).then(function(o){
     dnSubmitUnlock('rx-submit'); dnIdemClear('rx');
