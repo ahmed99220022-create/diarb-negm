@@ -1,0 +1,275 @@
+// Service-side offsite upload for ready encrypted DB backups
+// (activation fix, 2026-12-18). Before this module the service only
+// PLANNED the export (backup.offsite_planned audit) and the actual
+// upload lived in the operator CLI — so enabling BACKUP_OFFSITE_*
+// in production could never put an object in the bucket, which is
+// exactly what the first activation attempt proved (bucket stayed
+// at 0 files). This module performs the real S3 PUT the plan
+// describes: backup object + .sha256 sidecar + manifest, then a
+// HEAD verify (size + sha256 metadata) before claiming success.
+//
+// Safety posture mirrors tools/lib/offsite-media.js (same SigV4
+// signing, path-style support for Backblaze B2): https endpoint
+// only (http allowed solely for loopback test doubles), no
+// credentials in the endpoint URL, bucket/region/key validation,
+// error CODES only — secret values never appear in errors, logs,
+// audit details or return values. Fetch is injected for tests.
+import { createHash, createHmac } from 'crypto';
+import type { OffsiteExportPlan } from './backup-automation';
+
+export interface OffsiteDestination {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  forcePathStyle: boolean;
+}
+
+export interface OffsiteUploadResult {
+  objectKey: string;
+  sizeBytes: number;
+  sha256: string;
+  sidecarKey: string;
+  manifestKey: string;
+  verified: true;
+}
+
+type FetchFn = typeof fetch;
+
+const sha256Hex = (b: Buffer): string =>
+  createHash('sha256').update(b).digest('hex');
+const hmac = (key: Buffer | string, data: string): Buffer =>
+  createHmac('sha256', key).update(data).digest();
+
+/** Parse the destination from env. Throws a code-only Error
+ *  ('offsite-destination-invalid:<var-name>') — never a value. */
+export function parseOffsiteDestination(
+  env: NodeJS.ProcessEnv = process.env,
+): OffsiteDestination {
+  const need = (name: string): string => {
+    const v = (env[name] ?? '').trim();
+    if (!v) throw new Error(`offsite-destination-invalid:${name}`);
+    return v;
+  };
+  const endpointRaw = need('BACKUP_OFFSITE_ENDPOINT').replace(/\/+$/, '');
+  let endpoint: URL;
+  try {
+    endpoint = new URL(endpointRaw);
+  } catch {
+    throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
+  }
+  const loopback =
+    endpoint.hostname === '127.0.0.1' || endpoint.hostname === 'localhost';
+  if (
+    (endpoint.protocol !== 'https:' &&
+      !(loopback && endpoint.protocol === 'http:')) ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  ) {
+    throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
+  }
+  const bucket = need('BACKUP_OFFSITE_BUCKET');
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_BUCKET');
+  }
+  const region = need('BACKUP_OFFSITE_REGION');
+  if (!/^[a-z0-9-]+$/i.test(region)) {
+    throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_REGION');
+  }
+  return {
+    endpoint: endpointRaw,
+    bucket,
+    region,
+    accessKeyId: need('BACKUP_OFFSITE_ACCESS_KEY_ID'),
+    secretAccessKey: need('BACKUP_OFFSITE_SECRET_ACCESS_KEY'),
+    forcePathStyle:
+      (env.BACKUP_OFFSITE_FORCE_PATH_STYLE ?? 'true').trim() !== 'false',
+  };
+}
+
+function encodeKeyPath(key: string): string {
+  return key.split('/').map(encodeURIComponent).join('/');
+}
+
+function assertSafeKey(key: string): void {
+  if (
+    !key ||
+    key.startsWith('/') ||
+    key.includes('\\') ||
+    key.split('/').some((seg) => seg === '' || seg === '.' || seg === '..') ||
+    [...key].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+  ) {
+    throw new Error('offsite-upload-invalid:object-key');
+  }
+}
+
+/** AWS SigV4 signing, same construction as the operator CLI lib. */
+export function signS3Request(opts: {
+  method: string;
+  url: URL;
+  headers?: Record<string, string>;
+  bodyHash: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  date?: Date;
+}): Record<string, string> {
+  const date = opts.date ?? new Date();
+  const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const all: Record<string, string> = {
+    ...Object.fromEntries(
+      Object.entries(opts.headers ?? {}).map(([k, v]) => [
+        k.toLowerCase(),
+        String(v).trim(),
+      ]),
+    ),
+    host: opts.url.host,
+    'x-amz-content-sha256': opts.bodyHash,
+    'x-amz-date': amzDate,
+  };
+  const signedNames = Object.keys(all).sort();
+  const canonicalHeaders = signedNames.map((n) => `${n}:${all[n]}\n`).join('');
+  const canonicalQuery = [...opts.url.searchParams.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  const canonicalRequest = [
+    opts.method.toUpperCase(),
+    opts.url.pathname,
+    canonicalQuery,
+    canonicalHeaders,
+    signedNames.join(';'),
+    opts.bodyHash,
+  ].join('\n');
+  const scope = `${dateStamp}/${opts.region}/s3/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    scope,
+    sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
+  ].join('\n');
+  const kSigning = hmac(
+    hmac(
+      hmac(hmac(`AWS4${opts.secretAccessKey}`, dateStamp), opts.region),
+      's3',
+    ),
+    'aws4_request',
+  );
+  const signature = createHmac('sha256', kSigning)
+    .update(stringToSign)
+    .digest('hex');
+  return {
+    ...all,
+    authorization:
+      `AWS4-HMAC-SHA256 Credential=${opts.accessKeyId}/${scope}, ` +
+      `SignedHeaders=${signedNames.join(';')}, Signature=${signature}`,
+  };
+}
+
+export class OffsiteUploader {
+  constructor(
+    private readonly dest: OffsiteDestination,
+    private readonly fetchFn: FetchFn = fetch,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  private urlFor(key: string): URL {
+    assertSafeKey(key);
+    if (this.dest.forcePathStyle) {
+      return new URL(
+        `${this.dest.endpoint}/${this.dest.bucket}/${encodeKeyPath(key)}`,
+      );
+    }
+    const base = new URL(this.dest.endpoint);
+    return new URL(
+      `${base.protocol}//${this.dest.bucket}.${base.host}/${encodeKeyPath(key)}`,
+    );
+  }
+
+  private async request(
+    method: string,
+    key: string,
+    body: Buffer | null,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    const url = this.urlFor(key);
+    const signed = signS3Request({
+      method,
+      url,
+      headers,
+      bodyHash: sha256Hex(body ?? Buffer.alloc(0)),
+      region: this.dest.region,
+      accessKeyId: this.dest.accessKeyId,
+      secretAccessKey: this.dest.secretAccessKey,
+      date: this.now(),
+    });
+    delete signed.host; // fetch sets Host itself
+    let res: Response;
+    try {
+      res = await this.fetchFn(url.toString(), {
+        method,
+        headers: signed,
+        body: body ? new Uint8Array(body) : undefined,
+        signal: AbortSignal.timeout(120_000),
+        redirect: 'error',
+      });
+    } catch {
+      throw new Error(`offsite-upload-failed:${method.toLowerCase()}-network`);
+    }
+    if (!res.ok) {
+      // Drain best-effort; status only, never the body (may echo keys).
+      await res.text().catch(() => undefined);
+      throw new Error(
+        `offsite-upload-failed:${method.toLowerCase()}-http-${res.status}`,
+      );
+    }
+    return res;
+  }
+
+  /** PUT the encrypted backup + sidecar + manifest, then HEAD-verify
+   *  size and sha256 metadata. Any mismatch throws a code-only error
+   *  and success is never claimed. */
+  async uploadBackup(
+    plan: Extract<OffsiteExportPlan, { action: 'export' }>,
+    body: Buffer,
+    manifest: Record<string, unknown>,
+  ): Promise<OffsiteUploadResult> {
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      throw new Error('offsite-upload-invalid:empty-body');
+    }
+    const sha256 = sha256Hex(body);
+    await this.request('PUT', plan.objectKey, body, {
+      'content-type': 'application/octet-stream',
+      'x-amz-meta-sha256': sha256,
+    });
+    const sidecar = Buffer.from(`${sha256}  ${plan.objectKey}\n`, 'utf8');
+    await this.request('PUT', plan.sha256SidecarKey, sidecar, {
+      'content-type': 'text/plain',
+    });
+    const manifestBody = Buffer.from(
+      JSON.stringify({ ...manifest, objectKey: plan.objectKey, sha256 }),
+      'utf8',
+    );
+    await this.request('PUT', plan.manifestKey, manifestBody, {
+      'content-type': 'application/json',
+    });
+    const head = await this.request('HEAD', plan.objectKey, null);
+    const headSize = Number(head.headers.get('content-length') ?? NaN);
+    const headSha = head.headers.get('x-amz-meta-sha256');
+    if (headSize !== body.length || headSha !== sha256) {
+      throw new Error('offsite-upload-failed:verify-mismatch');
+    }
+    return {
+      objectKey: plan.objectKey,
+      sizeBytes: body.length,
+      sha256,
+      sidecarKey: plan.sha256SidecarKey,
+      manifestKey: plan.manifestKey,
+      verified: true,
+    };
+  }
+}

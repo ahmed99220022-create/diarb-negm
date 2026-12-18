@@ -62,6 +62,7 @@ import {
   tieredRetentionPlan,
 } from './backup-automation';
 import type { BackupAlertEvent, RetentionRow } from './backup-automation';
+import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
 export interface BackupActor {
@@ -712,16 +713,18 @@ export class BackupService {
       console.log(
         `[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`,
       );
-      if (kind === 'nightly') {
-        await this.applyRetention();
-        await this.planOffsiteExport(
-          id,
-          fileName,
-          result.sha256,
-          result.sizeBytes,
-          encryptionKey,
-        );
-      }
+      if (kind === 'nightly') await this.applyRetention();
+      // Offsite export runs for manual backups too: the owner's
+      // manual backup is the activation proof, and a required
+      // offsite copy must not wait for the nightly slot. Failure
+      // audits + alerts inside; it never un-readies the local copy.
+      await this.executeOffsiteExport(
+        id,
+        fileName,
+        result.sha256,
+        result.sizeBytes,
+        encryptionKey,
+      );
       return (await this.getRow(id))!;
     } catch (e) {
       const reason = (e as Error).message || 'unknown';
@@ -1547,12 +1550,17 @@ export class BackupService {
     }).catch(() => undefined);
   }
 
-  /** Offsite export hook (OFF by default): plan + audit only. The
-   *  service performs NO upload and holds no destination; the
-   *  operator CLI (tools/media-backup.js export-db) remains the
-   *  exporter until activation. Enabled-but-refused alerts the
-   *  owner so a flag can never masquerade as an offsite copy. */
-  private async planOffsiteExport(
+  /** Offsite export (OFF by default): plan, then REAL upload.
+   *  Until 2026-12-18 this hook only audited 'backup.offsite_planned'
+   *  and left uploading to the operator CLI, so enabling
+   *  BACKUP_OFFSITE_* in production put nothing in the bucket
+   *  (first activation attempt: bucket stayed at 0 files). Now the
+   *  service PUTs the encrypted backup + sidecar + manifest itself
+   *  (offsite-upload.ts) and HEAD-verifies before auditing
+   *  'backup.offsite_uploaded'. Refusal/failure audits + alerts the
+   *  owner; the local ready backup is never un-readied by an
+   *  offsite failure, and success is never claimed unverified. */
+  private async executeOffsiteExport(
     id: string,
     fileName: string,
     sha256: string,
@@ -1591,16 +1599,62 @@ export class BackupService {
       );
       return;
     }
-    await this.audit(
-      { id: null, label: 'system' },
-      'backup.offsite_planned',
-      id,
-      {
-        objectKey: plan.objectKey,
-        verifyAfterPut: plan.verifyAfterPut,
-        note: 'plan only — upload via operator CLI until activation',
-      },
-    );
+    try {
+      const chunks = await this.ds.query<ChunkRow[]>(
+        `SELECT seq, data FROM platform_backup_chunks
+          WHERE "backupId" = $1 ORDER BY seq`,
+        [id],
+      );
+      if (!chunks.length) throw new Error('offsite-upload-invalid:no-chunks');
+      const body = Buffer.concat(chunks.map((c) => Buffer.from(c.data)));
+      const assembledSha = createHash('sha256').update(body).digest('hex');
+      if (body.length !== sizeBytes || assembledSha !== sha256) {
+        throw new Error('offsite-upload-invalid:assembled-mismatch');
+      }
+      const uploader = new OffsiteUploader(
+        parseOffsiteDestination(process.env),
+      );
+      const uploaded = await uploader.uploadBackup(plan, body, {
+        backupId: id,
+        fileName,
+        sizeBytes,
+        encrypted: true,
+        keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+        uploadedAt: new Date().toISOString(),
+      });
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_uploaded',
+        id,
+        {
+          objectKey: uploaded.objectKey,
+          sizeBytes: uploaded.sizeBytes,
+          sha256: uploaded.sha256,
+          verified: uploaded.verified,
+        },
+      );
+      console.log(
+        `[backup] offsite uploaded size=${uploaded.sizeBytes} sha256=${uploaded.sha256.slice(0, 12)} verified=true`,
+      );
+    } catch (e) {
+      const reason = (e as Error).message.split(':').slice(0, 2).join(':');
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_failed',
+        id,
+        { reason },
+      ).catch(() => undefined);
+      await this.dispatchAlert(
+        {
+          type: 'backup_offsite_failed',
+          dedupeKey: `offsite-failed-${id}`,
+          backupId: id,
+          reasonCode: reason,
+        },
+        'رفع النسخة الاحتياطية برّه المنصة فشل',
+        'النسخة جاهزة جوه المنصة، بس رفعها الخارجي فشل — راجع إعدادات التخزين الخارجي.',
+      );
+    }
   }
 
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
