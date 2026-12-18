@@ -66,7 +66,10 @@ type CatalogOpts = {
 };
 type CatalogSandbox = {
   console: Console;
-  setTimeout: typeof setTimeout;
+  setTimeout: (
+    fn: (...args: unknown[]) => void,
+    ms?: number,
+  ) => ReturnType<typeof setTimeout>;
   Promise: PromiseConstructor;
   Date: DateConstructor;
   Array: ArrayConstructor;
@@ -93,7 +96,15 @@ function catalogSandbox(opts: CatalogOpts): CatalogSandbox & {
   expect(end).toBeGreaterThan(start);
   const sb: CatalogSandbox = {
     console,
-    setTimeout,
+    // The loader's failure path schedules a 30.5s retry that reschedules
+    // itself on every failure; unref it so that pending retry cannot keep
+    // Jest alive after the suite finishes (behaviour while running is
+    // unchanged — the timer still fires if the process stays up).
+    setTimeout: (fn: (...args: unknown[]) => void, ms?: number) => {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return t;
+    },
     Promise,
     Date,
     Array,
