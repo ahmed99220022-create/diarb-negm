@@ -13,6 +13,40 @@
 // e2e specs. Every test builds its own vendor/customer so totals
 // are isolated.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amountDueOnline: number;
+  balance: number;
+  byVendor: ApiBody[];
+  catId: string;
+  code: string;
+  commission: number;
+  commissions: number;
+  id: string;
+  orderId: string;
+  orders: ApiBody[];
+  owed: number;
+  paid: number;
+  paymentStatus: string;
+  phone: string;
+  refundAmount: number;
+  refunded: number;
+  refunds: number;
+  rows: ApiBody[];
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totalBalance: number;
+  totals: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -30,11 +64,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
+  let body = {} as ApiBody;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiBody;
   } catch {
-    body = text;
+    body = text as unknown as ApiBody;
   }
   return { status: res.status, body, text };
 }
@@ -56,7 +90,7 @@ async function freshUser(name: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function ownerToken(): Promise<string> {
@@ -67,7 +101,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function login(phone: string): Promise<string> {
@@ -76,13 +110,15 @@ async function login(phone: string): Promise<string> {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 /** Commission-only vendor at 10%, active, instapay enabled. */
 async function makeVendor(admin: string) {
   const cats = await req('GET', '/categories');
-  const cat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+  const cat = (cats.body as unknown as ApiBody[]).find(
+    (c) => c.slug === 'restaurants',
+  )!;
   expect(cat).toBeTruthy();
   const owner = await freshUser('R2FIX مالك نشاط');
   const v = await req('POST', '/vendors', owner.token, {
@@ -94,7 +130,7 @@ async function makeVendor(admin: string) {
     lng: 31.457491,
   });
   expect([200, 201]).toContain(v.status);
-  const vendorId = v.body.id as string;
+  const vendorId = v.body.id;
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
     ownerId: owner.id,
     categoryId: cat.id,
@@ -123,7 +159,7 @@ async function makeVendor(admin: string) {
     },
   );
   expect([200, 201]).toContain(pd.status);
-  return { vendorId, ownerToken, catId: cat.id as string };
+  return { vendorId, ownerToken, catId: cat.id };
 }
 
 async function makePaidOrder(
@@ -216,7 +252,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     const detail = await commissionDetail(admin, vendor.vendorId);
     expect(detail.owed).toBe(15);
     expect(
-      detail.orders.find((x: any) => x.orderId === order.id)?.commission,
+      detail.orders.find((x: ApiBody) => x.orderId === order.id)?.commission,
     ).toBe(15);
 
     const totals = await financeTotals(admin, vendor.vendorId);
@@ -231,8 +267,8 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     );
     expect(rev.status).toBe(200);
     const revRow = (rev.body.byVendor ?? []).find(
-      (x: any) => x.vendorId === vendor.vendorId,
-    );
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(revRow?.commissions).toBe(15);
     expect(revRow?.refunds).toBe(50);
 
@@ -243,8 +279,8 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     );
     expect(counts.status).toBe(200);
     const countRow = (counts.body.rows ?? []).find(
-      (x: any) => x.vendorId === vendor.vendorId,
-    );
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(countRow?.commissions).toBe(15);
     expect(countRow?.refunds).toBe(50);
 
@@ -352,7 +388,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     const detail = await commissionDetail(admin, vendor.vendorId);
     expect(detail.owed).toBe(1.01);
     expect(
-      detail.orders.find((x: any) => x.orderId === order.id)?.commission,
+      detail.orders.find((x: ApiBody) => x.orderId === order.id)?.commission,
     ).toBe(1.01);
     expect((await financeTotals(admin, vendor.vendorId)).commission).toBe(1.01);
 
@@ -362,8 +398,8 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
       admin,
     );
     const revRow = (rev.body.byVendor ?? []).find(
-      (x: any) => x.vendorId === vendor.vendorId,
-    );
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(revRow?.commissions).toBe(1.01);
 
     const q = `from=2020-01-01&to=2099-12-31&personType=vendor&personId=${vendor.vendorId}`;

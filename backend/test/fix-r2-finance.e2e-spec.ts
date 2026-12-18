@@ -25,13 +25,71 @@
 // F9 — byProduct sold counts come from the server; the customer
 //   report line breaks the amount into itemsAmount + deliveryFee =
 //   amount (the 35-vs-50 confusion).
+
+/** Counters the report reconciles against its own lines. */
+interface ApiReconciliation {
+  byCustomer: number;
+  byVendor: number;
+  daily: number;
+  lines: number;
+}
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  action: string;
+  actorName: string;
+  amount: number;
+  amountDueOnline: number;
+  bookingNumber: string;
+  byCustomer: ApiBody[];
+  byProduct: ApiBody[];
+  bySection: Record<string, number>;
+  byVendor: ApiBody[];
+  code: string;
+  count: number;
+  customerId: string | null;
+  daily: ApiBody[];
+  deliveryFee: number;
+  details: ApiBody;
+  direction: string;
+  gross: number;
+  id: string;
+  items: ApiBody[];
+  itemsAmount: number;
+  kind: string;
+  length: number;
+  lines: ApiBody[];
+  name: string;
+  nameAr: string;
+  no: string;
+  orderNumber: string;
+  paid: number;
+  product: ApiBody;
+  reconciliation: ApiReconciliation;
+  resourceName: string;
+  sold: number;
+  status: string;
+  subscription: number;
+  token: string;
+  total: number;
+  totalPrice: number;
+  totals: ApiBody;
+  truncated: boolean;
+  vendor: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -49,7 +107,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -63,7 +121,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -90,7 +148,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -100,7 +158,7 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const vendorToken = () => seedLogin('01000000001', seedPassword());
@@ -109,20 +167,22 @@ const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiBody[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  )!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
 
-const sumCount = (rows: any[]) =>
+const sumCount = (rows: ApiBody[]) =>
   (rows || []).reduce((a, r) => a + Number(r.count || 0), 0);
-const sumGross = (rows: any[]) =>
+const sumGross = (rows: ApiBody[]) =>
   (rows || []).reduce((a, r) => a + Number(r.gross || 0), 0);
 
 describe('fix-r2-finance (D9 + ledgers + F9)', () => {
@@ -130,7 +190,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
   let vTok = '';
   let fieldTok = '';
   let customer: { id: string; token: string; phone: string };
-  let restaurant: { vendor: any; product: any };
+  let restaurant: { vendor: ApiBody; product: ApiBody };
   let orderNo = '';
   let bookingNo = '';
   let subPaymentId = '';
@@ -165,7 +225,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     );
     expect([200, 201]).toContain(status);
     expect(order.id).toBeTruthy();
-    orderNo = order.orderNumber as string;
+    orderNo = order.orderNumber;
     const receiptNo = `RCPT-R2FIN-${Date.now()}`;
     const rc = await req(
       'POST',
@@ -186,7 +246,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     // --- Paid field booking (resource booking, vendor = field owner).
     const resList = await get('/resources?type=field');
     expect(resList.status).toBe(200);
-    const fieldRes = (resList.body as any[])[0];
+    const fieldRes = (resList.body as unknown as ApiBody[])[0];
     expect(fieldRes).toBeTruthy();
     // Run-unique slot: a fixed date/time would 409 on re-run against
     // the previous run's booking for the same resource.
@@ -206,7 +266,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
       },
     );
     expect([200, 201]).toContain(bkStatus);
-    bookingNo = booking.bookingNumber as string;
+    bookingNo = booking.bookingNumber;
     const brc = await req(
       'POST',
       `/bookings/${booking.id}/receipt`,
@@ -250,7 +310,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
       owner,
     );
     expect(sub.status).toBe(200);
-    const subId = (sub.body as any).id as string;
+    const subId = sub.body.id;
     expect(subId).toBeTruthy();
     const mp = await req(
       'POST',
@@ -265,11 +325,11 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     }
     const pays = await get('/subscriptions/admin/payments', owner);
     expect(pays.status).toBe(200);
-    const mine = (pays.body as any[]).filter(
+    const mine = (pays.body as unknown as ApiBody[]).filter(
       (p) => p.vendorId === restaurant.vendor.id,
     );
     expect(mine.length).toBeGreaterThan(0);
-    subPaymentId = mine[mine.length - 1].id as string;
+    subPaymentId = mine[mine.length - 1].id;
   }, 120000);
 
   test('D9(a) — two identical report calls return identical payloads', async () => {
@@ -307,18 +367,16 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect(d.reconciliation.byCustomer).toBe(headline);
     expect(d.reconciliation.daily).toBe(headline);
     // The subscription line: kind subscription, paid 0, customer null.
-    const subLine = (d.lines as any[]).find((l) => l.kind === 'subscription');
+    const subLine = d.lines.find((l) => l.kind === 'subscription')!;
     expect(subLine).toBeTruthy();
     expect(Number(subLine.paid)).toBe(0);
     expect(subLine.customerId == null).toBe(true);
     // Its 1 EGP is visible in the byVendor subscription column.
-    const vendorRow = (d.byVendor as any[]).find(
-      (r) => r.id === restaurant.vendor.id,
-    );
+    const vendorRow = d.byVendor.find((r) => r.id === restaurant.vendor.id)!;
     expect(vendorRow).toBeTruthy();
     expect(Number(vendorRow.subscription)).toBeGreaterThanOrEqual(1);
     // And it is counted in an explicit «بلا عميل محدد» byCustomer row.
-    const unattributed = (d.byCustomer as any[]).find((r) => r.id == null);
+    const unattributed = d.byCustomer.find((r) => r.id == null)!;
     expect(unattributed).toBeTruthy();
     expect(unattributed.name).toBe('بلا عميل محدد');
     expect(Number(unattributed.count)).toBeGreaterThanOrEqual(1);
@@ -330,14 +388,14 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
   test('D9(c) — approvals resolve actorName/resourceName for receipt/payment/subscription confirms', async () => {
     const { status, body } = await get('/finance/approvals', owner);
     expect(status).toBe(200);
-    const rows = body as any[];
+    const rows = body as unknown as ApiBody[];
     const byAction = (action: string, no: string) =>
       rows.find(
         (r) =>
           r.action === action &&
           (r.resourceName === no ||
             JSON.stringify(r.details || {}).includes(no)),
-      );
+      )!;
     const orderRow =
       byAction('order.payment_confirmed', orderNo) ||
       byAction('order.receipt_confirmed', orderNo);
@@ -354,7 +412,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
       (r) =>
         String(r.action || '').startsWith('subscription.') &&
         JSON.stringify(r.details || {}).includes(restaurant.vendor.id),
-    );
+    )!;
     expect(subRow).toBeTruthy();
     expect(subRow.actorName).toBeTruthy();
     expect(subRow.actorName).not.toBe('—');
@@ -367,9 +425,10 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect(body.bySection).toBeTruthy();
     expect(Object.keys(body.bySection)).not.toContain('unknown');
     expect(Object.keys(body.bySection)).not.toContain('غير مصنّف');
-    const total = Object.values(
-      body.bySection as Record<string, number>,
-    ).reduce((a, v) => a + Number(v), 0);
+    const total = Object.values(body.bySection).reduce(
+      (a, v) => a + Number(v),
+      0,
+    );
     expect(total).toBe(Number(body.total));
   });
 
@@ -380,18 +439,14 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect(ledger.status).toBe(200);
     // شريحة استكمال التقارير المالية: الرد الآن {items,total,truncated}
     // مع ترقيم limit/offset حقيقي — لا مصفوفة مقطوعة صامتًا عند 500.
-    expect(Array.isArray((ledger.body as any).items)).toBe(true);
-    expect(typeof (ledger.body as any).total).toBe('number');
-    expect(typeof (ledger.body as any).truncated).toBe('boolean');
-    const ledgerIds = new Set(
-      ((ledger.body as any).items as any[]).map((r) => r.id),
-    );
-    for (const p of pays.body as any[]) {
+    expect(Array.isArray(ledger.body.items)).toBe(true);
+    expect(typeof ledger.body.total).toBe('number');
+    expect(typeof ledger.body.truncated).toBe('boolean');
+    const ledgerIds = new Set(ledger.body.items.map((r) => r.id));
+    for (const p of pays.body as unknown as ApiBody[]) {
       expect(ledgerIds.has(p.id)).toBe(true);
     }
-    const subRow = ((ledger.body as any).items as any[]).find(
-      (r) => r.id === subPaymentId,
-    );
+    const subRow = ledger.body.items.find((r) => r.id === subPaymentId)!;
     expect(subRow).toBeTruthy();
     expect(subRow.kind).toBe('subscription');
     expect(Number(subRow.amount)).toBeGreaterThanOrEqual(1);
@@ -401,16 +456,16 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
   test('F9 — byProduct sold counts from the server; customer line splits items + fee = total', async () => {
     const vendorReport = await get('/finance/report', vTok);
     expect(vendorReport.status).toBe(200);
-    const prodRow = (vendorReport.body.byProduct as any[]).find(
+    const prodRow = vendorReport.body.byProduct.find(
       (r) => r.id === restaurant.product.id,
-    );
+    )!;
     expect(prodRow).toBeTruthy();
     expect(Number(prodRow.sold)).toBeGreaterThanOrEqual(2);
     expect(Number(prodRow.amount)).toBeGreaterThanOrEqual(240);
 
     const custReport = await get('/finance/report', customer.token);
     expect(custReport.status).toBe(200);
-    const line = (custReport.body.lines as any[]).find((l) => l.no === orderNo);
+    const line = custReport.body.lines.find((l) => l.no === orderNo)!;
     expect(line).toBeTruthy();
     // 35-vs-50 fix: items 240 + delivery fee 15 = total 255, all visible.
     expect(Number(line.itemsAmount)).toBe(240);

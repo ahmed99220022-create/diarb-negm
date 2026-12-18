@@ -23,13 +23,57 @@
 //  8. الصلاحيتان قابلتان للمنح: إنشاء دور بهما 201، وكود وهمي
 //     budget.frobnicate يرفض بـ 400 (فجوة GRANTABLE_DOMAINS).
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amount: number;
+  amountDueOnline: number;
+  amountMonthly: number;
+  code: string;
+  date: string;
+  dueDate: string;
+  employee: ApiBody;
+  endsAt: string;
+  forecast: ApiBody;
+  gaps: string[];
+  horizonDays: number;
+  id: string;
+  in: number | ApiBody[];
+  inTotal: number;
+  length: number;
+  nameAr: string;
+  net: number;
+  out: number | ApiBody[];
+  outTotal: number;
+  permissions: string[];
+  phone: string;
+  product: ApiBody;
+  series: ApiBody[];
+  status: string;
+  tempPassword: string;
+  to: string;
+  token: string;
+  total: number;
+  totals: ApiBody;
+  type: string;
+  value: string;
+  vendor: ApiBody;
+  vendorId: string;
+  weekStart: string;
+  weekly: ApiBody[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -47,7 +91,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -61,7 +105,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -92,7 +136,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -102,7 +146,7 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const vendorToken = () => seedLogin('01000000001', seedPassword());
@@ -110,13 +154,15 @@ const vendorToken = () => seedLogin('01000000001', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiBody[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  )!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -133,11 +179,11 @@ async function createRole(admin: string, name: string, permissions: string[]) {
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
+  const row = ((users.body as unknown as ApiBody[]) ?? []).find(
     (u) => u.phone === phone,
-  ) as Record<string, unknown> | undefined;
+  )!;
   expect(row?.id).toBeTruthy();
-  return row!.id as string;
+  return row.id;
 }
 
 async function mkEmployeeWithRole(
@@ -148,7 +194,7 @@ async function mkEmployeeWithRole(
 ): Promise<string> {
   const role = await createRole(admin, roleName, permissions);
   expect(role.status).toBe(201);
-  expect((role.body as any).id).toBeTruthy();
+  expect(role.body.id).toBeTruthy();
   const phone = freshPhone();
   const { status, body } = await req(
     'POST',
@@ -161,13 +207,13 @@ async function mkEmployeeWithRole(
     },
   );
   expect([200, 201]).toContain(status);
-  const temp = body.tempPassword as string;
+  const temp = body.tempPassword;
   expect(temp).toMatch(/^Diarb-Temp-/);
-  const employeeId = (body.employee as Record<string, unknown>).id as string;
+  const employeeId = body.employee.id;
   expect(employeeId).toBeTruthy();
   const userId = await userIdByPhone(admin, phone);
   const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
-    customRoleId: (role.body as any).id,
+    customRoleId: role.body.id,
     scopeVendorId: null,
   });
   expect([200, 201]).toContain(asg.status);
@@ -176,15 +222,10 @@ async function mkEmployeeWithRole(
     password: temp,
   });
   expect([200, 201]).toContain(login.status);
-  const ch = await req(
-    'POST',
-    '/auth/change-password',
-    login.body.token as string,
-    {
-      currentPassword: temp,
-      newPassword: 'BudgetCf123',
-    },
-  );
+  const ch = await req('POST', '/auth/change-password', login.body.token, {
+    currentPassword: temp,
+    newPassword: 'BudgetCf123',
+  });
   expect([200, 201]).toContain(ch.status);
   const relogin = await req('POST', '/auth/login', undefined, {
     phone,
@@ -192,7 +233,7 @@ async function mkEmployeeWithRole(
   });
   expect([200, 201]).toContain(relogin.status);
   expect(relogin.body.token).toBeTruthy();
-  return relogin.body.token as string;
+  return relogin.body.token;
 }
 
 const r2 = (n: number) => Math.round(Number(n || 0) * 100) / 100;
@@ -213,14 +254,14 @@ const addDays = (d: string, n: number) => {
   dt.setUTCDate(dt.getUTCDate() + n);
   return dt.toISOString().slice(0, 10);
 };
-const sum = (rows: any[], k: string) =>
+const sum = (rows: ApiBody[], k: string) =>
   r2((rows || []).reduce((s, r) => s + Number(r[k] || 0), 0));
 
 describe('budget-cashflow — التدفق النقدي (داخل مقابل خارج + المتوقع)', () => {
   let owner = '';
   let vTok = '';
   let customer: { id: string; token: string; phone: string };
-  let restaurant: { vendor: any; product: any };
+  let restaurant: { vendor: ApiBody; product: ApiBody };
   let viewerTok = '';
   let managerTok = '';
   let plainTok = '';
@@ -293,9 +334,9 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
     const { status, body: d } = await get('/finance/cashflow', owner);
     expect(status).toBe(200);
     const t = today();
-    expect((d as any).from).toBe(t.slice(0, 8) + '01');
-    expect((d as any).to).toBe(t);
-    const series = (d as any).series as any[];
+    expect(d.from).toBe(t.slice(0, 8) + '01');
+    expect(d.to).toBe(t);
+    const series = d.series;
     // صف لكل يوم من أول الشهر إلى اليوم.
     const days = Number(t.slice(8, 10));
     expect(series.length).toBe(days);
@@ -305,14 +346,14 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
     for (const row of series) {
       expect(r2(Number(row.in) - Number(row.out))).toBe(r2(Number(row.net)));
     }
-    const totals = (d as any).totals;
+    const totals = d.totals;
     expect(r2(Number(totals.in))).toBe(sum(series, 'in'));
     expect(r2(Number(totals.out))).toBe(sum(series, 'out'));
     expect(r2(Number(totals.net))).toBe(
       r2(Number(totals.in) - Number(totals.out)),
     );
     // اليوم: داخل ≥ 240 (الطلب المدفوع) وخارج ≥ 7 (التكلفة).
-    const todayRow = series.find((r) => r.date === t);
+    const todayRow = series.find((r) => r.date === t)!;
     expect(todayRow).toBeTruthy();
     expect(Number(todayRow.in)).toBeGreaterThanOrEqual(240);
     expect(Number(todayRow.out)).toBeGreaterThanOrEqual(7);
@@ -321,10 +362,10 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
   test('السلسلة الأسبوعية: مجموعها يطابق الإجماليات، وweekStart اثنين', async () => {
     const { status, body: d } = await get('/finance/cashflow', owner);
     expect(status).toBe(200);
-    const weekly = (d as any).weekly as any[];
+    const weekly = d.weekly;
     expect(weekly.length).toBeGreaterThan(0);
-    expect(sum(weekly, 'in')).toBe(r2(Number((d as any).totals.in)));
-    expect(sum(weekly, 'out')).toBe(r2(Number((d as any).totals.out)));
+    expect(sum(weekly, 'in')).toBe(r2(Number(d.totals.in)));
+    expect(sum(weekly, 'out')).toBe(r2(Number(d.totals.out)));
     for (const w of weekly) {
       expect(new Date(w.weekStart + 'T00:00:00Z').getUTCDay()).toBe(1);
       expect(r2(Number(w.in) - Number(w.out))).toBe(r2(Number(w.net)));
@@ -335,11 +376,9 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
     const t = today();
     const day = await get(`/finance/cashflow?from=${t}&to=${t}`, owner);
     expect(day.status).toBe(200);
-    expect(((day.body as any).series as any[]).length).toBe(1);
-    expect(((day.body as any).series as any[])[0].date).toBe(t);
-    expect(
-      Number(((day.body as any).series as any[])[0].in),
-    ).toBeGreaterThanOrEqual(240);
+    expect(day.body.series.length).toBe(1);
+    expect(day.body.series[0].date).toBe(t);
+    expect(Number(day.body.series[0].in)).toBeGreaterThanOrEqual(240);
     const badRange = await get(
       '/finance/cashflow?from=2026-12-08&to=2026-12-01',
       owner,
@@ -352,15 +391,15 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
   test('المتوقع: اشتراكات مستحقة خلال 30 يومًا + فجوات موثقة، بلا مصروفات مخترعة', async () => {
     const { status, body: d } = await get('/finance/cashflow', owner);
     expect(status).toBe(200);
-    const f = (d as any).forecast;
+    const f = d.forecast;
     expect(f.horizonDays).toBe(30);
-    expect(r2(Number(f.inTotal))).toBe(sum(f.in, 'amount'));
+    expect(r2(Number(f.inTotal))).toBe(sum(f.in as ApiBody[], 'amount'));
     expect(Number(f.outTotal)).toBe(0);
-    expect((f.out as any[]).length).toBe(0);
+    expect((f.out as ApiBody[]).length).toBe(0);
     expect(r2(Number(f.net))).toBe(r2(Number(f.inTotal)));
     const t = today();
     const horizonEnd = addDays(t, 30);
-    for (const row of f.in as any[]) {
+    for (const row of f.in as ApiBody[]) {
       expect(Number(row.amount)).toBeGreaterThan(0);
       // الاستحقاق داخل الأفق (اليوم + 30 يومًا)؛ المستحق قبل اليوم
       // overdue، وإلا dueSoon — بلا تاريخ خارج الأفق.
@@ -375,16 +414,16 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
       owner,
     );
     expect(sub.status).toBe(200);
-    const endsAt = (sub.body as any).endsAt as string;
+    const endsAt = sub.body.endsAt;
     expect(endsAt).toBeTruthy();
-    const row = (f.in as any[]).find(
-      (r: any) => r.vendorId === restaurant.vendor.id,
-    );
+    const row = (f.in as ApiBody[]).find(
+      (r: ApiBody) => r.vendorId === restaurant.vendor.id,
+    )!;
     expect(row).toBeTruthy();
     expect(row.dueDate).toBe(endsAt);
-    expect(Number(row.amount)).toBe(Number((sub.body as any).amountMonthly));
+    expect(Number(row.amount)).toBe(Number(sub.body.amountMonthly));
     // الفجوات موثقة نصًا: بواقي التقسيط + المصروفات المتكررة.
-    const gaps = (f.gaps as string[]).join(' ');
+    const gaps = f.gaps.join(' ');
     expect(gaps).toMatch(/بواقي الدفعات المقسطة/);
     expect(gaps).toMatch(/المصروفات المتكررة/);
   });
@@ -392,7 +431,7 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
   test('budget.view: يقرأ التدفق النقدي والتكاليف — بلا تسجيل', async () => {
     const cf = await get('/finance/cashflow', viewerTok);
     expect(cf.status).toBe(200);
-    expect(((cf.body as any).series as any[]).length).toBeGreaterThan(0);
+    expect(cf.body.series.length).toBeGreaterThan(0);
     const costs = await get('/finance/costs', viewerTok);
     expect(costs.status).toBe(200);
     expect(Array.isArray(costs.body)).toBe(true);
@@ -411,7 +450,7 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
       amount: 3,
     });
     expect([200, 201]).toContain(created.status);
-    expect((created.body as any).id).toBeTruthy();
+    expect(created.body.id).toBeTruthy();
     const cf = await get('/finance/cashflow', managerTok);
     expect(cf.status).toBe(200);
   }, 60000);
@@ -430,7 +469,7 @@ describe('budget-cashflow — التدفق النقدي (داخل مقابل خ�
       'budget.manage',
     ]);
     expect(ok.status).toBe(201);
-    expect(((ok.body as any).permissions as string[]).sort()).toEqual([
+    expect(ok.body.permissions.sort()).toEqual([
       'budget.manage',
       'budget.view',
     ]);

@@ -22,6 +22,30 @@
 // NOTE on timeouts: this box runs 7 workers at once (load avg ~50),
 // so a bcrypt register can take 5 s; the 300 s budget covers it.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  action: string;
+  bodyAr: string;
+  code: string;
+  createdAt: string;
+  fullName: string;
+  id: string;
+  items: ApiBody[];
+  label: string;
+  length: number;
+  resourceId: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  total: number;
+  truncated: boolean;
+}
 jest.setTimeout(300000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -40,7 +64,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -56,7 +80,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -79,10 +103,10 @@ async function registerPending(
   });
   expect(status).toBe(201);
   expect(body.id).toBeTruthy();
-  return { id: body.id as string, phone };
+  return { id: body.id, phone };
 }
 
-function isDescByCreatedAt(rows: any[]): boolean {
+function isDescByCreatedAt(rows: ApiBody[]): boolean {
   for (let i = 1; i < rows.length; i++) {
     const a = String(rows[i - 1].createdAt || '');
     const b = String(rows[i].createdAt || '');
@@ -115,7 +139,7 @@ describe('F32 search-export — audit log paging + filters', () => {
     }
     // Page with limit=3 through the whole log (seed + our rows).
     const seen = new Set<string>();
-    const all: any[] = [];
+    const all: ApiBody[] = [];
     let before = '';
     let beforeId = '';
     let pages = 0;
@@ -124,7 +148,7 @@ describe('F32 search-export — audit log paging + filters', () => {
       const r = await get('/admin/audit-log' + qs, owner);
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
-      const rows = r.body as any[];
+      const rows = r.body as unknown as ApiBody[];
       pages++;
       expect(pages).toBeLessThan(200); // runaway guard
       for (const row of rows) {
@@ -149,21 +173,23 @@ describe('F32 search-export — audit log paging + filters', () => {
     const byQ = await get('/admin/audit-log?q=user.activated&limit=100', owner);
     expect(byQ.status).toBe(200);
     expect(Array.isArray(byQ.body)).toBe(true);
-    expect((byQ.body as any[]).length).toBeGreaterThanOrEqual(7);
-    for (const row of byQ.body as any[])
+    expect((byQ.body as unknown as ApiBody[]).length).toBeGreaterThanOrEqual(7);
+    for (const row of byQ.body as unknown as ApiBody[])
       expect(row.action).toBe('user.activated');
     const byAction = await get(
       '/admin/audit-log?action=user.activated&limit=100',
       owner,
     );
     expect(byAction.status).toBe(200);
-    for (const row of byAction.body as any[])
+    for (const row of byAction.body as unknown as ApiBody[])
       expect(row.action).toBe('user.activated');
-    expect((byAction.body as any[]).length).toBe((byQ.body as any[]).length);
+    expect((byAction.body as unknown as ApiBody[]).length).toBe(
+      (byQ.body as unknown as ApiBody[]).length,
+    );
     // Substring q also narrows (action contains 'activated').
     const bySub = await get('/admin/audit-log?q=activated&limit=100', owner);
     expect(bySub.status).toBe(200);
-    for (const row of bySub.body as any[])
+    for (const row of bySub.body as unknown as ApiBody[])
       expect(String(row.action)).toContain('activated');
   });
 
@@ -203,7 +229,7 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
       );
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
-      const rows = r.body as any[];
+      const rows = r.body as unknown as ApiBody[];
       expect(rows.length).toBe(expected);
       for (const u of rows) {
         expect(seen.has(u.id)).toBe(false);
@@ -223,7 +249,9 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
     expect(
-      (r.body as any[]).some((u) => String(u.fullName).includes('أحمد')),
+      (r.body as unknown as ApiBody[]).some((u) =>
+        String(u.fullName).includes('أحمد'),
+      ),
     ).toBe(true);
   });
 });
@@ -250,7 +278,7 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
 
   it('ledger pages with limit/offset, {items,total,truncated} shape, no dupes', async () => {
     const seen = new Set<string>();
-    const all: any[] = [];
+    const all: ApiBody[] = [];
     let offset = 0;
     let total = -1;
     for (;;) {
@@ -258,11 +286,11 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
       expect(r.status).toBe(200);
       // الدفتر مصفّح: {items,total,truncated} — total ثابت عبر
       // الصفحات وtruncated صادقة (فيه باقي بعد الصفحة دي ولا لا).
-      expect(Array.isArray((r.body as any).items)).toBe(true);
-      if (total === -1) total = (r.body as any).total;
-      expect((r.body as any).total).toBe(total);
-      const rows = (r.body as any).items as any[];
-      expect((r.body as any).truncated).toBe(offset + rows.length < total);
+      expect(Array.isArray(r.body.items)).toBe(true);
+      if (total === -1) total = r.body.total;
+      expect(r.body.total).toBe(total);
+      const rows = r.body.items;
+      expect(r.body.truncated).toBe(offset + rows.length < total);
       for (const row of rows) {
         expect(seen.has(row.id)).toBe(false);
         seen.add(row.id);
@@ -286,12 +314,12 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
       const r = await get(`/finance/approvals?limit=3&offset=${offset}`, owner);
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
-      for (const row of r.body as any[]) {
+      for (const row of r.body as unknown as ApiBody[]) {
         expect(seen.has(row.id)).toBe(false);
         seen.add(row.id);
         total++;
       }
-      if ((r.body as any[]).length < 3) break;
+      if ((r.body as unknown as ApiBody[]).length < 3) break;
     }
     expect(total).toBeGreaterThan(0);
   });
@@ -315,14 +343,14 @@ describe('F32 search-export — notifications keyset + server search', () => {
       code: body.code,
     });
     expect([200, 201]).toContain(v.status);
-    return { token: v.body.token as string };
+    return { token: v.body.token };
   }
 
   beforeAll(async () => {
     owner = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    const cat = (cats.body as any[])[0];
+    const cat = (cats.body as unknown as ApiBody[])[0];
     expect(cat && cat.id).toBeTruthy();
     // 4 vendor join requests -> 4 owner notifications ('طلب انضمام نشاط جديد').
     for (let i = 0; i < 4; i++) {
@@ -341,7 +369,7 @@ describe('F32 search-export — notifications keyset + server search', () => {
 
   it('keyset pages cover the join notifications exactly once, newest first', async () => {
     const seen = new Set<string>();
-    const all: any[] = [];
+    const all: ApiBody[] = [];
     let before = '';
     let beforeId = '';
     let pages = 0;
@@ -350,7 +378,7 @@ describe('F32 search-export — notifications keyset + server search', () => {
       const r = await get('/notifications' + qs, owner);
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
-      const rows = r.body as any[];
+      const rows = r.body as unknown as ApiBody[];
       pages++;
       expect(pages).toBeLessThan(100); // runaway guard
       for (const row of rows) {
@@ -380,8 +408,10 @@ describe('F32 search-export — notifications keyset + server search', () => {
     );
     expect(hits.status).toBe(200);
     expect(Array.isArray(hits.body)).toBe(true);
-    expect((hits.body as any[]).length).toBeGreaterThanOrEqual(4);
-    for (const n of hits.body as any[]) {
+    expect((hits.body as unknown as ApiBody[]).length).toBeGreaterThanOrEqual(
+      4,
+    );
+    for (const n of hits.body as unknown as ApiBody[]) {
       expect(String(n.titleAr || '') + String(n.bodyAr || '')).toContain(
         'انضمام',
       );

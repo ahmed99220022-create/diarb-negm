@@ -17,6 +17,34 @@
 //
 // Run: API_BASE=http://localhost:<port> OWNER_PASSWORD=... SEED_DEFAULT_PASSWORD=...
 //   npx jest --config ./test/jest-e2e.json test/courier-nearby.e2e-spec.ts
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  bodyAr: string;
+  code: string;
+  data: ApiBody;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  deliveryLat: number | null;
+  deliveryLng: number | null;
+  handoverPending: boolean;
+  id: string;
+  lat: number;
+  lng: number;
+  nameAr: string;
+  orderId: string;
+  orderNumber: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  type: string;
+}
 jest.setTimeout(120000);
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
@@ -40,12 +68,12 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -58,7 +86,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -72,7 +100,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001');
 
@@ -93,7 +121,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 // مندوب جديد معتمد لكل اختبار — بذرة المندوب المشتركة (01000000004)
@@ -110,7 +138,7 @@ async function freshCourier(admin: string) {
   expect(reg.body.id).toBeTruthy();
   const appr = await req('PATCH', `/couriers/${reg.body.id}/approve`, admin);
   expect(appr.status).toBe(200);
-  return { id: reg.body.id as string, token };
+  return { id: reg.body.id, token };
 }
 async function deleteCourier(admin: string, courierId: string) {
   // تنظيف فقط — بلا expect: فشل الحذف (مثلًا مهمة ما زالت نشطة بعد
@@ -121,13 +149,15 @@ async function deleteCourier(admin: string, courierId: string) {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiBody[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  )!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -167,13 +197,15 @@ async function driveToAccepted(
   expect([200, 201]).toContain(acc.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const task = (pool.body as any[]).find((d) => d.orderId === orderId);
+  const task = (pool.body as unknown as ApiBody[]).find(
+    (d) => d.orderId === orderId,
+  )!;
   expect(task).toBeTruthy();
   const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
     courierId,
   });
   expect([200, 201]).toContain(asg.status);
-  return task.id as string;
+  return task.id;
 }
 async function courierAccept(taskId: string, courierTok: string) {
   const ok = await req('POST', `/deliveries/${taskId}/accept`, courierTok);
@@ -201,7 +233,7 @@ async function confirmHandover(
   expect(del.handoverPending).toBe(true);
   expect(del.status).toBe('on_way');
   const mine = await req('GET', '/deliveries/my-orders', customerTok);
-  const myD = (mine.body as any[]).find((d) => d.id === taskId);
+  const myD = (mine.body as unknown as ApiBody[]).find((d) => d.id === taskId)!;
   expect(myD?.deliveryCodeSet).toBe(true);
   const conf = await req(
     'POST',
@@ -224,9 +256,9 @@ async function postLocation(courierTok: string, lat: number, lng: number) {
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiBody[];
 }
-function nearbyNotes(rows: any[], orderId: string) {
+function nearbyNotes(rows: ApiBody[], orderId: string) {
   return rows.filter(
     (n) => n.type === 'courier_nearby' && n.data?.orderId === orderId,
   );

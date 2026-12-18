@@ -6,6 +6,46 @@
 // A2-06: same filters => same records; headline == detail == export;
 // vendorId/ownerId/category filters actually narrow (they used to be
 // echoed but ignored in /finance/report + /finance/ledger).
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  ad: number;
+  adRevenue: number;
+  ads: ApiBody[];
+  amount: number;
+  byVendor: ApiBody[];
+  code: string;
+  commission: number;
+  commissionSettled: number;
+  count: number;
+  graceUntil: string;
+  id: string;
+  items: ApiBody[];
+  kind: string;
+  length: number;
+  lines: ApiBody[];
+  owedAmount: number;
+  owner: ApiBody;
+  packages: ApiBody[];
+  paid: number;
+  paymentStatus: string;
+  powersOn: boolean;
+  price: number;
+  revenuePaidTotal: number;
+  slug: string;
+  status: string;
+  subscription: ApiBody | number;
+  token: string;
+  total: number;
+  totalPaidLifetime: number;
+  totals: ApiBody;
+  truncated: boolean;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -24,11 +64,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = txt as unknown as ApiBody;
   }
   return { status: res.status, body, txt };
 }
@@ -46,12 +86,12 @@ async function freshUser() {
     code: reg.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: reg.body.id as string, phone, token: v.body.token as string };
+  return { id: reg.body.id, phone, token: v.body.token };
 }
 
 describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
   let admin = '';
-  let restCat: any;
+  let restCat: ApiBody;
   beforeAll(async () => {
     const login = await req('POST', '/auth/login', undefined, {
       phone: '01000000000',
@@ -60,7 +100,9 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
     const cats = await req('GET', '/categories', admin);
-    restCat = cats.body.find((c: any) => c.slug === 'restaurants');
+    restCat = (cats.body as unknown as ApiBody[]).find(
+      (c: ApiBody) => c.slug === 'restaurants',
+    )!;
     expect(restCat).toBeTruthy();
   });
 
@@ -81,7 +123,7 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
       categoryId: restCat.id,
     });
     expect([200, 201]).toContain(ap.status);
-    return { id: cv.body.id as string, owner };
+    return { id: cv.body.id, owner };
   }
 
   it('A2-05 subscription receipt lifecycle: pending/rejected/underpaid never pay; confirmed pays once', async () => {
@@ -211,8 +253,8 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
       {},
     );
     expect([200, 201]).toContain(rea.status);
-    expect(rea.body.subscription.status).toBe('grace');
-    expect(rea.body.subscription.graceUntil).toBeTruthy();
+    expect((rea.body.subscription as ApiBody).status).toBe('grace');
+    expect((rea.body.subscription as ApiBody).graceUntil).toBeTruthy();
     const view = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
     expect(Number(view.body.totalPaidLifetime)).toBe(0);
     expect(Number(view.body.owedAmount)).toBeGreaterThan(0);
@@ -233,7 +275,7 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     );
     expect(rea2.status).toBe(409);
     const view2 = await req('GET', `/subscriptions/vendor/${v2.id}`, admin);
-    const subId = view2.body.subscription?.id ?? view2.body.id;
+    const subId = (view2.body.subscription as ApiBody)?.id ?? view2.body.id;
     const mcp = await req(
       'POST',
       `/subscriptions/${subId}/mark-cash-paid`,
@@ -263,8 +305,10 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     const adId = ad.body.id;
     const serves = async () => {
       const r = await req('GET', '/ads/active?limit=500', admin);
-      const arr = Array.isArray(r.body) ? r.body : (r.body.ads ?? []);
-      return arr.some((a: any) => a.id === adId);
+      const arr = Array.isArray(r.body)
+        ? (r.body as unknown as ApiBody[])
+        : (r.body.ads ?? []);
+      return arr.some((a: ApiBody) => a.id === adId);
     };
     expect(await serves()).toBe(false);
     const bumpPending = await req(
@@ -327,10 +371,10 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
         'refunded',
         'commission',
       ]) {
-        expect(r2(rep.body.totals[k])).toBe(
+        expect(r2(rep.body.totals[k] as number)).toBe(
           r2(
             rep.body.lines.reduce(
-              (a: number, l: any) => a + Number(l[k] || 0),
+              (a: number, l: ApiBody) => a + Number(l[k] || 0),
               0,
             ),
           ),
@@ -339,11 +383,19 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
       const byV = rep.body.byVendor ?? [];
       expect(
         r2(
-          byV.reduce((a: number, x: any) => a + Number(x.subscription || 0), 0),
+          byV.reduce(
+            (a: number, x: ApiBody) => a + Number(x.subscription || 0),
+            0,
+          ),
         ),
-      ).toBe(r2(rep.body.totals.subscription));
+      ).toBe(r2(rep.body.totals.subscription as number));
       expect(
-        r2(byV.reduce((a: number, x: any) => a + Number(x.adRevenue || 0), 0)),
+        r2(
+          byV.reduce(
+            (a: number, x: ApiBody) => a + Number(x.adRevenue || 0),
+            0,
+          ),
+        ),
       ).toBe(r2(rep.body.totals.adRevenue));
       const csv = await req('GET', '/finance/export/report.csv' + f, admin);
       const grab = (label: string) => {
@@ -352,7 +404,7 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
       };
       expect(grab('عدد السطور')).toBe(rep.body.totals.count);
       expect(grab('مدفوع')).toBe(r2(rep.body.totals.paid));
-      expect(grab('اشتراكات')).toBe(r2(rep.body.totals.subscription));
+      expect(grab('اشتراكات')).toBe(r2(rep.body.totals.subscription as number));
       expect(grab('إعلانات')).toBe(r2(rep.body.totals.adRevenue));
       const xlsx = await fetch(BASE + '/finance/export/report.xlsx' + f, {
         headers: { Authorization: `Bearer ${admin}` },
@@ -377,7 +429,9 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     for (const i of led.body.items)
       byKind[i.kind] = r2((byKind[i.kind] ?? 0) + Number(i.amount));
     if (!led.body.truncated) {
-      expect(byKind.subscription ?? 0).toBe(r2(rep.body.totals.subscription));
+      expect(byKind.subscription ?? 0).toBe(
+        r2(rep.body.totals.subscription as number),
+      );
       expect(byKind.commission ?? 0).toBe(
         r2(rep.body.totals.commissionSettled),
       );

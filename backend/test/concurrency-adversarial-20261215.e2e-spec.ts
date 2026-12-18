@@ -11,6 +11,36 @@
 //  4) resource capacity=2 under a 6-way concurrent burst.
 //  5) refund approve x8 concurrent: exactly one wallet credit.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amount: number;
+  amountDueOnline: number;
+  balance: number;
+  code: string;
+  discount: number;
+  education: ApiBody;
+  error: string;
+  id: string;
+  length: number;
+  nameAr: string;
+  perVendor: ApiBody[];
+  phone: string;
+  refund: ApiBody;
+  refundRequestId: string;
+  slug: string;
+  startTime: string;
+  status: string;
+  token: string;
+  total: number;
+  vendor: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -28,8 +58,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
@@ -50,17 +80,17 @@ async function freshUser(name: string) {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string };
+  return { id: r.body.id, phone, token: v.body.token };
 }
 async function login(phone: string, password: string) {
   const r = await req('POST', '/auth/login', undefined, { phone, password });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 
 describe('concurrency adversarial 2026-12-15', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
 
   async function makeVendor(slug: string, name: string) {
     const owner = await freshUser(`صاحب ${name}`);
@@ -96,7 +126,12 @@ describe('concurrency adversarial 2026-12-15', () => {
     expect([200, 201]).toContain(pay.status);
     return { owner, ownerToken, vendor: join.body };
   }
-  async function makeProduct(v: any, slug: string, price: number, stock = 100) {
+  async function makeProduct(
+    v: Awaited<ReturnType<typeof makeVendor>>,
+    slug: string,
+    price: number,
+    stock = 100,
+  ) {
     const p = await req(
       'POST',
       `/vendors/${v.vendor.id}/products`,
@@ -117,7 +152,7 @@ describe('concurrency adversarial 2026-12-15', () => {
   beforeAll(async () => {
     admin = await login('01000000000', process.env.OWNER_PASSWORD!);
     const c = await req('GET', '/categories', admin);
-    for (const row of c.body as any[]) cats[row.slug] = row.id;
+    for (const row of c.body as unknown as ApiBody[]) cats[row.slug] = row.id;
     expect(cats['education']).toBeTruthy();
     expect(cats['restaurants']).toBeTruthy();
     expect(cats['real-estate']).toBeTruthy();
@@ -253,9 +288,9 @@ describe('concurrency adversarial 2026-12-15', () => {
       process.env.SEED_DEFAULT_PASSWORD!,
     );
     const list = await req('GET', '/resources?type=doctor', custToken);
-    const doctor = (list.body as any[]).find(
+    const doctor = (list.body as unknown as ApiBody[]).find(
       (x) => x.nameAr === 'عيادة د. أحمد سامي — طب الأطفال',
-    );
+    )!;
     expect(doctor).toBeTruthy();
     const set = await req('PATCH', `/resources/${doctor.id}`, doctorOwner, {
       maxBookingsPerHalfHour: 2,
@@ -345,8 +380,8 @@ describe('concurrency adversarial 2026-12-15', () => {
     const wallet = await req('GET', '/wallet/mine', cust.token);
     expect(wallet.status).toBe(200);
     const pv = (wallet.body.perVendor || []).find(
-      (p: any) => p.vendorId === shop.vendor.id,
-    );
+      (p: ApiBody) => p.vendorId === shop.vendor.id,
+    )!;
     expect(pv).toBeTruthy();
     expect(Number(pv.balance)).toBe(refundAmount);
   });

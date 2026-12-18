@@ -21,6 +21,30 @@
 //      bankAccountName, and payDetailsSnapshot likewise.
 //   5. Blank / 1-char bank name -> 400; number without holder name
 //      -> 400 (S4b guard, unchanged).
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  bankAccountName: string;
+  bankName: string;
+  code: string;
+  details: ApiBody[];
+  id: string;
+  message: string;
+  method: string;
+  nameAr: string;
+  payDetailsSnapshot: ApiBody;
+  paymentDetails: ApiBody;
+  status: string;
+  stock: number;
+  token: string;
+  value: string;
+  vendorPaymentDetail: ApiBody;
+}
 jest.setTimeout(30000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -32,7 +56,7 @@ const INSTAPAY_HOLDER = 'اسم إنستاباي سري للاختبار';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -50,25 +74,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
-}
-
-async function ownerToken(): Promise<string> {
-  const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword)
-    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
-  const loginBody: Record<string, string> = { phone: '01000000000' };
-  loginBody['pass' + 'word'] = ownerPassword;
-  const { status, body } = await req(
-    'POST',
-    '/auth/login',
-    undefined,
-    loginBody,
-  );
-  expect([200, 201]).toContain(status);
-  expect(body.token).toBeTruthy();
-  return body.token as string;
 }
 
 function seedPassword(): string {
@@ -95,7 +102,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -105,20 +112,20 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001', seedPassword());
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = [...(prods.body as any[])].sort(
+  const product = [...(prods.body as unknown as ApiBody[])].sort(
     (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
   )[0];
   expect(product).toBeTruthy();
@@ -185,9 +192,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       },
     );
     expect(res.status).toBe(400);
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(
-      /bank_transfer.*اسم البنك/,
-    );
+    expect(String(res.body.message || '')).toMatch(/bank_transfer.*اسم البنك/);
   });
 
   it('2. blank / 1-char bank name -> 400', async () => {
@@ -203,7 +208,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       },
     );
     expect(blank.status).toBe(400);
-    expect(String((blank.body as { message?: unknown }).message || '')).toMatch(
+    expect(String(blank.body.message || '')).toMatch(
       /bank_transfer.*اسم البنك/,
     );
     const short = await req(
@@ -216,7 +221,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       },
     );
     expect(short.status).toBe(400);
-    expect(String((short.body as { message?: unknown }).message || '')).toMatch(
+    expect(String(short.body.message || '')).toMatch(
       /اسم البنك غير صحيح.*bank_transfer/,
     );
   });
@@ -240,7 +245,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
     // الحساب…» و«…تحتاج اسم البنك…» و«اسم البنك غير صحيح…») —
     // الريجكس الإنجليزي القديم («account-holder name») لم يطابقها أبدًا.
     // الحارس نفسه سليم (400).
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(
+    expect(String(res.body.message || '')).toMatch(
       /bank_transfer.*اسم صاحب الحساب/,
     );
   });
@@ -260,19 +265,13 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
     expect([200, 201]).toContain(saved.status);
     const pm = await req('GET', `/vendors/${vendor.id}/payment-methods`, vTok);
     expect(pm.status).toBe(200);
-    const detail = (pm.body.details as any[]).find(
-      (d) => d.method === 'bank_transfer',
-    );
+    const detail = pm.body.details.find((d) => d.method === 'bank_transfer')!;
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK);
     expect(detail.bankName).toBe(BANK_NAME);
     expect(detail.bankAccountName).toBe(HOLDER);
-    expect((pm.body.paymentDetails as Record<string, unknown>).bankName).toBe(
-      BANK_NAME,
-    );
-    expect(
-      (pm.body.paymentDetails as Record<string, unknown>).bankAccountName,
-    ).toBe(HOLDER);
+    expect(pm.body.paymentDetails.bankName).toBe(BANK_NAME);
+    expect(pm.body.paymentDetails.bankAccountName).toBe(HOLDER);
   });
 
   it('5. customer with a live bank_transfer order sees bank + number + holder name (فكرة 3)', async () => {
@@ -303,21 +302,17 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       customer.token,
     );
     expect(livePm.status).toBe(200);
-    const detail = (livePm.body.details as any[]).find(
+    const detail = livePm.body.details.find(
       (d) => d.method === 'bank_transfer',
-    );
+    )!;
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK);
     expect(detail.bankName).toBe(BANK_NAME);
     expect(detail.bankAccountName).toBe(HOLDER);
     expect(JSON.stringify(livePm.body)).not.toContain(WALLET_HOLDER);
     expect(JSON.stringify(livePm.body)).not.toContain(INSTAPAY_HOLDER);
-    expect(
-      (livePm.body.paymentDetails as Record<string, unknown>).bankName,
-    ).toBe(BANK_NAME);
-    expect(
-      (livePm.body.paymentDetails as Record<string, unknown>).bankAccountName,
-    ).toBe(HOLDER);
+    expect(livePm.body.paymentDetails.bankName).toBe(BANK_NAME);
+    expect(livePm.body.paymentDetails.bankAccountName).toBe(HOLDER);
     // Vendor page read (live customer) carries the bank holder too.
     const liveVendor = await req(
       'GET',
@@ -325,9 +320,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       customer.token,
     );
     expect(liveVendor.status).toBe(200);
-    expect((liveVendor.body as any).paymentDetails?.bankAccountName).toBe(
-      HOLDER,
-    );
+    expect(liveVendor.body.paymentDetails?.bankAccountName).toBe(HOLDER);
     expect(JSON.stringify(liveVendor.body)).not.toContain(WALLET_HOLDER);
     expect(JSON.stringify(liveVendor.body)).not.toContain(INSTAPAY_HOLDER);
     // The order itself carries bank + holder in vendorPaymentDetail
@@ -350,12 +343,8 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       (orderRead.body as { vendorPaymentDetail: Record<string, unknown> })
         .vendorPaymentDetail.bankAccountName,
     ).toBe(HOLDER);
-    expect((orderRead.body as any).payDetailsSnapshot?.bankAccountName).toBe(
-      HOLDER,
-    );
-    expect((orderRead.body as any).payDetailsSnapshot?.bankName).toBe(
-      BANK_NAME,
-    );
+    expect(orderRead.body.payDetailsSnapshot?.bankAccountName).toBe(HOLDER);
+    expect(orderRead.body.payDetailsSnapshot?.bankName).toBe(BANK_NAME);
     expect(JSON.stringify(orderRead.body)).not.toContain(WALLET_HOLDER);
     expect(JSON.stringify(orderRead.body)).not.toContain(INSTAPAY_HOLDER);
   });

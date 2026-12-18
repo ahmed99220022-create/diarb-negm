@@ -24,6 +24,29 @@
 // is reactivated in finally; the grace is reset to 7 in afterAll.
 // (Reactivation grants a 7-day grace by design — R43 — so the
 // restored seeds stay open while they pay; the ledger is untouched.)
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  code: string;
+  date: string;
+  days: number;
+  id: string;
+  key: string;
+  slug: string;
+  status: string;
+  sub: string;
+  subscriptionOwedAmount: number;
+  subscriptionOwedMonths: number;
+  suspended: ApiBody[];
+  token: string;
+  value: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 const FAIL_BASE = process.env.API_BASE_FAIL || BASE;
 
@@ -31,7 +54,7 @@ async function get(path: string, token?: string, base: string = BASE) {
   const res = await fetch(base + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -50,7 +73,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -73,8 +96,8 @@ async function ownerToken(base: string = BASE): Promise<string> {
   );
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  ownerTokens.set(base, body.token as string);
-  return body.token as string;
+  ownerTokens.set(base, body.token);
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -102,14 +125,14 @@ async function freshCustomer(base: string = BASE) {
   );
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { phone, token: v.body.token as string };
+  return { phone, token: v.body.token };
 }
 
 /** The user id of a JWT (its `sub` claim) — the vendor owner id for POST /vendors/owner. */
 function userIdOf(token: string): string {
   const payload = JSON.parse(
     Buffer.from(token.split('.')[1], 'base64url').toString('utf8'),
-  );
+  ) as { sub: string };
   return String(payload.sub);
 }
 
@@ -119,9 +142,9 @@ async function getGraceDays(
 ): Promise<number | null> {
   const cfg = await get('/admin/config', token, base);
   expect(cfg.status).toBe(200);
-  const row = (cfg.body as any[]).find(
-    (r: any) => r.key === 'subscription_grace_days',
-  );
+  const row = (cfg.body as unknown as ApiBody[]).find(
+    (r: ApiBody) => r.key === 'subscription_grace_days',
+  )!;
   return row ? Number(row.value?.days) : null;
 }
 
@@ -155,7 +178,7 @@ async function runDailyJob(token: string, base: string = BASE) {
     base,
   );
   expect([200, 201]).toContain(r.status);
-  return r.body as any;
+  return r.body;
 }
 
 async function reactivate(
@@ -183,10 +206,10 @@ async function vendorState(
   token: string,
   vendorId: string,
   base: string = BASE,
-): Promise<any> {
+): Promise<ApiBody> {
   const v = await get(`/vendors/${vendorId}`, token, base);
   expect(v.status).toBe(200);
-  return v.body as any;
+  return v.body;
 }
 
 async function makeProbeVendor(
@@ -198,7 +221,9 @@ async function makeProbeVendor(
 ): Promise<string> {
   const cats = await get('/categories', undefined, base);
   expect(cats.status).toBe(200);
-  const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+  const rest = (cats.body as unknown as ApiBody[]).find(
+    (c: ApiBody) => c.slug === 'restaurants',
+  )!;
   expect(rest).toBeTruthy();
   const name = `نشاط اختبار المهلة ${tag} ` + Date.now();
   const { status, body } = await req(
@@ -218,8 +243,8 @@ async function makeProbeVendor(
     base,
   );
   expect([200, 201]).toContain(status);
-  expect((body as any).id).toBeTruthy();
-  return (body as any).id as string;
+  expect(body.id).toBeTruthy();
+  return body.id;
 }
 
 describe('GRACE-1 — config surface (owner-only, validated)', () => {
@@ -358,7 +383,7 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
       // branch for an obligation older than the grace is covered by
       // subscription-math.spec.ts shouldSuspendVendorDaily cases.
       const expectSuspend = false;
-      suspendedIds = (report.suspended as any[]).map((s: any) => s.vendorId);
+      suspendedIds = report.suspended.map((s: ApiBody) => s.vendorId);
       expect(suspendedIds.includes(probeId)).toBe(expectSuspend);
       expect((await vendorState(adminFail, probeId, FAIL_BASE)).status).toBe(
         expectSuspend ? 'suspended' : 'approved',
@@ -388,7 +413,7 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
       const report = await runDailyJob(adminFail, FAIL_BASE);
       const day = Number(String(report.date).slice(8));
       expect(day).toBeGreaterThanOrEqual(1);
-      suspendedIds = (report.suspended as any[]).map((s: any) => s.vendorId);
+      suspendedIds = report.suspended.map((s: ApiBody) => s.vendorId);
       expect(suspendedIds.includes(probeId)).toBe(false);
       expect((await vendorState(adminFail, probeId, FAIL_BASE)).status).toBe(
         'approved',

@@ -5,6 +5,32 @@
 // كتم التجميد عن إشعارات النشاط مع وصول إشعارات المستحقات
 // (تغيير الرسوم وقت التجميد — عيب الجولة، كان يتكتم).
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  bodyAr: string;
+  code: string;
+  data: ApiBody;
+  id: string;
+  items: ApiBody[];
+  length: number;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orderId: string;
+  phone: string;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  total: number;
+  type: string;
+  vendor: ApiBody;
+}
 jest.setTimeout(180000);
 const BASE = process.env.API_BASE || 'http://127.0.0.1:3613';
 let seq = 0;
@@ -32,13 +58,13 @@ async function req(
       await new Promise((r) => setTimeout(r, 1500));
     }
   }
-  const body = await res!.json().catch(() => ({}));
-  return { status: res!.status, body: body as any };
+  const body = (await res!.json().catch(() => ({}))) as ApiBody;
+  return { status: res!.status, body };
 }
 async function login(phone: string, password: string) {
   const r = await req('POST', '/auth/login', undefined, { phone, password });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshUser(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -54,9 +80,9 @@ async function freshUser(name: string) {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string };
+  return { id: r.body.id, phone, token: v.body.token };
 }
-async function bell(token: string): Promise<any[]> {
+async function bell(token: string): Promise<ApiBody[]> {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
   return Array.isArray(r.body) ? r.body : (r.body.items ?? []);
@@ -69,7 +95,7 @@ async function snapshot(users: Users) {
   return s;
 }
 async function delta(users: Users, before: Record<string, Set<string>>) {
-  const d: Record<string, any[]> = {};
+  const d: Record<string, ApiBody[]> = {};
   for (const [k, u] of Object.entries(users)) {
     d[k] = (await bell(u.token)).filter((n) => !before[k].has(n.id));
   }
@@ -77,7 +103,13 @@ async function delta(users: Users, before: Record<string, Set<string>>) {
 }
 async function db(sql: string, params: unknown[]) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { Client } = require('pg');
+  const { Client } = require('pg') as {
+    Client: new (config: Record<string, unknown>) => {
+      connect: () => Promise<void>;
+      query: (sql: string, params: unknown[]) => Promise<unknown>;
+      end: () => Promise<void>;
+    };
+  };
   const c = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5513'),
@@ -86,7 +118,7 @@ async function db(sql: string, params: unknown[]) {
   });
   await c.connect();
   try {
-    await c.query(sql, params as any[]);
+    await c.query(sql, params);
   } finally {
     await c.end();
   }
@@ -96,8 +128,8 @@ describe('team13 r1 notifications', () => {
   let admin: { token: string };
   let vendorOwner: { token: string };
   let customer: { id: string; phone: string; token: string };
-  let restaurant: any;
-  let product: any;
+  let restaurant: ApiBody;
+  let product: ApiBody;
   let users: Users;
 
   beforeAll(async () => {
@@ -106,11 +138,12 @@ describe('team13 r1 notifications', () => {
       token: await login('01000000001', process.env.SEED_DEFAULT_PASSWORD!),
     };
     customer = await freshUser('عميل فريق الإشعارات الأول');
-    const vendors = (await req('GET', '/vendors')).body;
-    restaurant = vendors.find((v: any) => v.nameAr.includes('الشيف'));
+    const vendors = (await req('GET', '/vendors')).body as unknown as ApiBody[];
+    restaurant = vendors.find((v: ApiBody) => v.nameAr.includes('الشيف'))!;
     expect(restaurant).toBeTruthy();
-    const prods = (await req('GET', `/vendors/${restaurant.id}/products`)).body;
-    product = prods.find((p: any) => p.nameAr.includes('فراخ')) ?? prods[0];
+    const prods = (await req('GET', `/vendors/${restaurant.id}/products`))
+      .body as unknown as ApiBody[];
+    product = prods.find((p: ApiBody) => p.nameAr.includes('فراخ')) ?? prods[0];
     users = { admin, vendor: vendorOwner, customer };
   });
 
@@ -238,9 +271,10 @@ describe('team13 r1 notifications', () => {
   it('zero fees: one informational notice, no payment/agree demand', async () => {
     const cats = (await req('GET', '/categories')).body;
     const cat =
-      (Array.isArray(cats) ? cats : cats.items).find(
-        (c: any) => c.slug === 'supermarkets',
-      ) ?? (Array.isArray(cats) ? cats : cats.items)[0];
+      (Array.isArray(cats) ? (cats as unknown as ApiBody[]) : cats.items).find(
+        (c: ApiBody) => c.slug === 'supermarkets',
+      ) ??
+      (Array.isArray(cats) ? (cats as unknown as ApiBody[]) : cats.items)[0];
     const owner = await freshUser('صاحب نشاط صفر رسوم الأول');
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: `نشاط صفر رسوم ${Date.now()}`,
