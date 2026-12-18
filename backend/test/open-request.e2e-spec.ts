@@ -29,7 +29,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -44,15 +49,18 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword,
+    phone: '01000000000',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
@@ -63,12 +71,17 @@ let phoneSeq = 0;
 async function freshCustomer(tag: string) {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`R35 test user ${tag}`),
+    phone,
+    password: 'TestPass2026!',
+    fullName: lettersOnlyName(`R35 test user ${tag}`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
@@ -77,9 +90,16 @@ async function freshCustomer(tag: string) {
 async function freshCourier(tag: string) {
   const customer = await freshCustomer(tag);
   const admin = await ownerToken();
-  const { status, body } = await req('POST', '/couriers/register', customer.token, {
-    vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
-  });
+  const { status, body } = await req(
+    'POST',
+    '/couriers/register',
+    customer.token,
+    {
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      gpsAcknowledged: true,
+    },
+  );
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
@@ -89,15 +109,23 @@ async function freshCourier(tag: string) {
 
 async function makeAddress(token: string) {
   const { status, body } = await req('POST', '/addresses', token, {
-    label: 'البيت', city: 'ديرب نجم', area: 'ديرب نجم',
-    street: 'شارع الجمهورية 12', phone: '01000000003', isDefault: true,
+    label: 'البيت',
+    city: 'ديرب نجم',
+    area: 'ديرب نجم',
+    street: 'شارع الجمهورية 12',
+    phone: '01000000003',
+    isDefault: true,
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   return body;
 }
 
-async function makeOpenRequest(token: string, addressId?: string, place?: string) {
+async function makeOpenRequest(
+  token: string,
+  addressId?: string,
+  place?: string,
+) {
   const { status, body } = await req('POST', '/orders/open-request', token, {
     requestText: 'عيش بلدي وجبنة قريش وكيلو طماطم',
     shopName: 'سوبر ماركت الخير',
@@ -126,7 +154,9 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     // الأجرة الثابتة للمدينة من جدول رسوم التوصيل نفسه (مصدر الحقيقة).
     const { status, body } = await get('/delivery-fees');
     expect(status).toBe(200);
-    const city = (body as any[]).find((r) => r.placeName === 'ديرب نجم' && r.isActive);
+    const city = (body as any[]).find(
+      (r) => r.placeName === 'ديرب نجم' && r.isActive,
+    );
     expect(city).toBeTruthy();
     cityFee = Number(city.fee);
   }, 60000);
@@ -160,7 +190,12 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     expect(delivery.shopName).toBe('سوبر ماركت الخير');
     expect(Number(delivery.fee)).toBe(cityFee);
     // إلغاء نظيف في الآخر عشان المجمّع ميتوسخش لباقي الاختبارات.
-    const { status: cs } = await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
+    const { status: cs } = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(cs);
   }, 60000);
 
@@ -168,33 +203,47 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     const customer = await freshCustomer('OA-2');
     const addr = await makeAddress(customer.token);
     const noText = await req('POST', '/orders/open-request', customer.token, {
-      requestText: '  ', shopName: 'سوبر ماركت الخير', addressId: addr.id,
+      requestText: '  ',
+      shopName: 'سوبر ماركت الخير',
+      addressId: addr.id,
     });
     expect(noText.status).toBe(400);
     const noShop = await req('POST', '/orders/open-request', customer.token, {
-      requestText: 'عيش بلدي', shopName: '', addressId: addr.id,
+      requestText: 'عيش بلدي',
+      shopName: '',
+      addressId: addr.id,
     });
     expect(noShop.status).toBe(400);
     const noAddr = await req('POST', '/orders/open-request', customer.token, {
-      requestText: 'عيش بلدي', shopName: 'سوبر ماركت الخير',
+      requestText: 'عيش بلدي',
+      shopName: 'سوبر ماركت الخير',
     });
     expect(noAddr.status).toBe(400);
     const badPhone = await req('POST', '/orders/open-request', customer.token, {
-      requestText: 'عيش بلدي', shopName: 'سوبر ماركت الخير',
-      addressId: addr.id, deliveryPhone: '123',
+      requestText: 'عيش بلدي',
+      shopName: 'سوبر ماركت الخير',
+      addressId: addr.id,
+      deliveryPhone: '123',
     });
     expect(badPhone.status).toBe(400);
   }, 60000);
 
   test('أجرة منطقة تانية = صف رسوم التوصيل نفسه (صفط زريق)', async () => {
     const { body: fees } = await get('/delivery-fees');
-    const row = (fees as any[]).find((r) => r.placeName === 'صفط زريق' && r.isActive);
+    const row = (fees as any[]).find(
+      (r) => r.placeName === 'صفط زريق' && r.isActive,
+    );
     expect(row).toBeTruthy();
     const customer = await freshCustomer('OA-3');
     const order = await makeOpenRequest(customer.token, undefined, 'صفط زريق');
     expect(Number(order.deliveryFee)).toBe(Number(row.fee));
     expect(Number(order.cashOnDeliveryFee)).toBe(Number(row.fee));
-    const { status: cs } = await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
+    const { status: cs } = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(cs);
   }, 60000);
 
@@ -208,33 +257,63 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
 
     // تقييم قبل التسليم → 403 (لسه مفيش عملية مكتملة).
     const early = await req('POST', '/reviews', customer.token, {
-      orderId: order.id, stars: 5, comment: 'مبكر',
+      orderId: order.id,
+      stars: 5,
+      comment: 'مبكر',
     });
     expect(early.status).toBe(403);
     expect(early.body.code).toBe('NO_COMPLETED_TRANSACTION');
 
     // القبول الأول يحجز الطلب؛ والتاني ياخد 409.
-    const { status: acs, body: acc } = await req('POST', `/deliveries/${delivery.id}/accept`, courierA.token);
+    const { status: acs, body: acc } = await req(
+      'POST',
+      `/deliveries/${delivery.id}/accept`,
+      courierA.token,
+    );
     expect([200, 201]).toContain(acs);
     expect(acc.courierId).toBe(courierA.courierId);
-    const { status: gs, body: taken } = await req('GET', `/orders/${order.id}`, customer.token);
+    const { status: gs, body: taken } = await req(
+      'GET',
+      `/orders/${order.id}`,
+      customer.token,
+    );
     expect(gs).toBe(200);
     expect(taken.status).toBe('with_courier');
-    const steal = await req('POST', `/deliveries/${delivery.id}/accept`, courierB.token);
+    const steal = await req(
+      'POST',
+      `/deliveries/${delivery.id}/accept`,
+      courierB.token,
+    );
     expect(steal.status).toBe(409);
 
     // الاستلام قبل تسجيل مبلغ الشراء → 400.
-    const earlyPick = await req('PATCH', `/deliveries/${delivery.id}/status`, courierA.token, { status: 'picked_up' });
+    const earlyPick = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courierA.token,
+      { status: 'picked_up' },
+    );
     expect(earlyPick.status).toBe(400);
 
     // تسجيل مبلغ من مندوب مش مسند إليه → 403.
-    const foreign = await req('POST', `/deliveries/${delivery.id}/record-purchase`, courierB.token, { amount: 120 });
+    const foreign = await req(
+      'POST',
+      `/deliveries/${delivery.id}/record-purchase`,
+      courierB.token,
+      { amount: 120 },
+    );
     expect(foreign.status).toBe(403);
 
     // تسجيل الشراء: المبلغ يظهر للعميل فورًا؛ الكاش = 120 + الأجرة.
-    const { status: ps, body: purchased } = await req('POST', `/deliveries/${delivery.id}/record-purchase`, courierA.token, {
-      amount: 120, receiptPhotoUrl: 'https://example.com/receipt.jpg',
-    });
+    const { status: ps, body: purchased } = await req(
+      'POST',
+      `/deliveries/${delivery.id}/record-purchase`,
+      courierA.token,
+      {
+        amount: 120,
+        receiptPhotoUrl: 'https://example.com/receipt.jpg',
+      },
+    );
     expect([200, 201]).toContain(ps);
     expect(Number(purchased.purchaseAmount)).toBe(120);
     expect(Number(purchased.cashTotalDue)).toBe(120 + cityFee);
@@ -242,7 +321,12 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     expect(Number(purchased.walletCreditApplied)).toBe(0);
 
     // الإلغاء بعد الشراء → 400 (المندوب دفع من جيبه).
-    const cancelAfter = await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
+    const cancelAfter = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect(cancelAfter.status).toBe(400);
 
     // باقي الدورة: استلام → في الطريق (الطلب يقلب on_way) → «تم
@@ -250,14 +334,28 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     // تطلب كود العميل (handoverPending) والطلب يفضل on_way لحد ما
     // العميل يدخل الكود في تطبيقه فيتأكد التسليم.
     for (const st of ['picked_up', 'on_way']) {
-      const { status } = await req('PATCH', `/deliveries/${delivery.id}/status`, courierA.token, { status: st });
+      const { status } = await req(
+        'PATCH',
+        `/deliveries/${delivery.id}/status`,
+        courierA.token,
+        { status: st },
+      );
       expect(status).toBe(200);
     }
-    const handover = await req('PATCH', `/deliveries/${delivery.id}/status`, courierA.token, { status: 'delivered' });
+    const handover = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courierA.token,
+      { status: 'delivered' },
+    );
     expect(handover.status).toBe(200);
     expect(handover.body.status).toBe('on_way');
     expect(handover.body.handoverPending).toBe(true);
-    const beforeConfirm = await req('GET', `/orders/${order.id}`, customer.token);
+    const beforeConfirm = await req(
+      'GET',
+      `/orders/${order.id}`,
+      customer.token,
+    );
     expect(beforeConfirm.body.status).toBe('on_way');
     // كود العميل من /deliveries/my-orders (هو الوحيد اللي يشوفه).
     const mine = await get('/deliveries/my-orders', customer.token);
@@ -266,39 +364,74 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     expect(myD?.deliveryCodeSet).toBe(true);
     const code = String(myD.deliveryCode);
     expect(code).toMatch(/^[0-9]{6}$/);
-    const confirmed = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code });
+    const confirmed = await req(
+      'POST',
+      `/deliveries/${delivery.id}/confirm-code`,
+      customer.token,
+      { code },
+    );
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('delivered');
-    const { status: ds, body: done } = await req('GET', `/orders/${order.id}`, customer.token);
+    const { status: ds, body: done } = await req(
+      'GET',
+      `/orders/${order.id}`,
+      customer.token,
+    );
     expect(ds).toBe(200);
     expect(done.status).toBe('delivered');
     expect(done.paymentStatus).toBe('pending_cod');
     expect(Number(done.cashTotalDue)).toBe(120 + cityFee);
 
     // كاش بس حتى بعد التسليم: إيصال → 400، واسترداد → 400.
-    const receipt = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method: 'vodafone_cash', receiptNumber: 'RCPT-OA-1', amount: 120,
-    });
+    const receipt = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      {
+        method: 'vodafone_cash',
+        receiptNumber: 'RCPT-OA-1',
+        amount: 120,
+      },
+    );
     expect(receipt.status).toBe(400);
-    const refund = await req('POST', '/refunds', customer.token, { orderId: order.id });
+    const refund = await req('POST', '/refunds', customer.token, {
+      orderId: order.id,
+    });
     expect(refund.status).toBe(400);
 
     // تقييم المندوب بعد التسليم عبر orderId — ظاهر للجميع.
-    const { status: s1, body: r1 } = await req('POST', '/reviews', customer.token, {
-      orderId: order.id, stars: 5, comment: 'اشترى بسرعة ووصّل في ميعاده',
-    });
+    const { status: s1, body: r1 } = await req(
+      'POST',
+      '/reviews',
+      customer.token,
+      {
+        orderId: order.id,
+        stars: 5,
+        comment: 'اشترى بسرعة ووصّل في ميعاده',
+      },
+    );
     expect(s1).toBe(200);
     expect(r1.created).toBe(true);
     expect(r1.courierId).toBe(courierA.courierId);
     expect(r1.review.stars).toBe(5);
-    const { status: ls, body: list } = await req('GET', `/reviews?orderId=${order.id}`);
+    const { status: ls, body: list } = await req(
+      'GET',
+      `/reviews?orderId=${order.id}`,
+    );
     expect(ls).toBe(200);
     expect(list.reviews).toHaveLength(1);
     expect(list.reviews[0].stars).toBe(5);
     // التقييم التاني يحدّث نفس الصف مش يكرره.
-    const { status: s2, body: r2 } = await req('POST', '/reviews', customer.token, {
-      orderId: order.id, stars: 4, comment: 'جيد جدًا',
-    });
+    const { status: s2, body: r2 } = await req(
+      'POST',
+      '/reviews',
+      customer.token,
+      {
+        orderId: order.id,
+        stars: 4,
+        comment: 'جيد جدًا',
+      },
+    );
     expect(s2).toBe(200);
     expect(r2.created).toBe(false);
     const { body: list2 } = await req('GET', `/reviews?orderId=${order.id}`);
@@ -312,17 +445,34 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     const order = await makeOpenRequest(customer.token, addr.id);
     const courier = await freshCourier('OA-5C');
     const delivery = await poolDelivery(courier.token, order.id);
-    const { status: acs } = await req('POST', `/deliveries/${delivery.id}/accept`, courier.token);
+    const { status: acs } = await req(
+      'POST',
+      `/deliveries/${delivery.id}/accept`,
+      courier.token,
+    );
     expect([200, 201]).toContain(acs);
-    const { status: cs, body: cancelled } = await req('POST', `/orders/${order.id}/cancel`, customer.token, { reason: 'غيرت رأيي' });
+    const { status: cs, body: cancelled } = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      { reason: 'غيرت رأيي' },
+    );
     expect([200, 201]).toContain(cs);
     expect(cancelled.status).toBe('cancelled');
     // المهمة اتلغت: اختفت من المجمّع، ولوحة المالك تشوفها 'cancelled'
     // (الإلغاء يفك المندوب منها — سلوك الإلغاء العام لكل الطلبات).
-    const { status: ps2, body: pool2 } = await req('GET', '/deliveries/pool', courier.token);
+    const { status: ps2, body: pool2 } = await req(
+      'GET',
+      '/deliveries/pool',
+      courier.token,
+    );
     expect(ps2).toBe(200);
     expect((pool2 as any[]).find((d) => d.id === delivery.id)).toBeUndefined();
-    const { status: os, body: ownerList } = await req('GET', '/deliveries?status=cancelled', admin);
+    const { status: os, body: ownerList } = await req(
+      'GET',
+      '/deliveries?status=cancelled',
+      admin,
+    );
     expect(os).toBe(200);
     const row = (ownerList as any[]).find((d) => d.id === delivery.id);
     expect(row).toBeTruthy();

@@ -26,7 +26,12 @@ jest.setTimeout(300000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -46,7 +51,8 @@ async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: pw,
+    phone: '01000000000',
+    password: pw,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
@@ -61,11 +67,15 @@ function nextPhone(): string {
 }
 
 /** Register-only (unverified, hence pending) account. Returns its id. */
-async function registerPending(fullName: string): Promise<{ id: string; phone: string }> {
+async function registerPending(
+  fullName: string,
+): Promise<{ id: string; phone: string }> {
   fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = nextPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName,
+    phone,
+    password: 'TestPass2026!',
+    fullName,
   });
   expect(status).toBe(201);
   expect(body.id).toBeTruthy();
@@ -94,7 +104,12 @@ describe('F32 search-export — audit log paging + filters', () => {
     // Full names need exactly four parts (register validates it).
     for (let i = 0; i < 7; i++) {
       const acc = await registerPending(`F32 تدقيق رقم ${i}`);
-      const act = await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
+      const act = await req(
+        'POST',
+        `/admin/users/${acc.id}/activate`,
+        owner,
+        {},
+      );
       expect([200, 201]).toContain(act.status);
       activatedIds.push(acc.id);
     }
@@ -124,7 +139,9 @@ describe('F32 search-export — audit log paging + filters', () => {
     }
     expect(isDescByCreatedAt(all)).toBe(true);
     for (const id of activatedIds) {
-      expect(all.some((a) => a.action === 'user.activated' && a.resourceId === id)).toBe(true);
+      expect(
+        all.some((a) => a.action === 'user.activated' && a.resourceId === id),
+      ).toBe(true);
     }
   });
 
@@ -133,15 +150,21 @@ describe('F32 search-export — audit log paging + filters', () => {
     expect(byQ.status).toBe(200);
     expect(Array.isArray(byQ.body)).toBe(true);
     expect((byQ.body as any[]).length).toBeGreaterThanOrEqual(7);
-    for (const row of byQ.body as any[]) expect(row.action).toBe('user.activated');
-    const byAction = await get('/admin/audit-log?action=user.activated&limit=100', owner);
+    for (const row of byQ.body as any[])
+      expect(row.action).toBe('user.activated');
+    const byAction = await get(
+      '/admin/audit-log?action=user.activated&limit=100',
+      owner,
+    );
     expect(byAction.status).toBe(200);
-    for (const row of byAction.body as any[]) expect(row.action).toBe('user.activated');
+    for (const row of byAction.body as any[])
+      expect(row.action).toBe('user.activated');
     expect((byAction.body as any[]).length).toBe((byQ.body as any[]).length);
     // Substring q also narrows (action contains 'activated').
     const bySub = await get('/admin/audit-log?q=activated&limit=100', owner);
     expect(bySub.status).toBe(200);
-    for (const row of bySub.body as any[]) expect(String(row.action)).toContain('activated');
+    for (const row of bySub.body as any[])
+      expect(String(row.action)).toContain('activated');
   });
 
   it('limit clamps instead of erroring', async () => {
@@ -160,16 +183,24 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
 
   beforeAll(async () => {
     owner = await ownerToken();
-    for (let i = 0; i < 10; i++) await registerPending(`${PREFIX} مستخدم رقم ${i}`);
+    for (let i = 0; i < 10; i++)
+      await registerPending(`${PREFIX} مستخدم رقم ${i}`);
     await registerPending('أحمد بحث اختبار مستخدم');
   });
 
   it('limit/offset pages cover a common prefix exactly once', async () => {
     const seen = new Set<string>();
     let total = 0;
-    const pages: Array<[number, number]> = [[0, 4], [4, 4], [8, 2]];
+    const pages: Array<[number, number]> = [
+      [0, 4],
+      [4, 4],
+      [8, 2],
+    ];
     for (const [offset, expected] of pages) {
-      const r = await get(`/admin/users/search?q=${encodeURIComponent(PREFIX)}&limit=4&offset=${offset}`, owner);
+      const r = await get(
+        `/admin/users/search?q=${encodeURIComponent(PREFIX)}&limit=4&offset=${offset}`,
+        owner,
+      );
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
       const rows = r.body as any[];
@@ -185,10 +216,15 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
   });
 
   it('احمد (no hamza) finds أحمد (hamza)', async () => {
-    const r = await get('/admin/users/search?q=' + encodeURIComponent('احمد بحث') + '&limit=10', owner);
+    const r = await get(
+      '/admin/users/search?q=' + encodeURIComponent('احمد بحث') + '&limit=10',
+      owner,
+    );
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect((r.body as any[]).some((u) => String(u.fullName).includes('أحمد'))).toBe(true);
+    expect(
+      (r.body as any[]).some((u) => String(u.fullName).includes('أحمد')),
+    ).toBe(true);
   });
 });
 
@@ -199,10 +235,14 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
 
   beforeAll(async () => {
     owner = await ownerToken();
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server day is Cairo, not UTC
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+    }).format(new Date()); // server day is Cairo, not UTC
     for (let i = 0; i < 3; i++) {
       const c = await req('POST', '/finance/costs', owner, {
-        date: today, label: `${COST_TAG} ${i}`, amount: 10 + i,
+        date: today,
+        label: `${COST_TAG} ${i}`,
+        amount: 10 + i,
       });
       expect([200, 201]).toContain(c.status);
     }
@@ -234,7 +274,9 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
     }
     // الصفحات غطّت الدفتر كله بالظبط: لا نقص ولا تكرار.
     expect(all.length).toBe(total);
-    expect(all.filter((r) => String(r.label || '').includes(COST_TAG)).length).toBe(3);
+    expect(
+      all.filter((r) => String(r.label || '').includes(COST_TAG)).length,
+    ).toBe(3);
   });
 
   it('approvals pages with limit/offset, no dupes', async () => {
@@ -263,10 +305,15 @@ describe('F32 search-export — notifications keyset + server search', () => {
   async function freshCustomer(): Promise<{ token: string }> {
     const phone = nextPhone();
     const { status, body } = await req('POST', '/auth/register', undefined, {
-      phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان Notif عميل مصري أحمد',
+      phone,
+      password: 'TestPass2026!',
+      fullName: 'F ثلاثة اثنان Notif عميل مصري أحمد',
     });
     expect(status).toBe(201);
-    const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+    const v = await req('POST', '/auth/verify-phone', undefined, {
+      phone,
+      code: body.code,
+    });
     expect([200, 201]).toContain(v.status);
     return { token: v.body.token as string };
   }
@@ -281,8 +328,12 @@ describe('F32 search-export — notifications keyset + server search', () => {
     for (let i = 0; i < 4; i++) {
       const applicant = await freshCustomer();
       const v = await req('POST', '/vendors', applicant.token, {
-        nameAr: `${NOTIF_PREFIX} ${i}`, categoryId: cat.id, city: 'ديرب نجم',
-        area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+        nameAr: `${NOTIF_PREFIX} ${i}`,
+        categoryId: cat.id,
+        city: 'ديرب نجم',
+        area: 'وسط البلد',
+        lat: 30.751545,
+        lng: 31.457491,
       });
       expect([200, 201]).toContain(v.status);
     }
@@ -313,16 +364,27 @@ describe('F32 search-export — notifications keyset + server search', () => {
       beforeId = last.id;
     }
     expect(isDescByCreatedAt(all)).toBe(true);
-    expect(all.filter((n) => String(n.titleAr || '').includes('انضمام') || String(n.bodyAr || '').includes(NOTIF_PREFIX)).length).toBeGreaterThanOrEqual(4);
+    expect(
+      all.filter(
+        (n) =>
+          String(n.titleAr || '').includes('انضمام') ||
+          String(n.bodyAr || '').includes(NOTIF_PREFIX),
+      ).length,
+    ).toBeGreaterThanOrEqual(4);
   });
 
   it('server q finds the join notices and nothing else; nonsense q is empty', async () => {
-    const hits = await get('/notifications?q=' + encodeURIComponent('انضمام') + '&limit=100', owner);
+    const hits = await get(
+      '/notifications?q=' + encodeURIComponent('انضمام') + '&limit=100',
+      owner,
+    );
     expect(hits.status).toBe(200);
     expect(Array.isArray(hits.body)).toBe(true);
     expect((hits.body as any[]).length).toBeGreaterThanOrEqual(4);
     for (const n of hits.body as any[]) {
-      expect(String(n.titleAr || '') + String(n.bodyAr || '')).toContain('انضمام');
+      expect(String(n.titleAr || '') + String(n.bodyAr || '')).toContain(
+        'انضمام',
+      );
     }
     const miss = await get('/notifications?q=ZZZZF32NOMATCH&limit=100', owner);
     expect(miss.status).toBe(200);

@@ -19,7 +19,12 @@ import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -35,7 +40,10 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 async function loginAs(phone: string, pw?: string): Promise<string> {
   const password = pw ?? process.env.SEED_DEFAULT_PASSWORD;
   if (!password) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
@@ -51,20 +59,35 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
   const stamp = Date.now().toString(36);
 
   beforeAll(async () => {
-    if (!process.env.OWNER_PASSWORD) throw new Error('OWNER_PASSWORD env var is required');
+    if (!process.env.OWNER_PASSWORD)
+      throw new Error('OWNER_PASSWORD env var is required');
     owner = await loginAs('01000000000', process.env.OWNER_PASSWORD);
     customer = await loginAs('01000000003');
     chef = await loginAs('01000000001');
     fieldOwner = await loginAs('01000000006');
-    const vendors = await req('GET', '/vendors?q=' + encodeURIComponent('مطعم الشيف'), customer);
-    chefVendor = (vendors.body as any[]).find((v) => v.nameAr === 'مطعم الشيف — ديرب نجم')
-      ?? (vendors.body as any[])[0];
+    const vendors = await req(
+      'GET',
+      '/vendors?q=' + encodeURIComponent('مطعم الشيف'),
+      customer,
+    );
+    chefVendor =
+      (vendors.body as any[]).find(
+        (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+      ) ?? (vendors.body as any[])[0];
     expect(chefVendor?.id).toBeTruthy();
-    const products = await req('GET', `/vendors/${chefVendor.id}/products`, customer);
-    product = (products.body as any[]).find((p) => Number(p.price) > 0 && p.isAvailable !== false);
+    const products = await req(
+      'GET',
+      `/vendors/${chefVendor.id}/products`,
+      customer,
+    );
+    product = (products.body as any[]).find(
+      (p) => Number(p.price) > 0 && p.isAvailable !== false,
+    );
     expect(product?.id).toBeTruthy();
     const resources = await req('GET', '/resources?type=field', customer);
-    field = (resources.body as any[]).find((x) => x.nameAr === 'ملعب أكاديمية المستقبل');
+    field = (resources.body as any[]).find(
+      (x) => x.nameAr === 'ملعب أكاديمية المستقبل',
+    );
     expect(field?.id).toBeTruthy();
   });
 
@@ -72,7 +95,8 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
     const r = await req('POST', '/orders', customer, {
       vendorId: chefVendor.id,
       items: [{ productId: product.id, quantity: 1 }],
-      paymentMethod: 'cash_on_delivery', deliveryType: 'pickup',
+      paymentMethod: 'cash_on_delivery',
+      deliveryType: 'pickup',
       idempotencyKey: `findeep-${stamp}-${key}`,
     });
     expect([200, 201]).toContain(r.status);
@@ -82,42 +106,77 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
   it('H1: a delivered order is terminal for the vendor (no cancel/new erasure)', async () => {
     const o = await codOrder('delivered');
     for (const st of ['confirmed', 'preparing', 'delivered']) {
-      const r = await req('PATCH', `/orders/${o.id}/status`, chef, { status: st });
+      const r = await req('PATCH', `/orders/${o.id}/status`, chef, {
+        status: st,
+      });
       expect([200, 201]).toContain(r.status);
       expect(r.body.status).toBe(st);
     }
     for (const st of ['cancelled', 'new', 'preparing']) {
-      const r = await req('PATCH', `/orders/${o.id}/status`, chef, { status: st, reason: 'probe' });
+      const r = await req('PATCH', `/orders/${o.id}/status`, chef, {
+        status: st,
+        reason: 'probe',
+      });
       expect(r.status).toBe(400);
     }
     const read = await req('GET', `/orders/${o.id}`, customer);
     expect(read.body.status).toBe('delivered');
     // Owner correction needs the explicit audited force.
-    const noForce = await req('PATCH', `/orders/${o.id}/status`, owner, { status: 'preparing' });
+    const noForce = await req('PATCH', `/orders/${o.id}/status`, owner, {
+      status: 'preparing',
+    });
     expect(noForce.status).toBe(400);
-    const forced = await req('PATCH', `/orders/${o.id}/status`, owner, { status: 'preparing', force: true });
+    const forced = await req('PATCH', `/orders/${o.id}/status`, owner, {
+      status: 'preparing',
+      force: true,
+    });
     expect([200, 201]).toContain(forced.status);
     expect(forced.body.status).toBe('preparing');
   });
 
   it('H1: a completed booking cannot be cancelled', async () => {
     const created = await req('POST', '/bookings', customer, {
-      resourceId: field.id, paymentMethod: 'instapay',
-      date: '2027-06-15', startTime: '18:00', hoursCount: 1,
+      resourceId: field.id,
+      paymentMethod: 'instapay',
+      date: '2027-06-15',
+      startTime: '18:00',
+      hoursCount: 1,
     });
     expect([200, 201]).toContain(created.status);
     const total = Number(created.body.totalPrice);
     expect(total).toBeGreaterThan(0);
-    const receipt = await req('POST', `/bookings/${created.body.id}/receipt`, customer, {
-      method: 'instapay', receiptNumber: `FINDEEP-BK-${stamp}`, amount: total,
-    });
+    const receipt = await req(
+      'POST',
+      `/bookings/${created.body.id}/receipt`,
+      customer,
+      {
+        method: 'instapay',
+        receiptNumber: `FINDEEP-BK-${stamp}`,
+        amount: total,
+      },
+    );
     expect([200, 201]).toContain(receipt.status);
-    const conf = await req('POST', `/bookings/${created.body.id}/confirm-receipt`, fieldOwner, {});
+    const conf = await req(
+      'POST',
+      `/bookings/${created.body.id}/confirm-receipt`,
+      fieldOwner,
+      {},
+    );
     expect([200, 201]).toContain(conf.status);
-    const done = await req('POST', `/bookings/${created.body.id}/complete`, fieldOwner, {});
+    const done = await req(
+      'POST',
+      `/bookings/${created.body.id}/complete`,
+      fieldOwner,
+      {},
+    );
     expect([200, 201]).toContain(done.status);
     expect(done.body.status).toBe('completed');
-    const cancel = await req('POST', `/bookings/${created.body.id}/cancel`, fieldOwner, { reason: 'probe' });
+    const cancel = await req(
+      'POST',
+      `/bookings/${created.body.id}/cancel`,
+      fieldOwner,
+      { reason: 'probe' },
+    );
     expect(cancel.status).toBe(400);
     const read = await req('GET', `/bookings/${created.body.id}`, customer);
     expect(read.body.status).toBe('completed');
@@ -129,7 +188,8 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
       const r = await req('POST', '/orders', customer, {
         vendorId: chefVendor.id,
         items: [{ productId: product.id, quantity: 1 }],
-        paymentMethod: 'vodafone_cash', deliveryType: 'pickup',
+        paymentMethod: 'vodafone_cash',
+        deliveryType: 'pickup',
         idempotencyKey: `findeep-${stamp}-${key}`,
       });
       expect([200, 201]).toContain(r.status);
@@ -137,16 +197,26 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
     };
     const ref = `9${String(Date.now()).slice(-8)}`;
     const persian = ref.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
-    const fullwidth = ref.replace(/\d/g, (d) => '０１２３４５６７８９'[Number(d)]);
+    const fullwidth = ref.replace(
+      /\d/g,
+      (d) => '０１２３４５６７８９'[Number(d)],
+    );
     const o1 = await mk('uni1');
     const r1 = await req('POST', `/orders/${o1.id}/receipt`, customer, {
-      method: 'vodafone_cash', receiptNumber: ref, amount: Number(o1.total),
+      method: 'vodafone_cash',
+      receiptNumber: ref,
+      amount: Number(o1.total),
     });
     expect([200, 201]).toContain(r1.status);
-    for (const [key, variant] of [['uni2', persian], ['uni3', fullwidth]] as const) {
+    for (const [key, variant] of [
+      ['uni2', persian],
+      ['uni3', fullwidth],
+    ] as const) {
       const o = await mk(key);
       const r = await req('POST', `/orders/${o.id}/receipt`, customer, {
-        method: 'vodafone_cash', receiptNumber: variant, amount: Number(o.total),
+        method: 'vodafone_cash',
+        receiptNumber: variant,
+        amount: Number(o.total),
       });
       expect(r.status).toBe(409);
     }
@@ -155,16 +225,30 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
   it('H3: concurrent delivery-company payments record the due once', async () => {
     const co = await req('POST', '/admin/delivery-companies', owner, {
       name: lettersOnlyName(`شركة تدقيق ${stamp}`),
-      revenueModel: 'subscription', subscriptionAmountMonthly: 100, commissionPercent: 0,
+      revenueModel: 'subscription',
+      subscriptionAmountMonthly: 100,
+      commissionPercent: 0,
     });
     expect([200, 201]).toContain(co.status);
     const month = new Date().toISOString().slice(0, 7) + '-01';
-    const results = await Promise.all(Array.from({ length: 8 }, () =>
-      req('POST', `/admin/delivery-companies/${co.body.id}/payments`, owner, {
-        kind: 'subscription', amount: 100, method: 'cash', periodStart: month,
-      })));
-    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(1);
-    const billing = await req('GET', `/admin/delivery-companies/${co.body.id}/billing`, owner);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        req('POST', `/admin/delivery-companies/${co.body.id}/payments`, owner, {
+          kind: 'subscription',
+          amount: 100,
+          method: 'cash',
+          periodStart: month,
+        }),
+      ),
+    );
+    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(
+      1,
+    );
+    const billing = await req(
+      'GET',
+      `/admin/delivery-companies/${co.body.id}/billing`,
+      owner,
+    );
     expect(Number(billing.body.subscription.totalPaid)).toBe(100);
     expect(Number(billing.body.subscription.totalDue)).toBe(0);
   });
@@ -172,15 +256,28 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
   it('H3: concurrent employee-commission mark-paid writes one period row', async () => {
     const phone = `010${String(Date.now()).slice(-8, -1)}7`;
     const emp = await req('POST', '/admin/employees/with-user', owner, {
-      phone, fullName: lettersOnlyName(`موظف تدقيق ${stamp}`), jobTitle: 'موظف مبيعات',
+      phone,
+      fullName: lettersOnlyName(`موظف تدقيق ${stamp}`),
+      jobTitle: 'موظف مبيعات',
     });
     expect([200, 201]).toContain(emp.status);
     const employeeId = emp.body.employee.id;
-    const results = await Promise.all(Array.from({ length: 8 }, () =>
-      req('POST', `/admin/employee-commissions/${employeeId}/mark-paid`, owner, {
-        from: '2026-11-01', to: '2026-11-30',
-      })));
-    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(1);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        req(
+          'POST',
+          `/admin/employee-commissions/${employeeId}/mark-paid`,
+          owner,
+          {
+            from: '2026-11-01',
+            to: '2026-11-30',
+          },
+        ),
+      ),
+    );
+    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(
+      1,
+    );
     expect(results.filter((r) => r.status === 409)).toHaveLength(7);
   });
 });

@@ -19,7 +19,12 @@ jest.setTimeout(30000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -55,7 +60,10 @@ async function ownerToken(): Promise<string> {
 }
 
 async function loginAs(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -65,10 +73,15 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'عميل اختبار ديرب نجم',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'عميل اختبار ديرب نجم',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: body.id as string, token: v.body.token as string, phone };
 }
@@ -78,14 +91,20 @@ const vendorToken = () => loginAs('01000000001');
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = [...(prods.body as any[])].sort((a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0))[0];
+  const product = [...(prods.body as any[])].sort(
+    (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
+  )[0];
   expect(product).toBeTruthy();
   const vTok = await vendorToken();
-  const restock = await req('PATCH', `/products/${product.id}`, vTok, { stock: 100 });
+  const restock = await req('PATCH', `/products/${product.id}`, vTok, {
+    stock: 100,
+  });
   expect([200, 201]).toContain(restock.status);
   return { vendor, product };
 }
@@ -105,34 +124,54 @@ describe('Part-B D5 — receipt reject review lists booking decisions', () => {
     fieldOwner = await loginAs('01000000006');
     const r = await get('/resources?type=field', customer.token);
     expect(r.status).toBe(200);
-    field = (r.body as any[]).find((x: any) => x.nameAr === 'ملعب أكاديمية المستقبل');
+    field = (r.body as any[]).find(
+      (x: any) => x.nameAr === 'ملعب أكاديمية المستقبل',
+    );
     expect(field).toBeTruthy();
   });
 
   async function reviewRowFor(vendorId: string) {
     const r = await get('/orders/receipt-reject-review', owner);
     expect(r.status).toBe(200);
-    const row = ((r.body as any).vendors as any[]).find((v) => v.vendorId === vendorId);
+    const row = ((r.body as any).vendors as any[]).find(
+      (v) => v.vendorId === vendorId,
+    );
     return { review: r.body as any, row };
   }
 
   it('a rejected booking receipt appears in the owner review list', async () => {
     const b = await req('POST', '/bookings', customer.token, {
-      resourceId: field.id, paymentMethod: 'instapay',
-      date: '2027-05-10', startTime: '17:00', hoursCount: 1,
+      resourceId: field.id,
+      paymentMethod: 'instapay',
+      date: '2027-05-10',
+      startTime: '17:00',
+      hoursCount: 1,
     });
     expect([200, 201]).toContain(b.status);
     expect(b.body.id).toBeTruthy();
     const total = Number(b.body.totalPrice);
     expect(total).toBe(100);
-    const sub = await req('POST', `/bookings/${b.body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: total,
-    });
+    const sub = await req(
+      'POST',
+      `/bookings/${b.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: total,
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.paymentStatus).toBe('receipt_submitted');
-    const rej = await req('POST', `/bookings/${b.body.id}/reject-receipt`, fieldOwner, {
-      reason: 'صورة الإيصال مش واضحة', reasonCode: 'unclear',
-    });
+    const rej = await req(
+      'POST',
+      `/bookings/${b.body.id}/reject-receipt`,
+      fieldOwner,
+      {
+        reason: 'صورة الإيصال مش واضحة',
+        reasonCode: 'unclear',
+      },
+    );
     expect([200, 201]).toContain(rej.status);
     const { row } = await reviewRowFor(field.vendorId);
     expect(row).toBeTruthy();
@@ -146,17 +185,28 @@ describe('Part-B D5 — receipt reject review lists booking decisions', () => {
   it('an order receipt rejection still appears (regression)', async () => {
     const { vendor, product } = await seededRestaurant();
     const o = await req('POST', '/orders', customer.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(o.status);
-    const sub = await req('POST', `/orders/${o.body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(o.body.onlinePayableTotal),
-    });
+    const sub = await req(
+      'POST',
+      `/orders/${o.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: Number(o.body.onlinePayableTotal),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     const vTok = await vendorToken();
     const rej = await req('POST', `/orders/${o.body.id}/reject-receipt`, vTok, {
-      reason: 'صورة الإيصال مش واضحة', reasonCode: 'unclear',
+      reason: 'صورة الإيصال مش واضحة',
+      reasonCode: 'unclear',
     });
     expect([200, 201]).toContain(rej.status);
     const { row } = await reviewRowFor(vendor.id);

@@ -48,7 +48,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -63,7 +68,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -75,7 +81,8 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -83,27 +90,47 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'GAPS test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'GAPS test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { phone, token: v.body.token as string };
 }
 
-async function estateVendorId(): Promise<{ vendorId: string; posterToken: string }> {
-  const poster = await req('POST', '/auth/login', undefined, { phone: '01000000010', password: seedPassword() });
+async function estateVendorId(): Promise<{
+  vendorId: string;
+  posterToken: string;
+}> {
+  const poster = await req('POST', '/auth/login', undefined, {
+    phone: '01000000010',
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(poster.status);
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
+  const estateVendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('مكتب النجم للعقارات'),
+  );
   expect(estateVendor).toBeTruthy();
   const vendorId = estateVendor.id as string;
-  const hs = await req('PATCH', `/vendors/${vendorId}/viewing-hours`, poster.body.token, {
-    fromTime: '10:00', toTime: '18:00', days: [5, 6],
-  });
+  const hs = await req(
+    'PATCH',
+    `/vendors/${vendorId}/viewing-hours`,
+    poster.body.token,
+    {
+      fromTime: '10:00',
+      toTime: '18:00',
+      days: [5, 6],
+    },
+  );
   expect([200, 201]).toContain(hs.status);
   return { vendorId, posterToken: poster.body.token as string };
 }
@@ -118,34 +145,57 @@ describe('GAPS-1 — company-task delete (owner-only, R64 D1 #9)', () => {
   it('owner deletes a task -> 200 + gone + audit; customer -> 403; repeat / bad id -> 404', async () => {
     const admin = await ownerToken();
     const created = await req('POST', '/tasks', admin, {
-      sourceType: 'ops_issue', titleAr: 'مهمة اختبار الحذف GAPS-1', priority: 'medium',
+      sourceType: 'ops_issue',
+      titleAr: 'مهمة اختبار الحذف GAPS-1',
+      priority: 'medium',
       dueDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
     });
     expect([200, 201]).toContain(created.status);
     const taskId = (created.body as any).id as string;
-    expect(taskId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(taskId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
 
     const listed = await get('/tasks', admin);
     expect(listed.status).toBe(200);
     expect((listed.body as any[]).some((t) => t.id === taskId)).toBe(true);
 
     const customer = await freshCustomer();
-    expect((await req('DELETE', `/admin/company-tasks/${taskId}`, customer.token)).status).toBe(403);
+    expect(
+      (await req('DELETE', `/admin/company-tasks/${taskId}`, customer.token))
+        .status,
+    ).toBe(403);
     // Still there after the refused delete.
-    expect((await get('/tasks', admin)).body.some((t: any) => t.id === taskId)).toBe(true);
+    expect(
+      (await get('/tasks', admin)).body.some((t: any) => t.id === taskId),
+    ).toBe(true);
 
     const del = await req('DELETE', `/admin/company-tasks/${taskId}`, admin);
     expect(del.status).toBe(200);
     expect((del.body as any).deleted).toBe(true);
-    expect((await get('/tasks', admin)).body.some((t: any) => t.id === taskId)).toBe(false);
+    expect(
+      (await get('/tasks', admin)).body.some((t: any) => t.id === taskId),
+    ).toBe(false);
 
     const audit = await get('/admin/audit-log', admin);
     expect(audit.status).toBe(200);
-    const rows = Array.isArray(audit.body) ? audit.body : (audit.body as any).rows || [];
-    expect(rows.some((r: any) => JSON.stringify(r).includes('company_task.deleted') && JSON.stringify(r).includes(taskId))).toBe(true);
+    const rows = Array.isArray(audit.body)
+      ? audit.body
+      : (audit.body as any).rows || [];
+    expect(
+      rows.some(
+        (r: any) =>
+          JSON.stringify(r).includes('company_task.deleted') &&
+          JSON.stringify(r).includes(taskId),
+      ),
+    ).toBe(true);
 
-    expect((await req('DELETE', `/admin/company-tasks/${taskId}`, admin)).status).toBe(404);
-    expect((await req('DELETE', '/admin/company-tasks/not-a-uuid', admin)).status).toBe(404);
+    expect(
+      (await req('DELETE', `/admin/company-tasks/${taskId}`, admin)).status,
+    ).toBe(404);
+    expect(
+      (await req('DELETE', '/admin/company-tasks/not-a-uuid', admin)).status,
+    ).toBe(404);
   }, 60000); // many sequential HTTP calls; default 5 s is tight under parallel-worker load
 });
 
@@ -157,19 +207,33 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
     const dateA = nextFriday(30);
     const dateB = nextFriday(37);
 
-    const vrA = await req('POST', '/viewing-requests', customerA.token, { vendorId, date: dateA, startTime: '17:00' });
+    const vrA = await req('POST', '/viewing-requests', customerA.token, {
+      vendorId,
+      date: dateA,
+      startTime: '17:00',
+    });
     expect(vrA.status).toBe(201);
     expect((vrA.body as any).status).toBe('pending');
     const idA = (vrA.body as any).id as string;
 
     // Another customer may not cancel it.
-    const foreign = await req('PATCH', `/viewing-requests/${idA}/status`, customerB.token, { status: 'cancelled' });
+    const foreign = await req(
+      'PATCH',
+      `/viewing-requests/${idA}/status`,
+      customerB.token,
+      { status: 'cancelled' },
+    );
     expect(foreign.status).toBe(403);
     const still = await req('GET', `/viewing-requests/${idA}`, customerA.token);
     expect((still.body as any).status).toBe('pending');
 
     // The owner cancels his own pending request.
-    const cx = await req('PATCH', `/viewing-requests/${idA}/status`, customerA.token, { status: 'cancelled' });
+    const cx = await req(
+      'PATCH',
+      `/viewing-requests/${idA}/status`,
+      customerA.token,
+      { status: 'cancelled' },
+    );
     expect([200, 201]).toContain(cx.status);
     expect((cx.body as any).status).toBe('cancelled');
 
@@ -179,26 +243,66 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
     // else-branch throws Forbidden). Terminality itself is enforced
     // on the vendor/owner side — the transition map has no exits from
     // 'cancelled', so an owner confirm is 400.
-    expect((await req('PATCH', `/viewing-requests/${idA}/status`, customerA.token, { status: 'confirmed' })).status).toBe(403);
+    expect(
+      (
+        await req('PATCH', `/viewing-requests/${idA}/status`, customerA.token, {
+          status: 'confirmed',
+        })
+      ).status,
+    ).toBe(403);
     const admin0 = await ownerToken();
-    expect((await req('PATCH', `/viewing-requests/${idA}/status`, admin0, { status: 'confirmed' })).status).toBe(400);
+    expect(
+      (
+        await req('PATCH', `/viewing-requests/${idA}/status`, admin0, {
+          status: 'confirmed',
+        })
+      ).status,
+    ).toBe(400);
 
     // A confirmed request is cancellable by its owner too.
-    const vrB = await req('POST', '/viewing-requests', customerB.token, { vendorId, date: dateB, startTime: '11:00' });
+    const vrB = await req('POST', '/viewing-requests', customerB.token, {
+      vendorId,
+      date: dateB,
+      startTime: '11:00',
+    });
     expect(vrB.status).toBe(201);
     const idB = (vrB.body as any).id as string;
     const admin = await ownerToken();
-    expect((await req('PATCH', `/viewing-requests/${idB}/status`, admin, { status: 'confirmed' })).status).toBe(200);
-    const cxB = await req('PATCH', `/viewing-requests/${idB}/status`, customerB.token, { status: 'cancelled' });
+    expect(
+      (
+        await req('PATCH', `/viewing-requests/${idB}/status`, admin, {
+          status: 'confirmed',
+        })
+      ).status,
+    ).toBe(200);
+    const cxB = await req(
+      'PATCH',
+      `/viewing-requests/${idB}/status`,
+      customerB.token,
+      { status: 'cancelled' },
+    );
     expect([200, 201]).toContain(cxB.status);
     expect((cxB.body as any).status).toBe('cancelled');
 
     // The owner may NOT confirm someone else's request via the
     // customer path — status changes other than own-cancel are
     // vendor/owner-only (a customer confirming his own is 403).
-    const vrC = await req('POST', '/viewing-requests', customerA.token, { vendorId, date: nextFriday(44), startTime: '11:00' });
+    const vrC = await req('POST', '/viewing-requests', customerA.token, {
+      vendorId,
+      date: nextFriday(44),
+      startTime: '11:00',
+    });
     expect(vrC.status).toBe(201);
-    expect((await req('PATCH', `/viewing-requests/${(vrC.body as any).id}/status`, customerA.token, { status: 'confirmed' })).status).toBe(403);
+    expect(
+      (
+        await req(
+          'PATCH',
+          `/viewing-requests/${(vrC.body as any).id}/status`,
+          customerA.token,
+          { status: 'confirmed' },
+        )
+      ).status,
+    ).toBe(403);
   }, 60000); // many sequential HTTP calls; default 5 s trips under parallel-worker load (round 2: 5005 ms)
 });
 

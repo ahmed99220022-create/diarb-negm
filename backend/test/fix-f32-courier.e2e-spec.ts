@@ -25,7 +25,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -40,7 +45,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -52,12 +58,16 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
 async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -68,12 +78,17 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان courier test عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'F ثلاثة اثنان courier test عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
@@ -82,7 +97,9 @@ async function freshCustomer() {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -91,11 +108,19 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, opts: {
-  method?: string; deliveryType?: string; groupId?: string;
-} = {}) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  opts: {
+    method?: string;
+    deliveryType?: string;
+    groupId?: string;
+  } = {},
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
+    vendorId,
+    items: [{ productId, quantity: 1 }],
     deliveryType: opts.deliveryType ?? 'delivery',
     paymentMethod: opts.method ?? 'cash_on_delivery',
     place: 'ديرب نجم',
@@ -108,17 +133,26 @@ async function makeOrder(token: string, vendorId: string, productId: string, opt
 }
 
 /** Fresh approved courier with a COMPLETE delivery profile. */
-async function freshCourier(opts: {
-  vehicleType?: string; coverageAreas?: string[]; company?: string;
-} = {}) {
+async function freshCourier(
+  opts: {
+    vehicleType?: string;
+    coverageAreas?: string[];
+    company?: string;
+  } = {},
+) {
   const customer = await freshCustomer();
   const admin = await ownerToken();
-  const { status, body } = await req('POST', '/couriers/register', customer.token, {
-    vehicleType: opts.vehicleType ?? 'motorcycle',
-    coverageAreas: opts.coverageAreas ?? ['ديرب نجم'],
-    ...(opts.company !== undefined ? { company: opts.company } : {}),
-    gpsAcknowledged: true,
-  });
+  const { status, body } = await req(
+    'POST',
+    '/couriers/register',
+    customer.token,
+    {
+      vehicleType: opts.vehicleType ?? 'motorcycle',
+      coverageAreas: opts.coverageAreas ?? ['ديرب نجم'],
+      ...(opts.company !== undefined ? { company: opts.company } : {}),
+      gpsAcknowledged: true,
+    },
+  );
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   expect(body.status).toBe('pending_approval');
@@ -139,23 +173,37 @@ async function freshVendor(tag: string) {
   expect(rest).toBeTruthy();
   const name = `نشاط F32 ${tag} ` + Date.now();
   const { status, body } = await req('POST', '/vendors', owner.token, {
-    nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    lat: 30.751545, lng: 31.457491,
+    nameAr: name,
+    categoryId: rest.id,
+    city: 'ديرب نجم',
+    area: 'وسط البلد',
+    lat: 30.751545,
+    lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
   const vendorId = body.id as string;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
-    amountMonthly: 500, commissionPercent: 10,
+    amountMonthly: 500,
+    commissionPercent: 10,
   });
   expect([200, 201]).toContain(ap.status);
   // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
   // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
   // الاختبار يختبر دورة حياة التوصيل مش البوابة.
-  const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
+  const allow = await req(
+    'POST',
+    `/subscriptions/vendor/${vendorId}/grant-trial`,
+    admin,
+    { days: 365 },
+  );
   expect([200, 201]).toContain(allow.status);
-  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
-    nameAr: 'منتج اختبار F32', categoryId: rest.id, price: 50, stock: 100000,
+  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+    description: 'وصف منتج اختبار',
+    nameAr: 'منتج اختبار F32',
+    categoryId: rest.id,
+    price: 50,
+    stock: 100000,
   });
   expect([200, 201]).toContain(prod.status);
   return { vendorId, productId: prod.body.id as string, owner };
@@ -173,8 +221,11 @@ async function taskForOrder(admin: string, orderId: string) {
   const r = await req('GET', '/deliveries', admin);
   expect(r.status).toBe(200);
   const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
-  return list.find((d: any) => d.orderId === orderId
-    || (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(orderId)));
+  return list.find(
+    (d: any) =>
+      d.orderId === orderId ||
+      (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(orderId)),
+  );
 }
 
 async function earnings(token: string) {
@@ -188,7 +239,10 @@ async function earnings(token: string) {
 async function confirmCod(orderId: string, token: string) {
   // بطاقة مهمة المندوب: تجهيز فوري (prepMinutes 0) فالاستلام
   // (picked_up) مسموح مباشرة — قبل وقت الجاهزية بيترفض 400.
-  const conf = await req('PATCH', `/orders/${orderId}/status`, token, { status: 'confirmed', prepMinutes: 0 });
+  const conf = await req('PATCH', `/orders/${orderId}/status`, token, {
+    status: 'confirmed',
+    prepMinutes: 0,
+  });
   expect([200, 201]).toContain(conf.status);
   expect(conf.body.status).toBe('confirmed');
   return conf.body;
@@ -197,9 +251,15 @@ async function confirmCod(orderId: string, token: string) {
 describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => {
   it('register without the GPS acknowledgement is a 400', async () => {
     const customer = await freshCustomer();
-    const { status, body } = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
-    });
+    const { status, body } = await req(
+      'POST',
+      '/couriers/register',
+      customer.token,
+      {
+        vehicleType: 'motorcycle',
+        coverageAreas: ['ديرب نجم'],
+      },
+    );
     expect(status).toBe(400);
     expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» مطلوب/);
     const me = await req('GET', '/couriers/me', customer.token);
@@ -212,9 +272,16 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
 
   it('join-request without the GPS acknowledgement is a 400', async () => {
     const customer = await freshCustomer();
-    const { status, body } = await req('POST', '/couriers/join-request', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], detail: 'عايز أوصل',
-    });
+    const { status, body } = await req(
+      'POST',
+      '/couriers/join-request',
+      customer.token,
+      {
+        vehicleType: 'motorcycle',
+        coverageAreas: ['ديرب نجم'],
+        detail: 'عايز أوصل',
+      },
+    );
     expect(status).toBe(400);
     expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» مطلوب/);
   }, 30000);
@@ -222,19 +289,31 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
   it('register with GPS ack creates pending_approval + owner bell, approve promotes the role', async () => {
     const customer = await freshCustomer();
     const admin = await ownerToken();
-    const { status, body } = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
-    });
+    const { status, body } = await req(
+      'POST',
+      '/couriers/register',
+      customer.token,
+      {
+        vehicleType: 'motorcycle',
+        coverageAreas: ['ديرب نجم'],
+        gpsAcknowledged: true,
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending_approval');
     expect(body.affiliationLabel).toBe('حر');
     // Owner bell: the join request reached him with the applicant name.
     const bell = await req('GET', '/notifications?limit=100', admin);
     expect(bell.status).toBe(200);
-    const notes = Array.isArray(bell.body) ? bell.body : (bell.body.items ?? []);
+    const notes = Array.isArray(bell.body)
+      ? bell.body
+      : (bell.body.items ?? []);
     expect(notes.some((n: any) => n?.data?.courierId === body.id)).toBe(true);
     // Pending courier cannot post a location (GPS gate, auth side).
-    const loc = await req('POST', '/couriers/me/location', customer.token, { lat: 30.75, lng: 31.45 });
+    const loc = await req('POST', '/couriers/me/location', customer.token, {
+      lat: 30.75,
+      lng: 31.45,
+    });
     expect(loc.status).toBe(403);
     // Approve -> approved; the account is now a courier (pool opens).
     const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
@@ -251,14 +330,23 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     const customer = await freshCustomer();
     const admin = await ownerToken();
     const first = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(first.status);
-    const rej = await req('PATCH', `/couriers/${first.body.id}/reject`, admin, {});
+    const rej = await req(
+      'PATCH',
+      `/couriers/${first.body.id}/reject`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(rej.status);
     expect(rej.body.status).toBe('rejected');
     const again = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'car', coverageAreas: ['صفط زريق'], gpsAcknowledged: true,
+      vehicleType: 'car',
+      coverageAreas: ['صفط زريق'],
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(again.status);
     expect(again.body.id).toBe(first.body.id);
@@ -271,18 +359,28 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     const customer = await freshCustomer();
     const admin = await ownerToken();
     const first = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], company: 'شركة النيل', gpsAcknowledged: true,
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      company: 'شركة النيل',
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(first.status);
     expect(first.body.affiliationLabel).toBe('شركة النيل');
-    const rej = await req('PATCH', `/couriers/${first.body.id}/reject`, admin, {});
+    const rej = await req(
+      'PATCH',
+      `/couriers/${first.body.id}/reject`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(rej.status);
     expect(rej.body.status).toBe('rejected');
     // Re-apply in the join-form shape (no company field at all):
     // the affiliation survives — only a field the new form carries
     // is overwritten, like vehicle/coverage.
     const again = await req('POST', '/couriers/register', customer.token, {
-      vehicleType: 'car', coverageAreas: ['صفط زريق'], gpsAcknowledged: true,
+      vehicleType: 'car',
+      coverageAreas: ['صفط زريق'],
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(again.status);
     expect(again.body.id).toBe(first.body.id);
@@ -298,14 +396,29 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     expect(me1.body.company).toBe('شركة التوصيل السريع');
     expect(me1.body.affiliationLabel).toBe('شركة التوصيل السريع');
     const admin = await ownerToken();
-    const cleared = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { company: '' });
+    const cleared = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { company: '' },
+    );
     expect([200, 201]).toContain(cleared.status);
     expect(cleared.body.affiliationLabel).toBe('حر');
-    const set = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { company: 'شركة النيل' });
+    const set = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { company: 'شركة النيل' },
+    );
     expect([200, 201]).toContain(set.status);
     expect(set.body.affiliationLabel).toBe('شركة النيل');
     // A company name that already starts with «شركة» is not doubled.
-    const set2 = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { company: 'شركة النيل' });
+    const set2 = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { company: 'شركة النيل' },
+    );
     expect(set2.body.affiliationLabel).toBe('شركة النيل');
     const free = await freshCourier();
     const me2 = await req('GET', '/couriers/me', free.token);
@@ -317,19 +430,34 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     const withCompany = await freshCourier({ company: 'شركة التوصيل السريع' });
     const admin = await ownerToken();
     // Vehicle-only correction: affiliation must survive (PATCH is partial).
-    const vOnly = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { vehicleType: 'car' });
+    const vOnly = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { vehicleType: 'car' },
+    );
     expect([200, 201]).toContain(vOnly.status);
     expect(vOnly.body.vehicleType).toBe('car');
     expect(vOnly.body.company).toBe('شركة التوصيل السريع');
     expect(vOnly.body.affiliationLabel).toBe('شركة التوصيل السريع');
     // Coverage-only correction: same.
-    const cOnly = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { coverageAreas: ['صفط زريق'] });
+    const cOnly = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { coverageAreas: ['صفط زريق'] },
+    );
     expect([200, 201]).toContain(cOnly.status);
     expect(cOnly.body.coverageAreas).toEqual(['صفط زريق']);
     expect(cOnly.body.company).toBe('شركة التوصيل السريع');
     expect(cOnly.body.affiliationLabel).toBe('شركة التوصيل السريع');
     // Explicit empty still clears it → freelance.
-    const cleared = await req('PATCH', `/couriers/${withCompany.courierId}`, admin, { company: '' });
+    const cleared = await req(
+      'PATCH',
+      `/couriers/${withCompany.courierId}`,
+      admin,
+      { company: '' },
+    );
     expect([200, 201]).toContain(cleared.status);
     expect(cleared.body.affiliationLabel).toBe('حر');
   }, 180000);
@@ -343,8 +471,10 @@ describe('F32 courier-deep — pool rules', () => {
     const admin = await ownerToken();
     const order = await makeOrder(customer.token, vendor.id, product.id);
     expect(order.status).toBe('new');
-    const inPool = (await pool(courier.token)).filter((d: any) => d.orderId === order.id
-      || (d.groupOrderIds ?? []).includes(order.id));
+    const inPool = (await pool(courier.token)).filter(
+      (d: any) =>
+        d.orderId === order.id || (d.groupOrderIds ?? []).includes(order.id),
+    );
     expect(inPool.length).toBe(0);
     expect(await taskForOrder(admin, order.id)).toBeUndefined();
   }, 180000);
@@ -355,10 +485,14 @@ describe('F32 courier-deep — pool rules', () => {
     const courier = await freshCourier();
     const admin = await ownerToken();
     const vTok = await vendorToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, { deliveryType: 'pickup' });
+    const order = await makeOrder(customer.token, vendor.id, product.id, {
+      deliveryType: 'pickup',
+    });
     await confirmCod(order.id, vTok);
-    const inPool = (await pool(courier.token)).filter((d: any) => d.orderId === order.id
-      || (d.groupOrderIds ?? []).includes(order.id));
+    const inPool = (await pool(courier.token)).filter(
+      (d: any) =>
+        d.orderId === order.id || (d.groupOrderIds ?? []).includes(order.id),
+    );
     expect(inPool.length).toBe(0);
     expect(await taskForOrder(admin, order.id)).toBeUndefined();
   }, 180000);
@@ -378,7 +512,9 @@ describe('F32 courier-deep — pool rules', () => {
     expect(Number(task.fee)).toBeGreaterThan(0);
     // City rate: the seeded default delivery fee for ديرب نجم is 15.
     expect(Number(task.fee)).toBe(15);
-    const inPool = (await pool(courier.token)).filter((d: any) => d.id === task.id);
+    const inPool = (await pool(courier.token)).filter(
+      (d: any) => d.id === task.id,
+    );
     expect(inPool.length).toBe(1);
     expect(inPool[0].isPickup).toBe(false);
     expect(inPool[0].fee).toBe(15);
@@ -387,16 +523,24 @@ describe('F32 courier-deep — pool rules', () => {
   it('an approved courier with an INCOMPLETE profile sees no pool until he completes it (D3 path)', async () => {
     const customer = await freshCustomer();
     const admin = await ownerToken();
-    const reg = await req('POST', '/couriers/register', customer.token, { gpsAcknowledged: true });
+    const reg = await req('POST', '/couriers/register', customer.token, {
+      gpsAcknowledged: true,
+    });
     expect([200, 201]).toContain(reg.status);
-    const ap = await req('PATCH', `/couriers/${reg.body.id}/approve`, admin, {});
+    const ap = await req(
+      'PATCH',
+      `/couriers/${reg.body.id}/approve`,
+      admin,
+      {},
+    );
     expect(ap.status).toBe(200);
     const blocked = await req('GET', '/deliveries/pool', customer.token);
     expect(blocked.status).toBe(403);
     expect(JSON.stringify(blocked.body)).toMatch(/بيانات التوصيل/);
     // D3: the vehicle + coverage edit unblocks the pool.
     const saved = await req('PATCH', '/couriers/me', customer.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
     });
     expect([200, 201]).toContain(saved.status);
     expect(saved.body.vehicleType).toBe('motorcycle');
@@ -416,7 +560,9 @@ describe('F32 courier-deep — pool rules', () => {
     await confirmCod(order.id, vTok);
     const task = await taskForOrder(admin, order.id);
     expect(task).toBeTruthy();
-    const offered = await req('POST', `/deliveries/${task.id}/assign`, admin, { courierId: a.courierId });
+    const offered = await req('POST', `/deliveries/${task.id}/assign`, admin, {
+      courierId: a.courierId,
+    });
     expect([200, 201]).toContain(offered.status);
     expect(offered.body.courierId).toBe(a.courierId);
     const bPool = (await pool(b.token)).filter((d: any) => d.id === task.id);
@@ -438,14 +584,20 @@ describe('F32 courier-deep — pool rules', () => {
     await confirmCod(order.id, vTok);
     const task = await taskForOrder(admin, order.id);
     expect(task).toBeTruthy();
-    await req('POST', `/deliveries/${task.id}/assign`, admin, { courierId: a.courierId });
+    await req('POST', `/deliveries/${task.id}/assign`, admin, {
+      courierId: a.courierId,
+    });
     const rej = await req('POST', `/deliveries/${task.id}/reject`, a.token);
     expect([200, 201]).toContain(rej.status);
     const after = await taskForOrder(admin, order.id);
     expect(after.status).toBe('pending');
     expect(after.courierId ?? null).toBeNull();
-    expect((await pool(a.token)).filter((d: any) => d.id === task.id).length).toBe(0);
-    expect((await pool(b.token)).filter((d: any) => d.id === task.id).length).toBe(1);
+    expect(
+      (await pool(a.token)).filter((d: any) => d.id === task.id).length,
+    ).toBe(0);
+    expect(
+      (await pool(b.token)).filter((d: any) => d.id === task.id).length,
+    ).toBe(1);
   }, 180000);
 });
 
@@ -460,7 +612,11 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const order = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order.id, vTok);
     const task = await taskForOrder(admin, order.id);
-    const acc = await req('POST', `/deliveries/${task.id}/accept`, courier.token);
+    const acc = await req(
+      'POST',
+      `/deliveries/${task.id}/accept`,
+      courier.token,
+    );
     expect([200, 201]).toContain(acc.status);
     expect(acc.body.status).toBe('accepted');
     expect(acc.body.courierId).toBe(courier.courierId);
@@ -470,12 +626,20 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const me = await req('GET', '/couriers/me', courier.token);
     expect(me.body.availability).toBe('busy');
     // Second courier cannot take the same task; the holder cannot take a second one.
-    const second = await req('POST', `/deliveries/${task.id}/accept`, other.token);
+    const second = await req(
+      'POST',
+      `/deliveries/${task.id}/accept`,
+      other.token,
+    );
     expect([403, 409]).toContain(second.status);
     const order2 = await makeOrder(customer.token, vendor.id, product.id);
     await confirmCod(order2.id, vTok);
     const task2 = await taskForOrder(admin, order2.id);
-    const busy = await req('POST', `/deliveries/${task2.id}/accept`, courier.token);
+    const busy = await req(
+      'POST',
+      `/deliveries/${task2.id}/accept`,
+      courier.token,
+    );
     expect(busy.status).toBe(409);
   }, 180000);
 
@@ -490,7 +654,12 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const task = await taskForOrder(admin, order.id);
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
     for (const st of ['picked_up', 'on_way']) {
-      const r = await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: st });
+      const r = await req(
+        'PATCH',
+        `/deliveries/${task.id}/status`,
+        courier.token,
+        { status: st },
+      );
       expect([200, 201]).toContain(r.status);
       expect(r.body.status).toBe(st);
       const ord = await req('GET', `/orders/${order.id}`, admin);
@@ -498,7 +667,12 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     }
     // «تم التسليم» طلب تسليم فقط: المهمة لسه on_way والطلب مش
     // delivered والمندوب لسه مشغول — كود العميل (OTP) هو التأكيد.
-    const done = await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: 'delivered' });
+    const done = await req(
+      'PATCH',
+      `/deliveries/${task.id}/status`,
+      courier.token,
+      { status: 'delivered' },
+    );
     expect([200, 201]).toContain(done.status);
     expect(done.body.handoverPending).toBe(true);
     expect(done.body.status).toBe('on_way');
@@ -507,7 +681,12 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const mine0 = await req('GET', '/deliveries/my-orders', customer.token);
     const myD = (mine0.body as any[]).find((d) => d.id === task.id);
     expect(myD?.deliveryCodeSet).toBe(true);
-    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+    const conf = await req(
+      'POST',
+      `/deliveries/${task.id}/confirm-code`,
+      customer.token,
+      { code: String(myD.deliveryCode) },
+    );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.status).toBe('delivered');
     const ord = await req('GET', `/orders/${order.id}`, admin);
@@ -517,7 +696,9 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const mine = await req('GET', '/deliveries/mine', courier.token);
     expect(mine.status).toBe(200);
     const rows = Array.isArray(mine.body) ? mine.body : (mine.body.items ?? []);
-    expect(rows.some((d: any) => d.id === task.id && d.status === 'delivered')).toBe(true);
+    expect(
+      rows.some((d: any) => d.id === task.id && d.status === 'delivered'),
+    ).toBe(true);
   }, 180000);
 
   it('earnings («أرباحي») are zero before any delivery and exact after one', async () => {
@@ -547,13 +728,23 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     // Delivered (مراحل بالترتيب + كود العميل): paid = fee, hold = 0,
     // line bucket sold.
     for (const st of ['picked_up', 'on_way', 'delivered']) {
-      const step = await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: st });
+      const step = await req(
+        'PATCH',
+        `/deliveries/${task.id}/status`,
+        courier.token,
+        { status: st },
+      );
       expect([200, 201]).toContain(step.status);
     }
     const mine = await req('GET', '/deliveries/my-orders', customer.token);
     const myD = (mine.body as any[]).find((d) => d.id === task.id);
     expect(myD?.deliveryCodeSet).toBe(true);
-    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+    const conf = await req(
+      'POST',
+      `/deliveries/${task.id}/confirm-code`,
+      customer.token,
+      { code: String(myD.deliveryCode) },
+    );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.status).toBe('delivered');
     const paid = await earnings(courier.token);
@@ -572,11 +763,15 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
 
   it('vehicle + coverage edit (D3) round-trips and never wipes the other field', async () => {
     const courier = await freshCourier();
-    const v = await req('PATCH', '/couriers/me', courier.token, { vehicleType: 'car' });
+    const v = await req('PATCH', '/couriers/me', courier.token, {
+      vehicleType: 'car',
+    });
     expect([200, 201]).toContain(v.status);
     expect(v.body.vehicleType).toBe('car');
     expect(v.body.coverageAreas).toEqual(['ديرب نجم']);
-    const c = await req('PATCH', '/couriers/me', courier.token, { coverageAreas: ['صفط زريق', 'بهنيا'] });
+    const c = await req('PATCH', '/couriers/me', courier.token, {
+      coverageAreas: ['صفط زريق', 'بهنيا'],
+    });
     expect([200, 201]).toContain(c.status);
     expect(c.body.coverageAreas).toEqual(['صفط زريق', 'بهنيا']);
     expect(c.body.vehicleType).toBe('car');
@@ -588,7 +783,10 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
 
   it('GPS: approved courier posts a live position and reads it back', async () => {
     const courier = await freshCourier();
-    const posted = await req('POST', '/couriers/me/location', courier.token, { lat: 30.7515, lng: 31.4574 });
+    const posted = await req('POST', '/couriers/me/location', courier.token, {
+      lat: 30.7515,
+      lng: 31.4574,
+    });
     expect([200, 201]).toContain(posted.status);
     expect(Number(posted.body.lat)).toBe(30.7515);
     expect(posted.body.lastLocationAt).toBeTruthy();
@@ -613,7 +811,12 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     await confirmCod(order.id, vTok);
     const task = await taskForOrder(admin, order.id);
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
-    const cancel = await req('POST', `/orders/${order.id}/cancel`, customer.token, { reason: 'F32 probe' });
+    const cancel = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      { reason: 'F32 probe' },
+    );
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
     const after = await taskForOrder(admin, order.id);
@@ -621,7 +824,9 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     expect(after.courierId ?? null).toBeNull();
     const me = await req('GET', '/couriers/me', courier.token);
     expect(me.body.availability).toBe('available');
-    expect((await pool(courier.token)).filter((d: any) => d.id === task.id).length).toBe(0);
+    expect(
+      (await pool(courier.token)).filter((d: any) => d.id === task.id).length,
+    ).toBe(0);
   }, 180000);
 
   it('PATCH-cancel after accept: same detach + free (mirrors POST /cancel)', async () => {
@@ -634,7 +839,9 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     await confirmCod(order.id, vTok);
     const task = await taskForOrder(admin, order.id);
     await req('POST', `/deliveries/${task.id}/accept`, courier.token);
-    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+    });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
     const after = await taskForOrder(admin, order.id);
@@ -651,8 +858,12 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     const courier = await freshCourier();
     const admin = await ownerToken();
     const groupId = `GRP-F32-${Date.now()}`;
-    const o1 = await makeOrder(customer.token, va.vendorId, va.productId, { groupId });
-    const o2 = await makeOrder(customer.token, vb.vendorId, vb.productId, { groupId });
+    const o1 = await makeOrder(customer.token, va.vendorId, va.productId, {
+      groupId,
+    });
+    const o2 = await makeOrder(customer.token, vb.vendorId, vb.productId, {
+      groupId,
+    });
     // Confirm both: the second joins the first's job (ONE trip, ONE fee).
     await confirmCod(o1.id, admin);
     await confirmCod(o2.id, admin);
@@ -664,11 +875,17 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     const o2Before = await req('GET', `/orders/${o2.id}`, admin);
     expect(Number(o2Before.body.cashOnDeliveryFee)).toBe(0);
     // Courier takes the shared job.
-    const acc = await req('POST', `/deliveries/${job.id}/accept`, courier.token);
+    const acc = await req(
+      'POST',
+      `/deliveries/${job.id}/accept`,
+      courier.token,
+    );
     expect([200, 201]).toContain(acc.status);
     // Cancel the anchor (fee carrier): job survives, fee moves to o2,
     // courier stays busy on the remaining member.
-    const cx1 = await req('POST', `/orders/${o1.id}/cancel`, customer.token, { reason: 'F32 group probe' });
+    const cx1 = await req('POST', `/orders/${o1.id}/cancel`, customer.token, {
+      reason: 'F32 group probe',
+    });
     expect([200, 201]).toContain(cx1.status);
     const jobAfter1 = await taskForOrder(admin, o2.id);
     expect(jobAfter1).toBeTruthy();
@@ -682,7 +899,9 @@ describe('F32 courier-deep — cancel detaches the task + frees the courier', ()
     const meBusy = await req('GET', '/couriers/me', courier.token);
     expect(meBusy.body.availability).toBe('busy');
     // Cancel the last member: the job is cancelled and the courier freed.
-    const cx2 = await req('POST', `/orders/${o2.id}/cancel`, customer.token, { reason: 'F32 group probe 2' });
+    const cx2 = await req('POST', `/orders/${o2.id}/cancel`, customer.token, {
+      reason: 'F32 group probe 2',
+    });
     expect([200, 201]).toContain(cx2.status);
     const jobAfter2 = await taskForOrder(admin, o2.id);
     expect(jobAfter2.status).toBe('cancelled');

@@ -24,7 +24,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -39,7 +44,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -53,11 +59,16 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R اثنان forms user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'R اثنان forms user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { phone, token: v.body.token as string };
@@ -66,16 +77,24 @@ async function freshCustomer() {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
   // Substring match like test-e2e.py: the seed product is
   // 'وجبة فراخ مشوية' (120 EGP), not a bare 'فراخ'.
-  const prod = (prods.body as any[]).find((p) => (p.nameAr as string).includes('فراخ'));
+  const prod = (prods.body as any[]).find((p) =>
+    (p.nameAr as string).includes('فراخ'),
+  );
   expect(prod).toBeTruthy();
   expect(Number(prod.price)).toBe(120);
-  return { vendorId: vendor.id as string, productId: prod.id as string, price: Number(prod.price) };
+  return {
+    vendorId: vendor.id as string,
+    productId: prod.id as string,
+    price: Number(prod.price),
+  };
 }
 
 describe('fix round 2 — D7 coupons + D8 owner job form', () => {
@@ -92,8 +111,12 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
     customer = await freshCustomer();
     rest = await seededRestaurant();
     const { status, body } = await req('POST', '/addresses', customer.token, {
-      label: 'البيت', city: 'ديرب نجم', area: 'ديرب نجم',
-      street: 'شارع الجمهورية 12', phone: customer.phone, isDefault: true,
+      label: 'البيت',
+      city: 'ديرب نجم',
+      area: 'ديرب نجم',
+      street: 'شارع الجمهورية 12',
+      phone: customer.phone,
+      isDefault: true,
     });
     expect([200, 201]).toContain(status);
     addressId = body.id as string;
@@ -112,8 +135,10 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
     return {
       vendorId: rest.vendorId,
       items: [{ productId: rest.productId, quantity: 2 }],
-      addressId, deliveryType: 'delivery',
-      paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      addressId,
+      deliveryType: 'delivery',
+      paymentMethod: 'vodafone_cash',
+      place: 'ديرب نجم',
       useWalletCredit: false,
       ...(couponCode ? { couponCode } : {}),
     };
@@ -131,7 +156,10 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
 
   it('D7: owner creates a pct coupon -> 201, visible in both lists', async () => {
     const { status, body } = await req('POST', '/coupons', admin, {
-      code: 'r2pct10', type: 'pct', value: 10, description: 'R2 test coupon',
+      code: 'r2pct10',
+      type: 'pct',
+      value: 10,
+      description: 'R2 test coupon',
     });
     expect([200, 201]).toContain(status);
     expect(body.code).toBe('R2PCT10'); // stored uppercased
@@ -149,21 +177,26 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
 
   it('D7: duplicate code (any case) -> 409', async () => {
     const { status } = await req('POST', '/coupons', admin, {
-      code: 'R2pct10', type: 'pct', value: 5,
+      code: 'R2pct10',
+      type: 'pct',
+      value: 5,
     });
     expect(status).toBe(409);
   });
 
   it('D7: customer may not create coupons -> 403', async () => {
     const { status } = await req('POST', '/coupons', customer.token, {
-      code: 'R2NOPE', type: 'pct', value: 5,
+      code: 'R2NOPE',
+      type: 'pct',
+      value: 5,
     });
     expect(status).toBe(403);
   });
 
   it('D7: validate previews the right discount (10% of 240 = 24)', async () => {
     const { status, body } = await get(
-      `/coupons/validate?code=R2PCT10&subtotal=240`, customer.token,
+      `/coupons/validate?code=R2PCT10&subtotal=240`,
+      customer.token,
     );
     expect(status).toBe(200);
     expect(Number(body.discount)).toBe(24);
@@ -171,7 +204,12 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
   });
 
   it('D7: coupon applies at checkout, server-side (total 240 - 24 = 216)', async () => {
-    const { status, body } = await req('POST', '/orders', customer.token, mkOrderBody('R2PCT10'));
+    const { status, body } = await req(
+      'POST',
+      '/orders',
+      customer.token,
+      mkOrderBody('R2PCT10'),
+    );
     expect([200, 201]).toContain(status);
     expect(Number(body.subtotal)).toBe(240);
     expect(Number(body.discount)).toBe(24);
@@ -182,17 +220,32 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
   });
 
   it('D7: unknown code at checkout -> 400, no order created', async () => {
-    const { status } = await req('POST', '/orders', customer.token, mkOrderBody('NOPE99'));
+    const { status } = await req(
+      'POST',
+      '/orders',
+      customer.token,
+      mkOrderBody('NOPE99'),
+    );
     expect(status).toBe(400);
   });
 
   it('D7: disabled coupon is rejected at validate AND at checkout', async () => {
-    const off = await req('PATCH', `/coupons/${pctId}`, admin, { active: false });
+    const off = await req('PATCH', `/coupons/${pctId}`, admin, {
+      active: false,
+    });
     expect(off.status).toBe(200);
     expect(off.body.active).toBe(false);
-    const v = await get('/coupons/validate?code=R2PCT10&subtotal=240', customer.token);
+    const v = await get(
+      '/coupons/validate?code=R2PCT10&subtotal=240',
+      customer.token,
+    );
     expect(v.status).toBe(400);
-    const o = await req('POST', '/orders', customer.token, mkOrderBody('R2PCT10'));
+    const o = await req(
+      'POST',
+      '/orders',
+      customer.token,
+      mkOrderBody('R2PCT10'),
+    );
     expect(o.status).toBe(400);
     // Re-enable for the delete check below (and so the coupon list
     // shows it active again for any later read in this run).
@@ -202,11 +255,19 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
 
   it('D7: fixed coupon caps at the order subtotal (50 off 240 = 50)', async () => {
     const { status, body } = await req('POST', '/coupons', admin, {
-      code: 'R2FIX50', type: 'fixed', value: 50, description: 'R2 fixed test',
+      code: 'R2FIX50',
+      type: 'fixed',
+      value: 50,
+      description: 'R2 fixed test',
     });
     expect([200, 201]).toContain(status);
     fixId = body.id as string;
-    const o = await req('POST', '/orders', customer.token, mkOrderBody('R2FIX50'));
+    const o = await req(
+      'POST',
+      '/orders',
+      customer.token,
+      mkOrderBody('R2FIX50'),
+    );
     expect([200, 201]).toContain(o.status);
     expect(Number(o.body.discount)).toBe(50);
     expect(Number(o.body.total)).toBe(190);
@@ -223,9 +284,13 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
   it('D8: owner creates a job (POST /jobs) -> 201, visible in GET /jobs at once', async () => {
     const title = `R2 owner job ${Date.now()}`;
     const { status, body } = await req('POST', '/jobs', admin, {
-      vendorId: rest.vendorId, title, specialization: 'مبيعات',
-      salaryText: '5000 جنيه', location: 'ديرب نجم',
-      type: 'دوام كامل', description: 'R2 test job',
+      vendorId: rest.vendorId,
+      title,
+      specialization: 'مبيعات',
+      salaryText: '5000 جنيه',
+      location: 'ديرب نجم',
+      type: 'دوام كامل',
+      description: 'R2 test job',
     });
     expect([200, 201]).toContain(status);
     expect(body.title).toBe(title);
@@ -238,7 +303,8 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
 
   it('D8: a customer may not create jobs -> 403', async () => {
     const { status } = await req('POST', '/jobs', customer.token, {
-      vendorId: rest.vendorId, title: 'R2 customer job',
+      vendorId: rest.vendorId,
+      title: 'R2 customer job',
     });
     expect(status).toBe(403);
   });

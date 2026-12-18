@@ -38,7 +38,12 @@
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -58,7 +63,10 @@ function seedPassword(): string {
 }
 
 async function loginAs(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -80,7 +88,10 @@ async function ownerToken(): Promise<string> {
 // whole-object replace في PATCH، فلازم ترجع زي ما هي عند الاستعادة.
 const SEED_DETAILS: Record<string, Record<string, unknown>> = {
   field: { instapay: 'academy@instapay', instapayName: 'أكاديمية النجوم' },
-  doctor: { instapay: 'dr-ahmed-samy@instapay', instapayName: 'دكتور أحمد سامي' },
+  doctor: {
+    instapay: 'dr-ahmed-samy@instapay',
+    instapayName: 'دكتور أحمد سامي',
+  },
   hall: { instapay: 'layalina-hall@instapay', instapayName: 'قاعة ليالينا' },
 };
 
@@ -110,10 +121,16 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
       byType[type] = r.body;
     }
     resources = {
-      field: byType.field.find((x: any) => x.nameAr === 'ملعب أكاديمية المستقبل'),
-      doctor: byType.doctor.find((x: any) => x.nameAr === 'عيادة د. أحمد سامي — طب الأطفال'),
+      field: byType.field.find(
+        (x: any) => x.nameAr === 'ملعب أكاديمية المستقبل',
+      ),
+      doctor: byType.doctor.find(
+        (x: any) => x.nameAr === 'عيادة د. أحمد سامي — طب الأطفال',
+      ),
       hall: byType.hall.find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح'),
-      table: byType.table.find((x: any) => x.nameAr === 'طاولة — مطعم دار الضيافة'),
+      table: byType.table.find(
+        (x: any) => x.nameAr === 'طاولة — مطعم دار الضيافة',
+      ),
     };
     for (const [type, res] of Object.entries(resources)) {
       expect(res).toBeTruthy();
@@ -129,7 +146,12 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     // استعادة سياسات التجار التلاتة للأصل (وضع قديم: بلا سياسة +
     // بلا عربون + تفاصيل الـ seed + قائمة مفعّلة null).
     for (const key of ['field', 'doctor', 'hall'] as const) {
-      const token = key === 'field' ? fieldOwner : key === 'doctor' ? doctorOwner : hallOwner;
+      const token =
+        key === 'field'
+          ? fieldOwner
+          : key === 'doctor'
+            ? doctorOwner
+            : hallOwner;
       await req('PATCH', `/vendors/${vendorIds[key]}/payment-details`, token, {
         paymentDetails: SEED_DETAILS[key],
         enabledPaymentMethods: null,
@@ -142,21 +164,38 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     }
   });
 
-  async function setPolicy(key: 'field' | 'doctor' | 'hall', token: string, mode: string | null, deposit: number | null, enabled: string[]) {
-    const { status, body } = await req('PATCH', `/vendors/${vendorIds[key]}/payment-details`, token, {
-      paymentDetails: SEED_DETAILS[key],
-      enabledPaymentMethods: enabled,
-      paymentMode: mode,
-      depositAmount: deposit,
-    });
+  async function setPolicy(
+    key: 'field' | 'doctor' | 'hall',
+    token: string,
+    mode: string | null,
+    deposit: number | null,
+    enabled: string[],
+  ) {
+    const { status, body } = await req(
+      'PATCH',
+      `/vendors/${vendorIds[key]}/payment-details`,
+      token,
+      {
+        paymentDetails: SEED_DETAILS[key],
+        enabledPaymentMethods: enabled,
+        paymentMode: mode,
+        depositAmount: deposit,
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.paymentMode ?? null).toBe(mode);
     return body;
   }
 
-  async function createBooking(resourceId: string, extra: Record<string, unknown>, expectedStatus = 'awaiting_payment_confirmation') {
+  async function createBooking(
+    resourceId: string,
+    extra: Record<string, unknown>,
+    expectedStatus = 'awaiting_payment_confirmation',
+  ) {
     const { status, body } = await req('POST', '/bookings', customer, {
-      resourceId, paymentMethod: 'instapay', ...extra,
+      resourceId,
+      paymentMethod: 'instapay',
+      ...extra,
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
@@ -166,9 +205,15 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     return body;
   }
 
-  async function submitReceipt(bookingId: string, receiptNumber: string, amount: number) {
+  async function submitReceipt(
+    bookingId: string,
+    receiptNumber: string,
+    amount: number,
+  ) {
     return req('POST', `/bookings/${bookingId}/receipt`, customer, {
-      method: 'instapay', receiptNumber, amount,
+      method: 'instapay',
+      receiptNumber,
+      amount,
     });
   }
 
@@ -181,15 +226,25 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   }
 
   async function reportLine(bookingNumber: string) {
-    const rep = await req('GET', '/finance/report?from=2026-01-01&to=2027-12-31', owner);
+    const rep = await req(
+      'GET',
+      '/finance/report?from=2026-01-01&to=2027-12-31',
+      owner,
+    );
     expect(rep.status).toBe(200);
-    const line = (rep.body.lines as any[]).find((l) => l.kind === 'booking' && l.no === bookingNumber);
+    const line = (rep.body.lines as any[]).find(
+      (l) => l.kind === 'booking' && l.no === bookingNumber,
+    );
     expect(line).toBeTruthy();
     return line;
   }
 
   it('P0 — default: vendor without a policy is online_full; partial receipt 400; full confirms to paid', async () => {
-    const b = await createBooking(resources.field.id, { date: '2027-04-10', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.field.id, {
+      date: '2027-04-10',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     const total = Number(b.totalPrice);
     expect(total).toBe(100);
     // اللقطة بتخزّن الوضع الفعّال: تاجر بلا سياسة = online_full.
@@ -210,14 +265,21 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
 
   it('P1 — split_online field: deposit via mark-paid -> partially_paid; report paidOnline=50 holdOnline=50; balance receipt -> paid', async () => {
     await setPolicy('field', fieldOwner, 'split_online', 50, ['instapay']);
-    const b = await createBooking(resources.field.id, { date: '2027-04-11', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.field.id, {
+      date: '2027-04-11',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     const total = Number(b.totalPrice);
     expect(total).toBe(100);
     expect(b.paymentMode).toBe('split_online');
     expect(b.balanceMethod).toBe('online');
     expect(Number(b.vendorDepositAmount)).toBe(50);
     // العربون عبر mark-paid (إعلان العميل عن التحويل).
-    const mp = await req('POST', `/bookings/${b.id}/mark-paid`, customer, { receiptNumber: 'VP-P1-DEP', amount: 50 });
+    const mp = await req('POST', `/bookings/${b.id}/mark-paid`, customer, {
+      receiptNumber: 'VP-P1-DEP',
+      amount: 50,
+    });
     expect([200, 201]).toContain(mp.status);
     expect(mp.body.paymentStatus).toBe('receipt_submitted');
     const confDep = await confirmReceipt(b.id);
@@ -249,8 +311,15 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   });
 
   it('P2 — split_cash field: deposit -> partially_paid; report holdCash=50; online balance receipt 400; confirm-cash -> paid, paidCash=50', async () => {
-    await setPolicy('field', fieldOwner, 'split_cash', 50, ['instapay', 'cash_on_delivery']);
-    const b = await createBooking(resources.field.id, { date: '2027-04-12', startTime: '17:00', hoursCount: 1 });
+    await setPolicy('field', fieldOwner, 'split_cash', 50, [
+      'instapay',
+      'cash_on_delivery',
+    ]);
+    const b = await createBooking(resources.field.id, {
+      date: '2027-04-12',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     const total = Number(b.totalPrice);
     expect(total).toBe(100);
     expect(b.paymentMode).toBe('split_cash');
@@ -272,7 +341,10 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     // الباقي كاش: لا إيصال أونلاين ولا إعلان تحويل للباقي.
     const balReceipt = await submitReceipt(b.id, 'VP-P2-BAL', 50);
     expect(balReceipt.status).toBe(400);
-    const balMp = await req('POST', `/bookings/${b.id}/mark-paid`, customer, { receiptNumber: 'VP-P2-BALMP', amount: 50 });
+    const balMp = await req('POST', `/bookings/${b.id}/mark-paid`, customer, {
+      receiptNumber: 'VP-P2-BALMP',
+      amount: 50,
+    });
     expect(balMp.status).toBe(400);
     // التاجر بيأكد استلام الكاش عند الحضور.
     const cash = await confirmCash(b.id, fieldOwner);
@@ -291,16 +363,29 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   });
 
   it('P3 — cash_full doctor: online method at creation 400; cash creation -> confirmed + pending_cod; online receipt 400; confirm-cash -> paid', async () => {
-    await setPolicy('doctor', doctorOwner, 'cash_full', null, ['cash_on_delivery', 'instapay']);
+    await setPolicy('doctor', doctorOwner, 'cash_full', null, [
+      'cash_on_delivery',
+      'instapay',
+    ]);
     // أونلاين مرفوض عند الإنشاء لتاجر كله-كاش.
     const bad = await req('POST', '/bookings', customer, {
-      resourceId: resources.doctor.id, paymentMethod: 'instapay',
-      date: '2027-04-13', startTime: '18:00', patientName: 'أحمد محمد علي حسن',
+      resourceId: resources.doctor.id,
+      paymentMethod: 'instapay',
+      date: '2027-04-13',
+      startTime: '18:00',
+      patientName: 'أحمد محمد علي حسن',
     });
     expect(bad.status).toBe(400);
-    const b = await createBooking(resources.doctor.id, {
-      date: '2027-04-13', startTime: '18:00', patientName: 'أحمد محمد علي حسن', paymentMethod: 'cash_on_delivery',
-    }, 'confirmed');
+    const b = await createBooking(
+      resources.doctor.id,
+      {
+        date: '2027-04-13',
+        startTime: '18:00',
+        patientName: 'أحمد محمد علي حسن',
+        paymentMethod: 'cash_on_delivery',
+      },
+      'confirmed',
+    );
     const total = Number(b.totalPrice);
     expect(total).toBe(200);
     expect(b.paymentMode).toBe('cash_full');
@@ -325,12 +410,17 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   it('P4 — online_full doctor: cash method at creation 400; full online receipt -> paid', async () => {
     await setPolicy('doctor', doctorOwner, 'online_full', null, ['instapay']);
     const bad = await req('POST', '/bookings', customer, {
-      resourceId: resources.doctor.id, paymentMethod: 'cash_on_delivery',
-      date: '2027-04-14', startTime: '18:00', patientName: 'أحمد محمد علي حسن',
+      resourceId: resources.doctor.id,
+      paymentMethod: 'cash_on_delivery',
+      date: '2027-04-14',
+      startTime: '18:00',
+      patientName: 'أحمد محمد علي حسن',
     });
     expect(bad.status).toBe(400);
     const b = await createBooking(resources.doctor.id, {
-      date: '2027-04-14', startTime: '18:00', patientName: 'أحمد محمد علي حسن',
+      date: '2027-04-14',
+      startTime: '18:00',
+      patientName: 'أحمد محمد علي حسن',
     });
     const total = Number(b.totalPrice);
     expect(total).toBe(200);
@@ -348,7 +438,11 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     // مسار الحجز للقاعة بيستخدم عربون المورد، وعربون التاجر هنا
     // مجرد استيفاء لقاعدة السياسة الموحّدة.
     await setPolicy('hall', hallOwner, 'split_online', 3000, ['instapay']);
-    const b = await createBooking(resources.hall.id, { date: '2027-04-15', startTime: '12:00', hoursCount: 1 });
+    const b = await createBooking(resources.hall.id, {
+      date: '2027-04-15',
+      startTime: '12:00',
+      hoursCount: 1,
+    });
     const total = Number(b.totalPrice);
     const deposit = Number(b.depositAmount);
     expect(total).toBeGreaterThan(0);
@@ -378,7 +472,11 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   });
 
   it('P6 — table (regression): total IS the deposit (50); full receipt -> paid', async () => {
-    const b = await createBooking(resources.table.id, { date: '2027-04-16', startTime: '12:00', hoursCount: 1 });
+    const b = await createBooking(resources.table.id, {
+      date: '2027-04-16',
+      startTime: '12:00',
+      hoursCount: 1,
+    });
     const total = Number(b.totalPrice);
     expect(total).toBe(50);
     const full = await submitReceipt(b.id, 'VP-P6-FULL', total);
@@ -391,46 +489,96 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
 
   it('P7 — policy-save validation: bad policies 400; owner changing policy 403', async () => {
     // تقسيم بلا طريقة رقمية (كاش بس) -> 400.
-    const noDirect = await req('PATCH', `/vendors/${vendorIds.field}/payment-details`, fieldOwner, {
-      paymentDetails: SEED_DETAILS.field, enabledPaymentMethods: ['cash_on_delivery'],
-      paymentMode: 'split_online', depositAmount: 50,
-    });
+    const noDirect = await req(
+      'PATCH',
+      `/vendors/${vendorIds.field}/payment-details`,
+      fieldOwner,
+      {
+        paymentDetails: SEED_DETAILS.field,
+        enabledPaymentMethods: ['cash_on_delivery'],
+        paymentMode: 'split_online',
+        depositAmount: 50,
+      },
+    );
     expect(noDirect.status).toBe(400);
     // كله-كاش بلا كاش مفعّل -> 400.
-    const noCash = await req('PATCH', `/vendors/${vendorIds.field}/payment-details`, fieldOwner, {
-      paymentDetails: SEED_DETAILS.field, enabledPaymentMethods: ['instapay'],
-      paymentMode: 'cash_full', depositAmount: null,
-    });
+    const noCash = await req(
+      'PATCH',
+      `/vendors/${vendorIds.field}/payment-details`,
+      fieldOwner,
+      {
+        paymentDetails: SEED_DETAILS.field,
+        enabledPaymentMethods: ['instapay'],
+        paymentMode: 'cash_full',
+        depositAmount: null,
+      },
+    );
     expect(noCash.status).toBe(400);
     // عربون أقل من 10 -> 400.
-    const smallDep = await req('PATCH', `/vendors/${vendorIds.field}/payment-details`, fieldOwner, {
-      paymentDetails: SEED_DETAILS.field, enabledPaymentMethods: ['instapay'],
-      paymentMode: 'split_cash', depositAmount: 5,
-    });
+    const smallDep = await req(
+      'PATCH',
+      `/vendors/${vendorIds.field}/payment-details`,
+      fieldOwner,
+      {
+        paymentDetails: SEED_DETAILS.field,
+        enabledPaymentMethods: ['instapay'],
+        paymentMode: 'split_cash',
+        depositAmount: 5,
+      },
+    );
     expect(smallDep.status).toBe(400);
     // وضع غير معروف -> 400.
-    const badMode = await req('PATCH', `/vendors/${vendorIds.field}/payment-details`, fieldOwner, {
-      paymentDetails: SEED_DETAILS.field, enabledPaymentMethods: ['instapay'],
-      paymentMode: 'half_now', depositAmount: null,
-    });
+    const badMode = await req(
+      'PATCH',
+      `/vendors/${vendorIds.field}/payment-details`,
+      fieldOwner,
+      {
+        paymentDetails: SEED_DETAILS.field,
+        enabledPaymentMethods: ['instapay'],
+        paymentMode: 'half_now',
+        depositAmount: null,
+      },
+    );
     expect(badMode.status).toBe(400);
     // المالك مبيغيرش سياسة التاجر -> 403 (القرار للتاجر).
-    const ownerChange = await req('PATCH', `/vendors/${vendorIds.field}/payment-details`, owner, {
-      paymentDetails: SEED_DETAILS.field, enabledPaymentMethods: ['instapay'],
-      paymentMode: 'cash_full', depositAmount: null,
-    });
+    const ownerChange = await req(
+      'PATCH',
+      `/vendors/${vendorIds.field}/payment-details`,
+      owner,
+      {
+        paymentDetails: SEED_DETAILS.field,
+        enabledPaymentMethods: ['instapay'],
+        paymentMode: 'cash_full',
+        depositAmount: null,
+      },
+    );
     expect(ownerChange.status).toBe(403);
   });
 
   it('P8 — report splits reconcile over the split lines created here', async () => {
-    const rep = await req('GET', '/finance/report?from=2026-01-01&to=2027-12-31', owner);
+    const rep = await req(
+      'GET',
+      '/finance/report?from=2026-01-01&to=2027-12-31',
+      owner,
+    );
     expect(rep.status).toBe(200);
-    const mine = (rep.body.lines as any[]).filter((l) => l.kind === 'booking' && createdNos.includes(l.no));
+    const mine = (rep.body.lines as any[]).filter(
+      (l) => l.kind === 'booking' && createdNos.includes(l.no),
+    );
     expect(mine.length).toBeGreaterThanOrEqual(5);
-    let paid = 0, paidOnline = 0, paidCash = 0, hold = 0, holdOnline = 0, holdCash = 0;
+    let paid = 0,
+      paidOnline = 0,
+      paidCash = 0,
+      hold = 0,
+      holdOnline = 0,
+      holdCash = 0;
     for (const l of mine) {
-      expect(Number(l.paid)).toBe(Number(l.paidOnline ?? 0) + Number(l.paidCash ?? 0));
-      expect(Number(l.hold)).toBe(Number(l.holdOnline ?? 0) + Number(l.holdCash ?? 0));
+      expect(Number(l.paid)).toBe(
+        Number(l.paidOnline ?? 0) + Number(l.paidCash ?? 0),
+      );
+      expect(Number(l.hold)).toBe(
+        Number(l.holdOnline ?? 0) + Number(l.holdCash ?? 0),
+      );
       paid += Number(l.paid);
       paidOnline += Number(l.paidOnline ?? 0);
       paidCash += Number(l.paidCash ?? 0);

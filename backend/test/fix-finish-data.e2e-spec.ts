@@ -23,7 +23,12 @@ async function getAuth(path: string, token: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -38,7 +43,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -50,7 +56,8 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -58,19 +65,27 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -80,7 +95,9 @@ const vendorToken = () => seedLogin('01000000001', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -89,10 +106,17 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, deliveryType: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  deliveryType: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType, paymentMethod: 'cash_on_delivery',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType,
+    paymentMethod: 'cash_on_delivery',
     ...(deliveryType === 'delivery' ? { place: 'ديرب نجم' } : {}),
   });
   expect([200, 201]).toContain(status);
@@ -119,16 +143,27 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     const admin = await ownerToken();
     const planName = `باقة اختبار DATA ${Date.now()}`;
     const created = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: planName, priceMonthly: 150,
+      nameAr: planName,
+      priceMonthly: 150,
     });
     expect([200, 201]).toContain(created.status);
     expect(created.body.id).toBeTruthy();
     const planId = created.body.id as string;
     // Unknown UUID vendor — the old code created the row (201).
-    const ghost = await req('POST', '/subscriptions/vendor/11111111-2222-3333-4444-555555555555', admin, { planId });
+    const ghost = await req(
+      'POST',
+      '/subscriptions/vendor/11111111-2222-3333-4444-555555555555',
+      admin,
+      { planId },
+    );
     expect(ghost.status).toBe(404);
     // Non-UUID vendor id — also 404, never a row.
-    const junk = await req('POST', '/subscriptions/vendor/not-a-vendor', admin, { planId });
+    const junk = await req(
+      'POST',
+      '/subscriptions/vendor/not-a-vendor',
+      admin,
+      { planId },
+    );
     expect(junk.status).toBe(404);
     // And the plan list still holds exactly the one plan just created
     // under that name (no orphan subscription was smuggled in).
@@ -144,35 +179,50 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     const stamp = Date.now();
     const nameA = `باقة اختبار مكررة ${stamp}`;
     const first = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: nameA, priceMonthly: 300,
+      nameAr: nameA,
+      priceMonthly: 300,
     });
     expect([200, 201]).toContain(first.status);
     expect(first.body.id).toBeTruthy();
     // Same name, different price — the live duplicate (0/300/500).
     const dupPrice = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: nameA, priceMonthly: 500,
+      nameAr: nameA,
+      priceMonthly: 500,
     });
     expect(dupPrice.status).toBe(409);
     // Same name, same price — also a duplicate, not a second row.
     const dupSame = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: nameA, priceMonthly: 300,
+      nameAr: nameA,
+      priceMonthly: 300,
     });
     expect(dupSame.status).toBe(409);
     // Same name with different casing/whitespace — still a duplicate.
     const dupCase = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: `  ${nameA}  `, priceMonthly: 0,
+      nameAr: `  ${nameA}  `,
+      priceMonthly: 0,
     });
     expect(dupCase.status).toBe(409);
     // A second, distinctly-named plan, then rename it onto the first.
     const nameB = `باقة اختبار أخرى ${stamp}`;
     const second = await req('POST', '/subscriptions/plans', admin, {
-      nameAr: nameB, priceMonthly: 200,
+      nameAr: nameB,
+      priceMonthly: 200,
     });
     expect([200, 201]).toContain(second.status);
-    const rename = await req('PATCH', `/subscriptions/plans/${second.body.id}`, admin, { nameAr: nameA });
+    const rename = await req(
+      'PATCH',
+      `/subscriptions/plans/${second.body.id}`,
+      admin,
+      { nameAr: nameA },
+    );
     expect(rename.status).toBe(409);
     // Renaming a plan onto its OWN name is fine (self-exclusion).
-    const selfRename = await req('PATCH', `/subscriptions/plans/${first.body.id}`, admin, { nameAr: nameA });
+    const selfRename = await req(
+      'PATCH',
+      `/subscriptions/plans/${first.body.id}`,
+      admin,
+      { nameAr: nameA },
+    );
     expect([200, 201]).toContain(selfRename.status);
   }, 30000);
 
@@ -183,7 +233,9 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     // The MAIN seed's field vendor (not the demo seed's «ملعب تجريبي»,
     // which only exists after POST /admin/seed-demo): «ملعب النجوم
     // الخماسي», 150/hr, working hours 09:00–23:00, Vodafone wallet set.
-    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('ملعب النجوم'));
+    const vendor = (vendors.body as any[]).find((v) =>
+      (v.nameAr as string).includes('ملعب النجوم'),
+    );
     expect(vendor).toBeTruthy();
     const resources = await get(`/resources?vendorId=${vendor.id}`);
     expect(resources.status).toBe(200);
@@ -192,15 +244,22 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     // 14:00 tomorrow: the seed's own bookings are dated today, so
     // tomorrow is free; working hours are 09:00–23:00.
     const created = await req('POST', '/bookings', customer.token, {
-      resourceId: resource.id, date: tomorrowStr(), startTime: '14:00',
-      hoursCount: 1, paymentMethod: 'vodafone_cash',
+      resourceId: resource.id,
+      date: tomorrowStr(),
+      startTime: '14:00',
+      hoursCount: 1,
+      paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(created.status);
     expect(created.body.id).toBeTruthy();
     expect(created.body.bookingNumber).toBeTruthy();
     // The row itself carries its vendor now — no null-vendorId orphan.
     expect(created.body.vendorId).toBe(vendor.id);
-    const read = await req('GET', `/bookings/${created.body.id}`, customer.token);
+    const read = await req(
+      'GET',
+      `/bookings/${created.body.id}`,
+      customer.token,
+    );
     expect(read.status).toBe(200);
     expect(read.body.vendorId).toBe(vendor.id);
   }, 30000);
@@ -208,7 +267,12 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
   it('amounts: presentOrder carries payableTotal = total + cash fee and itemsAmount = subtotal', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'delivery');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'delivery',
+    );
     // Zone fee inside Diarb Negm is 15; the order is a delivery order.
     expect(Number(order.cashOnDeliveryFee ?? order.deliveryFee)).toBe(15);
     expect(Number(order.total)).toBeGreaterThan(0);
@@ -219,7 +283,9 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     expect(Number(order.itemsAmount)).toBe(Number(order.subtotal));
     expect(Number(order.discount)).toBe(0);
     const vTok = await vendorToken();
-    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(conf.status);
     const admin = await ownerToken();
     const tasks = await poolTasks(admin);
@@ -239,12 +305,21 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     const admin = await ownerToken();
     // A pickup order creates no task at all (F17) — and no legacy
     // pickup row may leak into the pool either.
-    const pickup = await makeOrder(customer.token, vendor.id, product.id, 'pickup');
+    const pickup = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'pickup',
+    );
     expect(Number(pickup.cashOnDeliveryFee ?? pickup.deliveryFee)).toBe(0);
-    const conf = await req('PATCH', `/orders/${pickup.id}/status`, vTok, { status: 'confirmed' });
+    const conf = await req('PATCH', `/orders/${pickup.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(conf.status);
     const tasks = await poolTasks(admin);
-    expect(tasks.filter((t) => t.orderNumber === pickup.orderNumber).length).toBe(0);
+    expect(
+      tasks.filter((t) => t.orderNumber === pickup.orderNumber).length,
+    ).toBe(0);
     expect(tasks.every((t) => t.isPickup !== true)).toBe(true);
     expect(tasks.every((t) => t.deliveryType !== 'pickup')).toBe(true);
   }, 30000);

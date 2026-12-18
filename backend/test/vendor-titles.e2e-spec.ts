@@ -8,10 +8,18 @@
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const body = await res.json().catch(() => ({}));
@@ -24,7 +32,9 @@ async function reqText(method: string, path: string, token?: string) {
   });
   return { status: res.status, text: await res.text() };
 }
-async function get(path: string, token?: string) { return req('GET', path, token); }
+async function get(path: string, token?: string) {
+  return req('GET', path, token);
+}
 
 function ownerPassword(): string {
   const pw = process.env.OWNER_PASSWORD;
@@ -37,12 +47,18 @@ function seedPassword(): string {
   return pw;
 }
 async function ownerToken(): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: ownerPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: ownerPassword(),
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
 async function loginAs(phone: string, pw?: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: pw ?? seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: pw ?? seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
@@ -51,13 +67,23 @@ let phoneSeq = 0;
 async function freshCustomer(gender?: string) {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const payload: Record<string, unknown> = {
-    phone, password: 'TestPass2026!', fullName: 'لقب اختبار عميل أول',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'لقب اختبار عميل أول',
   };
   if (gender !== undefined) payload.gender = gender;
-  const { status, body } = await req('POST', '/auth/register', undefined, payload);
+  const { status, body } = await req(
+    'POST',
+    '/auth/register',
+    undefined,
+    payload,
+  );
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { phone, id: body.id as string, token: v.body.token as string };
@@ -98,9 +124,12 @@ describe('vendor titles: gender field', () => {
   });
 
   it('register rejects an invalid gender; register without gender stays unknown (no inference)', async () => {
-    const phone = `010${String(Date.now()).slice(-8, -1)}${(phoneSeq++ % 10)}`;
+    const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
     const bad = await req('POST', '/auth/register', undefined, {
-      phone, password: 'TestPass2026!', fullName: 'لقب اختبار عميل ثان', gender: 'ذكر',
+      phone,
+      password: 'TestPass2026!',
+      fullName: 'لقب اختبار عميل ثان',
+      gender: 'ذكر',
     });
     expect(bad.status).toBe(400);
     const c = await freshCustomer();
@@ -111,12 +140,18 @@ describe('vendor titles: gender field', () => {
   it('owner sets gender via PATCH /admin/users/:id; a non-owner gets 403; invalid 400', async () => {
     const owner = await ownerToken();
     const c = await freshCustomer();
-    const upd = await req('PATCH', `/admin/users/${c.id}`, owner, { gender: 'female' });
+    const upd = await req('PATCH', `/admin/users/${c.id}`, owner, {
+      gender: 'female',
+    });
     expect([200, 201]).toContain(upd.status);
     expect(upd.body.gender).toBe('female');
-    const bad = await req('PATCH', `/admin/users/${c.id}`, owner, { gender: 'unknown' });
+    const bad = await req('PATCH', `/admin/users/${c.id}`, owner, {
+      gender: 'unknown',
+    });
     expect(bad.status).toBe(400);
-    const forbidden = await req('PATCH', `/admin/users/${c.id}`, c.token, { gender: 'male' });
+    const forbidden = await req('PATCH', `/admin/users/${c.id}`, c.token, {
+      gender: 'male',
+    });
     expect([401, 403]).toContain(forbidden.status);
     // The directory list carries gender (the frontend's join source).
     const list = await get('/admin/users', owner);
@@ -153,7 +188,10 @@ describe('vendor titles: server-computed ownerTitle', () => {
     const owners = new Map<string, string>();
     owners.set(restaurant.ownerId, 'male');
     owners.set(education.ownerId, 'male');
-    if (doctors.ownerId !== restaurant.ownerId && doctors.ownerId !== education.ownerId) {
+    if (
+      doctors.ownerId !== restaurant.ownerId &&
+      doctors.ownerId !== education.ownerId
+    ) {
       owners.set(doctors.ownerId, 'female');
     } else {
       owners.set(doctors.ownerId, 'male');
@@ -168,7 +206,9 @@ describe('vendor titles: server-computed ownerTitle', () => {
     const edu = await get(`/vendors/${education.id}`);
     expect(edu.body.ownerTitle).toBe('أستاذ');
     const doc = await get(`/vendors/${doctors.id}`);
-    expect(doc.body.ownerTitle).toBe(docGender === 'female' ? 'دكتورة' : 'دكتور');
+    expect(doc.body.ownerTitle).toBe(
+      docGender === 'female' ? 'دكتورة' : 'دكتور',
+    );
     // The list read carries the same titles.
     const list = await get('/vendors');
     const listRest = (list.body as any[]).find((v) => v.id === restaurant.id);
@@ -183,7 +223,11 @@ describe('vendor titles: server-computed ownerTitle', () => {
     for (const row of rep.body.rows as any[]) {
       expect('ownerTitle' in row).toBe(true);
     }
-    const csv = await reqText('GET', '/admin/reports/bookings-counts.csv', owner);
+    const csv = await reqText(
+      'GET',
+      '/admin/reports/bookings-counts.csv',
+      owner,
+    );
     expect(csv.status).toBe(200);
     const lines = csv.text.split('\n').filter((l) => l.trim().length);
     const detail = lines.find((l) => l.startsWith('اللقب'));
@@ -207,11 +251,15 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     // methods (or no products) and the vodafone_cash order below 400s.
     // The fixture always carries products + a Vodafone wallet.
     const allVendors = await get('/vendors');
-    const restaurant = (allVendors.body as any[]).find((v) => v.nameAr === 'مطعم الشيف — ديرب نجم')
-      ?? bySlug.get('restaurants');
+    const restaurant =
+      (allVendors.body as any[]).find(
+        (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+      ) ?? bySlug.get('restaurants');
     expect(restaurant).toBeTruthy();
     // Restaurant owner male -> «التاجر».
-    await req('PATCH', `/admin/users/${restaurant.ownerId}`, owner, { gender: 'male' });
+    await req('PATCH', `/admin/users/${restaurant.ownerId}`, owner, {
+      gender: 'male',
+    });
     const prods = await get(`/vendors/${restaurant.id}/products`);
     expect(prods.status).toBe(200);
     const meal = (prods.body as any[])[0];
@@ -219,8 +267,11 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     // Female customer places an order.
     const cust = await freshCustomer('female');
     const o = await req('POST', '/orders', cust.token, {
-      vendorId: restaurant.id, items: [{ productId: meal.id, quantity: 1 }],
-      paymentMethod: 'vodafone_cash', place: 'داخل مدينة ديرب نجم', deliveryType: 'delivery',
+      vendorId: restaurant.id,
+      items: [{ productId: meal.id, quantity: 1 }],
+      paymentMethod: 'vodafone_cash',
+      place: 'داخل مدينة ديرب نجم',
+      deliveryType: 'delivery',
     });
     expect(o.status).toBe(201);
     const order = o.body as any;
@@ -228,7 +279,9 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     expect(order.customerTitle.startsWith('السيدة ')).toBe(true);
     // Vendor bell: «طلب جديد من «السيدة …»».
     const users = await get('/admin/users', owner);
-    const vOwner = (users.body as any[]).find((u) => u.id === restaurant.ownerId);
+    const vOwner = (users.body as any[]).find(
+      (u) => u.id === restaurant.ownerId,
+    );
     expect(vOwner).toBeTruthy();
     let vTok: string;
     try {
@@ -239,7 +292,9 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     const vbell = await get('/notifications?limit=100', vTok);
     expect(vbell.status).toBe(200);
     const newOrder = (vbell.body as any[]).find(
-      (n) => n.type === 'order' && String(n.bodyAr || '').includes(order.orderNumber),
+      (n) =>
+        n.type === 'order' &&
+        String(n.bodyAr || '').includes(order.orderNumber),
     );
     expect(newOrder).toBeTruthy();
     expect(String(newOrder.bodyAr)).toContain('السيدة');
@@ -247,15 +302,24 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     // Customer submits a receipt; vendor confirms -> customer bell
     // carries «التاجر «…» استلم مبلغ الطلب».
     const r = await req('POST', `/orders/${order.id}/receipt`, cust.token, {
-      method: 'vodafone_cash', receiptNumber: `VT-${Date.now()}`, amount: order.total,
+      method: 'vodafone_cash',
+      receiptNumber: `VT-${Date.now()}`,
+      amount: order.total,
     });
     expect([200, 201]).toContain(r.status);
-    const c = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok, {});
+    const c = await req(
+      'POST',
+      `/orders/${order.id}/confirm-receipt`,
+      vTok,
+      {},
+    );
     expect([200, 201]).toContain(c.status);
     const cbell = await get('/notifications?limit=100', cust.token);
     expect(cbell.status).toBe(200);
     const confirmed = (cbell.body as any[]).find(
-      (n) => String(n.bodyAr || '').includes('استلم مبلغ الطلب') && String(n.bodyAr || '').includes(order.orderNumber),
+      (n) =>
+        String(n.bodyAr || '').includes('استلم مبلغ الطلب') &&
+        String(n.bodyAr || '').includes(order.orderNumber),
     );
     expect(confirmed).toBeTruthy();
     expect(String(confirmed.bodyAr)).toContain('التاجر');

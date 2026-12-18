@@ -10,7 +10,9 @@ jest.setTimeout(60000);
 describe('team09-r1 — product price comparison (mobiles/fashion/…)', () => {
   it('compare returns seeded same-name products cheapest-first, never 500', async () => {
     const res = await fetch(
-      BASE + '/products/compare?nameAr=' + encodeURIComponent('سماعات بلوتوث لاسلكية'),
+      BASE +
+        '/products/compare?nameAr=' +
+        encodeURIComponent('سماعات بلوتوث لاسلكية'),
     );
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -27,7 +29,9 @@ describe('team09-r1 — product price comparison (mobiles/fashion/…)', () => {
 
   it('compare with no match is 200 [] and empty name is 400, not 500', async () => {
     const none = await fetch(
-      BASE + '/products/compare?nameAr=' + encodeURIComponent('منتج-غير-موجود-أبدًا-ت09'),
+      BASE +
+        '/products/compare?nameAr=' +
+        encodeURIComponent('منتج-غير-موجود-أبدًا-ت09'),
     );
     expect(none.status).toBe(200);
     expect(await none.json()).toEqual([]);

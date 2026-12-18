@@ -10,7 +10,12 @@
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -32,12 +37,20 @@ async function login(phone: string, password?: string) {
   return r.body.token as string;
 }
 const ownerToken = () => login('01000000000', process.env.OWNER_PASSWORD);
-const seedToken = (phone: string) => login(phone, process.env.SEED_DEFAULT_PASSWORD);
+const seedToken = (phone: string) =>
+  login(phone, process.env.SEED_DEFAULT_PASSWORD);
 async function freshCustomer(name: string) {
   const phone = freshPhone();
-  const r = await req('POST', '/auth/register', undefined, { phone, password: PW, fullName: name });
+  const r = await req('POST', '/auth/register', undefined, {
+    phone,
+    password: PW,
+    fullName: name,
+  });
   expect(r.status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: r.body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: r.body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: r.body.id as string, phone, token: v.body.token as string };
 }
@@ -56,26 +69,44 @@ describe('sec-phase4: negative authorization every role', () => {
     // Employee with no granted permissions.
     const phone = freshPhone();
     const created = await req('POST', '/admin/employees/with-user', owner, {
-      phone, fullName: 'موظف فحص أمني مرحلة', jobTitle: 'موظف',
+      phone,
+      fullName: 'موظف فحص أمني مرحلة',
+      jobTitle: 'موظف',
     });
     expect(created.status).toBe(201);
     const temp = created.body.tempPassword as string;
     const t1 = await login(phone, temp);
     expect([200, 201]).toContain(
-      (await req('POST', '/auth/change-password', t1, { currentPassword: temp, newPassword: PW })).status);
+      (
+        await req('POST', '/auth/change-password', t1, {
+          currentPassword: temp,
+          newPassword: PW,
+        })
+      ).status,
+    );
     roles.employee = await login(phone, PW);
     // Delivery-company owner (transport vendor, owner-approved).
     const comp = await freshCustomer('صاحب شركة فحص أمني مرحلة');
     const cats = await req('GET', '/categories', owner);
-    const transport = (cats.body as any[]).find((c) => c.slug === 'transport').id;
+    const transport = (cats.body as any[]).find(
+      (c) => c.slug === 'transport',
+    ).id;
     const join = await req('POST', '/vendors', comp.token, {
-      nameAr: `شركة توصيل فحص أمني ${Date.now()}`, categoryId: transport,
-      phone: comp.phone, city: 'ديرب نجم', area: 'وسط البلد', lat: 30.75, lng: 31.45,
+      nameAr: `شركة توصيل فحص أمني ${Date.now()}`,
+      categoryId: transport,
+      phone: comp.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.75,
+      lng: 31.45,
     });
     expect([200, 201]).toContain(join.status);
     companyVendorId = join.body.id;
     const ap = await req('POST', `/vendors/${companyVendorId}/approve`, owner, {
-      categoryId: transport, revenueModel: 'subscription', amountMonthly: 300, commissionPercent: 0,
+      categoryId: transport,
+      revenueModel: 'subscription',
+      amountMonthly: 300,
+      commissionPercent: 0,
     });
     expect([200, 201]).toContain(ap.status);
     roles['delivery-company'] = comp.token;
@@ -83,16 +114,29 @@ describe('sec-phase4: negative authorization every role', () => {
 
   it('owner/admin surfaces refuse every non-owner role', async () => {
     const surfaces: Array<[string, string]> = [
-      ['GET', '/admin/users'], ['GET', '/admin/roles'], ['GET', '/admin/audit-log'],
-      ['GET', '/admin/backups'], ['POST', '/admin/backups'], ['POST', '/admin/reset'],
-      ['GET', '/admin/hosting/status'], ['GET', '/admin/whatsapp/status'],
-      ['GET', '/admin/delivery-companies'], ['GET', '/subscriptions/owner-wallet'],
-      ['GET', '/tickets/kpis'], ['GET', '/finance/costs'], ['GET', '/finance/export/costs.csv'],
+      ['GET', '/admin/users'],
+      ['GET', '/admin/roles'],
+      ['GET', '/admin/audit-log'],
+      ['GET', '/admin/backups'],
+      ['POST', '/admin/backups'],
+      ['POST', '/admin/reset'],
+      ['GET', '/admin/hosting/status'],
+      ['GET', '/admin/whatsapp/status'],
+      ['GET', '/admin/delivery-companies'],
+      ['GET', '/subscriptions/owner-wallet'],
+      ['GET', '/tickets/kpis'],
+      ['GET', '/finance/costs'],
+      ['GET', '/finance/export/costs.csv'],
     ];
     for (const [method, path] of surfaces) {
       for (const [role, token] of Object.entries(roles)) {
         if (role === 'owner') continue;
-        const r = await req(method, path, token, method === 'POST' ? {} : undefined);
+        const r = await req(
+          method,
+          path,
+          token,
+          method === 'POST' ? {} : undefined,
+        );
         expect([401, 403]).toContain(r.status);
       }
     }
@@ -101,15 +145,28 @@ describe('sec-phase4: negative authorization every role', () => {
   it('other vendor/company panels refuse customer, courier, employee', async () => {
     for (const role of ['customer', 'courier', 'employee']) {
       expect([400, 401, 403]).toContain(
-        (await req('GET', `/vendors/${companyVendorId}/delivery-company`, roles[role])).status);
+        (
+          await req(
+            'GET',
+            `/vendors/${companyVendorId}/delivery-company`,
+            roles[role],
+          )
+        ).status,
+      );
       expect([400, 401, 403, 404]).toContain(
-        (await req('GET', `/vendors/${companyVendorId}/team`, roles[role])).status);
+        (await req('GET', `/vendors/${companyVendorId}/team`, roles[role]))
+          .status,
+      );
     }
   });
 
   it('finance report/ledger scope cannot be widened by query params', async () => {
     for (const role of ['customer', 'employee']) {
-      const r = await req('GET', '/finance/report?scope=all&person=all', roles[role]);
+      const r = await req(
+        'GET',
+        '/finance/report?scope=all&person=all',
+        roles[role],
+      );
       expect(r.status).toBe(200);
       expect(r.body.scope).toBe('customer');
       expect(r.body.byVendor).toEqual([]);
@@ -119,44 +176,76 @@ describe('sec-phase4: negative authorization every role', () => {
   it('push: SSRF endpoints rejected, steal refused, cap holds under concurrency', async () => {
     const keys = { p256dh: 'A'.repeat(40), auth: 'B'.repeat(24) };
     for (const endpoint of [
-      'https://169.254.169.254/latest', 'https://localhost/x',
-      'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.com/x',
-      'https://user:pass@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x',
+      'https://169.254.169.254/latest',
+      'https://localhost/x',
+      'http://fcm.googleapis.com/x',
+      'https://fcm.googleapis.com.evil.com/x',
+      'https://user:pass@fcm.googleapis.com/x',
+      'https://fcm.googleapis.com:8443/x',
     ]) {
-      expect((await req('POST', '/push/subscriptions', roles.customer, { endpoint, keys })).status).toBe(400);
+      expect(
+        (
+          await req('POST', '/push/subscriptions', roles.customer, {
+            endpoint,
+            keys,
+          })
+        ).status,
+      ).toBe(400);
     }
     const ep = `https://fcm.googleapis.com/fcm/send/sec4-${Date.now()}`;
     expect([200, 201]).toContain(
-      (await req('POST', '/push/subscriptions', roles.customer, { endpoint: ep, keys })).status);
+      (
+        await req('POST', '/push/subscriptions', roles.customer, {
+          endpoint: ep,
+          keys,
+        })
+      ).status,
+    );
     const thief = await freshCustomer('سارق اشتراك فحص أمني');
-    expect((await req('POST', '/push/subscriptions', thief.token, {
-      endpoint: ep, keys: { p256dh: 'C'.repeat(40), auth: 'D'.repeat(24) },
-    })).status).toBe(403);
+    expect(
+      (
+        await req('POST', '/push/subscriptions', thief.token, {
+          endpoint: ep,
+          keys: { p256dh: 'C'.repeat(40), auth: 'D'.repeat(24) },
+        })
+      ).status,
+    ).toBe(403);
     // Cap race: 20 concurrent distinct endpoints, at most 10 land.
     const racer = await freshCustomer('متسابق اشتراكات فحص أمني');
-    await Promise.all(Array.from({ length: 20 }, (_, i) =>
-      req('POST', '/push/subscriptions', racer.token, {
-        endpoint: `https://fcm.googleapis.com/fcm/send/sec4cap-${Date.now()}-${i}`, keys,
-      })));
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        req('POST', '/push/subscriptions', racer.token, {
+          endpoint: `https://fcm.googleapis.com/fcm/send/sec4cap-${Date.now()}-${i}`,
+          keys,
+        }),
+      ),
+    );
     const mine = await req('GET', '/push/subscriptions', racer.token);
     expect(mine.status).toBe(200);
     expect((mine.body as any[]).length).toBeLessThanOrEqual(10);
   });
 
   it('private-photo signer, forged JWT and mass-assignment fail closed', async () => {
-    const forged = `/uploads/private/receipt/${'0'.repeat(8)}-0000-4000-8000-000000000000/x.jpg`
-      + `?b=photos-private&exp=9999999999999&sig=${'0'.repeat(64)}`;
+    const forged =
+      `/uploads/private/receipt/${'0'.repeat(8)}-0000-4000-8000-000000000000/x.jpg` +
+      `?b=photos-private&exp=9999999999999&sig=${'0'.repeat(64)}`;
     expect([403, 404]).toContain((await req('GET', forged)).status);
     expect((await req('GET', '/admin/users', 'aaa.bbb.ccc')).status).toBe(401);
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
-      phone, password: PW, fullName: 'فحص تعيين جماعي أمني', role: 'admin', isAdmin: true,
+      phone,
+      password: PW,
+      fullName: 'فحص تعيين جماعي أمني',
+      role: 'admin',
+      isAdmin: true,
     });
     expect(r.status).toBe(201);
     expect(r.body.role).not.toBe('admin');
     await req('PATCH', '/auth/me', roles.customer, { role: 'admin' });
     const me = await req('GET', '/auth/me', roles.customer);
     expect(me.body.role).not.toBe('admin');
-    expect([401, 403]).toContain((await req('GET', '/admin/users', roles.customer)).status);
+    expect([401, 403]).toContain(
+      (await req('GET', '/admin/users', roles.customer)).status,
+    );
   });
 });

@@ -30,7 +30,12 @@ jest.setTimeout(120000);
 //   npx jest --config ./test/jest-e2e.json test/finish-notifs.e2e-spec.ts
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -52,7 +57,8 @@ async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
   if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword,
+    phone: '01000000000',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
@@ -64,7 +70,10 @@ function seedPassword(): string {
   return pw;
 }
 async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -78,12 +87,17 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Notif test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'Notif test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string };
@@ -92,7 +106,9 @@ async function freshCustomer() {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -100,20 +116,35 @@ async function seededRestaurant() {
   expect(product).toBeTruthy();
   return { vendor, product };
 }
-async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  method: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: method,
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   return body;
 }
-async function makePaidOrder(customer: string, vTok: string, vendorId: string, productId: string) {
+async function makePaidOrder(
+  customer: string,
+  vTok: string,
+  vendorId: string,
+  productId: string,
+) {
   const order = await makeOrder(customer, vendorId, productId, 'instapay');
   const rn = `NF-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
-    method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+    method: 'instapay',
+    receiptNumber: rn,
+    amount: Number(order.onlinePayableTotal),
   });
   expect([200, 201]).toContain(sub.status);
   const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
@@ -127,10 +158,25 @@ async function makeFieldBooking(customer: string) {
   const field = (resources.body as any[])[0];
   expect(field).toBeTruthy();
   const days = 100 + Math.floor(Math.random() * 50);
-  const date = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-  const startTime = ['10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00'][Math.floor(Math.random() * 8)];
+  const date = new Date(Date.now() + days * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const startTime = [
+    '10:00',
+    '11:00',
+    '12:00',
+    '13:00',
+    '14:00',
+    '15:00',
+    '16:00',
+    '17:00',
+  ][Math.floor(Math.random() * 8)];
   const { status, body } = await req('POST', '/bookings', customer, {
-    resourceId: field.id, date, startTime, hoursCount: 1, paymentMethod: 'vodafone_cash',
+    resourceId: field.id,
+    date,
+    startTime,
+    hoursCount: 1,
+    paymentMethod: 'vodafone_cash',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
@@ -150,7 +196,12 @@ describe('Finish-line — notifications audit', () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await customerToken();
     const vTok = await vendorToken();
-    const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
+    const order = await makeOrder(
+      customer,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
     const cbell = await bell(customer);
     const created = findNote(cbell, 'orderId', order.id, 'تم استلام طلبك');
     expect(created).toBeTruthy();
@@ -175,19 +226,43 @@ describe('Finish-line — notifications audit', () => {
     const customer = await customerToken();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
-    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    const order = await makeOrder(
+      customer,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
+    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(acc.status);
-    const del = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'delivered' });
+    const del = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'delivered',
+    });
     expect([200, 201]).toContain(del.status);
     expect(del.body.status).toBe('delivered');
-    const cnote = findNote(await bell(customer), 'orderId', order.id, 'تم توصيل طلبك');
+    const cnote = findNote(
+      await bell(customer),
+      'orderId',
+      order.id,
+      'تم توصيل طلبك',
+    );
     expect(cnote).toBeTruthy();
     expect(cnote.data.senderName).toBe(vendor.nameAr);
-    const anote = findNote(await bell(admin), 'orderId', order.id, 'تم توصيل طلب');
+    const anote = findNote(
+      await bell(admin),
+      'orderId',
+      order.id,
+      'تم توصيل طلب',
+    );
     expect(anote).toBeTruthy();
     // The vendor marked it himself — no second bell for the same event.
-    const vnote = findNote(await bell(vTok), 'orderId', order.id, 'تم توصيل الطلب');
+    const vnote = findNote(
+      await bell(vTok),
+      'orderId',
+      order.id,
+      'تم توصيل الطلب',
+    );
     expect(vnote).toBeUndefined();
   });
 
@@ -197,10 +272,18 @@ describe('Finish-line — notifications audit', () => {
     const vTok = await vendorToken();
     const admin = await ownerToken();
     const courier = await courierToken();
-    const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
+    const order = await makeOrder(
+      customer,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
     // بطاقة مهمة المندوب (§3+§5): تجهيز فوري لهذا الطلب (prepMinutes
     // 0) فالاستلام مسموح مباشرة؛ والمراحل بالترتيب ثم كود العميل.
-    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
+    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+      prepMinutes: 0,
+    });
     expect([200, 201]).toContain(acc.status);
     const pool = await req('GET', '/deliveries/pool', admin);
     expect(pool.status).toBe(200);
@@ -209,16 +292,27 @@ describe('Finish-line — notifications audit', () => {
     // Assign to the seed courier (01000000004).
     const couriers = await req('GET', '/couriers', admin);
     expect(couriers.status).toBe(200);
-    const rows = (couriers.body as any[]).length ? (couriers.body as any[]) : ((couriers.body as any).couriers ?? []);
-    const cRow = rows.find((c: any) => c.phone === '01000000004' && c.status === 'approved');
+    const rows = (couriers.body as any[]).length
+      ? (couriers.body as any[])
+      : ((couriers.body as any).couriers ?? []);
+    const cRow = rows.find(
+      (c: any) => c.phone === '01000000004' && c.status === 'approved',
+    );
     expect(cRow).toBeTruthy();
     const courierId = cRow.id as string;
-    const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, { courierId });
+    const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
+      courierId,
+    });
     expect([200, 201]).toContain(asg.status);
     const ok = await req('POST', `/deliveries/${task.id}/accept`, courier);
     expect([200, 201]).toContain(ok.status);
     // Accept: the customer hears «الطلب في طريقه إليك» FROM the courier.
-    const cAccept = findNote(await bell(customer), 'orderId', order.id, 'قَبِل مسؤول التوصيل مهمة التوصيل');
+    const cAccept = findNote(
+      await bell(customer),
+      'orderId',
+      order.id,
+      'قَبِل مسؤول التوصيل مهمة التوصيل',
+    );
     expect(cAccept).toBeTruthy();
     expect(cAccept.data.senderName).toBeTruthy();
     expect(cAccept.bodyAr).toContain('في طريقه إليك');
@@ -226,21 +320,39 @@ describe('Finish-line — notifications audit', () => {
     // code confirms it (بطاقة مهمة المندوب §5 — the courier tap alone
     // only requests the handover now).
     for (const st of ['picked_up', 'on_way']) {
-      const step = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: st });
+      const step = await req(
+        'PATCH',
+        `/deliveries/${task.id}/status`,
+        courier,
+        { status: st },
+      );
       expect([200, 201]).toContain(step.status);
     }
-    const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
+    const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, {
+      status: 'delivered',
+    });
     expect([200, 201]).toContain(del.status);
     expect(del.body.handoverPending).toBe(true);
     const mine = await req('GET', '/deliveries/my-orders', customer);
     const myD = (mine.body as any[]).find((d) => d.id === task.id);
     expect(myD?.deliveryCodeSet).toBe(true);
-    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code: String(myD.deliveryCode) });
+    const conf = await req(
+      'POST',
+      `/deliveries/${task.id}/confirm-code`,
+      customer,
+      { code: String(myD.deliveryCode) },
+    );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.status).toBe('delivered');
-    expect(findNote(await bell(customer), 'orderId', order.id, 'تم توصيل طلبك')).toBeTruthy();
-    expect(findNote(await bell(vTok), 'orderId', order.id, 'تم توصيل الطلب')).toBeTruthy();
-    expect(findNote(await bell(admin), 'orderId', order.id, 'تم توصيل طلب')).toBeTruthy();
+    expect(
+      findNote(await bell(customer), 'orderId', order.id, 'تم توصيل طلبك'),
+    ).toBeTruthy();
+    expect(
+      findNote(await bell(vTok), 'orderId', order.id, 'تم توصيل الطلب'),
+    ).toBeTruthy();
+    expect(
+      findNote(await bell(admin), 'orderId', order.id, 'تم توصيل طلب'),
+    ).toBeTruthy();
   });
 
   it('(d) order cancelled by the customer: vendor + owner hear the cancel itself, not just the refund bell', async () => {
@@ -248,15 +360,31 @@ describe('Finish-line — notifications audit', () => {
     const customer = await customerToken();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
-    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, { reason: 'غيّرت رأيي' });
+    const order = await makeOrder(
+      customer,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
+    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, {
+      reason: 'غيّرت رأيي',
+    });
     expect([200, 201]).toContain(cx.status);
     expect(cx.body.status).toBe('cancelled');
-    expect(findNote(await bell(customer), 'orderId', order.id, 'تم إلغاء الطلب')).toBeTruthy();
-    const vnote = findNote(await bell(vTok), 'orderId', order.id, 'تم إلغاء طلب');
+    expect(
+      findNote(await bell(customer), 'orderId', order.id, 'تم إلغاء الطلب'),
+    ).toBeTruthy();
+    const vnote = findNote(
+      await bell(vTok),
+      'orderId',
+      order.id,
+      'تم إلغاء طلب',
+    );
     expect(vnote).toBeTruthy();
     expect(vnote.data.senderName).toBeTruthy();
-    expect(findNote(await bell(admin), 'orderId', order.id, 'تم إلغاء طلب')).toBeTruthy();
+    expect(
+      findNote(await bell(admin), 'orderId', order.id, 'تم إلغاء طلب'),
+    ).toBeTruthy();
   });
 
   it('(e) booking cancelled by the vendor: the customer finally learns his booking is gone (+ owner)', async () => {
@@ -267,10 +395,17 @@ describe('Finish-line — notifications audit', () => {
     const cx = await req('POST', `/bookings/${booking.id}/cancel`, vTok);
     expect([200, 201]).toContain(cx.status);
     expect(cx.body.status).toBe('cancelled');
-    const cnote = findNote(await bell(customer), 'bookingId', booking.id, 'تم إلغاء الحجز');
+    const cnote = findNote(
+      await bell(customer),
+      'bookingId',
+      booking.id,
+      'تم إلغاء الحجز',
+    );
     expect(cnote).toBeTruthy();
     expect(cnote.data.senderName).toBeTruthy();
-    expect(findNote(await bell(admin), 'bookingId', booking.id, 'تم إلغاء حجز')).toBeTruthy();
+    expect(
+      findNote(await bell(admin), 'bookingId', booking.id, 'تم إلغاء حجز'),
+    ).toBeTruthy();
   });
 
   it('(f) refund rejected by the owner: the vendor hears the outcome of his own money', async () => {
@@ -279,19 +414,35 @@ describe('Finish-line — notifications audit', () => {
     const vTok = await vendorToken();
     const admin = await ownerToken();
     const order = await makePaidOrder(customer, vTok, vendor.id, product.id);
-    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, { reason: 'استرداد اختبار' });
+    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, {
+      reason: 'استرداد اختبار',
+    });
     expect([200, 201]).toContain(cx.status);
     expect(cx.body.refund?.requestNumber).toBeTruthy();
     const list = await req('GET', '/refunds?status=pending', admin);
     expect(list.status).toBe(200);
     const row = (list.body as any[]).find((r) => r.orderId === order.id);
     expect(row).toBeTruthy();
-    const rej = await req('POST', `/refunds/${row.id}/reject`, admin, { reason: 'لا ينطبق' });
+    const rej = await req('POST', `/refunds/${row.id}/reject`, admin, {
+      reason: 'لا ينطبق',
+    });
     expect([200, 201]).toContain(rej.status);
     expect(rej.body.status).toBe('rejected');
-    const vnote = findNote(await bell(vTok), 'refundRequestId', row.id, 'رُفض طلب استرداد من نشاطك');
+    const vnote = findNote(
+      await bell(vTok),
+      'refundRequestId',
+      row.id,
+      'رُفض طلب استرداد من نشاطك',
+    );
     expect(vnote).toBeTruthy();
-    expect(findNote(await bell(customer), 'refundRequestId', row.id, 'رُفض طلب الاسترداد')).toBeTruthy();
+    expect(
+      findNote(
+        await bell(customer),
+        'refundRequestId',
+        row.id,
+        'رُفض طلب الاسترداد',
+      ),
+    ).toBeTruthy();
   });
 
   it('(g) refund settled in cash: the vendor hears the approval of the proof he submitted', async () => {
@@ -300,7 +451,9 @@ describe('Finish-line — notifications audit', () => {
     const vTok = await vendorToken();
     const admin = await ownerToken();
     const order = await makePaidOrder(customer, vTok, vendor.id, product.id);
-    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, { reason: 'استرداد نقدي اختبار' });
+    const cx = await req('POST', `/orders/${order.id}/cancel`, customer, {
+      reason: 'استرداد نقدي اختبار',
+    });
     expect([200, 201]).toContain(cx.status);
     const reqId = cx.body.refund?.refundRequestId as string;
     expect(reqId).toBeTruthy();
@@ -316,8 +469,22 @@ describe('Finish-line — notifications audit', () => {
     const settle = await req('POST', `/refunds/${reqId}/approve-cash`, admin);
     expect([200, 201]).toContain(settle.status);
     expect(settle.body.status).toBe('settled_cash');
-    expect(findNote(await bell(vTok), 'refundRequestId', reqId, 'تم الاسترداد النقدي')).toBeTruthy();
-    expect(findNote(await bell(customer), 'refundRequestId', reqId, 'تم الاسترداد نقدًا')).toBeTruthy();
+    expect(
+      findNote(
+        await bell(vTok),
+        'refundRequestId',
+        reqId,
+        'تم الاسترداد النقدي',
+      ),
+    ).toBeTruthy();
+    expect(
+      findNote(
+        await bell(customer),
+        'refundRequestId',
+        reqId,
+        'تم الاسترداد نقدًا',
+      ),
+    ).toBeTruthy();
   });
 
   it('(h) direct admin refund of a paid order: the vendor hears it (his money, his cancelled order)', async () => {
@@ -333,11 +500,26 @@ describe('Finish-line — notifications audit', () => {
     const admin = await ownerToken();
     const order = await makePaidOrder(customer, vTok, vendor.id, product.id);
     const amount = Number(order.total);
-    const rf = await req('POST', `/orders/${order.id}/refund`, admin, { amount, reason: 'استرداد مباشر اختبار' });
+    const rf = await req('POST', `/orders/${order.id}/refund`, admin, {
+      amount,
+      reason: 'استرداد مباشر اختبار',
+    });
     expect([200, 201]).toContain(rf.status);
-    const vnote = findNote(await bell(vTok), 'orderId', order.id, 'استرداد مباشر من نشاطك');
+    const vnote = findNote(
+      await bell(vTok),
+      'orderId',
+      order.id,
+      'استرداد مباشر من نشاطك',
+    );
     expect(vnote).toBeTruthy();
-    expect(findNote(await bell(customer), 'orderId', order.id, 'تم اعتماد الاسترداد')).toBeTruthy();
+    expect(
+      findNote(
+        await bell(customer),
+        'orderId',
+        order.id,
+        'تم اعتماد الاسترداد',
+      ),
+    ).toBeTruthy();
   });
 
   it('(i) support ticket: assign -> assignee, staff reply -> creator, close -> creator', async () => {
@@ -348,26 +530,50 @@ describe('Finish-line — notifications audit', () => {
     // vendor owner user (a valid non-admin user id).
     const users = await req('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
-    const vendorUser = (users.body as any[]).find((u: any) => u.phone === '01000000001');
+    const vendorUser = (users.body as any[]).find(
+      (u: any) => u.phone === '01000000001',
+    );
     expect(vendorUser).toBeTruthy();
     const tk = await req('POST', '/tickets', fresh.token, {
-      type: 'complaint', subject: 'اختبار إشعارات التذاكر', description: 'تذكرة اختبار للإشعارات فقط',
+      type: 'complaint',
+      subject: 'اختبار إشعارات التذاكر',
+      description: 'تذكرة اختبار للإشعارات فقط',
     });
     expect([200, 201]).toContain(tk.status);
     expect(tk.body.id).toBeTruthy();
     expect(tk.body.ticketNumber).toBeTruthy();
     const ticketId = tk.body.id as string;
-    const asg = await req('POST', `/tickets/${ticketId}/assign`, admin, { assigneeId: vendorUser.id });
+    const asg = await req('POST', `/tickets/${ticketId}/assign`, admin, {
+      assigneeId: vendorUser.id,
+    });
     expect([200, 201]).toContain(asg.status);
-    expect(findNote(await bell(vTok), 'ticketId', ticketId, 'أُسندت إليك تذكرة دعم')).toBeTruthy();
-    const rep = await req('POST', `/tickets/${ticketId}/replies`, admin, { body: 'تمت المراجعة، سنحل المشكلة' });
+    expect(
+      findNote(await bell(vTok), 'ticketId', ticketId, 'أُسندت إليك تذكرة دعم'),
+    ).toBeTruthy();
+    const rep = await req('POST', `/tickets/${ticketId}/replies`, admin, {
+      body: 'تمت المراجعة، سنحل المشكلة',
+    });
     expect([200, 201]).toContain(rep.status);
-    const cReply = findNote(await bell(fresh.token), 'ticketId', ticketId, 'رد جديد على تذكرتك');
+    const cReply = findNote(
+      await bell(fresh.token),
+      'ticketId',
+      ticketId,
+      'رد جديد على تذكرتك',
+    );
     expect(cReply).toBeTruthy();
     expect(cReply.data.senderName).toBe('فريق الدعم');
-    const close = await req('PATCH', `/tickets/${ticketId}/status`, admin, { status: 'closed' });
+    const close = await req('PATCH', `/tickets/${ticketId}/status`, admin, {
+      status: 'closed',
+    });
     expect([200, 201]).toContain(close.status);
-    expect(findNote(await bell(fresh.token), 'ticketId', ticketId, 'تم إغلاق تذكرتك')).toBeTruthy();
+    expect(
+      findNote(
+        await bell(fresh.token),
+        'ticketId',
+        ticketId,
+        'تم إغلاق تذكرتك',
+      ),
+    ).toBeTruthy();
   });
 
   it('(j) internal task assigned + re-assigned: the assignee hears it both times', async () => {
@@ -375,20 +581,32 @@ describe('Finish-line — notifications audit', () => {
     const vTok = await vendorToken();
     const users = await req('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
-    const vendorUser = (users.body as any[]).find((u: any) => u.phone === '01000000001');
-    const courierUser = (users.body as any[]).find((u: any) => u.phone === '01000000004');
+    const vendorUser = (users.body as any[]).find(
+      (u: any) => u.phone === '01000000001',
+    );
+    const courierUser = (users.body as any[]).find(
+      (u: any) => u.phone === '01000000004',
+    );
     expect(vendorUser).toBeTruthy();
     expect(courierUser).toBeTruthy();
     const t = await req('POST', '/tasks', admin, {
-      sourceType: 'ops_issue', titleAr: 'مهمة اختبار إشعارات', assigneeId: vendorUser.id,
+      sourceType: 'ops_issue',
+      titleAr: 'مهمة اختبار إشعارات',
+      assigneeId: vendorUser.id,
     });
     expect([200, 201]).toContain(t.status);
     expect(t.body.id).toBeTruthy();
-    expect(findNote(await bell(vTok), 'taskId', t.body.id, 'مهمة جديدة مسندة إليك')).toBeTruthy();
-    const re = await req('PATCH', `/tasks/${t.body.id}`, admin, { assigneeId: courierUser.id });
+    expect(
+      findNote(await bell(vTok), 'taskId', t.body.id, 'مهمة جديدة مسندة إليك'),
+    ).toBeTruthy();
+    const re = await req('PATCH', `/tasks/${t.body.id}`, admin, {
+      assigneeId: courierUser.id,
+    });
     expect([200, 201]).toContain(re.status);
     const courier = await courierToken();
-    expect(findNote(await bell(courier), 'taskId', t.body.id, 'مهمة مسندة إليك')).toBeTruthy();
+    expect(
+      findNote(await bell(courier), 'taskId', t.body.id, 'مهمة مسندة إليك'),
+    ).toBeTruthy();
   });
 
   it('(k) role granted then revoked: the user hears both', async () => {
@@ -396,15 +614,41 @@ describe('Finish-line — notifications audit', () => {
     const admin = await ownerToken();
     const roles = await req('GET', '/admin/roles', admin);
     expect(roles.status).toBe(200);
-    const roleList = (roles.body as any[]).length ? (roles.body as any[]) : ((roles.body as any).roles ?? []);
+    const roleList = (roles.body as any[]).length
+      ? (roles.body as any[])
+      : ((roles.body as any).roles ?? []);
     expect(roleList.length).toBeGreaterThan(0);
-    const roleId = (roleList.find((r: any) => !['customer', 'vendor', 'courier', 'admin'].includes(r.name)) ?? roleList[0]).id as string;
-    const grant = await req('POST', `/admin/users/${fresh.id}/assign-role`, admin, { customRoleId: roleId });
+    const roleId = (
+      roleList.find(
+        (r: any) =>
+          !['customer', 'vendor', 'courier', 'admin'].includes(r.name),
+      ) ?? roleList[0]
+    ).id as string;
+    const grant = await req(
+      'POST',
+      `/admin/users/${fresh.id}/assign-role`,
+      admin,
+      { customRoleId: roleId },
+    );
     expect([200, 201]).toContain(grant.status);
-    expect(findNote(await bell(fresh.token), 'customRoleId', roleId, 'تم منحك دورًا وظيفيًا')).toBeTruthy();
-    const revoke = await req('POST', `/admin/users/${fresh.id}/assign-role`, admin, { customRoleId: null });
+    expect(
+      findNote(
+        await bell(fresh.token),
+        'customRoleId',
+        roleId,
+        'تم منحك دورًا وظيفيًا',
+      ),
+    ).toBeTruthy();
+    const revoke = await req(
+      'POST',
+      `/admin/users/${fresh.id}/assign-role`,
+      admin,
+      { customRoleId: null },
+    );
     expect([200, 201]).toContain(revoke.status);
-    const rnote = (await bell(fresh.token)).find((n) => n.titleAr === 'تم سحب دورك الوظيفي');
+    const rnote = (await bell(fresh.token)).find(
+      (n) => n.titleAr === 'تم سحب دورك الوظيفي',
+    );
     expect(rnote).toBeTruthy();
     expect(rnote.data.senderName).toBe('مالك المنصة');
   });
@@ -418,9 +662,19 @@ describe('Finish-line — notifications audit', () => {
     const cur = await req('GET', `/vendors/${vendor.id}/payment-methods`, vTok);
     expect(cur.status).toBe(200);
     const details = cur.body.paymentDetails ?? {};
-    const pd = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, { paymentDetails: details });
+    const pd = await req(
+      'PATCH',
+      `/vendors/${vendor.id}/payment-details`,
+      vTok,
+      { paymentDetails: details },
+    );
     expect(pd.status).toBe(200);
-    const anote = findNote(await bell(admin), 'vendorId', vendor.id, 'تحديث بيانات الدفع لنشاط');
+    const anote = findNote(
+      await bell(admin),
+      'vendorId',
+      vendor.id,
+      'تحديث بيانات الدفع لنشاط',
+    );
     expect(anote).toBeTruthy();
   });
 });

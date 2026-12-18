@@ -37,7 +37,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -87,30 +92,48 @@ function freshPhone(): string {
 async function freshCustomer(password = 'TestPass2026!') {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password, fullName: 'اختبار عميل أمني أول',
+    phone,
+    password,
+    fullName: 'اختبار عميل أمني أول',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, password, token: v.body.token as string };
+  return {
+    id: body.id as string,
+    phone,
+    password,
+    token: v.body.token as string,
+  };
 }
 
 async function freshEmployee(jobTitle = 'موظف اختبار أمني') {
   // Owner creates employee + login account; returns the temp password.
   const owner = await ownerToken();
   const phone = freshPhone();
-  const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    phone, fullName: 'اختبار موظف أمني أول', jobTitle,
-  });
+  const { status, body } = await req(
+    'POST',
+    '/admin/employees/with-user',
+    owner,
+    {
+      phone,
+      fullName: 'اختبار موظف أمني أول',
+      jobTitle,
+    },
+  );
   expect(status).toBe(201);
   expect(body.tempPassword).toBeTruthy();
   expect(body.employee?.id).toBeTruthy();
   return {
     employeeId: body.employee.id as string,
     userId: (body.employee.userId ?? body.userId) as string,
-    phone, tempPassword: body.tempPassword as string,
+    phone,
+    tempPassword: body.tempPassword as string,
   };
 }
 
@@ -125,7 +148,7 @@ async function roleIdByName(name: string): Promise<string> {
   const owner = await ownerToken();
   const { status, body } = await get('/admin/roles', owner);
   expect(status).toBe(200);
-  const rows = Array.isArray(body) ? body : body.roles ?? [];
+  const rows = Array.isArray(body) ? body : (body.roles ?? []);
   const row = rows.find((r: any) => r.name === name);
   expect(row).toBeTruthy();
   return row.id as string;
@@ -133,7 +156,12 @@ async function roleIdByName(name: string): Promise<string> {
 
 async function assignRole(userId: string, customRoleId: string) {
   const owner = await ownerToken();
-  const { status, body } = await req('POST', `/admin/users/${userId}/assign-role`, owner, { customRoleId });
+  const { status, body } = await req(
+    'POST',
+    `/admin/users/${userId}/assign-role`,
+    owner,
+    { customRoleId },
+  );
   expect([200, 201]).toContain(status);
   return body;
 }
@@ -141,7 +169,9 @@ async function assignRole(userId: string, customRoleId: string) {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -150,10 +180,11 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-const vendorToken = () => loginPhone('01000000001', seedPassword()).then((r) => {
-  expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
-});
+const vendorToken = () =>
+  loginPhone('01000000001', seedPassword()).then((r) => {
+    expect([200, 201]).toContain(r.status);
+    return r.body.token as string;
+  });
 
 const CAIRO_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
 
@@ -240,7 +271,11 @@ describe('security-finish: tokenVersion revocation', () => {
   it('owner password reset kills already-issued tokens immediately', async () => {
     const c = await freshCustomer();
     const owner = await ownerToken();
-    const reset = await req('POST', `/admin/users/${c.id}/reset-password`, owner);
+    const reset = await req(
+      'POST',
+      `/admin/users/${c.id}/reset-password`,
+      owner,
+    );
     expect([200, 201]).toContain(reset.status);
     expect(reset.body.tempPassword).toBeTruthy();
     // The pre-reset token is dead even on the allowlisted reads.
@@ -259,7 +294,11 @@ describe('security-finish: temp passwords', () => {
     const tok = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
     const owner = await ownerToken();
     // Owner re-issues: the first temp password stops working.
-    const again = await req('POST', `/admin/employees/${emp.employeeId}/temp-password`, owner);
+    const again = await req(
+      'POST',
+      `/admin/employees/${emp.employeeId}/temp-password`,
+      owner,
+    );
     expect([200, 201]).toContain(again.status);
     expect(again.body.tempPassword).toMatch(/^Diarb-Temp-[A-Za-z0-9_-]{8}$/);
     expect(again.body.tempPassword).not.toBe(emp.tempPassword);
@@ -276,12 +315,14 @@ describe('security-finish: temp passwords', () => {
     const tok = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
     for (let i = 0; i < 5; i++) {
       const r = await req('POST', '/auth/change-password', tok, {
-        currentPassword: 'WrongCurrent000!', newPassword: 'NewPass2026!',
+        currentPassword: 'WrongCurrent000!',
+        newPassword: 'NewPass2026!',
       });
       expect(r.status).toBe(401);
     }
     const locked = await req('POST', '/auth/change-password', tok, {
-      currentPassword: emp.tempPassword, newPassword: 'NewPass2026!',
+      currentPassword: emp.tempPassword,
+      newPassword: 'NewPass2026!',
     });
     expect(locked.status).toBe(429);
   });
@@ -290,7 +331,9 @@ describe('security-finish: temp passwords', () => {
     const owner = await ownerToken();
     // A custom role that holds ONLY employees.manage.
     const { status, body } = await req('POST', '/admin/roles', owner, {
-      name: `sec-test-hr-${Date.now()}`, description: 'security test role', permissions: ['employees.manage'],
+      name: `sec-test-hr-${Date.now()}`,
+      description: 'security test role',
+      permissions: ['employees.manage'],
     });
     expect([200, 201]).toContain(status);
     const roleId = body.id as string;
@@ -300,17 +343,28 @@ describe('security-finish: temp passwords', () => {
     const hrTok = await loginAsEmployeeTemp(hr.phone, hr.tempPassword);
     // HR must change the temp password first (guard), then try the reset.
     const changed = await req('POST', '/auth/change-password', hrTok, {
-      currentPassword: hr.tempPassword, newPassword: 'HrPass2026!',
+      currentPassword: hr.tempPassword,
+      newPassword: 'HrPass2026!',
     });
     expect([200, 201]).toContain(changed.status);
-    const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body.token as string;
+    const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body
+      .token as string;
     const victim = await freshEmployee('موظف ضحية اختبار');
-    const attempt = await req('POST', `/admin/employees/${victim.employeeId}/temp-password`, hrTok2);
+    const attempt = await req(
+      'POST',
+      `/admin/employees/${victim.employeeId}/temp-password`,
+      hrTok2,
+    );
     expect([200, 201]).toContain(attempt.status);
     expect(attempt.body.tempPassword).toBeTruthy();
-    const attempt2 = await req('POST', `/admin/employees/${victim.employeeId}/reset-password`, hrTok2, {
-      newPassword: 'Delegated2026!',
-    });
+    const attempt2 = await req(
+      'POST',
+      `/admin/employees/${victim.employeeId}/reset-password`,
+      hrTok2,
+      {
+        newPassword: 'Delegated2026!',
+      },
+    );
     expect([200, 201]).toContain(attempt2.status);
     // Cleanup: the test role is inert after this run; leave it (no delete
     // needed — roles are owner-managed data, not fixtures).
@@ -325,10 +379,12 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     await assignRole(emp.userId, accountantRoleId);
     const tok = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
     const changed = await req('POST', '/auth/change-password', tok, {
-      currentPassword: emp.tempPassword, newPassword: 'AcctPass2026!',
+      currentPassword: emp.tempPassword,
+      newPassword: 'AcctPass2026!',
     });
     expect([200, 201]).toContain(changed.status);
-    const staffTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token as string;
+    const staffTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body
+      .token as string;
     // The seed creates NO orders, so the platform-wide view needs a
     // real line to freeze/restore: another customer's COD order at
     // the seeded restaurant. The accountant must see THAT line while
@@ -337,8 +393,11 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     const { vendor, product } = await seededRestaurant();
     const buyer = await freshCustomer();
     const placed = await req('POST', '/orders', buyer.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(placed.status);
     const orderNumber = placed.body.orderNumber as string;
@@ -351,29 +410,50 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     expect(linesBefore.some((l: any) => l.no === orderNumber)).toBe(true);
     // Suspend: ALL sessions revoked at once (2026-12-15) — the SAME
     // token is dead (401), stronger than merely losing the view.
-    const susp = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'suspended' });
+    const susp = await req(
+      'PATCH',
+      `/admin/employees/${emp.employeeId}`,
+      owner,
+      { accountStatus: 'suspended' },
+    );
     expect(susp.status).toBe(200);
     const during = await get('/finance/report', staffTok);
     expect(during.status).toBe(401);
     // Re-activate: old sessions stay dead; fresh login regains the
     // platform-wide view with no re-assignment.
-    const react = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'active' });
+    const react = await req(
+      'PATCH',
+      `/admin/employees/${emp.employeeId}`,
+      owner,
+      { accountStatus: 'active' },
+    );
     expect(react.status).toBe(200);
     expect((await get('/finance/report', staffTok)).status).toBe(401);
-    const afterTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token as string;
+    const afterTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body
+      .token as string;
     const after = await get('/finance/report', afterTok);
     expect(after.status).toBe(200);
     expect(((after.body.lines ?? []) as any[]).length).toBeGreaterThan(0);
-    expect(((after.body.lines ?? []) as any[]).some((l: any) => l.no === orderNumber)).toBe(true);
+    expect(
+      ((after.body.lines ?? []) as any[]).some(
+        (l: any) => l.no === orderNumber,
+      ),
+    ).toBe(true);
     // Terminate: role cleared permanently; sessions revoked again.
-    const term = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'terminated' });
+    const term = await req(
+      'PATCH',
+      `/admin/employees/${emp.employeeId}`,
+      owner,
+      { accountStatus: 'terminated' },
+    );
     expect(term.status).toBe(200);
     const gone = await get('/finance/report', afterTok);
     expect(gone.status).toBe(401);
     const users = await get('/admin/users', owner);
     expect(users.status).toBe(200);
-    const row = (Array.isArray(users.body) ? users.body : users.body.users ?? [])
-      .find((u: any) => u.id === emp.userId);
+    const row = (
+      Array.isArray(users.body) ? users.body : (users.body.users ?? [])
+    ).find((u: any) => u.id === emp.userId);
     expect(row).toBeTruthy();
     expect(row.customRoleId ?? null).toBeNull();
   });
@@ -381,11 +461,15 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
   it('suspending a user account 401s its live token at once', async () => {
     const c = await freshCustomer();
     const owner = await ownerToken();
-    const susp = await req('PATCH', `/admin/users/${c.id}/status`, owner, { status: 'suspended' });
+    const susp = await req('PATCH', `/admin/users/${c.id}/status`, owner, {
+      status: 'suspended',
+    });
     expect(susp.status).toBe(200);
     expect((await get('/auth/me', c.token)).status).toBe(401);
     // Re-activate so the account is left clean.
-    const react = await req('PATCH', `/admin/users/${c.id}/status`, owner, { status: 'active' });
+    const react = await req('PATCH', `/admin/users/${c.id}/status`, owner, {
+      status: 'active',
+    });
     expect(react.status).toBe(200);
     const again = await loginPhone(c.phone, c.password);
     expect([200, 201]).toContain(again.status);
@@ -411,26 +495,36 @@ describe('security-finish: endpoint authorisation matrix', () => {
     await assignRole(acc.userId, await roleIdByName('role-accountant'));
     let tok = await loginAsEmployeeTemp(acc.phone, acc.tempPassword);
     await req('POST', '/auth/change-password', tok, {
-      currentPassword: acc.tempPassword, newPassword: 'Matrix2026!',
+      currentPassword: acc.tempPassword,
+      newPassword: 'Matrix2026!',
     });
-    accountantTok = (await loginPhone(acc.phone, 'Matrix2026!')).body.token as string;
+    accountantTok = (await loginPhone(acc.phone, 'Matrix2026!')).body
+      .token as string;
     const rec = await freshEmployee('موظف استقبال مصفوفة');
     await assignRole(rec.userId, await roleIdByName('vendor_receptionist'));
     tok = await loginAsEmployeeTemp(rec.phone, rec.tempPassword);
     await req('POST', '/auth/change-password', tok, {
-      currentPassword: rec.tempPassword, newPassword: 'Matrix2026!',
+      currentPassword: rec.tempPassword,
+      newPassword: 'Matrix2026!',
     });
-    receptionistTok = (await loginPhone(rec.phone, 'Matrix2026!')).body.token as string;
+    receptionistTok = (await loginPhone(rec.phone, 'Matrix2026!')).body
+      .token as string;
     // Vendor (seed owner) + fresh customer.
     vendorTok = await vendorToken();
     const c = await freshCustomer();
     customerTok = c.token;
     customerId = c.id;
     const vendors = await get('/vendors');
-    vendorId = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف')).id;
+    vendorId = (vendors.body as any[]).find((v) =>
+      (v.nameAr as string).includes('الشيف'),
+    ).id;
     const me = await get('/auth/me', vendorTok);
     const vendorUserId = (me.body as any)?.user?.id ?? (me.body as any)?.id;
-    ownVendorIds = new Set((vendors.body as any[]).filter((v) => v.ownerId === vendorUserId).map((v) => v.id as string));
+    ownVendorIds = new Set(
+      (vendors.body as any[])
+        .filter((v) => v.ownerId === vendorUserId)
+        .map((v) => v.id as string),
+    );
     expect(ownVendorIds.size).toBeGreaterThan(1);
     expect(ownVendorIds.has(vendorId)).toBe(true);
   });
@@ -445,26 +539,52 @@ describe('security-finish: endpoint authorisation matrix', () => {
     ['GET', '/admin/delivery-fees'],
     ['POST', '/finance/costs'],
   ];
-  it.each(ownerOnly)('%s %s: owner 200, accountant/receptionist/vendor/customer 403, guest 401', async (method, path) => {
-    const owner = await ownerToken();
-    const payload = method === 'POST' ? { label: 'sec-matrix-probe', date: '2026-12-07', amount: 1 } : undefined;
-    const asOwner = await req(method, path, owner, payload);
-    // POST /finance/costs as owner creates a row (throwaway DB) — 200/201.
-    expect([200, 201]).toContain(asOwner.status);
-    for (const tok of [accountantTok, receptionistTok, vendorTok, customerTok]) {
-      const r = await req(method, path, tok, payload);
-      expect(r.status).toBe(403);
-    }
-    const guest = await req(method, path, undefined, payload);
-    expect(guest.status).toBe(401);
-  });
+  it.each(ownerOnly)(
+    '%s %s: owner 200, accountant/receptionist/vendor/customer 403, guest 401',
+    async (method, path) => {
+      const owner = await ownerToken();
+      const payload =
+        method === 'POST'
+          ? { label: 'sec-matrix-probe', date: '2026-12-07', amount: 1 }
+          : undefined;
+      const asOwner = await req(method, path, owner, payload);
+      // POST /finance/costs as owner creates a row (throwaway DB) — 200/201.
+      expect([200, 201]).toContain(asOwner.status);
+      for (const tok of [
+        accountantTok,
+        receptionistTok,
+        vendorTok,
+        customerTok,
+      ]) {
+        const r = await req(method, path, tok, payload);
+        expect(r.status).toBe(403);
+      }
+      const guest = await req(method, path, undefined, payload);
+      expect(guest.status).toBe(401);
+    },
+  );
 
   it('POST /admin/reset: every non-owner 403 (owner path never invoked here)', async () => {
-    for (const tok of [accountantTok, receptionistTok, vendorTok, customerTok]) {
-      const r = await req('POST', '/admin/reset', tok, { mode: 'demo', password: 'x' });
+    for (const tok of [
+      accountantTok,
+      receptionistTok,
+      vendorTok,
+      customerTok,
+    ]) {
+      const r = await req('POST', '/admin/reset', tok, {
+        mode: 'demo',
+        password: 'x',
+      });
       expect(r.status).toBe(403);
     }
-    expect((await req('POST', '/admin/reset', undefined, { mode: 'demo', password: 'x' })).status).toBe(401);
+    expect(
+      (
+        await req('POST', '/admin/reset', undefined, {
+          mode: 'demo',
+          password: 'x',
+        })
+      ).status,
+    ).toBe(401);
   });
 
   it('تفويض كامل: staff holding granted subscriptions.manage executes subscription money gates', async () => {
@@ -477,7 +597,8 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const owner = await ownerToken();
     const roleName = `sec-subs-manage-${Date.now()}`;
     const created = await req('POST', '/admin/roles', owner, {
-      name: roleName, permissions: ['subscriptions.manage'],
+      name: roleName,
+      permissions: ['subscriptions.manage'],
       description: 'security retest probe role',
     });
     expect([200, 201]).toContain(created.status);
@@ -485,13 +606,19 @@ describe('security-finish: endpoint authorisation matrix', () => {
     await assignRole(emp.userId, created.body.id as string);
     const tok0 = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
     await req('POST', '/auth/change-password', tok0, {
-      currentPassword: emp.tempPassword, newPassword: 'Matrix2026!',
+      currentPassword: emp.tempPassword,
+      newPassword: 'Matrix2026!',
     });
-    const staffTok = (await loginPhone(emp.phone, 'Matrix2026!')).body.token as string;
+    const staffTok = (await loginPhone(emp.phone, 'Matrix2026!')).body
+      .token as string;
     const fakeId = '00000000-0000-4000-8000-000000000000';
     const probes: Array<[string, string, unknown?]> = [
       ['POST', `/subscriptions/${fakeId}/record-payment`, { method: 'cash' }],
-      ['POST', `/subscriptions/receipts/${fakeId}/confirm`, { reason: 'تحقق من إيصال الاشتراك' }],
+      [
+        'POST',
+        `/subscriptions/receipts/${fakeId}/confirm`,
+        { reason: 'تحقق من إيصال الاشتراك' },
+      ],
       ['POST', `/subscriptions/receipts/${fakeId}/reject`, { reason: 'probe' }],
       ['POST', '/subscriptions/admin/due-sweep', { force: false }],
     ];
@@ -502,10 +629,34 @@ describe('security-finish: endpoint authorisation matrix', () => {
     }
     // The owner passes the gate on the same probes (404 on the fake
     // ids; the sweep answers 200 — it may report throttled:true).
-    expect((await req('POST', `/subscriptions/${fakeId}/record-payment`, owner, { method: 'cash' })).status).toBe(404);
-    expect((await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner, { reason: 'تحقق من إيصال الاشتراك' })).status).toBe(404);
-    expect((await req('POST', `/subscriptions/receipts/${fakeId}/reject`, owner, { reason: 'probe' })).status).toBe(404);
-    expect((await req('POST', '/subscriptions/admin/due-sweep', owner, { force: false })).status).toBe(201); // Nest POST default
+    expect(
+      (
+        await req('POST', `/subscriptions/${fakeId}/record-payment`, owner, {
+          method: 'cash',
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner, {
+          reason: 'تحقق من إيصال الاشتراك',
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await req('POST', `/subscriptions/receipts/${fakeId}/reject`, owner, {
+          reason: 'probe',
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await req('POST', '/subscriptions/admin/due-sweep', owner, {
+          force: false,
+        })
+      ).status,
+    ).toBe(201); // Nest POST default
   });
 
   it('finance report is scoped, never cross-tenant: vendor/customer see only their own rows', async () => {
@@ -521,9 +672,15 @@ describe('security-finish: endpoint authorisation matrix', () => {
     }
     // A vendor may not pull another customer's report; a customer may
     // not pull a vendor report.
-    const other = await get(`/finance/report?personType=customer&personId=${customerId}`, vendorTok);
+    const other = await get(
+      `/finance/report?personType=customer&personId=${customerId}`,
+      vendorTok,
+    );
     expect(other.status).toBe(403);
-    const asCustomerVendor = await get(`/finance/report?personType=vendor&personId=${vendorId}`, customerTok);
+    const asCustomerVendor = await get(
+      `/finance/report?personType=vendor&personId=${vendorId}`,
+      customerTok,
+    );
     expect([200, 403]).toContain(asCustomerVendor.status);
     if (asCustomerVendor.status === 200) {
       for (const l of (asCustomerVendor.body.lines ?? []) as any[]) {
@@ -537,28 +694,52 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const c = await freshCustomer();
     const vTok = await vendorToken();
     const order = await req('POST', '/orders', c.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'vodafone_cash',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
     const total = Number(order.body.total);
-    const receipt = await req('POST', `/orders/${order.body.id}/receipt`, c.token, {
-      method: 'vodafone_cash', receiptNumber: `RCPT-SEC-${Date.now()}`, amount: total,
-    });
+    const receipt = await req(
+      'POST',
+      `/orders/${order.body.id}/receipt`,
+      c.token,
+      {
+        method: 'vodafone_cash',
+        receiptNumber: `RCPT-SEC-${Date.now()}`,
+        amount: total,
+      },
+    );
     expect([200, 201]).toContain(receipt.status);
-    const paid = await req('POST', `/orders/${order.body.id}/confirm-payment`, vTok);
+    const paid = await req(
+      'POST',
+      `/orders/${order.body.id}/confirm-payment`,
+      vTok,
+    );
     expect(paid.body.paymentStatus).toBe('paid');
-    const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, c.token, { reason: 'اختبار أمني' });
+    const cancelled = await req(
+      'POST',
+      `/orders/${order.body.id}/cancel`,
+      c.token,
+      { reason: 'اختبار أمني' },
+    );
     expect(cancelled.body.status).toBe('cancelled');
     const requestId = cancelled.body.refund.refundRequestId as string;
     expect(requestId).toBeTruthy();
     // Accountant (refunds.view, no refunds.execute) cannot approve.
-    expect((await req('POST', `/refunds/${requestId}/approve`, accountantTok)).status).toBe(403);
+    expect(
+      (await req('POST', `/refunds/${requestId}/approve`, accountantTok))
+        .status,
+    ).toBe(403);
     // Another customer cannot see it in /refunds/mine; the owner can approve.
     const stranger = await freshCustomer();
     const mine = await get('/refunds/mine', stranger.token);
     expect(mine.status).toBe(200);
-    const rows = Array.isArray(mine.body) ? mine.body : mine.body.refunds ?? mine.body.rows ?? [];
+    const rows = Array.isArray(mine.body)
+      ? mine.body
+      : (mine.body.refunds ?? mine.body.rows ?? []);
     expect(rows.some((r: any) => r.id === requestId)).toBe(false);
     const owner = await ownerToken();
     const approved = await req('POST', `/refunds/${requestId}/approve`, owner);
@@ -570,8 +751,11 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const stranger = await freshCustomer();
     const { vendor, product } = await seededRestaurant();
     const order = await req('POST', '/orders', c.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
     const asStranger = await get(`/orders/${order.body.id}`, stranger.token);
@@ -583,13 +767,20 @@ describe('security-finish: endpoint authorisation matrix', () => {
   });
 
   it('vendor payment details: another vendor 403, owner 200, no secrets in the audit echo', async () => {
-    const otherVendorTok = await loginPhone('01000000002', seedPassword()).then((r) => {
-      expect([200, 201]).toContain(r.status);
-      return r.body.token as string;
-    });
-    const attempt = await req('PATCH', `/vendors/${vendorId}/payment-details`, otherVendorTok, {
-      paymentDetails: { wallets: { vodafone: '01000000000' } },
-    });
+    const otherVendorTok = await loginPhone('01000000002', seedPassword()).then(
+      (r) => {
+        expect([200, 201]).toContain(r.status);
+        return r.body.token as string;
+      },
+    );
+    const attempt = await req(
+      'PATCH',
+      `/vendors/${vendorId}/payment-details`,
+      otherVendorTok,
+      {
+        paymentDetails: { wallets: { vodafone: '01000000000' } },
+      },
+    );
     expect(attempt.status).toBe(403);
     const owner = await ownerToken();
     const before = await get(`/vendors/${vendorId}`, owner);
@@ -604,43 +795,75 @@ describe('security-finish: audit-log coverage of payment events', () => {
     const c = await freshCustomer();
     const vTok = await vendorToken();
     const order = await req('POST', '/orders', c.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'vodafone_cash',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
     const total = Number(order.body.total);
     const receiptNo = `RCPT-SEC-AUD-${Date.now()}`;
-    const receipt = await req('POST', `/orders/${order.body.id}/receipt`, c.token, {
-      method: 'vodafone_cash', receiptNumber: receiptNo, amount: total,
-    });
+    const receipt = await req(
+      'POST',
+      `/orders/${order.body.id}/receipt`,
+      c.token,
+      {
+        method: 'vodafone_cash',
+        receiptNumber: receiptNo,
+        amount: total,
+      },
+    );
     expect([200, 201]).toContain(receipt.status);
-    const confirmed = await req('POST', `/orders/${order.body.id}/confirm-receipt`, vTok);
+    const confirmed = await req(
+      'POST',
+      `/orders/${order.body.id}/confirm-receipt`,
+      vTok,
+    );
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.paymentStatus).toBe('paid');
-    const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, c.token, { reason: 'اختبار تدقيق' });
+    const cancelled = await req(
+      'POST',
+      `/orders/${order.body.id}/cancel`,
+      c.token,
+      { reason: 'اختبار تدقيق' },
+    );
     const requestId = cancelled.body.refund.refundRequestId as string;
     const owner = await ownerToken();
     const approved = await req('POST', `/refunds/${requestId}/approve`, owner);
     expect(approved.status).toBe(201);
     const log = await get('/admin/audit-log', owner);
     expect(log.status).toBe(200);
-    const rows = Array.isArray(log.body) ? log.body : log.body.rows ?? log.body.audit ?? [];
+    const rows = Array.isArray(log.body)
+      ? log.body
+      : (log.body.rows ?? log.body.audit ?? []);
     const byAction = (a: string) => rows.filter((r: any) => r.action === a);
-    const receiptRow = byAction('order.receipt_confirmed')
-      .find((r: any) => r.details?.receiptNumber === receiptNo || r.resourceName === order.body.orderNumber);
+    const receiptRow = byAction('order.receipt_confirmed').find(
+      (r: any) =>
+        r.details?.receiptNumber === receiptNo ||
+        r.resourceName === order.body.orderNumber,
+    );
     expect(receiptRow).toBeTruthy();
     expect(receiptRow.actorName).toBeTruthy();
     expect(receiptRow.createdAtCairo).toMatch(CAIRO_RE);
-    const approveRow = byAction('refund.approved').find((r: any) => r.resourceId === requestId);
+    const approveRow = byAction('refund.approved').find(
+      (r: any) => r.resourceId === requestId,
+    );
     expect(approveRow).toBeTruthy();
     expect(approveRow.actorName).toBeTruthy();
     expect(approveRow.createdAtCairo).toMatch(CAIRO_RE);
     const loginRows = byAction('user.login');
     expect(loginRows.length).toBeGreaterThan(0);
-    expect(loginRows.every((r: any) => r.actorName && r.createdAtCairo?.match(CAIRO_RE))).toBe(true);
+    expect(
+      loginRows.every(
+        (r: any) => r.actorName && r.createdAtCairo?.match(CAIRO_RE),
+      ),
+    ).toBe(true);
     // No payment-event row ever carries a secret.
     const blob = JSON.stringify(rows);
-    expect(blob).not.toMatch(/passwordHash|tempPassword|refresh_token|GMAIL_REFRESH_TOKEN/i);
+    expect(blob).not.toMatch(
+      /passwordHash|tempPassword|refresh_token|GMAIL_REFRESH_TOKEN/i,
+    );
   });
 });
 
@@ -654,10 +877,14 @@ describe('security-finish: rate limits + input handling + secrets', () => {
   it('activation-code resend is rate-limited: immediate resend is 429', async () => {
     const phone = freshPhone();
     const reg = await req('POST', '/auth/register', undefined, {
-      phone, password: 'TestPass2026!', fullName: 'اختبار عميل أمني ثان',
+      phone,
+      password: 'TestPass2026!',
+      fullName: 'اختبار عميل أمني ثان',
     });
     expect(reg.status).toBe(201);
-    const resend = await req('POST', '/auth/resend-phone-code', undefined, { phone });
+    const resend = await req('POST', '/auth/resend-phone-code', undefined, {
+      phone,
+    });
     expect(resend.status).toBe(429);
   });
 
@@ -668,31 +895,45 @@ describe('security-finish: rate limits + input handling + secrets', () => {
     expect(jobs.status).toBe(200);
     const xss = `<img src=x onerror=alert(1)>`;
     const ticket = await req('POST', '/tickets', c.token, {
-      type: 'other', subject: `${xss} ${sqli}`, description: 'probe',
+      type: 'other',
+      subject: `${xss} ${sqli}`,
+      description: 'probe',
     });
     expect([200, 201]).toContain(ticket.status);
-    const read = await get(`/tickets/${ticket.body.id ?? ticket.body.ticket?.id ?? ''}`, c.token).catch(() => ({ status: 0, body: {} }));
+    const read = await get(
+      `/tickets/${ticket.body.id ?? ticket.body.ticket?.id ?? ''}`,
+      c.token,
+    ).catch(() => ({ status: 0, body: {} }));
     if (read.status === 200) {
       expect(JSON.stringify(read.body)).toContain(xss);
     }
     const { vendor, product } = await seededRestaurant();
     const order = await req('POST', '/orders', c.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
       notes: `${sqli} ${xss}`,
     });
     expect([200, 201]).toContain(order.status);
     const mine = await get('/orders/mine', c.token);
     expect(mine.status).toBe(200);
-    const rows = Array.isArray(mine.body) ? mine.body : mine.body.orders ?? [];
+    const rows = Array.isArray(mine.body)
+      ? mine.body
+      : (mine.body.orders ?? []);
     expect(rows.some((o: any) => o.id === order.body.id)).toBe(true);
   });
 
   it('responses never carry secrets: me / login / mail-status', async () => {
     const c = await freshCustomer();
-    expect(JSON.stringify(await get('/auth/me', c.token))).not.toMatch(/passwordHash|tempPassword|GMAIL_|DATABASE_URL|JWT_SECRET/i);
+    expect(JSON.stringify(await get('/auth/me', c.token))).not.toMatch(
+      /passwordHash|tempPassword|GMAIL_|DATABASE_URL|JWT_SECRET/i,
+    );
     const login = await loginPhone(c.phone, c.password);
-    expect(JSON.stringify(login.body)).not.toMatch(/passwordHash|tempPassword/i);
+    expect(JSON.stringify(login.body)).not.toMatch(
+      /passwordHash|tempPassword/i,
+    );
     const owner = await ownerToken();
     const mail = await get('/admin/mail-status', owner);
     expect(mail.status).toBe(200);
@@ -708,9 +949,13 @@ describe('security-finish: email-alias lockout unification (LAST — locks the o
       expect((await loginEmail('admin', 'WrongPass000!')).status).toBe(401);
     }
     for (let i = 0; i < 2; i++) {
-      expect((await loginEmail('ahmed99220022@gmail.com', 'WrongPass000!')).status).toBe(401);
+      expect(
+        (await loginEmail('ahmed99220022@gmail.com', 'WrongPass000!')).status,
+      ).toBe(401);
     }
     expect((await loginEmail('admin', ownerPassword())).status).toBe(429);
-    expect((await loginEmail('ahmed99220022@gmail.com', ownerPassword())).status).toBe(429);
+    expect(
+      (await loginEmail('ahmed99220022@gmail.com', ownerPassword())).status,
+    ).toBe(429);
   });
 });

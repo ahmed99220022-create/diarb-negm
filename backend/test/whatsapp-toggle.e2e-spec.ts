@@ -19,7 +19,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -34,7 +39,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -48,10 +54,15 @@ let phoneSeq = 0;
 async function freshCustomer(): Promise<{ token: string; phone: string }> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'عميل واتساب اختبار عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'عميل واتساب اختبار عام',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { token: v.body.token as string, phone };
@@ -79,12 +90,21 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(Array.isArray(body.templates)).toBe(true);
     expect(body.templates.length).toBeGreaterThanOrEqual(7);
     expect(body.templates[0].name).toBe('diarbnegm_update');
-    expect(body.checklist.find((c: any) => c.key === 'connection').ready).toBe(false);
-    expect(body.checklist.find((c: any) => c.key === 'templates').ready).toBe(true);
+    expect(body.checklist.find((c: any) => c.key === 'connection').ready).toBe(
+      false,
+    );
+    expect(body.checklist.find((c: any) => c.key === 'templates').ready).toBe(
+      true,
+    );
   });
 
   it('تفعيل بلا ربط: 200 مع needsConnection، ولا يتفعّل شيء', async () => {
-    const { status, body }: any = await req('POST', '/admin/whatsapp/enable', owner, {});
+    const { status, body }: any = await req(
+      'POST',
+      '/admin/whatsapp/enable',
+      owner,
+      {},
+    );
     expect(status).toBe(200);
     expect(body.enabled).toBe(false);
     expect(body.needsConnection).toBe(true);
@@ -94,27 +114,46 @@ describe('WhatsApp toggle (owner panel)', () => {
   });
 
   it('عدم تفعيل: 200 وال حالة تبقى غير مفعّلة', async () => {
-    const { status, body }: any = await req('POST', '/admin/whatsapp/disable', owner, {});
+    const { status, body }: any = await req(
+      'POST',
+      '/admin/whatsapp/disable',
+      owner,
+      {},
+    );
     expect(status).toBe(200);
     expect(body.enabled).toBe(false);
   });
 
   it('تغيير الرقم: غلط 400، وصح يُحفظ ويظهر في الحالة', async () => {
-    const bad: any = await req('POST', '/admin/whatsapp/sender-number', owner, { number: '12345' });
+    const bad: any = await req('POST', '/admin/whatsapp/sender-number', owner, {
+      number: '12345',
+    });
     expect(bad.status).toBe(400);
-    const ok: any = await req('POST', '/admin/whatsapp/sender-number', owner, { number: '01123456789' });
+    const ok: any = await req('POST', '/admin/whatsapp/sender-number', owner, {
+      number: '01123456789',
+    });
     expect(ok.status).toBe(200);
     expect(ok.body.senderNumber).toBe('01123456789');
     const st: any = await get('/admin/whatsapp/status', owner);
     expect(st.body.senderNumber).toBe('01123456789');
     // إعادة الرقم الافتراضي حتى لا تتأثر سويتات أخرى بنفس القاعدة.
-    const back: any = await req('POST', '/admin/whatsapp/sender-number', owner, { number: '01091463109' });
+    const back: any = await req(
+      'POST',
+      '/admin/whatsapp/sender-number',
+      owner,
+      { number: '01091463109' },
+    );
     expect(back.status).toBe(200);
     expect(back.body.senderNumber).toBe('01091463109');
   });
 
   it('تحقق الربط: 200 ويعكس عدم الربط', async () => {
-    const { status, body }: any = await req('POST', '/admin/whatsapp/check-connection', owner, {});
+    const { status, body }: any = await req(
+      'POST',
+      '/admin/whatsapp/check-connection',
+      owner,
+      {},
+    );
     expect(status).toBe(200);
     expect(body.connected).toBe(false);
     expect(body.enabled).toBe(false);
@@ -122,9 +161,19 @@ describe('WhatsApp toggle (owner panel)', () => {
 
   it('غير المالك: 403 على الحالة والتفعيل وعدم التفعيل', async () => {
     expect((await get('/admin/whatsapp/status', customer)).status).toBe(403);
-    expect((await req('POST', '/admin/whatsapp/enable', customer, {})).status).toBe(403);
-    expect((await req('POST', '/admin/whatsapp/disable', customer, {})).status).toBe(403);
-    expect((await req('POST', '/admin/whatsapp/sender-number', customer, { number: '01123456789' })).status).toBe(403);
+    expect(
+      (await req('POST', '/admin/whatsapp/enable', customer, {})).status,
+    ).toBe(403);
+    expect(
+      (await req('POST', '/admin/whatsapp/disable', customer, {})).status,
+    ).toBe(403);
+    expect(
+      (
+        await req('POST', '/admin/whatsapp/sender-number', customer, {
+          number: '01123456789',
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it('بلا توكن: 401 على الحالة', async () => {
@@ -134,9 +183,15 @@ describe('WhatsApp toggle (owner panel)', () => {
   it('تحقق الـ webhook: توكن غلط 403، وصح يرد التحدي نصًا', async () => {
     const st: any = await get('/admin/whatsapp/status', owner);
     const token = st.body.verifyToken as string;
-    const bad = await fetch(BASE + '/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=CHAL-1');
+    const bad = await fetch(
+      BASE +
+        '/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=CHAL-1',
+    );
     expect(bad.status).toBe(403);
-    const ok = await fetch(BASE + `/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(token)}&hub.challenge=CHAL-9`);
+    const ok = await fetch(
+      BASE +
+        `/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(token)}&hub.challenge=CHAL-9`,
+    );
     expect(ok.status).toBe(200);
     expect(await ok.text()).toBe('CHAL-9');
   });
@@ -148,20 +203,28 @@ describe('WhatsApp toggle (owner panel)', () => {
       body: JSON.stringify({ object: 'whatsapp_business_account', entry: [] }),
     });
     expect(res.status).toBe(200);
-    expect((await res.json() as any).received).toBe(true);
+    expect(((await res.json()) as any).received).toBe(true);
   });
 
   it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود، وحالة غلط 403', async () => {
-    const ok = await fetch(BASE + '/whatsapp/embedded-signup-return?code=CODE-SECRET-123&state=whatsapp-activation');
+    const ok = await fetch(
+      BASE +
+        '/whatsapp/embedded-signup-return?code=CODE-SECRET-123&state=whatsapp-activation',
+    );
     expect(ok.status).toBe(200);
     const html = await ok.text();
     expect(html).toContain('تم استلام رمز التفعيل');
     expect(html).toContain('WHATSAPP_ACCESS_TOKEN');
     expect(html).toContain('diarbnegm_update');
     expect(html).not.toContain('CODE-SECRET-123');
-    const bad = await fetch(BASE + '/whatsapp/embedded-signup-return?code=x&state=nope');
+    const bad = await fetch(
+      BASE + '/whatsapp/embedded-signup-return?code=x&state=nope',
+    );
     expect(bad.status).toBe(403);
-    const err = await fetch(BASE + '/whatsapp/embedded-signup-return?error=access_denied&state=whatsapp-activation');
+    const err = await fetch(
+      BASE +
+        '/whatsapp/embedded-signup-return?error=access_denied&state=whatsapp-activation',
+    );
     expect(err.status).toBe(200);
     expect(await err.text()).toContain('عملية الربط اتلغت في Meta');
   });

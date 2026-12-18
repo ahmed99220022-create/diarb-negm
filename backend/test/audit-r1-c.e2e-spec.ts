@@ -8,18 +8,40 @@
 import * as http from 'http';
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
-const SECTIONS = ['education', 'home-services', 'events', 'transport', 'shops'] as const;
-const TIER: Record<string, number> = { education: 300, 'home-services': 250, events: 500, transport: 300, shops: 300 };
+const SECTIONS = [
+  'education',
+  'home-services',
+  'events',
+  'transport',
+  'shops',
+] as const;
+const TIER: Record<string, number> = {
+  education: 300,
+  'home-services': 250,
+  events: 500,
+  transport: 300,
+  shops: 300,
+};
 
 async function get(path: string, token?: string) {
-  const res = await fetch(BASE + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(BASE + path, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   const body = await res.json().catch(() => ({}));
   return { status: res.status, body };
 }
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const body = await res.json().catch(() => ({}));
@@ -28,14 +50,20 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required');
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: pw });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: pw,
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
 async function seedLogin(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
   if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: pw });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: pw,
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
@@ -43,22 +71,31 @@ let phoneSeq = 0;
 async function freshUser() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'تدقيق جولة واحد فريق ج',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'تدقيق جولة واحد فريق ج',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: body.id as string, phone, token: v.body.token as string };
 }
 async function login(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'TestPass2026!' });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: 'TestPass2026!',
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
 let nameSeq = 0;
 const uniqName = (base: string) => `${base} AUD-C ${Date.now()}-${nameSeq++}`;
-const datePlus = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+const datePlus = (days: number) =>
+  new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 // Hall bookings carry the Thursday premium (default +20% on the seeded
 // hall), so a plain datePlus(45) landing on a Thursday charges 12000
 // while D1 asserts the flat seeded 10000 — a calendar-dependent flake
@@ -71,7 +108,8 @@ const hallDate = (fromDays: number, nth = 0) => {
   let seen = -1;
   for (let offset = fromDays; ; offset++) {
     const date = datePlus(offset);
-    if (new Date(`${date}T12:00:00Z`).getUTCDay() !== 4 && ++seen === nth) return date;
+    if (new Date(`${date}T12:00:00Z`).getUTCDay() !== 4 && ++seen === nth)
+      return date;
   }
 };
 
@@ -88,20 +126,39 @@ describe('Audit R1 team C — sections 11-15', () => {
   const createdOrderIds: string[] = [];
   const createdBookingIds: string[] = [];
 
-  async function makePendingVendor(owner: any, categoryId: string, nameAr: string) {
+  async function makePendingVendor(
+    owner: any,
+    categoryId: string,
+    nameAr: string,
+  ) {
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr, categoryId, city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr,
+      categoryId,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
     return body;
   }
   async function approveVendor(vendorId: string, ownerId: string, body: any) {
-    return req('POST', `/vendors/${vendorId}/approve`, admin, { ownerId, ...body });
+    return req('POST', `/vendors/${vendorId}/approve`, admin, {
+      ownerId,
+      ...body,
+    });
   }
-  async function makeVendor(categorySlug: string, opts: { amountMonthly?: number; commissionPercent?: number } = {}) {
+  async function makeVendor(
+    categorySlug: string,
+    opts: { amountMonthly?: number; commissionPercent?: number } = {},
+  ) {
     const owner = await freshUser();
-    const pending = await makePendingVendor(owner, cats[categorySlug].id, uniqName(`نشاط ${categorySlug}`));
+    const pending = await makePendingVendor(
+      owner,
+      cats[categorySlug].id,
+      uniqName(`نشاط ${categorySlug}`),
+    );
     const { status, body } = await approveVendor(pending.id, owner.id, {
       amountMonthly: opts.amountMonthly ?? TIER[categorySlug],
       commissionPercent: opts.commissionPercent ?? 0,
@@ -111,19 +168,41 @@ describe('Audit R1 team C — sections 11-15', () => {
     const ownerTok = await login(owner.phone);
     return { id: pending.id, owner, ownerToken: ownerTok, approveBody: body };
   }
-  async function payFirstSub(v: { id: string; ownerToken: string }, amount: number) {
-    const submitted = await req('POST', `/subscriptions/vendor/${v.id}/submit-receipt`, v.ownerToken, { method: 'cash', amount });
+  async function payFirstSub(
+    v: { id: string; ownerToken: string },
+    amount: number,
+  ) {
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.ownerToken,
+      { method: 'cash', amount },
+    );
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.status).toBe('pending');
     const receiptId = submitted.body.id as string;
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${receiptId}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     return receiptId;
   }
-  async function tryProduct(token: string, vendorId: string, categoryId: string, price = 120) {
-    return req('POST', `/vendors/${vendorId}/products`, token, { description: 'وصف منتج اختبار',
-      nameAr: uniqName('منتج اختبار'), categoryId, price, stock: 100,
+  async function tryProduct(
+    token: string,
+    vendorId: string,
+    categoryId: string,
+    price = 120,
+  ) {
+    return req('POST', `/vendors/${vendorId}/products`, token, {
+      description: 'وصف منتج اختبار',
+      nameAr: uniqName('منتج اختبار'),
+      categoryId,
+      price,
+      stock: 100,
     });
   }
   /** يوم القاهرة (الخادم يحسب الاستحقاق بتوقيت Africa/Cairo). */
@@ -134,53 +213,111 @@ describe('Audit R1 team C — sections 11-15', () => {
   function addCalMonth(ymd: string, n: number): string {
     const [y, m, d] = ymd.split('-').map(Number);
     const dt = new Date(Date.UTC(y, m - 1 + n, 1));
-    const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
+    const last = new Date(
+      Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0),
+    ).getUTCDate();
     const day = Math.min(d, last);
     const out = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), day));
     return out.toISOString().slice(0, 10);
   }
   async function registerInstapay(ownerToken: string, vendorId: string) {
-    const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-      paymentDetails: { instapay: 'vdue@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
-    });
+    const { status } = await req(
+      'PATCH',
+      `/vendors/${vendorId}/payment-details`,
+      ownerToken,
+      {
+        paymentDetails: {
+          instapay: 'vdue@instapay',
+          instapayName: 'محمد أحمد علي حسن',
+          wallets: { vodafone: '01001234567' },
+          walletNames: { vodafone: 'محمد أحمد علي حسن' },
+        },
+      },
+    );
     expect(status).toBe(200);
   }
   /** Fresh vendor ready to take orders: approved, pay-first cleared when
    *  amountMonthly > 0, InstaPay registered, one product created. */
-  async function makeOrderingVendor(section: string, opts: { amountMonthly?: number; commissionPercent?: number; revenueModel?: string; price?: number; extraProducts?: number } = {}) {
+  async function makeOrderingVendor(
+    section: string,
+    opts: {
+      amountMonthly?: number;
+      commissionPercent?: number;
+      revenueModel?: string;
+      price?: number;
+      extraProducts?: number;
+    } = {},
+  ) {
     const owner = await freshUser();
-    const pending = await makePendingVendor(owner, cats[section].id, uniqName(`نشاط طلب ${section}`));
+    const pending = await makePendingVendor(
+      owner,
+      cats[section].id,
+      uniqName(`نشاط طلب ${section}`),
+    );
     const { status, body } = await approveVendor(pending.id, owner.id, {
       // A commission-only vendor takes NO subscription terms (approve 400s
       // on amountMonthly) — omit the field entirely for that model.
-      ...(opts.revenueModel === 'commission' ? {} : { amountMonthly: opts.amountMonthly ?? 0 }),
+      ...(opts.revenueModel === 'commission'
+        ? {}
+        : { amountMonthly: opts.amountMonthly ?? 0 }),
       commissionPercent: opts.commissionPercent ?? 0,
       ...(opts.revenueModel ? { revenueModel: opts.revenueModel } : {}),
       categoryId: cats[section].id,
     });
     expect([200, 201]).toContain(status);
     const ownerTok = await login(owner.phone);
-    const v = { id: pending.id, owner, ownerToken: ownerTok, approveBody: body };
-    if ((opts.amountMonthly ?? 0) > 0) await payFirstSub(v, opts.amountMonthly as number);
-    else if ((opts.commissionPercent ?? 0) > 0) await req('POST', `/subscriptions/vendor/${pending.id}/agree-terms`, ownerTok, {});
+    const v = {
+      id: pending.id,
+      owner,
+      ownerToken: ownerTok,
+      approveBody: body,
+    };
+    if ((opts.amountMonthly ?? 0) > 0)
+      await payFirstSub(v, opts.amountMonthly as number);
+    else if ((opts.commissionPercent ?? 0) > 0)
+      await req(
+        'POST',
+        `/subscriptions/vendor/${pending.id}/agree-terms`,
+        ownerTok,
+        {},
+      );
     await registerInstapay(ownerTok, pending.id);
-    const prod = await tryProduct(ownerTok, pending.id, cats[section].id, opts.price ?? 120);
+    const prod = await tryProduct(
+      ownerTok,
+      pending.id,
+      cats[section].id,
+      opts.price ?? 120,
+    );
     expect([200, 201]).toContain(prod.status);
     const extras: any[] = [];
     for (let i = 0; i < (opts.extraProducts ?? 0); i++) {
-      const p = await tryProduct(ownerTok, pending.id, cats[section].id, (opts.price ?? 120) + 10 + i);
+      const p = await tryProduct(
+        ownerTok,
+        pending.id,
+        cats[section].id,
+        (opts.price ?? 120) + 10 + i,
+      );
       expect([200, 201]).toContain(p.status);
       extras.push(p.body);
     }
     return { vendor: v, product: prod.body, extras };
   }
   async function runSettlement(period: string) {
-    const d = await req('POST', '/subscriptions/admin/run-commission-settlement', admin, { period });
+    const d = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-settlement',
+      admin,
+      { period },
+    );
     expect([200, 201]).toContain(d.status);
     return d.body as any;
   }
   async function listStatements(vendorId: string) {
-    const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission-statements`, admin);
+    const d = await req(
+      'GET',
+      `/subscriptions/vendor/${vendorId}/commission-statements`,
+      admin,
+    );
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body)).toBe(true);
     return d.body as any[];
@@ -191,7 +328,11 @@ describe('Audit R1 team C — sections 11-15', () => {
     return d.body as any;
   }
   async function commissionView(vendorId: string) {
-    const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
+    const d = await req(
+      'GET',
+      `/subscriptions/vendor/${vendorId}/commission`,
+      admin,
+    );
     expect(d.status).toBe(200);
     return d.body as any;
   }
@@ -200,10 +341,17 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(d.status).toBe(200);
     return (Array.isArray(d.body) ? d.body : []) as any[];
   }
-  async function makeOrder(vendorId: string, productId: string, method: string) {
+  async function makeOrder(
+    vendorId: string,
+    productId: string,
+    method: string,
+  ) {
     const { status, body } = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: method,
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
@@ -213,7 +361,9 @@ describe('Audit R1 team C — sections 11-15', () => {
   async function payOrder(order: any, method: string) {
     const amount = Number(order.amountDueOnline ?? order.total);
     const s = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method, receiptNumber: `AUD-C-${Date.now()}-${nameSeq++}`, amount,
+      method,
+      receiptNumber: `AUD-C-${Date.now()}-${nameSeq++}`,
+      amount,
     });
     expect([200, 201]).toContain(s.status);
     const c = await req('POST', `/orders/${order.id}/confirm-payment`, admin);
@@ -221,7 +371,11 @@ describe('Audit R1 team C — sections 11-15', () => {
     return c.body;
   }
   async function reportLines() {
-    const rep = await req('GET', '/finance/report?from=2026-01-01&to=2027-12-31', admin);
+    const rep = await req(
+      'GET',
+      '/finance/report?from=2026-01-01&to=2027-12-31',
+      admin,
+    );
     expect(rep.status).toBe(200);
     return rep.body as any;
   }
@@ -249,8 +403,11 @@ describe('Audit R1 team C — sections 11-15', () => {
     const vendors = await get('/vendors', admin);
     expect(vendors.status).toBe(200);
     for (const s of SECTIONS) {
-      const v = (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id && x.nameAr === SEED_NAME[s])
-        ?? (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id);
+      const v =
+        (vendors.body as any[]).find(
+          (x: any) => x.categoryId === cats[s].id && x.nameAr === SEED_NAME[s],
+        ) ??
+        (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id);
       expect(v).toBeTruthy();
       seedVendor[s] = v;
       const prods = await get(`/vendors/${v.id}/products`, admin);
@@ -262,10 +419,14 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   afterAll(async () => {
     for (const id of createdBookingIds) {
-      await req('POST', `/bookings/${id}/cancel`, customer.token, {}).catch(() => undefined);
+      await req('POST', `/bookings/${id}/cancel`, customer.token, {}).catch(
+        () => undefined,
+      );
     }
     for (const id of createdOrderIds) {
-      await req('POST', `/orders/${id}/cancel`, customer.token, {}).catch(() => undefined);
+      await req('POST', `/orders/${id}/cancel`, customer.token, {}).catch(
+        () => undefined,
+      );
     }
   });
 
@@ -284,22 +445,46 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   it('A2 — same account can hold two SEPARATE activities (education + shops), separate sub/commission', async () => {
     const owner = await freshUser();
-    const vEdu = await makePendingVendor(owner, cats['education'].id, uniqName('نشاطان تعليم'));
-    const aEdu = await approveVendor(vEdu.id, owner.id, { amountMonthly: 300, commissionPercent: 5, categoryId: cats['education'].id });
+    const vEdu = await makePendingVendor(
+      owner,
+      cats['education'].id,
+      uniqName('نشاطان تعليم'),
+    );
+    const aEdu = await approveVendor(vEdu.id, owner.id, {
+      amountMonthly: 300,
+      commissionPercent: 5,
+      categoryId: cats['education'].id,
+    });
     expect([200, 201]).toContain(aEdu.status);
-    const vShop = await makePendingVendor(owner, cats['shops'].id, uniqName('نشاطان محل'));
-    const aShop = await approveVendor(vShop.id, owner.id, { amountMonthly: 300, commissionPercent: 10, categoryId: cats['shops'].id });
+    const vShop = await makePendingVendor(
+      owner,
+      cats['shops'].id,
+      uniqName('نشاطان محل'),
+    );
+    const aShop = await approveVendor(vShop.id, owner.id, {
+      amountMonthly: 300,
+      commissionPercent: 10,
+      categoryId: cats['shops'].id,
+    });
     expect([200, 201]).toContain(aShop.status);
     const subEdu = await vendorSubView(vEdu.id);
     const subShop = await vendorSubView(vShop.id);
     expect(subEdu.vendorId).toBe(vEdu.id);
     expect(subShop.vendorId).toBe(vShop.id);
     expect(subEdu.id).not.toBe(subShop.id);
-    const va = await req('GET', `/finance/vendor-account?vendorId=${vEdu.id}`, admin);
+    const va = await req(
+      'GET',
+      `/finance/vendor-account?vendorId=${vEdu.id}`,
+      admin,
+    );
     expect(va.status).toBe(200);
-    const row = (va.body.vendors as any[]).find((x: any) => x.vendorId === vEdu.id);
+    const row = (va.body.vendors as any[]).find(
+      (x: any) => x.vendorId === vEdu.id,
+    );
     expect(row).toBeTruthy();
-    expect((va.body.vendors as any[]).some((x: any) => x.vendorId === vShop.id)).toBe(false);
+    expect(
+      (va.body.vendors as any[]).some((x: any) => x.vendorId === vShop.id),
+    ).toBe(false);
   });
 
   it('A3 — cross-section publish is blocked: education vendor cannot publish a shops product/resource', async () => {
@@ -308,8 +493,11 @@ describe('Audit R1 team C — sections 11-15', () => {
     const prod = await tryProduct(tok, v.id, cats['shops'].id);
     expect([400, 403]).toContain(prod.status);
     const res = await req('POST', `/resources/vendor/${v.id}`, tok, {
-      categoryId: cats['shops'].id, type: 'outings', subtype: 'kids_play',
-      nameAr: uniqName('مورد مخالف'), pricePerUnit: 100,
+      categoryId: cats['shops'].id,
+      type: 'outings',
+      subtype: 'kids_play',
+      nameAr: uniqName('مورد مخالف'),
+      pricePerUnit: 100,
       workingHours: { from: '10:00', to: '22:00', slotMinutes: 60 },
     });
     expect([400, 403, 404]).toContain(res.status);
@@ -346,7 +534,12 @@ describe('Audit R1 team C — sections 11-15', () => {
   });
 
   it('B2 — shops / home-services / events / transport sub vendors are gated before first payment', async () => {
-    for (const s of ['shops', 'home-services', 'events', 'transport'] as const) {
+    for (const s of [
+      'shops',
+      'home-services',
+      'events',
+      'transport',
+    ] as const) {
       const v = freshVendor[s];
       const tok = await login(freshOwner[s].phone);
       const blocked = await tryProduct(tok, v.id, cats[s].id);
@@ -355,17 +548,29 @@ describe('Audit R1 team C — sections 11-15', () => {
   });
 
   it('B3 — commission-only vendor (events, sub 0 / comm 10%): product 201 with NO payment', async () => {
-    const v = await makeVendor('events', { amountMonthly: 0, commissionPercent: 10 });
+    const v = await makeVendor('events', {
+      amountMonthly: 0,
+      commissionPercent: 10,
+    });
     const ok = await tryProduct(v.ownerToken, v.id, cats['events'].id);
     expect([200, 201]).toContain(ok.status);
   });
 
   it('B4 — sub-0 vendor (transport, sub 0 / comm 0): product 201, no gate, no pay notification', async () => {
-    const v = await makeVendor('transport', { amountMonthly: 0, commissionPercent: 0 });
+    const v = await makeVendor('transport', {
+      amountMonthly: 0,
+      commissionPercent: 0,
+    });
     const ok = await tryProduct(v.ownerToken, v.id, cats['transport'].id);
     expect([200, 201]).toContain(ok.status);
     const list = await bells(v.ownerToken);
-    expect(list.some((n: any) => (n.type ?? '').includes('subscription') || (n.titleAr ?? '').includes('اشتراك'))).toBe(false);
+    expect(
+      list.some(
+        (n: any) =>
+          (n.type ?? '').includes('subscription') ||
+          (n.titleAr ?? '').includes('اشتراك'),
+      ),
+    ).toBe(false);
   });
 
   it('B5 — owner can publish on behalf of a gated vendor (exempt from the gate)', async () => {
@@ -383,16 +588,25 @@ describe('Audit R1 team C — sections 11-15', () => {
   // vendor-decides-payment path); C6 proves the seeded catalog itself is
   // orderable with the method it DOES offer (cash_on_delivery).
   it('C1 — shops order (instapay): create -> receipt -> vendor/owner confirm -> paid; report line matches', async () => {
-    const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 120 });
+    const { vendor, product } = await makeOrderingVendor('shops', {
+      amountMonthly: 0,
+      price: 120,
+    });
     const order = await makeOrder(vendor.id, product.id, 'instapay');
     expect(Number(order.total)).toBe(120);
     const paid = await payOrder(order, 'instapay');
-    expect(paid.paymentStatus === 'paid' || paid.status === 'confirmed' || paid.status === 'paid').toBe(true);
+    expect(
+      paid.paymentStatus === 'paid' ||
+        paid.status === 'confirmed' ||
+        paid.status === 'paid',
+    ).toBe(true);
     const after = await req('GET', `/orders/${order.id}`, admin);
     expect(after.status).toBe(200);
     expect(after.body.paymentStatus).toBe('paid');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'order' && l.no === after.body.orderNumber);
+    const line = (rep.lines as any[]).find(
+      (l: any) => l.kind === 'order' && l.no === after.body.orderNumber,
+    );
     expect(line).toBeTruthy();
     // Report reconciliation (DB row: total=120, deliveryFee=15, cashOnDeliveryFee=15):
     // itemsAmount == order total, paidOnline == order total; the line's
@@ -400,7 +614,9 @@ describe('Audit R1 team C — sections 11-15', () => {
     // total outlay (120 online + 15 cash fee to the courier).
     expect(Number(line.itemsAmount)).toBe(Number(after.body.total));
     expect(Number(line.paidOnline ?? 0)).toBe(Number(after.body.total));
-    expect(Number(line.amount)).toBe(Number(after.body.total) + Number(after.body.deliveryFee ?? 15));
+    expect(Number(line.amount)).toBe(
+      Number(after.body.total) + Number(after.body.deliveryFee ?? 15),
+    );
     expect(Number(line.deliveryFee)).toBe(Number(after.body.deliveryFee ?? 15));
     expect(line.counterparty ?? line.customerName ?? '').toBeTruthy();
   });
@@ -413,109 +629,194 @@ describe('Audit R1 team C — sections 11-15', () => {
   // sections too — misleading copy, since the section DOES take in-app
   // payment via booking. Booking sections now get "يبيع عن طريق الحجز
   // وليس السلة"; true no-payment sections keep the contact-only message.
-  async function makeServiceBooking(vendorId: string, productId: string, paymentMethod = 'instapay', timeSlot = 'morning') {
-    const { status, body } = await req('POST', '/bookings/service', customer.token, {
-      vendorId, productId, date: datePlus(30), timeSlot, paymentMethod, notes: 'تدقيق جولة1',
-    });
+  async function makeServiceBooking(
+    vendorId: string,
+    productId: string,
+    paymentMethod = 'instapay',
+    timeSlot = 'morning',
+  ) {
+    const { status, body } = await req(
+      'POST',
+      '/bookings/service',
+      customer.token,
+      {
+        vendorId,
+        productId,
+        date: datePlus(30),
+        timeSlot,
+        paymentMethod,
+        notes: 'تدقيق جولة1',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     createdBookingIds.push(body.id as string);
     return body;
   }
   async function payBooking(booking: any, method = 'instapay') {
-    const s = await req('POST', `/bookings/${booking.id}/receipt`, customer.token, {
-      method, receiptNumber: `AUD-C-BK-${Date.now()}-${nameSeq++}`, amount: Number(booking.totalPrice),
-    });
+    const s = await req(
+      'POST',
+      `/bookings/${booking.id}/receipt`,
+      customer.token,
+      {
+        method,
+        receiptNumber: `AUD-C-BK-${Date.now()}-${nameSeq++}`,
+        amount: Number(booking.totalPrice),
+      },
+    );
     expect([200, 201]).toContain(s.status);
-    const c = await req('POST', `/bookings/${booking.id}/confirm-receipt`, admin, {});
+    const c = await req(
+      'POST',
+      `/bookings/${booking.id}/confirm-receipt`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(c.status);
     return c.body;
   }
 
   it('C2 — education sells via SERVICE booking (lesson): create -> receipt -> confirm -> paid; report matches; cart order is 400', async () => {
-    const { vendor, product } = await makeOrderingVendor('education', { amountMonthly: 0, price: 80 });
+    const { vendor, product } = await makeOrderingVendor('education', {
+      amountMonthly: 0,
+      price: 80,
+    });
     const cart = await req('POST', '/orders', customer.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect(cart.status).toBe(400);
     expect(String(cart.body.message ?? '')).toMatch(/يبيع عن طريق الحجز/);
-    const bk = await makeServiceBooking(vendor.id, product.id, 'instapay', '15:00');
+    const bk = await makeServiceBooking(
+      vendor.id,
+      product.id,
+      'instapay',
+      '15:00',
+    );
     expect(Number(bk.totalPrice)).toBe(80);
     await payBooking(bk, 'instapay');
     const after = await req('GET', `/bookings/${bk.id}`, admin);
     expect(after.body.status).toBe('confirmed');
     expect(after.body.paymentStatus).toBe('paid');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    const line = (rep.lines as any[]).find(
+      (l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber,
+    );
     expect(line).toBeTruthy();
     expect(Number(line.paidOnline ?? 0)).toBe(80);
     expect(Number(line.amount)).toBe(80);
   });
 
   it('C3 — home-services service booking: pay -> paid + report; second same-day job allowed (no slot conflict); unpaid cancel works', async () => {
-    const { vendor, product } = await makeOrderingVendor('home-services', { amountMonthly: 0, price: 200 });
+    const { vendor, product } = await makeOrderingVendor('home-services', {
+      amountMonthly: 0,
+      price: 200,
+    });
     const bk = await makeServiceBooking(vendor.id, product.id, 'instapay');
     await payBooking(bk, 'instapay');
     const after = await req('GET', `/bookings/${bk.id}`, admin);
     expect(after.body.paymentStatus).toBe('paid');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    const line = (rep.lines as any[]).find(
+      (l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber,
+    );
     expect(line).toBeTruthy();
     expect(Number(line.paidOnline ?? 0)).toBe(200);
     // A service vendor takes several jobs a day: same date + slot is fine.
     const bk2 = await makeServiceBooking(vendor.id, product.id, 'instapay');
     expect(bk2.id).toBeTruthy();
-    const cancelled = await req('POST', `/bookings/${bk2.id}/cancel`, customer.token, {});
+    const cancelled = await req(
+      'POST',
+      `/bookings/${bk2.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(cancelled.status);
     const after2 = await req('GET', `/bookings/${bk2.id}`, admin);
     expect(after2.body.status).toBe('cancelled');
   });
 
   it('C3b — order edit before vendor confirm (shops COD): edit works; cancel works; edit after cancel 400', async () => {
-    const { vendor, product, extras } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 200, extraProducts: 1 });
+    const { vendor, product, extras } = await makeOrderingVendor('shops', {
+      amountMonthly: 0,
+      price: 200,
+      extraProducts: 1,
+    });
     const other = extras[0];
     const order = await makeOrder(vendor.id, product.id, 'cash_on_delivery');
-    const edited = await req('POST', `/orders/${order.id}/edit`, customer.token, {
-      items: [{ productId: other.id, quantity: 1 }],
-    });
+    const edited = await req(
+      'POST',
+      `/orders/${order.id}/edit`,
+      customer.token,
+      {
+        items: [{ productId: other.id, quantity: 1 }],
+      },
+    );
     expect([200, 201]).toContain(edited.status);
-    const cancelled = await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
+    const cancelled = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(cancelled.status);
     const after = await req('GET', `/orders/${order.id}`, admin);
     expect(['cancelled', 'canceled']).toContain(after.body.status);
-    const again = await req('POST', `/orders/${order.id}/edit`, customer.token, {
-      items: [{ productId: other.id, quantity: 1 }],
-    });
+    const again = await req(
+      'POST',
+      `/orders/${order.id}/edit`,
+      customer.token,
+      {
+        items: [{ productId: other.id, quantity: 1 }],
+      },
+    );
     expect([400, 403, 404, 409]).toContain(again.status);
   });
 
   it('C4 — Fawry is NOT a payment method: order with fawry -> 400', async () => {
     const { status } = await req('POST', '/orders', customer.token, {
-      vendorId: seedVendor['shops'].id, items: [{ productId: seedProduct['shops'].id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'fawry', place: 'ديرب نجم',
+      vendorId: seedVendor['shops'].id,
+      items: [{ productId: seedProduct['shops'].id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'fawry',
+      place: 'ديرب نجم',
     });
     expect(status).toBe(400);
   });
 
   it('C5 — transport sells via SERVICE booking: create -> receipt -> confirm -> paid; report matches', async () => {
-    const { vendor, product } = await makeOrderingVendor('transport', { amountMonthly: 0, price: 600 });
+    const { vendor, product } = await makeOrderingVendor('transport', {
+      amountMonthly: 0,
+      price: 600,
+    });
     const bk = await makeServiceBooking(vendor.id, product.id, 'instapay');
     expect(Number(bk.totalPrice)).toBe(600);
     await payBooking(bk, 'instapay');
     const after = await req('GET', `/bookings/${bk.id}`, admin);
     expect(after.body.paymentStatus).toBe('paid');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    const line = (rep.lines as any[]).find(
+      (l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber,
+    );
     expect(line).toBeTruthy();
     expect(Number(line.paidOnline ?? 0)).toBe(600);
   });
 
   it('C6 — seeded shops vendor is orderable with the method it DOES offer (cash_on_delivery)', async () => {
-    const pm = await req('GET', `/vendors/${seedVendor['shops'].id}/payment-methods`, admin);
+    const pm = await req(
+      'GET',
+      `/vendors/${seedVendor['shops'].id}/payment-methods`,
+      admin,
+    );
     expect(pm.status).toBe(200);
-    expect((pm.body.paymentMethods as string[])).toContain('cash_on_delivery');
-    const order = await makeOrder(seedVendor['shops'].id, seedProduct['shops'].id, 'cash_on_delivery');
+    expect(pm.body.paymentMethods as string[]).toContain('cash_on_delivery');
+    const order = await makeOrder(
+      seedVendor['shops'].id,
+      seedProduct['shops'].id,
+      'cash_on_delivery',
+    );
     expect(Number(order.total)).toBeGreaterThan(0);
   });
 
@@ -523,63 +824,106 @@ describe('Audit R1 team C — sections 11-15', () => {
   it('D1 — events hall booking (seeded hall 10000, deposit 3000): create -> receipt -> confirm -> paid; report matches', async () => {
     const res = await get('/resources?type=hall', customer.token);
     expect(res.status).toBe(200);
-    const hall = (res.body as any[]).find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح');
+    const hall = (res.body as any[]).find(
+      (x: any) => x.nameAr === 'قاعة ليالينا للأفراح',
+    );
     expect(hall).toBeTruthy();
     expect(Number(hall.pricePerUnit)).toBe(10000);
     expect(Number(hall.depositAmount)).toBe(3000);
     const date = hallDate(45, 0); // never a Thursday: no premium on the flat 10000
     expect(new Date(`${date}T12:00:00Z`).getUTCDay()).not.toBe(4);
     const { status, body } = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date,
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     createdBookingIds.push(body.id as string);
     expect(Number(body.totalPrice)).toBe(10000);
-    const sub = await req('POST', `/bookings/${body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `AUD-C-HALL-${Date.now()}`, amount: Number(body.totalPrice),
-    });
+    const sub = await req(
+      'POST',
+      `/bookings/${body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `AUD-C-HALL-${Date.now()}`,
+        amount: Number(body.totalPrice),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
-    const conf = await req('POST', `/bookings/${body.id}/confirm-receipt`, admin, {});
+    const conf = await req(
+      'POST',
+      `/bookings/${body.id}/confirm-receipt`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(conf.status);
     const after = await req('GET', `/bookings/${body.id}`, admin);
     expect(after.status).toBe(200);
     expect(after.body.status).toBe('confirmed');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    const line = (rep.lines as any[]).find(
+      (l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber,
+    );
     expect(line).toBeTruthy();
     expect(Number(line.amount ?? line.total)).toBe(10000);
   });
 
   it('D2 — same hall, same date/time: second booking -> 409 (no double-booking on one resource)', async () => {
     const res = await get('/resources?type=hall', customer.token);
-    const hall = (res.body as any[]).find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح');
+    const hall = (res.body as any[]).find(
+      (x: any) => x.nameAr === 'قاعة ليالينا للأفراح',
+    );
     const date = hallDate(45, 1); // distinct from D1/D3, also non-Thursday
     const first = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date,
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(first.status);
     createdBookingIds.push(first.body.id as string);
     const second = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date,
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect(second.status).toBe(409);
   });
 
   it('D3 — hall cancel >7 days ahead: full refund, rule hall_full_7d', async () => {
     const res = await get('/resources?type=hall', customer.token);
-    const hall = (res.body as any[]).find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح');
+    const hall = (res.body as any[]).find(
+      (x: any) => x.nameAr === 'قاعة ليالينا للأفراح',
+    );
     const date = hallDate(45, 2); // distinct from D1/D2, also non-Thursday
     const { status, body } = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date,
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);
     createdBookingIds.push(body.id as string);
     await req('POST', `/bookings/${body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `AUD-C-HALLR-${Date.now()}`, amount: Number(body.totalPrice),
+      method: 'instapay',
+      receiptNumber: `AUD-C-HALLR-${Date.now()}`,
+      amount: Number(body.totalPrice),
     });
     await req('POST', `/bookings/${body.id}/confirm-receipt`, admin, {});
-    const cancelled = await req('POST', `/bookings/${body.id}/cancel`, customer.token, {});
+    const cancelled = await req(
+      'POST',
+      `/bookings/${body.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(cancelled.status);
     expect(cancelled.body.status).toBe('cancelled');
     // The refund lives in the CANCEL RESPONSE (not on the booking row):
@@ -591,7 +935,9 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(cancelled.body.refund.requestNumber).toBeTruthy();
     const refunds = await req('GET', '/refunds', admin);
     expect(refunds.status).toBe(200);
-    const row = (refunds.body as any[]).find((r: any) => r.requestNumber === cancelled.body.refund.requestNumber);
+    const row = (refunds.body as any[]).find(
+      (r: any) => r.requestNumber === cancelled.body.refund.requestNumber,
+    );
     expect(row).toBeTruthy();
     expect(Number(row.amount)).toBe(Number(body.totalPrice));
     expect(row.rule).toBe('hall_full_7d');
@@ -601,16 +947,26 @@ describe('Audit R1 team C — sections 11-15', () => {
   it('D4 — education lesson booking (seeded lesson resource): prepaid only; instapay creates inside lesson hours', async () => {
     const res = await get('/resources?type=lesson', customer.token);
     expect(res.status).toBe(200);
-    const lesson = (res.body as any[]).find((x: any) => x.nameAr === 'حصص مركز التفوق التعليمي');
+    const lesson = (res.body as any[]).find(
+      (x: any) => x.nameAr === 'حصص مركز التفوق التعليمي',
+    );
     expect(lesson).toBeTruthy();
     // Bookings are prepaid only: cash_on_site / cash_on_delivery -> 400.
     const cash = await req('POST', '/bookings', customer.token, {
-      resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'cash_on_site',
+      resourceId: lesson.id,
+      date: datePlus(48),
+      startTime: '15:00',
+      hoursCount: 1,
+      paymentMethod: 'cash_on_site',
     });
     expect(cash.status).toBe(400);
     expect(String(cash.body.message ?? '')).toMatch(/دفع مقدّم بس/);
     const { status, body } = await req('POST', '/bookings', customer.token, {
-      resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: lesson.id,
+      date: datePlus(48),
+      startTime: '15:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);
     createdBookingIds.push(body.id as string);
@@ -619,12 +975,18 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   it('D5 — vendor emergency reschedule (events hall, own vendor): closure -> affected -> reschedule; customer 403; past 400', async () => {
     // Own events vendor with a hall resource (pay-first cleared first).
-    const v = await makeVendor('events', { amountMonthly: 500, commissionPercent: 0 });
+    const v = await makeVendor('events', {
+      amountMonthly: 500,
+      commissionPercent: 0,
+    });
     await payFirstSub(v, 500);
     await registerInstapay(v.ownerToken, v.id);
     const r = await req('POST', `/resources/vendor/${v.id}`, v.ownerToken, {
-      categoryId: cats['events'].id, type: 'hall', nameAr: uniqName('قاعة تدقيق'),
-      pricePerUnit: 8000, depositAmount: 2000,
+      categoryId: cats['events'].id,
+      type: 'hall',
+      nameAr: uniqName('قاعة تدقيق'),
+      pricePerUnit: 8000,
+      depositAmount: 2000,
       workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
     });
     expect([200, 201]).toContain(r.status);
@@ -634,40 +996,84 @@ describe('Audit R1 team C — sections 11-15', () => {
     const D0 = hallDate(60, 0);
     const D1 = hallDate(60, 1);
     const bk = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date: D0, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date: D0,
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(bk.status);
     createdBookingIds.push(bk.body.id as string);
     const totalBefore = Number(bk.body.totalPrice);
     // Closure by the vendor owner.
-    const closed = await req('POST', `/vendors/${v.id}/emergency-closure`, v.ownerToken, {
-      closedFrom: D0, closedUntil: D0, closedReason: 'ظرف طارئ — تدقيق',
-    });
+    const closed = await req(
+      'POST',
+      `/vendors/${v.id}/emergency-closure`,
+      v.ownerToken,
+      {
+        closedFrom: D0,
+        closedUntil: D0,
+        closedReason: 'ظرف طارئ — تدقيق',
+      },
+    );
     expect([200, 201]).toContain(closed.status);
     // Closed slot is unbookable.
     const blocked = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date: D0, startTime: '14:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: hall.id,
+      date: D0,
+      startTime: '14:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect([400, 409]).toContain(blocked.status);
     // Affected list shows the booking; customer is 403.
-    const list = await get(`/bookings/affected?vendorId=${v.id}&from=${D0}&to=${D0}`, v.ownerToken);
+    const list = await get(
+      `/bookings/affected?vendorId=${v.id}&from=${D0}&to=${D0}`,
+      v.ownerToken,
+    );
     expect(list.status).toBe(200);
-    expect(((list.body as any).items as any[]).some((x: any) => x.bookingNumber === bk.body.bookingNumber)).toBe(true);
-    const denied = await get(`/bookings/affected?vendorId=${v.id}&from=${D0}&to=${D0}`, customer.token);
+    expect(
+      ((list.body as any).items as any[]).some(
+        (x: any) => x.bookingNumber === bk.body.bookingNumber,
+      ),
+    ).toBe(true);
+    const denied = await get(
+      `/bookings/affected?vendorId=${v.id}&from=${D0}&to=${D0}`,
+      customer.token,
+    );
     expect(denied.status).toBe(403);
     // Customer reschedule -> 403; past date -> 400.
-    const custRes = await req('POST', `/bookings/${bk.body.id}/reschedule`, customer.token, { date: D1, startTime: '12:00' });
+    const custRes = await req(
+      'POST',
+      `/bookings/${bk.body.id}/reschedule`,
+      customer.token,
+      { date: D1, startTime: '12:00' },
+    );
     expect(custRes.status).toBe(403);
-    const pastRes = await req('POST', `/bookings/${bk.body.id}/reschedule`, v.ownerToken, { date: '2020-01-01', startTime: '12:00' });
+    const pastRes = await req(
+      'POST',
+      `/bookings/${bk.body.id}/reschedule`,
+      v.ownerToken,
+      { date: '2020-01-01', startTime: '12:00' },
+    );
     expect(pastRes.status).toBe(400);
     // Vendor reschedule moves the booking, total unchanged.
-    const moved = await req('POST', `/bookings/${bk.body.id}/reschedule`, v.ownerToken, { date: D1, startTime: '12:00' });
+    const moved = await req(
+      'POST',
+      `/bookings/${bk.body.id}/reschedule`,
+      v.ownerToken,
+      { date: D1, startTime: '12:00' },
+    );
     expect([200, 201]).toContain(moved.status);
     const after = await req('GET', `/bookings/${bk.body.id}`, admin);
     expect(String(after.body.date).slice(0, 10)).toBe(D1);
     expect(Number(after.body.totalPrice)).toBe(totalBefore);
     // Reopen the vendor (cleanup).
-    await req('POST', `/vendors/${v.id}/emergency-closure`, v.ownerToken, { closedFrom: null, closedUntil: null, closedReason: null });
+    await req('POST', `/vendors/${v.id}/emergency-closure`, v.ownerToken, {
+      closedFrom: null,
+      closedUntil: null,
+      closedReason: null,
+    });
   });
 
   // ---------- E. Guest phone invisibility ----------
@@ -679,7 +1085,9 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(raw).not.toMatch(/01[025][0-9]{8}/);
     // Every phone-ish value the guest receives is null (the key itself may
     // be present with a null value — that leaks no number).
-    const phones = (list.body as any[]).map((v: any) => v.phone).filter((x: any) => x !== null && x !== undefined);
+    const phones = (list.body as any[])
+      .map((v: any) => v.phone)
+      .filter((x: any) => x !== null && x !== undefined);
     expect(phones).toEqual([]);
   });
 
@@ -704,22 +1112,41 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   // ---------- F. Employee RBAC ----------
   async function createRole(name: string, permissions: string[]) {
-    const { status, body } = await req('POST', '/admin/roles', admin, { name, permissions, description: 'audit-r1-c role' });
+    const { status, body } = await req('POST', '/admin/roles', admin, {
+      name,
+      permissions,
+      description: 'audit-r1-c role',
+    });
     expect(status).toBe(201);
     return body as any;
   }
-  async function assignRole(userId: string, customRoleId: string | null, scopeVendorId?: string | null) {
-    const { status } = await req('POST', `/admin/users/${userId}/assign-role`, admin, { customRoleId, scopeVendorId: scopeVendorId ?? null });
+  async function assignRole(
+    userId: string,
+    customRoleId: string | null,
+    scopeVendorId?: string | null,
+  ) {
+    const { status } = await req(
+      'POST',
+      `/admin/users/${userId}/assign-role`,
+      admin,
+      { customRoleId, scopeVendorId: scopeVendorId ?? null },
+    );
     expect([200, 201]).toContain(status);
   }
 
   it('F1 — staff with only categories.view: /orders and /bookings 403; counters null', async () => {
     const staff = await freshUser();
-    const role = await createRole(`aud-c-cats-${Date.now()}`, ['categories.view']);
+    const role = await createRole(`aud-c-cats-${Date.now()}`, [
+      'categories.view',
+    ]);
     await assignRole(staff.id, role.id);
     expect((await req('GET', '/orders', staff.token)).status).toBe(403);
     expect((await req('GET', '/bookings', staff.token)).status).toBe(403);
-    const counters = await req('GET', '/admin/reports/dashboard-counters', staff.token);
+    const counters = await req(
+      'GET',
+      '/admin/reports/dashboard-counters',
+      staff.token,
+    );
     expect(counters.status).toBe(200);
     expect((counters.body as any).orders).toBeNull();
     expect((counters.body as any).bookings).toBeNull();
@@ -727,31 +1154,52 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   it('F2 — unscoped staff with orders.view + bookings.view sees section orders; counters match row count', async () => {
     const staff = await freshUser();
-    const role = await createRole(`aud-c-orders-${Date.now()}`, ['orders.view', 'bookings.view', 'vendors.view', 'categories.view']);
+    const role = await createRole(`aud-c-orders-${Date.now()}`, [
+      'orders.view',
+      'bookings.view',
+      'vendors.view',
+      'categories.view',
+    ]);
     await assignRole(staff.id, role.id);
     const staffOrders = await req('GET', '/orders', staff.token);
     expect(staffOrders.status).toBe(200);
     const ownerOrders = await req('GET', '/orders', admin);
-    expect((staffOrders.body as any[]).length).toBe((ownerOrders.body as any[]).length);
-    const counters = await req('GET', '/admin/reports/dashboard-counters', staff.token);
+    expect((staffOrders.body as any[]).length).toBe(
+      (ownerOrders.body as any[]).length,
+    );
+    const counters = await req(
+      'GET',
+      '/admin/reports/dashboard-counters',
+      staff.token,
+    );
     expect(counters.status).toBe(200);
-    expect((counters.body as any).orders).toBe((staffOrders.body as any[]).length);
+    expect((counters.body as any).orders).toBe(
+      (staffOrders.body as any[]).length,
+    );
   });
 
   it('F3 — staff scoped to ANOTHER vendor does not see my sections orders', async () => {
     const staff = await freshUser();
-    const role = await createRole(`aud-c-scoped-${Date.now()}`, ['orders.view', 'bookings.view']);
+    const role = await createRole(`aud-c-scoped-${Date.now()}`, [
+      'orders.view',
+      'bookings.view',
+    ]);
     const otherVendorId = seedVendor['education'].id;
     await assignRole(staff.id, role.id, otherVendorId);
     const staffOrders = await req('GET', '/orders', staff.token);
     expect(staffOrders.status).toBe(200);
-    const shopOrder = (staffOrders.body as any[]).find((o: any) => o.vendorId === seedVendor['shops'].id);
+    const shopOrder = (staffOrders.body as any[]).find(
+      (o: any) => o.vendorId === seedVendor['shops'].id,
+    );
     expect(shopOrder).toBeUndefined();
   });
 
   it('F4 — plain customer (no role) gets 403 on dashboard counters (staff surface)', async () => {
     const stranger = await freshUser();
-    expect((await req('GET', '/admin/reports/dashboard-counters', stranger.token)).status).toBe(403);
+    expect(
+      (await req('GET', '/admin/reports/dashboard-counters', stranger.token))
+        .status,
+    ).toBe(403);
   });
 
   // ---------- G. Reports reconciliation ----------
@@ -759,25 +1207,42 @@ describe('Audit R1 team C — sections 11-15', () => {
     const rep = await reportLines();
     const lines = rep.lines as any[];
     expect(Array.isArray(lines)).toBe(true);
-    const paidSum = lines.reduce((a: number, l: any) => a + Number(l.paid ?? l.amount ?? 0), 0);
+    const paidSum = lines.reduce(
+      (a: number, l: any) => a + Number(l.paid ?? l.amount ?? 0),
+      0,
+    );
     expect(Math.abs(Number(rep.totals.paid) - paidSum)).toBeLessThan(0.01);
     for (const l of lines) {
       expect(l.no).toBeTruthy();
       expect(l.kind).toBeTruthy();
       expect(l.date ?? l.createdAt ?? l.day).toBeTruthy();
     }
-    const shopsSection = (rep.bySection as any[]).find((x: any) => x.name === 'المحلات والمولات');
+    const shopsSection = (rep.bySection as any[]).find(
+      (x: any) => x.name === 'المحلات والمولات',
+    );
     expect(shopsSection).toBeTruthy();
     expect(Number(shopsSection.paid)).toBeGreaterThan(0);
   });
 
   it('G2 — vendor-account: vendor owner sees only his rows; stranger gets 403/empty', async () => {
     const vTok = await login(freshOwner['education'].phone);
-    const mine = await req('GET', `/finance/vendor-account?vendorId=${freshVendor['education'].id}`, vTok);
+    const mine = await req(
+      'GET',
+      `/finance/vendor-account?vendorId=${freshVendor['education'].id}`,
+      vTok,
+    );
     expect(mine.status).toBe(200);
-    expect(((mine.body as any).vendors as any[]).some((x: any) => x.vendorId === freshVendor['education'].id)).toBe(true);
+    expect(
+      ((mine.body as any).vendors as any[]).some(
+        (x: any) => x.vendorId === freshVendor['education'].id,
+      ),
+    ).toBe(true);
     const stranger = await freshUser();
-    const denied = await req('GET', `/finance/vendor-account?vendorId=${freshVendor['education'].id}`, stranger.token);
+    const denied = await req(
+      'GET',
+      `/finance/vendor-account?vendorId=${freshVendor['education'].id}`,
+      stranger.token,
+    );
     expect([401, 403]).toContain(denied.status);
   });
 
@@ -788,11 +1253,18 @@ describe('Audit R1 team C — sections 11-15', () => {
     const raw = JSON.stringify(view);
     expect(raw).not.toMatch(/"statement"/);
     const list = await bells(await login(freshOwner['transport'].phone));
-    expect(list.some((n: any) => (n.type ?? '').includes('commission'))).toBe(false);
+    expect(list.some((n: any) => (n.type ?? '').includes('commission'))).toBe(
+      false,
+    );
   });
 
   it('H2 — commission-only vendor: paid order creates commission owed (10%); settlement issues a statement + bell', async () => {
-    const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 0, commissionPercent: 10, revenueModel: 'commission', price: 1000 });
+    const { vendor, product } = await makeOrderingVendor('shops', {
+      amountMonthly: 0,
+      commissionPercent: 10,
+      revenueModel: 'commission',
+      price: 1000,
+    });
     const order = await makeOrder(vendor.id, product.id, 'instapay');
     await payOrder(order, 'instapay');
     const view = await commissionView(vendor.id);
@@ -807,13 +1279,22 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(Number(mine.amount)).toBeCloseTo(100, 2);
     expect(mine.status).toBe('pending');
     const list = await bells(vendor.ownerToken);
-    const bell = list.find((n: any) => n.type === 'commission_monthly_due' && (n.data as any)?.vendorId === vendor.id);
+    const bell = list.find(
+      (n: any) =>
+        n.type === 'commission_monthly_due' &&
+        (n.data as any)?.vendorId === vendor.id,
+    );
     expect(bell).toBeTruthy();
     expect(Number((bell.data as any)?.amount)).toBeCloseTo(100, 2);
   });
 
   it('H3 — sub+commission vendor: sub paid activates the month AND commission accrues separately', async () => {
-    const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 300, commissionPercent: 10, revenueModel: 'both', price: 500 });
+    const { vendor, product } = await makeOrderingVendor('shops', {
+      amountMonthly: 300,
+      commissionPercent: 10,
+      revenueModel: 'both',
+      price: 500,
+    });
     const sub = await vendorSubView(vendor.id);
     expect(sub.status).toBe('paid');
     const order = await makeOrder(vendor.id, product.id, 'instapay');
@@ -826,12 +1307,26 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   it('H4 — approval of a sub>0 vendor notifies the vendor to pay (P8)', async () => {
     const owner = await freshUser();
-    const pending = await makePendingVendor(owner, cats['home-services'].id, uniqName('نشاط إشعار'));
-    const a = await approveVendor(pending.id, owner.id, { amountMonthly: 250, commissionPercent: 0, categoryId: cats['home-services'].id });
+    const pending = await makePendingVendor(
+      owner,
+      cats['home-services'].id,
+      uniqName('نشاط إشعار'),
+    );
+    const a = await approveVendor(pending.id, owner.id, {
+      amountMonthly: 250,
+      commissionPercent: 0,
+      categoryId: cats['home-services'].id,
+    });
     expect([200, 201]).toContain(a.status);
     const tok = await login(owner.phone);
     const list = await bells(tok);
-    expect(list.some((n: any) => JSON.stringify(n).includes('250') || (n.type ?? '').includes('subscription'))).toBe(true);
+    expect(
+      list.some(
+        (n: any) =>
+          JSON.stringify(n).includes('250') ||
+          (n.type ?? '').includes('subscription'),
+      ),
+    ).toBe(true);
   });
 
   // ---------- I. Payment methods ----------
@@ -846,22 +1341,40 @@ describe('Audit R1 team C — sections 11-15', () => {
   it('I1 — bank account: holder name is REQUIRED (missing -> 400); bank name required too; full triple -> 200', async () => {
     const v = freshVendor['shops'];
     const tok = await login(freshOwner['shops'].phone);
-    const noHolder = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
-      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME },
-      enabledPaymentMethods: BANK_ENABLED,
-    });
+    const noHolder = await req(
+      'PATCH',
+      `/vendors/${v.id}/payment-details`,
+      tok,
+      {
+        paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME },
+        enabledPaymentMethods: BANK_ENABLED,
+      },
+    );
     expect(noHolder.status).toBe(400);
-    expect(String(noHolder.body.message ?? '')).toMatch(/bank_transfer.*اسم صاحب الحساب/);
-    const noBankName = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
-      paymentDetails: { bankAccount: BANK_NO, bankAccountName: HOLDER },
-      enabledPaymentMethods: BANK_ENABLED,
-    });
+    expect(String(noHolder.body.message ?? '')).toMatch(
+      /bank_transfer.*اسم صاحب الحساب/,
+    );
+    const noBankName = await req(
+      'PATCH',
+      `/vendors/${v.id}/payment-details`,
+      tok,
+      {
+        paymentDetails: { bankAccount: BANK_NO, bankAccountName: HOLDER },
+        enabledPaymentMethods: BANK_ENABLED,
+      },
+    );
     expect(noBankName.status).toBe(400);
     // F-I1 (audit-decisions-6, merged): رسالتا حارس البنك عربي متسق —
     // رسالة اسم البنك صارت عربي مثل رسالة اسم صاحب الحساب.
-    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*تحتاج اسم البنك/);
+    expect(String(noBankName.body.message ?? '')).toMatch(
+      /bank_transfer.*تحتاج اسم البنك/,
+    );
     const ok = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
-      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
+      paymentDetails: {
+        bankAccount: BANK_NO,
+        bankName: BANK_NAME,
+        bankAccountName: HOLDER,
+      },
       enabledPaymentMethods: BANK_ENABLED,
     });
     expect([200, 201]).toContain(ok.status);
@@ -872,38 +1385,77 @@ describe('Audit R1 team C — sections 11-15', () => {
     // the customer needs a LIVE order with the vendor to see the numbers,
     // and then also the account-holder name (he writes its first two names
     // on the transfer).
-    const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 200 });
-    const tok = vendor.ownerToken;
-    const saved = await req('PATCH', `/vendors/${vendor.id}/payment-details`, tok, {
-      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER, instapay: 'vdue@instapay', instapayName: HOLDER },
-      enabledPaymentMethods: ['bank_transfer', 'instapay', 'cash_on_delivery'],
+    const { vendor, product } = await makeOrderingVendor('shops', {
+      amountMonthly: 0,
+      price: 200,
     });
+    const tok = vendor.ownerToken;
+    const saved = await req(
+      'PATCH',
+      `/vendors/${vendor.id}/payment-details`,
+      tok,
+      {
+        paymentDetails: {
+          bankAccount: BANK_NO,
+          bankName: BANK_NAME,
+          bankAccountName: HOLDER,
+          instapay: 'vdue@instapay',
+          instapayName: HOLDER,
+        },
+        enabledPaymentMethods: [
+          'bank_transfer',
+          'instapay',
+          'cash_on_delivery',
+        ],
+      },
+    );
     expect([200, 201]).toContain(saved.status);
     // Stranger (no live order): names only, no numbers at all.
-    const stranger = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    const stranger = await req(
+      'GET',
+      `/vendors/${vendor.id}/payment-methods`,
+      customer.token,
+    );
     expect(stranger.status).toBe(200);
     expect(JSON.stringify(stranger.body)).not.toMatch(new RegExp(BANK_NO));
-    expect(JSON.stringify(stranger.body)).not.toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    expect(JSON.stringify(stranger.body)).not.toMatch(
+      new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    );
     const order = await makeOrder(vendor.id, product.id, 'bank_transfer');
-    const live = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    const live = await req(
+      'GET',
+      `/vendors/${vendor.id}/payment-methods`,
+      customer.token,
+    );
     expect(live.status).toBe(200);
     // Live-order (paying) customer DOES see bank name + account number +
     // holder name (idea3 — needed to pay and write the holder's name).
-    const detail = (live.body.details as any[]).find((d: any) => d.method === 'bank_transfer');
+    const detail = (live.body.details as any[]).find(
+      (d: any) => d.method === 'bank_transfer',
+    );
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK_NO);
     expect(detail.bankName).toBe(BANK_NAME);
     expect(detail.bankAccountName).toBe(HOLDER);
-    const owner = await req('GET', `/vendors/${vendor.id}/payment-methods`, tok);
+    const owner = await req(
+      'GET',
+      `/vendors/${vendor.id}/payment-methods`,
+      tok,
+    );
     expect(owner.status).toBe(200);
-    expect(JSON.stringify(owner.body)).toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    expect(JSON.stringify(owner.body)).toMatch(
+      new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    );
     expect(JSON.stringify(owner.body)).toMatch(new RegExp(BANK_NO));
     // Cleanup: cancel the live order so it does not pollute later reports.
     await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
   });
 
   it('I3 — vendor-chosen methods are enforced server-side: cash-only vendor rejects instapay order 400', async () => {
-    const v = await makeVendor('shops', { amountMonthly: 0, commissionPercent: 0 });
+    const v = await makeVendor('shops', {
+      amountMonthly: 0,
+      commissionPercent: 0,
+    });
     await req('PATCH', `/vendors/${v.id}/payment-details`, v.ownerToken, {
       enabledPaymentMethods: ['cash_on_delivery'],
       paymentMode: null,
@@ -911,13 +1463,19 @@ describe('Audit R1 team C — sections 11-15', () => {
     const prod = await tryProduct(v.ownerToken, v.id, cats['shops'].id, 200);
     expect([200, 201]).toContain(prod.status);
     const bad = await req('POST', '/orders', customer.token, {
-      vendorId: v.id, items: [{ productId: prod.body.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId: v.id,
+      items: [{ productId: prod.body.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect(bad.status).toBe(400);
     const good = await req('POST', '/orders', customer.token, {
-      vendorId: v.id, items: [{ productId: prod.body.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: v.id,
+      items: [{ productId: prod.body.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(good.status);
     createdOrderIds.push(good.body.id as string);

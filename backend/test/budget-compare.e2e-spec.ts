@@ -36,7 +36,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -51,7 +56,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -63,7 +69,8 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -75,19 +82,27 @@ function freshPhone(): string {
 async function freshCustomer() {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'BCMP test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'BCMP test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -99,7 +114,9 @@ const monaToken = () => seedLogin('01000000200', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -110,7 +127,9 @@ async function seededRestaurant() {
 
 async function createRole(admin: string, name: string, permissions: string[]) {
   const { status, body } = await req('POST', '/admin/roles', admin, {
-    name, permissions, description: 'budget-compare e2e role',
+    name,
+    permissions,
+    description: 'budget-compare e2e role',
   });
   return { status, body };
 }
@@ -118,22 +137,33 @@ async function createRole(admin: string, name: string, permissions: string[]) {
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? [])
-    .find((u) => u.phone === phone) as Record<string, unknown> | undefined;
+  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
+    (u) => u.phone === phone,
+  ) as Record<string, unknown> | undefined;
   expect(row?.id).toBeTruthy();
   return row!.id as string;
 }
 
 async function mkEmployeeWithRole(
-  admin: string, tag: string, roleName: string, permissions: string[],
+  admin: string,
+  tag: string,
+  roleName: string,
+  permissions: string[],
 ): Promise<string> {
   const role = await createRole(admin, roleName, permissions);
   expect(role.status).toBe(201);
   expect((role.body as any).id).toBeTruthy();
   const phone = freshPhone();
-  const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-    fullName: lettersOnlyName(`موظف مقارنة فترات ${tag}`), phone, jobTitle: 'محاسب',
-  });
+  const { status, body } = await req(
+    'POST',
+    '/admin/employees/with-user',
+    admin,
+    {
+      fullName: lettersOnlyName(`موظف مقارنة فترات ${tag}`),
+      phone,
+      jobTitle: 'محاسب',
+    },
+  );
   expect([200, 201]).toContain(status);
   const temp = body.tempPassword as string;
   expect(temp).toMatch(/^Diarb-Temp-/);
@@ -141,17 +171,30 @@ async function mkEmployeeWithRole(
   expect(employeeId).toBeTruthy();
   const userId = await userIdByPhone(admin, phone);
   const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
-    customRoleId: (role.body as any).id, scopeVendorId: null,
+    customRoleId: (role.body as any).id,
+    scopeVendorId: null,
   });
   expect([200, 201]).toContain(asg.status);
   // كلمة المرور المؤقتة تُفرض تغييرها قبل أي خدمة (unified-login).
-  const login = await req('POST', '/auth/login', undefined, { phone, password: temp });
-  expect([200, 201]).toContain(login.status);
-  const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-    currentPassword: temp, newPassword: 'BudgetCmp123',
+  const login = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: temp,
   });
+  expect([200, 201]).toContain(login.status);
+  const ch = await req(
+    'POST',
+    '/auth/change-password',
+    login.body.token as string,
+    {
+      currentPassword: temp,
+      newPassword: 'BudgetCmp123',
+    },
+  );
   expect([200, 201]).toContain(ch.status);
-  const relogin = await req('POST', '/auth/login', undefined, { phone, password: 'BudgetCmp123' });
+  const relogin = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: 'BudgetCmp123',
+  });
   expect([200, 201]).toContain(relogin.status);
   expect(relogin.body.token).toBeTruthy();
   return relogin.body.token as string;
@@ -161,22 +204,33 @@ const r2 = (n: number) => Math.round(Number(n || 0) * 100) / 100;
 /** اليوم بتوقيت القاهرة (التقرير يحسب الفترات بحدود يوم القاهرة). */
 const today = () => {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).formatToParts(new Date());
-  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const pick = (type: string) =>
+    parts.find((p) => p.type === type)?.value ?? '';
   return `${pick('year')}-${pick('month')}-${pick('day')}`;
 };
 /** الفترة السابقة المساوية في الطول — مرآة previousRange في
  *  backend/src/finance/budget-compare.ts (للمطابقة في الاختبار). */
 function prevRange(from: string, to: string): { from: string; to: string } {
-  const pd = (s: string) => { const p = s.split('-'); return Date.UTC(+p[0], +p[1] - 1, +p[2]); };
-  const fd = (ms: number) => { const d = new Date(ms); const z = (n: number) => String(n).padStart(2, '0'); return `${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}`; };
+  const pd = (s: string) => {
+    const p = s.split('-');
+    return Date.UTC(+p[0], +p[1] - 1, +p[2]);
+  };
+  const fd = (ms: number) => {
+    const d = new Date(ms);
+    const z = (n: number) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}`;
+  };
   const len = Math.round((pd(to) - pd(from)) / 86400000) + 1;
   const prevTo = pd(from) - 86400000;
   return { from: fd(prevTo - (len - 1) * 86400000), to: fd(prevTo) };
 }
 const pct = (cur: number, prev: number): number | null =>
-  (prev === 0 ? null : r2(((cur - prev) / Math.abs(prev)) * 100));
+  prev === 0 ? null : r2(((cur - prev) / Math.abs(prev)) * 100);
 
 describe('budget-compare — مقارنة الفترات (حالية مقابل سابقة مساوية في الطول)', () => {
   let owner = '';
@@ -198,35 +252,77 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
 
     // طلب مدفوع (2 × فراخ مشوية 120 + توصيل 15 = 255) في الشهر
     // الحالي ليكون للإيرادات رقم حقيقي لا صفر في فحص الافتراضي.
-    const { status, body: order } = await req('POST', '/orders', customer.token, {
-      vendorId: restaurant.vendor.id,
-      items: [{ productId: restaurant.product.id, quantity: 2 }],
-      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
-    });
+    const { status, body: order } = await req(
+      'POST',
+      '/orders',
+      customer.token,
+      {
+        vendorId: restaurant.vendor.id,
+        items: [{ productId: restaurant.product.id, quantity: 2 }],
+        deliveryType: 'delivery',
+        paymentMethod: 'vodafone_cash',
+        place: 'ديرب نجم',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(order.id).toBeTruthy();
-    const rc = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method: 'vodafone_cash', receiptNumber: `RCPT-BCMP-${Date.now()}`,
-      amount: Number(order.amountDueOnline ?? order.total),
-    });
+    const rc = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      {
+        method: 'vodafone_cash',
+        receiptNumber: `RCPT-BCMP-${Date.now()}`,
+        amount: Number(order.amountDueOnline ?? order.total),
+      },
+    );
     expect([200, 201]).toContain(rc.status);
     const conf = await req('POST', `/orders/${order.id}/confirm-payment`, vTok);
     expect([200, 201]).toContain(conf.status);
 
     const stamp = Date.now();
-    viewerTok = await mkEmployeeWithRole(owner, 'قارئ', `budget-compare-viewer-${stamp}`, ['budget.view']);
-    managerTok = await mkEmployeeWithRole(owner, 'مدير', `budget-compare-manager-${stamp}`, ['budget.manage']);
+    viewerTok = await mkEmployeeWithRole(
+      owner,
+      'قارئ',
+      `budget-compare-viewer-${stamp}`,
+      ['budget.view'],
+    );
+    managerTok = await mkEmployeeWithRole(
+      owner,
+      'مدير',
+      `budget-compare-manager-${stamp}`,
+      ['budget.manage'],
+    );
   }, 180000);
 
   test('حساب المقارنة يطابق تقريري الفترتين بندًا بندًا + معادلة الربح', async () => {
-    const curRep = await get(`/finance/report?from=${CUR.from}&to=${CUR.to}`, owner);
+    const curRep = await get(
+      `/finance/report?from=${CUR.from}&to=${CUR.to}`,
+      owner,
+    );
     expect(curRep.status).toBe(200);
-    const prevRep = await get(`/finance/report?from=${PREV.from}&to=${PREV.to}`, owner);
+    const prevRep = await get(
+      `/finance/report?from=${PREV.from}&to=${PREV.to}`,
+      owner,
+    );
     expect(prevRep.status).toBe(200);
-    const { status, body: d } = await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, owner);
+    const { status, body: d } = await get(
+      `/finance/compare?from=${CUR.from}&to=${CUR.to}`,
+      owner,
+    );
     expect(status).toBe(200);
-    expect(d.current).toEqual({ from: CUR.from, to: CUR.to, totals: (curRep.body as any).totals, bySection: (curRep.body as any).bySection });
-    expect(d.previous).toEqual({ from: PREV.from, to: PREV.to, totals: (prevRep.body as any).totals, bySection: (prevRep.body as any).bySection });
+    expect(d.current).toEqual({
+      from: CUR.from,
+      to: CUR.to,
+      totals: (curRep.body as any).totals,
+      bySection: (curRep.body as any).bySection,
+    });
+    expect(d.previous).toEqual({
+      from: PREV.from,
+      to: PREV.to,
+      totals: (prevRep.body as any).totals,
+      bySection: (prevRep.body as any).bySection,
+    });
     expect(d.scope).toBe('all');
 
     const ct = (curRep.body as any).totals as Record<string, number>;
@@ -235,25 +331,49 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     // عمولة التجار شريحة معلوماتية من المدفوع (لا تُطرح)، والمصروف
     // الوحيد من العمولات هو عمولة الموظفين (قرار 2026-12-08).
     for (const t of [ct, pt]) {
-      expect(r2(t.commission + t.subscription + t.adRevenue - t.costs - t.employeeCommission)).toBe(r2(t.profit));
-      expect(t.profitFormula).toBe('commission + subscription + adRevenue - costs - employeeCommission');
+      expect(
+        r2(
+          t.commission +
+            t.subscription +
+            t.adRevenue -
+            t.costs -
+            t.employeeCommission,
+        ),
+      ).toBe(r2(t.profit));
+      expect(t.profitFormula).toBe(
+        'commission + subscription + adRevenue - costs - employeeCommission',
+      );
     }
     const c = d.compare as Record<string, Record<string, number | null>>;
     // كل بند: الحالي والسابق والفرق والنسبة معاد حسابها هنا.
-    for (const key of ['paid', 'subscription', 'adRevenue', 'commission', 'employeeCommission', 'refunded', 'costs']) {
+    for (const key of [
+      'paid',
+      'subscription',
+      'adRevenue',
+      'commission',
+      'employeeCommission',
+      'refunded',
+      'costs',
+    ]) {
       expect(c[key].current).toBe(r2(ct[key]));
       expect(c[key].previous).toBe(r2(pt[key]));
       expect(c[key].diff).toBe(r2(ct[key] - pt[key]));
       expect(c[key].pct).toBe(pct(ct[key], pt[key]));
     }
-    expect(c.revenueTotal.current).toBe(r2(ct.commission + ct.subscription + ct.adRevenue));
+    expect(c.revenueTotal.current).toBe(
+      r2(ct.commission + ct.subscription + ct.adRevenue),
+    );
     expect(c.expensesTotal.current).toBe(r2(ct.employeeCommission + ct.costs));
     expect(c.net.current).toBe(r2(ct.profit));
     expect(c.net.previous).toBe(r2(pt.profit));
     expect(c.net.diff).toBe(r2(ct.profit - pt.profit));
-    expect(c.net.diff).toBe(Number(c.revenueTotal.diff) - Number(c.expensesTotal.diff));
+    expect(c.net.diff).toBe(
+      Number(c.revenueTotal.diff) - Number(c.expensesTotal.diff),
+    );
     expect(c.matchesServerProfit).toBe(true);
-    expect(c.formula).toBe('commission + subscription + adRevenue - costs - employeeCommission');
+    expect(c.formula).toBe(
+      'commission + subscription + adRevenue - costs - employeeCommission',
+    );
   });
 
   test('الافتراضي بلا بارامترات: الحالية الشهر الحالي والسابقة ما يعادلها', async () => {
@@ -277,11 +397,15 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     const cb = (before.body as any).compare;
     const stamp = Date.now();
     const c1 = await req('POST', '/finance/costs', owner, {
-      date: '2026-11-15', label: `اختبار مقارنة فترات — حالية ${stamp}`, amount: 100,
+      date: '2026-11-15',
+      label: `اختبار مقارنة فترات — حالية ${stamp}`,
+      amount: 100,
     });
     expect([200, 201]).toContain(c1.status);
     const c2 = await req('POST', '/finance/costs', owner, {
-      date: '2026-10-15', label: `اختبار مقارنة فترات — سابقة ${stamp}`, amount: 40,
+      date: '2026-10-15',
+      label: `اختبار مقارنة فترات — سابقة ${stamp}`,
+      amount: 40,
     });
     expect([200, 201]).toContain(c2.status);
     const after = await get('/finance/compare' + q, owner);
@@ -296,38 +420,62 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
   });
 
   test('bySection: مجموع الأقسام يساوي الإجماليات، وصفوف المقارنة تطابقها', async () => {
-    const { status, body: d } = await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, owner);
+    const { status, body: d } = await get(
+      `/finance/compare?from=${CUR.from}&to=${CUR.to}`,
+      owner,
+    );
     expect(status).toBe(200);
     for (const side of ['current', 'previous'] as const) {
       const rep = d[side] as any;
       expect(Array.isArray(rep.bySection)).toBe(true);
-      const countSum = rep.bySection.reduce((s: number, r: any) => s + r.count, 0);
-      const grossSum = r2(rep.bySection.reduce((s: number, r: any) => s + r.gross, 0));
+      const countSum = rep.bySection.reduce(
+        (s: number, r: any) => s + r.count,
+        0,
+      );
+      const grossSum = r2(
+        rep.bySection.reduce((s: number, r: any) => s + r.gross, 0),
+      );
       expect(countSum).toBe(rep.totals.count);
       expect(grossSum).toBe(r2(rep.totals.gross));
       // كل قسم في المقارنة يطابق صفه في bySection (أو صفر إن غاب).
       for (const row of d.sections as any[]) {
-        const match = rep.bySection.find((r: any) => (r.id ?? null) === (row.id ?? null));
+        const match = rep.bySection.find(
+          (r: any) => (r.id ?? null) === (row.id ?? null),
+        );
         const gross = match ? match.gross : 0;
         if (side === 'current') expect(row.gross.current).toBe(r2(gross));
         else expect(row.gross.previous).toBe(r2(gross));
       }
     }
     // Σ فروق gross الأقسام = فرق gross الكلي.
-    const secDiff = r2((d.sections as any[]).reduce((s: number, r: any) => s + r.gross.diff, 0));
+    const secDiff = r2(
+      (d.sections as any[]).reduce((s: number, r: any) => s + r.gross.diff, 0),
+    );
     expect(secDiff).toBe(r2(d.current.totals.gross - d.previous.totals.gross));
   });
 
   test('تحقق المدخلات: من > إلى وتاريخ فاسد وطرف واحد فقط ← 400', async () => {
-    expect((await get('/finance/compare?from=2026-12-08&to=2026-12-01', owner)).status).toBe(400);
-    expect((await get('/finance/compare?from=08-12-2026', owner)).status).toBe(400);
-    expect((await get('/finance/compare?from=2026-12-01', owner)).status).toBe(400);
-    expect((await get('/finance/compare?to=2026-12-01', owner)).status).toBe(400);
+    expect(
+      (await get('/finance/compare?from=2026-12-08&to=2026-12-01', owner))
+        .status,
+    ).toBe(400);
+    expect((await get('/finance/compare?from=08-12-2026', owner)).status).toBe(
+      400,
+    );
+    expect((await get('/finance/compare?from=2026-12-01', owner)).status).toBe(
+      400,
+    );
+    expect((await get('/finance/compare?to=2026-12-01', owner)).status).toBe(
+      400,
+    );
   });
 
   test('budget.view وbudget.manage: يريان المقارنة بالنطاق الكامل', async () => {
     for (const tok of [viewerTok, managerTok]) {
-      const { status, body: d } = await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, tok);
+      const { status, body: d } = await get(
+        `/finance/compare?from=${CUR.from}&to=${CUR.to}`,
+        tok,
+      );
       expect(status).toBe(200);
       expect((d as any).scope).toBe('all');
       expect((d as any).compare).toBeTruthy();
@@ -336,20 +484,40 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
   }, 60000);
 
   test('التاجر/العميل/موظف بلا صلاحية: 403 على /finance/compare', async () => {
-    expect((await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, vTok)).status).toBe(403);
-    expect((await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, customer.token)).status).toBe(403);
+    expect(
+      (await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, vTok))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await get(
+          `/finance/compare?from=${CUR.from}&to=${CUR.to}`,
+          customer.token,
+        )
+      ).status,
+    ).toBe(403);
     expect((await get('/finance/compare', vTok)).status).toBe(403);
     expect((await get('/finance/compare', customer.token)).status).toBe(403);
     const mona = await monaToken();
-    expect((await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, mona)).status).toBe(403);
+    expect(
+      (await get(`/finance/compare?from=${CUR.from}&to=${CUR.to}`, mona))
+        .status,
+    ).toBe(403);
   }, 60000);
 
   test('الصلاحيتان قابلتان للمنح، والكود الوهمي مرفوض', async () => {
-    const ok = await createRole(owner, `budget-compare-both-${Date.now()}`, ['budget.view', 'budget.manage']);
+    const ok = await createRole(owner, `budget-compare-both-${Date.now()}`, [
+      'budget.view',
+      'budget.manage',
+    ]);
     expect(ok.status).toBe(201);
-    expect(((ok.body as any).permissions as string[]).sort())
-      .toEqual(['budget.manage', 'budget.view']);
-    const bad = await createRole(owner, `budget-compare-bad-${Date.now()}`, ['budget.frobnicate']);
+    expect(((ok.body as any).permissions as string[]).sort()).toEqual([
+      'budget.manage',
+      'budget.view',
+    ]);
+    const bad = await createRole(owner, `budget-compare-bad-${Date.now()}`, [
+      'budget.frobnicate',
+    ]);
     expect(bad.status).toBe(400);
   }, 60000);
 });

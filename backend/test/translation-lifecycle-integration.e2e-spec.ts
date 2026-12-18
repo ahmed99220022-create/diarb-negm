@@ -62,24 +62,31 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
   const rowsFor = async (id: string, field?: string): Promise<CtRow[]> => {
     const r = field
       ? await client.query(
-        `SELECT * FROM public.content_translations
+          `SELECT * FROM public.content_translations
           WHERE "entityTable"='products' AND "entityId"=$1 AND field=$2
-          ORDER BY "targetLang"`, [id, field])
+          ORDER BY "targetLang"`,
+          [id, field],
+        )
       : await client.query(
-        `SELECT * FROM public.content_translations
+          `SELECT * FROM public.content_translations
           WHERE "entityTable"='products' AND "entityId"=$1
-          ORDER BY field, "targetLang"`, [id]);
+          ORDER BY field, "targetLang"`,
+          [id],
+        );
     return r.rows as CtRow[];
   };
 
   // Fresh product under the vendor/category the suite already made.
   const makeProduct = async (fields: Partial<Product>): Promise<Product> => {
-    const anchor = await ds.getRepository(Product)
+    const anchor = await ds
+      .getRepository(Product)
       .findOneByOrFail({ id: productId });
     return ds.getRepository(Product).save(
       ds.getRepository(Product).create({
-        vendorId: anchor.vendorId, categoryId: anchor.categoryId,
-        price: 50, ...fields,
+        vendorId: anchor.vendorId,
+        categoryId: anchor.categoryId,
+        price: 50,
+        ...fields,
       } as Partial<Product>),
     );
   };
@@ -88,11 +95,13 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
 
   beforeAll(async () => {
     const url = new URL(DB_URL as string);
-    if (!['127.0.0.1', 'localhost'].includes(url.hostname)
-      || (url.port || '5432') === '5432') {
+    if (
+      !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+      (url.port || '5432') === '5432'
+    ) {
       throw new Error(
-        'TRANSLATION_LIFECYCLE_TEST_DB_URL must be a throwaway local PG '
-        + 'on its own port (never the shared :5432, never remote)',
+        'TRANSLATION_LIFECYCLE_TEST_DB_URL must be a throwaway local PG ' +
+          'on its own port (never the shared :5432, never remote)',
       );
     }
     client = new Client({ connectionString: DB_URL });
@@ -104,7 +113,9 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
          RETURNS uuid LANGUAGE sql AS $$ SELECT gen_random_uuid() $$`,
     );
     // Prove the migration itself creates the table: start from absent.
-    await client.query('DROP TABLE IF EXISTS public.content_translations CASCADE');
+    await client.query(
+      'DROP TABLE IF EXISTS public.content_translations CASCADE',
+    );
   });
 
   afterAll(async () => {
@@ -139,7 +150,10 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
         WHERE conrelid = 'public.content_translations'::regclass`,
     );
     const byName = Object.fromEntries(
-      cons.rows.map((r: { conname: string; contype: string }) => [r.conname, r.contype]),
+      cons.rows.map((r: { conname: string; contype: string }) => [
+        r.conname,
+        r.contype,
+      ]),
     );
     expect(byName.CHK_content_translation_status).toBe('c');
     expect(byName.CHK_content_translation_langs).toBe('c');
@@ -154,20 +168,30 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
 
     // Constraints actually bite, not just exist.
     const probeId = '11111111-1111-4111-8111-111111111111';
-    const insert = (status: string, src: string, tgt: string) => client.query(
-      `INSERT INTO public.content_translations
+    const insert = (status: string, src: string, tgt: string) =>
+      client.query(
+        `INSERT INTO public.content_translations
          ("entityTable","entityId",field,"sourceText","sourceLang",
           "targetLang","translatedText","sourceVersion",status)
        VALUES ('products',$1,'nameEn','كفتة',$2,$3,'Kofta',$4,$5)`,
-      [probeId, src, tgt, sha('كفتة'), status],
-    );
-    await expect(insert('bogus', 'ar', 'en')).rejects.toMatchObject({ code: '23514' });
-    await expect(insert('completed', 'ar', 'ar')).rejects.toMatchObject({ code: '23514' });
-    await expect(insert('completed', 'fr', 'en')).rejects.toMatchObject({ code: '23514' });
+        [probeId, src, tgt, sha('كفتة'), status],
+      );
+    await expect(insert('bogus', 'ar', 'en')).rejects.toMatchObject({
+      code: '23514',
+    });
+    await expect(insert('completed', 'ar', 'ar')).rejects.toMatchObject({
+      code: '23514',
+    });
+    await expect(insert('completed', 'fr', 'en')).rejects.toMatchObject({
+      code: '23514',
+    });
     await insert('completed', 'ar', 'en');
-    await expect(insert('completed', 'ar', 'en')).rejects.toMatchObject({ code: '23505' });
+    await expect(insert('completed', 'ar', 'en')).rejects.toMatchObject({
+      code: '23505',
+    });
     await client.query(
-      `DELETE FROM public.content_translations WHERE "entityId"=$1`, [probeId],
+      `DELETE FROM public.content_translations WHERE "entityId"=$1`,
+      [probeId],
     );
   });
 
@@ -199,19 +223,24 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     );
     const category = await ds.getRepository(Category).save(
       ds.getRepository(Category).create({
-        nameAr: 'مطاعم', slug: `tl-it-${stamp}`,
+        nameAr: 'مطاعم',
+        slug: `tl-it-${stamp}`,
       } as Partial<Category>),
     );
     const vendor = await ds.getRepository(Vendor).save(
       ds.getRepository(Vendor).create({
-        ownerId: owner.id, nameAr: 'مطعم الاختبار', categoryId: category.id,
+        ownerId: owner.id,
+        nameAr: 'مطعم الاختبار',
+        categoryId: category.id,
       } as Partial<Vendor>),
     );
     // Generated translation: owner enters Arabic only.
     const product = await ds.getRepository(Product).save(
       ds.getRepository(Product).create({
-        vendorId: vendor.id, categoryId: category.id,
-        nameAr: 'كفتة مشوية', price: 100,
+        vendorId: vendor.id,
+        categoryId: category.id,
+        nameAr: 'كفتة مشوية',
+        price: 100,
       } as Partial<Product>),
     );
     productId = product.id;
@@ -343,12 +372,13 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     const sub = new ContentI18nSubscriber();
     const tOld = new Date(Date.now() + 60_000);
     const tNew = new Date(Date.now() + 120_000);
-    const event = (nameAr: string, nameEn: string, updatedAt: Date) => ({
-      entity: { id: p.id, nameAr, nameEn, updatedAt },
-      databaseEntity: { id: p.id, nameAr: 'برجر فراخ', nameEn: p.nameEn },
-      metadata: { tableName: 'products' },
-      manager: ds.manager,
-    }) as never;
+    const event = (nameAr: string, nameEn: string, updatedAt: Date) =>
+      ({
+        entity: { id: p.id, nameAr, nameEn, updatedAt },
+        databaseEntity: { id: p.id, nameAr: 'برجر فراخ', nameEn: p.nameEn },
+        metadata: { tableName: 'products' },
+        manager: ds.manager,
+      }) as never;
     // Newer save's event is delivered FIRST, older save's event after
     // it (retry/queue reorder). Only the newest may stand.
     await sub.afterUpdate(event('سلطة خضراء', 'Green Salad', tNew));
@@ -395,12 +425,14 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
       expect(rows[0].sourceVersion).not.toBe(sha(inDb.nameAr));
       expect(rows[0].translatedText).toBe(before.translatedText);
       // And the failure was not hidden.
-      expect(errSpy.mock.calls.flat().join(' '))
-        .toContain('[translation-lifecycle] persist failed');
+      expect(errSpy.mock.calls.flat().join(' ')).toContain(
+        '[translation-lifecycle] persist failed',
+      );
     } finally {
       errSpy.mockRestore();
       await client.query(
-        'DROP TRIGGER IF EXISTS tl_fail_write_trg ON public.content_translations');
+        'DROP TRIGGER IF EXISTS tl_fail_write_trg ON public.content_translations',
+      );
       await client.query('DROP FUNCTION IF EXISTS public.tl_fail_write()');
     }
 

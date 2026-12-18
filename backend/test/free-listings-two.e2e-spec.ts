@@ -5,7 +5,12 @@
 // النطاق لا تتأثر. العدّاد مشترك بين الفئتين (مرتين إجمالًا).
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -20,7 +25,10 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 const get = (path: string, token?: string) => req('GET', path, token);
 
 async function login(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -35,11 +43,16 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'FREE اثنان test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'FREE اثنان test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, phone, token: v.body.token as string };
@@ -65,22 +78,38 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
 
   afterAll(async () => {
     for (const id of createdAdIds) {
-      try { await req('DELETE', `/ads/${id}`, admin); } catch { /* best-effort */ }
+      try {
+        await req('DELETE', `/ads/${id}`, admin);
+      } catch {
+        /* best-effort */
+      }
     }
   });
 
   async function postEstate(token: string, title: string) {
     return req('POST', '/ads', token, {
-      package: 'weekly', titleAr: title, price: 0, kind: 'listing',
-      itemPrice: 300000, targetSectionId: estateCat.id, adType: 'شقة للبيع',
-      description: 'شقة اختبار قاعدة المرتين', contactPhone: '01012345678',
+      package: 'weekly',
+      titleAr: title,
+      price: 0,
+      kind: 'listing',
+      itemPrice: 300000,
+      targetSectionId: estateCat.id,
+      adType: 'شقة للبيع',
+      description: 'شقة اختبار قاعدة المرتين',
+      contactPhone: '01012345678',
     });
   }
   async function postUsedCar(token: string, title: string) {
     return req('POST', '/ads', token, {
-      package: 'weekly', titleAr: title, price: 0, kind: 'listing',
-      itemPrice: 250000, targetSectionId: carsCat.id, adType: 'سيارات ومركبات',
-      description: 'سيارة مستعملة اختبار قاعدة المرتين', contactPhone: '01012345678',
+      package: 'weekly',
+      titleAr: title,
+      price: 0,
+      kind: 'listing',
+      itemPrice: 250000,
+      targetSectionId: carsCat.id,
+      adType: 'سيارات ومركبات',
+      description: 'سيارة مستعملة اختبار قاعدة المرتين',
+      contactPhone: '01012345678',
     });
   }
 
@@ -111,14 +140,19 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     expect(a4.body.error).toBe('FREE_LISTINGS_LIMIT');
 
     // مراجعة المالك: اعتماد الأولى ينشرها ويوصل إشعار للمعلن العميل.
-    const rev = await req('POST', `/ads/${a1.body.id}/review`, admin, { status: 'approved' });
+    const rev = await req('POST', `/ads/${a1.body.id}/review`, admin, {
+      status: 'approved',
+    });
     expect([200, 201]).toContain(rev.status);
     const active = await get('/ads/active');
     expect((active.body as any[]).some((a) => a.id === a1.body.id)).toBe(true);
     const notifs = await get('/notifications?limit=100', cust.token);
     expect(notifs.status).toBe(200);
-    expect((notifs.body as any[]).some((n) =>
-      String(n.titleAr).includes('تمت الموافقة على إعلانك'))).toBe(true);
+    expect(
+      (notifs.body as any[]).some((n) =>
+        String(n.titleAr).includes('تمت الموافقة على إعلانك'),
+      ),
+    ).toBe(true);
 
     // إشعار الرد يوصل للمعلن العميل.
     const other = await freshCustomer();
@@ -127,25 +161,51 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     });
     expect([200, 201]).toContain(reply.status);
     const notifs2 = await get('/notifications?limit=100', cust.token);
-    expect((notifs2.body as any[]).some((n) =>
-      String(n.titleAr).includes('رد جديد على إعلانك')
-      && String(n.bodyAr).includes('مهتم بالشقة'))).toBe(true);
+    expect(
+      (notifs2.body as any[]).some(
+        (n) =>
+          String(n.titleAr).includes('رد جديد على إعلانك') &&
+          String(n.bodyAr).includes('مهتم بالشقة'),
+      ),
+    ).toBe(true);
 
     // الرد على إعلانك أنت مرفوض، والرد على غير المنشور مرفوض.
-    const selfReply = await req('POST', `/ads/${a1.body.id}/reply`, cust.token, { message: 'رد على نفسي' });
+    const selfReply = await req(
+      'POST',
+      `/ads/${a1.body.id}/reply`,
+      cust.token,
+      { message: 'رد على نفسي' },
+    );
     expect(selfReply.status).toBe(400);
-    const pendingReply = await req('POST', `/ads/${a2.body.id}/reply`, other.token, { message: 'لسه قيد المراجعة' });
+    const pendingReply = await req(
+      'POST',
+      `/ads/${a2.body.id}/reply`,
+      other.token,
+      { message: 'لسه قيد المراجعة' },
+    );
     expect(pendingReply.status).toBe(400);
 
     // بعد تفعيل التاجر (طلب + اعتماد صفر/صفر) يكمل نشر بلا حد المرتين.
     const vend = await req('POST', '/vendors', cust.token, {
-      nameAr: uniq('نشاط عقارات المرتين'), categoryId: estateCat.id,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: uniq('نشاط عقارات المرتين'),
+      categoryId: estateCat.id,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(vend.status);
-    const approve = await req('POST', `/vendors/${vend.body.id}/approve`, admin, {
-      ownerId: cust.id, amountMonthly: 0, commissionPercent: 0, categoryId: estateCat.id,
-    });
+    const approve = await req(
+      'POST',
+      `/vendors/${vend.body.id}/approve`,
+      admin,
+      {
+        ownerId: cust.id,
+        amountMonthly: 0,
+        commissionPercent: 0,
+        categoryId: estateCat.id,
+      },
+    );
     expect([200, 201]).toContain(approve.status);
     const custTok2 = await login(cust.phone, 'TestPass2026!');
     const a5 = await postEstate(custTok2, uniq('شقة بعد تفعيل التاجر'));
@@ -165,7 +225,10 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     expect(a2.status).toBe(201);
     createdAdIds.push(a2.body.id);
     // رفض المالك للأولى يحرر مرة (الأقل إزعاجًا — موثّق).
-    const rej = await req('POST', `/ads/${a1.body.id}/review`, admin, { status: 'rejected', note: 'بيانات ناقصة' });
+    const rej = await req('POST', `/ads/${a1.body.id}/review`, admin, {
+      status: 'rejected',
+      note: 'بيانات ناقصة',
+    });
     expect([200, 201]).toContain(rej.status);
     const a3 = await postEstate(cust.token, uniq('شقة بعد الرفض'));
     expect(a3.status).toBe(201);
@@ -186,18 +249,31 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     createdAdIds.push(a2.body.id);
     // مبوبة مدفوعة D-05 (أثاث) لسه بتتنشر بالدفع كالمعتاد — مش ممنوعة بالمرتين.
     const paid = await req('POST', '/ads', cust.token, {
-      package: 'monthly', titleAr: uniq('ثلاجة مبوبة مدفوعة'), price: 200,
-      paidAmount: 200, receiptNumber: `FREE2-${Date.now()}`, paymentMethod: 'instapay',
-      kind: 'listing', itemPrice: 8000, adType: 'أثاث مستعمل',
-      description: 'ثلاجة بحالة جيدة', contactPhone: '01012345678',
+      package: 'monthly',
+      titleAr: uniq('ثلاجة مبوبة مدفوعة'),
+      price: 200,
+      paidAmount: 200,
+      receiptNumber: `FREE2-${Date.now()}`,
+      paymentMethod: 'instapay',
+      kind: 'listing',
+      itemPrice: 8000,
+      adType: 'أثاث مستعمل',
+      description: 'ثلاجة بحالة جيدة',
+      contactPhone: '01012345678',
     });
     expect(paid.status).toBe(201);
     createdAdIds.push(paid.body.id);
     // سيارة جديدة خارج نطاق المرتين — قاعدتها القائمة (مجانية) زي ما هي.
     const newCar = await req('POST', '/ads', cust.token, {
-      package: 'weekly', titleAr: uniq('سيارة جديدة خارج النطاق'), price: 0,
-      kind: 'listing', itemPrice: 900000, targetSectionId: carsCat.id,
-      adType: 'سيارات جديدة', description: 'زيرو', contactPhone: '01012345678',
+      package: 'weekly',
+      titleAr: uniq('سيارة جديدة خارج النطاق'),
+      price: 0,
+      kind: 'listing',
+      itemPrice: 900000,
+      targetSectionId: carsCat.id,
+      adType: 'سيارات جديدة',
+      description: 'زيرو',
+      contactPhone: '01012345678',
     });
     expect(newCar.status).toBe(201);
     createdAdIds.push(newCar.body.id);

@@ -23,7 +23,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -38,7 +43,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -50,7 +56,8 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -59,11 +66,16 @@ async function freshUser(fullName: string) {
   fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName,
+    phone,
+    password: 'TestPass2026!',
+    fullName,
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
@@ -72,7 +84,9 @@ async function freshUser(fullName: string) {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -81,15 +95,24 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-const sumCount = (rows: any[]) => (rows || []).reduce((a, r) => a + Number(r.count || 0), 0);
-const sumGross = (rows: any[]) => (rows || []).reduce((a, r) => a + Number(r.gross || 0), 0);
-const sumField = (rows: any[], f: string) => (rows || []).reduce((a, r) => a + Number(r[f] || 0), 0);
+const sumCount = (rows: any[]) =>
+  (rows || []).reduce((a, r) => a + Number(r.count || 0), 0);
+const sumGross = (rows: any[]) =>
+  (rows || []).reduce((a, r) => a + Number(r.gross || 0), 0);
+const sumField = (rows: any[], f: string) =>
+  (rows || []).reduce((a, r) => a + Number(r[f] || 0), 0);
 
 describe('fix-finance-reports-complete', () => {
   let owner = '';
   let customer: { id: string; token: string; phone: string };
   let restaurant: { vendor: any; product: any };
-  let commVendor: { id: string; token: string; phone: string; vendorId: string; productId: string };
+  let commVendor: {
+    id: string;
+    token: string;
+    phone: string;
+    vendorId: string;
+    productId: string;
+  };
   let soldOrderNo = '';
   let pendingOrderNo = '';
   let cancelledOrderNo = '';
@@ -110,8 +133,13 @@ describe('fix-finance-reports-complete', () => {
     const vu = await freshUser('تاجر عمولة تقارير عام');
     const vName = `متجر عمولة اختبار ${Date.now().toString().slice(-6)}`;
     const vc = await req('POST', '/vendors', vu.token, {
-      nameAr: vName, categoryId: restCat.id, phone: vu.phone,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: vName,
+      categoryId: restCat.id,
+      phone: vu.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
       paymentDetails: {
         wallets: { vodafone: '01001234567' },
         walletNames: { vodafone: 'تاجر العمولة' },
@@ -121,76 +149,126 @@ describe('fix-finance-reports-complete', () => {
     const vendorId = vc.body.id as string;
     expect(vendorId).toBeTruthy();
     const ap = await req('POST', `/vendors/${vendorId}/approve`, owner, {
-      revenueModel: 'commission', commissionPercent: 10,
+      revenueModel: 'commission',
+      commissionPercent: 10,
     });
     expect([200, 201]).toContain(ap.status);
-    await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, vu.token, {});
-    const pr = await req('POST', `/vendors/${vendorId}/products`, vu.token, { description: 'وصف منتج اختبار',
-      nameAr: 'منتج العمولة', price: 100, stock: 10, categoryId: restCat.id,
+    await req(
+      'POST',
+      `/subscriptions/vendor/${vendorId}/agree-terms`,
+      vu.token,
+      {},
+    );
+    const pr = await req('POST', `/vendors/${vendorId}/products`, vu.token, {
+      description: 'وصف منتج اختبار',
+      nameAr: 'منتج العمولة',
+      price: 100,
+      stock: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(pr.status);
     commVendor = { ...vu, vendorId, productId: pr.body.id as string };
 
     // --- طلب مدفوع مباشر (مباع): 2 × 100 + رسم توصيل.
     const o = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId: commVendor.productId, quantity: 2 }],
-      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId: commVendor.productId, quantity: 2 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'vodafone_cash',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(o.status);
     soldOrderNo = o.body.orderNumber as string;
-    const rc = await req('POST', `/orders/${o.body.id}/receipt`, customer.token, {
-      method: 'vodafone_cash', receiptNumber: `RCPT-FINREP-${Date.now()}`,
-      amount: Number(o.body.amountDueOnline ?? o.body.total),
-    });
+    const rc = await req(
+      'POST',
+      `/orders/${o.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'vodafone_cash',
+        receiptNumber: `RCPT-FINREP-${Date.now()}`,
+        amount: Number(o.body.amountDueOnline ?? o.body.total),
+      },
+    );
     expect([200, 201]).toContain(rc.status);
-    const conf = await req('POST', `/orders/${o.body.id}/confirm-payment`, vu.token);
+    const conf = await req(
+      'POST',
+      `/orders/${o.body.id}/confirm-payment`,
+      vu.token,
+    );
     expect([200, 201]).toContain(conf.status);
 
     // --- العمولة المتراكمة من التقرير ومن ملخص الاشتراكات يجب أن
     // تتطابقا؛ نسددها كاملة للمالك (نقدًا) عبر المسار اليدوي.
     const rep0 = await get('/finance/report', owner);
     expect(rep0.status).toBe(200);
-    const accrued = Number(((rep0.body.byVendor as any[]) || []).find((r) => r.id === vendorId)?.commission || 0);
+    const accrued = Number(
+      ((rep0.body.byVendor as any[]) || []).find((r) => r.id === vendorId)
+        ?.commission || 0,
+    );
     expect(accrued).toBeGreaterThan(0);
     const summ = await get(`/subscriptions/vendor/${vendorId}`, owner);
     expect(summ.status).toBe(200);
     expect(Number((summ.body as any).commissionOwed || 0)).toBe(accrued);
-    const pay = await req('POST', `/subscriptions/vendor/${vendorId}/commission-cash-paid`, owner, {
-      amount: accrued, method: 'cash',
-    });
+    const pay = await req(
+      'POST',
+      `/subscriptions/vendor/${vendorId}/commission-cash-paid`,
+      owner,
+      {
+        amount: accrued,
+        method: 'cash',
+      },
+    );
     expect([200, 201]).toContain(pay.status);
     commissionPaidAmount = accrued;
     const pays = await get('/subscriptions/admin/payments', owner);
     expect(pays.status).toBe(200);
-    const mine = (pays.body as any[]).filter((p) => p.vendorId === vendorId && p.kind === 'commission');
+    const mine = (pays.body as any[]).filter(
+      (p) => p.vendorId === vendorId && p.kind === 'commission',
+    );
     expect(mine.length).toBeGreaterThan(0);
     commissionPaymentId = mine[mine.length - 1].id as string;
 
     // --- اشتراك شهري للمطعم المزروع (نوع 'subscription') — حتى
     // يوجد النوعان معًا في التقرير نفسه.
-    const sub = await get(`/subscriptions/vendor/${restaurant.vendor.id}`, owner);
+    const sub = await get(
+      `/subscriptions/vendor/${restaurant.vendor.id}`,
+      owner,
+    );
     expect(sub.status).toBe(200);
     const subId = (sub.body as any).id as string;
     expect(subId).toBeTruthy();
-    const mp = await req('POST', `/subscriptions/${subId}/mark-cash-paid`, owner, { method: 'cash' });
+    const mp = await req(
+      'POST',
+      `/subscriptions/${subId}/mark-cash-paid`,
+      owner,
+      { method: 'cash' },
+    );
     if (![200, 201].includes(mp.status)) {
       expect(JSON.stringify(mp.body)).toMatch(/already|مدفوع|paid/i);
     }
 
     // --- طلب بانتظار الدفع (بلا إيصال) + طلب ملغى (COD ثم إلغاء).
     const p = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId: commVendor.productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId: commVendor.productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'vodafone_cash',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(p.status);
     pendingOrderNo = p.body.orderNumber as string;
     const c = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId: commVendor.productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId: commVendor.productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(c.status);
     cancelledOrderNo = c.body.orderNumber as string;
-    const cx = await req('PATCH', `/orders/${c.body.id}/status`, vu.token, { status: 'cancelled' });
+    const cx = await req('PATCH', `/orders/${c.body.id}/status`, vu.token, {
+      status: 'cancelled',
+    });
     expect(cx.status).toBe(200);
     expect(cx.body.status).toBe('cancelled');
   }, 180000);
@@ -203,24 +281,35 @@ describe('fix-finance-reports-complete', () => {
     expect(d.bySection).toBeTruthy();
     expect(sumCount(d.bySection)).toBe(headline);
     expect(sumGross(d.bySection)).toBe(Number(d.totals?.gross ?? 0));
-    expect(sumField(d.bySection, 'subscription')).toBe(Number(d.totals?.subscription ?? 0));
-    expect(sumField(d.bySection, 'commissionPaid')).toBe(Number(d.totals?.commissionSettled ?? 0));
+    expect(sumField(d.bySection, 'subscription')).toBe(
+      Number(d.totals?.subscription ?? 0),
+    );
+    expect(sumField(d.bySection, 'commissionPaid')).toBe(
+      Number(d.totals?.commissionSettled ?? 0),
+    );
     expect(d.reconciliation).toBeTruthy();
     expect(d.reconciliation.bySection).toBe(headline);
     expect(d.reconciliation.bySectionGross).toBe(Number(d.totals?.gross ?? 0));
     // صف «المطاعم والكافيهات» يجمع نشاطيه (المزروع + نشاط العمولة).
-    const restRow = (d.bySection as any[]).find((r) => r.name === 'المطاعم والكافيهات');
+    const restRow = (d.bySection as any[]).find(
+      (r) => r.name === 'المطاعم والكافيهات',
+    );
     expect(restRow).toBeTruthy();
-    const vRows = (d.byVendor as any[]).filter((r) =>
-      r.id === restaurant.vendor.id || r.id === commVendor.vendorId);
+    const vRows = (d.byVendor as any[]).filter(
+      (r) => r.id === restaurant.vendor.id || r.id === commVendor.vendorId,
+    );
     expect(vRows.length).toBe(2);
     expect(restRow.count).toBe(sumCount(vRows));
     expect(Number(restRow.gross)).toBe(sumGross(vRows));
     expect(Number(restRow.subscription)).toBe(sumField(vRows, 'subscription'));
-    expect(Number(restRow.commissionPaid)).toBe(sumField(vRows, 'commissionPaid'));
+    expect(Number(restRow.commissionPaid)).toBe(
+      sumField(vRows, 'commissionPaid'),
+    );
     // الباقي غير المصنّف (إن وُجد) ظاهر في صفه ومطابقته.
     const unatt = (d.bySection as any[]).find((r) => r.id == null);
-    expect(Number(d.reconciliation.unattributedSection || 0)).toBe(unatt ? Number(unatt.count) : 0);
+    expect(Number(d.reconciliation.unattributedSection || 0)).toBe(
+      unatt ? Number(unatt.count) : 0,
+    );
   });
 
   test('commission split — الاشتراك يستبعد العمولة المسددة', async () => {
@@ -235,26 +324,39 @@ describe('fix-finance-reports-complete', () => {
     // t.commission فكانت تخالف القرار (الربح 700 لا 680).
     const t = d.totals;
     expect(Number(t.profit)).toBe(
-      Number(t.commission) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.costs) - Number(t.employeeCommission ?? 0),
+      Number(t.commission) +
+        Number(t.subscription) +
+        Number(t.adRevenue) -
+        Number(t.costs) -
+        Number(t.employeeCommission ?? 0),
     );
-    const commRow = (d.byVendor as any[]).find((r) => r.id === commVendor.vendorId);
+    const commRow = (d.byVendor as any[]).find(
+      (r) => r.id === commVendor.vendorId,
+    );
     expect(commRow).toBeTruthy();
     expect(Number(commRow.commissionPaid)).toBe(commissionPaidAmount);
     expect(Number(commRow.subscription)).toBe(0);
-    const restRow = (d.byVendor as any[]).find((r) => r.id === restaurant.vendor.id);
+    const restRow = (d.byVendor as any[]).find(
+      (r) => r.id === restaurant.vendor.id,
+    );
     expect(restRow).toBeTruthy();
     expect(Number(restRow.subscription)).toBeGreaterThanOrEqual(1);
     expect(Number(restRow.commissionPaid)).toBe(0);
     // مجموع عمود الاشتراك في byVendor يساوي العنوان.
     expect(sumField(d.byVendor, 'subscription')).toBe(Number(t.subscription));
-    expect(sumField(d.byVendor, 'commissionPaid')).toBe(Number(t.commissionSettled));
+    expect(sumField(d.byVendor, 'commissionPaid')).toBe(
+      Number(t.commissionSettled),
+    );
     // سطرا النوعين يحملان subKind الصحيح.
-    const commLine = (d.lines as any[]).find((l) => l.kind === 'commission' && l.subKind === 'commission');
+    const commLine = (d.lines as any[]).find(
+      (l) => l.kind === 'commission' && l.subKind === 'commission',
+    );
     expect(commLine).toBeTruthy();
     expect(commLine.status).toBe('عمولة مسددة');
     expect(Number(commLine.gross)).toBe(commissionPaidAmount);
-    const subLine = (d.lines as any[]).find((l) => l.kind === 'subscription' && l.subKind === 'subscription');
+    const subLine = (d.lines as any[]).find(
+      (l) => l.kind === 'subscription' && l.subKind === 'subscription',
+    );
     expect(subLine).toBeTruthy();
     expect(Number(subLine.gross)).toBeGreaterThanOrEqual(1);
   });
@@ -266,7 +368,9 @@ describe('fix-finance-reports-complete', () => {
     expect(typeof (l.body as any).total).toBe('number');
     expect(typeof (l.body as any).truncated).toBe('boolean');
     const total = Number((l.body as any).total);
-    expect(total).toBeGreaterThanOrEqual(((l.body as any).items as any[]).length);
+    expect(total).toBeGreaterThanOrEqual(
+      ((l.body as any).items as any[]).length,
+    );
     expect(total).toBeGreaterThanOrEqual(2);
     // صفحة واحدة من صف واحد: مقطوعة ما لم يكن الإجمالي صفًا واحدًا.
     const p1 = await get('/finance/ledger?limit=1&offset=0', owner);
@@ -275,7 +379,10 @@ describe('fix-finance-reports-complete', () => {
     expect((p1.body as any).truncated).toBe(total > 1);
     expect(Number((p1.body as any).total)).toBe(total);
     // آخر صفحة: بلا اقتطاع.
-    const plast = await get(`/finance/ledger?limit=1&offset=${total - 1}`, owner);
+    const plast = await get(
+      `/finance/ledger?limit=1&offset=${total - 1}`,
+      owner,
+    );
     expect(plast.status).toBe(200);
     expect(((plast.body as any).items as any[]).length).toBe(1);
     expect((plast.body as any).truncated).toBe(false);
@@ -302,11 +409,17 @@ describe('fix-finance-reports-complete', () => {
     expect(canc).toBeTruthy();
     expect(canc.bucket).toBe('cancelled');
     // مجموع حالات السطور يساوي عدد السطور — لا طلب واقع من التقرير.
-    const buckets = (d.lines as any[]).reduce((acc: Record<string, number>, l: any) => {
-      acc[l.bucket] = (acc[l.bucket] || 0) + 1;
-      return acc;
-    }, {});
-    const counted = Object.values(buckets).reduce((a: number, n: unknown) => a + Number(n), 0);
+    const buckets = (d.lines as any[]).reduce(
+      (acc: Record<string, number>, l: any) => {
+        acc[l.bucket] = (acc[l.bucket] || 0) + 1;
+        return acc;
+      },
+      {},
+    );
+    const counted = Object.values(buckets).reduce(
+      (a: number, n: unknown) => a + Number(n),
+      0,
+    );
     expect(counted).toBe(Number(d.totals.count));
     expect(Number(d.totals.soldCount)).toBe(buckets.sold || 0);
     expect(Number(d.totals.pendingCount)).toBe(buckets.pending || 0);
@@ -317,7 +430,9 @@ describe('fix-finance-reports-complete', () => {
     const { status, body: d } = await get('/finance/report', commVendor.token);
     expect(status).toBe(200);
     expect((d.lines as any[]).length).toBeGreaterThan(0);
-    expect((d.lines as any[]).every((l: any) => l.vendorId === commVendor.vendorId)).toBe(true);
+    expect(
+      (d.lines as any[]).every((l: any) => l.vendorId === commVendor.vendorId),
+    ).toBe(true);
     expect((d.bySection as any[]).length).toBe(1);
     expect((d.bySection as any[])[0].name).toBe('المطاعم والكافيهات');
     expect(sumCount(d.bySection)).toBe(Number(d.totals.count));
@@ -328,7 +443,9 @@ describe('fix-finance-reports-complete', () => {
     const { status, body: d } = await get('/finance/report', customer.token);
     expect(status).toBe(200);
     expect((d.lines as any[]).length).toBeGreaterThanOrEqual(3);
-    expect((d.lines as any[]).every((l: any) => l.customerId === customer.id)).toBe(true);
+    expect(
+      (d.lines as any[]).every((l: any) => l.customerId === customer.id),
+    ).toBe(true);
     expect(sumCount(d.bySection)).toBe(Number(d.totals.count));
     expect(sumGross(d.bySection)).toBe(Number(d.totals.gross));
   });

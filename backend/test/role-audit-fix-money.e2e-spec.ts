@@ -20,7 +20,12 @@ async function get(path: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -35,7 +40,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -47,7 +53,8 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -55,19 +62,27 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -77,7 +92,9 @@ const vendorToken = () => seedLogin('01000000001', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -86,10 +103,17 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, deliveryType: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  deliveryType: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType, paymentMethod: 'cash_on_delivery',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType,
+    paymentMethod: 'cash_on_delivery',
     ...(deliveryType === 'delivery' ? { place: 'ديرب نجم' } : {}),
   });
   expect([200, 201]).toContain(status);
@@ -112,10 +136,17 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'delivery');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'delivery',
+    );
     // The zone fee is quoted at order creation (15 inside Diarb Negm).
     expect(Number(order.cashOnDeliveryFee ?? order.deliveryFee)).toBe(15);
-    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(conf.status);
     const tasks = await poolTasks(admin);
     const mine = tasks.filter((t) => t.orderNumber === order.orderNumber);
@@ -129,9 +160,16 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'pickup');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'pickup',
+    );
     expect(Number(order.cashOnDeliveryFee ?? order.deliveryFee)).toBe(0);
-    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(conf.status);
     const tasks = await poolTasks(admin);
     const mine = tasks.filter((t) => t.orderNumber === order.orderNumber);
@@ -142,14 +180,26 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'delivery');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'delivery',
+    );
     // Cancelling an unpaid COD order auto-creates a rejected 0-amount
     // refund request linked to it.
-    const cancel = await req('POST', `/orders/${order.id}/cancel`, customer.token, { reason: 'F18 regression probe' });
+    const cancel = await req(
+      'POST',
+      `/orders/${order.id}/cancel`,
+      customer.token,
+      { reason: 'F18 regression probe' },
+    );
     expect([200, 201]).toContain(cancel.status);
     const mineBefore = await req('GET', '/refunds/mine', customer.token);
     expect(mineBefore.status).toBe(200);
-    const mineList = Array.isArray(mineBefore.body) ? mineBefore.body : (mineBefore.body.items ?? []);
+    const mineList = Array.isArray(mineBefore.body)
+      ? mineBefore.body
+      : (mineBefore.body.items ?? []);
     const rf = mineList.find((r: any) => r.orderId === order.id);
     expect(rf).toBeTruthy();
     expect(rf.orderNumber).toBe(order.orderNumber);
@@ -168,7 +218,11 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     // The customer still sees it in their own list too.
     const mineAfter = await req('GET', '/refunds/mine', customer.token);
     expect(mineAfter.status).toBe(200);
-    const mineAfterList = Array.isArray(mineAfter.body) ? mineAfter.body : (mineAfter.body.items ?? []);
-    expect(mineAfterList.some((r: any) => r.requestNumber === rf.requestNumber)).toBe(true);
+    const mineAfterList = Array.isArray(mineAfter.body)
+      ? mineAfter.body
+      : (mineAfter.body.items ?? []);
+    expect(
+      mineAfterList.some((r: any) => r.requestNumber === rf.requestNumber),
+    ).toBe(true);
   }, 30000);
 });

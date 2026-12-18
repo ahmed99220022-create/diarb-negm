@@ -15,7 +15,12 @@ jest.setTimeout(30000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -50,7 +55,10 @@ async function ownerToken(): Promise<string> {
 }
 
 async function loginAs(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
@@ -59,10 +67,15 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'عميل اختبار ديرب نجم',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'عميل اختبار ديرب نجم',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: body.id as string, token: v.body.token as string, phone };
 }
@@ -80,14 +93,19 @@ describe('Part-B item 3 — sender name mismatch warns, never rejects', () => {
     customer = await freshCustomer();
     const r = await get('/resources?type=field', customer.token);
     expect(r.status).toBe(200);
-    field = (r.body as any[]).find((x: any) => x.nameAr === 'ملعب أكاديمية المستقبل');
+    field = (r.body as any[]).find(
+      (x: any) => x.nameAr === 'ملعب أكاديمية المستقبل',
+    );
     expect(field).toBeTruthy();
   });
 
   async function makeBooking() {
     const b = await req('POST', '/bookings', customer.token, {
-      resourceId: field.id, paymentMethod: 'instapay',
-      date: '2027-05-10', startTime: '17:00', hoursCount: 1,
+      resourceId: field.id,
+      paymentMethod: 'instapay',
+      date: '2027-05-10',
+      startTime: '17:00',
+      hoursCount: 1,
     });
     expect([200, 201]).toContain(b.status);
     expect(Number(b.body.totalPrice)).toBe(100);
@@ -97,16 +115,26 @@ describe('Part-B item 3 — sender name mismatch warns, never rejects', () => {
   async function pendingRowFor(bookingId: string) {
     const r = await get('/payments/pending-receipts', owner);
     expect(r.status).toBe(200);
-    const rows = (r.body as any[]).length ? (r.body as any[]) : ((r.body as any).items ?? []);
+    const rows = (r.body as any[]).length
+      ? (r.body as any[])
+      : ((r.body as any).items ?? []);
     return rows.find((x: any) => x.bookingId === bookingId);
   }
 
   it('a different sender name flags the receipt but the submission still succeeds', async () => {
     const bk = await makeBooking();
-    const sub = await req('POST', `/bookings/${bk.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: 100,
-      ocrText: 'المرسل: خالد سعيد\nالمستلم: ملعب أكاديمية المستقبل\nالمبلغ: 100',
-    });
+    const sub = await req(
+      'POST',
+      `/bookings/${bk.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: 100,
+        ocrText:
+          'المرسل: خالد سعيد\nالمستلم: ملعب أكاديمية المستقبل\nالمبلغ: 100',
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     // Never rejected for the name alone: the receipt is pending, not rejected.
     expect(sub.body.paymentStatus).toBe('receipt_submitted');
@@ -126,10 +154,17 @@ describe('Part-B item 3 — sender name mismatch warns, never rejects', () => {
 
   it('a matching sender name raises no warning', async () => {
     const bk = await makeBooking();
-    const sub = await req('POST', `/bookings/${bk.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: 100,
-      ocrText: 'من: عميل اختبار\nإلى: ملعب أكاديمية المستقبل\nالمبلغ: 100',
-    });
+    const sub = await req(
+      'POST',
+      `/bookings/${bk.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: 100,
+        ocrText: 'من: عميل اختبار\nإلى: ملعب أكاديمية المستقبل\nالمبلغ: 100',
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     const row = await pendingRowFor(bk.id);
     expect(row).toBeTruthy();

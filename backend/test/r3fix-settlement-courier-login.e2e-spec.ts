@@ -10,7 +10,12 @@
 // Real HTTP against $API_BASE with a seeded DB, like the other e2e specs.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -28,7 +33,8 @@ async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: pw,
+    phone: '01000000000',
+    password: pw,
   });
   expect([200, 201]).toContain(status);
   return body.token as string;
@@ -43,10 +49,15 @@ let phoneSeq = 0;
 async function freshUser() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'اختبار ذرية تسوية واحد',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'اختبار ذرية تسوية واحد',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: body.id as string, phone, token: v.body.token as string };
 }
@@ -73,10 +84,14 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
-    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    const vendor = (vendors.body as any[]).find((v) =>
+      (v.nameAr as string).includes('الشيف'),
+    );
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
-    const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    const product = (prods.body as any[]).find((p) =>
+      p.nameAr.includes('فراخ'),
+    );
     expect(product).toBeTruthy();
     return { vendor, product };
   }
@@ -87,8 +102,11 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     // a real paid order (100 paid, 10 commission owed, net 90).
     const vendor = await makeCommissionVendor();
     const period = `R3F1B-${Date.now()}`;
-    const creates = await Promise.all(Array.from({ length: 6 }, () =>
-      req('POST', '/settlements', admin, { vendorId: vendor.id, period })));
+    const creates = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        req('POST', '/settlements', admin, { vendorId: vendor.id, period }),
+      ),
+    );
     const codes = creates.map((r) => r.status).sort();
     expect(codes).toEqual([201, 409, 409, 409, 409, 409]);
     for (const loser of creates.filter((r) => r.status === 409)) {
@@ -96,12 +114,17 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     }
     const winner = creates.find((r) => r.status === 201)!.body;
     const list = await get('/settlements', admin);
-    const rows = (list.body as any[]).filter((s) => s.vendorId === vendor.id && s.period === period);
+    const rows = (list.body as any[]).filter(
+      (s) => s.vendorId === vendor.id && s.period === period,
+    );
     expect(rows.length).toBe(1);
     expect(rows[0].id).toBe(winner.id);
 
-    const pays = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', `/settlements/${winner.id}/mark-paid`, admin, {})));
+    const pays = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req('POST', `/settlements/${winner.id}/mark-paid`, admin, {}),
+      ),
+    );
     expect(pays.map((r) => r.status).sort()).toEqual([201, 409, 409, 409]);
     for (const loser of pays.filter((r) => r.status === 409)) {
       expect(String(loser.body.message)).toContain('مدفوعة بالفعل');
@@ -111,16 +134,26 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     expect(row.status).toBe('paid');
     expect(row.paidBy).toBeTruthy();
     // Sequential duplicate create + delete of paid also 409 (no regression).
-    expect((await req('POST', '/settlements', admin,
-      { vendorId: vendor.id, period })).status).toBe(409);
-    expect((await req('DELETE', `/settlements/${winner.id}`, admin)).status).toBe(409);
+    expect(
+      (
+        await req('POST', '/settlements', admin, {
+          vendorId: vendor.id,
+          period,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (await req('DELETE', `/settlements/${winner.id}`, admin)).status,
+    ).toBe(409);
   });
 
   it('D121-adjacent: delete vs mark-paid race — exactly one wins, paid history never deleted, zero 500', async () => {
     const vendor = await makeCommissionVendor();
     const period = `R3F1B-DEL-${Date.now()}`;
-    const created = await req('POST', '/settlements', admin,
-      { vendorId: vendor.id, period });
+    const created = await req('POST', '/settlements', admin, {
+      vendorId: vendor.id,
+      period,
+    });
     expect(created.status).toBe(201);
     const id = created.body.id;
     const [del, pay] = await Promise.all([
@@ -146,77 +179,159 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
   async function makeCommissionVendor() {
     const owner = await freshUser();
     const pending = await req('POST', '/vendors', owner.token, {
-      nameAr: uniqName('مطعم عمولة ذرية'), categoryId: restCat.id,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: uniqName('مطعم عمولة ذرية'),
+      categoryId: restCat.id,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(pending.status);
     const vendorId = pending.body.id;
     const approved = await req('POST', `/vendors/${vendorId}/approve`, admin, {
-      ownerId: owner.id, revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+      ownerId: owner.id,
+      revenueModel: 'commission',
+      commissionPercent: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(approved.status);
     const ownerTok = (await login(owner.phone)).body.token as string;
-    expect((await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, ownerTok, {})).status)
-      .toBeLessThan(300);
-    expect((await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerTok, {
-      paymentDetails: { instapay: 'r3f1b@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
-    })).status).toBe(200);
-    const product = await req('POST', `/vendors/${vendorId}/products`, ownerTok, {
-      description: 'وصف منتج اختبار', nameAr: uniqName('منتج عمولة'),
-      categoryId: restCat.id, price: 100, stock: 1000,
-    });
+    expect(
+      (
+        await req(
+          'POST',
+          `/subscriptions/vendor/${vendorId}/agree-terms`,
+          ownerTok,
+          {},
+        )
+      ).status,
+    ).toBeLessThan(300);
+    expect(
+      (
+        await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerTok, {
+          paymentDetails: {
+            instapay: 'r3f1b@instapay',
+            instapayName: 'محمد أحمد علي حسن',
+            wallets: { vodafone: '01001234567' },
+            walletNames: { vodafone: 'محمد أحمد علي حسن' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const product = await req(
+      'POST',
+      `/vendors/${vendorId}/products`,
+      ownerTok,
+      {
+        description: 'وصف منتج اختبار',
+        nameAr: uniqName('منتج عمولة'),
+        categoryId: restCat.id,
+        price: 100,
+        stock: 1000,
+      },
+    );
     expect([200, 201]).toContain(product.status);
     const order = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId: product.body.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId: product.body.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
-    const rc = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
-      method: 'instapay',
-      receiptNumber: `R3F1B-${Date.now()}-${String(order.body.id).slice(0, 8)}`,
-      amount: Number(order.body.amountDueOnline ?? order.body.total),
-    });
+    const rc = await req(
+      'POST',
+      `/orders/${order.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `R3F1B-${Date.now()}-${String(order.body.id).slice(0, 8)}`,
+        amount: Number(order.body.amountDueOnline ?? order.body.total),
+      },
+    );
     expect([200, 201]).toContain(rc.status);
-    const cf = await req('POST', `/orders/${order.body.id}/confirm-payment`, ownerTok, {});
+    const cf = await req(
+      'POST',
+      `/orders/${order.body.id}/confirm-payment`,
+      ownerTok,
+      {},
+    );
     expect([200, 201]).toContain(cf.status);
-    const view = await get(`/subscriptions/vendor/${vendorId}/commission`, admin);
+    const view = await get(
+      `/subscriptions/vendor/${vendorId}/commission`,
+      admin,
+    );
     expect(Number(view.body.owed)).toBeGreaterThan(0);
-    return { id: vendorId, owner, ownerToken: ownerTok, owed: Number(view.body.owed) };
+    return {
+      id: vendorId,
+      owner,
+      ownerToken: ownerTok,
+      owed: Number(view.body.owed),
+    };
   }
 
   it('D122/D205: concurrent commission settlement runs = one statement, one notification, zero 500 (safe-skip losers)', async () => {
     const v = await makeCommissionVendor();
     const period = '2098-01';
-    const runs = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', '/subscriptions/admin/run-commission-settlement', admin, { period })));
+    const runs = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
+          period,
+        }),
+      ),
+    );
     for (const r of runs) expect([200, 201]).toContain(r.status); // never 500
-    const mine = runs.flatMap((r) => (r.body.statements ?? []) as any[])
+    const mine = runs
+      .flatMap((r) => (r.body.statements ?? []) as any[])
       .filter((s) => s.vendorId === v.id);
     expect(mine.length).toBe(1);
     expect(Number(mine[0].amount)).toBeCloseTo(v.owed, 2);
-    const list = await get(`/subscriptions/vendor/${v.id}/commission-statements`, admin);
+    const list = await get(
+      `/subscriptions/vendor/${v.id}/commission-statements`,
+      admin,
+    );
     expect((list.body as any[]).length).toBe(1);
     const bells = await get('/notifications?limit=100', v.ownerToken);
-    const due = (bells.body as any[]).filter((n) => n.type === 'commission_monthly_due'
-      && (n.data as any)?.statementId === mine[0].id);
+    const due = (bells.body as any[]).filter(
+      (n) =>
+        n.type === 'commission_monthly_due' &&
+        (n.data as any)?.statementId === mine[0].id,
+    );
     expect(due.length).toBe(1);
     // Sequential re-run stays a safe skip (documented idempotency).
-    const again = await req('POST', '/subscriptions/admin/run-commission-settlement', admin, { period });
+    const again = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-settlement',
+      admin,
+      { period },
+    );
     expect([200, 201]).toContain(again.status);
-    expect(((again.body.statements ?? []) as any[]).filter((s) => s.vendorId === v.id).length).toBe(0);
+    expect(
+      ((again.body.statements ?? []) as any[]).filter(
+        (s) => s.vendorId === v.id,
+      ).length,
+    ).toBe(0);
   });
 
   it('D122-adjacent: concurrent runs for two different periods statement the same owed only once', async () => {
     const v = await makeCommissionVendor();
     const runs = await Promise.all([
-      req('POST', '/subscriptions/admin/run-commission-settlement', admin, { period: '2098-02' }),
-      req('POST', '/subscriptions/admin/run-commission-settlement', admin, { period: '2098-03' }),
+      req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
+        period: '2098-02',
+      }),
+      req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
+        period: '2098-03',
+      }),
     ]);
     for (const r of runs) expect([200, 201]).toContain(r.status);
-    const mine = runs.flatMap((r) => (r.body.statements ?? []) as any[])
+    const mine = runs
+      .flatMap((r) => (r.body.statements ?? []) as any[])
       .filter((s) => s.vendorId === v.id);
     expect(mine.length).toBe(1);
-    const list = await get(`/subscriptions/vendor/${v.id}/commission-statements`, admin);
+    const list = await get(
+      `/subscriptions/vendor/${v.id}/commission-statements`,
+      admin,
+    );
     expect((list.body as any[]).length).toBe(1);
     expect(Number((list.body as any[])[0].amount)).toBeCloseTo(v.owed, 2);
   });
@@ -225,43 +340,73 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
   async function freshCourier() {
     const user = await freshUser();
     const reg = await req('POST', '/couriers/register', user.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(reg.status);
-    expect((await req('PATCH', `/couriers/${reg.body.id}/approve`, admin, {})).status).toBeLessThan(300);
-    expect((await req('PATCH', '/couriers/me/availability', user.token,
-      { availability: 'available' })).status).toBeLessThan(300);
+    expect(
+      (await req('PATCH', `/couriers/${reg.body.id}/approve`, admin, {}))
+        .status,
+    ).toBeLessThan(300);
+    expect(
+      (
+        await req('PATCH', '/couriers/me/availability', user.token, {
+          availability: 'available',
+        })
+      ).status,
+    ).toBeLessThan(300);
     return { ...user, courierId: reg.body.id as string };
   }
   async function confirmedDelivery() {
     const { vendor, product } = await seededRestaurant();
     const cust = await freshUser();
     const order = await req('POST', '/orders', cust.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
-    const vTok = (await login('01000000001', seedPassword())).body.token as string;
-    const acc = await req('PATCH', `/orders/${order.body.id}/status`, vTok, { status: 'confirmed' });
+    const vTok = (await login('01000000001', seedPassword())).body
+      .token as string;
+    const acc = await req('PATCH', `/orders/${order.body.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(acc.status);
     const pool = await get('/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find((d) => d.orderId === order.body.id);
+    const delivery = (pool.body as any[]).find(
+      (d) => d.orderId === order.body.id,
+    );
     expect(delivery).toBeTruthy();
     return { order: order.body, delivery, vTok };
   }
   async function assignBells(token: string, deliveryId: string) {
     const bells = await get('/notifications?limit=100', token);
-    return (bells.body as any[]).filter((n) => (n.data as any)?.deliveryId === deliveryId
-      && String(n.titleAr ?? n.title ?? '').includes('مهمة توصيل جديدة'));
+    return (bells.body as any[]).filter(
+      (n) =>
+        (n.data as any)?.deliveryId === deliveryId &&
+        String(n.titleAr ?? n.title ?? '').includes('مهمة توصيل جديدة'),
+    );
   }
 
   it('D113: concurrent assigns (3 couriers x2) = one winner, Arabic 409 losers, one notification, zero 500', async () => {
     const { delivery, vTok } = await confirmedDelivery();
-    const couriers = [await freshCourier(), await freshCourier(), await freshCourier()];
+    const couriers = [
+      await freshCourier(),
+      await freshCourier(),
+      await freshCourier(),
+    ];
     const attempts = [...couriers, ...couriers].map((c) =>
-      req('POST', `/deliveries/${delivery.id}/assign`, vTok, { courierId: c.courierId }));
+      req('POST', `/deliveries/${delivery.id}/assign`, vTok, {
+        courierId: c.courierId,
+      }),
+    );
     const res = await Promise.all(attempts);
-    expect(res.map((r) => r.status).sort()).toEqual([201, 409, 409, 409, 409, 409]);
+    expect(res.map((r) => r.status).sort()).toEqual([
+      201, 409, 409, 409, 409, 409,
+    ]);
     for (const loser of res.filter((r) => r.status === 409)) {
       expect(String(loser.body.message)).toContain('مسندة بالفعل');
     }
@@ -274,12 +419,20 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       expect((await assignBells(c.token, delivery.id)).length).toBe(0);
     }
     // Sequential re-assign (same or different courier) is also Arabic 409.
-    const againSame = await req('POST', `/deliveries/${delivery.id}/assign`, vTok,
-      { courierId: winner.courierId });
+    const againSame = await req(
+      'POST',
+      `/deliveries/${delivery.id}/assign`,
+      vTok,
+      { courierId: winner.courierId },
+    );
     expect(againSame.status).toBe(409);
     const other = couriers.find((c) => c !== winner)!;
-    const againOther = await req('POST', `/deliveries/${delivery.id}/assign`, vTok,
-      { courierId: other.courierId });
+    const againOther = await req(
+      'POST',
+      `/deliveries/${delivery.id}/assign`,
+      vTok,
+      { courierId: other.courierId },
+    );
     expect(againOther.status).toBe(409);
     expect(String(againOther.body.message)).toContain('مندوب آخر');
   });
@@ -289,22 +442,37 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     const a = await freshCourier();
     const b = await freshCourier();
     const c = await freshCourier();
-    expect((await req('POST', `/deliveries/${delivery.id}/assign`, vTok,
-      { courierId: a.courierId })).status).toBe(201);
-    expect((await req('POST', `/deliveries/${delivery.id}/accept`, a.token, {})).status)
-      .toBeLessThan(300);
+    expect(
+      (
+        await req('POST', `/deliveries/${delivery.id}/assign`, vTok, {
+          courierId: a.courierId,
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (await req('POST', `/deliveries/${delivery.id}/accept`, a.token, {}))
+        .status,
+    ).toBeLessThan(300);
     // Intentional admin reassign (explicit path) succeeds.
-    const re = await req('POST', `/deliveries/${delivery.id}/reassign`, admin,
-      { courierId: b.courierId, reason: 'اختبار إعادة إسناد مقصودة' });
+    const re = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, {
+      courierId: b.courierId,
+      reason: 'اختبار إعادة إسناد مقصودة',
+    });
     expect([200, 201]).toContain(re.status);
     expect(re.body.courierId).toBe(b.courierId);
     // b accepts, then two concurrent admin reassigns race: one wins.
-    expect((await req('POST', `/deliveries/${delivery.id}/accept`, b.token, {})).status)
-      .toBeLessThan(300);
+    expect(
+      (await req('POST', `/deliveries/${delivery.id}/accept`, b.token, {}))
+        .status,
+    ).toBeLessThan(300);
     const d = await freshCourier();
     const race = await Promise.all([
-      req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c.courierId }),
-      req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: d.courierId }),
+      req('POST', `/deliveries/${delivery.id}/reassign`, admin, {
+        courierId: c.courierId,
+      }),
+      req('POST', `/deliveries/${delivery.id}/reassign`, admin, {
+        courierId: d.courierId,
+      }),
     ]);
     const codes = race.map((r) => r.status).sort();
     expect(codes[0]).toBeLessThan(300);
@@ -316,8 +484,9 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
   // ---------- R3-D123 ----------
   it('D123: 10 concurrent wrong passwords = 5x401 + 5x429 in-flight; correct after = 429; other account unaffected', async () => {
     const victim = await freshUser();
-    const res = await Promise.all(Array.from({ length: 10 }, (_, i) =>
-      login(victim.phone, `wrong-${i}`)));
+    const res = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => login(victim.phone, `wrong-${i}`)),
+    );
     const codes = res.map((r) => r.status).sort();
     expect(codes).toEqual([401, 401, 401, 401, 401, 429, 429, 429, 429, 429]);
     expect((await login(victim.phone)).status).toBe(429);
@@ -327,9 +496,11 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   it('D123 sequential semantics unchanged: 4 wrong then correct succeeds and clears; 5 wrong locks', async () => {
     const user = await freshUser();
-    for (let i = 0; i < 4; i++) expect((await login(user.phone, `bad-${i}`)).status).toBe(401);
+    for (let i = 0; i < 4; i++)
+      expect((await login(user.phone, `bad-${i}`)).status).toBe(401);
     expect((await login(user.phone)).status).toBeLessThan(300); // success clears
-    for (let i = 0; i < 5; i++) expect((await login(user.phone, `bad2-${i}`)).status).toBe(401);
+    for (let i = 0; i < 5; i++)
+      expect((await login(user.phone, `bad2-${i}`)).status).toBe(401);
     expect((await login(user.phone)).status).toBe(429);
   });
 });

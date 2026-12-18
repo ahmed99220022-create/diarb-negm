@@ -15,10 +15,18 @@ import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const body = await res.json().catch(() => ({}));
@@ -27,18 +35,33 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 let seq = 0;
 const freshPhone = () => `011${String(Date.now()).slice(-7)}${seq++ % 10}`;
 async function ownerToken() {
-  const r = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: process.env.OWNER_PASSWORD });
+  const r = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: process.env.OWNER_PASSWORD,
+  });
   expect([200, 201]).toContain(r.status);
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
-  const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
+  const r = await req('POST', '/auth/register', undefined, {
+    phone,
+    password: 'TestPass2026!',
+    fullName: name,
+  });
   expect(r.status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: r.body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: r.body.code,
+  });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string, name };
+  return {
+    id: r.body.id as string,
+    phone,
+    token: v.body.token as string,
+    name,
+  };
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
@@ -56,7 +79,10 @@ async function snapshot(accounts: Record<string, string>) {
   }
   return out;
 }
-async function deltas(accounts: Record<string, string>, before: Record<string, Set<string>>) {
+async function deltas(
+  accounts: Record<string, string>,
+  before: Record<string, Set<string>>,
+) {
   const out: Record<string, any[]> = {};
   for (const [name, token] of Object.entries(accounts)) {
     out[name] = await bellDelta(token, before[name]);
@@ -67,8 +93,12 @@ async function deltas(accounts: Record<string, string>, before: Record<string, S
 describe('R4-D454 G12b mirror duplication (role combination)', () => {
   let admin = '';
   let cats: Record<string, string> = {};
-  let vendorOwner: any; let vendor: any; let product: any;
-  let employee: any; let ordinary: any; let bystander: any;
+  let vendorOwner: any;
+  let vendor: any;
+  let product: any;
+  let employee: any;
+  let ordinary: any;
+  let bystander: any;
   let accounts: Record<string, string> = {};
 
   async function placeOrder(token: string) {
@@ -76,11 +106,16 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
     // مرفوض 400 على الخادم (R35 S9-D2) — فالدفع هنا إنستاباي
     // المسجل في بيانات دفع النشاط، زي سويت idea1.
     const o = await req('POST', '/orders', token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     if (![200, 201].includes(o.status)) {
-      throw new Error(`placeOrder failed: ${o.status} ${JSON.stringify(o.body)}`);
+      throw new Error(
+        `placeOrder failed: ${o.status} ${JSON.stringify(o.body)}`,
+      );
     }
     return o.body;
   }
@@ -94,40 +129,74 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
 
     vendorOwner = await freshCustomer('صاحب نشاط اختبار مرآة الأدوار');
     const join = await req('POST', '/vendors', vendorOwner.token, {
-      nameAr: 'صيدلية اختبار مرآة الأدوار', categoryId: cats['pharmacies'],
-      phone: vendorOwner.phone, city: 'ديرب نجم', area: 'وسط البلد',
-      lat: 30.751545, lng: 31.457491,
+      nameAr: 'صيدلية اختبار مرآة الأدوار',
+      categoryId: cats['pharmacies'],
+      phone: vendorOwner.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
       paymentDetails: {
-        wallets: { vodafone: '01044444444' }, walletNames: { vodafone: 'صيدلية اختبار مرآة الأدوار' },
-        instapay: 'g12b@instapay', instapayName: 'صيدلية اختبار مرآة الأدوار',
+        wallets: { vodafone: '01044444444' },
+        walletNames: { vodafone: 'صيدلية اختبار مرآة الأدوار' },
+        instapay: 'g12b@instapay',
+        instapayName: 'صيدلية اختبار مرآة الأدوار',
       },
     });
     expect([200, 201]).toContain(join.status);
     vendor = join.body;
     const ap = await req('POST', `/vendors/${vendor.id}/approve`, admin, {
-      categoryId: cats['pharmacies'], revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0,
+      categoryId: cats['pharmacies'],
+      revenueModel: 'subscription',
+      amountMonthly: 0,
+      commissionPercent: 0,
     });
     expect([200, 201]).toContain(ap.status);
-    const p = await req('POST', `/vendors/${vendor.id}/products`, vendorOwner.token, {
-      description: 'وصف منتج اختبار مرآة', nameAr: 'منتج اختبار مرآة الأدوار',
-      categoryId: cats['pharmacies'], price: 60, stock: 50, kind: 'product',
-    });
+    const p = await req(
+      'POST',
+      `/vendors/${vendor.id}/products`,
+      vendorOwner.token,
+      {
+        description: 'وصف منتج اختبار مرآة',
+        nameAr: 'منتج اختبار مرآة الأدوار',
+        categoryId: cats['pharmacies'],
+        price: 60,
+        stock: 50,
+        kind: 'product',
+      },
+    );
     expect([200, 201]).toContain(p.status);
     product = p.body;
 
     employee = await freshCustomer('موظف عميل اختبار مرآة الأدوار');
     ordinary = await freshCustomer('عميل عادي اختبار مرآة الأدوار');
     bystander = await freshCustomer('غير مشارك اختبار مرآة الأدوار');
-    const inv = await req('POST', `/vendors/${vendor.id}/team-invitations`, vendorOwner.token, {
-      name: employee.name, phone: employee.phone, role: 'staff', permissions: ['orders.view'],
-    });
+    const inv = await req(
+      'POST',
+      `/vendors/${vendor.id}/team-invitations`,
+      vendorOwner.token,
+      {
+        name: employee.name,
+        phone: employee.phone,
+        role: 'staff',
+        permissions: ['orders.view'],
+      },
+    );
     expect([200, 201]).toContain(inv.status);
-    const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, employee.token, {});
+    const acc = await req(
+      'POST',
+      `/team-invitations/${inv.body.id}/accept`,
+      employee.token,
+      {},
+    );
     expect([200, 201]).toContain(acc.status);
 
     accounts = {
-      owner: vendorOwner.token, employee: employee.token, admin,
-      ordinary: ordinary.token, bystander: bystander.token,
+      owner: vendorOwner.token,
+      employee: employee.token,
+      admin,
+      ordinary: ordinary.token,
+      bystander: bystander.token,
     };
   });
 
@@ -161,11 +230,17 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
     expect(d.owner[0].titleAr).toContain('طلب جديد');
     expect(d.owner[0].data?.orderId).toBe(order.id);
     expect(d.owner[0].data?.mirroredForUserId ?? null).toBeNull();
-    expect(d.owner.some((n) => n.titleAr.includes('تم استلام طلبك'))).toBe(false);
+    expect(d.owner.some((n) => n.titleAr.includes('تم استلام طلبك'))).toBe(
+      false,
+    );
     // الموظف/العميل: نسختان مشروعان بدورين مختلفين.
     expect(d.employee).toHaveLength(2);
-    expect(d.employee.filter((n) => n.titleAr.includes('طلب جديد'))).toHaveLength(1);
-    expect(d.employee.filter((n) => n.titleAr.includes('تم استلام طلبك'))).toHaveLength(1);
+    expect(
+      d.employee.filter((n) => n.titleAr.includes('طلب جديد')),
+    ).toHaveLength(1);
+    expect(
+      d.employee.filter((n) => n.titleAr.includes('تم استلام طلبك')),
+    ).toHaveLength(1);
     expect(d.employee.every((n) => n.data?.orderId === order.id)).toBe(true);
     // بقية الحسابات: الأدمن نسخته الصريحة فقط، وغير المشاركين صفر.
     expect(d.admin).toHaveLength(1);
@@ -177,11 +252,17 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
   it('بقية G12b: مهمة منصة داخلية للموظف-الفريق لا تُمسخ لصاحب نشاطه', async () => {
     const before = await snapshot(accounts);
     const t = await req('POST', '/tasks', admin, {
-      sourceType: 'ops_issue', titleAr: 'مهمة منصة اختبار مرآة الأدوار', assigneeId: employee.id,
+      sourceType: 'ops_issue',
+      titleAr: 'مهمة منصة اختبار مرآة الأدوار',
+      assigneeId: employee.id,
     });
     expect([200, 201]).toContain(t.status);
     const d = await deltas(accounts, before);
-    expect(d.employee.filter((n) => n.type === 'task' && n.data?.taskId === t.body.id)).toHaveLength(1);
+    expect(
+      d.employee.filter(
+        (n) => n.type === 'task' && n.data?.taskId === t.body.id,
+      ),
+    ).toHaveLength(1);
     expect(d.owner).toHaveLength(0);
     expect(d.ordinary).toHaveLength(0);
     expect(d.bystander).toHaveLength(0);
@@ -190,36 +271,76 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
   it('مرآة مشروعة باقية: اعتماد مندوب شركة يصل شركته نسخة مرآة', async () => {
     const companyOwner = await freshCustomer('صاحب شركة اختبار مرآة الأدوار');
     const join = await req('POST', '/vendors', companyOwner.token, {
-      nameAr: 'شركة توصيل اختبار مرآة الأدوار', categoryId: cats['transport'],
-      phone: companyOwner.phone, city: 'ديرب نجم', area: 'وسط البلد',
-      lat: 30.751545, lng: 31.457491,
+      nameAr: 'شركة توصيل اختبار مرآة الأدوار',
+      categoryId: cats['transport'],
+      phone: companyOwner.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
     const companyVendor = join.body;
-    const ap = await req('POST', `/vendors/${companyVendor.id}/approve`, admin, {
-      categoryId: cats['transport'], revenueModel: 'subscription', amountMonthly: 300, commissionPercent: 0,
-    });
+    const ap = await req(
+      'POST',
+      `/vendors/${companyVendor.id}/approve`,
+      admin,
+      {
+        categoryId: cats['transport'],
+        revenueModel: 'subscription',
+        amountMonthly: 300,
+        commissionPercent: 0,
+      },
+    );
     expect([200, 201]).toContain(ap.status);
     expect(ap.body.deliveryCompany).toBeTruthy();
 
     const courierUser = await freshCustomer('مندوب شركة اختبار مرآة الأدوار');
-    const invite = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
-      name: courierUser.name, phone: courierUser.phone, permissions: ['orders.view'],
-    });
+    const invite = await req(
+      'POST',
+      `/vendors/${companyVendor.id}/delivery-company/couriers`,
+      companyOwner.token,
+      {
+        name: courierUser.name,
+        phone: courierUser.phone,
+        permissions: ['orders.view'],
+      },
+    );
     expect([200, 201]).toContain(invite.status);
-    const accept = await req('POST', `/team-invitations/${invite.body.id}/accept`, courierUser.token, {});
+    const accept = await req(
+      'POST',
+      `/team-invitations/${invite.body.id}/accept`,
+      courierUser.token,
+      {},
+    );
     expect([200, 201]).toContain(accept.status);
     const courierId = accept.body.courier.id;
     expect(courierId).toBeTruthy();
 
-    const before = await snapshot({ company: companyOwner.token, courier: courierUser.token });
-    const approve = await req('PATCH', `/couriers/${courierId}/approve`, admin, {});
+    const before = await snapshot({
+      company: companyOwner.token,
+      courier: courierUser.token,
+    });
+    const approve = await req(
+      'PATCH',
+      `/couriers/${courierId}/approve`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(approve.status);
     const d = await deltas(
-      { company: companyOwner.token, courier: courierUser.token }, before);
+      { company: companyOwner.token, courier: courierUser.token },
+      before,
+    );
     // المندوب أخذ إشعار اعتماده، وشركته أخذت مرآته المشروعة.
-    expect(d.courier.some((n) => n.type === 'courier' && n.titleAr.includes('اعتماد'))).toBe(true);
-    const mirrored = d.company.filter((n) => n.data?.mirroredForUserId === courierUser.id);
+    expect(
+      d.courier.some(
+        (n) => n.type === 'courier' && n.titleAr.includes('اعتماد'),
+      ),
+    ).toBe(true);
+    const mirrored = d.company.filter(
+      (n) => n.data?.mirroredForUserId === courierUser.id,
+    );
     expect(mirrored).toHaveLength(1);
     expect(mirrored[0].type).toBe('courier');
   });

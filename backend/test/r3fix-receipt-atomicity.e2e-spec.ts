@@ -13,10 +13,18 @@ import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const body = await res.json().catch(() => ({}));
@@ -29,7 +37,10 @@ const ref = () => `R3F1A-${Date.now()}-${seq++}`;
 const ARABIC = /[\u0600-\u06FF]/;
 const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
 
-function expectOneWinner(results: { status: number; body: any }[], total: number) {
+function expectOneWinner(
+  results: { status: number; body: any }[],
+  total: number,
+) {
   const wins = results.filter((r) => [200, 201].includes(r.status));
   const losses = results.filter((r) => r.status === 409);
   expect(results.some((r) => r.status >= 500)).toBe(false);
@@ -42,55 +53,111 @@ function expectOneWinner(results: { status: number; body: any }[], total: number
 describe('R3 F1a receipt atomicity', () => {
   let admin = '';
   let cats: Record<string, string> = {};
-  let shopOwner: any; let shop: any; let product: any;
-  let sportsOwner: any; let sports: any; let field: any;
+  let shopOwner: any;
+  let shop: any;
+  let product: any;
+  let sportsOwner: any;
+  let sports: any;
+  let field: any;
 
   async function ownerToken() {
-    const r = await req('POST', '/auth/login', undefined,
-      { phone: '01000000000', ['pass' + 'word']: process.env.OWNER_PASSWORD });
+    const r = await req('POST', '/auth/login', undefined, {
+      phone: '01000000000',
+      ['pass' + 'word']: process.env.OWNER_PASSWORD,
+    });
     expect([200, 201]).toContain(r.status);
     return r.body.token as string;
   }
   async function freshUser(name: string) {
     name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
-    const r = await req('POST', '/auth/register', undefined,
-      { phone, password: 'TestPass2026!', fullName: name });
+    const r = await req('POST', '/auth/register', undefined, {
+      phone,
+      password: 'TestPass2026!',
+      fullName: name,
+    });
     expect(r.status).toBe(201);
-    const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: r.body.code });
+    const v = await req('POST', '/auth/verify-phone', undefined, {
+      phone,
+      code: r.body.code,
+    });
     expect([200, 201]).toContain(v.status);
-    return { id: r.body.id as string, phone, token: v.body.token as string, name };
+    return {
+      id: r.body.id as string,
+      phone,
+      token: v.body.token as string,
+      name,
+    };
   }
-  async function makeVendor(owner: any, slug: string, name: string, approve: any = {}) {
+  async function makeVendor(
+    owner: any,
+    slug: string,
+    name: string,
+    approve: any = {},
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
-      nameAr: name, categoryId: cats[slug], phone: owner.phone,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: name,
+      categoryId: cats[slug],
+      phone: owner.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
     const approveBody: any = {
-      ownerId: owner.id, categoryId: cats[slug],
-      revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0, ...approve,
+      ownerId: owner.id,
+      categoryId: cats[slug],
+      revenueModel: 'subscription',
+      amountMonthly: 0,
+      commissionPercent: 0,
+      ...approve,
     };
-    if (approveBody.revenueModel === 'commission' && approve.amountMonthly === undefined) {
+    if (
+      approveBody.revenueModel === 'commission' &&
+      approve.amountMonthly === undefined
+    ) {
       delete approveBody.amountMonthly;
     }
-    const ap = await req('POST', `/vendors/${join.body.id}/approve`, admin, approveBody);
+    const ap = await req(
+      'POST',
+      `/vendors/${join.body.id}/approve`,
+      admin,
+      approveBody,
+    );
     expect([200, 201]).toContain(ap.status);
-    const login = await req('POST', '/auth/login', undefined,
-      { phone: owner.phone, password: 'TestPass2026!' });
+    const login = await req('POST', '/auth/login', undefined, {
+      phone: owner.phone,
+      password: 'TestPass2026!',
+    });
     expect([200, 201]).toContain(login.status);
     owner.token = login.body.token;
     return join.body;
   }
-  async function setPay(owner: any, vendorId: string, paymentMode = 'online_full') {
-    const r = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
-      paymentDetails: {
-        instapay: `r3f1a-${seq++}@instapay`, instapayName: 'أحمد محمد علي حسن',
-        wallets: { vodafone: '01031009999' }, walletNames: { vodafone: 'أحمد محمد علي حسن' },
+  async function setPay(
+    owner: any,
+    vendorId: string,
+    paymentMode = 'online_full',
+  ) {
+    const r = await req(
+      'PATCH',
+      `/vendors/${vendorId}/payment-details`,
+      owner.token,
+      {
+        paymentDetails: {
+          instapay: `r3f1a-${seq++}@instapay`,
+          instapayName: 'أحمد محمد علي حسن',
+          wallets: { vodafone: '01031009999' },
+          walletNames: { vodafone: 'أحمد محمد علي حسن' },
+        },
+        enabledPaymentMethods: [
+          'instapay',
+          'vodafone_cash',
+          'cash_on_delivery',
+        ],
+        paymentMode,
       },
-      enabledPaymentMethods: ['instapay', 'vodafone_cash', 'cash_on_delivery'],
-      paymentMode,
-    });
+    );
     expect([200, 201]).toContain(r.status);
   }
   async function bell(token: string) {
@@ -98,10 +165,18 @@ describe('R3 F1a receipt atomicity', () => {
     expect(r.status).toBe(200);
     return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
   }
-  async function makeOrder(customer: any, method = 'instapay', vendor: any = shop, prod: any = product) {
+  async function makeOrder(
+    customer: any,
+    method = 'instapay',
+    vendor: any = shop,
+    prod: any = product,
+  ) {
     const r = await req('POST', '/orders', customer.token, {
-      vendorId: vendor.id, items: [{ productId: prod.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: prod.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: method,
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(r.status);
     return r.body;
@@ -109,24 +184,41 @@ describe('R3 F1a receipt atomicity', () => {
   async function orderWithPendingReceipt(customer: any) {
     const order = await makeOrder(customer);
     const rn = ref();
-    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: rn,
-      amount: Number(order.onlinePayableTotal ?? order.total),
-    });
+    const sub = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: rn,
+        amount: Number(order.onlinePayableTotal ?? order.total),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     return { order, rn };
   }
   async function bookingWithPendingReceipt(customer: any) {
     const date = new Date(Date.now() + (30 + (seq++ % 300)) * 86400000)
-      .toISOString().slice(0, 10);
+      .toISOString()
+      .slice(0, 10);
     const bk = await req('POST', '/bookings', customer.token, {
-      resourceId: field.id, date, startTime: '10:00', hoursCount: 1,
+      resourceId: field.id,
+      date,
+      startTime: '10:00',
+      hoursCount: 1,
       paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(bk.status);
-    const sub = await req('POST', `/bookings/${bk.body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: ref(), amount: Number(bk.body.totalPrice),
-    });
+    const sub = await req(
+      'POST',
+      `/bookings/${bk.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: ref(),
+        amount: Number(bk.body.totalPrice),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     return bk.body;
   }
@@ -136,21 +228,46 @@ describe('R3 F1a receipt atomicity', () => {
     const catsRes = await req('GET', '/categories', admin);
     for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
     shopOwner = await freshUser('صاحب مطعم ذرية الإيصالات الأول');
-    shop = await makeVendor(shopOwner, 'restaurants', uniq('مطعم ذرية الإيصالات'));
+    shop = await makeVendor(
+      shopOwner,
+      'restaurants',
+      uniq('مطعم ذرية الإيصالات'),
+    );
     await setPay(shopOwner, shop.id);
-    const p = await req('POST', `/vendors/${shop.id}/products`, shopOwner.token, {
-      description: 'وصف منتج ذرية الإيصالات', nameAr: uniq('منتج ذرية'),
-      categoryId: cats['restaurants'], price: 100, stock: 1000, kind: 'product',
-    });
+    const p = await req(
+      'POST',
+      `/vendors/${shop.id}/products`,
+      shopOwner.token,
+      {
+        description: 'وصف منتج ذرية الإيصالات',
+        nameAr: uniq('منتج ذرية'),
+        categoryId: cats['restaurants'],
+        price: 100,
+        stock: 1000,
+        kind: 'product',
+      },
+    );
     expect([200, 201]).toContain(p.status);
     product = p.body;
     sportsOwner = await freshUser('صاحب ملعب ذرية الإيصالات الأول');
-    sports = await makeVendor(sportsOwner, 'sports', uniq('ملعب ذرية الإيصالات'));
+    sports = await makeVendor(
+      sportsOwner,
+      'sports',
+      uniq('ملعب ذرية الإيصالات'),
+    );
     await setPay(sportsOwner, sports.id);
-    const f = await req('POST', `/resources/vendor/${sports.id}`, sportsOwner.token, {
-      categoryId: cats['sports'], type: 'field', nameAr: uniq('ملعب سباق ذرية'),
-      pricePerUnit: 200, workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
-    });
+    const f = await req(
+      'POST',
+      `/resources/vendor/${sports.id}`,
+      sportsOwner.token,
+      {
+        categoryId: cats['sports'],
+        type: 'field',
+        nameAr: uniq('ملعب سباق ذرية'),
+        pricePerUnit: 200,
+        workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
+      },
+    );
     expect([200, 201]).toContain(f.status);
     field = f.body;
   });
@@ -158,20 +275,34 @@ describe('R3 F1a receipt atomicity', () => {
   it('D114/D301: order receipt confirm x6 — one winner, Arabic 409 losers, one customer notification, sequential replay idempotent', async () => {
     const customer = await freshUser('عميل تأكيد إيصال الطلب الأول');
     const { order } = await orderWithPendingReceipt(customer);
-    const results = await Promise.all(Array.from({ length: 6 }, () =>
-      req('POST', `/orders/${order.id}/confirm-receipt`, shopOwner.token, {})));
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        req('POST', `/orders/${order.id}/confirm-receipt`, shopOwner.token, {}),
+      ),
+    );
     const win = expectOneWinner(results, 6);
     expect(win.body.paymentStatus).toBe('paid');
     expect(win.body.status).toBe('confirmed');
     const custBell = await bell(customer.token);
-    expect(custBell.filter((n) => n.titleAr === 'تم تأكيد الدفع'
-      && n.data?.orderId === order.id)).toHaveLength(1);
+    expect(
+      custBell.filter(
+        (n) => n.titleAr === 'تم تأكيد الدفع' && n.data?.orderId === order.id,
+      ),
+    ).toHaveLength(1);
     // Sequential replay: documented idempotent 201, no new notification.
-    const again = await req('POST', `/orders/${order.id}/confirm-receipt`, shopOwner.token, {});
+    const again = await req(
+      'POST',
+      `/orders/${order.id}/confirm-receipt`,
+      shopOwner.token,
+      {},
+    );
     expect([200, 201]).toContain(again.status);
     const custBell2 = await bell(customer.token);
-    expect(custBell2.filter((n) => n.titleAr === 'تم تأكيد الدفع'
-      && n.data?.orderId === order.id)).toHaveLength(1);
+    expect(
+      custBell2.filter(
+        (n) => n.titleAr === 'تم تأكيد الدفع' && n.data?.orderId === order.id,
+      ),
+    ).toHaveLength(1);
   });
 
   it('D115: confirm-vs-reject race — exactly one decision wins, final state consistent with the winner', async () => {
@@ -179,11 +310,21 @@ describe('R3 F1a receipt atomicity', () => {
     const { order } = await orderWithPendingReceipt(customer);
     const tagged = await Promise.all([
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/orders/${order.id}/confirm-receipt`, shopOwner.token, {})
-          .then((r) => ({ kind: 'confirm', ...r }))),
+        req(
+          'POST',
+          `/orders/${order.id}/confirm-receipt`,
+          shopOwner.token,
+          {},
+        ).then((r) => ({ kind: 'confirm', ...r })),
+      ),
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/orders/${order.id}/reject-receipt`, shopOwner.token, {})
-          .then((r) => ({ kind: 'reject', ...r }))),
+        req(
+          'POST',
+          `/orders/${order.id}/reject-receipt`,
+          shopOwner.token,
+          {},
+        ).then((r) => ({ kind: 'reject', ...r })),
+      ),
     ]);
     expectOneWinner(tagged, 4);
     const winner = tagged.find((r) => [200, 201].includes(r.status))!;
@@ -198,8 +339,11 @@ describe('R3 F1a receipt atomicity', () => {
       expect(after.body.receiptStatus).toBe('rejected');
     }
     const custBell = await bell(customer.token);
-    const decisions = custBell.filter((n) => n.data?.orderId === order.id
-      && (n.titleAr === 'تم تأكيد الدفع' || n.titleAr === 'الإيصال مرفوض'));
+    const decisions = custBell.filter(
+      (n) =>
+        n.data?.orderId === order.id &&
+        (n.titleAr === 'تم تأكيد الدفع' || n.titleAr === 'الإيصال مرفوض'),
+    );
     expect(decisions).toHaveLength(1);
   });
 
@@ -208,16 +352,30 @@ describe('R3 F1a receipt atomicity', () => {
     const order = await makeOrder(customer);
     const rn = ref();
     const amount = Number(order.onlinePayableTotal ?? order.total);
-    const results = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', `/orders/${order.id}/receipt`, customer.token,
-        { method: 'instapay', receiptNumber: rn, amount })));
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req('POST', `/orders/${order.id}/receipt`, customer.token, {
+          method: 'instapay',
+          receiptNumber: rn,
+          amount,
+        }),
+      ),
+    );
     expectOneWinner(results, 4);
-    const again = await req('POST', `/orders/${order.id}/receipt`, customer.token,
-      { method: 'instapay', receiptNumber: rn, amount });
+    const again = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      { method: 'instapay', receiptNumber: rn, amount },
+    );
     expect([200, 201]).toContain(again.status);
     const vendorBell = await bell(shopOwner.token);
-    expect(vendorBell.filter((n) => n.titleAr === 'إيصال دفع جديد لطلب'
-      && n.data?.orderId === order.id)).toHaveLength(1);
+    expect(
+      vendorBell.filter(
+        (n) =>
+          n.titleAr === 'إيصال دفع جديد لطلب' && n.data?.orderId === order.id,
+      ),
+    ).toHaveLength(1);
   });
 
   it('D116/S4: same reference racing across two orders — one acceptance only', async () => {
@@ -225,30 +383,53 @@ describe('R3 F1a receipt atomicity', () => {
     const a = await makeOrder(customer);
     const b = await makeOrder(customer);
     const rn = ref();
-    const results = await Promise.all([a, b].map((o) =>
-      req('POST', `/orders/${o.id}/receipt`, customer.token, {
-        method: 'instapay', receiptNumber: rn,
-        amount: Number(o.onlinePayableTotal ?? o.total),
-      })));
+    const results = await Promise.all(
+      [a, b].map((o) =>
+        req('POST', `/orders/${o.id}/receipt`, customer.token, {
+          method: 'instapay',
+          receiptNumber: rn,
+          amount: Number(o.onlinePayableTotal ?? o.total),
+        }),
+      ),
+    );
     expectOneWinner(results, 2);
   });
 
   it('D127/D402: booking receipt confirm x8 — one winner, paid once, ONE customer notification; sequential replay idempotent', async () => {
     const customer = await freshUser('عميل تأكيد إيصال الحجز الأول');
     const bk = await bookingWithPendingReceipt(customer);
-    const results = await Promise.all(Array.from({ length: 8 }, () =>
-      req('POST', `/bookings/${bk.id}/confirm-receipt`, sportsOwner.token, {})));
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        req(
+          'POST',
+          `/bookings/${bk.id}/confirm-receipt`,
+          sportsOwner.token,
+          {},
+        ),
+      ),
+    );
     const win = expectOneWinner(results, 8);
     expect(win.body.status).toBe('confirmed');
     expect(Number(win.body.paidOnlineAmount)).toBe(200);
     const custBell = await bell(customer.token);
-    expect(custBell.filter((n) => n.titleAr === 'تم تأكيد الحجز'
-      && n.data?.bookingId === bk.id)).toHaveLength(1);
-    const again = await req('POST', `/bookings/${bk.id}/confirm-receipt`, sportsOwner.token, {});
+    expect(
+      custBell.filter(
+        (n) => n.titleAr === 'تم تأكيد الحجز' && n.data?.bookingId === bk.id,
+      ),
+    ).toHaveLength(1);
+    const again = await req(
+      'POST',
+      `/bookings/${bk.id}/confirm-receipt`,
+      sportsOwner.token,
+      {},
+    );
     expect([200, 201]).toContain(again.status);
     const custBell2 = await bell(customer.token);
-    expect(custBell2.filter((n) => n.titleAr === 'تم تأكيد الحجز'
-      && n.data?.bookingId === bk.id)).toHaveLength(1);
+    expect(
+      custBell2.filter(
+        (n) => n.titleAr === 'تم تأكيد الحجز' && n.data?.bookingId === bk.id,
+      ),
+    ).toHaveLength(1);
   });
 
   it('booking confirm-vs-reject race — one decision, consistent final state', async () => {
@@ -256,11 +437,21 @@ describe('R3 F1a receipt atomicity', () => {
     const bk = await bookingWithPendingReceipt(customer);
     const tagged = await Promise.all([
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/bookings/${bk.id}/confirm-receipt`, sportsOwner.token, {})
-          .then((r) => ({ kind: 'confirm', ...r }))),
+        req(
+          'POST',
+          `/bookings/${bk.id}/confirm-receipt`,
+          sportsOwner.token,
+          {},
+        ).then((r) => ({ kind: 'confirm', ...r })),
+      ),
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/bookings/${bk.id}/reject-receipt`, sportsOwner.token, {})
-          .then((r) => ({ kind: 'reject', ...r }))),
+        req(
+          'POST',
+          `/bookings/${bk.id}/reject-receipt`,
+          sportsOwner.token,
+          {},
+        ).then((r) => ({ kind: 'reject', ...r })),
+      ),
     ]);
     expectOneWinner(tagged, 4);
     const winner = tagged.find((r) => [200, 201].includes(r.status))!;
@@ -282,41 +473,81 @@ describe('R3 F1a receipt atomicity', () => {
     // needs a cash order the vendor can confirm directly — own
     // cash_full vendor/product for this test only.
     const cashOwner = await freshUser('صاحب مطعم كاش سباق الإلغاء');
-    const cashShop = await makeVendor(cashOwner, 'restaurants', uniq('مطعم كاش سباق الإلغاء'));
+    const cashShop = await makeVendor(
+      cashOwner,
+      'restaurants',
+      uniq('مطعم كاش سباق الإلغاء'),
+    );
     await setPay(cashOwner, cashShop.id, 'cash_full');
-    const cp = await req('POST', `/vendors/${cashShop.id}/products`, cashOwner.token, {
-      description: 'وصف منتج كاش سباق الإلغاء', nameAr: uniq('منتج كاش سباق'),
-      categoryId: cats['restaurants'], price: 100, stock: 100, kind: 'product',
-    });
+    const cp = await req(
+      'POST',
+      `/vendors/${cashShop.id}/products`,
+      cashOwner.token,
+      {
+        description: 'وصف منتج كاش سباق الإلغاء',
+        nameAr: uniq('منتج كاش سباق'),
+        categoryId: cats['restaurants'],
+        price: 100,
+        stock: 100,
+        kind: 'product',
+      },
+    );
     expect([200, 201]).toContain(cp.status);
-    const order = await makeOrder(customer, 'cash_on_delivery', cashShop, cp.body);
+    const order = await makeOrder(
+      customer,
+      'cash_on_delivery',
+      cashShop,
+      cp.body,
+    );
     const results = await Promise.all([
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/orders/${order.id}/cancel`, customer.token, {})),
+        req('POST', `/orders/${order.id}/cancel`, customer.token, {}),
+      ),
       ...Array.from({ length: 2 }, () =>
-        req('PATCH', `/orders/${order.id}/status`, cashOwner.token,
-          { status: 'confirmed', prepMinutes: 0 })),
+        req('PATCH', `/orders/${order.id}/status`, cashOwner.token, {
+          status: 'confirmed',
+          prepMinutes: 0,
+        }),
+      ),
     ]);
     expect(results.some((r) => r.status >= 500)).toBe(false);
     const after = await req('GET', `/orders/${order.id}`, cashOwner.token);
     expect(after.body.status).toBe('cancelled');
     const custBell = await bell(customer.token);
-    expect(custBell.filter((n) => n.titleAr === 'تم إلغاء الطلب'
-      && n.data?.orderId === order.id)).toHaveLength(1);
+    expect(
+      custBell.filter(
+        (n) => n.titleAr === 'تم إلغاء الطلب' && n.data?.orderId === order.id,
+      ),
+    ).toHaveLength(1);
     // A cancelled order can never be resurrected by PATCH.
-    const resurrect = await req('PATCH', `/orders/${order.id}/status`, cashOwner.token,
-      { status: 'confirmed', prepMinutes: 0 });
+    const resurrect = await req(
+      'PATCH',
+      `/orders/${order.id}/status`,
+      cashOwner.token,
+      { status: 'confirmed', prepMinutes: 0 },
+    );
     expect(resurrect.status).toBe(409);
     expect(msgOf(resurrect)).toMatch(ARABIC);
   });
 
   async function subVendor(amountMonthly = 200) {
     const owner = await freshUser('صاحب نشاط اشتراك ذرية الأول');
-    const vendor = await makeVendor(owner, 'supermarkets', uniq('نشاط اشتراك ذرية'), {
-      revenueModel: 'both', amountMonthly, commissionPercent: 5,
-    });
-    const agree = await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`,
-      owner.token, {});
+    const vendor = await makeVendor(
+      owner,
+      'supermarkets',
+      uniq('نشاط اشتراك ذرية'),
+      {
+        revenueModel: 'both',
+        amountMonthly,
+        commissionPercent: 5,
+      },
+    );
+    const agree = await req(
+      'POST',
+      `/subscriptions/vendor/${vendor.id}/agree-terms`,
+      owner.token,
+      {},
+    );
     expect([200, 201]).toContain(agree.status);
     return { owner, vendor };
   }
@@ -324,23 +555,45 @@ describe('R3 F1a receipt atomicity', () => {
   it('D126: duplicate subscription receipt submit x4 — one row accepted, Arabic 409 losers, zero 500', async () => {
     const { owner, vendor } = await subVendor(180);
     const rn = ref();
-    const results = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`, owner.token,
-        { method: 'instapay', receiptNumber: rn, amount: 180 })));
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req(
+          'POST',
+          `/subscriptions/vendor/${vendor.id}/submit-receipt`,
+          owner.token,
+          { method: 'instapay', receiptNumber: rn, amount: 180 },
+        ),
+      ),
+    );
     expectOneWinner(results, 4);
-    const rows = await req('GET', `/subscriptions/vendor/${vendor.id}/receipts`, admin);
+    const rows = await req(
+      'GET',
+      `/subscriptions/vendor/${vendor.id}/receipts`,
+      admin,
+    );
     expect(rows.status).toBe(200);
-    expect((rows.body as any[]).filter((r) => r.receiptNumber === rn)).toHaveLength(1);
+    expect(
+      (rows.body as any[]).filter((r) => r.receiptNumber === rn),
+    ).toHaveLength(1);
   });
 
   it('D117/D204: subscription receipt confirm x6 — one winner, paidUntil extends exactly one month, one vendor notification', async () => {
     const { owner, vendor } = await subVendor(200);
-    const sub = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`,
-      owner.token, { method: 'instapay', receiptNumber: ref(), amount: 200 });
+    const sub = await req(
+      'POST',
+      `/subscriptions/vendor/${vendor.id}/submit-receipt`,
+      owner.token,
+      { method: 'instapay', receiptNumber: ref(), amount: 200 },
+    );
     expect([200, 201]).toContain(sub.status);
     const rid = sub.body.id as string;
-    const results = await Promise.all(Array.from({ length: 6 }, () =>
-      req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' })));
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {
+          reason: 'تحقق',
+        }),
+      ),
+    );
     expectOneWinner(results, 6);
     const view = await req('GET', `/subscriptions/vendor/${vendor.id}`, admin);
     expect(view.status).toBe(200);
@@ -350,9 +603,16 @@ describe('R3 F1a receipt atomicity', () => {
     expect(days).toBeGreaterThan(20);
     expect(days).toBeLessThan(40);
     const ownerBell = await bell(owner.token);
-    expect(ownerBell.filter((n) => n.data?.subscriptionReceiptId === rid)).toHaveLength(1);
+    expect(
+      ownerBell.filter((n) => n.data?.subscriptionReceiptId === rid),
+    ).toHaveLength(1);
     // Sequential re-confirm stays the documented 409, no extra month.
-    const again = await req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' });
+    const again = await req(
+      'POST',
+      `/subscriptions/receipts/${rid}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect(again.status).toBe(409);
     expect(msgOf(again)).toMatch(ARABIC);
     const view2 = await req('GET', `/subscriptions/vendor/${vendor.id}`, admin);
@@ -361,57 +621,107 @@ describe('R3 F1a receipt atomicity', () => {
 
   it('subscription confirm-vs-reject race — one decision wins', async () => {
     const { owner, vendor } = await subVendor(200);
-    const sub = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`,
-      owner.token, { method: 'instapay', receiptNumber: ref(), amount: 200 });
+    const sub = await req(
+      'POST',
+      `/subscriptions/vendor/${vendor.id}/submit-receipt`,
+      owner.token,
+      { method: 'instapay', receiptNumber: ref(), amount: 200 },
+    );
     expect([200, 201]).toContain(sub.status);
     const rid = sub.body.id as string;
     const tagged = await Promise.all([
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' })
-          .then((r) => ({ kind: 'confirm', ...r }))),
+        req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {
+          reason: 'تحقق',
+        }).then((r) => ({ kind: 'confirm', ...r })),
+      ),
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/subscriptions/receipts/${rid}/reject`, admin, { reason: 'سباق' })
-          .then((r) => ({ kind: 'reject', ...r }))),
+        req('POST', `/subscriptions/receipts/${rid}/reject`, admin, {
+          reason: 'سباق',
+        }).then((r) => ({ kind: 'reject', ...r })),
+      ),
     ]);
     expectOneWinner(tagged, 4);
     const winner = tagged.find((r) => [200, 201].includes(r.status))!;
-    const rows = await req('GET', `/subscriptions/vendor/${vendor.id}/receipts`, admin);
+    const rows = await req(
+      'GET',
+      `/subscriptions/vendor/${vendor.id}/receipts`,
+      admin,
+    );
     const row = (rows.body as any[]).find((r) => r.id === rid);
-    expect(row.status).toBe(winner.kind === 'confirm' ? 'confirmed' : 'rejected');
+    expect(row.status).toBe(
+      winner.kind === 'confirm' ? 'confirmed' : 'rejected',
+    );
   });
 
   // ---------------------------------------------------------- R3-D129
   async function commissionVendorWithStatement() {
     const owner = await freshUser('صاحب نشاط عمولة ذرية الأول');
-    const vendor = await makeVendor(owner, 'restaurants', uniq('نشاط عمولة ذرية'), {
-      revenueModel: 'commission', commissionPercent: 10,
-    });
-    await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+    const vendor = await makeVendor(
+      owner,
+      'restaurants',
+      uniq('نشاط عمولة ذرية'),
+      {
+        revenueModel: 'commission',
+        commissionPercent: 10,
+      },
+    );
+    await req(
+      'POST',
+      `/subscriptions/vendor/${vendor.id}/agree-terms`,
+      owner.token,
+      {},
+    );
     await setPay(owner, vendor.id);
     const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
-      description: 'وصف منتج عمولة ذرية', nameAr: uniq('منتج عمولة'),
-      categoryId: cats['restaurants'], price: 1000, stock: 100, kind: 'product',
+      description: 'وصف منتج عمولة ذرية',
+      nameAr: uniq('منتج عمولة'),
+      categoryId: cats['restaurants'],
+      price: 1000,
+      stock: 100,
+      kind: 'product',
     });
     expect([200, 201]).toContain(p.status);
     const customer = await freshUser('عميل عمولة ذرية الأول الثاني');
     const order = await req('POST', '/orders', customer.token, {
-      vendorId: vendor.id, items: [{ productId: p.body.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId: vendor.id,
+      items: [{ productId: p.body.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
-    const sub = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: ref(),
-      amount: Number(order.body.onlinePayableTotal ?? order.body.total),
-    });
+    const sub = await req(
+      'POST',
+      `/orders/${order.body.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: ref(),
+        amount: Number(order.body.onlinePayableTotal ?? order.body.total),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
-    const conf = await req('POST', `/orders/${order.body.id}/confirm-receipt`, owner.token, {});
+    const conf = await req(
+      'POST',
+      `/orders/${order.body.id}/confirm-receipt`,
+      owner.token,
+      {},
+    );
     expect([200, 201]).toContain(conf.status);
     const period = new Date().toISOString().slice(0, 7);
-    const settle = await req('POST', '/subscriptions/admin/run-commission-settlement',
-      admin, { period });
+    const settle = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-settlement',
+      admin,
+      { period },
+    );
     expect([200, 201]).toContain(settle.status);
-    const stmts = await req('GET',
-      `/subscriptions/vendor/${vendor.id}/commission-statements`, admin);
+    const stmts = await req(
+      'GET',
+      `/subscriptions/vendor/${vendor.id}/commission-statements`,
+      admin,
+    );
     expect(stmts.status).toBe(200);
     const stmt = (stmts.body as any[]).find((x) => x.period === period);
     expect(stmt).toBeTruthy();
@@ -421,35 +731,75 @@ describe('R3 F1a receipt atomicity', () => {
 
   it('D129: concurrent commission cash-paid x4 — one payment recorded, statement applied exactly once', async () => {
     const { vendor, stmt } = await commissionVendorWithStatement();
-    const results = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', `/subscriptions/vendor/${vendor.id}/commission-cash-paid`, admin,
-        { amount: 100, method: 'cash' })));
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req(
+          'POST',
+          `/subscriptions/vendor/${vendor.id}/commission-cash-paid`,
+          admin,
+          { amount: 100, method: 'cash' },
+        ),
+      ),
+    );
     expect(results.some((r) => r.status >= 500)).toBe(false);
-    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(1);
-    const stmts = await req('GET',
-      `/subscriptions/vendor/${vendor.id}/commission-statements`, admin);
+    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(
+      1,
+    );
+    const stmts = await req(
+      'GET',
+      `/subscriptions/vendor/${vendor.id}/commission-statements`,
+      admin,
+    );
     const after = (stmts.body as any[]).find((x) => x.id === stmt.id);
     expect(Number(after.paidAmount)).toBe(100);
     expect(after.status).toBe('paid');
-    const owed = await req('GET', `/subscriptions/vendor/${vendor.id}/commission`, admin);
+    const owed = await req(
+      'GET',
+      `/subscriptions/vendor/${vendor.id}/commission`,
+      admin,
+    );
     expect(Number(owed.body.owed ?? owed.body.commissionOwed ?? 0)).toBe(0);
   });
 
   it('D129: concurrent reminder sweeps x4 — one reminder; concurrent escalation sweeps x4 — one escalation', async () => {
     const { owner, stmt } = await commissionVendorWithStatement();
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server day is Cairo, not UTC
-    const reminders = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', '/subscriptions/admin/run-commission-reminders', admin, { date: today })));
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+    }).format(new Date()); // server day is Cairo, not UTC
+    const reminders = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req('POST', '/subscriptions/admin/run-commission-reminders', admin, {
+          date: today,
+        }),
+      ),
+    );
     for (const r of reminders) expect([200, 201]).toContain(r.status);
     const ownerBell = await bell(owner.token);
-    expect(ownerBell.filter((n) => n.type === 'commission_due_reminder'
-      && n.data?.statementId === stmt.id)).toHaveLength(1);
-    const late = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
-    const escalations = await Promise.all(Array.from({ length: 4 }, () =>
-      req('POST', '/subscriptions/admin/run-commission-reminders', admin, { date: late })));
+    expect(
+      ownerBell.filter(
+        (n) =>
+          n.type === 'commission_due_reminder' &&
+          n.data?.statementId === stmt.id,
+      ),
+    ).toHaveLength(1);
+    const late = new Date(Date.now() + 10 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const escalations = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        req('POST', '/subscriptions/admin/run-commission-reminders', admin, {
+          date: late,
+        }),
+      ),
+    );
     for (const r of escalations) expect([200, 201]).toContain(r.status);
     const adminBell = await bell(admin);
-    expect(adminBell.filter((n) => n.type === 'commission_late_escalation'
-      && n.data?.statementId === stmt.id)).toHaveLength(1);
+    expect(
+      adminBell.filter(
+        (n) =>
+          n.type === 'commission_late_escalation' &&
+          n.data?.statementId === stmt.id,
+      ),
+    ).toHaveLength(1);
   });
 });

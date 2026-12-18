@@ -35,8 +35,14 @@ import { createHash } from 'crypto';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
 import {
-  ALL_ENTITIES, Category, ExpenseCategory, Notification, Product,
-  SubscriptionPlan, User, Vendor,
+  ALL_ENTITIES,
+  Category,
+  ExpenseCategory,
+  Notification,
+  Product,
+  SubscriptionPlan,
+  User,
+  Vendor,
 } from '../src/entities';
 import { ContentI18nSubscriber } from '../src/content-i18n.subscriber';
 
@@ -45,10 +51,18 @@ const itDescribe = DB_URL ? describe : describe.skip;
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
 interface CtRow {
-  id: string; entityTable: string; entityId: string; field: string;
-  sourceText: string; sourceLang: string; targetLang: string;
-  translatedText: string | null; sourceVersion: string;
-  status: string; manual: boolean; attemptAt: Date;
+  id: string;
+  entityTable: string;
+  entityId: string;
+  field: string;
+  sourceText: string;
+  sourceLang: string;
+  targetLang: string;
+  translatedText: string | null;
+  sourceVersion: string;
+  status: string;
+  manual: boolean;
+  attemptAt: Date;
   failureReason: string | null;
 }
 
@@ -62,17 +76,23 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
   const stamp = Date.now();
 
   const ct = async (
-    table: string, id: string, field?: string,
+    table: string,
+    id: string,
+    field?: string,
   ): Promise<CtRow[]> => {
     const r = field
       ? await client.query(
-        `SELECT * FROM public.content_translations
+          `SELECT * FROM public.content_translations
           WHERE "entityTable"=$1 AND "entityId"=$2 AND field=$3
-          ORDER BY "targetLang"`, [table, id, field])
+          ORDER BY "targetLang"`,
+          [table, id, field],
+        )
       : await client.query(
-        `SELECT * FROM public.content_translations
+          `SELECT * FROM public.content_translations
           WHERE "entityTable"=$1 AND "entityId"=$2
-          ORDER BY field, "targetLang"`, [table, id]);
+          ORDER BY field, "targetLang"`,
+          [table, id],
+        );
     return r.rows as CtRow[];
   };
 
@@ -91,7 +111,8 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
       metadata: {
         tableName: meta.tableName,
         columns: meta.columns.map((c) => ({
-          propertyName: c.propertyName, databaseName: c.databaseName,
+          propertyName: c.propertyName,
+          databaseName: c.databaseName,
         })),
       },
       manager: ds.manager,
@@ -102,43 +123,60 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   beforeAll(async () => {
     const url = new URL(DB_URL as string);
-    if (!['127.0.0.1', 'localhost'].includes(url.hostname)
-      || (url.port || '5432') === '5432') {
+    if (
+      !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+      (url.port || '5432') === '5432'
+    ) {
       throw new Error(
-        'TRANSLATION_R2_TEST_DB_URL must be a throwaway local PG '
-        + 'on its own port (never the shared :5432, never remote)');
+        'TRANSLATION_R2_TEST_DB_URL must be a throwaway local PG ' +
+          'on its own port (never the shared :5432, never remote)',
+      );
     }
     client = new Client({ connectionString: DB_URL });
     await client.connect();
     await client.query(
       `CREATE OR REPLACE FUNCTION public.uuid_generate_v4()
-         RETURNS uuid LANGUAGE sql AS $$ SELECT gen_random_uuid() $$`);
+         RETURNS uuid LANGUAGE sql AS $$ SELECT gen_random_uuid() $$`,
+    );
     await client.query(
-      'DROP TABLE IF EXISTS public.content_translations CASCADE');
-    const sql = fs.readFileSync(path.join(
-      __dirname, '..', 'migrations', 'translation-lifecycle.sql'), 'utf8');
+      'DROP TABLE IF EXISTS public.content_translations CASCADE',
+    );
+    const sql = fs.readFileSync(
+      path.join(__dirname, '..', 'migrations', 'translation-lifecycle.sql'),
+      'utf8',
+    );
     await client.query(sql);
     ds = new DataSource({
-      type: 'postgres', url: DB_URL, entities: ALL_ENTITIES,
-      subscribers: [ContentI18nSubscriber], synchronize: true,
+      type: 'postgres',
+      url: DB_URL,
+      entities: ALL_ENTITIES,
+      subscribers: [ContentI18nSubscriber],
+      synchronize: true,
       logging: false,
     });
     await ds.initialize();
     const user = await ds.getRepository(User).save(
       ds.getRepository(User).create({
-        phone: `01${String(stamp).slice(-9)}`, passwordHash: 'x',
+        phone: `01${String(stamp).slice(-9)}`,
+        passwordHash: 'x',
         fullName: 'R2 Worker Owner',
-      } as Partial<User>));
+      } as Partial<User>),
+    );
     userId = user.id;
     const category = await ds.getRepository(Category).save(
       ds.getRepository(Category).create({
-        nameAr: 'مطاعم', slug: `tl-r2-${stamp}`,
-      } as Partial<Category>));
+        nameAr: 'مطاعم',
+        slug: `tl-r2-${stamp}`,
+      } as Partial<Category>),
+    );
     categoryId = category.id;
     const vendor = await ds.getRepository(Vendor).save(
       ds.getRepository(Vendor).create({
-        ownerId: userId, nameAr: 'مطعم الاختبار', categoryId,
-      } as Partial<Vendor>));
+        ownerId: userId,
+        nameAr: 'مطعم الاختبار',
+        categoryId,
+      } as Partial<Vendor>),
+    );
     vendorId = vendor.id;
   });
 
@@ -149,9 +187,12 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(1) expense_categories (no updatedAt): create writes completed row with current fingerprint', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `مصروفات أكل ${stamp}`, nameAr: `مصروفات أكل ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `مصروفات أكل ${stamp}`,
+        nameAr: `مصروفات أكل ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     expect(e.nameEn).toBeTruthy();
     const rows = await ct('expense_categories', e.id, 'nameEn');
     expect(rows).toHaveLength(1);
@@ -163,14 +204,19 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(2) rapid double edit + concurrent stale copies: final row describes the current source only', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `نقل ${stamp}`, nameAr: `نقل ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `نقل ${stamp}`,
+        nameAr: `نقل ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     let cur = await repo.findOneByOrFail({ id: e.id });
-    cur.name = `نقل سريع ${stamp}`; cur.nameAr = `نقل سريع ${stamp}`;
+    cur.name = `نقل سريع ${stamp}`;
+    cur.nameAr = `نقل سريع ${stamp}`;
     await repo.save(cur);
     cur = await repo.findOneByOrFail({ id: e.id });
-    cur.name = `شحن سريع ${stamp}`; cur.nameAr = `شحن سريع ${stamp}`;
+    cur.name = `شحن سريع ${stamp}`;
+    cur.nameAr = `شحن سريع ${stamp}`;
     const saved = await repo.save(cur);
     let rows = await ct('expense_categories', e.id, 'nameEn');
     expect(rows).toHaveLength(1);
@@ -181,8 +227,10 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
     const a = await repo.findOneByOrFail({ id: e.id });
     const b = await repo.findOneByOrFail({ id: e.id });
-    a.name = `توصيل طلبات ${stamp}`; a.nameAr = `توصيل طلبات ${stamp}`;
-    b.name = `توصيل سريع ${stamp}`; b.nameAr = `توصيل سريع ${stamp}`;
+    a.name = `توصيل طلبات ${stamp}`;
+    a.nameAr = `توصيل طلبات ${stamp}`;
+    b.name = `توصيل سريع ${stamp}`;
+    b.nameAr = `توصيل سريع ${stamp}`;
     await Promise.all([repo.save(a), repo.save(b)]);
     const final = await repo.findOneByOrFail({ id: e.id });
     rows = await ct('expense_categories', e.id, 'nameEn');
@@ -195,16 +243,21 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(3) out-of-order + duplicate redelivery after recovery: old messages refused, duplicate idempotent', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const v1 = await repo.save(repo.create({
-      name: `قهوة ${stamp}`, nameAr: `قهوة ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const v1 = await repo.save(
+      repo.create({
+        name: `قهوة ${stamp}`,
+        nameAr: `قهوة ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: v1.id }));
     let cur = await repo.findOneByOrFail({ id: v1.id });
-    cur.name = `شاي ${stamp}`; cur.nameAr = `شاي ${stamp}`;
+    cur.name = `شاي ${stamp}`;
+    cur.nameAr = `شاي ${stamp}`;
     await repo.save(cur);
     const s2 = snap(await repo.findOneByOrFail({ id: v1.id }));
     cur = await repo.findOneByOrFail({ id: v1.id });
-    cur.name = `عصير ${stamp}`; cur.nameAr = `عصير ${stamp}`;
+    cur.name = `عصير ${stamp}`;
+    cur.nameAr = `عصير ${stamp}`;
     await repo.save(cur);
     const s3 = snap(await repo.findOneByOrFail({ id: v1.id }));
     const before = await ct('expense_categories', v1.id, 'nameEn');
@@ -230,26 +283,33 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
     rows = await ct('expense_categories', v1.id, 'nameEn');
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe(before[0].id);
-    expect(new Date(rows[0].attemptAt).getTime())
-      .toBe(new Date(before[0].attemptAt).getTime());
+    expect(new Date(rows[0].attemptAt).getTime()).toBe(
+      new Date(before[0].attemptAt).getTime(),
+    );
   });
 
   it('(4) old message arrives before ANY lifecycle row exists: no stale completed is planted', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `سكر ${stamp}`, nameAr: `سكر ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `سكر ${stamp}`,
+        nameAr: `سكر ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: e.id }));
     // Worker died before persisting any lifecycle row; meanwhile the
     // content edit committed (direct SQL = committed content whose
     // lifecycle message is still queued behind the old one).
     await client.query(
       `DELETE FROM public.content_translations
-        WHERE "entityTable"='expense_categories' AND "entityId"=$1`, [e.id]);
+        WHERE "entityTable"='expense_categories' AND "entityId"=$1`,
+      [e.id],
+    );
     await client.query(
       `UPDATE public.expense_categories
           SET name=$2, "nameAr"=$2, "nameEn"=$3 WHERE id=$1`,
-      [e.id, `عسل ${stamp}`, `Honey ${stamp}`]);
+      [e.id, `عسل ${stamp}`, `Honey ${stamp}`],
+    );
     const s2 = snap(await repo.findOneByOrFail({ id: e.id }));
 
     await redeliver(ExpenseCategory, s1, null); // stale message first
@@ -265,10 +325,14 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(5) notifications (no updatedAt): title/body completed, no spurious typeEn, old replay refused', async () => {
     const repo = ds.getRepository(Notification);
-    const n = await repo.save(repo.create({
-      userId, type: 'order_update',
-      titleAr: `طلب جديد ${stamp}`, bodyAr: `تم استلام طلبك ${stamp}`,
-    } as Partial<Notification>));
+    const n = await repo.save(
+      repo.create({
+        userId,
+        type: 'order_update',
+        titleAr: `طلب جديد ${stamp}`,
+        bodyAr: `تم استلام طلبك ${stamp}`,
+      } as Partial<Notification>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: n.id }));
     let rows = await ct('notifications', n.id);
     expect(rows.some((r) => r.field === 'typeEn')).toBe(false);
@@ -295,15 +359,17 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(6) subscription_plans (no updatedAt): nameEn completed, no spurious featuresEn, old replay refused', async () => {
     const repo = ds.getRepository(SubscriptionPlan);
-    const p = await repo.save(repo.create({
-      nameAr: `اشتراك شهري ${stamp}`, priceMonthly: 100,
-      features: { ads: 5 },
-    } as Partial<SubscriptionPlan>));
+    const p = await repo.save(
+      repo.create({
+        nameAr: `اشتراك شهري ${stamp}`,
+        priceMonthly: 100,
+        features: { ads: 5 },
+      } as Partial<SubscriptionPlan>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: p.id }));
     let rows = await ct('subscription_plans', p.id);
     expect(rows.some((r) => r.field === 'featuresEn')).toBe(false);
-    expect(rows.find((r) => r.field === 'nameEn')?.status)
-      .toBe('completed');
+    expect(rows.find((r) => r.field === 'nameEn')?.status).toBe('completed');
 
     const cur = await repo.findOneByOrFail({ id: p.id });
     cur.nameAr = `اشتراك سنوي ${stamp}`;
@@ -321,22 +387,29 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
   it('(7) worker/process dies mid-transaction: nothing half-committed, retry completes', async () => {
     const repo = ds.getRepository(ExpenseCategory);
     let deadId = '';
-    await expect(ds.transaction(async (manager) => {
-      const e = await manager.getRepository(ExpenseCategory).save(
-        manager.getRepository(ExpenseCategory).create({
-          name: `حليب ${stamp}`, nameAr: `حليب ${stamp}`,
-        } as Partial<ExpenseCategory>));
-      deadId = e.id;
-      throw new Error('simulated process death mid-transaction');
-    })).rejects.toThrow('simulated process death');
+    await expect(
+      ds.transaction(async (manager) => {
+        const e = await manager.getRepository(ExpenseCategory).save(
+          manager.getRepository(ExpenseCategory).create({
+            name: `حليب ${stamp}`,
+            nameAr: `حليب ${stamp}`,
+          } as Partial<ExpenseCategory>),
+        );
+        deadId = e.id;
+        throw new Error('simulated process death mid-transaction');
+      }),
+    ).rejects.toThrow('simulated process death');
     // No content row, no orphan lifecycle row: the task is not
     // silently half-done; the caller sees the failure and retries.
     expect(await repo.findOneBy({ id: deadId })).toBeNull();
     expect(await ct('expense_categories', deadId)).toHaveLength(0);
 
-    const retry = await repo.save(repo.create({
-      name: `حليب ${stamp}`, nameAr: `حليب ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const retry = await repo.save(
+      repo.create({
+        name: `حليب ${stamp}`,
+        nameAr: `حليب ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     const rows = await ct('expense_categories', retry.id, 'nameEn');
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('completed');
@@ -345,16 +418,21 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(8) pending left behind by a dead worker: redelivery completes it; stale completion never adopted', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `جبنة ${stamp}`, nameAr: `جبنة ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `جبنة ${stamp}`,
+        nameAr: `جبنة ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: e.id }));
     const rowId = (await ct('expense_categories', e.id, 'nameEn'))[0].id;
     // beginTranslation persisted, worker died before completing.
     await client.query(
       `UPDATE public.content_translations
           SET status='pending', "translatedText"=NULL
-        WHERE id=$1`, [rowId]);
+        WHERE id=$1`,
+      [rowId],
+    );
     await redeliver(ExpenseCategory, s1, null);
     let rows = await ct('expense_categories', e.id, 'nameEn');
     expect(rows).toHaveLength(1);
@@ -367,11 +445,14 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
     await client.query(
       `UPDATE public.content_translations
           SET status='pending', "translatedText"=NULL
-        WHERE id=$1`, [rowId]);
+        WHERE id=$1`,
+      [rowId],
+    );
     await client.query(
       `UPDATE public.expense_categories
           SET name=$2, "nameAr"=$2, "nameEn"=$3 WHERE id=$1`,
-      [e.id, `زبدة ${stamp}`, `Butter ${stamp}`]);
+      [e.id, `زبدة ${stamp}`, `Butter ${stamp}`],
+    );
     const s2 = snap(await repo.findOneByOrFail({ id: e.id }));
     // The dead worker's old completion message finally arrives:
     // it must NOT complete the translation for the new source.
@@ -393,9 +474,12 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(9) lifecycle write failure: loud, content survives, no false completed, next save recovers', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `زيت ${stamp}`, nameAr: `زيت ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `زيت ${stamp}`,
+        nameAr: `زيت ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     await client.query(`
       CREATE OR REPLACE FUNCTION public.tl_r2_fail() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN
@@ -408,7 +492,8 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const cur = await repo.findOneByOrFail({ id: e.id });
-      cur.name = `زيت زيتون ${stamp}`; cur.nameAr = `زيت زيتون ${stamp}`;
+      cur.name = `زيت زيتون ${stamp}`;
+      cur.nameAr = `زيت زيتون ${stamp}`;
       await repo.save(cur); // content save itself must survive
       const inDb = await repo.findOneByOrFail({ id: e.id });
       expect(inDb.nameAr).toBe(`زيت زيتون ${stamp}`);
@@ -416,12 +501,14 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].sourceVersion).toBe(sha(`زيت ${stamp}`));
       expect(rows[0].sourceVersion).not.toBe(sha(inDb.nameAr as string));
-      expect(errSpy.mock.calls.flat().join(' '))
-        .toContain('[translation-lifecycle] persist failed');
+      expect(errSpy.mock.calls.flat().join(' ')).toContain(
+        '[translation-lifecycle] persist failed',
+      );
     } finally {
       errSpy.mockRestore();
       await client.query(
-        'DROP TRIGGER IF EXISTS tl_r2_fail_trg ON public.content_translations');
+        'DROP TRIGGER IF EXISTS tl_r2_fail_trg ON public.content_translations',
+      );
       await client.query('DROP FUNCTION IF EXISTS public.tl_r2_fail()');
     }
     const cur = await repo.findOneByOrFail({ id: e.id });
@@ -437,9 +524,12 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
   it('(10) untranslatable source ends failed with a reason — never pending forever or false completed', async () => {
     const repo = ds.getRepository(ExpenseCategory);
     // A lone Arabic tanwin: non-empty source, empty generated result.
-    const e = await repo.save(repo.create({
-      name: 'ً', nameAr: 'ً',
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: 'ً',
+        nameAr: 'ً',
+      } as Partial<ExpenseCategory>),
+    );
     const rows = await ct('expense_categories', e.id, 'nameEn');
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('failed');
@@ -450,9 +540,14 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(11) products (with updatedAt): equal-timestamp old replay is refused by the current-row guard', async () => {
     const repo = ds.getRepository(Product);
-    const p = await repo.save(repo.create({
-      vendorId, categoryId, nameAr: `برجر لحم ${stamp}`, price: 80,
-    } as Partial<Product>));
+    const p = await repo.save(
+      repo.create({
+        vendorId,
+        categoryId,
+        nameAr: `برجر لحم ${stamp}`,
+        price: 80,
+      } as Partial<Product>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: p.id }));
     const cur = await repo.findOneByOrFail({ id: p.id });
     cur.nameAr = `برجر فراخ ${stamp}`;
@@ -475,17 +570,23 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
 
   it('(12) restart: fresh DataSource/subscriber, duplicate + unrelated save keep ids and state', async () => {
     const repo = ds.getRepository(ExpenseCategory);
-    const e = await repo.save(repo.create({
-      name: `أرز ${stamp}`, nameAr: `أرز ${stamp}`,
-    } as Partial<ExpenseCategory>));
+    const e = await repo.save(
+      repo.create({
+        name: `أرز ${stamp}`,
+        nameAr: `أرز ${stamp}`,
+      } as Partial<ExpenseCategory>),
+    );
     const s1 = snap(await repo.findOneByOrFail({ id: e.id }));
     const before = await ct('expense_categories', e.id);
     expect(before.length).toBeGreaterThan(0);
 
     await ds.destroy();
     ds = new DataSource({
-      type: 'postgres', url: DB_URL, entities: ALL_ENTITIES,
-      subscribers: [ContentI18nSubscriber], synchronize: true,
+      type: 'postgres',
+      url: DB_URL,
+      entities: ALL_ENTITIES,
+      subscribers: [ContentI18nSubscriber],
+      synchronize: true,
       logging: false,
     });
     await ds.initialize();
@@ -497,8 +598,9 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
     await repo2.save(cur);
     const after = await ct('expense_categories', e.id);
     expect(after).toHaveLength(before.length);
-    expect(after.map((r) => r.id).sort())
-      .toEqual(before.map((r) => r.id).sort());
+    expect(after.map((r) => r.id).sort()).toEqual(
+      before.map((r) => r.id).sort(),
+    );
     const nameRow = after.find((r) => r.field === 'nameEn');
     expect(nameRow?.status).toBe('completed');
     expect(nameRow?.sourceVersion).toBe(sha(`أرز ${stamp}`));

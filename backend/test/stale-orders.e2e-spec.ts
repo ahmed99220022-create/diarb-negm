@@ -13,7 +13,12 @@ async function get(path: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -28,7 +33,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -40,12 +46,16 @@ async function ownerToken(): Promise<string> {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -58,12 +68,17 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, token: v.body.token as string };
@@ -72,7 +87,9 @@ async function freshCustomer() {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مطعم الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('مطعم الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -81,10 +98,18 @@ async function seededRestaurant() {
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  method: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: method,
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
@@ -92,7 +117,7 @@ async function makeOrder(token: string, vendorId: string, productId: string, met
 }
 
 async function backdateOrder(orderId: string, days: number) {
-  const { Client } = await import('pg') as typeof import('pg');
+  const { Client } = (await import('pg')) as typeof import('pg');
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5531'),
@@ -112,7 +137,7 @@ async function backdateOrder(orderId: string, days: number) {
 }
 
 async function backdateReminder(orderId: string, hours: number) {
-  const { Client } = await import('pg') as typeof import('pg');
+  const { Client } = (await import('pg')) as typeof import('pg');
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5531'),
@@ -134,7 +159,7 @@ async function backdateReminder(orderId: string, hours: number) {
 // Ahmed 2026-12-09 — محاكاة حالة الدفع بالتقسيم: طلب اتسلّم (اتنفذ)
 // ولسه باقي عليه مبلغ (paymentStatus يفضل بانتظار التأكيد).
 async function setOrderStatus(orderId: string, status: string) {
-  const { Client } = await import('pg') as typeof import('pg');
+  const { Client } = (await import('pg')) as typeof import('pg');
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5531'),
@@ -143,7 +168,10 @@ async function setOrderStatus(orderId: string, status: string) {
   });
   await client.connect();
   try {
-    const r = await client.query('UPDATE orders SET status = $1 WHERE id = $2', [status, orderId]);
+    const r = await client.query(
+      'UPDATE orders SET status = $1 WHERE id = $2',
+      [status, orderId],
+    );
     expect(r.rowCount).toBe(1);
   } finally {
     await client.end();
@@ -151,7 +179,12 @@ async function setOrderStatus(orderId: string, status: string) {
 }
 
 async function sweep(admin: string) {
-  const { status, body } = await req('POST', '/orders/admin/run-stale-order-sweep', admin, {});
+  const { status, body } = await req(
+    'POST',
+    '/orders/admin/run-stale-order-sweep',
+    admin,
+    {},
+  );
   expect([200, 201]).toContain(status);
   return body as any;
 }
@@ -167,14 +200,28 @@ async function staleList(token: string) {
 }
 
 async function createRole(token: string, name: string, permissions: string[]) {
-  const { status, body } = await req('POST', '/admin/roles', token, { name, permissions, description: 'stale-orders e2e role' });
+  const { status, body } = await req('POST', '/admin/roles', token, {
+    name,
+    permissions,
+    description: 'stale-orders e2e role',
+  });
   expect(status).toBe(201);
   expect((body as any).id).toBeTruthy();
   return body as any;
 }
 
-async function assignRole(token: string, userId: string, customRoleId: string | null, scopeVendorId?: string | null) {
-  const { status } = await req('POST', `/admin/users/${userId}/assign-role`, token, { customRoleId, scopeVendorId: scopeVendorId ?? null });
+async function assignRole(
+  token: string,
+  userId: string,
+  customRoleId: string | null,
+  scopeVendorId?: string | null,
+) {
+  const { status } = await req(
+    'POST',
+    `/admin/users/${userId}/assign-role`,
+    token,
+    { customRoleId, scopeVendorId: scopeVendorId ?? null },
+  );
   expect([200, 201]).toContain(status);
 }
 
@@ -198,12 +245,21 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     // Staff with the new owner-granted permission only (+ the views a
     // working staffer needs: orders + his own bell — a custom role
     // replaces the base permissions, like F16).
-    const role = await createRole(admin, `stale-cancel-${Date.now()}`, ['stale_orders.cancel', 'orders.view', 'notifications.view']);
+    const role = await createRole(admin, `stale-cancel-${Date.now()}`, [
+      'stale_orders.cancel',
+      'orders.view',
+      'notifications.view',
+    ]);
     await assignRole(admin, staff.id, role.id);
   });
 
   it('fresh order is not stale; at +24h it is detected and all four parties are notified', async () => {
-    orderA = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'instapay');
+    orderA = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'instapay',
+    );
     expect(orderA.status).toBe('awaiting_payment_confirmation');
     // Fresh: the sweep finds nothing to remind.
     let out = await sweep(admin);
@@ -229,7 +285,9 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     expect((vList.body as any[]).map((o: any) => o.id)).toContain(orderA.id);
     expect((await staleList(plain.token)).status).toBe(403);
     // Four parties, one reminder each (data.actionKind pins it).
-    const isReminder = (n: any) => n.data?.orderId === orderA.id && n.data?.actionKind === 'stale_order_reminder';
+    const isReminder = (n: any) =>
+      n.data?.orderId === orderA.id &&
+      n.data?.actionKind === 'stale_order_reminder';
     expect((await bell(customer.token)).some(isReminder)).toBe(true);
     expect((await bell(vTok)).some(isReminder)).toBe(true);
     expect((await bell(admin)).some(isReminder)).toBe(true);
@@ -238,7 +296,12 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     const log = await req('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
     const rows = (log.body as any).rows ?? log.body;
-    expect((rows as any[]).some((r: any) => r.action === 'order.stale_reminder' && r.resourceId === orderA.id)).toBe(true);
+    expect(
+      (rows as any[]).some(
+        (r: any) =>
+          r.action === 'order.stale_reminder' && r.resourceId === orderA.id,
+      ),
+    ).toBe(true);
   });
 
   it('no second reminder inside 6h; a second reminder fires after 6h', async () => {
@@ -254,16 +317,36 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
   });
 
   it('cancel without the permission is 403; cancel without a reason is 400', async () => {
-    expect((await req('POST', `/orders/${orderA.id}/cancel-stale`, plain.token, { reason: 'مش مهم' })).status).toBe(403);
-    expect((await req('POST', `/orders/${orderA.id}/cancel-stale`, staff.token, {})).status).toBe(400);
-    expect((await req('POST', `/orders/${orderA.id}/cancel-stale`, staff.token, { reason: '   ' })).status).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${orderA.id}/cancel-stale`, plain.token, {
+          reason: 'مش مهم',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await req('POST', `/orders/${orderA.id}/cancel-stale`, staff.token, {}))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${orderA.id}/cancel-stale`, staff.token, {
+          reason: '   ',
+        })
+      ).status,
+    ).toBe(400);
     // The order is still stale after the refused attempts.
     const list = await staleList(admin);
     expect((list.body as any[]).map((o: any) => o.id)).toContain(orderA.id);
   });
 
   it('authorized cancel stops all reminders and is audit-logged', async () => {
-    const { status, body } = await req('POST', `/orders/${orderA.id}/cancel-stale`, staff.token, { reason: 'العميل مش بيرد والطلب مش مهم للتاجر' });
+    const { status, body } = await req(
+      'POST',
+      `/orders/${orderA.id}/cancel-stale`,
+      staff.token,
+      { reason: 'العميل مش بيرد والطلب مش مهم للتاجر' },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     const out = await sweep(admin);
@@ -274,7 +357,10 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     const log = await req('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
     const rows = (log.body as any).rows ?? log.body;
-    const row = (rows as any[]).find((r: any) => r.action === 'order.stale_cancelled' && r.resourceId === orderA.id);
+    const row = (rows as any[]).find(
+      (r: any) =>
+        r.action === 'order.stale_cancelled' && r.resourceId === orderA.id,
+    );
     expect(row).toBeTruthy();
     expect(row.details?.reason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
 
@@ -296,7 +382,12 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
   });
 
   it('a delivered order with an unpaid balance is never stale (executed — Ahmed: not executed, not cancelled)', async () => {
-    const o = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'instapay');
+    const o = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'instapay',
+    );
     await backdateOrder(o.id, 2);
     await setOrderStatus(o.id, 'delivered');
     const out = await sweep(admin);
@@ -306,13 +397,35 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
   });
 
   it('COD and pending-receipt orders are never stale; a fresh order is never reminded', async () => {
-    const fresh = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'instapay');
-    const cod = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'cash_on_delivery');
+    const fresh = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'instapay',
+    );
+    const cod = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'cash_on_delivery',
+    );
     expect(cod.paymentStatus).toBe('pending_cod');
-    const withReceipt = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'instapay');
-    const sub = await req('POST', `/orders/${withReceipt.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `STALE-${Date.now()}`, amount: Number(withReceipt.onlinePayableTotal),
-    });
+    const withReceipt = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'instapay',
+    );
+    const sub = await req(
+      'POST',
+      `/orders/${withReceipt.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `STALE-${Date.now()}`,
+        amount: Number(withReceipt.onlinePayableTotal),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.receiptStatus).toBe('pending');
     // Age the COD and receipt orders past the 24h line.
@@ -327,12 +440,19 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     expect(ids).not.toContain(cod.id);
     expect(ids).not.toContain(withReceipt.id);
     // No reminder reached any bell for the excluded orders.
-    const isReminderFor = (id: string) => (n: any) => n.data?.orderId === id && n.data?.actionKind === 'stale_order_reminder';
+    const isReminderFor = (id: string) => (n: any) =>
+      n.data?.orderId === id && n.data?.actionKind === 'stale_order_reminder';
     const cbell = await bell(customer.token);
     expect(cbell.some(isReminderFor(cod.id))).toBe(false);
     expect(cbell.some(isReminderFor(withReceipt.id))).toBe(false);
     expect(cbell.some(isReminderFor(fresh.id))).toBe(false);
     // A non-stale order cannot be cancelled from the stale endpoint.
-    expect((await req('POST', `/orders/${fresh.id}/cancel-stale`, staff.token, { reason: 'مش متأخر' })).status).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${fresh.id}/cancel-stale`, staff.token, {
+          reason: 'مش متأخر',
+        })
+      ).status,
+    ).toBe(400);
   });
 });

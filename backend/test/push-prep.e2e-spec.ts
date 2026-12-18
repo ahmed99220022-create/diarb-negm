@@ -18,7 +18,12 @@
 // بيفشل/يُحذف عند FCM من غير ما يوصل لجهاز حقيقي.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -35,11 +40,16 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Push prep test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'Push prep test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { token: v.body.token as string };
@@ -76,7 +86,11 @@ describe('Push prep hooks (PUSH-PREP)', () => {
   it('push endpoints require auth', async () => {
     for (const [method, path, payload] of [
       ['POST', '/push/subscriptions', deadEndpoint('noauth')],
-      ['DELETE', '/push/subscriptions', { endpoint: deadEndpoint('noauth').endpoint }],
+      [
+        'DELETE',
+        '/push/subscriptions',
+        { endpoint: deadEndpoint('noauth').endpoint },
+      ],
       ['GET', '/push/subscriptions', undefined],
       ['POST', '/push/test', {}],
     ] as const) {
@@ -88,7 +102,12 @@ describe('Push prep hooks (PUSH-PREP)', () => {
   it('unconfigured backend answers 503 push-not-configured (or the flow runs when configured)', async () => {
     if (configured) return; // covered by the flow tests below
     const { token } = await freshCustomer();
-    const sub = await req('POST', '/push/subscriptions', token, deadEndpoint('unconf'));
+    const sub = await req(
+      'POST',
+      '/push/subscriptions',
+      token,
+      deadEndpoint('unconf'),
+    );
     expect(sub.status).toBe(503);
     expect(sub.body.code).toBe('push-not-configured');
     const test = await req('POST', '/push/test', token, {});
@@ -107,7 +126,8 @@ describe('Push prep hooks (PUSH-PREP)', () => {
 
     // SSRF: نقطة نهاية داخلية تُرفض 400 حتى مع VAPID مهيأ.
     const ssrf = await req('POST', '/push/subscriptions', a.token, {
-      ...epA, endpoint: 'https://169.254.169.254/latest/meta-data/',
+      ...epA,
+      endpoint: 'https://169.254.169.254/latest/meta-data/',
     });
     expect(ssrf.status).toBe(400);
 
@@ -145,7 +165,9 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     await req('POST', '/push/subscriptions', a.token, epA);
 
     // Unsubscribe with the OTHER user's endpoint removes nothing.
-    const wrongDel = await req('DELETE', '/push/subscriptions', a.token, { endpoint: epB.endpoint });
+    const wrongDel = await req('DELETE', '/push/subscriptions', a.token, {
+      endpoint: epB.endpoint,
+    });
     expect([200, 201]).toContain(wrongDel.status);
     expect(wrongDel.body.removed).toBe(false);
     const stillThere = await req('GET', '/push/subscriptions', a.token);
@@ -153,11 +175,18 @@ describe('Push prep hooks (PUSH-PREP)', () => {
 
     // Unsubscribe with the own endpoint removes it; the test push then
     // reports zero subscriptions (the plan's «لا توجد أجهزة مسجّلة»).
-    const del = await req('DELETE', '/push/subscriptions', a.token, { endpoint: epA.endpoint });
+    const del = await req('DELETE', '/push/subscriptions', a.token, {
+      endpoint: epA.endpoint,
+    });
     expect(del.body.removed).toBe(true);
     const empty = await req('GET', '/push/subscriptions', a.token);
     expect(empty.body).toHaveLength(0);
     const testAfter = await req('POST', '/push/test', a.token, {});
-    expect(testAfter.body).toEqual({ subscriptions: 0, sent: 0, failed: 0, results: [] });
+    expect(testAfter.body).toEqual({
+      subscriptions: 0,
+      sent: 0,
+      failed: 0,
+      results: [],
+    });
   });
 });

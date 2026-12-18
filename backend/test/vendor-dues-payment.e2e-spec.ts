@@ -18,7 +18,12 @@ async function get(path: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -33,7 +38,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     ['pass' + 'word']: ownerPassword,
@@ -47,19 +53,27 @@ let phoneSeq = 0;
 async function freshUser() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'VDUE test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'VDUE test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, phone, token: v.body.token as string };
 }
 
 async function login(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'TestPass2026!' });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: 'TestPass2026!',
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -85,11 +99,22 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     customer = await freshUser();
     // خادم صور محلي صغير لصور الإيصالات (بايتان مختلفتان تمامًا).
     photoServer = http.createServer((rq, rs) => {
-      if (rq.url === '/a.png') { rs.writeHead(200, { 'Content-Type': 'image/png' }); rs.end(Buffer.from('vdues-photo-A-bytes')); return; }
-      if (rq.url === '/b.png') { rs.writeHead(200, { 'Content-Type': 'image/png' }); rs.end(Buffer.from('vdues-photo-B-bytes')); return; }
-      rs.writeHead(404); rs.end();
+      if (rq.url === '/a.png') {
+        rs.writeHead(200, { 'Content-Type': 'image/png' });
+        rs.end(Buffer.from('vdues-photo-A-bytes'));
+        return;
+      }
+      if (rq.url === '/b.png') {
+        rs.writeHead(200, { 'Content-Type': 'image/png' });
+        rs.end(Buffer.from('vdues-photo-B-bytes'));
+        return;
+      }
+      rs.writeHead(404);
+      rs.end();
     });
-    await new Promise<void>((resolve) => photoServer.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) =>
+      photoServer.listen(0, '127.0.0.1', () => resolve()),
+    );
     const port = (photoServer.address() as any).port;
     photoA = `http://127.0.0.1:${port}/a.png`;
     photoB = `http://127.0.0.1:${port}/b.png`;
@@ -99,9 +124,17 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     await new Promise<void>((resolve) => photoServer.close(() => resolve()));
   });
 
-  async function makePendingVendor(owner: any, categoryId: string, nameAr: string) {
+  async function makePendingVendor(
+    owner: any,
+    categoryId: string,
+    nameAr: string,
+  ) {
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr, categoryId, city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545,
+      nameAr,
+      categoryId,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
@@ -110,29 +143,58 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   }
 
   async function approveVendor(vendorId: string, ownerId: string, body: any) {
-    return req('POST', `/vendors/${vendorId}/approve`, admin, { ownerId, ...body });
+    return req('POST', `/vendors/${vendorId}/approve`, admin, {
+      ownerId,
+      ...body,
+    });
   }
 
-  async function makeProduct(ownerToken: string, vendorId: string, price: number) {
-    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
-      nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,
-    });
+  async function makeProduct(
+    ownerToken: string,
+    vendorId: string,
+    price: number,
+  ) {
+    const { status, body } = await req(
+      'POST',
+      `/vendors/${vendorId}/products`,
+      ownerToken,
+      {
+        description: 'وصف منتج اختبار',
+        nameAr: uniqName('منتج اختبار'),
+        categoryId: restCat.id,
+        price,
+        stock: 100000,
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     return body;
   }
 
   async function registerInstapay(ownerToken: string, vendorId: string) {
-    const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-      paymentDetails: { instapay: 'vdue@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
-    });
+    const { status } = await req(
+      'PATCH',
+      `/vendors/${vendorId}/payment-details`,
+      ownerToken,
+      {
+        paymentDetails: {
+          instapay: 'vdue@instapay',
+          instapayName: 'محمد أحمد علي حسن',
+          wallets: { vodafone: '01001234567' },
+          walletNames: { vodafone: 'محمد أحمد علي حسن' },
+        },
+      },
+    );
     expect(status).toBe(200);
   }
 
   async function makeOrder(vendorId: string, productId: string) {
     const { status, body } = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
@@ -143,18 +205,32 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
   // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
   async function payOrder(order: any, vendorOwnerToken: string) {
-    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
-      amount: Number(order.onlinePayableTotal ?? order.total),
-    });
+    const sub = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+        amount: Number(order.onlinePayableTotal ?? order.total),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
-    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vendorOwnerToken);
+    const conf = await req(
+      'POST',
+      `/orders/${order.id}/confirm-receipt`,
+      vendorOwnerToken,
+    );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.paymentStatus).toBe('paid');
   }
 
   async function commissionOwed(vendorId: string) {
-    const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
+    const d = await req(
+      'GET',
+      `/subscriptions/vendor/${vendorId}/commission`,
+      admin,
+    );
     expect(d.status).toBe(200);
     return Number(d.body.owed);
   }
@@ -162,7 +238,9 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   async function subscriptionOwed(vendorId: string) {
     const d = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect(d.status).toBe(200);
-    const row = (d.body.subscribers as any[]).find((r) => r.vendorId === vendorId);
+    const row = (d.body.subscribers as any[]).find(
+      (r) => r.vendorId === vendorId,
+    );
     expect(row).toBeTruthy();
     return Number(row.owedAmount ?? 0);
   }
@@ -174,7 +252,11 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   }
 
   async function account(token: string, vendorId: string) {
-    const d = await req('GET', `/finance/vendor-account?vendorId=${vendorId}`, token);
+    const d = await req(
+      'GET',
+      `/finance/vendor-account?vendorId=${vendorId}`,
+      token,
+    );
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body.vendors)).toBe(true);
     expect(d.body.vendors).toHaveLength(1);
@@ -182,7 +264,11 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   }
 
   async function vendorReceipts(token: string, vendorId: string) {
-    const d = await req('GET', `/subscriptions/vendor/${vendorId}/receipts`, token);
+    const d = await req(
+      'GET',
+      `/subscriptions/vendor/${vendorId}/receipts`,
+      token,
+    );
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body)).toBe(true);
     return d.body as any[];
@@ -197,9 +283,15 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   async function makeSubscriptionVendor() {
     const owner = await freshUser();
-    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم اشتراك فقط'));
+    const pending = await makePendingVendor(
+      owner,
+      restCat.id,
+      uniqName('مطعم اشتراك فقط'),
+    );
     const { status, body } = await approveVendor(pending.id, owner.id, {
-      amountMonthly: 500, commissionPercent: 10, categoryId: restCat.id,
+      amountMonthly: 500,
+      commissionPercent: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('subscription');
@@ -209,14 +301,25 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   async function makeCommissionVendor(price: number) {
     const owner = await freshUser();
-    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم عمولة فقط'));
+    const pending = await makePendingVendor(
+      owner,
+      restCat.id,
+      uniqName('مطعم عمولة فقط'),
+    );
     const { status, body } = await approveVendor(pending.id, owner.id, {
-      revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+      revenueModel: 'commission',
+      commissionPercent: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('commission');
     const ownerTok = await login(owner.phone);
-    await req('POST', `/subscriptions/vendor/${pending.id}/agree-terms`, ownerTok, {});
+    await req(
+      'POST',
+      `/subscriptions/vendor/${pending.id}/agree-terms`,
+      ownerTok,
+      {},
+    );
     await registerInstapay(ownerTok, pending.id);
     const product = await makeProduct(ownerTok, pending.id, price);
     const order = await makeOrder(pending.id, product.id);
@@ -228,13 +331,25 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   }
 
   it('طرق دفع المالك ظاهرة للتاجر (بنك + إنستاباي + محفظة)', async () => {
-    const set = await req('PATCH', '/subscriptions/owner-payment-details', admin, {
-      bankName: 'بنك مصر', bankAccount: '123456789', bankAccountName: 'أحمد نجاح',
-      instapay: 'owner@instapay', wallets: { vodafone: '01091463109' },
-    });
+    const set = await req(
+      'PATCH',
+      '/subscriptions/owner-payment-details',
+      admin,
+      {
+        bankName: 'بنك مصر',
+        bankAccount: '123456789',
+        bankAccountName: 'أحمد نجاح',
+        instapay: 'owner@instapay',
+        wallets: { vodafone: '01091463109' },
+      },
+    );
     expect([200, 201]).toContain(set.status);
     const v = await makeSubscriptionVendor();
-    const asVendor = await req('GET', '/subscriptions/owner-payment-details', v.ownerToken);
+    const asVendor = await req(
+      'GET',
+      '/subscriptions/owner-payment-details',
+      v.ownerToken,
+    );
     expect(asVendor.status).toBe(200);
     expect(asVendor.body.configured).toBe(true);
     expect(asVendor.body.bankAccount).toBe('123456789');
@@ -248,79 +363,169 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(Number(accBefore.subscriptionPaid)).toBe(0);
     expect(Number(accBefore.accountBalance)).toBeCloseTo(0, 2);
     const wBefore = await wallet();
-    const collectedBefore = Number(wBefore.collected?.subscriptionLifetime ?? 0);
+    const collectedBefore = Number(
+      wBefore.collected?.subscriptionLifetime ?? 0,
+    );
     // الإرسال: إيصال كاش 500.
-    const submitted = await req('POST', `/subscriptions/vendor/${v.id}/submit-receipt`, v.ownerToken, {
-      method: 'cash', amount: 500,
-    });
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.ownerToken,
+      {
+        method: 'cash',
+        amount: 500,
+      },
+    );
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.status).toBe('pending');
     const receiptId = submitted.body.id as string;
     // المحفظة: البند معلّق بالمبلغ كاملًا…
     const wPending = await wallet();
-    expect(Number(wPending.pendingTotal)).toBeCloseTo(Number(wBefore.pendingTotal) + 500, 2);
-    expect((wPending.pending as any[]).some((r) => r.id === receiptId && Number(r.amount) === 500)).toBe(true);
+    expect(Number(wPending.pendingTotal)).toBeCloseTo(
+      Number(wBefore.pendingTotal) + 500,
+      2,
+    );
+    expect(
+      (wPending.pending as any[]).some(
+        (r) => r.id === receiptId && Number(r.amount) === 500,
+      ),
+    ).toBe(true);
     // …لكن حساب التاجر لم يُخصم بعد (قبل التأكيد مفيش خصم).
     const accPending = await account(v.ownerToken, v.id);
     expect(Number(accPending.subscriptionPaid)).toBe(0);
-    expect(Number(accPending.accountBalance)).toBeCloseTo(Number(accBefore.accountBalance), 2);
+    expect(Number(accPending.accountBalance)).toBeCloseTo(
+      Number(accBefore.accountBalance),
+      2,
+    );
     expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
     // التاجر يرى إيصاله معلّقًا.
     const mine = await vendorReceipts(v.ownerToken, v.id);
-    expect(mine.some((r) => r.id === receiptId && r.status === 'pending')).toBe(true);
+    expect(mine.some((r) => r.id === receiptId && r.status === 'pending')).toBe(
+      true,
+    );
     // المالك أُبلغ بالإرسال (جرس).
     const ownerBells = await bells(admin);
-    expect(ownerBells.some((n) => n.type === 'subscription' && (n.data as any)?.subscriptionReceiptId === receiptId)).toBe(true);
+    expect(
+      ownerBells.some(
+        (n) =>
+          n.type === 'subscription' &&
+          (n.data as any)?.subscriptionReceiptId === receiptId,
+      ),
+    ).toBe(true);
     // التأكيد: المحفظة تتصفّر من البند، والمحصّل يزيد، وحساب التاجر يُخصم.
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${receiptId}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     const wAfter = await wallet();
-    expect(Number(wAfter.pendingTotal)).toBeCloseTo(Number(wBefore.pendingTotal), 2);
-    expect((wAfter.pending as any[]).some((r) => r.id === receiptId)).toBe(false);
-    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(collectedBefore + 500, 2);
+    expect(Number(wAfter.pendingTotal)).toBeCloseTo(
+      Number(wBefore.pendingTotal),
+      2,
+    );
+    expect((wAfter.pending as any[]).some((r) => r.id === receiptId)).toBe(
+      false,
+    );
+    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(
+      collectedBefore + 500,
+      2,
+    );
     const accAfter = await account(v.ownerToken, v.id);
     expect(Number(accAfter.subscriptionPaid)).toBeCloseTo(500, 2);
-    expect(Number(accAfter.accountBalance)).toBeCloseTo(Number(accBefore.accountBalance) - 500, 2);
+    expect(Number(accAfter.accountBalance)).toBeCloseTo(
+      Number(accBefore.accountBalance) - 500,
+      2,
+    );
     expect(await subscriptionOwed(v.id)).toBeCloseTo(0, 2);
     // التاجر أُبلغ بالتأكيد (جرس).
     const vendorBells = await bells(v.ownerToken);
-    expect(vendorBells.some((n) => n.type === 'subscription' && (n.data as any)?.subscriptionReceiptId === receiptId && String(n.titleAr ?? '').includes('تم تسجيل دفعة اشتراكك'))).toBe(true);
+    expect(
+      vendorBells.some(
+        (n) =>
+          n.type === 'subscription' &&
+          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          String(n.titleAr ?? '').includes('تم تسجيل دفعة اشتراكك'),
+      ),
+    ).toBe(true);
     const mineAfter = await vendorReceipts(v.ownerToken, v.id);
-    expect(mineAfter.some((r) => r.id === receiptId && r.status === 'confirmed')).toBe(true);
+    expect(
+      mineAfter.some((r) => r.id === receiptId && r.status === 'confirmed'),
+    ).toBe(true);
   });
 
   it('رفض الإيصال → يفضل مستحقًا ومحفظة المالك متتأثرش، والتاجر أُبلغ', async () => {
     const v = await makeSubscriptionVendor();
     const wBefore = await wallet();
-    const collectedBefore = Number(wBefore.collected?.subscriptionLifetime ?? 0);
-    const submitted = await req('POST', `/subscriptions/vendor/${v.id}/submit-receipt`, v.ownerToken, {
-      method: 'cash', amount: 500,
-    });
+    const collectedBefore = Number(
+      wBefore.collected?.subscriptionLifetime ?? 0,
+    );
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.ownerToken,
+      {
+        method: 'cash',
+        amount: 500,
+      },
+    );
     expect([200, 201]).toContain(submitted.status);
     const receiptId = submitted.body.id as string;
     const wPending = await wallet();
-    expect(Number(wPending.pendingTotal)).toBeCloseTo(Number(wBefore.pendingTotal) + 500, 2);
-    const rejected = await req('POST', `/subscriptions/receipts/${receiptId}/reject`, admin, { reason: 'رقم غير واضح' });
+    expect(Number(wPending.pendingTotal)).toBeCloseTo(
+      Number(wBefore.pendingTotal) + 500,
+      2,
+    );
+    const rejected = await req(
+      'POST',
+      `/subscriptions/receipts/${receiptId}/reject`,
+      admin,
+      { reason: 'رقم غير واضح' },
+    );
     expect([200, 201]).toContain(rejected.status);
     expect(rejected.body.status).toBe('rejected');
     // المحفظة عادت كما كانت، والمحصّل لم يتحرك.
     const wAfter = await wallet();
-    expect(Number(wAfter.pendingTotal)).toBeCloseTo(Number(wBefore.pendingTotal), 2);
-    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(collectedBefore, 2);
+    expect(Number(wAfter.pendingTotal)).toBeCloseTo(
+      Number(wBefore.pendingTotal),
+      2,
+    );
+    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(
+      collectedBefore,
+      2,
+    );
     // المبلغ يفضل مستحقًا، وحساب التاجر بلا خصم.
     expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
     const acc = await account(v.ownerToken, v.id);
     expect(Number(acc.subscriptionPaid)).toBe(0);
     // التاجر أُبلغ بالرفض (جرس) ويمكنه إعادة الإرسال.
     const vendorBells = await bells(v.ownerToken);
-    expect(vendorBells.some((n) => (n.data as any)?.subscriptionReceiptId === receiptId && String(n.titleAr ?? '').includes('لم يُعتمد'))).toBe(true);
-    const resubmit = await req('POST', `/subscriptions/vendor/${v.id}/submit-receipt`, v.ownerToken, {
-      method: 'cash', amount: 500,
-    });
+    expect(
+      vendorBells.some(
+        (n) =>
+          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          String(n.titleAr ?? '').includes('لم يُعتمد'),
+      ),
+    ).toBe(true);
+    const resubmit = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.ownerToken,
+      {
+        method: 'cash',
+        amount: 500,
+      },
+    );
     expect([200, 201]).toContain(resubmit.status);
     // تنظيف: تأكيد الإيصال الثاني حتى لا يبقى معلّقًا.
-    const confirmed = await req('POST', `/subscriptions/receipts/${resubmit.body.id}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${resubmit.body.id}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
   });
 
@@ -329,17 +534,38 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(a.owed).toBeCloseTo(10, 2);
     const b = await makeCommissionVendor(100);
     expect(b.owed).toBeCloseTo(10, 2);
-    const first = await req('POST', `/subscriptions/vendor/${a.id}/submit-commission-receipt`, a.ownerToken, {
-      method: 'instapay', amount: 10, receiptNumber: 'VDUP123456',
-    });
+    const first = await req(
+      'POST',
+      `/subscriptions/vendor/${a.id}/submit-commission-receipt`,
+      a.ownerToken,
+      {
+        method: 'instapay',
+        amount: 10,
+        receiptNumber: 'VDUP123456',
+      },
+    );
     expect([200, 201]).toContain(first.status);
-    const dup = await req('POST', `/subscriptions/vendor/${b.id}/submit-commission-receipt`, b.ownerToken, {
-      method: 'instapay', amount: 10, receiptNumber: 'VDUP123456',
-    });
+    const dup = await req(
+      'POST',
+      `/subscriptions/vendor/${b.id}/submit-commission-receipt`,
+      b.ownerToken,
+      {
+        method: 'instapay',
+        amount: 10,
+        receiptNumber: 'VDUP123456',
+      },
+    );
     expect(dup.status).toBe(409);
-    expect(String((dup.body as any)?.error ?? '')).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String((dup.body as any)?.error ?? '')).toBe(
+      'DUPLICATE_RECEIPT_NUMBER',
+    );
     // تنظيف: تأكيد إيصال التاجر الأول.
-    const confirmed = await req('POST', `/subscriptions/receipts/${first.body.id}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${first.body.id}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
   });
 
@@ -348,26 +574,54 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const b = await makeCommissionVendor(100);
     const c = await makeCommissionVendor(100);
     // A: صورة فقط (بلا رقم) — تقبل.
-    const first = await req('POST', `/subscriptions/vendor/${a.id}/submit-commission-receipt`, a.ownerToken, {
-      method: 'instapay', amount: 10, receiptPhotoUrl: photoA,
-    });
+    const first = await req(
+      'POST',
+      `/subscriptions/vendor/${a.id}/submit-commission-receipt`,
+      a.ownerToken,
+      {
+        method: 'instapay',
+        amount: 10,
+        receiptPhotoUrl: photoA,
+      },
+    );
     expect([200, 201]).toContain(first.status);
     expect(first.body.status).toBe('pending');
     expect(first.body.receiptPhotoHash).toBeTruthy();
     // B: نفس الصورة — تترفض (S4.3: صورة واحدة مبتثبتش دفعتين).
-    const dup = await req('POST', `/subscriptions/vendor/${b.id}/submit-commission-receipt`, b.ownerToken, {
-      method: 'instapay', amount: 10, receiptPhotoUrl: photoA,
-    });
+    const dup = await req(
+      'POST',
+      `/subscriptions/vendor/${b.id}/submit-commission-receipt`,
+      b.ownerToken,
+      {
+        method: 'instapay',
+        amount: 10,
+        receiptPhotoUrl: photoA,
+      },
+    );
     expect(dup.status).toBe(409);
-    expect(String((dup.body as any)?.error ?? '')).toBe('DUPLICATE_RECEIPT_PHOTO');
+    expect(String((dup.body as any)?.error ?? '')).toBe(
+      'DUPLICATE_RECEIPT_PHOTO',
+    );
     // C: صورة مختلفة — تقبل.
-    const third = await req('POST', `/subscriptions/vendor/${c.id}/submit-commission-receipt`, c.ownerToken, {
-      method: 'instapay', amount: 10, receiptPhotoUrl: photoB,
-    });
+    const third = await req(
+      'POST',
+      `/subscriptions/vendor/${c.id}/submit-commission-receipt`,
+      c.ownerToken,
+      {
+        method: 'instapay',
+        amount: 10,
+        receiptPhotoUrl: photoB,
+      },
+    );
     expect([200, 201]).toContain(third.status);
     // تنظيف: تأكيد الإيصالين المقبولين.
     for (const id of [first.body.id, third.body.id]) {
-      const confirmed = await req('POST', `/subscriptions/receipts/${id}/confirm`, admin, { reason: 'تحقق' });
+      const confirmed = await req(
+        'POST',
+        `/subscriptions/receipts/${id}/confirm`,
+        admin,
+        { reason: 'تحقق' },
+      );
       expect([200, 201]).toContain(confirmed.status);
     }
   });
@@ -377,34 +631,65 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(v.owed).toBeCloseTo(10, 2);
     const accBefore = await account(v.ownerToken, v.id);
     expect(Number(accBefore.commissionPaid)).toBe(0);
-    const submitted = await req('POST', `/subscriptions/vendor/${v.id}/submit-commission-receipt`, v.ownerToken, {
-      method: 'cash', amount: 10,
-    });
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-commission-receipt`,
+      v.ownerToken,
+      {
+        method: 'cash',
+        amount: 10,
+      },
+    );
     expect([200, 201]).toContain(submitted.status);
     const receiptId = submitted.body.id as string;
     // قبل التأكيد: العمولة المدفوعة صفر.
     const accPending = await account(v.ownerToken, v.id);
     expect(Number(accPending.commissionPaid)).toBe(0);
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${receiptId}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
     const accAfter = await account(v.ownerToken, v.id);
     expect(Number(accAfter.commissionPaid)).toBeCloseTo(10, 2);
-    expect(Number(accAfter.accountBalance)).toBeCloseTo(Number(accBefore.accountBalance) - 10, 2);
+    expect(Number(accAfter.accountBalance)).toBeCloseTo(
+      Number(accBefore.accountBalance) - 10,
+      2,
+    );
     expect(await commissionOwed(v.id)).toBeCloseTo(0, 2);
     const vendorBells = await bells(v.ownerToken);
-    expect(vendorBells.some((n) => n.type === 'commission' && (n.data as any)?.subscriptionReceiptId === receiptId && String(n.titleAr ?? '').includes('تم تأكيد إيصال عمولتك'))).toBe(true);
+    expect(
+      vendorBells.some(
+        (n) =>
+          n.type === 'commission' &&
+          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          String(n.titleAr ?? '').includes('تم تأكيد إيصال عمولتك'),
+      ),
+    ).toBe(true);
   });
 
   it('الاستحقاق المتأخر: سويب قسري → تذكير للتاجر + ملخص للمالك', async () => {
     const v = await makeSubscriptionVendor();
     expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
-    const sweep = await req('POST', '/subscriptions/admin/due-sweep', admin, { force: true });
+    const sweep = await req('POST', '/subscriptions/admin/due-sweep', admin, {
+      force: true,
+    });
     expect([200, 201]).toContain(sweep.status);
     expect(sweep.body.skipped).toBe(false);
     const vendorBells = await bells(v.ownerToken);
-    expect(vendorBells.some((n) => n.type === 'subscription_due_reminder' && (n.data as any)?.vendorId === v.id)).toBe(true);
+    expect(
+      vendorBells.some(
+        (n) =>
+          n.type === 'subscription_due_reminder' &&
+          (n.data as any)?.vendorId === v.id,
+      ),
+    ).toBe(true);
     const ownerBells = await bells(admin);
-    const digest = ownerBells.find((n) => n.type === 'subscription_overdue_digest');
+    const digest = ownerBells.find(
+      (n) => n.type === 'subscription_overdue_digest',
+    );
     expect(digest).toBeTruthy();
     expect((digest.data as any)?.vendorIds).toContain(v.id);
   });
@@ -412,22 +697,49 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   it('إيصالات التاجر: التاجر يرى إيصالاته فقط، وتاجر آخر 403، ومحفظة المالك 403 لغير المالك', async () => {
     const a = await makeSubscriptionVendor();
     const b = await makeSubscriptionVendor();
-    const submitted = await req('POST', `/subscriptions/vendor/${a.id}/submit-receipt`, a.ownerToken, {
-      method: 'cash', amount: 500,
-    });
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${a.id}/submit-receipt`,
+      a.ownerToken,
+      {
+        method: 'cash',
+        amount: 500,
+      },
+    );
     expect([200, 201]).toContain(submitted.status);
     const mine = await vendorReceipts(a.ownerToken, a.id);
     expect(mine.some((r) => r.id === submitted.body.id)).toBe(true);
-    const other = await req('GET', `/subscriptions/vendor/${a.id}/receipts`, b.ownerToken);
+    const other = await req(
+      'GET',
+      `/subscriptions/vendor/${a.id}/receipts`,
+      b.ownerToken,
+    );
     expect(other.status).toBe(403);
-    const asOwner = await req('GET', `/subscriptions/vendor/${a.id}/receipts`, admin);
+    const asOwner = await req(
+      'GET',
+      `/subscriptions/vendor/${a.id}/receipts`,
+      admin,
+    );
     expect(asOwner.status).toBe(200);
-    const walletAsVendor = await req('GET', '/subscriptions/owner-wallet', a.ownerToken);
+    const walletAsVendor = await req(
+      'GET',
+      '/subscriptions/owner-wallet',
+      a.ownerToken,
+    );
     expect(walletAsVendor.status).toBe(403);
-    const acctAsCustomer = await req('GET', `/finance/vendor-account?vendorId=${a.id}`, customer.token);
+    const acctAsCustomer = await req(
+      'GET',
+      `/finance/vendor-account?vendorId=${a.id}`,
+      customer.token,
+    );
     expect(acctAsCustomer.status).toBe(403);
     // تنظيف: تأكيد إيصال التاجر الأول.
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${submitted.body.id}/confirm`,
+      admin,
+      { reason: 'تحقق' },
+    );
     expect([200, 201]).toContain(confirmed.status);
   });
 });

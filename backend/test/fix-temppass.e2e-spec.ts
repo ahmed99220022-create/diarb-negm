@@ -29,7 +29,12 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 jest.setTimeout(60000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -50,7 +55,8 @@ function ownerPassword(): string {
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -64,7 +70,8 @@ function freshEmail(tag: string): string {
 
 async function ownerToken(): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword(),
+    phone: '01000000000',
+    password: ownerPassword(),
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
@@ -74,15 +81,21 @@ async function ownerToken(): Promise<string> {
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? [])
-    .find((u) => u.phone === phone) as Record<string, unknown> | undefined;
+  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
+    (u) => u.phone === phone,
+  ) as Record<string, unknown> | undefined;
   expect(row?.id).toBeTruthy();
   return row!.id as string;
 }
 
 /** Owner reset via the member-directory path. Returns the one-time temp. */
 async function resetViaAdmin(admin: string, userId: string): Promise<string> {
-  const { status, body } = await req('POST', `/admin/users/${userId}/reset-password`, admin, {});
+  const { status, body } = await req(
+    'POST',
+    `/admin/users/${userId}/reset-password`,
+    admin,
+    {},
+  );
   expect([200, 201]).toContain(status);
   expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);
   return body.tempPassword as string;
@@ -97,10 +110,16 @@ async function loginEmail(email: string, password: string) {
 }
 
 /** Register a fresh customer (unverified) and return phone + token. */
-async function freshCustomer(): Promise<{ phone: string; token: string; id: string }> {
+async function freshCustomer(): Promise<{
+  phone: string;
+  token: string;
+  id: string;
+}> {
   const phone = freshPhone();
   const reg = await req('POST', '/auth/register', undefined, {
-    phone, password: 'InitPass123', fullName: 'عميل اختبار كلمة مؤقتة',
+    phone,
+    password: 'InitPass123',
+    fullName: 'عميل اختبار كلمة مؤقتة',
   });
   expect(reg.status).toBe(201);
   // Owner reset also activates (R41/R48) — the login below uses the
@@ -113,7 +132,9 @@ async function freshCustomer(): Promise<{ phone: string; token: string; id: stri
 async function freshCustomerToken(): Promise<{ phone: string; token: string }> {
   const phone = freshPhone();
   const reg = await req('POST', '/auth/register', undefined, {
-    phone, password: 'InitPass123', fullName: 'عميل اختبار كلمة مؤقتة',
+    phone,
+    password: 'InitPass123',
+    fullName: 'عميل اختبار كلمة مؤقتة',
   });
   expect(reg.status).toBe(201);
   // Activate via the owner reset below is covered elsewhere; here the
@@ -142,9 +163,15 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect([200, 201]).toContain(login.status);
     expect(login.body.token).toBeTruthy();
     expect(login.body.mustChangePassword).toBe(true);
-    const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-      currentPassword: temp, newPassword: 'CustTemp123',
-    });
+    const ch = await req(
+      'POST',
+      '/auth/change-password',
+      login.body.token as string,
+      {
+        currentPassword: temp,
+        newPassword: 'CustTemp123',
+      },
+    );
     expect([200, 201]).toContain(ch.status);
     const relogin = await loginPhone(phone, 'CustTemp123');
     expect([200, 201]).toContain(relogin.status);
@@ -155,15 +182,26 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     const { phone, token } = await freshCustomerToken();
     const cats = await req('GET', '/categories');
     expect(cats.status).toBe(200);
-    const food = (cats.body as unknown as Record<string, unknown>[])
-      .find((c) => c.slug === 'food') ?? (cats.body as unknown as Record<string, unknown>[])[0];
+    const food =
+      (cats.body as unknown as Record<string, unknown>[]).find(
+        (c) => c.slug === 'food',
+      ) ?? (cats.body as unknown as Record<string, unknown>[])[0];
     expect(food?.id).toBeTruthy();
     const v = await req('POST', '/vendors', token, {
-      nameAr: `نشاط اختبار مؤقت ${Date.now()}`, categoryId: food!.id as string,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: `نشاط اختبار مؤقت ${Date.now()}`,
+      categoryId: food!.id as string,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(v.status);
-    const appr = await req('PATCH', `/vendors/${(v.body as Record<string, unknown>).id}/status`, admin, { status: 'approved' });
+    const appr = await req(
+      'PATCH',
+      `/vendors/${(v.body as Record<string, unknown>).id}/status`,
+      admin,
+      { status: 'approved' },
+    );
     expect(appr.status).toBe(200);
     const id = await userIdByPhone(admin, phone);
     const temp = await resetViaAdmin(admin, id);
@@ -177,7 +215,9 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
   it('D10-3 fresh courier: owner reset temp logs in on FIRST use (phone)', async () => {
     const { phone, token } = await freshCustomerToken();
     const reg = await req('POST', '/couriers/register', token, {
-      company: 'حر', gpsAcknowledged: true, vehicleType: 'motorcycle',
+      company: 'حر',
+      gpsAcknowledged: true,
+      vehicleType: 'motorcycle',
     });
     expect([200, 201]).toContain(reg.status);
     const id = await userIdByPhone(admin, phone);
@@ -190,9 +230,16 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
 
   it('D10-4 employee (create path): temp from with-user logs in on FIRST use', async () => {
     const phone = freshPhone();
-    const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'موظف اختبار مؤقت عام', phone, jobTitle: 'كاشير',
-    });
+    const { status, body } = await req(
+      'POST',
+      '/admin/employees/with-user',
+      admin,
+      {
+        fullName: 'موظف اختبار مؤقت عام',
+        phone,
+        jobTitle: 'كاشير',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);
     const temp = body.tempPassword as string;
@@ -200,17 +247,27 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect([200, 201]).toContain(login.status);
     expect(login.body.token).toBeTruthy();
     expect(login.body.mustChangePassword).toBe(true);
-    expect((login.body.employee as Record<string, unknown> | null)?.jobTitle).toBe('كاشير');
+    expect(
+      (login.body.employee as Record<string, unknown> | null)?.jobTitle,
+    ).toBe('كاشير');
   });
 
   it('D10-5 employee (ops temp path): POST /admin/employees/:id/temp-password temp logs in on FIRST use', async () => {
     const phone = freshPhone();
     const created = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'موظف اختبار مؤقت ب', phone, jobTitle: 'محاسب',
+      fullName: 'موظف اختبار مؤقت ب',
+      phone,
+      jobTitle: 'محاسب',
     });
     expect([200, 201]).toContain(created.status);
-    const employeeId = (created.body.employee as Record<string, unknown>).id as string;
-    const { status, body } = await req('POST', `/admin/employees/${employeeId}/temp-password`, admin, {});
+    const employeeId = (created.body.employee as Record<string, unknown>)
+      .id as string;
+    const { status, body } = await req(
+      'POST',
+      `/admin/employees/${employeeId}/temp-password`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(status);
     expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);
     const login = await loginPhone(phone, body.tempPassword as string);
@@ -223,7 +280,10 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     const phone = freshPhone();
     const email = freshEmail('emp');
     const created = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'موظف اختبار مؤقت ج', phone, jobTitle: 'محاسب', email,
+      fullName: 'موظف اختبار مؤقت ج',
+      phone,
+      jobTitle: 'محاسب',
+      email,
     });
     expect([200, 201]).toContain(created.status);
     const userId = await userIdByPhone(admin, phone);
@@ -232,7 +292,9 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect([200, 201]).toContain(login.status);
     expect(login.body.token).toBeTruthy();
     expect(login.body.mustChangePassword).toBe(true);
-    expect((login.body.employee as Record<string, unknown> | null)?.jobTitle).toBe('محاسب');
+    expect(
+      (login.body.employee as Record<string, unknown> | null)?.jobTitle,
+    ).toBe('محاسب');
   });
 
   it('D10-7 seed courier 01000000004 (live failing account): reset temp logs in on FIRST use', async () => {
@@ -244,9 +306,15 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect(login.body.mustChangePassword).toBe(true);
     // Restore the SEED password (not a new one) so later specs on this
     // fresh DB — e.g. unified-login's seed-courier login — are unaffected.
-    const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-      currentPassword: temp, newPassword: seedPassword(),
-    });
+    const ch = await req(
+      'POST',
+      '/auth/change-password',
+      login.body.token as string,
+      {
+        currentPassword: temp,
+        newPassword: seedPassword(),
+      },
+    );
     expect([200, 201]).toContain(ch.status);
   });
 
@@ -262,9 +330,15 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect(emp!.accountStatus).toBe('active');
     // Restore the SEED password (not a new one) so later specs on this
     // fresh DB — e.g. unified-login's seed-منى login — are unaffected.
-    const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-      currentPassword: temp, newPassword: seedPassword(),
-    });
+    const ch = await req(
+      'POST',
+      '/auth/change-password',
+      login.body.token as string,
+      {
+        currentPassword: temp,
+        newPassword: seedPassword(),
+      },
+    );
     expect([200, 201]).toContain(ch.status);
   });
 
@@ -289,14 +363,20 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     // a staff user with a genuine permission still gets 403 on reset.
     const role = await req('POST', '/admin/roles', admin, {
       name: `role-temppass-probe-${Date.now()}`,
-      permissions: ['orders.view'], description: 'probe role for D10 assertOwner',
+      permissions: ['orders.view'],
+      description: 'probe role for D10 assertOwner',
     });
     expect([200, 201]).toContain(role.status);
     const roleId = (role.body as Record<string, unknown>).id as string;
     expect(roleId).toBeTruthy();
     const { phone, token } = await freshCustomerToken();
     const staffId = await userIdByPhone(admin, phone);
-    const asg = await req('POST', `/admin/users/${staffId}/assign-role`, admin, { customRoleId: roleId });
+    const asg = await req(
+      'POST',
+      `/admin/users/${staffId}/assign-role`,
+      admin,
+      { customRoleId: roleId },
+    );
     expect([200, 201]).toContain(asg.status);
     // The staff user still signs in with his own password (role REPLACES
     // the customer base, but login needs no permission).
@@ -304,7 +384,12 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect([200, 201]).toContain(staffLogin.status);
     const staffTok = staffLogin.body.token as string;
     const victimId = await userIdByPhone(admin, '01000000003');
-    const attempt = await req('POST', `/admin/users/${victimId}/reset-password`, staffTok, {});
+    const attempt = await req(
+      'POST',
+      `/admin/users/${victimId}/reset-password`,
+      staffTok,
+      {},
+    );
     expect(attempt.status).toBe(403);
     // The victim's password is untouched: the seed password still works.
     const victim = await loginPhone('01000000003', seedPassword());
@@ -330,17 +415,23 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     // The seed restaurant «الشيف» (product «فراخ») is the orderable
     // seed vendor — the «النور» pharmacy is suspended on Cairo-day 8+
     // for owing the current month (R43/R45), so an order there 400s.
-    const vendor = (vendors.body as unknown as Record<string, unknown>[])
-      .find((v) => (v.nameAr as string).includes('الشيف'));
+    const vendor = (vendors.body as unknown as Record<string, unknown>[]).find(
+      (v) => (v.nameAr as string).includes('الشيف'),
+    );
     expect(vendor?.id).toBeTruthy();
     const prods = await req('GET', `/vendors/${vendor!.id as string}/products`);
     expect(prods.status).toBe(200);
-    const product = (prods.body as unknown as Record<string, unknown>[])
-      .find((p) => (p.nameAr as string).includes('فراخ')) ?? (prods.body as unknown as Record<string, unknown>[])[0];
+    const product =
+      (prods.body as unknown as Record<string, unknown>[]).find((p) =>
+        (p.nameAr as string).includes('فراخ'),
+      ) ?? (prods.body as unknown as Record<string, unknown>[])[0];
     expect(product?.id).toBeTruthy();
     const order = await req('POST', '/orders', custTok, {
-      vendorId: vendor!.id, items: [{ productId: product!.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: vendor!.id,
+      items: [{ productId: product!.id, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     if (![200, 201].includes(order.status)) {
       // Diagnostic: surface the server's 400 reason in the log.
@@ -356,10 +447,16 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     // re-runnable on the same throwaway DB: a fixed slot 409s on the
     // second run because the first run already booked it.
     const slot = Math.floor(Date.now() / 60000);
-    const date = new Date(Date.now() + (120 + (slot % 7)) * 86400000).toISOString().slice(0, 10);
+    const date = new Date(Date.now() + (120 + (slot % 7)) * 86400000)
+      .toISOString()
+      .slice(0, 10);
     const startTime = `${String(8 + (Math.floor(slot / 7) % 14)).padStart(2, '0')}:00`;
     const booking = await req('POST', '/bookings', custTok, {
-      resourceId: field!.id, date, startTime, hoursCount: 1, paymentMethod: 'vodafone_cash',
+      resourceId: field!.id,
+      date,
+      startTime,
+      hoursCount: 1,
+      paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(booking.status);
     const bookingId = (booking.body as Record<string, unknown>).id as string;
@@ -371,10 +468,14 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     const monaId = await userIdByPhone(admin, '01000000200');
     const emps = await req('GET', '/admin/employees', admin);
     expect(emps.status).toBe(200);
-    const monaEmp = ((emps.body as unknown as Record<string, unknown>[]) ?? [])
-      .find((e) => (e.userId as string) === monaId) as Record<string, unknown> | undefined;
+    const monaEmp = (
+      (emps.body as unknown as Record<string, unknown>[]) ?? []
+    ).find((e) => (e.userId as string) === monaId) as
+      Record<string, unknown> | undefined;
     expect(monaEmp?.id).toBeTruthy();
-    const imp = await req('POST', '/auth/impersonate', admin, { employeeId: monaEmp!.id as string });
+    const imp = await req('POST', '/auth/impersonate', admin, {
+      employeeId: monaEmp!.id as string,
+    });
     expect([200, 201]).toContain(imp.status);
     const impTok = imp.body.token as string;
     expect(impTok).toBeTruthy();
@@ -393,7 +494,11 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     expect(mine.status).toBe(200);
     const mineRows = mine.body as unknown as Record<string, unknown>[];
     expect(mineRows.length).toBeGreaterThan(0);
-    expect(mineRows.every((o) => o.userId === (customer.body as Record<string, unknown>).id)).toBe(true);
+    expect(
+      mineRows.every(
+        (o) => o.userId === (customer.body as Record<string, unknown>).id,
+      ),
+    ).toBe(true);
   });
 
   it('D1-2 name list: GET /admin/employees returns the act-as list shape (fullName + jobTitle)', async () => {
@@ -402,7 +507,11 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     const list = emps.body as unknown as Record<string, unknown>[];
     expect(Array.isArray(list)).toBe(true);
     expect(list.length).toBeGreaterThan(0);
-    const mona = list.find((e) => ((e.user as Record<string, unknown> | undefined)?.fullName as string)?.includes('منى'));
+    const mona = list.find((e) =>
+      (
+        (e.user as Record<string, unknown> | undefined)?.fullName as string
+      )?.includes('منى'),
+    );
     expect(mona).toBeTruthy();
     expect(mona!.jobTitle).toBeTruthy();
     expect(mona!.accountStatus).toBe('active');

@@ -15,7 +15,12 @@
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -27,7 +32,9 @@ async function req(method: string, path: string, token?: string, payload?: unkno
   const body = await res.json().catch(() => ({}));
   return { status: res.status, body };
 }
-async function get(path: string, token?: string) { return req('GET', path, token); }
+async function get(path: string, token?: string) {
+  return req('GET', path, token);
+}
 
 function ownerPassword(): string {
   const pw = process.env.OWNER_PASSWORD;
@@ -40,12 +47,18 @@ function seedPassword(): string {
   return pw;
 }
 async function ownerToken(): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: ownerPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: ownerPassword(),
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
 async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
@@ -57,11 +70,16 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Order chat test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'Order chat test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, phone, token: v.body.token as string };
@@ -71,21 +89,32 @@ async function freshCustomer() {
 async function freshApprovedCourier() {
   const u = await freshCustomer();
   const reg = await req('POST', '/couriers/register', u.token, {
-    vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
+    vehicleType: 'motorcycle',
+    coverageAreas: ['ديرب نجم'],
+    gpsAcknowledged: true,
   });
   expect([200, 201]).toContain(reg.status);
   const admin = await ownerToken();
   const appr = await req('PATCH', `/couriers/${reg.body.id}/approve`, admin);
   expect(appr.status).toBe(200);
-  const login = await req('POST', '/auth/login', undefined, { phone: u.phone, password: 'TestPass2026!' });
+  const login = await req('POST', '/auth/login', undefined, {
+    phone: u.phone,
+    password: 'TestPass2026!',
+  });
   expect([200, 201]).toContain(login.status);
-  return { ...u, token: login.body.token as string, courierId: reg.body.id as string };
+  return {
+    ...u,
+    token: login.body.token as string,
+    courierId: reg.body.id as string,
+  };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as any[]).find((v) =>
+    (v.nameAr as string).includes('الشيف'),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
@@ -95,8 +124,11 @@ async function seededRestaurant() {
 }
 async function makeOrder(token: string, vendorId: string, productId: string) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: 'cash_on_delivery',
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
@@ -114,17 +146,30 @@ async function makeAssignedOrder() {
   const order = await makeOrder(customer, vendor.id, product.id);
   // prepMinutes: 0 — تجهيز فوري، عشان اختبار «بعد التسليم» يقدر
   // يمشي المراحل بالترتيب (استلام ممنوع قبل وقت الجاهزية).
-  const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
+  const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+    status: 'confirmed',
+    prepMinutes: 0,
+  });
   expect([200, 201]).toContain(acc.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
   const task = (pool.body as any[]).find((d) => d.orderId === order.id);
   expect(task).toBeTruthy();
-  const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, { courierId: courier.courierId });
+  const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
+    courierId: courier.courierId,
+  });
   expect([200, 201]).toContain(asg.status);
   const ok = await req('POST', `/deliveries/${task.id}/accept`, courier.token);
   expect([200, 201]).toContain(ok.status);
-  return { order, task, customer, courier: courier.token, courierUser: courier, vTok, admin };
+  return {
+    order,
+    task,
+    customer,
+    courier: courier.token,
+    courierUser: courier,
+    vTok,
+    admin,
+  };
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
@@ -135,7 +180,9 @@ async function bell(token: string) {
 describe('order chat', () => {
   it('إرسال واستلام بين الطرفين: العميل يكتب والمندوب يقرأ ويرد', async () => {
     const { order, customer, courier } = await makeAssignedOrder();
-    const sent = await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة الخضرا، الدور التالت' });
+    const sent = await req('POST', `/orders/${order.id}/chat`, customer, {
+      body: 'أنا عند البوابة الخضرا، الدور التالت',
+    });
     expect(sent.status).toBe(201);
     expect(sent.body.senderRole).toBe('customer');
     expect(sent.body.body).toBe('أنا عند البوابة الخضرا، الدور التالت');
@@ -148,13 +195,17 @@ describe('order chat', () => {
     expect(asCourier.body.messages[0].senderRole).toBe('customer');
     expect(asCourier.body.messages[0].mine).toBe(false);
     expect(asCourier.body.messages[0].senderName).toBeTruthy();
-    const reply = await req('POST', `/orders/${order.id}/chat`, courier, { body: 'تمام، خمس دقايق وأكون عندك' });
+    const reply = await req('POST', `/orders/${order.id}/chat`, courier, {
+      body: 'تمام، خمس دقايق وأكون عندك',
+    });
     expect(reply.status).toBe(201);
     expect(reply.body.senderRole).toBe('courier');
     const asCustomer = await get(`/orders/${order.id}/chat`, customer);
     expect(asCustomer.status).toBe(200);
     expect(asCustomer.body.messages).toHaveLength(2);
-    expect(asCustomer.body.messages[0].body).toBe('أنا عند البوابة الخضرا، الدور التالت');
+    expect(asCustomer.body.messages[0].body).toBe(
+      'أنا عند البوابة الخضرا، الدور التالت',
+    );
     expect(asCustomer.body.messages[1].body).toBe('تمام، خمس دقايق وأكون عندك');
     expect(asCustomer.body.messages[0].mine).toBe(true);
     expect(asCustomer.body.messages[1].mine).toBe(false);
@@ -163,15 +214,39 @@ describe('order chat', () => {
 
   it('سكوب 403: عميل آخر ومندوب آخر والتاجر ممنوعون قراءةً وإرسالًا', async () => {
     const { order, customer, courier, vTok } = await makeAssignedOrder();
-    await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة' });
+    await req('POST', `/orders/${order.id}/chat`, customer, {
+      body: 'أنا عند البوابة',
+    });
     const otherCustomer = await freshCustomer();
-    expect((await get(`/orders/${order.id}/chat`, otherCustomer.token)).status).toBe(403);
-    expect((await req('POST', `/orders/${order.id}/chat`, otherCustomer.token, { body: 'أنا عميل تاني' })).status).toBe(403);
+    expect(
+      (await get(`/orders/${order.id}/chat`, otherCustomer.token)).status,
+    ).toBe(403);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, otherCustomer.token, {
+          body: 'أنا عميل تاني',
+        })
+      ).status,
+    ).toBe(403);
     const otherCourier = await freshApprovedCourier();
-    expect((await get(`/orders/${order.id}/chat`, otherCourier.token)).status).toBe(403);
-    expect((await req('POST', `/orders/${order.id}/chat`, otherCourier.token, { body: 'أنا مندوب تاني' })).status).toBe(403);
+    expect(
+      (await get(`/orders/${order.id}/chat`, otherCourier.token)).status,
+    ).toBe(403);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, otherCourier.token, {
+          body: 'أنا مندوب تاني',
+        })
+      ).status,
+    ).toBe(403);
     expect((await get(`/orders/${order.id}/chat`, vTok)).status).toBe(403);
-    expect((await req('POST', `/orders/${order.id}/chat`, vTok, { body: 'أنا التاجر' })).status).toBe(403);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, vTok, {
+          body: 'أنا التاجر',
+        })
+      ).status,
+    ).toBe(403);
     // الطرفان الأصليان ما زالا يريان المحادثة بعد محاولات الغير.
     expect((await get(`/orders/${order.id}/chat`, courier)).status).toBe(200);
     expect((await get(`/orders/${order.id}/chat`, customer)).status).toBe(200);
@@ -179,19 +254,31 @@ describe('order chat', () => {
 
   it('المالك يقرأ للمتابعة ولا يرسل', async () => {
     const { order, customer, admin } = await makeAssignedOrder();
-    await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة' });
+    await req('POST', `/orders/${order.id}/chat`, customer, {
+      body: 'أنا عند البوابة',
+    });
     const read = await get(`/orders/${order.id}/chat`, admin);
     expect(read.status).toBe(200);
     expect(read.body.messages).toHaveLength(1);
     expect(read.body.canSend).toBe(false);
-    expect((await req('POST', `/orders/${order.id}/chat`, admin, { body: 'أنا المالك' })).status).toBe(403);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, admin, {
+          body: 'أنا المالك',
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it('إشعار (جرس) للطرف التاني عند كل رسالة — بلا نص الرسالة وبلا أي رقم', async () => {
     const { order, customer, courier } = await makeAssignedOrder();
-    await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة الخضرا' });
+    await req('POST', `/orders/${order.id}/chat`, customer, {
+      body: 'أنا عند البوابة الخضرا',
+    });
     const cbell = await bell(courier);
-    const note = cbell.find((n) => n.type === 'order_chat' && n.data?.orderId === order.id);
+    const note = cbell.find(
+      (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
+    );
     expect(note).toBeTruthy();
     expect(note.titleAr).toBe('رسالة جديدة من العميل');
     expect(note.bodyAr).not.toContain('010');
@@ -199,24 +286,61 @@ describe('order chat', () => {
     expect(note.data.senderName).toBeTruthy();
     // المرسل نفسه لا يُشعَر برسالة نفسه.
     const sbell = await bell(customer);
-    expect(sbell.find((n) => n.type === 'order_chat' && n.data?.orderId === order.id)).toBeUndefined();
+    expect(
+      sbell.find(
+        (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
+      ),
+    ).toBeUndefined();
     // رد المندوب يشعر العميل.
-    await req('POST', `/orders/${order.id}/chat`, courier, { body: 'في الطريق إليك' });
+    await req('POST', `/orders/${order.id}/chat`, courier, {
+      body: 'في الطريق إليك',
+    });
     const cbell2 = await bell(customer);
-    const note2 = cbell2.find((n) => n.type === 'order_chat' && n.data?.orderId === order.id);
+    const note2 = cbell2.find(
+      (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
+    );
     expect(note2).toBeTruthy();
     expect(note2.titleAr).toBe('رسالة جديدة من مسؤول التوصيل');
   });
 
   it('تحقق النص: فارغ 400، أطول من 500 حرف 400، رقم تليفون 400', async () => {
     const { order, customer } = await makeAssignedOrder();
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: '   ' })).status).toBe(400);
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, {})).status).toBe(400);
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أ'.repeat(501) })).status).toBe(400);
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'كلمني 01012345678' })).status).toBe(400);
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'رقمي 0100 123 4567' })).status).toBe(400);
+    expect(
+      (await req('POST', `/orders/${order.id}/chat`, customer, { body: '   ' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await req('POST', `/orders/${order.id}/chat`, customer, {})).status,
+    ).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'أ'.repeat(501),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'كلمني 01012345678',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'رقمي 0100 123 4567',
+        })
+      ).status,
+    ).toBe(400);
     // الحد نفسه (500 حرف) يمر.
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أ'.repeat(500) })).status).toBe(201);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'أ'.repeat(500),
+        })
+      ).status,
+    ).toBe(201);
     // ولا رسالة مرفوضة وصلت المحادثة.
     const read = await get(`/orders/${order.id}/chat`, customer);
     expect(read.body.messages).toHaveLength(1);
@@ -231,20 +355,32 @@ describe('order chat', () => {
     expect(read.body.messages).toEqual([]);
     expect(read.body.hasCourier).toBe(false);
     expect(read.body.canSend).toBe(false);
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'ألو؟' })).status).toBe(409);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'ألو؟',
+        })
+      ).status,
+    ).toBe(409);
   });
 
   it('بعد التسليم: الإرسال 409 والقراءة باقية للطرفين', async () => {
     const { order, task, customer, courier } = await makeAssignedOrder();
-    await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة' });
+    await req('POST', `/orders/${order.id}/chat`, customer, {
+      body: 'أنا عند البوابة',
+    });
     // المراحل بالترتيب ولا تخطي (أحمد 2026-12-08 §5): قبول →
     // استلام → على الطريق → «تم التسليم» تطلب كود العميل، والتسليم
     // يتأكد لما العميل يدخل الكود — قبلها المحادثة لسه نشطة.
     for (const st of ['picked_up', 'on_way']) {
-      const r = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: st });
+      const r = await req('PATCH', `/deliveries/${task.id}/status`, courier, {
+        status: st,
+      });
       expect([200, 201]).toContain(r.status);
     }
-    const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
+    const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, {
+      status: 'delivered',
+    });
     expect([200, 201]).toContain(del.status);
     expect(del.body.handoverPending).toBe(true);
     const mine = await get('/deliveries/my-orders', customer);
@@ -253,11 +389,28 @@ describe('order chat', () => {
     expect(myD?.deliveryCodeSet).toBe(true);
     const code = String(myD.deliveryCode);
     expect(code).toMatch(/^[0-9]{6}$/);
-    const confirmed = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code });
+    const confirmed = await req(
+      'POST',
+      `/deliveries/${task.id}/confirm-code`,
+      customer,
+      { code },
+    );
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('delivered');
-    expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'شكرًا' })).status).toBe(409);
-    expect((await req('POST', `/orders/${order.id}/chat`, courier, { body: 'بالهنا' })).status).toBe(409);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, customer, {
+          body: 'شكرًا',
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, courier, {
+          body: 'بالهنا',
+        })
+      ).status,
+    ).toBe(409);
     const read = await get(`/orders/${order.id}/chat`, customer);
     expect(read.status).toBe(200);
     expect(read.body.readOnly).toBe(true);
@@ -272,11 +425,20 @@ describe('order chat', () => {
   it('401 بلا توكن، و404 لطلب غير موجود', async () => {
     const { order } = await makeAssignedOrder();
     expect((await get(`/orders/${order.id}/chat`)).status).toBe(401);
-    expect((await req('POST', `/orders/${order.id}/chat`, undefined, { body: 'ألو' })).status).toBe(401);
+    expect(
+      (
+        await req('POST', `/orders/${order.id}/chat`, undefined, {
+          body: 'ألو',
+        })
+      ).status,
+    ).toBe(401);
     const customer = await customerToken();
     const ghost = '00000000-0000-4000-8000-000000000000';
     expect((await get(`/orders/${ghost}/chat`, customer)).status).toBe(404);
-    expect((await req('POST', `/orders/${ghost}/chat`, customer, { body: 'ألو' })).status).toBe(404);
+    expect(
+      (await req('POST', `/orders/${ghost}/chat`, customer, { body: 'ألو' }))
+        .status,
+    ).toBe(404);
     expect((await get('/orders/not-a-uuid/chat', customer)).status).toBe(404);
   });
 });

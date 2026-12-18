@@ -12,7 +12,12 @@ const { Client } = require('pg');
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -30,7 +35,8 @@ async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: pw,
+    phone: '01000000000',
+    password: pw,
   });
   expect([200, 201]).toContain(status);
   return body.token as string;
@@ -38,10 +44,15 @@ async function ownerToken(): Promise<string> {
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Backup test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'Backup test user عام',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   return { id: body.id as string, token: v.body.token as string };
 }
@@ -53,7 +64,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   let sha256: string;
   let sizeBytes: number;
 
-  beforeAll(async () => { owner = await ownerToken(); });
+  beforeAll(async () => {
+    owner = await ownerToken();
+  });
 
   it('status reports enabled for the owner', async () => {
     const { status, body } = await req('GET', '/admin/backups/status', owner);
@@ -64,15 +77,21 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   it('guest gets 401 and a plain customer 403 on every backup route', async () => {
     const customer = await freshCustomer();
     for (const [method, path] of [
-      ['GET', '/admin/backups'], ['POST', '/admin/backups'],
+      ['GET', '/admin/backups'],
+      ['POST', '/admin/backups'],
       ['GET', '/admin/backups/status'],
     ] as const) {
       expect((await req(method, path)).status).toBe(401);
       expect((await req(method, path, customer.token)).status).toBe(403);
     }
     const fakeId = '00000000-0000-4000-8000-000000000000';
-    expect((await req('GET', `/admin/backups/${fakeId}/download`, customer.token)).status).toBe(403);
-    expect((await req('DELETE', `/admin/backups/${fakeId}`, customer.token)).status).toBe(403);
+    expect(
+      (await req('GET', `/admin/backups/${fakeId}/download`, customer.token))
+        .status,
+    ).toBe(403);
+    expect(
+      (await req('DELETE', `/admin/backups/${fakeId}`, customer.token)).status,
+    ).toBe(403);
   });
 
   it('owner creates a full backup immediately', async () => {
@@ -88,7 +107,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('ready');
     expect(body.kind).toBe('manual');
-    expect(String(body.fileName)).toMatch(/^diarb-negm-backup-manual-\d{8}-\d{6}-cairo-[0-9a-f]{8}\.json\.gz$/);
+    expect(String(body.fileName)).toMatch(
+      /^diarb-negm-backup-manual-\d{8}-\d{6}-cairo-[0-9a-f]{8}\.json\.gz$/,
+    );
     expect(Number(body.sizeBytes)).toBeGreaterThan(0);
     expect(String(body.sha256)).toMatch(/^[0-9a-f]{64}$/);
     expect(Number(body.tablesCount)).toBeGreaterThan(40);
@@ -119,8 +140,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect(names).toContain('audit_log');
     expect(names).not.toContain('platform_backups');
     expect(names).not.toContain('platform_backup_chunks');
-    expect(doc.manifest.excluded.map((e: { name: string }) => e.name))
-      .toEqual(expect.arrayContaining(['platform_backups', 'platform_backup_chunks']));
+    expect(doc.manifest.excluded.map((e: { name: string }) => e.name)).toEqual(
+      expect.arrayContaining(['platform_backups', 'platform_backup_chunks']),
+    );
     for (const t of doc.manifest.tables) {
       expect(doc.tables[t.name]).toHaveLength(t.row_count);
       expect(t.content_sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -132,7 +154,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect(Array.isArray(doc.manifest.sequences)).toBe(true);
     expect(doc.manifest.env_var_names_expected).toContain('DATABASE_URL');
     // أسماء متغيرات فقط — لا قيم أسرار في الملف
-    expect(JSON.stringify(doc.manifest.env_var_names_expected)).not.toContain('postgres://');
+    expect(JSON.stringify(doc.manifest.env_var_names_expected)).not.toContain(
+      'postgres://',
+    );
   });
 
   it('list shows the backup with totals and quota', async () => {
@@ -151,25 +175,40 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     const granted = await freshCustomer();
     const roleName = `backup-grant-${Date.now()}`;
     const role = await req('POST', '/admin/roles', owner, {
-      name: roleName, permissions: ['admin.backup'],
+      name: roleName,
+      permissions: ['admin.backup'],
     });
     expect([200, 201]).toContain(role.status);
     const roleId = role.body.id as string;
-    const assign = await req('POST', `/admin/users/${granted.id}/assign-role`, owner, {
-      customRoleId: roleId,
-    });
+    const assign = await req(
+      'POST',
+      `/admin/users/${granted.id}/assign-role`,
+      owner,
+      {
+        customRoleId: roleId,
+      },
+    );
     expect([200, 201]).toContain(assign.status);
-    expect((await req('GET', '/admin/backups', granted.token)).status).toBe(200);
+    expect((await req('GET', '/admin/backups', granted.token)).status).toBe(
+      200,
+    );
     const dl = await fetch(`${BASE}/admin/backups/${backupId}/download`, {
       headers: { Authorization: `Bearer ${granted.token}` },
     });
     expect(dl.status).toBe(200);
     await dl.arrayBuffer();
-    const revoke = await req('POST', `/admin/users/${granted.id}/assign-role`, owner, {
-      customRoleId: null,
-    });
+    const revoke = await req(
+      'POST',
+      `/admin/users/${granted.id}/assign-role`,
+      owner,
+      {
+        customRoleId: null,
+      },
+    );
     expect([200, 201]).toContain(revoke.status);
-    expect((await req('GET', '/admin/backups', granted.token)).status).toBe(403);
+    expect((await req('GET', '/admin/backups', granted.token)).status).toBe(
+      403,
+    );
   });
 
   it('D-BK1: admin.backup planted in the base customer role row still gives a plain customer 403 everywhere', async () => {
@@ -180,20 +219,27 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     const customer = await freshCustomer();
     let original: unknown = null;
     try {
-      const row = (await db.query(
-        `SELECT id, permissions FROM roles WHERE name = 'customer'`)).rows[0];
+      const row = (
+        await db.query(
+          `SELECT id, permissions FROM roles WHERE name = 'customer'`,
+        )
+      ).rows[0];
       expect(row).toBeTruthy();
       original = row.permissions;
-      const planted = [...new Set([...(row.permissions ?? []), 'admin.backup'])];
-      await db.query(
-        `UPDATE roles SET permissions = $1::jsonb WHERE id = $2`,
-        [JSON.stringify(planted), row.id]);
+      const planted = [
+        ...new Set([...(row.permissions ?? []), 'admin.backup']),
+      ];
+      await db.query(`UPDATE roles SET permissions = $1::jsonb WHERE id = $2`, [
+        JSON.stringify(planted),
+        row.id,
+      ]);
       // Team L: admin.* planted on a base role is stripped from
       // effective permissions AND the guard still refuses.
       const eff = await req('GET', '/auth/permissions', customer.token);
       expect(eff.body.permissions).not.toContain('admin.backup');
       for (const [method, path] of [
-        ['GET', '/admin/backups'], ['POST', '/admin/backups'],
+        ['GET', '/admin/backups'],
+        ['POST', '/admin/backups'],
         ['GET', '/admin/backups/status'],
         ['GET', `/admin/backups/${backupId}/download`],
         ['DELETE', `/admin/backups/${backupId}`],
@@ -206,14 +252,16 @@ describe('platform backup — owner button, nightly storage, audit', () => {
       });
       expect(upd.status).toBe(400);
       const cre = await req('POST', '/admin/roles', owner, {
-        name: 'customer', permissions: ['admin.backup'],
+        name: 'customer',
+        permissions: ['admin.backup'],
       });
       expect(cre.status).toBe(400);
     } finally {
       if (original !== null) {
         await db.query(
           `UPDATE roles SET permissions = $1::jsonb WHERE name = 'customer'`,
-          [JSON.stringify(original)]);
+          [JSON.stringify(original)],
+        );
       }
       await db.end();
     }
@@ -225,19 +273,29 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     const db = new Client({ connectionString: dbUrl });
     await db.connect();
     try {
-      const vendor = (await db.query(
-        `SELECT id FROM vendors ORDER BY "createdAt" LIMIT 1`)).rows[0];
+      const vendor = (
+        await db.query(`SELECT id FROM vendors ORDER BY "createdAt" LIMIT 1`)
+      ).rows[0];
       expect(vendor).toBeTruthy();
       const target = await freshCustomer();
       const role = await req('POST', '/admin/roles', owner, {
-        name: `backup-scoped-${Date.now()}`, permissions: ['admin.backup'],
+        name: `backup-scoped-${Date.now()}`,
+        permissions: ['admin.backup'],
       });
       expect([200, 201]).toContain(role.status);
-      const assign = await req('POST', `/admin/users/${target.id}/assign-role`, owner, {
-        customRoleId: role.body.id, scopeVendorId: vendor.id,
-      });
+      const assign = await req(
+        'POST',
+        `/admin/users/${target.id}/assign-role`,
+        owner,
+        {
+          customRoleId: role.body.id,
+          scopeVendorId: vendor.id,
+        },
+      );
       expect(assign.status).toBe(400);
-      expect((await req('GET', '/admin/backups', target.token)).status).toBe(403);
+      expect((await req('GET', '/admin/backups', target.token)).status).toBe(
+        403,
+      );
     } finally {
       await db.end();
     }
@@ -246,15 +304,21 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     });
     expect(dl.status).toBe(404);
     await dl.arrayBuffer();
-    expect((await req('DELETE', '/admin/backups/not-a-uuid', owner)).status).toBe(404);
+    expect(
+      (await req('DELETE', '/admin/backups/not-a-uuid', owner)).status,
+    ).toBe(404);
   });
 
   it('audit rows exist for created/downloaded/denied/grant/revoke', async () => {
     const { status, body } = await req(
-      'GET', '/admin/audit-log?q=backup&limit=200', owner);
+      'GET',
+      '/admin/audit-log?q=backup&limit=200',
+      owner,
+    );
     expect(status).toBe(200);
-    const rows = (Array.isArray(body) ? body : (body.rows ?? body.items ?? [])) as
-      Array<Record<string, unknown>>;
+    const rows = (
+      Array.isArray(body) ? body : (body.rows ?? body.items ?? [])
+    ) as Array<Record<string, unknown>>;
     const actions = rows.map((r) => String(r.action));
     expect(actions).toContain('backup.created');
     expect(actions).toContain('backup.download_started');

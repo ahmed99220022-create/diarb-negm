@@ -9,14 +9,27 @@ import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any; try { body = JSON.parse(txt); } catch { body = txt; }
+  let body: any;
+  try {
+    body = JSON.parse(txt);
+  } catch {
+    body = txt;
+  }
   return { status: res.status, body, txt };
 }
 let seq = Date.now() % 100000;
@@ -24,55 +37,116 @@ const freshPhone = () => `015${String(71000000 + ((seq += 337) % 20000000))}`;
 async function customer(name: string) {
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: lettersOnlyName(name),
+    phone,
+    password: 'TestPass2026!',
+    fullName: lettersOnlyName(name),
   });
   expect(r.status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: r.body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: r.body.code,
+  });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string, name: lettersOnlyName(name) };
+  return {
+    id: r.body.id as string,
+    phone,
+    token: v.body.token as string,
+    name: lettersOnlyName(name),
+  };
 }
 const enc = encodeURIComponent;
 
 describe('slice B finance report/ledger filters', () => {
-  let admin = ''; const cats: Record<string, string> = {};
-  let owner: any; let actA: any; let actB: any; let cust1: any; let cust2: any;
-  let coCourier: any; let coCourierId = ''; let company: any;
-  let freeCourier: any; let freeCourierId = '';
+  let admin = '';
+  const cats: Record<string, string> = {};
+  let owner: any;
+  let actA: any;
+  let actB: any;
+  let cust1: any;
+  let cust2: any;
+  let coCourier: any;
+  let coCourierId = '';
+  let company: any;
+  let freeCourier: any;
+  let freeCourierId = '';
   const tag = String(Date.now() % 100000);
 
   async function makeActivity(nameAr: string, slug: string, price: number) {
     const join = await req('POST', '/vendors', owner.token, {
-      nameAr, categoryId: cats[slug], phone: owner.phone,
-      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr,
+      categoryId: cats[slug],
+      phone: owner.phone,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
     const vendorId = join.body.id as string;
-    expect([200, 201]).toContain((await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status);
-    await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
+    expect([200, 201]).toContain(
+      (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
+    );
+    await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, {
+      days: 365,
+    });
     await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
-      paymentDetails: {}, enabledPaymentMethods: ['cash_on_delivery'],
+      paymentDetails: {},
+      enabledPaymentMethods: ['cash_on_delivery'],
     });
-    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
-      nameAr: `منتج ${nameAr}`, price, stock: 50, description: 'وصف', categoryId: cats[slug],
-    });
+    const prod = await req(
+      'POST',
+      `/vendors/${vendorId}/products`,
+      owner.token,
+      {
+        nameAr: `منتج ${nameAr}`,
+        price,
+        stock: 50,
+        description: 'وصف',
+        categoryId: cats[slug],
+      },
+    );
     expect([200, 201]).toContain(prod.status);
     return { vendorId, productId: prod.body.id as string, nameAr };
   }
   async function order(cust: any, act: any, deliveryType: string) {
     const o = await req('POST', '/orders', cust.token, {
-      vendorId: act.vendorId, items: [{ productId: act.productId, quantity: 1 }],
-      paymentMethod: 'cash_on_delivery', deliveryType, place: 'ديرب نجم',
+      vendorId: act.vendorId,
+      items: [{ productId: act.productId, quantity: 1 }],
+      paymentMethod: 'cash_on_delivery',
+      deliveryType,
+      place: 'ديرب نجم',
     });
-    if (![200, 201].includes(o.status)) throw new Error('order ' + o.status + ' ' + JSON.stringify(o.body));
+    if (![200, 201].includes(o.status))
+      throw new Error('order ' + o.status + ' ' + JSON.stringify(o.body));
     return o.body;
   }
-  async function assignCourier(orderId: string, courierId: string, courier: any) {
-    expect((await req('PATCH', `/orders/${orderId}/status`, owner.token, { status: 'confirmed', prepMinutes: 0 })).status).toBe(200);
+  async function assignCourier(
+    orderId: string,
+    courierId: string,
+    courier: any,
+  ) {
+    expect(
+      (
+        await req('PATCH', `/orders/${orderId}/status`, owner.token, {
+          status: 'confirmed',
+          prepMinutes: 0,
+        })
+      ).status,
+    ).toBe(200);
     const pool = await req('GET', '/deliveries/pool', admin);
     const task = (pool.body as any[]).find((d) => d.orderId === orderId);
     expect(task).toBeTruthy();
-    expect([200, 201]).toContain((await req('POST', `/deliveries/${task.id}/assign`, owner.token, { courierId })).status);
-    expect([200, 201]).toContain((await req('POST', `/deliveries/${task.id}/accept`, courier.token)).status);
+    expect([200, 201]).toContain(
+      (
+        await req('POST', `/deliveries/${task.id}/assign`, owner.token, {
+          courierId,
+        })
+      ).status,
+    );
+    expect([200, 201]).toContain(
+      (await req('POST', `/deliveries/${task.id}/accept`, courier.token))
+        .status,
+    );
   }
   const fin = async (qs: string, token = admin) => {
     const r = await req('GET', `/finance/report?${qs}`, token);
@@ -91,17 +165,21 @@ describe('slice B finance report/ledger filters', () => {
     expect(r.reconciliation.byVendor).toBe(r.lines.length);
     expect(r.reconciliation.byCustomer).toBe(r.lines.length);
     expect(r.reconciliation.bySection).toBe(r.lines.length);
-    const gross = Math.round(r.lines.reduce((a: number, l: any) => a + l.gross, 0) * 100) / 100;
+    const gross =
+      Math.round(r.lines.reduce((a: number, l: any) => a + l.gross, 0) * 100) /
+      100;
     expect(r.totals.gross).toBe(gross);
   };
 
   beforeAll(async () => {
     const login = await req('POST', '/auth/login', undefined, {
-      phone: '01000000000', password: process.env.OWNER_PASSWORD,
+      phone: '01000000000',
+      password: process.env.OWNER_PASSWORD,
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body) cats[c.slug] = c.id;
+    for (const c of (await req('GET', '/categories', admin)).body)
+      cats[c.slug] = c.id;
 
     owner = await customer(`تاجر عنوان التقارير ${tag}`);
     actA = await makeActivity(`مطعم عنوان التقارير ${tag}`, 'restaurants', 100);
@@ -110,45 +188,83 @@ describe('slice B finance report/ledger filters', () => {
     cust2 = await customer(`عميل عنوان اثنين ${tag}`);
 
     const co = await req('POST', '/admin/delivery-companies', admin, {
-      name: `شركة عنوان التقارير ${tag}`, revenueModel: 'commission', commissionPercent: 10,
+      name: `شركة عنوان التقارير ${tag}`,
+      revenueModel: 'commission',
+      commissionPercent: 10,
     });
     expect([200, 201]).toContain(co.status);
     company = co.body;
     coCourier = await customer(`مندوب شركة عنوان ${tag}`);
     const join1 = await req('POST', '/couriers/join-request', coCourier.token, {
-      detail: 'شركة', gpsAcknowledged: true, companyId: company.id,
+      detail: 'شركة',
+      gpsAcknowledged: true,
+      companyId: company.id,
     });
     expect([200, 201]).toContain(join1.status);
     coCourierId = join1.body.id;
-    expect([200, 201]).toContain((await req('PATCH', `/couriers/${coCourierId}/approve`, admin, {})).status);
-    await req('PATCH', '/couriers/me', coCourier.token, { vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'] });
-    await req('PATCH', '/couriers/me/availability', coCourier.token, { availability: 'available' });
+    expect([200, 201]).toContain(
+      (await req('PATCH', `/couriers/${coCourierId}/approve`, admin, {}))
+        .status,
+    );
+    await req('PATCH', '/couriers/me', coCourier.token, {
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+    });
+    await req('PATCH', '/couriers/me/availability', coCourier.token, {
+      availability: 'available',
+    });
 
     freeCourier = await customer(`مندوب حر عنوان ${tag}`);
-    const join2 = await req('POST', '/couriers/join-request', freeCourier.token, {
-      detail: 'حر', gpsAcknowledged: true, companyId: null,
-    });
+    const join2 = await req(
+      'POST',
+      '/couriers/join-request',
+      freeCourier.token,
+      {
+        detail: 'حر',
+        gpsAcknowledged: true,
+        companyId: null,
+      },
+    );
     expect([200, 201]).toContain(join2.status);
     freeCourierId = join2.body.id;
-    expect([200, 201]).toContain((await req('PATCH', `/couriers/${freeCourierId}/approve`, admin, {})).status);
-    await req('PATCH', '/couriers/me', freeCourier.token, { vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'] });
-    await req('PATCH', '/couriers/me/availability', freeCourier.token, { availability: 'available' });
+    expect([200, 201]).toContain(
+      (await req('PATCH', `/couriers/${freeCourierId}/approve`, admin, {}))
+        .status,
+    );
+    await req('PATCH', '/couriers/me', freeCourier.token, {
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+    });
+    await req('PATCH', '/couriers/me/availability', freeCourier.token, {
+      availability: 'available',
+    });
 
     // cust1 pickup on A (no courier); cust2 delivery on B via company
     // courier; cust2 delivery on A via freelance courier; cust1 order
     // on B then cancelled.
     const o1 = await order(cust1, actA, 'pickup');
     for (const st of ['confirmed', 'delivered']) {
-      expect((await req('PATCH', `/orders/${o1.id}/status`, owner.token, { status: st })).status).toBe(200);
+      expect(
+        (
+          await req('PATCH', `/orders/${o1.id}/status`, owner.token, {
+            status: st,
+          })
+        ).status,
+      ).toBe(200);
     }
     const o2 = await order(cust2, actB, 'delivery');
     await assignCourier(o2.id, coCourierId, coCourier);
     const o3 = await order(cust2, actA, 'delivery');
     await assignCourier(o3.id, freeCourierId, freeCourier);
     const o4 = await order(cust1, actB, 'pickup');
-    expect((await req('PATCH', `/orders/${o4.id}/status`, owner.token, { status: 'cancelled' })).status).toBe(200);
+    expect(
+      (
+        await req('PATCH', `/orders/${o4.id}/status`, owner.token, {
+          status: 'cancelled',
+        })
+      ).status,
+    ).toBe(200);
   });
-
 
   it('vendorName spans both activities; activity/customer narrow exactly', async () => {
     const both = await fin(`vendorName=${enc(owner.name)}`);
@@ -161,7 +277,9 @@ describe('slice B finance report/ledger filters', () => {
     expect(onlyB.lines).toHaveLength(2);
     expect(onlyB.byVendor).toHaveLength(1);
     expect(onlyB.byVendor[0].id).toBe(actB.vendorId);
-    const c1 = await fin(`customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`);
+    const c1 = await fin(
+      `customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`,
+    );
     reconciles(c1);
     expect(c1.lines).toHaveLength(2);
     expect(c1.lines.every((l: any) => l.customerId === cust1.id)).toBe(true);
@@ -185,30 +303,52 @@ describe('slice B finance report/ledger filters', () => {
       reconciles(r);
       expect(r.lines).toHaveLength(n);
     }
-    const allDay = await fin(`vendorName=${enc(owner.name)}&timeFrom=00:00&timeTo=23:59`);
+    const allDay = await fin(
+      `vendorName=${enc(owner.name)}&timeFrom=00:00&timeTo=23:59`,
+    );
     reconciles(allDay);
     expect(allDay.lines).toHaveLength(4);
-    expect((await req('GET', '/finance/report?timeFrom=25:00', admin)).status).toBe(400);
-    expect((await req('GET', '/finance/ledger?timeTo=9am', admin)).status).toBe(400);
-    expect((await req('GET', '/finance/report?timeFrom=18:00&timeTo=09:00', admin)).status).toBe(400);
+    expect(
+      (await req('GET', '/finance/report?timeFrom=25:00', admin)).status,
+    ).toBe(400);
+    expect((await req('GET', '/finance/ledger?timeTo=9am', admin)).status).toBe(
+      400,
+    );
+    expect(
+      (await req('GET', '/finance/report?timeFrom=18:00&timeTo=09:00', admin))
+        .status,
+    ).toBe(400);
   });
 
   it('ledger + exports use the same intersection', async () => {
-    const mine = await ledger(`customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`);
+    const mine = await ledger(
+      `customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`,
+    );
     expect(mine.total).toBe(mine.items.length);
     expect(mine.items.length).toBeGreaterThanOrEqual(1);
     expect(mine.items.every((r: any) => r.customerId === cust1.id)).toBe(true);
-    const other = await ledger(`customerName=${enc(cust2.name)}&vendorName=${enc(owner.name)}`);
+    const other = await ledger(
+      `customerName=${enc(cust2.name)}&vendorName=${enc(owner.name)}`,
+    );
     expect(other.total).toBe(0);
-    const csv = await req('GET',
-      `/finance/export/ledger.csv?customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`, admin);
+    const csv = await req(
+      'GET',
+      `/finance/export/ledger.csv?customerName=${enc(cust1.name)}&vendorName=${enc(owner.name)}`,
+      admin,
+    );
     expect(csv.status).toBe(200);
-    const csvNone = await req('GET',
-      `/finance/export/ledger.csv?customerName=${enc('عميل لا يوجد أبدًا')}`, admin);
+    const csvNone = await req(
+      'GET',
+      `/finance/export/ledger.csv?customerName=${enc('عميل لا يوجد أبدًا')}`,
+      admin,
+    );
     expect(csvNone.status).toBe(200);
     expect(csv.txt.length).toBeGreaterThan(csvNone.txt.length);
-    const repCsv = await req('GET',
-      `/finance/export/report.csv?activity=${enc(actB.nameAr)}`, admin);
+    const repCsv = await req(
+      'GET',
+      `/finance/export/report.csv?activity=${enc(actB.nameAr)}`,
+      admin,
+    );
     expect(repCsv.status).toBe(200);
     expect(repCsv.txt).toContain(actB.nameAr);
   });

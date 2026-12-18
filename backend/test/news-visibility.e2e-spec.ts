@@ -19,7 +19,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -34,7 +39,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -48,11 +54,16 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'أخبار اختبار عام موحد', // four-part name required (R35 D-69)
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'أخبار اختبار عام موحد', // four-part name required (R35 D-69)
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { phone, token: v.body.token as string };
@@ -75,9 +86,15 @@ describe('audit-exec GAP-1 — GET /news gated on news_visible', () => {
       : null;
     origVisible = row ? !!(row.value as any)?.visible : false;
     // Start hidden, whatever the shared DB held.
-    await req('POST', '/admin/config', admin, { key: 'news_visible', value: { visible: false } });
+    await req('POST', '/admin/config', admin, {
+      key: 'news_visible',
+      value: { visible: false },
+    });
     const { status, body } = await req('POST', '/news', admin, {
-      title: 'خبر اختبار بوابة الأخبار', body: 'نص خبر الاختبار', source: 'إدارة المنصة', cat: 'عام',
+      title: 'خبر اختبار بوابة الأخبار',
+      body: 'نص خبر الاختبار',
+      source: 'إدارة المنصة',
+      cat: 'عام',
     });
     expect([200, 201]).toContain(status);
     newsId = body.id as string;
@@ -86,7 +103,8 @@ describe('audit-exec GAP-1 — GET /news gated on news_visible', () => {
   afterAll(async () => {
     if (newsId) await req('DELETE', `/news/${newsId}`, admin);
     await req('POST', '/admin/config', admin, {
-      key: 'news_visible', value: { visible: origVisible === true },
+      key: 'news_visible',
+      value: { visible: origVisible === true },
     });
   });
 
@@ -108,12 +126,18 @@ describe('audit-exec GAP-1 — GET /news gated on news_visible', () => {
   });
 
   it('owner enables news_visible -> guest GET /news sees the item; disable -> [] again', async () => {
-    const on = await req('POST', '/admin/config', admin, { key: 'news_visible', value: { visible: true } });
+    const on = await req('POST', '/admin/config', admin, {
+      key: 'news_visible',
+      value: { visible: true },
+    });
     expect([200, 201]).toContain(on.status);
     const pub = await get('/news');
     expect(pub.status).toBe(200);
     expect((pub.body as any[]).some((n) => n.id === newsId)).toBe(true);
-    const off = await req('POST', '/admin/config', admin, { key: 'news_visible', value: { visible: false } });
+    const off = await req('POST', '/admin/config', admin, {
+      key: 'news_visible',
+      value: { visible: false },
+    });
     expect([200, 201]).toContain(off.status);
     const pub2 = await get('/news');
     expect(pub2.status).toBe(200);

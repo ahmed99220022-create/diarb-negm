@@ -26,7 +26,12 @@ async function get(path: string, token?: string) {
   return { status: res.status, body, headers: res.headers };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -41,7 +46,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
@@ -55,19 +61,27 @@ let phoneSeq = 0;
 async function freshUser() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان edge test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'F ثلاثة اثنان edge test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { id: body.id as string, phone, token: v.body.token as string };
 }
 
 async function login(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'TestPass2026!' });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: 'TestPass2026!',
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
@@ -94,29 +108,53 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     // Fresh vendor (never suspended — unlike the seed vendors on day 8+).
     const owner = await freshUser();
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr: uniqName('مطعم اختبار الحافة'), categoryId: restCat.id, city: 'ديرب نجم',
-      area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: uniqName('مطعم اختبار الحافة'),
+      categoryId: restCat.id,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
     vendorId = body.id as string;
     const appr = await req('POST', `/vendors/${vendorId}/approve`, admin, {
-      ownerId: owner.id, revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+      ownerId: owner.id,
+      revenueModel: 'commission',
+      commissionPercent: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(appr.status);
     vendorOwnerToken = await login(owner.phone);
-    await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, vendorOwnerToken, {});
-    const prod = await req('POST', `/vendors/${vendorId}/products`, vendorOwnerToken, { description: 'وصف منتج اختبار',
-      nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price: 100, stock: 100000,
-    });
+    await req(
+      'POST',
+      `/subscriptions/vendor/${vendorId}/agree-terms`,
+      vendorOwnerToken,
+      {},
+    );
+    const prod = await req(
+      'POST',
+      `/vendors/${vendorId}/products`,
+      vendorOwnerToken,
+      {
+        description: 'وصف منتج اختبار',
+        nameAr: uniqName('منتج اختبار'),
+        categoryId: restCat.id,
+        price: 100,
+        stock: 100000,
+      },
+    );
     expect([200, 201]).toContain(prod.status);
     productId = prod.body.id as string;
   });
 
   async function postOrder(groupId?: string) {
     return req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
       ...(groupId ? { deliveryGroupId: groupId } : {}),
     });
   }
@@ -158,7 +196,12 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     const groupId = `dg-f32-${Date.now()}-c${nameSeq++}`;
     const first = await postOrder(groupId);
     expect([200, 201]).toContain(first.status);
-    const cancel = await req('POST', `/orders/${first.body.id}/cancel`, customer.token, { reason: 'F32 re-order probe' });
+    const cancel = await req(
+      'POST',
+      `/orders/${first.body.id}/cancel`,
+      customer.token,
+      { reason: 'F32 re-order probe' },
+    );
     expect([200, 201]).toContain(cancel.status);
     const before = await ownerOrderCount();
     const again = await postOrder(groupId);
@@ -203,18 +246,23 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     // load (bcrypt per attempt); the guard counts per IP either way.
     let saw429 = false;
     let retryAfter: string | null = null;
-    const phones = Array.from({ length: 310 }, (_, i) => `015${String(90000000 + i)}`);
+    const phones = Array.from(
+      { length: 310 },
+      (_, i) => `015${String(90000000 + i)}`,
+    );
     outer: for (let b = 0; b < phones.length; b += 10) {
       const batch = phones.slice(b, b + 10);
-      const results = await Promise.all(batch.map(async (phone) => {
-        const res = await fetch(BASE + '/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone, password: 'WrongPass2026!' }),
-        });
-        await res.text().catch(() => '');
-        return res;
-      }));
+      const results = await Promise.all(
+        batch.map(async (phone) => {
+          const res = await fetch(BASE + '/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone, password: 'WrongPass2026!' }),
+          });
+          await res.text().catch(() => '');
+          return res;
+        }),
+      );
       for (const res of results) {
         if (res.status === 429) {
           saw429 = true;
