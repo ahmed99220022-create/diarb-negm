@@ -51,15 +51,18 @@ const fs = require('fs');
 const path = require('path');
 
 const BACKEND_DIR = path.join(__dirname, '..');
-const EXAMPLE_PATH = path.join(BACKEND_DIR, '.env.example');
 
 const ALLOWLIST = new Map([
-  ['WIPE_TEST_PAUSE_IN_SEED_AFTER',
-    'test-only failure injection (reset.module.ts); forbidden in production'],
+  [
+    'WIPE_TEST_PAUSE_IN_SEED_AFTER',
+    'test-only failure injection (reset.module.ts); forbidden in production',
+  ],
 ]);
 const ALLOWLIST_PATTERNS = [
-  [/^WIPE_TEST_PAUSE_[A-Z_]+_MS$/,
-    'test-only failure injection (reset.module.ts); forbidden in production'],
+  [
+    /^WIPE_TEST_PAUSE_[A-Z_]+_MS$/,
+    'test-only failure injection (reset.module.ts); forbidden in production',
+  ],
 ];
 
 function isAllowlisted(name) {
@@ -104,8 +107,10 @@ const PATTERNS = [
 /** Named arrays enumerating env names: parse the literals between
  *  the array's brackets. */
 const NAMED_ARRAYS = [
-  'RAILWAY_MARKERS', 'RENDER_MARKERS',
-  'OFFSITE_REQUIRED_VARS', 'ENV_VAR_NAMES_EXPECTED',
+  'RAILWAY_MARKERS',
+  'RENDER_MARKERS',
+  'OFFSITE_REQUIRED_VARS',
+  'ENV_VAR_NAMES_EXPECTED',
 ];
 
 function collectFromSource(src, file, into) {
@@ -133,11 +138,14 @@ function collectFromSource(src, file, into) {
   // prod-env.ts literal tuples/arrays: ['GLOBAL_RATE_LIMIT_IP', MAX],
   // for (const sub of ['SCALE_CACHE_ENABLED', ...]), gmail/supa sets.
   if (file.endsWith(path.join('src', 'prod-env.ts'))) {
-    for (const m of clean.matchAll(new RegExp(`\\[\\s*['"](${NAME})['"]`, 'g'))) {
+    for (const m of clean.matchAll(
+      new RegExp(`\\[\\s*['"](${NAME})['"]`, 'g'),
+    )) {
       add(m[1]);
     }
     for (const m of clean.matchAll(
-      /(?:const (?:gmail|supa|parts) = \[)([^\]]*)\]/g)) {
+      /(?:const (?:gmail|supa|parts) = \[)([^\]]*)\]/g,
+    )) {
       for (const n of m[1].matchAll(new RegExp(`['"](${NAME})['"]`, 'g'))) {
         add(n[1]);
       }
@@ -149,7 +157,9 @@ function collectFromSource(src, file, into) {
     }
   }
   // Dynamic test-pause keys: process.env[`WIPE_TEST_PAUSE_${phase}_MS`]
-  for (const m of clean.matchAll(/process\.env\[`([A-Z_]+)\$\{[^}]+\}([A-Z_]*)`\]/g)) {
+  for (const m of clean.matchAll(
+    /process\.env\[`([A-Z_]+)\$\{[^}]+\}([A-Z_]*)`\]/g,
+  )) {
     add(`${m[1]}<PHASE>${m[2]}`);
   }
 }
@@ -157,10 +167,12 @@ function collectFromSource(src, file, into) {
 function collectEnvVars(backendDir = BACKEND_DIR) {
   const into = new Map();
   const files = [
-    ...walk(path.join(backendDir, 'src'), ['.ts'])
-      .filter((f) => !f.endsWith('.spec.ts')),
-    ...walk(path.join(backendDir, 'tools'), ['.js'])
-      .filter((f) => path.basename(f) !== 'env-example-drift.js'),
+    ...walk(path.join(backendDir, 'src'), ['.ts']).filter(
+      (f) => !f.endsWith('.spec.ts'),
+    ),
+    ...walk(path.join(backendDir, 'tools'), ['.js']).filter(
+      (f) => path.basename(f) !== 'env-example-drift.js',
+    ),
   ];
   for (const f of files) {
     collectFromSource(
@@ -191,7 +203,8 @@ function parseExample(text) {
 function check(backendDir = BACKEND_DIR) {
   const read = collectEnvVars(backendDir);
   const { documented, duplicates } = parseExample(
-    fs.readFileSync(path.join(backendDir, '.env.example'), 'utf8'));
+    fs.readFileSync(path.join(backendDir, '.env.example'), 'utf8'),
+  );
   const missing = [];
   const allowlisted = [];
   for (const [name, files] of [...read.entries()].sort()) {
@@ -212,8 +225,7 @@ function check(backendDir = BACKEND_DIR) {
     extra,
     duplicates,
     allowlisted: allowlisted.sort(),
-    ok: missing.length === 0 && extra.length === 0
-      && duplicates.length === 0,
+    ok: missing.length === 0 && extra.length === 0 && duplicates.length === 0,
   };
 }
 
@@ -230,10 +242,13 @@ if (require.main === module) {
   } else {
     console.log(
       `env vars read in backend code: ${result.readCount}; ` +
-      `documented in backend/.env.example: ${result.documentedCount}; ` +
-      `allowlisted (test-only): ${result.allowlisted.join(', ') || 'none'}`);
+        `documented in backend/.env.example: ${result.documentedCount}; ` +
+        `allowlisted (test-only): ${result.allowlisted.join(', ') || 'none'}`,
+    );
     for (const { name, files } of result.missing) {
-      console.log(`MISSING from .env.example: ${name}  (read in ${files.join(', ')})`);
+      console.log(
+        `MISSING from .env.example: ${name}  (read in ${files.join(', ')})`,
+      );
     }
     for (const name of result.extra) {
       console.log(`EXTRA in .env.example (no scanned code reads it): ${name}`);
@@ -241,12 +256,18 @@ if (require.main === module) {
     for (const name of result.duplicates) {
       console.log(`DUPLICATE in .env.example: ${name}`);
     }
-    console.log(result.ok ? 'PASS: no .env.example drift' : 'FAIL: .env.example drift');
+    console.log(
+      result.ok ? 'PASS: no .env.example drift' : 'FAIL: .env.example drift',
+    );
   }
   process.exit(result.ok ? 0 : 1);
 }
 
 module.exports = {
-  collectEnvVars, collectFromSource, parseExample, check,
-  isAllowlisted, ALLOWLIST,
+  collectEnvVars,
+  collectFromSource,
+  parseExample,
+  check,
+  isAllowlisted,
+  ALLOWLIST,
 };

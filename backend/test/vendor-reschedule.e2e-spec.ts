@@ -1,3 +1,48 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  DateTimeFormat: string;
+  body: ApiBody;
+  bodyAr: string;
+  bookingId: string;
+  bookingNumber: string;
+  closedFrom: boolean;
+  closedReason: string;
+  closedUntil: boolean;
+  count: number;
+  customerName: string;
+  data: ApiBody;
+  date: string;
+  id: string;
+  items: ApiBody[];
+  kind: string;
+  kindAr: string;
+  length: number;
+  message: string;
+  nameAr: string;
+  requestNumber: string;
+  resourceId: string;
+  rows: ApiBody[];
+  startTime: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  totalPrice: number;
+  type: string;
+  value: string;
+  vendorClosed: boolean;
+  vendorClosedMessageAr: number;
+  vendorId: string;
+  vendorWorkingHours: ApiBody;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09).
 //
 // Tests the REAL built API over HTTP (http://localhost:3000 by
@@ -39,11 +84,16 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -52,7 +102,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -63,10 +113,13 @@ function seedPassword(): string {
 }
 
 async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -78,7 +131,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function datePlus(days: number): string {
@@ -90,7 +143,10 @@ function datePlus(days: number): string {
   // 400≠201 في النافذة دي بس. D0/D1 المستقبلية نفس المشكلة نظريًا
   // فكل التواريخ هنا قاهرة.
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).formatToParts(new Date(Date.now() + days * 86400000));
   const get = (t: string) => parts.find((p) => p.type === t)!.value;
   return `${get('year')}-${get('month')}-${get('day')}`;
@@ -99,11 +155,26 @@ function yesterday(): string {
   return datePlus(-1);
 }
 
-
 // R4-D445..D450: نص الإشعار يعرض التاريخ بالعربي («10 فبراير 2027»)
 // لا ISO خامًا — التوقع بنفس الصيغة لا أضعف.
-const MONTHS_AR_T = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
-const dateArT = (iso: string) => { const [y, m, d] = iso.split('-'); return `${Number(d)} ${MONTHS_AR_T[Number(m) - 1]} ${y}`; };
+const MONTHS_AR_T = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'مايو',
+  'يونيو',
+  'يوليو',
+  'أغسطس',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+];
+const dateArT = (iso: string) => {
+  const [y, m, d] = iso.split('-');
+  return `${Number(d)} ${MONTHS_AR_T[Number(m) - 1]} ${y}`;
+};
 
 describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
   const D0 = datePlus(60); // closure day
@@ -113,21 +184,29 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
   let fieldOwner: string;
   let restOwner: string;
   let admin: string;
-  let field: any;
+  let field: ApiBody;
   let fieldVendorId: string;
   let restVendorId: string;
   let restProductId: string;
-  let b1: any; let b2: any; let b3: any; let b4: any; let vr1: any;
+  let b1: ApiBody;
+  let b2: ApiBody;
+  let b3: ApiBody;
+  let b4: ApiBody;
+  let vr1: ApiBody;
   const createdBookingIds: string[] = [];
 
   async function book(date: string, startTime: string) {
     const { status, body } = await req('POST', '/bookings', customer, {
-      resourceId: field.id, date, startTime, hoursCount: 1, paymentMethod: 'vodafone_cash',
+      resourceId: field.id,
+      date,
+      startTime,
+      hoursCount: 1,
+      paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
-    createdBookingIds.push(body.id as string);
-    return body as any;
+    createdBookingIds.push(body.id);
+    return body;
   }
 
   beforeAll(async () => {
@@ -137,39 +216,65 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     admin = await ownerToken();
     const resources = await get('/resources?type=field', customer);
     expect(resources.status).toBe(200);
-    field = (resources.body as any[]).find((x: any) => x.nameAr === 'ملعب النجوم الخماسي');
+    field = must(
+      (resources.body as unknown as ApiBody[]).find(
+        (x: ApiBody) => x.nameAr === 'ملعب النجوم الخماسي',
+      ),
+      'field',
+    );
     expect(field).toBeTruthy();
-    fieldVendorId = field.vendorId as string;
+    fieldVendorId = field.vendorId;
     const vendors = await get('/vendors', customer);
     expect(vendors.status).toBe(200);
-    const rest = (vendors.body as any[]).find((v: any) => (v.nameAr as string).includes('الشيف'));
+    const rest = must(
+      (vendors.body as unknown as ApiBody[]).find((v: ApiBody) =>
+        v.nameAr.includes('الشيف'),
+      ),
+      'rest',
+    );
     expect(rest).toBeTruthy();
-    restVendorId = rest.id as string;
+    restVendorId = rest.id;
     const prods = await get(`/products?vendorId=${restVendorId}`, customer);
     expect(prods.status).toBe(200);
-    const dish = (prods.body as any[]).find((p: any) => (p.nameAr as string).includes('فراخ'));
+    const dish = must(
+      (prods.body as unknown as ApiBody[]).find((p: ApiBody) =>
+        p.nameAr.includes('فراخ'),
+      ),
+      'dish',
+    );
     expect(dish).toBeTruthy();
-    restProductId = dish.id as string;
+    restProductId = dish.id;
     // Vendor working hours 08:00–23:00 every day — the reschedule
     // target slots (10:00/12:00/14:00/15:00) are inside, 07:00 is not.
     const wh = await req('PATCH', `/vendors/${fieldVendorId}`, fieldOwner, {
-      workingDays: [0, 1, 2, 3, 4, 5, 6], workingHours: { from: '08:00', to: '23:00' },
+      workingDays: [0, 1, 2, 3, 4, 5, 6],
+      workingHours: { from: '08:00', to: '23:00' },
     });
     expect(wh.status).toBe(200);
     // Viewing hours on the field vendor so a viewing request can be
     // created for the affected-list check (09:00–18:00, hourly).
-    const vh = await req('PATCH', `/vendors/${fieldVendorId}/viewing-hours`, fieldOwner, {
-      fromTime: '09:00', toTime: '18:00', days: [0, 1, 2, 3, 4, 5, 6], slotMinutes: 60,
-    });
+    const vh = await req(
+      'PATCH',
+      `/vendors/${fieldVendorId}/viewing-hours`,
+      fieldOwner,
+      {
+        fromTime: '09:00',
+        toTime: '18:00',
+        days: [0, 1, 2, 3, 4, 5, 6],
+        slotMinutes: 60,
+      },
+    );
     expect([200, 201]).toContain(vh.status);
     b1 = await book(D0, '10:00');
     b2 = await book(D0, '12:00');
     b3 = await book(D0, '14:00');
     const vr = await req('POST', '/viewing-requests', customer, {
-      vendorId: fieldVendorId, date: D0, startTime: '10:00',
+      vendorId: fieldVendorId,
+      date: D0,
+      startTime: '10:00',
     });
     expect(vr.status).toBe(201);
-    vr1 = vr.body as any;
+    vr1 = vr.body;
   });
 
   afterAll(async () => {
@@ -177,132 +282,255 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       await req('POST', `/bookings/${id}/cancel`, customer, {});
     }
     if (vr1?.id) {
-      await req('PATCH', `/viewing-requests/${vr1.id}/status`, admin, { status: 'cancelled' });
+      await req('PATCH', `/viewing-requests/${vr1.id}/status`, admin, {
+        status: 'cancelled',
+      });
     }
     // Restore the field vendor's hours/closure to the seed state.
     await req('PATCH', `/vendors/${fieldVendorId}`, fieldOwner, {
-      workingDays: null, workingHours: null,
-      closedFrom: null, closedUntil: null, closedReason: null,
+      workingDays: null,
+      workingHours: null,
+      closedFrom: null,
+      closedUntil: null,
+      closedReason: null,
     });
     await req('POST', `/vendors/${restVendorId}/emergency-closure`, restOwner, {
-      closedFrom: null, closedUntil: null, closedReason: null,
+      closedFrom: null,
+      closedUntil: null,
+      closedReason: null,
     });
   });
 
   it('affected list shows the 3 bookings + viewing; customer is 403', async () => {
-    const list = await get(`/bookings/affected?vendorId=${fieldVendorId}&from=${D0}&to=${D0}`, fieldOwner);
+    const list = await get(
+      `/bookings/affected?vendorId=${fieldVendorId}&from=${D0}&to=${D0}`,
+      fieldOwner,
+    );
     expect(list.status).toBe(200);
-    const items = (list.body as any).items as any[];
-    expect((list.body as any).count).toBe(4);
-    expect(items.filter((x) => x.kind === 'booking').map((x) => x.bookingNumber).sort())
-      .toEqual([b1.bookingNumber, b2.bookingNumber, b3.bookingNumber].sort());
-    expect(items.filter((x) => x.kind === 'booking').every((x) => x.kindAr === 'ملعب')).toBe(true);
-    expect(items.filter((x) => x.kind === 'booking').every((x) => x.customerName)).toBe(true);
-    const viewing = items.find((x) => x.kind === 'viewing');
+    const items = list.body.items;
+    expect(list.body.count).toBe(4);
+    expect(
+      items
+        .filter((x) => x.kind === 'booking')
+        .map((x) => x.bookingNumber)
+        .sort(),
+    ).toEqual([b1.bookingNumber, b2.bookingNumber, b3.bookingNumber].sort());
+    expect(
+      items
+        .filter((x) => x.kind === 'booking')
+        .every((x) => x.kindAr === 'ملعب'),
+    ).toBe(true);
+    expect(
+      items.filter((x) => x.kind === 'booking').every((x) => x.customerName),
+    ).toBe(true);
+    const viewing = must(
+      items.find((x) => x.kind === 'viewing'),
+      'viewing',
+    );
     expect(viewing).toBeTruthy();
     expect(viewing.requestNumber).toBe(vr1.requestNumber);
     expect(viewing.kindAr).toBe('معاينة');
-    const denied = await get(`/bookings/affected?vendorId=${fieldVendorId}&from=${D0}&to=${D0}`, customer);
+    const denied = await get(
+      `/bookings/affected?vendorId=${fieldVendorId}&from=${D0}&to=${D0}`,
+      customer,
+    );
     expect(denied.status).toBe(403);
   });
 
   it('emergency closure: half-range 400, non-owner 403, set + audit', async () => {
-    const half = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, fieldOwner, {
-      closedFrom: D0,
-    });
+    const half = await req(
+      'POST',
+      `/vendors/${fieldVendorId}/emergency-closure`,
+      fieldOwner,
+      {
+        closedFrom: D0,
+      },
+    );
     expect(half.status).toBe(400);
-    const denied = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, customer, {
-      closedFrom: D0, closedUntil: D0, closedReason: 'ظرف طارئ',
-    });
+    const denied = await req(
+      'POST',
+      `/vendors/${fieldVendorId}/emergency-closure`,
+      customer,
+      {
+        closedFrom: D0,
+        closedUntil: D0,
+        closedReason: 'ظرف طارئ',
+      },
+    );
     expect(denied.status).toBe(403);
-    const set = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, fieldOwner, {
-      closedFrom: D0, closedUntil: D0, closedReason: 'ظرف طارئ',
-    });
+    const set = await req(
+      'POST',
+      `/vendors/${fieldVendorId}/emergency-closure`,
+      fieldOwner,
+      {
+        closedFrom: D0,
+        closedUntil: D0,
+        closedReason: 'ظرف طارئ',
+      },
+    );
     expect([200, 201]).toContain(set.status);
-    expect((set.body as any).closedFrom).toBe(D0);
-    expect((set.body as any).closedUntil).toBe(D0);
-    expect((set.body as any).closedReason).toBe('ظرف طارئ');
-    const audit = await get('/admin/audit-log?action=vendor.emergency_closure_set&limit=50', admin);
+    expect(set.body.closedFrom).toBe(D0);
+    expect(set.body.closedUntil).toBe(D0);
+    expect(set.body.closedReason).toBe('ظرف طارئ');
+    const audit = await get(
+      '/admin/audit-log?action=vendor.emergency_closure_set&limit=50',
+      admin,
+    );
     expect(audit.status).toBe(200);
-    const rows = (audit.body as any).rows ?? audit.body;
-    expect((rows as any[]).some((r: any) => r.resourceId === fieldVendorId)).toBe(true);
+    const rows = audit.body.rows ?? audit.body;
+    expect(rows.some((r: ApiBody) => r.resourceId === fieldVendorId)).toBe(
+      true,
+    );
   });
 
   it('closed times are not bookable: booking 400, availability vendorClosed', async () => {
     const blocked = await req('POST', '/bookings', customer, {
-      resourceId: field.id, date: D0, startTime: '16:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+      resourceId: field.id,
+      date: D0,
+      startTime: '16:00',
+      hoursCount: 1,
+      paymentMethod: 'vodafone_cash',
     });
     expect(blocked.status).toBe(400);
-    const av = await get(`/resources/${field.id}/availability?date=${D0}`, customer);
+    const av = await get(
+      `/resources/${field.id}/availability?date=${D0}`,
+      customer,
+    );
     expect(av.status).toBe(200);
-    expect((av.body as any).vendorClosed).toBe(true);
-    expect(typeof (av.body as any).vendorClosedMessageAr).toBe('string');
-    expect((av.body as any).vendorWorkingHours).toEqual({ from: '08:00', to: '23:00' });
-    const avOpen = await get(`/resources/${field.id}/availability?date=${D1}`, customer);
+    expect(av.body.vendorClosed).toBe(true);
+    expect(typeof av.body.vendorClosedMessageAr).toBe('string');
+    expect(av.body.vendorWorkingHours).toEqual({
+      from: '08:00',
+      to: '23:00',
+    });
+    const avOpen = await get(
+      `/resources/${field.id}/availability?date=${D1}`,
+      customer,
+    );
     expect(avOpen.status).toBe(200);
-    expect((avOpen.body as any).vendorClosed).toBe(false);
+    expect(avOpen.body.vendorClosed).toBe(false);
   });
 
   it('closed vendor takes no orders: 201 before, 400 while closed today, cleared after', async () => {
     const ok = await req('POST', '/orders', customer, {
-      vendorId: restVendorId, items: [{ productId: restProductId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: restVendorId,
+      items: [{ productId: restProductId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(ok.status);
-    const set = await req('POST', `/vendors/${restVendorId}/emergency-closure`, restOwner, {
-      closedFrom: TODAY, closedUntil: TODAY, closedReason: 'إجازة طارئة',
-    });
+    const set = await req(
+      'POST',
+      `/vendors/${restVendorId}/emergency-closure`,
+      restOwner,
+      {
+        closedFrom: TODAY,
+        closedUntil: TODAY,
+        closedReason: 'إجازة طارئة',
+      },
+    );
     expect([200, 201]).toContain(set.status);
     const blocked = await req('POST', '/orders', customer, {
-      vendorId: restVendorId, items: [{ productId: restProductId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      vendorId: restVendorId,
+      items: [{ productId: restProductId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'cash_on_delivery',
+      place: 'ديرب نجم',
     });
     expect(blocked.status).toBe(400);
-    expect(String((blocked.body as any).message ?? '')).toContain('مغلق');
-    const cleared = await req('POST', `/vendors/${restVendorId}/emergency-closure`, restOwner, {
-      closedFrom: null, closedUntil: null, closedReason: null,
-    });
+    expect(String(blocked.body.message ?? '')).toContain('مغلق');
+    const cleared = await req(
+      'POST',
+      `/vendors/${restVendorId}/emergency-closure`,
+      restOwner,
+      {
+        closedFrom: null,
+        closedUntil: null,
+        closedReason: null,
+      },
+    );
     expect([200, 201]).toContain(cleared.status);
-    expect((cleared.body as any).closedFrom).toBeNull();
+    expect(cleared.body.closedFrom).toBeNull();
   });
 
   it('single reschedule moves the booking, price unchanged, customer notified, audit recorded', async () => {
-    const moved = await req('POST', `/bookings/${b1.id}/reschedule`, fieldOwner, {
-      date: D1, startTime: '10:00',
-    });
+    const moved = await req(
+      'POST',
+      `/bookings/${b1.id}/reschedule`,
+      fieldOwner,
+      {
+        date: D1,
+        startTime: '10:00',
+      },
+    );
     expect([200, 201]).toContain(moved.status);
-    expect((moved.body as any).date).toBe(D1);
-    expect((moved.body as any).startTime).toBe('10:00');
-    expect(Number((moved.body as any).totalPrice)).toBe(150);
-    expect(Number((moved.body as any).totalPrice)).toBe(Number(b1.totalPrice));
+    expect(moved.body.date).toBe(D1);
+    expect(moved.body.startTime).toBe('10:00');
+    expect(Number(moved.body.totalPrice)).toBe(150);
+    expect(Number(moved.body.totalPrice)).toBe(Number(b1.totalPrice));
     const bell = await get('/notifications?limit=100', customer);
     expect(bell.status).toBe(200);
-    const note = ((bell.body as any[])).find((n: any) => n.data?.bookingId === b1.id && n.titleAr === 'تم تغيير موعد حجزك');
+    const note = must(
+      (bell.body as unknown as ApiBody[]).find(
+        (n: ApiBody) =>
+          n.data?.bookingId === b1.id && n.titleAr === 'تم تغيير موعد حجزك',
+      ),
+      'note',
+    );
     expect(note).toBeTruthy();
     expect(note.bodyAr).toContain(dateArT(D1));
     expect(note.bodyAr).toContain(dateArT(D0));
     expect(note.bodyAr).toContain(b1.bookingNumber);
-    const audit = await get('/admin/audit-log?action=booking.rescheduled&limit=50', admin);
+    const audit = await get(
+      '/admin/audit-log?action=booking.rescheduled&limit=50',
+      admin,
+    );
     expect(audit.status).toBe(200);
-    const rows = (audit.body as any).rows ?? audit.body;
-    expect((rows as any[]).some((r: any) => r.resourceId === b1.id)).toBe(true);
+    const rows = audit.body.rows ?? audit.body;
+    expect(rows.some((r: ApiBody) => r.resourceId === b1.id)).toBe(true);
   });
 
   it('reschedule guards: 409 double-booking, 400 vacation / outside hours / past, 403 customer', async () => {
-    const clash = await req('POST', `/bookings/${b2.id}/reschedule`, fieldOwner, { date: D1, startTime: '10:00' });
+    const clash = await req(
+      'POST',
+      `/bookings/${b2.id}/reschedule`,
+      fieldOwner,
+      { date: D1, startTime: '10:00' },
+    );
     expect(clash.status).toBe(409);
-    const vacation = await req('POST', `/bookings/${b2.id}/reschedule`, fieldOwner, { date: D0, startTime: '10:00' });
+    const vacation = await req(
+      'POST',
+      `/bookings/${b2.id}/reschedule`,
+      fieldOwner,
+      { date: D0, startTime: '10:00' },
+    );
     expect(vacation.status).toBe(400);
-    const outside = await req('POST', `/bookings/${b2.id}/reschedule`, fieldOwner, { date: D1, startTime: '07:00' });
+    const outside = await req(
+      'POST',
+      `/bookings/${b2.id}/reschedule`,
+      fieldOwner,
+      { date: D1, startTime: '07:00' },
+    );
     expect(outside.status).toBe(400);
-    const past = await req('POST', `/bookings/${b2.id}/reschedule`, fieldOwner, { date: yesterday(), startTime: '10:00' });
+    const past = await req(
+      'POST',
+      `/bookings/${b2.id}/reschedule`,
+      fieldOwner,
+      { date: yesterday(), startTime: '10:00' },
+    );
     expect(past.status).toBe(400);
-    const denied = await req('POST', `/bookings/${b2.id}/reschedule`, customer, { date: D1, startTime: '12:00' });
+    const denied = await req(
+      'POST',
+      `/bookings/${b2.id}/reschedule`,
+      customer,
+      { date: D1, startTime: '12:00' },
+    );
     expect(denied.status).toBe(403);
     const unchanged = await get(`/bookings/${b2.id}`, fieldOwner);
     expect(unchanged.status).toBe(200);
-    expect((unchanged.body as any).date).toBe(D0);
-    expect((unchanged.body as any).startTime).toBe('12:00');
+    expect(unchanged.body.date).toBe(D0);
+    expect(unchanged.body.startTime).toBe('12:00');
   });
 
   it('batch reschedule moves both bookings together, both customers notified', async () => {
@@ -315,12 +543,19 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     });
     expect([200, 201]).toContain(batch.status);
     expect(Array.isArray(batch.body)).toBe(true);
-    expect((batch.body as any[]).length).toBe(2);
-    expect((batch.body as any[]).every((x: any) => x.date === D1)).toBe(true);
+    expect((batch.body as unknown as ApiBody[]).length).toBe(2);
+    expect(
+      (batch.body as unknown as ApiBody[]).every((x: ApiBody) => x.date === D1),
+    ).toBe(true);
     const bell = await get('/notifications?limit=100', customer);
     expect(bell.status).toBe(200);
     for (const id of [b2.id, b3.id]) {
-      expect(((bell.body as any[])).some((n: any) => n.data?.bookingId === id && n.titleAr === 'تم تغيير موعد حجزك')).toBe(true);
+      expect(
+        (bell.body as unknown as ApiBody[]).some(
+          (n: ApiBody) =>
+            n.data?.bookingId === id && n.titleAr === 'تم تغيير موعد حجزك',
+        ),
+      ).toBe(true);
     }
   });
 
@@ -335,29 +570,40 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(batch.status).toBe(409);
     const b3Now = await get(`/bookings/${b3.id}`, fieldOwner);
     expect(b3Now.status).toBe(200);
-    expect((b3Now.body as any).date).toBe(D1);
-    expect((b3Now.body as any).startTime).toBe('14:00');
+    expect(b3Now.body.date).toBe(D1);
+    expect(b3Now.body.startTime).toBe('14:00');
   });
 
   it('owner can reschedule any booking', async () => {
     const moved = await req('POST', `/bookings/${b3.id}/reschedule`, admin, {
-      date: D1, startTime: '15:00',
+      date: D1,
+      startTime: '15:00',
     });
     expect([200, 201]).toContain(moved.status);
-    expect((moved.body as any).date).toBe(D1);
-    expect((moved.body as any).startTime).toBe('15:00');
+    expect(moved.body.date).toBe(D1);
+    expect(moved.body.startTime).toBe('15:00');
   });
 
   it('clearing the closure reopens booking on that day', async () => {
-    const cleared = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, fieldOwner, {
-      closedFrom: null, closedUntil: null, closedReason: null,
-    });
+    const cleared = await req(
+      'POST',
+      `/vendors/${fieldVendorId}/emergency-closure`,
+      fieldOwner,
+      {
+        closedFrom: null,
+        closedUntil: null,
+        closedReason: null,
+      },
+    );
     expect([200, 201]).toContain(cleared.status);
-    expect((cleared.body as any).closedFrom).toBeNull();
+    expect(cleared.body.closedFrom).toBeNull();
     b4 = await book(D0, '16:00');
     expect(b4.date).toBe(D0);
-    const av = await get(`/resources/${field.id}/availability?date=${D0}`, customer);
+    const av = await get(
+      `/resources/${field.id}/availability?date=${D0}`,
+      customer,
+    );
     expect(av.status).toBe(200);
-    expect((av.body as any).vendorClosed).toBe(false);
+    expect(av.body.vendorClosed).toBe(false);
   });
 });

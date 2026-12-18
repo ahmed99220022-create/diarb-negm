@@ -22,11 +22,13 @@
 'use strict';
 const fs = require('fs');
 const zlib = require('zlib');
-const crypto = require('crypto');
+const nodeCrypto = require('crypto');
 const { Client } = require('pg');
 const {
-  isEncryptedBackup, decryptBackupBuffer,
-  loadBackupKeyFromEnv, encryptionRequiredFromEnv,
+  isEncryptedBackup,
+  decryptBackupBuffer,
+  loadBackupKeyFromEnv,
+  encryptionRequiredFromEnv,
 } = require('./lib/backup-crypto');
 
 /** Unwrap a backup file to its plaintext gzip bytes.
@@ -34,7 +36,10 @@ const {
  *  (missing/wrong key or tamper = throw, nothing partial).
  *  Legacy plaintext gzip -> refused unless the operator passes
  *  allowPlaintext explicitly; required mode refuses regardless. */
-function unwrapBackupFile(buf, { key = null, allowPlaintext = false, requireEncryption = false } = {}) {
+function unwrapBackupFile(
+  buf,
+  { key = null, allowPlaintext = false, requireEncryption = false } = {},
+) {
   if (isEncryptedBackup(buf)) {
     return {
       encrypted: true,
@@ -42,12 +47,16 @@ function unwrapBackupFile(buf, { key = null, allowPlaintext = false, requireEncr
     };
   }
   if (requireEncryption || !allowPlaintext) {
-    throw new Error('plaintext backup refused: file is not encrypted — pass --allow-plaintext only for a legacy pre-encryption backup (and never in BACKUP_ENCRYPTION_REQUIRED=true mode)');
+    throw new Error(
+      'plaintext backup refused: file is not encrypted — pass --allow-plaintext only for a legacy pre-encryption backup (and never in BACKUP_ENCRYPTION_REQUIRED=true mode)',
+    );
   }
   return { encrypted: false, plaintext: buf };
 }
 
-function quoteIdent(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
+function quoteIdent(name) {
+  return '"' + String(name).replace(/"/g, '""') + '"';
+}
 
 /** Normalize a manifest field that is a Postgres array in the catalog.
  *  New backups capture `roles::text[]` / labels as text[], which node-pg
@@ -61,12 +70,15 @@ function parsePgTextArray(value, field = 'array') {
   if (value === null || value === undefined) return [];
   if (Array.isArray(value)) return value.map((v) => String(v));
   if (typeof value !== 'string') {
-    throw new Error(`manifest ${field}: expected array or PG array literal, got ${typeof value}`);
+    throw new Error(
+      `manifest ${field}: expected array or PG array literal, got ${typeof value}`,
+    );
   }
   const s = value.trim();
   if (!s) return [];
   if (!s.startsWith('{')) return [s];
-  if (!s.endsWith('}')) throw new Error(`manifest ${field}: malformed PG array literal`);
+  if (!s.endsWith('}'))
+    throw new Error(`manifest ${field}: malformed PG array literal`);
   const inner = s.slice(1, -1);
   if (!inner) return [];
   const out = [];
@@ -78,20 +90,38 @@ function parsePgTextArray(value, field = 'array') {
       let closed = false;
       while (i < inner.length) {
         const ch = inner[i];
-        if (ch === '\\' && i + 1 < inner.length) { elem += inner[i + 1]; i += 2; continue; }
-        if (ch === '"') { closed = true; i++; break; }
-        elem += ch; i++;
+        if (ch === '\\' && i + 1 < inner.length) {
+          elem += inner[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          closed = true;
+          i++;
+          break;
+        }
+        elem += ch;
+        i++;
       }
-      if (!closed) throw new Error(`manifest ${field}: unterminated quoted element`);
+      if (!closed)
+        throw new Error(`manifest ${field}: unterminated quoted element`);
     } else {
-      while (i < inner.length && inner[i] !== ',') { elem += inner[i]; i++; }
-      if (elem === 'NULL') throw new Error(`manifest ${field}: NULL element not allowed`);
+      while (i < inner.length && inner[i] !== ',') {
+        elem += inner[i];
+        i++;
+      }
+      if (elem === 'NULL')
+        throw new Error(`manifest ${field}: NULL element not allowed`);
     }
     out.push(elem);
     if (i < inner.length) {
-      if (inner[i] !== ',') throw new Error(`manifest ${field}: malformed PG array literal`);
+      if (inner[i] !== ',')
+        throw new Error(`manifest ${field}: malformed PG array literal`);
       i++;
-      if (i >= inner.length) throw new Error(`manifest ${field}: trailing comma in PG array literal`);
+      if (i >= inner.length)
+        throw new Error(
+          `manifest ${field}: trailing comma in PG array literal`,
+        );
     }
   }
   return out;
@@ -136,13 +166,16 @@ function denormalize(value, column) {
     const elemType = type.slice(0, -2);
     return value.map((v) => denormalize(v, { type: elemType }));
   }
-  if (type === 'bytea' && typeof value === 'object' && !Array.isArray(value)
-    && typeof value.__bytea_b64 === 'string') {
+  if (
+    type === 'bytea' &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof value.__bytea_b64 === 'string'
+  ) {
     return Buffer.from(value.__bytea_b64, 'base64');
   }
   return value;
 }
-
 
 /** Internal-consistency preflight (pure; unit-tested). Duplicate
  *  table entries and row payloads for tables absent from the
@@ -153,26 +186,34 @@ function manifestProblems(doc) {
   const tables = (doc && doc.manifest && doc.manifest.tables) || [];
   const rowsByTable = (doc && doc.tables) || {};
   if (tables.length !== doc.manifest.tables_count) {
-    problems.push(`tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`);
+    problems.push(
+      `tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`,
+    );
   }
   const rowSum = tables.reduce((n, t) => n + Number(t.row_count || 0), 0);
   if (rowSum !== Number(doc.manifest.rows_total)) {
-    problems.push(`rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`);
+    problems.push(
+      `rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`,
+    );
   }
   const seen = new Set();
   for (const t of tables) {
     if (seen.has(t.name)) problems.push(`duplicate manifest table ${t.name}`);
     seen.add(t.name);
-    if (!Array.isArray(rowsByTable[t.name])) problems.push(`missing rows for table ${t.name}`);
+    if (!Array.isArray(rowsByTable[t.name]))
+      problems.push(`missing rows for table ${t.name}`);
     else if (rowsByTable[t.name].length !== Number(t.row_count)) {
-      problems.push(`table ${t.name}: ${rowsByTable[t.name].length} rows in file vs row_count ${t.row_count}`);
+      problems.push(
+        `table ${t.name}: ${rowsByTable[t.name].length} rows in file vs row_count ${t.row_count}`,
+      );
     }
     if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
       problems.push(`table ${t.name}: content_sha256 missing/malformed`);
     }
   }
   for (const name of Object.keys(rowsByTable)) {
-    if (!seen.has(name)) problems.push(`rows present for table ${name} absent from manifest`);
+    if (!seen.has(name))
+      problems.push(`rows present for table ${name} absent from manifest`);
   }
   return problems;
 }
@@ -184,14 +225,18 @@ async function main() {
   const allowPlaintext = process.argv.includes('--allow-plaintext');
   const url = process.env.RESTORE_DATABASE_URL;
   if (!file || !url) {
-    console.error('usage: RESTORE_DATABASE_URL=... node tools/restore-backup.js <file.json.gz.enc> [--sha256 <hex>] [--allow-plaintext]');
+    console.error(
+      'usage: RESTORE_DATABASE_URL=... node tools/restore-backup.js <file.json.gz.enc> [--sha256 <hex>] [--allow-plaintext]',
+    );
     process.exit(2);
   }
   const gz = fs.readFileSync(file);
-  const sha = crypto.createHash('sha256').update(gz).digest('hex');
+  const sha = nodeCrypto.createHash('sha256').update(gz).digest('hex');
   console.log(`file sha256=${sha} size=${gz.length}`);
   if (!expectedSha) {
-    console.warn('تحذير: لا --sha256 — فحص سلامة الملف ضد البصمة المحفوظة متخطّى؛ مرّر البصمة من سجل النسخة كلما أمكن.');
+    console.warn(
+      'تحذير: لا --sha256 — فحص سلامة الملف ضد البصمة المحفوظة متخطّى؛ مرّر البصمة من سجل النسخة كلما أمكن.',
+    );
   }
   if (expectedSha && expectedSha !== sha) {
     console.error('SHA MISMATCH — توقف، الملف مش مطابق للبصمة المحفوظة');
@@ -213,23 +258,32 @@ async function main() {
     process.exit(1);
   }
   if (unwrapped.encrypted) {
-    console.log('encryption=aes-256-gcm (decrypted with separately-held key, integrity tag verified)');
+    console.log(
+      'encryption=aes-256-gcm (decrypted with separately-held key, integrity tag verified)',
+    );
   } else {
-    console.warn('تحذير صريح: استعادة نسخة قديمة غير مشفّرة بقرار --allow-plaintext من المشغّل.');
+    console.warn(
+      'تحذير صريح: استعادة نسخة قديمة غير مشفّرة بقرار --allow-plaintext من المشغّل.',
+    );
   }
   const doc = JSON.parse(zlib.gunzipSync(unwrapped.plaintext).toString('utf8'));
   if (doc.format !== 'diarb-negm-backup' || doc.format_version !== 1) {
     console.error('صيغة غير معروفة:', doc.format, doc.format_version);
     process.exit(1);
   }
-  console.log(`app_commit=${doc.app_commit} kind=${doc.kind} created=${doc.created_at_utc} tables=${doc.manifest.tables_count} rows=${doc.manifest.rows_total}`);
+  console.log(
+    `app_commit=${doc.app_commit} kind=${doc.kind} created=${doc.created_at_utc} tables=${doc.manifest.tables_count} rows=${doc.manifest.rows_total}`,
+  );
   // Final-security preflight: the manifest must be internally
   // consistent before anything touches the target DB — a truncated
   // or tampered file fails here, not halfway through the restore.
   {
     const problems = manifestProblems(doc);
     if (problems.length) {
-      console.error('MANIFEST INCONSISTENT — توقف قبل أي كتابة:\n - ' + problems.join('\n - '));
+      console.error(
+        'MANIFEST INCONSISTENT — توقف قبل أي كتابة:\n - ' +
+          problems.join('\n - '),
+      );
       process.exit(1);
     }
   }
@@ -240,12 +294,18 @@ async function main() {
   {
     const media = doc.manifest.external_media;
     if (media) {
-      console.log(`external_media: storage_refs=${media.storage_refs_distinct} distinct (${media.storage_refs_total} total) by_bucket=${JSON.stringify(media.by_bucket)} paths_sha256=${media.paths_sha256} data_url_images=${media.data_url_images}`);
+      console.log(
+        `external_media: storage_refs=${media.storage_refs_distinct} distinct (${media.storage_refs_total} total) by_bucket=${JSON.stringify(media.by_bucket)} paths_sha256=${media.paths_sha256} data_url_images=${media.data_url_images}`,
+      );
       if (media.storage_refs_distinct > 0) {
-        console.warn('تحذير: ملفات الصور/الإيصالات في Storage مش داخل النسخة — استعد الدلاء بنفس الأسماء والمسارات وتحقق من الجرد قبل فتح الموقع للمستخدمين.');
+        console.warn(
+          'تحذير: ملفات الصور/الإيصالات في Storage مش داخل النسخة — استعد الدلاء بنفس الأسماء والمسارات وتحقق من الجرد قبل فتح الموقع للمستخدمين.',
+        );
       }
     } else {
-      console.warn('تحذير: نسخة قديمة بلا جرد external_media — افترض وجود روابط Storage في الصفوف وتحقق من الدلاء يدويًا قبل فتح الموقع.');
+      console.warn(
+        'تحذير: نسخة قديمة بلا جرد external_media — افترض وجود روابط Storage في الصفوف وتحقق من الدلاء يدويًا قبل فتح الموقع.',
+      );
     }
   }
 
@@ -253,9 +313,12 @@ async function main() {
   await client.connect();
   try {
     const existing = await client.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`);
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
+    );
     if (existing.rows.length) {
-      console.error('القاعدة الهدف مش فارغة (فيها جداول public) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.');
+      console.error(
+        'القاعدة الهدف مش فارغة (فيها جداول public) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.',
+      );
       process.exit(1);
     }
     // ultimate-db: كل الاستعادة (DDL + صفوف + قيود + تحقق) معاملة
@@ -273,21 +336,30 @@ async function main() {
       } catch (e) {
         await client.query('ROLLBACK TO SAVEPOINT restore_tolerant');
         await client.query('RELEASE SAVEPOINT restore_tolerant');
-        if (onErr) onErr(e); else throw e;
+        if (onErr) onErr(e);
+        else throw e;
       }
     };
     const objs = doc.manifest.schema_objects || {};
     // 1) امتدادات/enums/domains/تسلسلات/دوال
     for (const ext of objs.extensions || []) {
       if (ext.name === 'plpgsql') continue;
-      await tolerant(`CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`, (e) => {
-        console.warn(`extension ${ext.name}: ${e.message} (تابع — قد تكون غير متاحة في هذه البيئة)`);
-      });
+      await tolerant(
+        `CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`,
+        (e) => {
+          console.warn(
+            `extension ${ext.name}: ${e.message} (تابع — قد تكون غير متاحة في هذه البيئة)`,
+          );
+        },
+      );
     }
     for (const en of objs.enums || []) {
       const labels = parsePgTextArray(en.labels, 'enum labels')
-        .map((l) => `'${String(l).replace(/'/g, "''")}'`).join(', ');
-      await client.query(`CREATE TYPE public.${quoteIdent(en.name)} AS ENUM (${labels})`);
+        .map((l) => `'${String(l).replace(/'/g, "''")}'`)
+        .join(', ');
+      await client.query(
+        `CREATE TYPE public.${quoteIdent(en.name)} AS ENUM (${labels})`,
+      );
     }
     for (const d of objs.domains || []) {
       let sql = `CREATE DOMAIN public.${quoteIdent(d.name)} AS ${d.base_type}`;
@@ -300,12 +372,18 @@ async function main() {
       // ثانية ويضيع ضبط القيمة. يُضبط بعد الجداول بـ pg_get_serial_sequence.
       if (seq.owned_kind === 'identity') continue;
       const def = seq.definition || {};
-      const type = def.data_type === 'bigint' ? 'bigint' : def.data_type === 'smallint' ? 'smallint' : 'integer';
+      const type =
+        def.data_type === 'bigint'
+          ? 'bigint'
+          : def.data_type === 'smallint'
+            ? 'smallint'
+            : 'integer';
       await client.query(
         `CREATE SEQUENCE public.${quoteIdent(seq.name)} AS ${type}
            START WITH ${Number(def.start_value) || 1}
            INCREMENT BY ${Number(def.increment) || 1}
-           ${def.cycle ? 'CYCLE' : 'NO CYCLE'}`);
+           ${def.cycle ? 'CYCLE' : 'NO CYCLE'}`,
+      );
     }
     for (const fn of objs.functions || []) {
       await tolerant(fn, (e) => console.warn(`function skipped: ${e.message}`));
@@ -316,12 +394,15 @@ async function main() {
         let s = `${quoteIdent(c.name)} ${c.type}`;
         if (c.generated) s += ` GENERATED ALWAYS AS (${c.generated}) STORED`;
         else if (c.identity === 'always') s += ' GENERATED ALWAYS AS IDENTITY';
-        else if (c.identity === 'by_default') s += ' GENERATED BY DEFAULT AS IDENTITY';
+        else if (c.identity === 'by_default')
+          s += ' GENERATED BY DEFAULT AS IDENTITY';
         else if (c.default) s += ` DEFAULT ${c.default}`;
         if (!c.nullable && !c.generated) s += ' NOT NULL';
         return s;
       });
-      await client.query(`CREATE TABLE public.${quoteIdent(t.name)} (${cols.join(', ')})`);
+      await client.query(
+        `CREATE TABLE public.${quoteIdent(t.name)} (${cols.join(', ')})`,
+      );
     }
     // ربط التسلسلات المملوكة بعد إنشاء الجداول
     for (const seq of doc.manifest.sequences || []) {
@@ -329,7 +410,8 @@ async function main() {
         const [tbl, col] = seq.owned_by.split('.');
         await tolerant(
           `ALTER SEQUENCE public.${quoteIdent(seq.name)} OWNED BY public.${quoteIdent(tbl)}.${quoteIdent(col)}`,
-          (e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`));
+          (e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`),
+        );
       }
     }
     // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
@@ -352,7 +434,8 @@ async function main() {
         await client.query(
           `INSERT INTO public.${quoteIdent(t.name)} (${colSql})
            ${hasIdentity ? 'OVERRIDING SYSTEM VALUE' : ''} VALUES ${values.join(', ')}`,
-          params);
+          params,
+        );
       }
     }
     // 4) PK/قيود/فهارس/triggers/RLS — على مرحلتين: PK وunique/check
@@ -360,19 +443,22 @@ async function main() {
     for (const t of doc.manifest.tables) {
       if (t.primary_key && t.primary_key.length) {
         await client.query(
-          `ALTER TABLE public.${quoteIdent(t.name)} ADD PRIMARY KEY (${t.primary_key.map(quoteIdent).join(', ')})`);
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD PRIMARY KEY (${t.primary_key.map(quoteIdent).join(', ')})`,
+        );
       }
       for (const con of t.constraints || []) {
         if (con.kind === 'fk' || con.kind === 'exclusion') continue;
         await client.query(
-          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`);
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`,
+        );
       }
     }
     for (const t of doc.manifest.tables) {
       for (const con of t.constraints || []) {
         if (con.kind !== 'fk' && con.kind !== 'exclusion') continue;
         await client.query(
-          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`);
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`,
+        );
       }
       for (const idx of t.indexes || []) {
         if (idx.constraint_backed) continue; // فهرس القيد اتعمل مع القيد
@@ -382,9 +468,13 @@ async function main() {
       }
       for (const trg of t.triggers || []) await client.query(trg);
       if (t.rls && t.rls.enabled) {
-        await client.query(`ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`);
+        await client.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`,
+        );
         if (t.rls.force) {
-          await client.query(`ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`);
+          await client.query(
+            `ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`,
+          );
         }
         for (const p of t.rls.policies || []) {
           const roles = policyRolesSql(p.roles);
@@ -402,49 +492,77 @@ async function main() {
     }
     // 5) views بعد الجداول والقيود
     for (const v of objs.views || []) {
-      await client.query(`CREATE VIEW public.${quoteIdent(v.name)} AS ${v.definition}`);
+      await client.query(
+        `CREATE VIEW public.${quoteIdent(v.name)} AS ${v.definition}`,
+      );
     }
     // 6) ضبط التسلسلات
     for (const seq of doc.manifest.sequences || []) {
       if (seq.last_value === null || seq.last_value === undefined) continue;
       if (seq.owned_kind === 'identity' && seq.owned_by) {
         const [tbl, col] = seq.owned_by.split('.');
-        const r = await client.query('SELECT pg_get_serial_sequence($1, $2) AS seq',
-          [`public.${quoteIdent(tbl)}`, col]);
+        const r = await client.query(
+          'SELECT pg_get_serial_sequence($1, $2) AS seq',
+          [`public.${quoteIdent(tbl)}`, col],
+        );
         if (r.rows[0].seq) {
-          await client.query('SELECT setval($1::regclass, $2::bigint, $3)',
-            [r.rows[0].seq, seq.last_value, !!seq.is_called]);
+          await client.query('SELECT setval($1::regclass, $2::bigint, $3)', [
+            r.rows[0].seq,
+            seq.last_value,
+            !!seq.is_called,
+          ]);
         }
       } else {
-        await client.query('SELECT setval($1::regclass, $2::bigint, $3)',
-          [`public.${quoteIdent(seq.name)}`, seq.last_value, !!seq.is_called]);
+        await client.query('SELECT setval($1::regclass, $2::bigint, $3)', [
+          `public.${quoteIdent(seq.name)}`,
+          seq.last_value,
+          !!seq.is_called,
+        ]);
       }
     }
     // 7) تحقق: عدّ + بصمة محتوى كل جدول مقابل البيان
     let failures = 0;
     for (const t of doc.manifest.tables) {
-      const order = t.primary_key && t.primary_key.length
-        ? t.primary_key.map(quoteIdent).join(', ') : 'ctid';
-      const hash = crypto.createHash('sha256');
+      const order =
+        t.primary_key && t.primary_key.length
+          ? t.primary_key.map(quoteIdent).join(', ')
+          : 'ctid';
+      const hash = nodeCrypto.createHash('sha256');
       let count = 0;
       // نفس قراءة الخدمة: date/timestamp بلا منطقة نصًا (لا زحزحة يوم).
-      const textTypes = new Set(['date', 'timestamp without time zone',
-        'time without time zone', 'time with time zone', 'interval']);
-      const selectList = t.columns.map((c) => textTypes.has(c.type)
-        ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
-        : quoteIdent(c.name)).join(', ');
+      const textTypes = new Set([
+        'date',
+        'timestamp without time zone',
+        'time without time zone',
+        'time with time zone',
+        'interval',
+      ]);
+      const selectList = t.columns
+        .map((c) =>
+          textTypes.has(c.type)
+            ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
+            : quoteIdent(c.name),
+        )
+        .join(', ');
       for (let offset = 0; ; offset += 1000) {
         const res = await client.query(
-          `SELECT ${selectList} FROM public.${quoteIdent(t.name)} ORDER BY ${order} LIMIT 1000 OFFSET $1`, [offset]);
+          `SELECT ${selectList} FROM public.${quoteIdent(t.name)} ORDER BY ${order} LIMIT 1000 OFFSET $1`,
+          [offset],
+        );
         if (!res.rows.length) break;
-        for (const row of res.rows) { hash.update(canonicalRow(row) + '\n'); count++; }
+        for (const row of res.rows) {
+          hash.update(canonicalRow(row) + '\n');
+          count++;
+        }
         if (res.rows.length < 1000) break;
       }
       const digest = hash.digest('hex');
       const ok = count === t.row_count && digest === t.content_sha256;
       if (!ok) {
         failures++;
-        console.error(`MISMATCH ${t.name}: count ${count} vs ${t.row_count}, hash ${digest.slice(0, 12)} vs ${String(t.content_sha256).slice(0, 12)}`);
+        console.error(
+          `MISMATCH ${t.name}: count ${count} vs ${t.row_count}, hash ${digest.slice(0, 12)} vs ${String(t.content_sha256).slice(0, 12)}`,
+        );
       }
     }
     for (const v of objs.views || []) {
@@ -453,11 +571,14 @@ async function main() {
     const rls = await client.query(
       `SELECT count(*)::int AS total,
               count(*) FILTER (WHERE rowsecurity)::int AS rls_on
-         FROM pg_tables WHERE schemaname = 'public'`);
+         FROM pg_tables WHERE schemaname = 'public'`,
+    );
     console.log(`tables=${rls.rows[0].total} rls_on=${rls.rows[0].rls_on}`);
     if (failures) {
       await client.query('ROLLBACK');
-      console.error(`الاستعادة فشلت التحقق في ${failures} جدول — اتراجع بكل شيء والقاعدة فارغة، لا تُعتبر ناجحة`);
+      console.error(
+        `الاستعادة فشلت التحقق في ${failures} جدول — اتراجع بكل شيء والقاعدة فارغة، لا تُعتبر ناجحة`,
+      );
       process.exit(1);
     }
     await client.query('COMMIT');
@@ -471,6 +592,17 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
+  main().catch((e) => {
+    console.error('restore failed:', e.message);
+    process.exit(1);
+  });
 }
-module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems, unwrapBackupFile, parsePgTextArray, policyRolesSql };
+module.exports = {
+  denormalize,
+  canonicalRow,
+  normalizeValue,
+  manifestProblems,
+  unwrapBackupFile,
+  parsePgTextArray,
+  policyRolesSql,
+};

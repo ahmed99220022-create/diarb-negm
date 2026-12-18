@@ -26,10 +26,76 @@
 //   O10 paid booking cancelled >48h ahead -> full refund, rule outings_full_48h
 //   O11 resource subtype validation: 41-char subtype -> 400; subtype on a
 //       field resource -> 400; valid subtype PATCH round-trips
+
+interface ApiBody {
+  balanceDue: unknown;
+  balanceMethod: string;
+  bookedStartTimes: string;
+  bookingNumber: string;
+  id: string;
+  lines: ApiBodyLines;
+  nameAr: string;
+  paidAmount: unknown;
+  paidCashAmount: unknown;
+  paidOnlineAmount: unknown;
+  paymentMode: string;
+  paymentStatus: string;
+  reason: string;
+  refund: ApiBodyRefund;
+  status: string;
+  subtype: string;
+  token: string;
+  totalPrice: unknown;
+  vendorDepositAmount: unknown;
+  [key: string]: unknown;
+}
+type Resources = Record<string, ApiBodyItem>;
+interface ApiBodyItem {
+  categoryId: unknown;
+  id: string;
+  maxBookingsPerHalfHour: unknown;
+  maxBookingsPerHour: unknown;
+  nameAr: string;
+  nightPricePerUnit: unknown;
+  pricePerUnit: unknown;
+  slug: string;
+  subtype: string;
+  type: string;
+  vendorId: string;
+  workingHours: ApiBodyItemWorkingHours;
+}
+type ApiBodyLines = ApiBodyLinesItem[];
+interface ApiBodyRefund {
+  amount: unknown;
+  rule: string;
+}
+interface ApiBodyItemWorkingHours {
+  from: string;
+  to: string;
+}
+interface ApiBodyLinesItem {
+  hold: unknown;
+  kind: string;
+  no: string;
+  paid: unknown;
+  paidCash: unknown;
+  paidOnline: unknown;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -38,7 +104,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -49,10 +115,13 @@ function seedPassword(): string {
 }
 
 async function loginAs(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -64,22 +133,28 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // تفاصيل الدفع الأصلية لمكاني الألعاب (من seed.ts —
 // BOOKABLE_SEED_PAYMENTS): whole-object replace في PATCH، فلازم ترجع
 // زي ما هي عند الاستعادة.
 const SEED_DETAILS: Record<string, Record<string, unknown>> = {
-  kids: { instapay: 'nogoum-kids@instapay', instapayName: 'ملاهي النجوم للأطفال' },
-  playstation: { instapay: 'nogoum-ps@instapay', instapayName: 'بلايستيشن النجوم' },
+  kids: {
+    instapay: 'nogoum-kids@instapay',
+    instapayName: 'ملاهي النجوم للأطفال',
+  },
+  playstation: {
+    instapay: 'nogoum-ps@instapay',
+    instapayName: 'بلايستيشن النجوم',
+  },
 };
 
 describe('outings & games (Ahmed 2026-12-09)', () => {
   let customer: string;
   let owner: string;
   let outingsOwner: string;
-  let resources: Record<string, any>;
+  let resources!: Resources;
   let vendorIds: Record<string, string>;
   let hourProductId: string;
   const createdIds: string[] = [];
@@ -91,64 +166,105 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     const r = await req('GET', '/resources?type=outings', customer);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect(r.body.length).toBeGreaterThanOrEqual(2);
+    expect(asArray(r.body).length).toBeGreaterThanOrEqual(2);
     resources = {
-      kids: r.body.find((x: any) => x.nameAr === 'صالة ألعاب — ملاهي النجوم للأطفال'),
-      playstation: r.body.find((x: any) => x.nameAr === 'صالة بلايستيشن — بلايستيشن النجوم'),
+      kids: asArray(r.body).find(
+        (x) => x.nameAr === 'صالة ألعاب — ملاهي النجوم للأطفال',
+      )!,
+      playstation: asArray(r.body).find(
+        (x) => x.nameAr === 'صالة بلايستيشن — بلايستيشن النجوم',
+      )!,
     };
-    for (const [key, res] of Object.entries(resources)) {
+    for (const res of Object.values(resources)) {
       expect(res).toBeTruthy();
     }
-    vendorIds = { kids: resources.kids.vendorId, playstation: resources.playstation.vendorId };
-    const prods = await req('GET', `/products?vendorId=${vendorIds.kids}`, customer);
+    vendorIds = {
+      kids: resources.kids.vendorId,
+      playstation: resources.playstation.vendorId,
+    };
+    const prods = await req(
+      'GET',
+      `/products?vendorId=${vendorIds.kids}`,
+      customer,
+    );
     expect(prods.status).toBe(200);
-    const hourProd = (prods.body as any[]).find((p: any) => p.nameAr === 'حجز ملاهي أطفال — ساعة');
+    const hourProd = asArray(prods.body).find(
+      (p) => p.nameAr === 'حجز ملاهي أطفال — ساعة',
+    )!;
     expect(hourProd).toBeTruthy();
-    hourProductId = hourProd.id as string;
+    hourProductId = hourProd.id;
   });
 
   afterAll(async () => {
     // استعادة سياستي مكاني الألعاب للأصل (بلا سياسة + بلا عربون +
     // تفاصيل الـ seed + قائمة مفعّلة null).
     for (const key of ['kids', 'playstation'] as const) {
-      await req('PATCH', `/vendors/${vendorIds[key]}/payment-details`, outingsOwner, {
-        paymentDetails: SEED_DETAILS[key],
-        enabledPaymentMethods: null,
-        paymentMode: null,
-        depositAmount: null,
-      });
+      await req(
+        'PATCH',
+        `/vendors/${vendorIds[key]}/payment-details`,
+        outingsOwner,
+        {
+          paymentDetails: SEED_DETAILS[key],
+          enabledPaymentMethods: null,
+          paymentMode: null,
+          depositAmount: null,
+        },
+      );
     }
     for (const id of createdIds) {
       await req('POST', `/bookings/${id}/cancel`, customer, {});
     }
   });
 
-  async function setPolicy(key: 'kids' | 'playstation', mode: string | null, deposit: number | null, enabled: string[]) {
-    const { status, body } = await req('PATCH', `/vendors/${vendorIds[key]}/payment-details`, outingsOwner, {
-      paymentDetails: SEED_DETAILS[key],
-      enabledPaymentMethods: enabled,
-      paymentMode: mode,
-      depositAmount: deposit,
-    });
+  async function setPolicy(
+    key: 'kids' | 'playstation',
+    mode: string | null,
+    deposit: number | null,
+    enabled: string[],
+  ) {
+    const { status, body } = await req(
+      'PATCH',
+      `/vendors/${vendorIds[key]}/payment-details`,
+      outingsOwner,
+      {
+        paymentDetails: SEED_DETAILS[key],
+        enabledPaymentMethods: enabled,
+        paymentMode: mode,
+        depositAmount: deposit,
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.paymentMode ?? null).toBe(mode);
     return body;
   }
 
-  async function createBooking(resourceId: string, extra: Record<string, unknown>, paymentMethod = 'instapay', expectedStatus = 'awaiting_payment_confirmation') {
+  async function createBooking(
+    resourceId: string,
+    extra: Record<string, unknown>,
+    paymentMethod = 'instapay',
+    expectedStatus = 'awaiting_payment_confirmation',
+  ) {
     const { status, body } = await req('POST', '/bookings', customer, {
-      resourceId, paymentMethod, ...extra,
+      resourceId,
+      paymentMethod,
+      ...extra,
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     expect(body.status).toBe(expectedStatus);
-    createdIds.push(body.id as string);
+    createdIds.push(body.id);
     return body;
   }
 
-  async function submitReceipt(bookingId: string, receiptNumber: string, amount: number) {
+  async function submitReceipt(
+    bookingId: string,
+    receiptNumber: string,
+    amount: number,
+  ) {
     return req('POST', `/bookings/${bookingId}/receipt`, customer, {
-      method: 'instapay', receiptNumber, amount,
+      method: 'instapay',
+      receiptNumber,
+      amount,
     });
   }
 
@@ -161,9 +277,15 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   }
 
   async function reportLine(bookingNumber: string) {
-    const rep = await req('GET', '/finance/report?from=2026-01-01&to=2027-12-31', owner);
+    const rep = await req(
+      'GET',
+      '/finance/report?from=2026-01-01&to=2027-12-31',
+      owner,
+    );
     expect(rep.status).toBe(200);
-    const line = (rep.body.lines as any[]).find((l) => l.kind === 'booking' && l.no === bookingNumber);
+    const line = rep.body.lines.find(
+      (l) => l.kind === 'booking' && l.no === bookingNumber,
+    )!;
     expect(line).toBeTruthy();
     return line;
   }
@@ -172,11 +294,11 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     const r = await req('GET', '/categories', customer);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect(r.body.length).toBe(19);
-    const out = r.body.find((c: any) => c.slug === 'outings');
+    expect(asArray(r.body).length).toBe(19);
+    const out = asArray(r.body).find((c) => c.slug === 'outings')!;
     expect(out).toBeTruthy();
     expect(out.nameAr).toBe('الخروجات والألعاب');
-    expect(r.body[18].slug).toBe('outings');
+    expect(asArray(r.body)[18].slug).toBe('outings');
   });
 
   it('O2 — seeded outings resources carry type + subtype + day/night prices + hours', async () => {
@@ -204,7 +326,11 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   });
 
   it('O3 — default: no policy = online_full; partial receipt 400; full -> paid; report paidOnline = total', async () => {
-    const b = await createBooking(resources.kids.id, { date: '2027-04-10', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.kids.id, {
+      date: '2027-04-10',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     expect(Number(b.totalPrice)).toBe(120);
     expect(b.paymentMode).toBe('online_full');
     const partial = await submitReceipt(b.id, 'OUT-O3-PART', 50);
@@ -224,7 +350,11 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
 
   it('O4 — split_cash: deposit -> partially_paid; online balance 400; confirm-cash -> paid, paidCash = balance', async () => {
     await setPolicy('kids', 'split_cash', 50, ['instapay']);
-    const b = await createBooking(resources.kids.id, { date: '2027-04-11', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.kids.id, {
+      date: '2027-04-11',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     expect(Number(b.totalPrice)).toBe(120);
     expect(b.paymentMode).toBe('split_cash');
     expect(b.balanceMethod).toBe('cash_on_delivery');
@@ -255,10 +385,19 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   it('O5 — cash_full: online method at creation 400; cash creation -> confirmed + pending_cod; confirm-cash -> paid', async () => {
     await setPolicy('kids', 'cash_full', null, ['cash_on_delivery']);
     const online = await req('POST', '/bookings', customer, {
-      resourceId: resources.kids.id, date: '2027-04-12', startTime: '17:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: resources.kids.id,
+      date: '2027-04-12',
+      startTime: '17:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect(online.status).toBe(400);
-    const b = await createBooking(resources.kids.id, { date: '2027-04-12', startTime: '17:00', hoursCount: 1 }, 'cash_on_delivery', 'confirmed');
+    const b = await createBooking(
+      resources.kids.id,
+      { date: '2027-04-12', startTime: '17:00', hoursCount: 1 },
+      'cash_on_delivery',
+      'confirmed',
+    );
     expect(b.paymentMode).toBe('cash_full');
     expect(b.paymentStatus).toBe('pending_cod');
     expect(Number(b.totalPrice)).toBe(120);
@@ -274,11 +413,18 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
 
   it('O6 — split_online playstation: deposit -> partially_paid; balance receipt -> paid', async () => {
     await setPolicy('playstation', 'split_online', 30, ['instapay']);
-    const b = await createBooking(resources.playstation.id, { date: '2027-04-13', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.playstation.id, {
+      date: '2027-04-13',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     expect(Number(b.totalPrice)).toBe(60);
     expect(b.paymentMode).toBe('split_online');
     expect(Number(b.vendorDepositAmount)).toBe(30);
-    const dep = await req('POST', `/bookings/${b.id}/mark-paid`, customer, { receiptNumber: 'OUT-O6-DEP', amount: 30 });
+    const dep = await req('POST', `/bookings/${b.id}/mark-paid`, customer, {
+      receiptNumber: 'OUT-O6-DEP',
+      amount: 30,
+    });
     expect([200, 201]).toContain(dep.status);
     const confDep = await confirmReceipt(b.id);
     expect([200, 201]).toContain(confDep.status);
@@ -298,23 +444,39 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     // أحمد 2026-12-09 (3 تعديلات): منع الحجز المزدوج للملاعب بس —
     // مكان الألعاب يقبل لحد سعته (3 في نفس النص ساعة) وبعدها 409.
     for (let i = 0; i < 3; i++) {
-      const b = await createBooking(resources.kids.id, { date: '2027-04-15', startTime: '17:00', hoursCount: 1 });
+      const b = await createBooking(resources.kids.id, {
+        date: '2027-04-15',
+        startTime: '17:00',
+        hoursCount: 1,
+      });
       expect(b.id).toBeTruthy();
     }
     const fourth = await req('POST', '/bookings', customer, {
-      resourceId: resources.kids.id, date: '2027-04-15', startTime: '17:00', hoursCount: 1, paymentMethod: 'instapay',
+      resourceId: resources.kids.id,
+      date: '2027-04-15',
+      startTime: '17:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
     });
     expect(fourth.status).toBe(409);
-    expect((fourth.body as any).reason).toBe('resource_capacity_reached');
+    expect(fourth.body.reason).toBe('resource_capacity_reached');
     // التوافر بعد امتلاء السعة: الخانة 17:00 محجوزة.
-    const av = await req('GET', `/resources/${resources.kids.id}/availability?date=2027-04-15`, customer);
+    const av = await req(
+      'GET',
+      `/resources/${resources.kids.id}/availability?date=2027-04-15`,
+      customer,
+    );
     expect(av.status).toBe(200);
-    expect((av.body as any).bookedStartTimes).toContain('17:00');
+    expect(av.body.bookedStartTimes).toContain('17:00');
   });
 
   it('O8 — hoursCount 4 -> 400 (max 3 hours)', async () => {
     const r = await req('POST', '/bookings', customer, {
-      resourceId: resources.kids.id, date: '2027-04-16', startTime: '17:00', hoursCount: 4, paymentMethod: 'instapay',
+      resourceId: resources.kids.id,
+      date: '2027-04-16',
+      startTime: '17:00',
+      hoursCount: 4,
+      paymentMethod: 'instapay',
     });
     expect(r.status).toBe(400);
   });
@@ -322,18 +484,31 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   it('O9 — hour product must match the day/night rate', async () => {
     // منتج الساعة النهاري (120) على موعد ليلي (180/ساعة) مرفوض.
     const night = await req('POST', '/bookings', customer, {
-      resourceId: resources.kids.id, date: '2027-04-17', startTime: '19:00', hoursCount: 1,
-      paymentMethod: 'instapay', productId: hourProductId,
+      resourceId: resources.kids.id,
+      date: '2027-04-17',
+      startTime: '19:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
+      productId: hourProductId,
     });
     expect(night.status).toBe(400);
     // نفس المنتج على موعد نهاري (15:00 ساعتين — الساعتين نهاري،
     // 120+120) يمشي، والإجمالي = سعر المنتج × الساعات.
-    const day = await createBooking(resources.kids.id, { date: '2027-04-18', startTime: '15:00', hoursCount: 2, productId: hourProductId });
+    const day = await createBooking(resources.kids.id, {
+      date: '2027-04-18',
+      startTime: '15:00',
+      hoursCount: 2,
+      productId: hourProductId,
+    });
     expect(Number(day.totalPrice)).toBe(240);
   });
 
   it('O10 — paid booking cancelled >48h ahead -> full refund, rule outings_full_48h', async () => {
-    const b = await createBooking(resources.playstation.id, { date: '2027-04-19', startTime: '17:00', hoursCount: 1 });
+    const b = await createBooking(resources.playstation.id, {
+      date: '2027-04-19',
+      startTime: '17:00',
+      hoursCount: 1,
+    });
     expect(Number(b.totalPrice)).toBe(60);
     const full = await submitReceipt(b.id, 'OUT-O10-FULL', 60);
     expect([200, 201]).toContain(full.status);
@@ -348,22 +523,48 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
 
   it('O11 — subtype validation on resources', async () => {
     // نوع أطول من 40 حرف على مورد outings -> 400.
-    const tooLong = await req('POST', `/resources/vendor/${vendorIds.kids}`, outingsOwner, {
-      categoryId: resources.kids.categoryId, type: 'outings', subtype: 'x'.repeat(41),
-      nameAr: 'مكان تجريبي — نوع طويل', pricePerUnit: 10,
-    });
+    const tooLong = await req(
+      'POST',
+      `/resources/vendor/${vendorIds.kids}`,
+      outingsOwner,
+      {
+        categoryId: resources.kids.categoryId,
+        type: 'outings',
+        subtype: 'x'.repeat(41),
+        nameAr: 'مكان تجريبي — نوع طويل',
+        pricePerUnit: 10,
+      },
+    );
     expect(tooLong.status).toBe(400);
     // subtype على مورد مش مكان ألعاب -> 400.
-    const onField = await req('POST', `/resources/vendor/${vendorIds.kids}`, outingsOwner, {
-      categoryId: resources.kids.categoryId, type: 'field', subtype: 'kids_play',
-      nameAr: 'ملعب تجريبي — subtype', pricePerUnit: 10,
-    });
+    const onField = await req(
+      'POST',
+      `/resources/vendor/${vendorIds.kids}`,
+      outingsOwner,
+      {
+        categoryId: resources.kids.categoryId,
+        type: 'field',
+        subtype: 'kids_play',
+        nameAr: 'ملعب تجريبي — subtype',
+        pricePerUnit: 10,
+      },
+    );
     expect(onField.status).toBe(400);
     // PATCH بنوع صحيح يمشي ويرجع — ثم الاستعادة.
-    const patched = await req('PATCH', `/resources/${resources.playstation.id}`, outingsOwner, { subtype: 'bowling' });
+    const patched = await req(
+      'PATCH',
+      `/resources/${resources.playstation.id}`,
+      outingsOwner,
+      { subtype: 'bowling' },
+    );
     expect([200, 201]).toContain(patched.status);
     expect(patched.body.subtype).toBe('bowling');
-    const restored = await req('PATCH', `/resources/${resources.playstation.id}`, outingsOwner, { subtype: 'playstation' });
+    const restored = await req(
+      'PATCH',
+      `/resources/${resources.playstation.id}`,
+      outingsOwner,
+      { subtype: 'playstation' },
+    );
     expect([200, 201]).toContain(restored.status);
     expect(restored.body.subtype).toBe('playstation');
   });

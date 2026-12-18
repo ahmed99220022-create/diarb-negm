@@ -7,9 +7,40 @@
 // تسليم قائم idempotent بلا إشعارات مكررة، وانتقالات المراحل
 // مطالبة ذرية (ضغطتان متزامنتان = انتقال واحد وإشعار واحد).
 // Real HTTP against $API_BASE, seeded DB.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  body: string;
+  bodyAr: string;
+  code: string;
+  customer: string;
+  data: ApiRow;
+  deliveryCode: string | null;
+  deliveryCodeLocked: boolean;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  handoverPending: boolean;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  setTimeout: string;
+  status: string;
+  title: string;
+  titleAr: string;
+  token: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -18,7 +49,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -26,66 +57,102 @@ const get = (path: string, token?: string) => req('GET', path, token);
 async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required');
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: pw });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: pw,
+  });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
   if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: pw });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: pw,
+  });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'اختبار قفل كود التسليم',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'اختبار قفل كود التسليم',
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function freshCourier() {
   const customer = await freshCustomer();
   const admin = await ownerToken();
-  const { status, body } = await req('POST', '/couriers/register', customer.token, {
-    vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
-  });
+  const { status, body } = await req(
+    'POST',
+    '/couriers/register',
+    customer.token,
+    {
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      gpsAcknowledged: true,
+    },
+  );
   expect([200, 201]).toContain(status);
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
-  const av = await req('PATCH', '/couriers/me/availability', customer.token, { availability: 'available' });
+  const av = await req('PATCH', '/couriers/me/availability', customer.token, {
+    availability: 'available',
+  });
   expect([200, 201]).toContain(av.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 async function jobAtHandover() {
   const vendors = await get('/vendors');
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   const customer = await freshCustomer();
   const courier = await freshCourier();
   const vendorTok = await seedLogin('01000000001');
   const { status, body: order } = await req('POST', '/orders', customer.token, {
-    vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    vendorId: vendor.id,
+    items: [{ productId: product.id, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: 'cash_on_delivery',
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
-  const acc0 = await req('PATCH', `/orders/${order.id}/status`, vendorTok, { status: 'confirmed', prepMinutes: 0 });
+  const acc0 = await req('PATCH', `/orders/${order.id}/status`, vendorTok, {
+    status: 'confirmed',
+    prepMinutes: 0,
+  });
   expect([200, 201]).toContain(acc0.status);
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = (pool.body as unknown as ApiRow[]).find(
+    (d) => d.orderId === order.id,
+  ) as ApiRow;
   expect(delivery).toBeTruthy();
-  const acc = await req('POST', `/deliveries/${delivery.id}/accept`, courier.token);
+  const acc = await req(
+    'POST',
+    `/deliveries/${delivery.id}/accept`,
+    courier.token,
+  );
   expect([200, 201]).toContain(acc.status);
   return { customer, courier, order, delivery, vendorTok, admin };
 }
@@ -93,7 +160,9 @@ async function jobAtHandover() {
 async function customerRow(customerToken: string, deliveryId: string) {
   const mine = await get('/deliveries/my-orders', customerToken);
   expect(mine.status).toBe(200);
-  const row = (mine.body as any[]).find((d) => d.id === deliveryId);
+  const row = (mine.body as unknown as ApiRow[]).find(
+    (d) => d.id === deliveryId,
+  ) as ApiRow;
   expect(row).toBeTruthy();
   return row;
 }
@@ -101,9 +170,10 @@ async function customerRow(customerToken: string, deliveryId: string) {
 async function notificationsOf(token: string) {
   const r = await get('/notifications?limit=200', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiRow[];
 }
-const notifText = (n: any) => `${n.titleAr ?? n.title ?? ''} ${n.bodyAr ?? n.body ?? ''}`;
+const notifText = (n: ApiRow) =>
+  `${n.titleAr ?? n.title ?? ''} ${n.bodyAr ?? n.body ?? ''}`;
 
 describe('تدقيق المندوب: قفل كود التسليم وضغطة «تم التسليم» المكررة', () => {
   jest.setTimeout(90000);
@@ -111,14 +181,26 @@ describe('تدقيق المندوب: قفل كود التسليم وضغطة «�
   it('بعد القفل: ضغطة المندوب «تم التسليم» لا تصدر كودًا جديدًا ولا تمسح القفل — الفك للإدارة وحدها', async () => {
     const { customer, courier, delivery, admin } = await jobAtHandover();
     for (const s of ['picked_up', 'on_way', 'delivered']) {
-      const r = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: s });
+      const r = await req(
+        'PATCH',
+        `/deliveries/${delivery.id}/status`,
+        courier.token,
+        { status: s },
+      );
       expect([200, 201]).toContain(r.status);
     }
-    const code = String((await customerRow(customer.token, delivery.id)).deliveryCode);
+    const code = String(
+      (await customerRow(customer.token, delivery.id)).deliveryCode,
+    );
     expect(code).toMatch(/^[0-9]{6}$/);
     const wrong = code === '000000' ? '000001' : '000000';
     for (let i = 0; i < 5; i++) {
-      const r = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code: wrong });
+      const r = await req(
+        'POST',
+        `/deliveries/${delivery.id}/confirm-code`,
+        customer.token,
+        { code: wrong },
+      );
       expect([400, 403]).toContain(r.status);
     }
     // الكود مقفل: العميل لا يرى كودًا فعّالًا.
@@ -128,7 +210,12 @@ describe('تدقيق المندوب: قفل كود التسليم وضغطة «�
     expect(lockedRow.deliveryCodeLocked).toBe(true);
 
     // ضغطة المندوب مرة تانية: 403، ولا كود جديد يصل العميل.
-    const again = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'delivered' });
+    const again = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courier.token,
+      { status: 'delivered' },
+    );
     expect(again.status).toBe(403);
     const stillLocked = await customerRow(customer.token, delivery.id);
     expect(stillLocked.deliveryCodeSet).toBe(false);
@@ -136,15 +223,32 @@ describe('تدقيق المندوب: قفل كود التسليم وضغطة «�
     expect(stillLocked.deliveryCodeLocked).toBe(true);
     expect(stillLocked.status).toBe('on_way');
     // والكود الأصلي الصحيح ما زال مرفوضًا.
-    const confirmOld = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code });
+    const confirmOld = await req(
+      'POST',
+      `/deliveries/${delivery.id}/confirm-code`,
+      customer.token,
+      { code },
+    );
     expect(confirmOld.status).toBe(403);
 
     // فك الإدارة وحده يصدر كودًا جديدًا يسلّم.
-    const unlock = await req('POST', `/deliveries/${delivery.id}/unlock-code`, admin, {});
+    const unlock = await req(
+      'POST',
+      `/deliveries/${delivery.id}/unlock-code`,
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(unlock.status);
-    const fresh = String((await customerRow(customer.token, delivery.id)).deliveryCode);
+    const fresh = String(
+      (await customerRow(customer.token, delivery.id)).deliveryCode,
+    );
     expect(fresh).toMatch(/^[0-9]{6}$/);
-    const ok = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code: fresh });
+    const ok = await req(
+      'POST',
+      `/deliveries/${delivery.id}/confirm-code`,
+      customer.token,
+      { code: fresh },
+    );
     expect([200, 201]).toContain(ok.status);
     expect(ok.body.status).toBe('delivered');
   });
@@ -152,38 +256,72 @@ describe('تدقيق المندوب: قفل كود التسليم وضغطة «�
   it('ضغطة «تم التسليم» المكررة idempotent: لا إشعار وصول مكرر للعميل ولا كود جديد', async () => {
     const { customer, courier, delivery } = await jobAtHandover();
     for (const s of ['picked_up', 'on_way']) {
-      const r = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: s });
+      const r = await req(
+        'PATCH',
+        `/deliveries/${delivery.id}/status`,
+        courier.token,
+        { status: s },
+      );
       expect([200, 201]).toContain(r.status);
     }
-    const first = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'delivered' });
+    const first = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courier.token,
+      { status: 'delivered' },
+    );
     expect([200, 201]).toContain(first.status);
     expect(first.body.handoverPending).toBe(true);
-    const code = String((await customerRow(customer.token, delivery.id)).deliveryCode);
+    const code = String(
+      (await customerRow(customer.token, delivery.id)).deliveryCode,
+    );
 
-    const second = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'delivered' });
+    const second = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courier.token,
+      { status: 'delivered' },
+    );
     expect([200, 201]).toContain(second.status);
     expect(second.body.handoverPending).toBe(true);
     // نفس الكود، وإشعار وصول واحد فقط.
-    expect(String((await customerRow(customer.token, delivery.id)).deliveryCode)).toBe(code);
+    expect(
+      String((await customerRow(customer.token, delivery.id)).deliveryCode),
+    ).toBe(code);
     const arrived = (await notificationsOf(customer.token)).filter(
-      (n) => String(n.data?.deliveryId ?? '') === delivery.id && notifText(n).includes('المندوب وصل'));
+      (n) =>
+        String(n.data?.deliveryId ?? '') === delivery.id &&
+        notifText(n).includes('المندوب وصل'),
+    );
     expect(arrived.length).toBe(1);
   });
 
   it('ضغطتا «تم الاستلام» متزامنتان: انتقال واحد ناجح وإشعار استلام واحد للعميل', async () => {
     const { customer, courier, delivery } = await jobAtHandover();
     const results = await Promise.all([
-      req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'picked_up' }),
-      req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'picked_up' }),
+      req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, {
+        status: 'picked_up',
+      }),
+      req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, {
+        status: 'picked_up',
+      }),
     ]);
     const wins = results.filter((r) => r.status === 200 || r.status === 201);
     expect(wins.length).toBe(1);
     expect(results.filter((r) => r.status === 400).length).toBe(1);
     const picked = (await notificationsOf(customer.token)).filter(
-      (n) => String(n.data?.deliveryId ?? '') === delivery.id && notifText(n).includes('استلم مسؤول التوصيل طلبك'));
+      (n) =>
+        String(n.data?.deliveryId ?? '') === delivery.id &&
+        notifText(n).includes('استلم مسؤول التوصيل طلبك'),
+    );
     expect(picked.length).toBe(1);
     // والتسلسل يكمل طبيعيًا بعدها.
-    const way = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'on_way' });
+    const way = await req(
+      'PATCH',
+      `/deliveries/${delivery.id}/status`,
+      courier.token,
+      { status: 'on_way' },
+    );
     expect([200, 201]).toContain(way.status);
   });
 });

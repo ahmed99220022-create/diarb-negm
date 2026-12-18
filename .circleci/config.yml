@@ -41,7 +41,7 @@ parameters:
       defect — so the job refuses to run then unless this is true.
   only-e2e-suite:
     type: string
-    default: ""
+    default: ''
     description: >-
       Run only this one Jest e2e suite (e.g. app, security-finish) in
       shard 0; the other shards exit immediately. Empty = all suites,
@@ -51,8 +51,8 @@ executors:
   node:
     docker:
       - image: cimg/node:24
-        environment: &fake-env
-          # Fake CI-only values. Never put real credentials here.
+        environment:
+          &fake-env # Fake CI-only values. Never put real credentials here.
           OWNER_PASSWORD: ci-fake-owner-password
           SEED_DEFAULT_PASSWORD: ci-fake-seed-password
           JWT_SECRET: ci-fake-jwt-secret-not-real
@@ -61,11 +61,11 @@ executors:
           LEGACY_EMAIL: legacy-ci@example.com
           LEGACY_PASSWORD: ci-fake-legacy-password
           SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
-          VAPID_SUBJECT: "mailto:ci@example.com"
-          API_PORT: "3000"
-          FAKE_STORAGE_PORT: "3865"
+          VAPID_SUBJECT: 'mailto:ci@example.com'
+          API_PORT: '3000'
+          FAKE_STORAGE_PORT: '3865'
           DB_HOST: 127.0.0.1
-          DB_PORT: "5432"
+          DB_PORT: '5432'
           DB_USER: diarbnegm
           CI_LOG_DIR: /tmp/dn-ci-logs
     resource_class: medium
@@ -88,10 +88,10 @@ commands:
     parameters:
       check:
         type: string
-        default: "python3 curl"
+        default: 'python3 curl'
       packages:
         type: string
-        default: "python3 curl tzdata"
+        default: 'python3 curl tzdata'
     steps:
       - run:
           name: Ensure tools (<< parameters.check >>)
@@ -224,8 +224,8 @@ jobs:
           command: mkdir -p /tmp/dn-ci-logs
       - require-shared-harness
       - ensure-tools:
-          check: "python3 curl psql"
-          packages: "python3 curl tzdata postgresql-client"
+          check: 'python3 curl psql'
+          packages: 'python3 curl tzdata postgresql-client'
       - wait-postgres
       - install-backend
       - generate-vapid
@@ -253,7 +253,7 @@ jobs:
     environment:
       DB_NAME: diarbnegm_ci_python
       E2E_BASE: http://127.0.0.1:3000
-      PGPORT: "5432"
+      PGPORT: '5432'
       ALLOW_AFTER_CAIRO_DAY_7: << pipeline.parameters.allow-python-full-after-cairo-day-7 >>
     steps:
       - checkout
@@ -276,8 +276,8 @@ jobs:
             fi
       - require-shared-harness
       - ensure-tools:
-          check: "python3 curl psql"
-          packages: "python3 curl tzdata postgresql-client"
+          check: 'python3 curl psql'
+          packages: 'python3 curl tzdata postgresql-client'
       - wait-postgres
       - install-backend
       - generate-vapid

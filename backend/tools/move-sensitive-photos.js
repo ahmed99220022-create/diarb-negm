@@ -41,14 +41,21 @@ async function listAll(bucket, prefix) {
 }
 
 async function ensurePrivateBucket() {
-  const get = await fetch(`${BASE}/storage/v1/bucket/photos-private`, { headers: H });
+  const get = await fetch(`${BASE}/storage/v1/bucket/photos-private`, {
+    headers: H,
+  });
   if (get.ok) return;
   const res = await fetch(`${BASE}/storage/v1/bucket`, {
     method: 'POST',
     headers: { ...H, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: 'photos-private', name: 'photos-private', public: false }),
+    body: JSON.stringify({
+      id: 'photos-private',
+      name: 'photos-private',
+      public: false,
+    }),
   });
-  if (!res.ok && res.status !== 409) throw new Error(`create bucket: HTTP ${res.status}`);
+  if (!res.ok && res.status !== 409)
+    throw new Error(`create bucket: HTTP ${res.status}`);
 }
 
 (async () => {
@@ -56,13 +63,23 @@ async function ensurePrivateBucket() {
     ...(await listAll('photos', 'rx/')),
     ...(await listAll('photos', 'receipt/')),
   ];
-  console.log(`${paths.length} sensitive object(s) in public bucket${APPLY ? '' : ' (dry run — pass --apply to move)'}`);
-  if (!APPLY) { paths.forEach((p) => console.log(' ', p)); return; }
+  console.log(
+    `${paths.length} sensitive object(s) in public bucket${APPLY ? '' : ' (dry run — pass --apply to move)'}`,
+  );
+  if (!APPLY) {
+    paths.forEach((p) => console.log(' ', p));
+    return;
+  }
   await ensurePrivateBucket();
   let moved = 0;
   for (const path of paths) {
-    const dl = await fetch(`${BASE}/storage/v1/object/photos/${path}`, { headers: H });
-    if (!dl.ok) { console.error(`skip ${path}: download HTTP ${dl.status}`); continue; }
+    const dl = await fetch(`${BASE}/storage/v1/object/photos/${path}`, {
+      headers: H,
+    });
+    if (!dl.ok) {
+      console.error(`skip ${path}: download HTTP ${dl.status}`);
+      continue;
+    }
     const body = Buffer.from(await dl.arrayBuffer());
     const up = await fetch(`${BASE}/storage/v1/object/photos-private/${path}`, {
       method: 'POST',
@@ -73,13 +90,25 @@ async function ensurePrivateBucket() {
       },
       body,
     });
-    if (!up.ok) { console.error(`skip ${path}: upload HTTP ${up.status}`); continue; }
+    if (!up.ok) {
+      console.error(`skip ${path}: upload HTTP ${up.status}`);
+      continue;
+    }
     const del = await fetch(`${BASE}/storage/v1/object/photos/${path}`, {
-      method: 'DELETE', headers: H,
+      method: 'DELETE',
+      headers: H,
     });
-    if (!del.ok) { console.error(`copied but public delete failed ${path}: HTTP ${del.status}`); continue; }
+    if (!del.ok) {
+      console.error(
+        `copied but public delete failed ${path}: HTTP ${del.status}`,
+      );
+      continue;
+    }
     moved += 1;
     console.log('moved', path);
   }
   console.log(`done: ${moved}/${paths.length} moved`);
-})().catch((e) => { console.error(e.message); process.exit(1); });
+})().catch((e) => {
+  console.error(e.message);
+  process.exit(1);
+});

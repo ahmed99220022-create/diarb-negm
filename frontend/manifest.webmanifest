@@ -1,9 +1,6 @@
 {
   "background_color": "#241a4d",
-  "categories": [
-    "shopping",
-    "business"
-  ],
+  "categories": ["shopping", "business"],
   "description": "ديرب نجم.. كل احتياجاتك في مكان واحد.",
   "dir": "rtl",
   "display": "standalone",

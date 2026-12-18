@@ -26,17 +26,94 @@
 // - بلا ميزانية لا تنبيه؛ وشهر فاسد 400؛ والتدقيق يسجل
 //   budget.alert_sent/alerts_checked/alert_read.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  alerts: ApiBodyAlerts;
+  configured: boolean;
+  created: ApiBodyCreated;
+  createdCount: number;
+  employee: ApiBodyEmployee;
+  from: string;
+  id: string;
+  isRead: boolean;
+  items: ApiBody;
+  month: string;
+  mustChangePassword: boolean;
+  rows: ApiBody;
+  statuses: ApiBodyStatuses;
+  subscribed: boolean;
+  tempPassword: string;
+  token: string;
+  unreadCount: number;
+  userId: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  action: unknown;
+  data: ApiBodyItemData;
+  type: string;
+}
+type ApiBodyAlerts = ApiBodyAlertsItem[];
+type ApiBodyCreated = ApiBodyCreatedItem[];
+interface ApiBodyEmployee {
+  id: string;
+  userId: string;
+}
+type ApiBodyStatuses = ApiBodyStatusesItem[];
+interface ApiBodyItemData {
+  alertId: string;
+  categoryId: string;
+  level: string;
+}
+interface ApiBodyAlertsItem {
+  actual: unknown;
+  categoryId: string;
+  id: string;
+  isRead: boolean;
+  level: string;
+  month: string;
+  planned: unknown;
+  usedPercent: unknown;
+}
+interface ApiBodyCreatedItem {
+  categoryId: string;
+  level: string;
+  push: ApiBodyCreatedItemPush;
+  usedPercent: unknown;
+}
+interface ApiBodyStatusesItem {
+  categoryId: unknown;
+  status: string;
+  usedPercent: unknown;
+}
+interface ApiBodyCreatedItemPush {
+  attempted: boolean;
+  failed: number;
+  sent: number;
+  subscriptions: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -45,19 +122,21 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword,
+    phone: '01000000000',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -68,31 +147,48 @@ function freshPhone(): string {
 async function freshEmployee(tag: string) {
   const owner = await ownerToken();
   const phone = freshPhone();
-  const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    phone, fullName: lettersOnlyName(`موظف تنبيهات ${tag}`), jobTitle: 'موظف مبيعات',
-  });
+  const { status, body } = await req(
+    'POST',
+    '/admin/employees/with-user',
+    owner,
+    {
+      phone,
+      fullName: lettersOnlyName(`موظف تنبيهات ${tag}`),
+      jobTitle: 'موظف مبيعات',
+    },
+  );
   expect(status).toBe(201);
   expect(body.tempPassword).toBeTruthy();
   expect(body.employee?.id).toBeTruthy();
   const { status: ls, body: lb } = await req('POST', '/auth/login', undefined, {
-    phone, password: body.tempPassword as string,
+    phone,
+    password: body.tempPassword,
   });
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
   expect(lb.token).toBeTruthy();
   const changed = await req('POST', '/auth/change-password', lb.token, {
-    currentPassword: body.tempPassword as string, newPassword: 'EmpPass2026!',
+    currentPassword: body.tempPassword,
+    newPassword: 'EmpPass2026!',
   });
   expect([200, 201]).toContain(changed.status);
-  const { status: ls2, body: lb2 } = await req('POST', '/auth/login', undefined, {
-    phone, password: 'EmpPass2026!',
-  });
+  const { status: ls2, body: lb2 } = await req(
+    'POST',
+    '/auth/login',
+    undefined,
+    {
+      phone,
+      password: 'EmpPass2026!',
+    },
+  );
   expect([200, 201]).toContain(ls2);
   expect(lb2.token).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
-    phone, tempPassword: body.tempPassword as string, token: lb2.token as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
+    phone,
+    tempPassword: body.tempPassword,
+    token: lb2.token,
   };
 }
 
@@ -112,9 +208,24 @@ function deadPushSubscription() {
 describe('budget-alerts (Ahmed 2026-12-08)', () => {
   jest.setTimeout(60000);
   let owner = '';
-  let empView: { employeeId: string; userId: string; phone: string; token: string };
-  let empManage: { employeeId: string; userId: string; phone: string; token: string };
-  let empNone: { employeeId: string; userId: string; phone: string; token: string };
+  let empView: {
+    employeeId: string;
+    userId: string;
+    phone: string;
+    token: string;
+  };
+  let empManage: {
+    employeeId: string;
+    userId: string;
+    phone: string;
+    token: string;
+  };
+  let empNone: {
+    employeeId: string;
+    userId: string;
+    phone: string;
+    token: string;
+  };
   let month = '';
   let monthFrom = '';
   const TAG = Date.now();
@@ -134,15 +245,25 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     // notifications.view حتى يقدر حامله على قراءة جرسه هو (دوره
     // المخصص يستبدل قاعدة العميل، فبلاها لا يرى الجرس أصلًا).
     const viewRole = await req('POST', '/admin/roles', owner, {
-      name: `bal-view-${Date.now()}`, permissions: ['budget.view', 'notifications.view'],
+      name: `bal-view-${Date.now()}`,
+      permissions: ['budget.view', 'notifications.view'],
     });
     expect([200, 201]).toContain(viewRole.status);
     const manageRole = await req('POST', '/admin/roles', owner, {
-      name: `bal-manage-${Date.now()}`, permissions: ['budget.manage', 'notifications.view'],
+      name: `bal-manage-${Date.now()}`,
+      permissions: ['budget.manage', 'notifications.view'],
     });
     expect([200, 201]).toContain(manageRole.status);
-    for (const [emp, role] of [[empView, viewRole.body], [empManage, manageRole.body]] as const) {
-      const as = await req('POST', `/admin/users/${emp.userId}/assign-role`, owner, { customRoleId: role.id });
+    for (const [emp, role] of [
+      [empView, viewRole.body],
+      [empManage, manageRole.body],
+    ] as const) {
+      const as = await req(
+        'POST',
+        `/admin/users/${emp.userId}/assign-role`,
+        owner,
+        { customRoleId: role.id },
+      );
       expect([200, 201]).toContain(as.status);
     }
     // الـ push قابل للقياس فقط إن كان VAPID مهيأ في باكند الاختبار
@@ -150,20 +271,27 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     const vapid = await get('/push/vapid-public-key');
     expect(vapid.status).toBe(200);
     expect(vapid.body.configured).toBe(true);
-    const sub = await req('POST', '/push/subscriptions', owner, deadPushSubscription());
+    const sub = await req(
+      'POST',
+      '/push/subscriptions',
+      owner,
+      deadPushSubscription(),
+    );
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.subscribed).toBe(true);
     // الشهر الحالي من الخادم نفسه — لا تواريخ محسوبة محليًا.
     const rep = await get('/finance/budget-comparison', owner);
     expect(rep.status).toBe(200);
-    month = rep.body.month as string;
-    monthFrom = rep.body.from as string;
+    month = rep.body.month;
+    monthFrom = rep.body.from;
     expect(month).toMatch(/^\d{4}-(0[1-9]|1[0-2])$/);
     // فئات فريدة لهذا التشغيل — كل رقم مطلق يُقاس عليها وحدها.
     const mkCat = async (suffix: string) => {
-      const r = await req('POST', '/finance/expense-categories', owner, { name: `فئة تنبيهات ${suffix} ${TAG}` });
+      const r = await req('POST', '/finance/expense-categories', owner, {
+        name: `فئة تنبيهات ${suffix} ${TAG}`,
+      });
       expect([200, 201]).toContain(r.status);
-      return r.body.id as string;
+      return r.body.id;
     };
     catAId = await mkCat('أ');
     catBId = await mkCat('ب');
@@ -175,20 +303,28 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     const r = await get(`/finance/budget-alerts?month=${month}`, token);
     expect(r.status).toBe(200);
     expect(r.body.month).toBe(month);
-    const all = (r.body.alerts as any[]) ?? [];
-    return { list: r.body, mine: all.filter((a: any) => a.categoryId === categoryId) };
+    const all = r.body.alerts ?? [];
+    return {
+      list: r.body,
+      mine: all.filter((a) => a.categoryId === categoryId),
+    };
   }
 
   async function bellRows(token: string, type: string) {
     const r = await get('/notifications?limit=100', token);
     expect(r.status).toBe(200);
-    const rows = Array.isArray(r.body) ? r.body : (r.body.rows ?? r.body.items ?? []);
-    return (rows as any[]).filter((n: any) => n.type === type);
+    const rows = Array.isArray(r.body)
+      ? r.body
+      : (r.body.rows ?? r.body.items ?? []);
+    return asArray(rows).filter((n) => n.type === type);
   }
 
   async function addExpense(amount: number, categoryId: string, label: string) {
     const r = await req('POST', '/finance/expenses', owner, {
-      date: monthFrom, label, amount, categoryId,
+      date: monthFrom,
+      label,
+      amount,
+      categoryId,
     });
     expect([200, 201]).toContain(r.status);
     return r.body;
@@ -196,7 +332,9 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
 
   it('تنبيه 80% يُرسَل مرة واحدة عند إضافة مصروف يعبر العتبة — ويوصل للمالك صف جرس', async () => {
     const b = await req('POST', '/finance/budgets', empManage.token, {
-      categoryId: catAId, month, amount: 10000,
+      categoryId: catAId,
+      month,
+      amount: 10000,
     });
     expect([200, 201]).toContain(b.status);
     await addExpense(8000, catAId, `مصروف تنبيه 80% ${TAG}`);
@@ -208,36 +346,45 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     expect(Number(mine[0].actual)).toBe(8000);
     expect(mine[0].isRead).toBe(false);
     expect(mine[0].month).toBe(month);
-    warningAlertId = mine[0].id as string;
+    warningAlertId = mine[0].id;
     // الجرس: صف notification نوع budget_alert بنفس معرّف التنبيه.
     const bell = await bellRows(owner, 'budget_alert');
-    expect(bell.some((n: any) => n.data?.alertId === warningAlertId)).toBe(true);
+    expect(asArray(bell).some((n) => n.data?.alertId === warningAlertId)).toBe(
+      true,
+    );
   });
 
   it('لا تكرار: مصروف إضافي فوق 80% لا يعيد إرسال التحذير — لا تنبيه جديد ولا صف جرس جديد', async () => {
     const before = await bellRows(owner, 'budget_alert');
-    const beforeWarning = before.filter((n: any) => n.data?.categoryId === catAId && n.data?.level === 'warning');
+    const beforeWarning = asArray(before).filter(
+      (n) => n.data?.categoryId === catAId && n.data?.level === 'warning',
+    );
     await addExpense(500, catAId, `مصروف فوق 80% ${TAG}`);
     const { mine } = await alertsFor(owner, catAId);
     expect(mine.length).toBe(1);
     expect(mine[0].level).toBe('warning');
     const after = await bellRows(owner, 'budget_alert');
-    expect(after.filter((n: any) => n.data?.categoryId === catAId && n.data?.level === 'warning').length)
-      .toBe(beforeWarning.length);
+    expect(
+      asArray(
+        asArray(after).filter(
+          (n) => n.data?.categoryId === catAId && n.data?.level === 'warning',
+        ),
+      ).length,
+    ).toBe(asArray(beforeWarning).length);
   });
 
   it('تجاوز 100% يُرسَل تنبيه أقوى — ولا يتكرر مع مصروف إضافي فوقه', async () => {
     await addExpense(2000, catAId, `مصروف تجاوز ${TAG}`);
     const { mine } = await alertsFor(owner, catAId);
     expect(mine.length).toBe(2);
-    const over = mine.find((a: any) => a.level === 'over');
+    const over = mine.find((a) => a.level === 'over')!;
     expect(over).toBeTruthy();
     expect(Number(over.usedPercent)).toBe(105);
     expect(Number(over.actual)).toBe(10500);
     expect(over.isRead).toBe(false);
     // الجرس: صف تجاوز للمالك بنفس معرّف التنبيه.
     const bell = await bellRows(owner, 'budget_alert');
-    expect(bell.some((n: any) => n.data?.alertId === over.id)).toBe(true);
+    expect(asArray(bell).some((n) => n.data?.alertId === over.id)).toBe(true);
     // مصروف إضافي فوق التجاوز لا يضيف شيئًا.
     await addExpense(100, catAId, `مصروف بعد التجاوز ${TAG}`);
     const again = await alertsFor(owner, catAId);
@@ -251,17 +398,24 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     // تحديد الميزانية بعد العبور: لا فحص تلقائي هنا — التنبيه
     // يظهر فقط بالفحص اليدوي.
     const b = await req('POST', '/finance/budgets', empManage.token, {
-      categoryId: catBId, month, amount: 1000,
+      categoryId: catBId,
+      month,
+      amount: 1000,
     });
     expect([200, 201]).toContain(b.status);
     expect((await alertsFor(owner, catBId)).mine.length).toBe(0);
-    const chk = await req('POST', '/finance/budget-alerts/check', empManage.token, { month });
+    const chk = await req(
+      'POST',
+      '/finance/budget-alerts/check',
+      empManage.token,
+      { month },
+    );
     expect([200, 201]).toContain(chk.status);
     expect(chk.body.month).toBe(month);
     expect(chk.body.createdCount).toBeGreaterThanOrEqual(1);
-    const createdB = (chk.body.created as any[]).find(
-      (c: any) => c.categoryId === catBId && c.level === 'warning',
-    );
+    const createdB = chk.body.created.find(
+      (c) => c.categoryId === catBId && c.level === 'warning',
+    )!;
     expect(createdB).toBeTruthy();
     expect(Number(createdB.usedPercent)).toBe(90);
     // الـ push: أُرسلت محاولة فعلًا لاشتراك المالك (نقطة النهاية
@@ -273,7 +427,12 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     expect(createdB.push?.failed).toBeGreaterThanOrEqual(1);
     expect((await alertsFor(owner, catBId)).mine.length).toBe(1);
     // فحص ثانٍ فورًا: لا شيء جديد إطلاقًا.
-    const chk2 = await req('POST', '/finance/budget-alerts/check', empManage.token, { month });
+    const chk2 = await req(
+      'POST',
+      '/finance/budget-alerts/check',
+      empManage.token,
+      { month },
+    );
     expect([200, 201]).toContain(chk2.status);
     expect(chk2.body.createdCount).toBe(0);
     expect(chk2.body.created).toEqual([]);
@@ -282,58 +441,124 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
   it('تعليم كمقروء + حالة كل فئة الحالية: أحمر متجاوز وأصفر 80%+ وأخضر ضمن', async () => {
     // فئة خضراء: ميزانية 10000 ومصروف 100 (1% — بلا تنبيه).
     const b = await req('POST', '/finance/budgets', empManage.token, {
-      categoryId: catCId, month, amount: 10000,
+      categoryId: catCId,
+      month,
+      amount: 10000,
     });
     expect([200, 201]).toContain(b.status);
     await addExpense(100, catCId, `مصروف أخضر ${TAG}`);
     expect((await alertsFor(owner, catCId)).mine.length).toBe(0);
     const { list } = await alertsFor(owner, catAId);
-    const byId = new Map((list.statuses as any[]).map((s: any) => [s.categoryId, s]));
-    expect((byId.get(catAId) as any)?.status).toBe('over');
-    expect((byId.get(catBId) as any)?.status).toBe('warning');
-    expect((byId.get(catCId) as any)?.status).toBe('ok');
-    expect(Number((byId.get(catBId) as any)?.usedPercent)).toBe(90);
+    const byId = new Map(list.statuses.map((s) => [s.categoryId, s] as const));
+    expect(byId.get(catAId)?.status).toBe('over');
+    expect(byId.get(catBId)?.status).toBe('warning');
+    expect(byId.get(catCId)?.status).toBe('ok');
+    expect(Number(byId.get(catBId)?.usedPercent)).toBe(90);
     // تعليم تحذير الفئة أ كمقروء.
-    const rd = await req('PATCH', `/finance/budget-alerts/${warningAlertId}/read`, empManage.token, {});
+    const rd = await req(
+      'PATCH',
+      `/finance/budget-alerts/${warningAlertId}/read`,
+      empManage.token,
+      {},
+    );
     expect([200, 201]).toContain(rd.status);
     expect(rd.body.isRead).toBe(true);
     const { mine, list: list2 } = await alertsFor(owner, catAId);
-    expect(mine.find((a: any) => a.id === warningAlertId)?.isRead).toBe(true);
+    expect(mine.find((a) => a.id === warningAlertId)?.isRead).toBe(true);
     expect(list2.unreadCount).toBeGreaterThanOrEqual(0);
     // معرّف وهمي 404.
-    expect((await req('PATCH', '/finance/budget-alerts/00000000-0000-0000-0000-000000000000/read', empManage.token, {})).status).toBe(404);
+    expect(
+      (
+        await req(
+          'PATCH',
+          '/finance/budget-alerts/00000000-0000-0000-0000-000000000000/read',
+          empManage.token,
+          {},
+        )
+      ).status,
+    ).toBe(404);
   });
 
   it('الإشعار يوصل لحامل budget.view، ولا يصل إطلاقًا للي معندوش الصلاحية', async () => {
     // حامل القراءة: جرسه فيه تنبيها الفئة أ (تحذير + تجاوز).
     const viewBell = await bellRows(empView.token, 'budget_alert');
-    expect(viewBell.some((n: any) => n.data?.categoryId === catAId && n.data?.level === 'warning')).toBe(true);
-    expect(viewBell.some((n: any) => n.data?.categoryId === catAId && n.data?.level === 'over')).toBe(true);
+    expect(
+      asArray(viewBell).some(
+        (n) => n.data?.categoryId === catAId && n.data?.level === 'warning',
+      ),
+    ).toBe(true);
+    expect(
+      asArray(viewBell).some(
+        (n) => n.data?.categoryId === catAId && n.data?.level === 'over',
+      ),
+    ).toBe(true);
     // بلا صلاحية: جرسه بلا أي صف budget_alert إطلاقًا.
     const noneBell = await bellRows(empNone.token, 'budget_alert');
-    expect(noneBell.length).toBe(0);
+    expect(asArray(noneBell).length).toBe(0);
   });
 
   it('النطاق والصلاحيات: بلا صلاحية 403 على كل شيء؛ قراءة فقط تقرأ بس', async () => {
-    expect((await get('/finance/budget-alerts', empNone.token)).status).toBe(403);
-    expect((await req('POST', '/finance/budget-alerts/check', empNone.token, { month })).status).toBe(403);
-    expect((await req('PATCH', `/finance/budget-alerts/${warningAlertId}/read`, empNone.token, {})).status).toBe(403);
+    expect((await get('/finance/budget-alerts', empNone.token)).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await req('POST', '/finance/budget-alerts/check', empNone.token, {
+          month,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(
+          'PATCH',
+          `/finance/budget-alerts/${warningAlertId}/read`,
+          empNone.token,
+          {},
+        )
+      ).status,
+    ).toBe(403);
     // القراءة فقط تقرأ القائمة…
     const view = await get('/finance/budget-alerts', empView.token);
     expect(view.status).toBe(200);
     expect(view.body.month).toBe(month);
     // …لكن أي كتابة 403 (الحارس قبل الخدمة — فلا 404 يتسرب).
-    expect((await req('POST', '/finance/budget-alerts/check', empView.token, { month })).status).toBe(403);
-    expect((await req('PATCH', '/finance/budget-alerts/00000000-0000-0000-0000-000000000000/read', empView.token, {})).status).toBe(403);
+    expect(
+      (
+        await req('POST', '/finance/budget-alerts/check', empView.token, {
+          month,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(
+          'PATCH',
+          '/finance/budget-alerts/00000000-0000-0000-0000-000000000000/read',
+          empView.token,
+          {},
+        )
+      ).status,
+    ).toBe(403);
   });
 
   it('بلا ميزانية لا تنبيه؛ وشهر فاسد 400 على القراءة والفحص', async () => {
     // مصروف في فئة بلا ميزانية: لا تنبيه أصلًا.
     await addExpense(500, catDId, `مصروف بلا ميزانية ${TAG}`);
     expect((await alertsFor(owner, catDId)).mine.length).toBe(0);
-    expect((await get('/finance/budget-alerts?month=2026-13', owner)).status).toBe(400);
-    expect((await get('/finance/budget-alerts?month=2026-1', owner)).status).toBe(400);
-    expect((await req('POST', '/finance/budget-alerts/check', empManage.token, { month: '2026-13' })).status).toBe(400);
+    expect(
+      (await get('/finance/budget-alerts?month=2026-13', owner)).status,
+    ).toBe(400);
+    expect(
+      (await get('/finance/budget-alerts?month=2026-1', owner)).status,
+    ).toBe(400);
+    expect(
+      (
+        await req('POST', '/finance/budget-alerts/check', empManage.token, {
+          month: '2026-13',
+        })
+      ).status,
+    ).toBe(400);
     // شهر فارغ: قوائم صفرية لا خطأ.
     const empty = await get('/finance/budget-alerts?month=2030-01', owner);
     expect(empty.status).toBe(200);
@@ -345,8 +570,8 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
   it('إدخالات التدقيق تتسجل (إرسال تنبيه + فحص يدوي + تعليم مقروء)', async () => {
     const { status, body } = await get('/admin/audit-log', owner);
     expect(status).toBe(200);
-    const rows = Array.isArray(body) ? body : body.rows ?? body.items ?? [];
-    const actions = rows.map((r: any) => r.action);
+    const rows = Array.isArray(body) ? body : (body.rows ?? body.items ?? []);
+    const actions = asArray(rows).map((r) => r.action);
     expect(actions).toContain('budget.alert_sent');
     expect(actions).toContain('budget.alerts_checked');
     expect(actions).toContain('budget.alert_read');

@@ -46,9 +46,18 @@ import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
 
 const BASE = (process.env.BASE_URL || '').replace(/\/$/, '');
-let u; try { u = new URL(BASE); } catch { console.error('BASE_URL required/invalid'); process.exit(2); }
+let u;
+try {
+  u = new URL(BASE);
+} catch {
+  console.error('BASE_URL required/invalid');
+  process.exit(2);
+}
 if (!['127.0.0.1', 'localhost', '::1'].includes(u.hostname)) {
-  console.error(`REFUSING failure injection against non-loopback host ${u.hostname}`); process.exit(2);
+  console.error(
+    `REFUSING failure injection against non-loopback host ${u.hostname}`,
+  );
+  process.exit(2);
 }
 const GATES = {
   baselineP95Ms: Number(process.env.GATE_BASELINE_P95_MS || 2000),
@@ -59,229 +68,625 @@ const GATES = {
   workerRecoveryMs: 60000,
   backupLoadErrorRate: 0.01,
 };
-const results = { base: BASE, gates: GATES, phases: {}, startedAt: new Date().toISOString(), note: 'local smoke/failure only — NO capacity claim' };
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const pct = (a, q) => a.length ? Math.round(a[Math.min(a.length - 1, Math.floor(q * a.length))]) : null;
+const results = {
+  base: BASE,
+  gates: GATES,
+  phases: {},
+  startedAt: new Date().toISOString(),
+  note: 'local smoke/failure only — NO capacity claim',
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pct = (a, q) =>
+  a.length
+    ? Math.round(a[Math.min(a.length - 1, Math.floor(q * a.length))])
+    : null;
 
 function procSample(pid) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ');
     const status = readFileSync(`/proc/${pid}/status`, 'utf8');
     const rssKb = Number((status.match(/VmRSS:\s+(\d+)/) || [])[1] || 0);
-    return { pid, cpuTicks: Number(stat[13]) + Number(stat[14]), rssMb: Math.round(rssKb / 1024) };
-  } catch { return { pid, cpuTicks: null, rssMb: null }; }
+    return {
+      pid,
+      cpuTicks: Number(stat[13]) + Number(stat[14]),
+      rssMb: Math.round(rssKb / 1024),
+    };
+  } catch {
+    return { pid, cpuTicks: null, rssMb: null };
+  }
 }
-function apiPid() { try { return Number(readFileSync(process.env.API_PID_FILE, 'utf8').trim()); } catch { return null; } }
+function apiPid() {
+  try {
+    return Number(readFileSync(process.env.API_PID_FILE, 'utf8').trim());
+  } catch {
+    return null;
+  }
+}
 async function dbSample() {
   try {
-    const { stdout } = await execFileP(process.env.PSQL, ['-h', '127.0.0.1', '-p', process.env.PGPORT, '-U', process.env.PGUSER, '-d', process.env.PGDATABASE, '-Atc',
-      "SELECT count(*)||'|'||count(*) FILTER (WHERE state='active')||'|'||pg_database_size(current_database()) FROM pg_stat_activity WHERE datname=current_database()"],
-      { env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' }, timeout: 5000 });
+    const { stdout } = await execFileP(
+      process.env.PSQL,
+      [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        process.env.PGPORT,
+        '-U',
+        process.env.PGUSER,
+        '-d',
+        process.env.PGDATABASE,
+        '-Atc',
+        "SELECT count(*)||'|'||count(*) FILTER (WHERE state='active')||'|'||pg_database_size(current_database()) FROM pg_stat_activity WHERE datname=current_database()",
+      ],
+      {
+        env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' },
+        timeout: 5000,
+      },
+    );
     const [conns, active, bytes] = stdout.trim().split('|').map(Number);
-    return { conns, active, dbMb: Math.round(bytes / 1048576 * 10) / 10 };
-  } catch (e) { return { error: String(e.message || e).slice(0, 120) }; }
+    return { conns, active, dbMb: Math.round((bytes / 1048576) * 10) / 10 };
+  } catch (e) {
+    return { error: String(e.message || e).slice(0, 120) };
+  }
 }
-async function req(path, { token, method = 'GET', body, timeoutMs = 15000 } = {}) {
+async function req(
+  path,
+  { token, method = 'GET', body, timeoutMs = 15000 } = {},
+) {
   const t0 = performance.now();
   try {
     const res = await fetch(`${BASE}${path}`, {
-      method, headers: { accept: 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+      method,
+      headers: {
+        accept: 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
-    let json = null; try { json = JSON.parse(text); } catch {}
-    return { status: res.status, ms: performance.now() - t0, json, retryAfter: res.headers.get('retry-after') };
-  } catch (e) { return { status: 0, ms: performance.now() - t0, error: String(e.message || e) }; }
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* ignore */
+    }
+    return {
+      status: res.status,
+      ms: performance.now() - t0,
+      json,
+      retryAfter: res.headers.get('retry-after'),
+    };
+  } catch (e) {
+    return {
+      status: 0,
+      ms: performance.now() - t0,
+      error: String(e.message || e),
+    };
+  }
 }
-async function loadPhase(name, { requests = 300, concurrency = 20, token = null } = {}) {
+async function loadPhase(
+  name,
+  { requests = 300, concurrency = 20, token = null } = {},
+) {
   const paths = token
-    ? ['/health', '/categories', '/vendors?limit=20', '/products?limit=20', '/auth/me']
+    ? [
+        '/health',
+        '/categories',
+        '/vendors?limit=20',
+        '/products?limit=20',
+        '/auth/me',
+      ]
     : ['/health', '/categories', '/vendors?limit=20', '/products?limit=20'];
-  const pid = apiPid(); const before = pid ? procSample(pid) : null; const dbBefore = await dbSample();
+  const pid = apiPid();
+  const before = pid ? procSample(pid) : null;
+  const dbBefore = await dbSample();
   let peakRss = before?.rssMb || 0;
-  const sampler = setInterval(() => { const s = pid ? procSample(pid) : null; if (s?.rssMb > peakRss) peakRss = s.rssMb; }, 250);
-  const lat = [], statuses = {}; let next = 0, maxMs = 0;
+  const sampler = setInterval(() => {
+    const s = pid ? procSample(pid) : null;
+    if (s?.rssMb > peakRss) peakRss = s.rssMb;
+  }, 250);
+  const lat = [],
+    statuses = {};
+  let next = 0,
+    maxMs = 0;
   const t0 = Date.now();
-  await Promise.all(Array.from({ length: concurrency }, async () => {
-    for (;;) { const i = next++; if (i >= requests) return;
-      const p = paths[i % paths.length];
-      const r = await req(p, { token: p === '/auth/me' ? token : null });
-      lat.push(r.ms); maxMs = Math.max(maxMs, r.ms); statuses[r.status] = (statuses[r.status] || 0) + 1; }
-  }));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= requests) return;
+        const p = paths[i % paths.length];
+        const r = await req(p, { token: p === '/auth/me' ? token : null });
+        lat.push(r.ms);
+        maxMs = Math.max(maxMs, r.ms);
+        statuses[r.status] = (statuses[r.status] || 0) + 1;
+      }
+    }),
+  );
   clearInterval(sampler);
-  const wallMs = Date.now() - t0; lat.sort((a, b) => a - b);
+  const wallMs = Date.now() - t0;
+  lat.sort((a, b) => a - b);
   const after = pid ? procSample(pid) : null;
-  const errors = Object.entries(statuses).filter(([s]) => s !== '200').reduce((a, [, n]) => a + n, 0);
-  const out = { requests, concurrency, wallMs, rps: Math.round(requests / wallMs * 1000),
-    p50Ms: pct(lat, .5), p95Ms: pct(lat, .95), p99Ms: pct(lat, .99), maxMs: Math.round(maxMs),
-    statuses, errors, errorRate: errors / requests,
-    apiRssMbBefore: before?.rssMb ?? null, apiRssMbPeak: peakRss || null, apiRssMbAfter: after?.rssMb ?? null,
-    apiCpuTicksDelta: (before?.cpuTicks != null && after?.cpuTicks != null) ? after.cpuTicks - before.cpuTicks : null,
-    dbBefore, dbAfter: await dbSample() };
-  results.phases[name] = out; console.log(name, JSON.stringify(out)); return out;
+  const errors = Object.entries(statuses)
+    .filter(([s]) => s !== '200')
+    .reduce((a, [, n]) => a + n, 0);
+  const out = {
+    requests,
+    concurrency,
+    wallMs,
+    rps: Math.round((requests / wallMs) * 1000),
+    p50Ms: pct(lat, 0.5),
+    p95Ms: pct(lat, 0.95),
+    p99Ms: pct(lat, 0.99),
+    maxMs: Math.round(maxMs),
+    statuses,
+    errors,
+    errorRate: errors / requests,
+    apiRssMbBefore: before?.rssMb ?? null,
+    apiRssMbPeak: peakRss || null,
+    apiRssMbAfter: after?.rssMb ?? null,
+    apiCpuTicksDelta:
+      before?.cpuTicks != null && after?.cpuTicks != null
+        ? after.cpuTicks - before.cpuTicks
+        : null,
+    dbBefore,
+    dbAfter: await dbSample(),
+  };
+  results.phases[name] = out;
+  console.log(name, JSON.stringify(out));
+  return out;
 }
 async function login(phone, password) {
-  const r = await req('/auth/login', { method: 'POST', body: { phone, password } });
+  const r = await req('/auth/login', {
+    method: 'POST',
+    body: { phone, password },
+  });
   if (!r.json?.token) throw new Error(`login ${phone} -> ${r.status}`);
   return r.json.token;
 }
-const verdict = (name, pass, detail) => { results.phases[name] = { ...(results.phases[name] || {}), pass, detail }; console.log(`${pass ? 'PASS' : 'FAIL'} ${name}: ${detail}`); return pass; };
-let allPass = true; const check = (n, p, d) => { allPass = verdict(n, p, d) && allPass; };
+const verdict = (name, pass, detail) => {
+  results.phases[name] = { ...(results.phases[name] || {}), pass, detail };
+  console.log(`${pass ? 'PASS' : 'FAIL'} ${name}: ${detail}`);
+  return pass;
+};
+let allPass = true;
+const check = (n, p, d) => {
+  allPass = verdict(n, p, d) && allPass;
+};
 
 // ---- tokens (synthetic seed accounts only) ----
 const phones = (process.env.LOGIN_PHONES || '').split(',').filter(Boolean);
 const tokens = [];
 for (const p of phones) tokens.push(await login(p, process.env.LOGIN_PASSWORD));
-const ownerToken = process.env.OWNER_PHONE ? await login(process.env.OWNER_PHONE, process.env.OWNER_PASSWORD) : null;
+const ownerToken = process.env.OWNER_PHONE
+  ? await login(process.env.OWNER_PHONE, process.env.OWNER_PASSWORD)
+  : null;
 results.tokens = tokens.length;
 
 // ---- 1 baseline ----
 const base1 = await loadPhase('baseline', { token: tokens[0] });
-check('baseline', base1.errors === 0 && base1.p95Ms < GATES.baselineP95Ms && base1.p99Ms < GATES.baselineP99Ms,
-  `errors=${base1.errors} p95=${base1.p95Ms} p99=${base1.p99Ms} rps=${base1.rps}`);
+check(
+  'baseline',
+  base1.errors === 0 &&
+    base1.p95Ms < GATES.baselineP95Ms &&
+    base1.p99Ms < GATES.baselineP99Ms,
+  `errors=${base1.errors} p95=${base1.p95Ms} p99=${base1.p99Ms} rps=${base1.rps}`,
+);
 
 // ---- 2 SSE shed ----
 {
-  const cap = Number(process.env.SSE_CAP || 10); const total = cap + 5;
-  const ctrls = []; const outcomes = [];
+  const cap = Number(process.env.SSE_CAP || 10);
+  const total = cap + 5;
+  const ctrls = [];
+  const outcomes = [];
   for (let i = 0; i < total; i++) {
-    const c = new AbortController(); ctrls.push(c);
+    const c = new AbortController();
+    ctrls.push(c);
     const tok = tokens[i % tokens.length];
-    outcomes.push(fetch(`${BASE}/push/events`, { headers: { authorization: `Bearer ${tok}`, accept: 'text/event-stream' }, signal: c.signal })
-      .then(async r => ({ status: r.status, retryAfter: r.headers.get('retry-after'), body: r.status === 200 ? null : await r.text().catch(() => '') }))
-      .catch(e => ({ status: 0, error: String(e.message || e) })));
+    outcomes.push(
+      fetch(`${BASE}/push/events`, {
+        headers: {
+          authorization: `Bearer ${tok}`,
+          accept: 'text/event-stream',
+        },
+        signal: c.signal,
+      })
+        .then(async (r) => ({
+          status: r.status,
+          retryAfter: r.headers.get('retry-after'),
+          body: r.status === 200 ? null : await r.text().catch(() => ''),
+        }))
+        .catch((e) => ({ status: 0, error: String(e.message || e) })),
+    );
     await sleep(60);
   }
   await sleep(800);
   // Held streams never resolve; race each with a short timer.
-  const settled = await Promise.all(outcomes.map(p => Promise.race([p, sleep(300).then(() => ({ status: 'held' }))])));
-  const held = settled.filter(s => s.status === 'held' || s.status === 200).length; // fetch resolves on SSE headers
-  const shed = settled.filter(s => s.status === 503);
-  const raOk = shed.every(s => Number(s.retryAfter) >= 15 && Number(s.retryAfter) <= 30);
+  const settled = await Promise.all(
+    outcomes.map((p) =>
+      Promise.race([p, sleep(300).then(() => ({ status: 'held' }))]),
+    ),
+  );
+  const held = settled.filter(
+    (s) => s.status === 'held' || s.status === 200,
+  ).length; // fetch resolves on SSE headers
+  const shed = settled.filter((s) => s.status === 503);
+  const raOk = shed.every(
+    (s) => Number(s.retryAfter) >= 15 && Number(s.retryAfter) <= 30,
+  );
   for (const c of ctrls) c.abort();
   await sleep(1200);
   const reopen = await Promise.race([
-    fetch(`${BASE}/push/events`, { headers: { authorization: `Bearer ${tokens[0]}`, accept: 'text/event-stream' } }).then(r => r.status).catch(() => 0),
-    sleep(1500).then(() => 'held')]);
-  results.phases.sse = { cap, attempted: total, held, shed503: shed.length, retryAfters: shed.map(s => s.retryAfter), reopenAfterClose: reopen };
-  check('sse', held === cap && shed.length === total - cap && raOk && (reopen === 'held' || reopen === 200),
-    `held=${held}/${cap} shed=${shed.length} retryAfterOk=${raOk} reopen=${reopen}`);
+    fetch(`${BASE}/push/events`, {
+      headers: {
+        authorization: `Bearer ${tokens[0]}`,
+        accept: 'text/event-stream',
+      },
+    })
+      .then((r) => r.status)
+      .catch(() => 0),
+    sleep(1500).then(() => 'held'),
+  ]);
+  results.phases.sse = {
+    cap,
+    attempted: total,
+    held,
+    shed503: shed.length,
+    retryAfters: shed.map((s) => s.retryAfter),
+    reopenAfterClose: reopen,
+  };
+  check(
+    'sse',
+    held === cap &&
+      shed.length === total - cap &&
+      raOk &&
+      (reopen === 'held' || reopen === 200),
+    `held=${held}/${cap} shed=${shed.length} retryAfterOk=${raOk} reopen=${reopen}`,
+  );
 }
 
 // ---- 3 queue backlog (compiled InProcessQueue; SCALE_QUEUE default OFF in API) ----
 {
-  const { InProcessQueue } = await import(new URL('../backend/dist/scale/queue.js', import.meta.url));
+  const { InProcessQueue } = await import(
+    new URL('../backend/dist/scale/queue.js', import.meta.url)
+  );
   const q = new InProcessQueue(2, 50, 60000, 10);
-  let done = 0; q.register('slow', async () => { await sleep(50); done++; });
-  q.register('poison', async () => { throw new Error('synthetic poison'); });
-  let accepted = 0, shed = 0;
-  for (let i = 0; i < 90; i++) { try { await q.enqueue('slow', { i }, { idempotencyKey: `k${i}` }); accepted++; } catch { shed++; } }
-  const dupe = await q.enqueue('slow', {}, { idempotencyKey: 'k0' }).catch(e => ({ error: e.message }));
-  const t0 = Date.now(); await q.drain(); const drainMs = Date.now() - t0;
-  await q.enqueue('poison', {}); await q.drain();
-  results.phases.queue = { accepted, shed, deduped: dupe.deduped === true, done, deadLetters: q.deadLetters().length, drainMs };
-  check('queue', shed > 0 && dupe.deduped === true && done === accepted && q.deadLetters().length === 1,
-    `accepted=${accepted} shed=${shed} done=${done} dead=${q.deadLetters().length} drainMs=${drainMs}`);
+  let done = 0;
+  q.register('slow', async () => {
+    await sleep(50);
+    done++;
+  });
+  q.register('poison', async () => {
+    throw new Error('synthetic poison');
+  });
+  let accepted = 0,
+    shed = 0;
+  for (let i = 0; i < 90; i++) {
+    try {
+      await q.enqueue('slow', { i }, { idempotencyKey: `k${i}` });
+      accepted++;
+    } catch {
+      shed++;
+    }
+  }
+  const dupe = await q
+    .enqueue('slow', {}, { idempotencyKey: 'k0' })
+    .catch((e) => ({ error: e.message }));
+  const t0 = Date.now();
+  await q.drain();
+  const drainMs = Date.now() - t0;
+  await q.enqueue('poison', {});
+  await q.drain();
+  results.phases.queue = {
+    accepted,
+    shed,
+    deduped: dupe.deduped === true,
+    done,
+    deadLetters: q.deadLetters().length,
+    drainMs,
+  };
+  check(
+    'queue',
+    shed > 0 &&
+      dupe.deduped === true &&
+      done === accepted &&
+      q.deadLetters().length === 1,
+    `accepted=${accepted} shed=${shed} done=${done} dead=${q.deadLetters().length} drainMs=${drainMs}`,
+  );
 }
 
 // ---- 4 DB slow: 4s ACCESS EXCLUSIVE lock on users ----
 {
-  const lock = spawn(process.env.PSQL, ['-h', '127.0.0.1', '-p', process.env.PGPORT, '-U', process.env.PGUSER, '-d', process.env.PGDATABASE, '-c',
-    'BEGIN; LOCK TABLE users IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT;'],
-    { env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' } });
-  const lockDone = new Promise(r => lock.on('close', r));
+  const lock = spawn(
+    process.env.PSQL,
+    [
+      '-h',
+      '127.0.0.1',
+      '-p',
+      process.env.PGPORT,
+      '-U',
+      process.env.PGUSER,
+      '-d',
+      process.env.PGDATABASE,
+      '-c',
+      'BEGIN; LOCK TABLE users IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT;',
+    ],
+    { env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' } },
+  );
+  const lockDone = new Promise((r) => lock.on('close', r));
   await sleep(500);
-  const healthLat = [], authOut = [];
+  const healthLat = [],
+    authOut = [];
   const jobs = [];
-  for (let i = 0; i < 10; i++) jobs.push(req('/health').then(r => healthLat.push(r.ms)));
-  for (let i = 0; i < 10; i++) jobs.push(req('/auth/me', { token: tokens[0] }).then(r => authOut.push(r)));
-  await Promise.all(jobs); await lockDone;
+  for (let i = 0; i < 10; i++)
+    jobs.push(req('/health').then((r) => healthLat.push(r.ms)));
+  for (let i = 0; i < 10; i++)
+    jobs.push(
+      req('/auth/me', { token: tokens[0] }).then((r) => authOut.push(r)),
+    );
+  await Promise.all(jobs);
+  await lockDone;
   healthLat.sort((a, b) => a - b);
-  const maxAuth = Math.max(...authOut.map(r => r.ms));
-  const rec = await loadPhase('dbSlowRecovery', { requests: 100, concurrency: 10, token: tokens[0] });
-  results.phases.dbSlow = { healthP95Ms: pct(healthLat, .95), authStatuses: authOut.map(r => r.status), authMaxMs: Math.round(maxAuth) };
-  check('dbSlow', pct(healthLat, .95) < GATES.healthP95DuringDbSlowMs && maxAuth < GATES.maxHangMs && rec.errors === 0,
-    `healthP95=${pct(healthLat, .95)} authMax=${Math.round(maxAuth)} auth=${authOut.map(r => r.status).join(',')} recoveryErrors=${rec.errors}`);
+  const maxAuth = Math.max(...authOut.map((r) => r.ms));
+  const rec = await loadPhase('dbSlowRecovery', {
+    requests: 100,
+    concurrency: 10,
+    token: tokens[0],
+  });
+  results.phases.dbSlow = {
+    healthP95Ms: pct(healthLat, 0.95),
+    authStatuses: authOut.map((r) => r.status),
+    authMaxMs: Math.round(maxAuth),
+  };
+  check(
+    'dbSlow',
+    pct(healthLat, 0.95) < GATES.healthP95DuringDbSlowMs &&
+      maxAuth < GATES.maxHangMs &&
+      rec.errors === 0,
+    `healthP95=${pct(healthLat, 0.95)} authMax=${Math.round(maxAuth)} auth=${authOut.map((r) => r.status).join(',')} recoveryErrors=${rec.errors}`,
+  );
 }
 
 // ---- 5 backup under load (pg_dump + platform backup if enabled) ----
 {
   const dumpFile = process.env.BACKUP_FILE || '/var/tmp/p5e-backup.dump';
-  const loadP = loadPhase('backupUnderLoad', { requests: 400, concurrency: 20, token: tokens[0] });
+  const loadP = loadPhase('backupUnderLoad', {
+    requests: 400,
+    concurrency: 20,
+    token: tokens[0],
+  });
   const t0 = Date.now();
-  let dumpOk = false, listCount = 0, dumpErr = '';
+  let dumpOk = false,
+    listCount = 0,
+    dumpErr = '';
   try {
-    await execFileP(process.env.PG_DUMP, ['-h', '127.0.0.1', '-p', process.env.PGPORT, '-U', process.env.PGUSER, '-d', process.env.PGDATABASE, '-Fc', '-f', dumpFile],
-      { env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' }, timeout: 120000 });
-    const { stdout } = await execFileP(process.env.PG_RESTORE, ['--list', dumpFile],
-      { env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' }, timeout: 60000 });
-    listCount = stdout.split('\n').filter(Boolean).length; dumpOk = true;
-  } catch (e) { dumpErr = String(e.message || e).slice(0, 200); }
+    await execFileP(
+      process.env.PG_DUMP,
+      [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        process.env.PGPORT,
+        '-U',
+        process.env.PGUSER,
+        '-d',
+        process.env.PGDATABASE,
+        '-Fc',
+        '-f',
+        dumpFile,
+      ],
+      {
+        env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' },
+        timeout: 120000,
+      },
+    );
+    const { stdout } = await execFileP(
+      process.env.PG_RESTORE,
+      ['--list', dumpFile],
+      {
+        env: { ...process.env, LD_LIBRARY_PATH: process.env.PG_LIB || '' },
+        timeout: 60000,
+      },
+    );
+    listCount = stdout.split('\n').filter(Boolean).length;
+    dumpOk = true;
+  } catch (e) {
+    dumpErr = String(e.message || e).slice(0, 200);
+  }
   const dumpMs = Date.now() - t0;
   let platform = { attempted: false };
   if (ownerToken) {
     const st = await req('/admin/backups/status', { token: ownerToken });
-    platform = { attempted: true, enabled: st.json?.enabled ?? null, statusCode: st.status };
+    platform = {
+      attempted: true,
+      enabled: st.json?.enabled ?? null,
+      statusCode: st.status,
+    };
     if (st.json?.enabled) {
-      const load2 = loadPhase('platformBackupUnderLoad', { requests: 300, concurrency: 20, token: tokens[0] });
-      const created = await req('/admin/backups', { token: ownerToken, method: 'POST', body: {}, timeoutMs: 180000 });
+      const load2 = loadPhase('platformBackupUnderLoad', {
+        requests: 300,
+        concurrency: 20,
+        token: tokens[0],
+      });
+      const created = await req('/admin/backups', {
+        token: ownerToken,
+        method: 'POST',
+        body: {},
+        timeoutMs: 180000,
+      });
       const l2 = await load2;
-      platform = { ...platform, createStatus: created.status, backupStatus: created.json?.status ?? null,
-        sizeBytes: created.json?.sizeBytes ?? null, tablesCount: created.json?.tablesCount ?? null,
-        rowsTotal: created.json?.rowsTotal ?? null, loadErrors: l2.errors, loadP95Ms: l2.p95Ms };
+      platform = {
+        ...platform,
+        createStatus: created.status,
+        backupStatus: created.json?.status ?? null,
+        sizeBytes: created.json?.sizeBytes ?? null,
+        tablesCount: created.json?.tablesCount ?? null,
+        rowsTotal: created.json?.rowsTotal ?? null,
+        loadErrors: l2.errors,
+        loadP95Ms: l2.p95Ms,
+      };
     }
   }
   const l = await loadP;
   const size = existsSync(dumpFile) ? statSync(dumpFile).size : 0;
-  results.phases.backup = { dumpOk, dumpMs, dumpBytes: size, restoreListEntries: listCount, dumpErr, platform };
-  const platformOk = !platform.attempted || !platform.enabled || (platform.createStatus >= 200 && platform.createStatus < 300 && platform.backupStatus === 'ready');
-  check('backup', dumpOk && size > 0 && listCount > 0 && l.errorRate < GATES.backupLoadErrorRate && platformOk,
-    `dump=${dumpOk} bytes=${size} list=${listCount} loadErr=${l.errors}/${l.requests} p95=${l.p95Ms} platform=${JSON.stringify(platform)}`);
+  results.phases.backup = {
+    dumpOk,
+    dumpMs,
+    dumpBytes: size,
+    restoreListEntries: listCount,
+    dumpErr,
+    platform,
+  };
+  const platformOk =
+    !platform.attempted ||
+    !platform.enabled ||
+    (platform.createStatus >= 200 &&
+      platform.createStatus < 300 &&
+      platform.backupStatus === 'ready');
+  check(
+    'backup',
+    dumpOk &&
+      size > 0 &&
+      listCount > 0 &&
+      l.errorRate < GATES.backupLoadErrorRate &&
+      platformOk,
+    `dump=${dumpOk} bytes=${size} list=${listCount} loadErr=${l.errors}/${l.requests} p95=${l.p95Ms} platform=${JSON.stringify(platform)}`,
+  );
 }
 
 // ---- 6 DB down / recovery without API restart ----
 {
   const pidBefore = apiPid();
-  await execFileP('su', ['nobody', '-s', '/bin/bash', '-c',
-    `LD_LIBRARY_PATH=${process.env.PG_LIB} ${process.env.PG_CTL} -D ${process.env.PGDATA} -m immediate stop`], { timeout: 30000 }).catch(e => { results.phases.dbDownStopErr = String(e.message).slice(0, 200); });
+  await execFileP(
+    'su',
+    [
+      'nobody',
+      '-s',
+      '/bin/bash',
+      '-c',
+      `LD_LIBRARY_PATH=${process.env.PG_LIB} ${process.env.PG_CTL} -D ${process.env.PGDATA} -m immediate stop`,
+    ],
+    { timeout: 30000 },
+  ).catch((e) => {
+    results.phases.dbDownStopErr = String(e.message).slice(0, 200);
+  });
   await sleep(1000);
   const health = await req('/health');
   const ready = await req('/health/ready');
   const auth = await req('/auth/me', { token: tokens[0] });
   const t0 = Date.now();
-  await execFileP('su', ['nobody', '-s', '/bin/bash', '-c',
-    `LD_LIBRARY_PATH=${process.env.PG_LIB} ${process.env.PG_CTL} -D ${process.env.PGDATA} -o '-p ${process.env.PGPORT} -h 127.0.0.1 -k ${process.env.PGSOCKET_DIR}' -l ${process.env.PGSOCKET_DIR}/pg.log start`], { timeout: 60000 });
+  await execFileP(
+    'su',
+    [
+      'nobody',
+      '-s',
+      '/bin/bash',
+      '-c',
+      `LD_LIBRARY_PATH=${process.env.PG_LIB} ${process.env.PG_CTL} -D ${process.env.PGDATA} -o '-p ${process.env.PGPORT} -h 127.0.0.1 -k ${process.env.PGSOCKET_DIR}' -l ${process.env.PGSOCKET_DIR}/pg.log start`,
+    ],
+    { timeout: 60000 },
+  );
   let readyMs = null;
-  while (Date.now() - t0 < GATES.dbRecoveryMs) { const r = await req('/health/ready'); if (r.status === 200) { readyMs = Date.now() - t0; break; } await sleep(500); }
-  const rec = await loadPhase('dbDownRecovery', { requests: 100, concurrency: 10, token: tokens[0] });
-  results.phases.dbDown = { health: health.status, ready: ready.status, readyMsBounded: Math.round(ready.ms),
-    authStatus: auth.status, authMs: Math.round(auth.ms), recoveryReadyMs: readyMs, apiPidBefore: pidBefore, apiPidAfter: apiPid() };
-  check('dbDown', health.status === 200 && ready.status === 503 && auth.status === 503 && auth.ms < GATES.maxHangMs
-    && readyMs !== null && apiPid() === pidBefore && rec.errors === 0,
-    `health=${health.status} ready=${ready.status} auth=${auth.status}/${Math.round(auth.ms)}ms recovered=${readyMs}ms samePid=${apiPid() === pidBefore} recErr=${rec.errors}`);
+  while (Date.now() - t0 < GATES.dbRecoveryMs) {
+    const r = await req('/health/ready');
+    if (r.status === 200) {
+      readyMs = Date.now() - t0;
+      break;
+    }
+    await sleep(500);
+  }
+  const rec = await loadPhase('dbDownRecovery', {
+    requests: 100,
+    concurrency: 10,
+    token: tokens[0],
+  });
+  results.phases.dbDown = {
+    health: health.status,
+    ready: ready.status,
+    readyMsBounded: Math.round(ready.ms),
+    authStatus: auth.status,
+    authMs: Math.round(auth.ms),
+    recoveryReadyMs: readyMs,
+    apiPidBefore: pidBefore,
+    apiPidAfter: apiPid(),
+  };
+  check(
+    'dbDown',
+    health.status === 200 &&
+      ready.status === 503 &&
+      auth.status === 503 &&
+      auth.ms < GATES.maxHangMs &&
+      readyMs !== null &&
+      apiPid() === pidBefore &&
+      rec.errors === 0,
+    `health=${health.status} ready=${ready.status} auth=${auth.status}/${Math.round(auth.ms)}ms recovered=${readyMs}ms samePid=${apiPid() === pidBefore} recErr=${rec.errors}`,
+  );
 }
 
 // ---- 7 worker (API) crash -9 mid-load + restart ----
 {
   const pid = apiPid();
-  const inflight = loadPhase('workerCrashInflight', { requests: 200, concurrency: 20, token: tokens[0] });
+  const inflight = loadPhase('workerCrashInflight', {
+    requests: 200,
+    concurrency: 20,
+    token: tokens[0],
+  });
   await sleep(400);
   process.kill(pid, 'SIGKILL');
   const crashed = await inflight;
   const t0 = Date.now();
-  const child = spawn('bash', ['-lc', process.env.API_START_CMD], { detached: true, stdio: 'ignore' }); child.unref();
+  const child = spawn('bash', ['-lc', process.env.API_START_CMD], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
   let readyMs = null;
-  while (Date.now() - t0 < GATES.workerRecoveryMs) { const r = await req('/health/ready'); if (r.status === 200) { readyMs = Date.now() - t0; break; } await sleep(1000); }
+  while (Date.now() - t0 < GATES.workerRecoveryMs) {
+    const r = await req('/health/ready');
+    if (r.status === 200) {
+      readyMs = Date.now() - t0;
+      break;
+    }
+    await sleep(1000);
+  }
   // fresh token after restart (sessions are DB-backed; old should also work)
   const oldTokenMe = await req('/auth/me', { token: tokens[0] });
-  const rec = await loadPhase('workerCrashRecovery', { requests: 150, concurrency: 15, token: tokens[0] });
-  results.phases.workerCrash = { killedPid: pid, newPid: apiPid(), inflightStatuses: crashed.statuses,
-    inflightMaxMs: crashed.maxMs, recoveryReadyMs: readyMs, oldTokenMeStatus: oldTokenMe.status };
-  check('workerCrash', crashed.maxMs < GATES.maxHangMs && readyMs !== null && rec.errors === 0,
-    `inflight=${JSON.stringify(crashed.statuses)} max=${crashed.maxMs}ms ready=${readyMs}ms oldToken=${oldTokenMe.status} recErr=${rec.errors}`);
+  const rec = await loadPhase('workerCrashRecovery', {
+    requests: 150,
+    concurrency: 15,
+    token: tokens[0],
+  });
+  results.phases.workerCrash = {
+    killedPid: pid,
+    newPid: apiPid(),
+    inflightStatuses: crashed.statuses,
+    inflightMaxMs: crashed.maxMs,
+    recoveryReadyMs: readyMs,
+    oldTokenMeStatus: oldTokenMe.status,
+  };
+  check(
+    'workerCrash',
+    crashed.maxMs < GATES.maxHangMs && readyMs !== null && rec.errors === 0,
+    `inflight=${JSON.stringify(crashed.statuses)} max=${crashed.maxMs}ms ready=${readyMs}ms oldToken=${oldTokenMe.status} recErr=${rec.errors}`,
+  );
 }
 
-results.finishedAt = new Date().toISOString(); results.allPass = allPass;
-if (process.env.OUT) writeFileSync(process.env.OUT, JSON.stringify(results, null, 2));
-console.log(JSON.stringify({ allPass, phases: Object.fromEntries(Object.entries(results.phases).map(([k, v]) => [k, v.pass ?? v])) }, null, 2));
+results.finishedAt = new Date().toISOString();
+results.allPass = allPass;
+if (process.env.OUT)
+  writeFileSync(process.env.OUT, JSON.stringify(results, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      allPass,
+      phases: Object.fromEntries(
+        Object.entries(results.phases).map(([k, v]) => [k, v.pass ?? v]),
+      ),
+    },
+    null,
+    2,
+  ),
+);
 process.exit(allPass ? 0 : 1);

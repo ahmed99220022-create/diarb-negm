@@ -33,11 +33,14 @@
  * devDependencies), and the Jest spec in src/backup requires it
  * directly (same pattern as restore-denormalize.spec.ts).
  */
-const crypto = require('crypto');
+const nodeCrypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const {
-  isEncryptedBackup, encryptBackupBuffer, decryptBackupBuffer, keyFingerprint,
+  isEncryptedBackup,
+  encryptBackupBuffer,
+  decryptBackupBuffer,
+  keyFingerprint,
 } = require('./backup-crypto');
 
 const MEDIA_MANIFEST_FORMAT = 'diarb-negm-media-manifest';
@@ -48,7 +51,6 @@ const DEFAULT_BUCKETS = ['photos', 'photos-private'];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
-
 /** Symlink-escape guard for the local-dir stores: assertSafeKey stops
  *  `..` in the key, but a pre-existing symlink INSIDE the destination
  *  (planted, or a careless mount) would still redirect a restore
@@ -56,22 +58,38 @@ const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
  *  require its real path to stay under the root's real path. */
 function assertNoSymlinkEscape(root, file) {
   let rootReal;
-  try { rootReal = fs.realpathSync(root); } catch { return; } // root not created yet
+  try {
+    rootReal = fs.realpathSync(root);
+  } catch {
+    return;
+  } // root not created yet
   let ancestor = path.dirname(file);
   while (!fs.existsSync(ancestor) && ancestor !== path.dirname(ancestor)) {
     ancestor = path.dirname(ancestor);
   }
   let ancestorReal;
-  try { ancestorReal = fs.realpathSync(ancestor); } catch { return; }
-  if (ancestorReal !== rootReal && !ancestorReal.startsWith(rootReal + path.sep)) {
+  try {
+    ancestorReal = fs.realpathSync(ancestor);
+  } catch {
+    return;
+  }
+  if (
+    ancestorReal !== rootReal &&
+    !ancestorReal.startsWith(rootReal + path.sep)
+  ) {
     throw new Error(`local path escapes its root through a symlink: ${file}`);
   }
   // The target itself, if it exists as a symlink, must not redirect.
   try {
     if (fs.lstatSync(file).isSymbolicLink()) {
       const targetReal = fs.realpathSync(file);
-      if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) {
-        throw new Error(`local path escapes its root through a symlink: ${file}`);
+      if (
+        targetReal !== rootReal &&
+        !targetReal.startsWith(rootReal + path.sep)
+      ) {
+        throw new Error(
+          `local path escapes its root through a symlink: ${file}`,
+        );
       }
     }
   } catch (e) {
@@ -84,7 +102,7 @@ function assertNoSymlinkEscape(root, file) {
  *  later reconcile would (correctly) call corrupt. */
 async function writeFileAtomic(file, body) {
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const tmp = `${file}.tmp-${process.pid}-${nodeCrypto.randomBytes(6).toString('hex')}`;
   try {
     await fs.promises.writeFile(tmp, body);
     await fs.promises.rename(tmp, file);
@@ -95,7 +113,7 @@ async function writeFileAtomic(file, body) {
 }
 
 function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+  return nodeCrypto.createHash('sha256').update(buf).digest('hex');
 }
 
 /** Object key / in-bucket path validation. Rejects anything that
@@ -105,12 +123,20 @@ function assertSafeKey(key, what = 'object key') {
   if (typeof key !== 'string' || key.length === 0) {
     throw new Error(`${what} must be a non-empty string`);
   }
-  if (key.startsWith('/') || key.includes('\\') || /[\u0000-\u001f\u007f]/.test(key)) {
-    throw new Error(`${what} is not a safe relative path: ${JSON.stringify(key)}`);
+  if (
+    key.startsWith('/') ||
+    key.includes('\\') ||
+    [...key].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+  ) {
+    throw new Error(
+      `${what} is not a safe relative path: ${JSON.stringify(key)}`,
+    );
   }
   for (const seg of key.split('/')) {
     if (seg === '' || seg === '.' || seg === '..') {
-      throw new Error(`${what} is not a safe relative path: ${JSON.stringify(key)}`);
+      throw new Error(
+        `${what} is not a safe relative path: ${JSON.stringify(key)}`,
+      );
     }
   }
   return key;
@@ -129,21 +155,32 @@ function encodeKeyPath(key) {
 
 function guessContentType(p) {
   const ext = String(p).split('.').pop().toLowerCase();
-  return {
-    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
-    webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf',
-    json: 'application/json', gz: 'application/gzip',
-  }[ext] || 'application/octet-stream';
+  return (
+    {
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      pdf: 'application/pdf',
+      json: 'application/json',
+      gz: 'application/gzip',
+    }[ext] || 'application/octet-stream'
+  );
 }
 
 // ------------------------------------------------------------------
 // Env config — S3-compatible offsite store, disabled by default.
 // ------------------------------------------------------------------
 const OFFSITE_ENV_NAMES = [
-  'BACKUP_OFFSITE_ENABLED', 'BACKUP_OFFSITE_REQUIRED',
-  'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
-  'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
-  'BACKUP_OFFSITE_SECRET_ACCESS_KEY', 'BACKUP_OFFSITE_PREFIX',
+  'BACKUP_OFFSITE_ENABLED',
+  'BACKUP_OFFSITE_REQUIRED',
+  'BACKUP_OFFSITE_ENDPOINT',
+  'BACKUP_OFFSITE_BUCKET',
+  'BACKUP_OFFSITE_REGION',
+  'BACKUP_OFFSITE_ACCESS_KEY_ID',
+  'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+  'BACKUP_OFFSITE_PREFIX',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
 ];
 
@@ -158,14 +195,25 @@ function parseBoolEnv(env, name, defaultValue) {
 
 function assertSafeEndpoint(raw, envName) {
   let url;
-  try { url = new URL(raw); } catch { throw new Error(`${envName} is not a valid URL`); }
-  if (url.username || url.password) {
-    throw new Error(`${envName} must not contain credentials — use the access-key env vars`);
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${envName} is not a valid URL`);
   }
-  if (url.search || url.hash) throw new Error(`${envName} must not contain a query or fragment`);
-  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname);
+  if (url.username || url.password) {
+    throw new Error(
+      `${envName} must not contain credentials — use the access-key env vars`,
+    );
+  }
+  if (url.search || url.hash)
+    throw new Error(`${envName} must not contain a query or fragment`);
+  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(
+    url.hostname,
+  );
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw new Error(`${envName} must be https (http is allowed only for localhost)`);
+    throw new Error(
+      `${envName} must be https (http is allowed only for localhost)`,
+    );
   }
   return url.toString().replace(/\/+$/, '');
 }
@@ -182,26 +230,38 @@ function parseOffsiteConfig(env = process.env) {
   const required = parseBoolEnv(env, 'BACKUP_OFFSITE_REQUIRED', false);
   if (!enabled) {
     if (required) {
-      throw new Error('BACKUP_OFFSITE_REQUIRED=true but BACKUP_OFFSITE_ENABLED is not true — refusing to pretend offsite backup is on');
+      throw new Error(
+        'BACKUP_OFFSITE_REQUIRED=true but BACKUP_OFFSITE_ENABLED is not true — refusing to pretend offsite backup is on',
+      );
     }
     return { enabled: false, required: false };
   }
   const requiredNames = [
-    'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
-    'BACKUP_OFFSITE_ACCESS_KEY_ID', 'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+    'BACKUP_OFFSITE_ENDPOINT',
+    'BACKUP_OFFSITE_BUCKET',
+    'BACKUP_OFFSITE_ACCESS_KEY_ID',
+    'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
   ];
   const missing = requiredNames.filter((n) => !String(env[n] ?? '').trim());
   if (missing.length) {
-    throw new Error(`offsite backup enabled but missing env vars: ${missing.join(', ')}`);
+    throw new Error(
+      `offsite backup enabled but missing env vars: ${missing.join(', ')}`,
+    );
   }
-  const endpoint = assertSafeEndpoint(String(env.BACKUP_OFFSITE_ENDPOINT).trim(), 'BACKUP_OFFSITE_ENDPOINT');
+  const endpoint = assertSafeEndpoint(
+    String(env.BACKUP_OFFSITE_ENDPOINT).trim(),
+    'BACKUP_OFFSITE_ENDPOINT',
+  );
   const bucket = String(env.BACKUP_OFFSITE_BUCKET).trim();
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
     throw new Error('BACKUP_OFFSITE_BUCKET is not a valid S3 bucket name');
   }
   const region = String(env.BACKUP_OFFSITE_REGION ?? '').trim() || 'us-east-1';
-  if (!/^[a-z0-9-]+$/i.test(region)) throw new Error('BACKUP_OFFSITE_REGION is invalid');
-  let prefix = String(env.BACKUP_OFFSITE_PREFIX ?? '').trim().replace(/^\/+|\/+$/g, '');
+  if (!/^[a-z0-9-]+$/i.test(region))
+    throw new Error('BACKUP_OFFSITE_REGION is invalid');
+  let prefix = String(env.BACKUP_OFFSITE_PREFIX ?? '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
   if (!prefix) prefix = 'diarb-negm';
   assertSafeKey(prefix, 'BACKUP_OFFSITE_PREFIX');
   return {
@@ -219,10 +279,13 @@ function parseOffsiteConfig(env = process.env) {
 
 /** Supabase Storage source/target config (names only in errors). */
 function parseSupabaseStorageConfig(env = process.env) {
-  const missing = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']
-    .filter((n) => !String(env[n] ?? '').trim());
+  const missing = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'].filter(
+    (n) => !String(env[n] ?? '').trim(),
+  );
   if (missing.length) {
-    throw new Error(`Supabase Storage access needs env vars: ${missing.join(', ')}`);
+    throw new Error(
+      `Supabase Storage access needs env vars: ${missing.join(', ')}`,
+    );
   }
   return {
     url: assertSafeEndpoint(String(env.SUPABASE_URL).trim(), 'SUPABASE_URL'),
@@ -234,34 +297,69 @@ function parseSupabaseStorageConfig(env = process.env) {
 // AWS Signature Version 4 (S3) — hand-rolled, no SDK dependency.
 // ------------------------------------------------------------------
 function hmac(key, data) {
-  return crypto.createHmac('sha256', key).update(data).digest();
+  return nodeCrypto.createHmac('sha256', key).update(data).digest();
 }
 
-function signS3Request({ method, url, headers = {}, bodyHash, region, accessKeyId, secretAccessKey, date = new Date() }) {
+function signS3Request({
+  method,
+  url,
+  headers = {},
+  bodyHash,
+  region,
+  accessKeyId,
+  secretAccessKey,
+  date = new Date(),
+}) {
   const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
   const all = {
-    ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim()])),
+    ...Object.fromEntries(
+      Object.entries(headers).map(([k, v]) => [
+        k.toLowerCase(),
+        String(v).trim(),
+      ]),
+    ),
     host: url.host,
     'x-amz-content-sha256': bodyHash,
     'x-amz-date': amzDate,
   };
   const signedHeaderNames = Object.keys(all).sort();
-  const canonicalHeaders = signedHeaderNames.map((n) => `${n}:${all[n]}\n`).join('');
+  const canonicalHeaders = signedHeaderNames
+    .map((n) => `${n}:${all[n]}\n`)
+    .join('');
   const canonicalQuery = [...url.searchParams.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
   const canonicalRequest = [
-    method.toUpperCase(), url.pathname, canonicalQuery,
-    canonicalHeaders, signedHeaderNames.join(';'), bodyHash,
+    method.toUpperCase(),
+    url.pathname,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaderNames.join(';'),
+    bodyHash,
   ].join('\n');
   const scope = `${dateStamp}/${region}/s3/aws4_request`;
   const stringToSign = [
-    'AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    scope,
+    sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
   ].join('\n');
-  const kSigning = hmac(hmac(hmac(hmac(Buffer.from(`AWS4${secretAccessKey}`, 'utf8'), dateStamp), region), 's3'), 'aws4_request');
-  const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+  const kSigning = hmac(
+    hmac(
+      hmac(
+        hmac(Buffer.from(`AWS4${secretAccessKey}`, 'utf8'), dateStamp),
+        region,
+      ),
+      's3',
+    ),
+    'aws4_request',
+  );
+  const signature = crypto
+    .createHmac('sha256', kSigning)
+    .update(stringToSign)
+    .digest('hex');
   return {
     ...all,
     authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaderNames.join(';')}, Signature=${signature}`,
@@ -270,8 +368,11 @@ function signS3Request({ method, url, headers = {}, bodyHash, region, accessKeyI
 
 function xmlUnescape(s) {
   return String(s)
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 function xmlTag(xml, tag) {
   const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
@@ -285,7 +386,9 @@ function xmlTag(xml, tag) {
 class S3OffsiteStore {
   constructor(config, fetchFn = fetch, now = () => new Date()) {
     if (!config || config.enabled !== true) {
-      throw new Error('S3OffsiteStore needs an enabled config from parseOffsiteConfig (BACKUP_OFFSITE_ENABLED=true)');
+      throw new Error(
+        'S3OffsiteStore needs an enabled config from parseOffsiteConfig (BACKUP_OFFSITE_ENABLED=true)',
+      );
     }
     this.config = config;
     this.fetchFn = fetchFn;
@@ -297,9 +400,13 @@ class S3OffsiteStore {
     const base = new URL(this.config.endpoint);
     let url;
     if (this.config.forcePathStyle) {
-      url = new URL(`${this.config.endpoint}/${this.config.bucket}/${encodeKeyPath(key)}`);
+      url = new URL(
+        `${this.config.endpoint}/${this.config.bucket}/${encodeKeyPath(key)}`,
+      );
     } else {
-      url = new URL(`${base.protocol}//${this.config.bucket}.${base.host}/${encodeKeyPath(key)}`);
+      url = new URL(
+        `${base.protocol}//${this.config.bucket}.${base.host}/${encodeKeyPath(key)}`,
+      );
     }
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
     return url;
@@ -309,7 +416,10 @@ class S3OffsiteStore {
     const url = this.urlFor(key, query);
     const bodyHash = sha256Hex(body ?? Buffer.alloc(0));
     const signed = signS3Request({
-      method, url, headers, bodyHash,
+      method,
+      url,
+      headers,
+      bodyHash,
       region: this.config.region,
       accessKeyId: this.config.accessKeyId,
       secretAccessKey: this.config.secretAccessKey,
@@ -319,11 +429,15 @@ class S3OffsiteStore {
     let res;
     try {
       res = await this.fetchFn(url.toString(), {
-        method, headers: signed, body: body ?? undefined,
+        method,
+        headers: signed,
+        body: body ?? undefined,
         signal: AbortSignal.timeout(120_000),
       });
     } catch (e) {
-      throw new Error(`offsite-s3-${method.toLowerCase()} network failure for key ${key}: ${e.message}`);
+      throw new Error(
+        `offsite-s3-${method.toLowerCase()} network failure for key ${key}: ${e.message}`,
+      );
     }
     return res;
   }
@@ -333,13 +447,22 @@ class S3OffsiteStore {
     try {
       const text = await res.text();
       code = xmlTag(text, 'Code') || '';
-    } catch { /* body unreadable — status is enough */ }
-    return new Error(`offsite-s3-${op} failed HTTP ${res.status}${code ? ` (${code})` : ''} for key ${key}`);
+    } catch {
+      /* body unreadable — status is enough */
+    }
+    return new Error(
+      `offsite-s3-${op} failed HTTP ${res.status}${code ? ` (${code})` : ''} for key ${key}`,
+    );
   }
 
-  async putObject(key, body, { contentType = 'application/octet-stream', metadata = {} } = {}) {
+  async putObject(
+    key,
+    body,
+    { contentType = 'application/octet-stream', metadata = {} } = {},
+  ) {
     assertSafeKey(key);
-    if (!Buffer.isBuffer(body)) throw new Error('putObject body must be a Buffer');
+    if (!Buffer.isBuffer(body))
+      throw new Error('putObject body must be a Buffer');
     const headers = { 'content-type': contentType };
     for (const [k, v] of Object.entries(metadata)) {
       if (!/^[a-z0-9-]+$/i.test(k) || /[\r\n]/.test(String(v))) {
@@ -386,10 +509,15 @@ class S3OffsiteStore {
       // Listing targets the bucket root, not an object key.
       const url = this.config.forcePathStyle
         ? new URL(`${this.config.endpoint}/${this.config.bucket}`)
-        : new URL(`${new URL(this.config.endpoint).protocol}//${this.config.bucket}.${new URL(this.config.endpoint).host}/`);
+        : new URL(
+            `${new URL(this.config.endpoint).protocol}//${this.config.bucket}.${new URL(this.config.endpoint).host}/`,
+          );
       for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
       const signed = signS3Request({
-        method: 'GET', url, headers: {}, bodyHash: sha256Hex(Buffer.alloc(0)),
+        method: 'GET',
+        url,
+        headers: {},
+        bodyHash: sha256Hex(Buffer.alloc(0)),
         region: this.config.region,
         accessKeyId: this.config.accessKeyId,
         secretAccessKey: this.config.secretAccessKey,
@@ -397,14 +525,20 @@ class S3OffsiteStore {
       });
       delete signed.host;
       const res = await this.fetchFn(url.toString(), {
-        method: 'GET', headers: signed, signal: AbortSignal.timeout(120_000),
+        method: 'GET',
+        headers: signed,
+        signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) throw await this.errorFrom(res, 'list', prefix);
       const xml = await res.text();
-      for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) keys.push(xmlUnescape(m[1]));
+      for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g))
+        keys.push(xmlUnescape(m[1]));
       if (xmlTag(xml, 'IsTruncated') !== 'true') break;
       token = xmlTag(xml, 'NextContinuationToken');
-      if (!token) throw new Error('offsite-s3-list truncated without a continuation token');
+      if (!token)
+        throw new Error(
+          'offsite-s3-list truncated without a continuation token',
+        );
     }
     return keys.sort();
   }
@@ -413,17 +547,35 @@ class S3OffsiteStore {
 /** In-memory offsite store — synthetic tests only, never selectable
  *  from env, so it can never masquerade as a real offsite copy. */
 class MemoryOffsiteStore {
-  constructor() { this.objects = new Map(); this.kind = 'memory'; this.putOrder = []; }
-  async putObject(key, body, { contentType = 'application/octet-stream', metadata = {} } = {}) {
+  constructor() {
+    this.objects = new Map();
+    this.kind = 'memory';
+    this.putOrder = [];
+  }
+  async putObject(
+    key,
+    body,
+    { contentType = 'application/octet-stream', metadata = {} } = {},
+  ) {
     assertSafeKey(key);
-    this.objects.set(key, { body: Buffer.from(body), contentType, metadata: { ...metadata } });
+    this.objects.set(key, {
+      body: Buffer.from(body),
+      contentType,
+      metadata: { ...metadata },
+    });
     this.putOrder.push(key);
     return { key, sizeBytes: body.length, sha256: sha256Hex(body) };
   }
   async getObject(key) {
     assertSafeKey(key);
     const o = this.objects.get(key);
-    return o ? { body: Buffer.from(o.body), contentType: o.contentType, metadata: { ...o.metadata } } : null;
+    return o
+      ? {
+          body: Buffer.from(o.body),
+          contentType: o.contentType,
+          metadata: { ...o.metadata },
+        }
+      : null;
   }
   async headObject(key) {
     assertSafeKey(key);
@@ -441,7 +593,8 @@ class MemoryOffsiteStore {
  *  choice via CLI flag; never a default. */
 class LocalDirOffsiteStore {
   constructor(rootDir) {
-    if (!rootDir) throw new Error('LocalDirOffsiteStore needs a root directory');
+    if (!rootDir)
+      throw new Error('LocalDirOffsiteStore needs a root directory');
     this.root = path.resolve(rootDir);
     this.kind = 'local-dir';
   }
@@ -454,10 +607,19 @@ class LocalDirOffsiteStore {
     assertNoSymlinkEscape(this.root, file);
     return file;
   }
-  async putObject(key, body, { contentType = 'application/octet-stream' } = {}) {
+  async putObject(
+    key,
+    body,
+    { contentType = 'application/octet-stream' } = {},
+  ) {
     const file = this.fileFor(key);
     await writeFileAtomic(file, body);
-    return { key, sizeBytes: body.length, sha256: sha256Hex(body), contentType };
+    return {
+      key,
+      sizeBytes: body.length,
+      sha256: sha256Hex(body),
+      contentType,
+    };
   }
   async getObject(key) {
     const file = this.fileFor(key);
@@ -484,8 +646,12 @@ class LocalDirOffsiteStore {
     const out = [];
     const walk = async (dir, rel) => {
       let entries;
-      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
-      catch (e) { if (e.code === 'ENOENT') return; throw e; }
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch (e) {
+        if (e.code === 'ENOENT') return;
+        throw e;
+      }
       for (const e of entries) {
         const childRel = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) await walk(path.join(dir, e.name), childRel);
@@ -501,25 +667,43 @@ class LocalDirOffsiteStore {
 // Media manifest: per-object bucket/path/size_bytes/sha256.
 // ------------------------------------------------------------------
 function validateMediaEntry(e) {
-  if (!e || typeof e !== 'object') throw new Error('media manifest entry must be an object');
+  if (!e || typeof e !== 'object')
+    throw new Error('media manifest entry must be an object');
   assertBucketName(e.bucket);
   assertSafeKey(e.path, 'media object path');
   if (!Number.isInteger(e.size_bytes) || e.size_bytes < 0) {
-    throw new Error(`media object ${e.bucket}/${e.path}: size_bytes must be a non-negative integer`);
+    throw new Error(
+      `media object ${e.bucket}/${e.path}: size_bytes must be a non-negative integer`,
+    );
   }
   if (!SHA256_RE.test(String(e.sha256 || ''))) {
-    throw new Error(`media object ${e.bucket}/${e.path}: sha256 missing or malformed`);
+    throw new Error(
+      `media object ${e.bucket}/${e.path}: sha256 missing or malformed`,
+    );
   }
-  const out = { bucket: e.bucket, path: e.path, size_bytes: e.size_bytes, sha256: e.sha256 };
+  const out = {
+    bucket: e.bucket,
+    path: e.path,
+    size_bytes: e.size_bytes,
+    sha256: e.sha256,
+  };
   // Encrypted exports: size_bytes/sha256 stay the PLAINTEXT values
   // (reconcile compares the restored target against them) and the
   // stored ciphertext is described separately. Both or neither.
-  const hasStored = e.stored_size_bytes !== undefined || e.stored_sha256 !== undefined
-    || e.encrypted !== undefined;
+  const hasStored =
+    e.stored_size_bytes !== undefined ||
+    e.stored_sha256 !== undefined ||
+    e.encrypted !== undefined;
   if (hasStored) {
-    if (e.encrypted !== true || !Number.isInteger(e.stored_size_bytes)
-      || e.stored_size_bytes <= 0 || !SHA256_RE.test(String(e.stored_sha256 || ''))) {
-      throw new Error(`media object ${e.bucket}/${e.path}: encrypted entry needs stored_size_bytes + stored_sha256`);
+    if (
+      e.encrypted !== true ||
+      !Number.isInteger(e.stored_size_bytes) ||
+      e.stored_size_bytes <= 0 ||
+      !SHA256_RE.test(String(e.stored_sha256 || ''))
+    ) {
+      throw new Error(
+        `media object ${e.bucket}/${e.path}: encrypted entry needs stored_size_bytes + stored_sha256`,
+      );
     }
     out.encrypted = true;
     out.stored_size_bytes = e.stored_size_bytes;
@@ -527,7 +711,9 @@ function validateMediaEntry(e) {
   }
   if (e.content_type !== undefined && e.content_type !== null) {
     if (typeof e.content_type !== 'string' || /[\r\n]/.test(e.content_type)) {
-      throw new Error(`media object ${e.bucket}/${e.path}: content_type invalid`);
+      throw new Error(
+        `media object ${e.bucket}/${e.path}: content_type invalid`,
+      );
     }
     out.content_type = e.content_type;
   }
@@ -538,19 +724,25 @@ function manifestDigest(objects) {
   // Legacy lines unchanged; encrypted entries append their stored
   // (ciphertext) size+sha so swapping a stored object breaks the
   // manifest digest too, not only the per-object check.
-  const lines = objects.map((o) => (o.encrypted
-    ? `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}\tenc\t${o.stored_size_bytes}\t${o.stored_sha256}`
-    : `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}`));
+  const lines = objects.map((o) =>
+    o.encrypted
+      ? `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}\tenc\t${o.stored_size_bytes}\t${o.stored_sha256}`
+      : `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}`,
+  );
   return sha256Hex(Buffer.from(lines.join('\n'), 'utf8'));
 }
 
 function buildMediaManifest(entries, createdAt = new Date(), opts = {}) {
-  const objects = entries.map(validateMediaEntry)
-    .sort((a, b) => (`${a.bucket}/${a.path}` < `${b.bucket}/${b.path}` ? -1 : 1));
+  const objects = entries
+    .map(validateMediaEntry)
+    .sort((a, b) =>
+      `${a.bucket}/${a.path}` < `${b.bucket}/${b.path}` ? -1 : 1,
+    );
   const seen = new Set();
   for (const o of objects) {
     const name = `${o.bucket}/${o.path}`;
-    if (seen.has(name)) throw new Error(`duplicate media object in manifest: ${name}`);
+    if (seen.has(name))
+      throw new Error(`duplicate media object in manifest: ${name}`);
     seen.add(name);
   }
   const byBucket = {};
@@ -564,10 +756,14 @@ function buildMediaManifest(entries, createdAt = new Date(), opts = {}) {
   // entry (or vice versa) is a tamper/confusion signal.
   for (const o of objects) {
     if (encrypted && !o.encrypted) {
-      throw new Error(`media manifest encrypted but entry ${o.bucket}/${o.path} is not`);
+      throw new Error(
+        `media manifest encrypted but entry ${o.bucket}/${o.path} is not`,
+      );
     }
     if (!encrypted && o.encrypted) {
-      throw new Error(`media manifest not encrypted but entry ${o.bucket}/${o.path} is`);
+      throw new Error(
+        `media manifest not encrypted but entry ${o.bucket}/${o.path} is`,
+      );
     }
   }
   return {
@@ -575,7 +771,9 @@ function buildMediaManifest(entries, createdAt = new Date(), opts = {}) {
     format_version: MEDIA_MANIFEST_VERSION,
     created_at_utc: createdAt.toISOString(),
     encrypted,
-    ...(encrypted ? { encryption: 'aes-256-gcm', key_id: opts.keyId || null } : {}),
+    ...(encrypted
+      ? { encryption: 'aes-256-gcm', key_id: opts.keyId || null }
+      : {}),
     objects_count: objects.length,
     total_bytes: totalBytes,
     by_bucket: byBucket,
@@ -590,24 +788,39 @@ function parseMediaManifest(input) {
   let doc = input;
   if (Buffer.isBuffer(input)) doc = JSON.parse(input.toString('utf8'));
   else if (typeof input === 'string') doc = JSON.parse(input);
-  if (!doc || doc.format !== MEDIA_MANIFEST_FORMAT || doc.format_version !== MEDIA_MANIFEST_VERSION) {
-    throw new Error(`unknown media manifest format: ${doc && doc.format} v${doc && doc.format_version}`);
+  if (
+    !doc ||
+    doc.format !== MEDIA_MANIFEST_FORMAT ||
+    doc.format_version !== MEDIA_MANIFEST_VERSION
+  ) {
+    throw new Error(
+      `unknown media manifest format: ${doc && doc.format} v${doc && doc.format_version}`,
+    );
   }
-  if (!Array.isArray(doc.objects)) throw new Error('media manifest objects must be an array');
+  if (!Array.isArray(doc.objects))
+    throw new Error('media manifest objects must be an array');
   const rebuilt = buildMediaManifest(
-    doc.objects, new Date(doc.created_at_utc || Date.now()),
-    { encrypted: doc.encrypted === true, keyId: doc.key_id || null });
+    doc.objects,
+    new Date(doc.created_at_utc || Date.now()),
+    { encrypted: doc.encrypted === true, keyId: doc.key_id || null },
+  );
   if (doc.objects_count !== rebuilt.objects_count) {
-    throw new Error(`media manifest objects_count ${doc.objects_count} != objects ${rebuilt.objects_count}`);
+    throw new Error(
+      `media manifest objects_count ${doc.objects_count} != objects ${rebuilt.objects_count}`,
+    );
   }
   if (doc.total_bytes !== rebuilt.total_bytes) {
-    throw new Error(`media manifest total_bytes ${doc.total_bytes} != sum(size_bytes) ${rebuilt.total_bytes}`);
+    throw new Error(
+      `media manifest total_bytes ${doc.total_bytes} != sum(size_bytes) ${rebuilt.total_bytes}`,
+    );
   }
   if (JSON.stringify(doc.by_bucket) !== JSON.stringify(rebuilt.by_bucket)) {
     throw new Error('media manifest by_bucket does not match its objects');
   }
   if (doc.manifest_sha256 !== rebuilt.manifest_sha256) {
-    throw new Error('media manifest manifest_sha256 mismatch — manifest was altered or truncated');
+    throw new Error(
+      'media manifest manifest_sha256 mismatch — manifest was altered or truncated',
+    );
   }
   return rebuilt;
 }
@@ -623,7 +836,8 @@ function reconcileMediaManifest(manifestInput, actualEntries) {
   const actual = new Map();
   for (const e of actualEntries.map(validateMediaEntry)) {
     const name = `${e.bucket}/${e.path}`;
-    if (actual.has(name)) throw new Error(`duplicate observed media object: ${name}`);
+    if (actual.has(name))
+      throw new Error(`duplicate observed media object: ${name}`);
     actual.set(name, e);
   }
   const missing = [];
@@ -633,18 +847,27 @@ function reconcileMediaManifest(manifestInput, actualEntries) {
     const name = `${o.bucket}/${o.path}`;
     expectedNames.add(name);
     const a = actual.get(name);
-    if (!a) { missing.push(name); continue; }
+    if (!a) {
+      missing.push(name);
+      continue;
+    }
     if (a.size_bytes !== o.size_bytes) {
       corrupt.push({
-        object: name, reason: 'size-mismatch',
-        expected_size_bytes: o.size_bytes, actual_size_bytes: a.size_bytes,
-        expected_sha256: o.sha256, actual_sha256: a.sha256,
+        object: name,
+        reason: 'size-mismatch',
+        expected_size_bytes: o.size_bytes,
+        actual_size_bytes: a.size_bytes,
+        expected_sha256: o.sha256,
+        actual_sha256: a.sha256,
       });
     } else if (a.sha256 !== o.sha256) {
       corrupt.push({
-        object: name, reason: 'sha256-mismatch',
-        expected_size_bytes: o.size_bytes, actual_size_bytes: a.size_bytes,
-        expected_sha256: o.sha256, actual_sha256: a.sha256,
+        object: name,
+        reason: 'sha256-mismatch',
+        expected_size_bytes: o.size_bytes,
+        actual_size_bytes: a.size_bytes,
+        expected_sha256: o.sha256,
+        actual_sha256: a.sha256,
       });
     }
   }
@@ -655,7 +878,9 @@ function reconcileMediaManifest(manifestInput, actualEntries) {
     ok: missing.length === 0 && corrupt.length === 0,
     expected_count: manifest.objects_count,
     actual_count: actual.size,
-    missing, corrupt, extra,
+    missing,
+    corrupt,
+    extra,
   };
 }
 
@@ -668,16 +893,22 @@ class MemoryBucketStore {
     this.buckets = new Map();
     for (const [bucket, objects] of Object.entries(seed)) {
       for (const [p, body] of Object.entries(objects)) {
-        this.putSync(bucket, p, Buffer.isBuffer(body) ? body : Buffer.from(body));
+        this.putSync(
+          bucket,
+          p,
+          Buffer.isBuffer(body) ? body : Buffer.from(body),
+        );
       }
     }
     this.kind = 'memory';
   }
   putSync(bucket, p, body, contentType) {
-    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    assertBucketName(bucket);
+    assertSafeKey(p, 'media object path');
     if (!this.buckets.has(bucket)) this.buckets.set(bucket, new Map());
     this.buckets.get(bucket).set(p, {
-      body: Buffer.from(body), contentType: contentType || guessContentType(p),
+      body: Buffer.from(body),
+      contentType: contentType || guessContentType(p),
     });
   }
   async listObjects(bucket) {
@@ -685,13 +916,15 @@ class MemoryBucketStore {
     return [...(this.buckets.get(bucket)?.keys() ?? [])].sort();
   }
   async getObject(bucket, p) {
-    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    assertBucketName(bucket);
+    assertSafeKey(p, 'media object path');
     const o = this.buckets.get(bucket)?.get(p);
     return o ? { body: Buffer.from(o.body), contentType: o.contentType } : null;
   }
   async putObject(bucket, p, body, { contentType, upsert = false } = {}) {
     const existing = await this.getObject(bucket, p);
-    if (existing && !upsert) throw new Error(`bucket object already exists: ${bucket}/${p}`);
+    if (existing && !upsert)
+      throw new Error(`bucket object already exists: ${bucket}/${p}`);
     this.putSync(bucket, p, body, contentType);
     return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
   }
@@ -707,11 +940,14 @@ class LocalDirBucketStore {
     this.kind = 'local-dir';
   }
   fileFor(bucket, p) {
-    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    assertBucketName(bucket);
+    assertSafeKey(p, 'media object path');
     const file = path.resolve(this.root, bucket, ...p.split('/'));
     const bucketRoot = path.join(this.root, bucket);
     if (!file.startsWith(bucketRoot + path.sep)) {
-      throw new Error(`media object path escapes its bucket directory: ${bucket}/${p}`);
+      throw new Error(
+        `media object path escapes its bucket directory: ${bucket}/${p}`,
+      );
     }
     assertNoSymlinkEscape(this.root, file);
     return file;
@@ -722,8 +958,12 @@ class LocalDirBucketStore {
     const out = [];
     const walk = async (dir, rel) => {
       let entries;
-      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
-      catch (e) { if (e.code === 'ENOENT') return; throw e; }
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch (e) {
+        if (e.code === 'ENOENT') return;
+        throw e;
+      }
       for (const e of entries) {
         const childRel = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) await walk(path.join(dir, e.name), childRel);
@@ -759,19 +999,28 @@ class LocalDirBucketStore {
 class SupabaseBucketStore {
   constructor(config, fetchFn = fetch) {
     if (!config || !config.url || !config.key) {
-      throw new Error('SupabaseBucketStore needs {url, key} from parseSupabaseStorageConfig');
+      throw new Error(
+        'SupabaseBucketStore needs {url, key} from parseSupabaseStorageConfig',
+      );
     }
     this.config = config;
     this.fetchFn = fetchFn;
     this.kind = 'supabase';
   }
   headers(extra = {}) {
-    return { apikey: this.config.key, Authorization: `Bearer ${this.config.key}`, ...extra };
+    return {
+      apikey: this.config.key,
+      Authorization: `Bearer ${this.config.key}`,
+      ...extra,
+    };
   }
   async call(url, init, what) {
     let res;
     try {
-      res = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(120_000) });
+      res = await this.fetchFn(url, {
+        ...init,
+        signal: AbortSignal.timeout(120_000),
+      });
     } catch (e) {
       throw new Error(`supabase-storage ${what} network failure: ${e.message}`);
     }
@@ -782,7 +1031,10 @@ class SupabaseBucketStore {
     const out = [];
     const visited = new Set();
     const walk = async (prefix, depth) => {
-      if (depth > 32) throw new Error(`supabase-storage list: folder nesting too deep under ${bucket}/${prefix}`);
+      if (depth > 32)
+        throw new Error(
+          `supabase-storage list: folder nesting too deep under ${bucket}/${prefix}`,
+        );
       if (visited.has(prefix)) return;
       visited.add(prefix);
       const pageSize = 1000;
@@ -797,11 +1049,15 @@ class SupabaseBucketStore {
           `list ${bucket}/${prefix}`,
         );
         if (!res.ok) {
-          throw new Error(`supabase-storage list failed HTTP ${res.status} for bucket ${bucket} prefix ${JSON.stringify(prefix)}`);
+          throw new Error(
+            `supabase-storage list failed HTTP ${res.status} for bucket ${bucket} prefix ${JSON.stringify(prefix)}`,
+          );
         }
         const rows = await res.json().catch(() => null);
         if (!Array.isArray(rows)) {
-          throw new Error(`supabase-storage list returned a non-array for bucket ${bucket}`);
+          throw new Error(
+            `supabase-storage list returned a non-array for bucket ${bucket}`,
+          );
         }
         for (const row of rows) {
           if (!row || typeof row.name !== 'string' || row.name === '') continue;
@@ -811,7 +1067,9 @@ class SupabaseBucketStore {
             assertSafeKey(full, 'media object path');
             out.push(full);
             if (out.length > maxObjects) {
-              throw new Error(`supabase-storage list exceeded maxObjects=${maxObjects} in bucket ${bucket} — refusing an unbounded backup`);
+              throw new Error(
+                `supabase-storage list exceeded maxObjects=${maxObjects} in bucket ${bucket} — refusing an unbounded backup`,
+              );
             }
           }
         }
@@ -822,7 +1080,8 @@ class SupabaseBucketStore {
     return [...new Set(out)].sort();
   }
   async getObject(bucket, p) {
-    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    assertBucketName(bucket);
+    assertSafeKey(p, 'media object path');
     const res = await this.call(
       `${this.config.url}/storage/v1/object/${bucket}/${encodeKeyPath(p)}`,
       { headers: this.headers() },
@@ -830,7 +1089,9 @@ class SupabaseBucketStore {
     );
     if (res.status === 404) return null;
     if (!res.ok) {
-      throw new Error(`supabase-storage get failed HTTP ${res.status} for ${bucket}/${p}`);
+      throw new Error(
+        `supabase-storage get failed HTTP ${res.status} for ${bucket}/${p}`,
+      );
     }
     return {
       body: Buffer.from(await res.arrayBuffer()),
@@ -838,7 +1099,8 @@ class SupabaseBucketStore {
     };
   }
   async putObject(bucket, p, body, { contentType, upsert = false } = {}) {
-    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    assertBucketName(bucket);
+    assertSafeKey(p, 'media object path');
     const res = await this.call(
       `${this.config.url}/storage/v1/object/${bucket}/${encodeKeyPath(p)}`,
       {
@@ -852,7 +1114,9 @@ class SupabaseBucketStore {
       `put ${bucket}/${p}`,
     );
     if (!res.ok) {
-      throw new Error(`supabase-storage put failed HTTP ${res.status} for ${bucket}/${p}`);
+      throw new Error(
+        `supabase-storage put failed HTTP ${res.status} for ${bucket}/${p}`,
+      );
     }
     return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
   }
@@ -864,7 +1128,8 @@ class SupabaseBucketStore {
 // ------------------------------------------------------------------
 function mediaObjectKey(prefix, bucket, p, encrypted = false) {
   assertSafeKey(prefix, 'export prefix');
-  assertBucketName(bucket); assertSafeKey(p, 'media object path');
+  assertBucketName(bucket);
+  assertSafeKey(p, 'media object path');
   return `${prefix}/media/${bucket}/${p}${encrypted ? '.enc' : ''}`;
 }
 function manifestKey(prefix, encrypted = false) {
@@ -874,7 +1139,9 @@ function manifestKey(prefix, encrypted = false) {
 
 function assertEncryptionKeyIfRequired(encryptionKey, requireEncryption) {
   if (requireEncryption && !encryptionKey) {
-    throw new Error('backup-encryption-key-missing: encryption is required but no key is configured (BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE)');
+    throw new Error(
+      'backup-encryption-key-missing: encryption is required but no key is configured (BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE)',
+    );
   }
 }
 
@@ -883,14 +1150,22 @@ function assertEncryptionKeyIfRequired(encryptionKey, requireEncryption) {
  *  a plaintext manifest planted beside it cannot downgrade the
  *  restore. Returns null when neither manifest exists (incomplete
  *  export). Plaintext manifest + requireEncryption = refused. */
-async function loadMediaManifest(source, prefix, { encryptionKey = null, requireEncryption = false } = {}) {
+async function loadMediaManifest(
+  source,
+  prefix,
+  { encryptionKey = null, requireEncryption = false } = {},
+) {
   const encKey = manifestKey(prefix, true);
   const encObj = await source.getObject(encKey);
   if (encObj) {
-    const plain = decryptBackupBuffer(encObj.body, encryptionKey, { context: 'media-manifest' });
+    const plain = decryptBackupBuffer(encObj.body, encryptionKey, {
+      context: 'media-manifest',
+    });
     const manifest = parseMediaManifest(plain);
     if (!manifest.encrypted) {
-      throw new Error('media manifest decrypted but does not declare encryption — refusing');
+      throw new Error(
+        'media manifest decrypted but does not declare encryption — refusing',
+      );
     }
     return { manifest, encrypted: true, manifest_key: encKey };
   }
@@ -898,12 +1173,20 @@ async function loadMediaManifest(source, prefix, { encryptionKey = null, require
   const plainObj = await source.getObject(plainKey);
   if (!plainObj) return null;
   if (requireEncryption) {
-    throw new Error('plaintext media manifest refused: encryption is required (BACKUP_ENCRYPTION_REQUIRED) but this export is not encrypted');
+    throw new Error(
+      'plaintext media manifest refused: encryption is required (BACKUP_ENCRYPTION_REQUIRED) but this export is not encrypted',
+    );
   }
   if (isEncryptedBackup(plainObj.body)) {
-    throw new Error('media manifest is encrypted but stored under the plaintext name — refusing');
+    throw new Error(
+      'media manifest is encrypted but stored under the plaintext name — refusing',
+    );
   }
-  return { manifest: parseMediaManifest(plainObj.body), encrypted: false, manifest_key: plainKey };
+  return {
+    manifest: parseMediaManifest(plainObj.body),
+    encrypted: false,
+    manifest_key: plainKey,
+  };
 }
 
 /** Observed entries (bucket/path/size/sha256) for a bucket store —
@@ -915,10 +1198,15 @@ async function snapshotBucketEntries(store, buckets = DEFAULT_BUCKETS) {
     const paths = await store.listObjects(bucket);
     for (const p of paths) {
       const got = await store.getObject(bucket, p);
-      if (!got) throw new Error(`media object vanished during snapshot: ${bucket}/${p}`);
+      if (!got)
+        throw new Error(
+          `media object vanished during snapshot: ${bucket}/${p}`,
+        );
       entries.push({
-        bucket, path: p,
-        size_bytes: got.body.length, sha256: sha256Hex(got.body),
+        bucket,
+        path: p,
+        size_bytes: got.body.length,
+        sha256: sha256Hex(got.body),
         content_type: got.contentType || guessContentType(p),
       });
     }
@@ -940,7 +1228,16 @@ async function reconcileBuckets({ manifest, target, buckets }) {
  * Dry-run still reads + hashes the source (that is what makes the
  * manifest true) but writes nothing.
  */
-async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, dryRun = true, now = new Date(), encryptionKey = null, requireEncryption = false }) {
+async function backupBuckets({
+  source,
+  dest,
+  prefix,
+  buckets = DEFAULT_BUCKETS,
+  dryRun = true,
+  now = new Date(),
+  encryptionKey = null,
+  requireEncryption = false,
+}) {
   assertSafeKey(prefix, 'export prefix');
   assertEncryptionKeyIfRequired(encryptionKey, requireEncryption);
   const encrypted = !!encryptionKey;
@@ -951,17 +1248,22 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
     const paths = await source.listObjects(bucket);
     for (const p of paths) {
       const got = await source.getObject(bucket, p);
-      if (!got) throw new Error(`media object vanished during backup: ${bucket}/${p}`);
+      if (!got)
+        throw new Error(`media object vanished during backup: ${bucket}/${p}`);
       const entry = {
-        bucket, path: p,
-        size_bytes: got.body.length, sha256: sha256Hex(got.body),
+        bucket,
+        path: p,
+        size_bytes: got.body.length,
+        sha256: sha256Hex(got.body),
         content_type: got.contentType || guessContentType(p),
       };
       // Encrypt before anything leaves this process; the manifest
       // (itself encrypted) records plaintext + stored hashes, the
       // destination only ever sees ciphertext + ciphertext sha.
       const storedBody = encrypted
-        ? encryptBackupBuffer(got.body, encryptionKey, { context: `media-object:${bucket}/${p}` })
+        ? encryptBackupBuffer(got.body, encryptionKey, {
+            context: `media-object:${bucket}/${p}`,
+          })
         : got.body;
       if (encrypted) {
         entry.encrypted = true;
@@ -973,27 +1275,42 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
       plannedKeys.push(key);
       if (!dryRun) {
         await dest.putObject(key, storedBody, {
-          contentType: encrypted ? 'application/octet-stream' : entry.content_type,
+          contentType: encrypted
+            ? 'application/octet-stream'
+            : entry.content_type,
           metadata: { sha256: sha256Hex(storedBody) },
         });
         const head = await dest.headObject(key);
-        if (!head || head.sizeBytes !== storedBody.length
-          || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256Hex(storedBody))) {
-          throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
+        if (
+          !head ||
+          head.sizeBytes !== storedBody.length ||
+          (head.metadata &&
+            head.metadata.sha256 &&
+            head.metadata.sha256 !== sha256Hex(storedBody))
+        ) {
+          throw new Error(
+            `offsite write verification failed for ${key} (size/metadata mismatch after PUT)`,
+          );
         }
         writtenKeys.push(key);
       }
     }
   }
   const manifest = buildMediaManifest(entries, now, {
-    encrypted, keyId: encrypted ? keyFingerprint(encryptionKey) : null,
+    encrypted,
+    keyId: encrypted ? keyFingerprint(encryptionKey) : null,
   });
   const mKey = manifestKey(prefix, encrypted);
   plannedKeys.push(mKey);
   if (!dryRun) {
-    const manifestPlain = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    const manifestPlain = Buffer.from(
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      'utf8',
+    );
     const manifestBody = encrypted
-      ? encryptBackupBuffer(manifestPlain, encryptionKey, { context: 'media-manifest' })
+      ? encryptBackupBuffer(manifestPlain, encryptionKey, {
+          context: 'media-manifest',
+        })
       : manifestPlain;
     await dest.putObject(mKey, manifestBody, {
       contentType: encrypted ? 'application/octet-stream' : 'application/json',
@@ -1002,10 +1319,16 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
     writtenKeys.push(mKey);
   }
   return {
-    dry_run: dryRun, prefix, buckets: [...buckets], encrypted,
-    objects_count: manifest.objects_count, total_bytes: manifest.total_bytes,
-    manifest_sha256: manifest.manifest_sha256, manifest,
-    planned_keys: plannedKeys, written_keys: writtenKeys,
+    dry_run: dryRun,
+    prefix,
+    buckets: [...buckets],
+    encrypted,
+    objects_count: manifest.objects_count,
+    total_bytes: manifest.total_bytes,
+    manifest_sha256: manifest.manifest_sha256,
+    manifest,
+    planned_keys: plannedKeys,
+    written_keys: writtenKeys,
   };
 }
 
@@ -1014,48 +1337,82 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
  * with a sha256 sidecar. Verifies the caller's expected sha256
  * before writing and the stored size/metadata after.
  */
-async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 = null, dryRun = true, encryptionKey = null, requireEncryption = false }) {
+async function exportBackupFile({
+  dest,
+  prefix,
+  fileName,
+  body,
+  expectedSha256 = null,
+  dryRun = true,
+  encryptionKey = null,
+  requireEncryption = false,
+}) {
   assertSafeKey(prefix, 'export prefix');
-  if (!Buffer.isBuffer(body)) throw new Error('exportBackupFile body must be a Buffer');
+  if (!Buffer.isBuffer(body))
+    throw new Error('exportBackupFile body must be a Buffer');
   assertSafeKey(fileName, 'backup file name');
-  if (fileName.includes('/')) throw new Error('backup file name must not contain a path');
+  if (fileName.includes('/'))
+    throw new Error('backup file name must not contain a path');
   // expectedSha256 always describes the INPUT file as given (the
   // stored sha in the backup row / operator record).
   const inputSha256 = sha256Hex(body);
   if (expectedSha256 && expectedSha256 !== inputSha256) {
-    throw new Error(`backup file sha256 mismatch: expected ${expectedSha256}, computed ${inputSha256} — refusing to export`);
+    throw new Error(
+      `backup file sha256 mismatch: expected ${expectedSha256}, computed ${inputSha256} — refusing to export`,
+    );
   }
   const alreadyEncrypted = isEncryptedBackup(body);
-  assertEncryptionKeyIfRequired(encryptionKey, requireEncryption && !alreadyEncrypted);
+  assertEncryptionKeyIfRequired(
+    encryptionKey,
+    requireEncryption && !alreadyEncrypted,
+  );
   // Plaintext + key -> encrypt here so plaintext never reaches the
   // destination. Already-encrypted (BackupService with a key) ->
   // pass through byte-identical. Plaintext + no key + not required
   // -> legacy export, reported as encrypted:false.
-  const storedBody = (!alreadyEncrypted && encryptionKey)
-    ? encryptBackupBuffer(body, encryptionKey, { context: 'db-backup' })
-    : body;
+  const storedBody =
+    !alreadyEncrypted && encryptionKey
+      ? encryptBackupBuffer(body, encryptionKey, { context: 'db-backup' })
+      : body;
   const encrypted = alreadyEncrypted || !!encryptionKey;
-  const storedName = encrypted && !fileName.endsWith('.enc') ? `${fileName}.enc` : fileName;
+  const storedName =
+    encrypted && !fileName.endsWith('.enc') ? `${fileName}.enc` : fileName;
   const sha256 = sha256Hex(storedBody);
   const key = `${prefix}/database/${storedName}`;
   const sidecarKey = `${key}.sha256`;
   if (!dryRun) {
     await dest.putObject(key, storedBody, {
-      contentType: encrypted ? 'application/octet-stream' : guessContentType(fileName),
+      contentType: encrypted
+        ? 'application/octet-stream'
+        : guessContentType(fileName),
       metadata: { sha256 },
     });
     const head = await dest.headObject(key);
-    if (!head || head.sizeBytes !== storedBody.length
-      || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256)) {
-      throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
+    if (
+      !head ||
+      head.sizeBytes !== storedBody.length ||
+      (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256)
+    ) {
+      throw new Error(
+        `offsite write verification failed for ${key} (size/metadata mismatch after PUT)`,
+      );
     }
-    await dest.putObject(sidecarKey, Buffer.from(`${sha256}  ${storedName}\n`, 'utf8'), {
-      contentType: 'text/plain',
-    });
+    await dest.putObject(
+      sidecarKey,
+      Buffer.from(`${sha256}  ${storedName}\n`, 'utf8'),
+      {
+        contentType: 'text/plain',
+      },
+    );
   }
   return {
-    dry_run: dryRun, key, sidecar_key: sidecarKey, encrypted,
-    size_bytes: storedBody.length, sha256, input_sha256: inputSha256,
+    dry_run: dryRun,
+    key,
+    sidecar_key: sidecarKey,
+    encrypted,
+    size_bytes: storedBody.length,
+    sha256,
+    input_sha256: inputSha256,
     planned_keys: [key, sidecarKey],
     written_keys: dryRun ? [] : [key, sidecarKey],
   };
@@ -1070,13 +1427,28 @@ async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 =
  * when verifyTarget and not dryRun, the target is reconciled
  * against the manifest and must come back clean.
  */
-async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true, encryptionKey = null, requireEncryption = false, only = null }) {
+async function restoreBuckets({
+  source,
+  target,
+  prefix,
+  dryRun = true,
+  force = false,
+  verifyTarget = true,
+  encryptionKey = null,
+  requireEncryption = false,
+  only = null,
+}) {
   assertSafeKey(prefix, 'export prefix');
   // Manifest first: wrong/missing key or plaintext-in-required-mode
   // throws here, before a single target write.
-  const loaded = await loadMediaManifest(source, prefix, { encryptionKey, requireEncryption });
+  const loaded = await loadMediaManifest(source, prefix, {
+    encryptionKey,
+    requireEncryption,
+  });
   if (!loaded) {
-    throw new Error(`no media manifest at ${manifestKey(prefix)} or ${manifestKey(prefix, true)} — incomplete or wrong export prefix, refusing to restore`);
+    throw new Error(
+      `no media manifest at ${manifestKey(prefix)} or ${manifestKey(prefix, true)} — incomplete or wrong export prefix, refusing to restore`,
+    );
   }
   const manifest = loaded.manifest;
   // Partial media restore (Phase 5): `only` selects exact
@@ -1088,19 +1460,29 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
   let selectedObjects = manifest.objects;
   if (only !== null && only !== undefined) {
     if (!Array.isArray(only) || only.length === 0) {
-      throw new Error('only must be a non-empty array of bucket/path or bucket/prefix/ selectors');
+      throw new Error(
+        'only must be a non-empty array of bucket/path or bucket/prefix/ selectors',
+      );
     }
-    for (const sel of only) assertSafeKey(sel.endsWith('/') ? sel.slice(0, -1) : sel, 'only selector');
+    for (const sel of only)
+      assertSafeKey(
+        sel.endsWith('/') ? sel.slice(0, -1) : sel,
+        'only selector',
+      );
     const matches = (o, sel) => {
       const name = `${o.bucket}/${o.path}`;
       return sel.endsWith('/') ? name.startsWith(sel) : name === sel;
     };
     for (const sel of only) {
       if (!manifest.objects.some((o) => matches(o, sel))) {
-        throw new Error(`only selector matches no object in this export: ${sel} — refusing partial restore`);
+        throw new Error(
+          `only selector matches no object in this export: ${sel} — refusing partial restore`,
+        );
       }
     }
-    selectedObjects = manifest.objects.filter((o) => only.some((sel) => matches(o, sel)));
+    selectedObjects = manifest.objects.filter((o) =>
+      only.some((sel) => matches(o, sel)),
+    );
   }
   const restored = [];
   const planned = [];
@@ -1112,7 +1494,10 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
     const name = `${o.bucket}/${o.path}`;
     const key = mediaObjectKey(prefix, o.bucket, o.path, manifest.encrypted);
     const got = await source.getObject(key);
-    if (!got) { missingSource.push(name); continue; }
+    if (!got) {
+      missingSource.push(name);
+      continue;
+    }
     // Encrypted: verify the stored ciphertext against the manifest
     // first, then decrypt (GCM tag + context), then verify the
     // plaintext. Any failure names the object corrupt; its bytes
@@ -1121,12 +1506,20 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
     let plainBody = got.body;
     if (manifest.encrypted) {
       const storedSha = sha256Hex(got.body);
-      if (got.body.length !== o.stored_size_bytes || storedSha !== o.stored_sha256) {
+      if (
+        got.body.length !== o.stored_size_bytes ||
+        storedSha !== o.stored_sha256
+      ) {
         corruptSource.push({
           object: name,
-          reason: got.body.length !== o.stored_size_bytes ? 'stored-size-mismatch' : 'stored-sha256-mismatch',
-          expected_size_bytes: o.stored_size_bytes, actual_size_bytes: got.body.length,
-          expected_sha256: o.stored_sha256, actual_sha256: storedSha,
+          reason:
+            got.body.length !== o.stored_size_bytes
+              ? 'stored-size-mismatch'
+              : 'stored-sha256-mismatch',
+          expected_size_bytes: o.stored_size_bytes,
+          actual_size_bytes: got.body.length,
+          expected_sha256: o.stored_sha256,
+          actual_sha256: storedSha,
         });
         continue;
       }
@@ -1134,19 +1527,25 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
         plainBody = decryptBackupBuffer(got.body, encryptionKey, {
           context: `media-object:${o.bucket}/${o.path}`,
         });
-      } catch (e) {
+      } catch {
         corruptSource.push({
-          object: name, reason: 'decryption-failed',
-          expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
-          expected_sha256: o.sha256, actual_sha256: storedSha,
+          object: name,
+          reason: 'decryption-failed',
+          expected_size_bytes: o.size_bytes,
+          actual_size_bytes: got.body.length,
+          expected_sha256: o.sha256,
+          actual_sha256: storedSha,
         });
         continue;
       }
     } else if (isEncryptedBackup(got.body)) {
       corruptSource.push({
-        object: name, reason: 'encrypted-object-in-plaintext-export',
-        expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
-        expected_sha256: o.sha256, actual_sha256: sha256Hex(got.body),
+        object: name,
+        reason: 'encrypted-object-in-plaintext-export',
+        expected_size_bytes: o.size_bytes,
+        actual_size_bytes: got.body.length,
+        expected_sha256: o.sha256,
+        actual_sha256: sha256Hex(got.body),
       });
       continue;
     }
@@ -1154,25 +1553,39 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
     if (plainBody.length !== o.size_bytes || actualSha !== o.sha256) {
       corruptSource.push({
         object: name,
-        reason: plainBody.length !== o.size_bytes ? 'size-mismatch' : 'sha256-mismatch',
-        expected_size_bytes: o.size_bytes, actual_size_bytes: plainBody.length,
-        expected_sha256: o.sha256, actual_sha256: actualSha,
+        reason:
+          plainBody.length !== o.size_bytes
+            ? 'size-mismatch'
+            : 'sha256-mismatch',
+        expected_size_bytes: o.size_bytes,
+        actual_size_bytes: plainBody.length,
+        expected_sha256: o.sha256,
+        actual_sha256: actualSha,
       });
       continue;
     }
     const existing = await target.getObject(o.bucket, o.path);
-    if (existing && sha256Hex(existing.body) === o.sha256 && existing.body.length === o.size_bytes) {
+    if (
+      existing &&
+      sha256Hex(existing.body) === o.sha256 &&
+      existing.body.length === o.size_bytes
+    ) {
       skippedIdentical.push(name);
       continue;
     }
     if (existing && !force) {
       conflicts.push({
-        object: name, reason: 'target-differs',
-        expected_sha256: o.sha256, actual_sha256: sha256Hex(existing.body),
+        object: name,
+        reason: 'target-differs',
+        expected_sha256: o.sha256,
+        actual_sha256: sha256Hex(existing.body),
       });
       continue;
     }
-    if (dryRun) { planned.push(name); continue; }
+    if (dryRun) {
+      planned.push(name);
+      continue;
+    }
     await target.putObject(o.bucket, o.path, plainBody, {
       contentType: o.content_type || guessContentType(o.path),
       upsert: force,
@@ -1181,35 +1594,70 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
   }
   let reconciliation = null;
   if (verifyTarget && !dryRun) {
-    const scoped = selectedObjects === manifest.objects ? manifest
-      : buildMediaManifest(selectedObjects, new Date(manifest.created_at_utc),
-        { encrypted: manifest.encrypted, keyId: manifest.key_id || null });
+    const scoped =
+      selectedObjects === manifest.objects
+        ? manifest
+        : buildMediaManifest(
+            selectedObjects,
+            new Date(manifest.created_at_utc),
+            { encrypted: manifest.encrypted, keyId: manifest.key_id || null },
+          );
     reconciliation = await reconcileBuckets({ manifest: scoped, target });
   }
-  const ok = conflicts.length === 0 && corruptSource.length === 0
-    && missingSource.length === 0 && (reconciliation === null || reconciliation.ok);
+  const ok =
+    conflicts.length === 0 &&
+    corruptSource.length === 0 &&
+    missingSource.length === 0 &&
+    (reconciliation === null || reconciliation.ok);
   return {
-    ok, dry_run: dryRun, force, prefix, encrypted: manifest.encrypted,
+    ok,
+    dry_run: dryRun,
+    force,
+    prefix,
+    encrypted: manifest.encrypted,
     manifest_sha256: manifest.manifest_sha256,
     objects_count: manifest.objects_count,
-    only: only || null, selected_count: selectedObjects.length,
-    restored, planned, skipped_identical: skippedIdentical,
-    conflicts, corrupt_source: corruptSource, missing_source: missingSource,
+    only: only || null,
+    selected_count: selectedObjects.length,
+    restored,
+    planned,
+    skipped_identical: skippedIdentical,
+    conflicts,
+    corrupt_source: corruptSource,
+    missing_source: missingSource,
     reconciliation,
   };
 }
 
 module.exports = {
-  MEDIA_MANIFEST_FORMAT, MEDIA_MANIFEST_VERSION, MANIFEST_KEY_NAME,
-  MANIFEST_ENCRYPTED_KEY_NAME, loadMediaManifest,
-  DEFAULT_BUCKETS, OFFSITE_ENV_NAMES,
-  sha256Hex, assertSafeKey, assertBucketName, guessContentType,
-  parseOffsiteConfig, parseSupabaseStorageConfig,
+  MEDIA_MANIFEST_FORMAT,
+  MEDIA_MANIFEST_VERSION,
+  MANIFEST_KEY_NAME,
+  MANIFEST_ENCRYPTED_KEY_NAME,
+  loadMediaManifest,
+  DEFAULT_BUCKETS,
+  OFFSITE_ENV_NAMES,
+  sha256Hex,
+  assertSafeKey,
+  assertBucketName,
+  guessContentType,
+  parseOffsiteConfig,
+  parseSupabaseStorageConfig,
   signS3Request,
-  S3OffsiteStore, MemoryOffsiteStore, LocalDirOffsiteStore,
-  buildMediaManifest, parseMediaManifest, reconcileMediaManifest,
-  MemoryBucketStore, LocalDirBucketStore, SupabaseBucketStore,
-  mediaObjectKey, manifestKey,
-  snapshotBucketEntries, reconcileBuckets,
-  backupBuckets, exportBackupFile, restoreBuckets,
+  S3OffsiteStore,
+  MemoryOffsiteStore,
+  LocalDirOffsiteStore,
+  buildMediaManifest,
+  parseMediaManifest,
+  reconcileMediaManifest,
+  MemoryBucketStore,
+  LocalDirBucketStore,
+  SupabaseBucketStore,
+  mediaObjectKey,
+  manifestKey,
+  snapshotBucketEntries,
+  reconcileBuckets,
+  backupBuckets,
+  exportBackupFile,
+  restoreBuckets,
 };

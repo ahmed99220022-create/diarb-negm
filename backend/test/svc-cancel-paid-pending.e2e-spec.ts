@@ -17,9 +17,44 @@
 // e2e specs. The frontend half (the cancel actually reaching the
 // server from setSvcStatus for every payment state) is executed
 // by src/svc-cancel-paid-pending-frontend.spec.ts.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  amount: number;
+  amountDueOnline: number;
+  body: string;
+  bookingId: string;
+  cancel: string;
+  code: string;
+  id: string;
+  items: ApiRow[];
+  name: string;
+  nameAr: string;
+  not: string;
+  paymentStatus: string;
+  phone: string;
+  random: string;
+  receiptStatus: string;
+  refund: ApiRow;
+  rule: string;
+  spec: ApiRow;
+  status: string;
+  token: string;
+  totalPrice: number;
+  ts: ApiRow;
+  view: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -28,7 +63,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -39,10 +74,13 @@ function envPw(name: string): string {
   return pw;
 }
 async function login(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let seq = 0;
@@ -51,34 +89,47 @@ async function freshUser(label: string) {
   const suffix = Math.random().toString(36).slice(2, 8).replace(/[0-9]/g, 'x');
   const name = `مستخدم إلغاء خدمة ${label} ${suffix}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: name,
+    phone,
+    password: 'TestPass2026!',
+    fullName: name,
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone, name };
+  return { id: body.id, token: v.body.token, phone, name };
 }
 
 describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate / permissions', () => {
   let owner = '';
   let vTok = ''; // seeded restaurant vendor owner (01000000001)
-  let vendor: any;
-  let product: any;
+  let vendor: ApiRow;
+  let product: ApiRow;
   let customer: Awaited<ReturnType<typeof freshUser>>;
 
   const futureDate = () =>
     new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
 
   async function svcBooking() {
-    const { status, body } = await req('POST', '/bookings/service', customer.token, {
-      vendorId: vendor.id, productId: product.id,
-      date: futureDate(), timeSlot: 'morning', paymentMethod: 'vodafone_cash',
-    });
+    const { status, body } = await req(
+      'POST',
+      '/bookings/service',
+      customer.token,
+      {
+        vendorId: vendor.id,
+        productId: product.id,
+        date: futureDate(),
+        timeSlot: 'morning',
+        paymentMethod: 'vodafone_cash',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     return body;
   }
-  async function submitReceipt(bk: any) {
+  async function submitReceipt(bk: ApiRow) {
     const rc = await req('POST', `/bookings/${bk.id}/receipt`, customer.token, {
       method: 'vodafone_cash',
       receiptNumber: `SVC-CANCEL-${Date.now()}-${seq++}`,
@@ -91,7 +142,7 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     const { status, body } = await get('/refunds/mine', customer.token);
     expect(status).toBe(200);
     const rows = Array.isArray(body) ? body : (body.items ?? []);
-    return rows.find((r: any) => r.bookingId === bookingId);
+    return rows.find((r: ApiRow) => r.bookingId === bookingId) as ApiRow;
   }
 
   beforeAll(async () => {
@@ -100,11 +151,15 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     customer = await freshUser('عميل');
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ) as ApiRow;
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    product = (prods.body as unknown as ApiRow[]).find((p) =>
+      p.nameAr.includes('فراخ'),
+    ) as ApiRow;
     expect(product).toBeTruthy();
   }, 120000);
 
@@ -115,9 +170,14 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     // Staff cancel of a pending-receipt booking needs a reason.
     const noReason = await req('POST', `/bookings/${bk.id}/cancel`, vTok, {});
     expect(noReason.status).toBe(400);
-    const { status, body } = await req('POST', `/bookings/${bk.id}/cancel`, vTok, {
-      reason: 'ألغى صاحب النشاط حجز الخدمة',
-    });
+    const { status, body } = await req(
+      'POST',
+      `/bookings/${bk.id}/cancel`,
+      vTok,
+      {
+        reason: 'ألغى صاحب النشاط حجز الخدمة',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     expect(Number(body.refund.amount)).toBe(0);
@@ -142,9 +202,14 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     expect(conf.body.receiptStatus).toBe('confirmed');
     const total = Number(bk.totalPrice);
     expect(total).toBeGreaterThan(0);
-    const { status, body } = await req('POST', `/bookings/${bk.id}/cancel`, vTok, {
-      reason: 'ألغى صاحب النشاط حجز الخدمة',
-    });
+    const { status, body } = await req(
+      'POST',
+      `/bookings/${bk.id}/cancel`,
+      vTok,
+      {
+        reason: 'ألغى صاحب النشاط حجز الخدمة',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     expect(Number(body.refund.amount)).toBe(total); // >24h: full band
@@ -158,7 +223,12 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
   test('unpaid: customer cancels own booking, refund 0', async () => {
     const bk = await svcBooking();
     expect(bk.paymentStatus).not.toBe('paid');
-    const { status, body } = await req('POST', `/bookings/${bk.id}/cancel`, customer.token, {});
+    const { status, body } = await req(
+      'POST',
+      `/bookings/${bk.id}/cancel`,
+      customer.token,
+      {},
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     expect(Number(body.refund.amount)).toBe(0);
@@ -168,43 +238,79 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     const bk = await svcBooking();
     await submitReceipt(bk);
     const stranger = await freshUser('غريب');
-    const denied = await req('POST', `/bookings/${bk.id}/cancel`, stranger.token, {
-      reason: 'محاولة غريب',
-    });
+    const denied = await req(
+      'POST',
+      `/bookings/${bk.id}/cancel`,
+      stranger.token,
+      {
+        reason: 'محاولة غريب',
+      },
+    );
     expect(denied.status).toBe(403);
     const still = await get(`/bookings/${bk.id}`, vTok);
     expect(still.body.status).not.toBe('cancelled');
-    const { status, body } = await req('POST', `/bookings/${bk.id}/cancel`, owner, {
-      reason: 'إلغاء من الإدارة',
-    });
+    const { status, body } = await req(
+      'POST',
+      `/bookings/${bk.id}/cancel`,
+      owner,
+      {
+        reason: 'إلغاء من الإدارة',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     expect(Number(body.refund.amount)).toBe(0);
   });
 
   test('permissions: employee with bookings.cancel can cancel; without it 403', async () => {
-    async function invite(emp: Awaited<ReturnType<typeof freshUser>>, permissions: string[]) {
-      const inv = await req('POST', `/vendors/${vendor.id}/team-invitations`, vTok, {
-        name: emp.name, phone: emp.phone, role: 'staff', permissions,
-      });
+    async function invite(
+      emp: Awaited<ReturnType<typeof freshUser>>,
+      permissions: string[],
+    ) {
+      const inv = await req(
+        'POST',
+        `/vendors/${vendor.id}/team-invitations`,
+        vTok,
+        {
+          name: emp.name,
+          phone: emp.phone,
+          role: 'staff',
+          permissions,
+        },
+      );
       expect([200, 201]).toContain(inv.status);
-      const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, emp.token, {});
+      const acc = await req(
+        'POST',
+        `/team-invitations/${inv.body.id}/accept`,
+        emp.token,
+        {},
+      );
       expect([200, 201]).toContain(acc.status);
     }
     const bk1 = await svcBooking();
     await submitReceipt(bk1);
     const empNo = await freshUser('موظف بلا صلاحية');
     await invite(empNo, ['bookings.view']);
-    const denied = await req('POST', `/bookings/${bk1.id}/cancel`, empNo.token, {
-      reason: 'محاولة موظف بلا صلاحية إلغاء',
-    });
+    const denied = await req(
+      'POST',
+      `/bookings/${bk1.id}/cancel`,
+      empNo.token,
+      {
+        reason: 'محاولة موظف بلا صلاحية إلغاء',
+      },
+    );
     expect(denied.status).toBe(403);
 
     const empYes = await freshUser('موظف مخوّل');
     await invite(empYes, ['bookings.view', 'bookings.cancel']);
-    const { status, body } = await req('POST', `/bookings/${bk1.id}/cancel`, empYes.token, {
-      reason: 'ألغى الموظف المخوّل حجز الخدمة',
-    });
+    const { status, body } = await req(
+      'POST',
+      `/bookings/${bk1.id}/cancel`,
+      empYes.token,
+      {
+        reason: 'ألغى الموظف المخوّل حجز الخدمة',
+      },
+    );
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('cancelled');
     expect(Number(body.refund.amount)).toBe(0);

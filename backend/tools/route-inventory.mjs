@@ -28,7 +28,8 @@ import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROUTE_RE = /@(Get|Post|Put|Patch|Delete|All|Sse)\(\s*(?:'([^']*)'|"([^"]*)")?\s*\)/g;
+const ROUTE_RE =
+  /@(Get|Post|Put|Patch|Delete|All|Sse)\(\s*(?:'([^']*)'|"([^"]*)")?\s*\)/g;
 const CONTROLLER_RE = /@Controller\(\s*(?:'([^']*)'|"([^"]*)")?\s*\)/g;
 
 /** Blank out comments (preserving offsets/lines) so prose like
@@ -38,7 +39,8 @@ function stripComments(text) {
   const out = text.split('');
   let i = 0;
   while (i < text.length) {
-    const c = text[i], n = text[i + 1];
+    const c = text[i],
+      n = text[i + 1];
     if (c === '/' && n === '*') {
       const end = text.indexOf('*/', i + 2);
       const stop = end < 0 ? text.length : end + 2;
@@ -62,12 +64,15 @@ function stripComments(text) {
 
 function makeLineOf(text) {
   const breaks = [];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) breaks.push(i);
+  for (let i = 0; i < text.length; i++)
+    if (text.charCodeAt(i) === 10) breaks.push(i);
   return (index) => {
-    let lo = 0, hi = breaks.length;
+    let lo = 0,
+      hi = breaks.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (breaks[mid] < index) lo = mid + 1; else hi = mid;
+      if (breaks[mid] < index) lo = mid + 1;
+      else hi = mid;
     }
     return lo + 1;
   };
@@ -105,7 +110,9 @@ function classifyAuth(guards, permissions) {
   // is unset (no JwtAuthGuard ran), without metadata it passes everyone.
   // Either way it is NOT plain "public" — flag it for review.
   if (guards.includes('PermissionsGuard')) {
-    return permissions.length ? 'permissions-only' : 'public-via-permissions-guard';
+    return permissions.length
+      ? 'permissions-only'
+      : 'public-via-permissions-guard';
   }
   if (guards.length) return 'custom-guard';
   return 'public';
@@ -117,7 +124,10 @@ export function parseSource(rawText, file) {
   // File-local guard spreads: const ADMIN = [JwtAuthGuard, PermissionsGuard]
   const spreads = {};
   for (const m of text.matchAll(/const (\w+) = \[([^\]]*Guard[^\]]*)\]/g)) {
-    spreads[m[1]] = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+    spreads[m[1]] = m[2]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
   }
   const routes = [];
   const lineOf = makeLineOf(text);
@@ -127,7 +137,8 @@ export function parseSource(rawText, file) {
     const prefix = ctrl[1] ?? ctrl[2] ?? '';
     const spanStart = ctrl.index;
     // Controller span ends at the next controller, the module class, or EOF.
-    let spanEnd = c + 1 < controllers.length ? controllers[c + 1].index : text.length;
+    let spanEnd =
+      c + 1 < controllers.length ? controllers[c + 1].index : text.length;
     const moduleAt = text.indexOf('@Module(', spanStart);
     if (moduleAt > spanStart && moduleAt < spanEnd) spanEnd = moduleAt;
     const span = text.slice(spanStart, spanEnd);
@@ -139,8 +150,9 @@ export function parseSource(rawText, file) {
     // before it too, but only back to the previous class/route boundary).
     const before = text.slice(Math.max(0, spanStart - 300), spanStart);
     const classBlock =
-      before.slice(Math.max(before.lastIndexOf('}'), before.lastIndexOf(';')) + 1) +
-      span.slice(0, classMatch ? classMatch.index : 0);
+      before.slice(
+        Math.max(before.lastIndexOf('}'), before.lastIndexOf(';')) + 1,
+      ) + span.slice(0, classMatch ? classMatch.index : 0);
     const classDec = parseDecorators(classBlock);
 
     let cursor = classMatch ? classMatch.index : 0;
@@ -152,7 +164,10 @@ export function parseSource(rawText, file) {
       const methodDec = parseDecorators(span.slice(cursor, m.index));
       // Handler name + signature: first identifier after the decorator and
       // any following decorators, up to the opening brace.
-      const after = span.slice(m.index + m[0].length, m.index + m[0].length + 1200);
+      const after = span.slice(
+        m.index + m[0].length,
+        m.index + m[0].length + 1200,
+      );
       const handlerMatch = after.match(
         /^(?:\s*@[A-Za-z]+\([^)]*\))*\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/,
       );
@@ -160,7 +175,9 @@ export function parseSource(rawText, file) {
       // (a naive indexOf('{') truncates inside ValidationPipe({…}) and
       // inline body types like @Body() b: { reason?: string }).
       let signature = after.slice(0, 400);
-      const openParen = handlerMatch ? after.indexOf('(', handlerMatch.index) : -1;
+      const openParen = handlerMatch
+        ? after.indexOf('(', handlerMatch.index)
+        : -1;
       if (openParen >= 0) {
         let depth = 0;
         for (let i = openParen; i < after.length; i++) {
@@ -174,9 +191,16 @@ export function parseSource(rawText, file) {
       const bodyMatch = signature.match(
         /@Body\((?:[^()]|\([^()]*\))*\)\s*\w+\s*:\s*([A-Za-z_$][\w$]*)/,
       );
-      const bodyInline = /@Body\((?:[^()]|\([^()]*\))*\)\s*\w+\s*:\s*\{/.test(signature);
-      const guards = [...new Set([...classDec.guards, ...methodDec.guards]
-        .flatMap((g) => spreads[g] ?? [g]))];
+      const bodyInline = /@Body\((?:[^()]|\([^()]*\))*\)\s*\w+\s*:\s*\{/.test(
+        signature,
+      );
+      const guards = [
+        ...new Set(
+          [...classDec.guards, ...methodDec.guards].flatMap(
+            (g) => spreads[g] ?? [g],
+          ),
+        ),
+      ];
       // PermissionsGuard uses getAllAndOverride: method metadata replaces
       // class metadata wholesale when present.
       const permissions = methodDec.permissions.length
@@ -209,7 +233,8 @@ export function inventory(srcDir) {
     for (const name of readdirSync(dir).sort()) {
       const p = join(dir, name);
       if (statSync(p).isDirectory()) walk(p);
-      else if (name.endsWith('.ts') && !name.endsWith('.spec.ts')) files.push(p);
+      else if (name.endsWith('.ts') && !name.endsWith('.spec.ts'))
+        files.push(p);
     }
   };
   walk(srcDir);
@@ -217,7 +242,9 @@ export function inventory(srcDir) {
     parseSource(readFileSync(p, 'utf8'), relative(srcDir, p)),
   );
   routes.sort((a, b) =>
-    a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path),
+    a.path === b.path
+      ? a.method.localeCompare(b.method)
+      : a.path.localeCompare(b.path),
   );
   return routes;
 }
@@ -298,7 +325,9 @@ export function toOpenApi(routes) {
         default: {
           description: 'Arabic error envelope (LoggingExceptionFilter)',
           content: {
-            'application/json': { schema: { $ref: '#/components/schemas/Error' } },
+            'application/json': {
+              schema: { $ref: '#/components/schemas/Error' },
+            },
           },
         },
       },
@@ -307,7 +336,8 @@ export function toOpenApi(routes) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Diarb Negm API (skeleton — generated, see tools/route-inventory.mjs)',
+      title:
+        'Diarb Negm API (skeleton — generated, see tools/route-inventory.mjs)',
       version: '0.1.0',
       description:
         'Unversioned legacy surface: paths are served exactly as listed (no /v1 prefix). ' +
@@ -353,7 +383,9 @@ function toMarkdown(routes) {
     ``,
     `## Duplicate method+path (param names normalised)`,
     ``,
-    s.duplicates.length ? s.duplicates.map((d) => `- ${d}`).join('\n') : 'None.',
+    s.duplicates.length
+      ? s.duplicates.map((d) => `- ${d}`).join('\n')
+      : 'None.',
     ``,
     `Full list: \`node tools/route-inventory.mjs --format json\`. ` +
       `OpenAPI skeleton: \`--format openapi\`.`,
@@ -364,7 +396,9 @@ function toMarkdown(routes) {
 const isMain = process.argv[1] === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
-  const format = args.includes('--format') ? args[args.indexOf('--format') + 1] : 'md';
+  const format = args.includes('--format')
+    ? args[args.indexOf('--format') + 1]
+    : 'md';
   const out = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
   const srcDir = args.includes('--src')
     ? args[args.indexOf('--src') + 1]
@@ -379,10 +413,15 @@ if (isMain) {
           `DUPLICATE ${d.key}: ${d.first.file}:${d.first.line} vs ${d.second.file}:${d.second.line}`,
         );
       }
-      for (const r of unknown) console.error(`UNKNOWN HANDLER ${r.method} ${r.path} ${r.file}:${r.line}`);
+      for (const r of unknown)
+        console.error(
+          `UNKNOWN HANDLER ${r.method} ${r.path} ${r.file}:${r.line}`,
+        );
       process.exit(1);
     }
-    console.log(`route-inventory check OK: ${routes.length} routes, no duplicates`);
+    console.log(
+      `route-inventory check OK: ${routes.length} routes, no duplicates`,
+    );
     process.exit(0);
   }
   const text =

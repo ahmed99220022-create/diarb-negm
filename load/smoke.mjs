@@ -17,22 +17,51 @@ const PROD_HOSTS = [
   'ahmed99220022-create.github.io',
   'diarb-negm.pages.dev',
 ];
-if (!BASE) { console.error('BASE_URL is required (staging/local URL)'); process.exit(2); }
-let u;
-try { u = new URL(BASE); } catch { console.error(`BASE_URL is not a valid URL: ${BASE}`); process.exit(2); }
-if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-  console.error(`BASE_URL must be http(s), got ${u.protocol}`); process.exit(2);
+if (!BASE) {
+  console.error('BASE_URL is required (staging/local URL)');
+  process.exit(2);
 }
-if (u.username || u.password) { console.error('BASE_URL must not carry credentials'); process.exit(2); }
+let u;
+try {
+  u = new URL(BASE);
+} catch {
+  console.error(`BASE_URL is not a valid URL: ${BASE}`);
+  process.exit(2);
+}
+if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+  console.error(`BASE_URL must be http(s), got ${u.protocol}`);
+  process.exit(2);
+}
+if (u.username || u.password) {
+  console.error('BASE_URL must not carry credentials');
+  process.exit(2);
+}
 const host = u.hostname.toLowerCase().replace(/\.$/, '');
-if (PROD_HOSTS.includes(host) && process.env.ALLOW_PROD_LOAD !== 'I_UNDERSTAND') {
+if (
+  PROD_HOSTS.includes(host) &&
+  process.env.ALLOW_PROD_LOAD !== 'I_UNDERSTAND'
+) {
   console.error(`Refusing to load-test production host ${host}.`);
   process.exit(2);
 }
-const REQUESTS = Math.max(1, Math.min(100000, Number(process.env.REQUESTS || 100) || 100));
-const CONCURRENCY = Math.max(1, Math.min(200, Number(process.env.CONCURRENCY || 10) || 10));
-const P95_BUDGET_MS = Math.max(1, Number(process.env.P95_BUDGET_MS || 2000) || 2000);
-const PATHS = ['/health', '/categories', '/vendors?limit=100', '/products?limit=100'];
+const REQUESTS = Math.max(
+  1,
+  Math.min(100000, Number(process.env.REQUESTS || 100) || 100),
+);
+const CONCURRENCY = Math.max(
+  1,
+  Math.min(200, Number(process.env.CONCURRENCY || 10) || 10),
+);
+const P95_BUDGET_MS = Math.max(
+  1,
+  Number(process.env.P95_BUDGET_MS || 2000) || 2000,
+);
+const PATHS = [
+  '/health',
+  '/categories',
+  '/vendors?limit=100',
+  '/products?limit=100',
+];
 
 const latencies = [];
 const failures = [];
@@ -61,18 +90,28 @@ const started = Date.now();
 await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 const wallMs = Date.now() - started;
 latencies.sort((a, b) => a - b);
-const pct = (q) => Math.round(latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))]);
+const pct = (q) =>
+  Math.round(
+    latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))],
+  );
 const summary = {
-  base: BASE, requests: REQUESTS, concurrency: CONCURRENCY,
-  failures: failures.length, wallMs,
+  base: BASE,
+  requests: REQUESTS,
+  concurrency: CONCURRENCY,
+  failures: failures.length,
+  wallMs,
   rps: Math.round((REQUESTS / wallMs) * 1000),
-  p50Ms: pct(0.5), p95Ms: pct(0.95), p99Ms: pct(0.99),
+  p50Ms: pct(0.5),
+  p95Ms: pct(0.95),
+  p99Ms: pct(0.99),
   p95BudgetMs: P95_BUDGET_MS,
   note: 'smoke gate only — no capacity claim (see load/README.md)',
 };
 console.log(JSON.stringify(summary, null, 2));
 if (failures.length) {
-  console.error(`FAIL: ${failures.length} failed request(s), first: ${failures[0]}`);
+  console.error(
+    `FAIL: ${failures.length} failed request(s), first: ${failures[0]}`,
+  );
   process.exit(1);
 }
 if (summary.p95Ms > P95_BUDGET_MS) {

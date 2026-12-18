@@ -1,3 +1,68 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  DateTimeFormat: string;
+  adRevenue: string;
+  amount: number;
+  asOf: string;
+  bkStatus: string;
+  body: ApiBody;
+  booking: string;
+  bookingNumber: string;
+  code: string;
+  commission: number;
+  costs: string;
+  countFromUs: number;
+  countToUs: number;
+  courierId: string;
+  creditorId: string;
+  creditorName: string;
+  debtorId: string;
+  debtorName: string;
+  deliveryCode: string;
+  depositAmount: number;
+  dueDate: string;
+  dueFromUs: ApiBody;
+  dueToUs: ApiBody;
+  employee: ApiBody;
+  employeeCommission: number;
+  gaps: ApiBody[];
+  id: string;
+  items: ApiBody[];
+  kind: string;
+  length: number;
+  name: string;
+  nameAr: string;
+  net: number;
+  notes: ApiBody[];
+  onlinePayableTotal: number;
+  orderId: string;
+  orderNumber: string;
+  paymentStatus: string;
+  product: ApiBody;
+  profit: number;
+  ref: string;
+  refund: ApiBody;
+  refundRequestNumber: string;
+  requestNumber: string;
+  scope: string;
+  status: string;
+  subscription: string;
+  token: string;
+  total: number;
+  totalOwed: number;
+  totalPrice: number;
+  totals: ApiBody;
+  vendor: ApiBody;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // المستحقات (ليه وعليه) — شريحة 5 من 8 من منسق ميزانية الشركة.
 //
 // Real HTTP against $API_BASE (default http://localhost:3000).
@@ -22,11 +87,16 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -35,24 +105,27 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword,
+    phone: '01000000000',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -60,22 +133,30 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'مستحقات اختبار عام أول',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'مستحقات اختبار عام أول',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const vendorToken = () => seedLogin('01000000001', seedPassword());
@@ -84,30 +165,59 @@ const hallToken = () => seedLogin('01000000011', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = must(
+    (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ),
+    'vendor',
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = must(
+    (prods.body as unknown as ApiBody[]).find((p) => p.nameAr.includes('فراخ')),
+    'product',
+  );
   expect(product).toBeTruthy();
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  method: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: method,
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   return body;
 }
 
-async function makePaidOrder(customerToken: string, vTok: string, vendorId: string, productId: string, tag: string) {
-  const order = await makeOrder(customerToken, vendorId, productId, 'vodafone_cash');
+async function makePaidOrder(
+  customerToken: string,
+  vTok: string,
+  vendorId: string,
+  productId: string,
+  tag: string,
+) {
+  const order = await makeOrder(
+    customerToken,
+    vendorId,
+    productId,
+    'vodafone_cash',
+  );
   const rn = `RCPT-BRC-${tag}-${Date.now()}`;
   const sub = await req('POST', `/orders/${order.id}/receipt`, customerToken, {
-    method: 'vodafone_cash', receiptNumber: rn, amount: Number(order.onlinePayableTotal ?? order.total),
+    method: 'vodafone_cash',
+    receiptNumber: rn,
+    amount: Number(order.onlinePayableTotal ?? order.total),
   });
   expect([200, 201]).toContain(sub.status);
   const conf = await req('POST', `/orders/${order.id}/confirm-payment`, vTok);
@@ -123,7 +233,7 @@ describe('budget-receivables (ليه وعليه)', () => {
   let customer: { id: string; token: string; phone: string };
   let stranger: { id: string; token: string; phone: string };
   let courier: { id: string; token: string; phone: string; courierId: string };
-  let restaurant: { vendor: any; product: any };
+  let restaurant: { vendor: ApiBody; product: ApiBody };
   let hallBookingNo = '';
   let hallBalance = 0;
   let refundNo = '';
@@ -138,19 +248,28 @@ describe('budget-receivables (ليه وعليه)', () => {
     customer = await freshCustomer();
     stranger = await freshCustomer();
     restaurant = await seededRestaurant();
-    today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server asOf is Cairo date, not UTC
+    today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+    }).format(new Date()); // server asOf is Cairo date, not UTC
 
     // مندوب جديد تابع لشركة توصيل (F16: company اسم ظاهر، لا قائمة خاصة).
     const courierUser = await freshCustomer();
     const reg = await req('POST', '/couriers/register', courierUser.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
-      company: 'شركة البراق للتوصيل', gpsAcknowledged: true,
+      vehicleType: 'motorcycle',
+      coverageAreas: ['ديرب نجم'],
+      company: 'شركة البراق للتوصيل',
+      gpsAcknowledged: true,
     });
     expect([200, 201]).toContain(reg.status);
     expect(reg.body.id).toBeTruthy();
-    const ap = await req('PATCH', `/couriers/${reg.body.id}/approve`, owner, {});
+    const ap = await req(
+      'PATCH',
+      `/couriers/${reg.body.id}/approve`,
+      owner,
+      {},
+    );
     expect([200, 201]).toContain(ap.status);
-    courier = { ...courierUser, courierId: reg.body.id as string };
+    courier = { ...courierUser, courierId: reg.body.id };
 
     // (أ) طلب مدفوع يبقى مباعًا — أساس عمولة الموظف (120 × 2%).
     // عمولة موظف + راتب مجدول: كانا يأتيان من sim-merge.sql خارجي
@@ -158,55 +277,111 @@ describe('budget-receivables (ليه وعليه)', () => {
     // (موظف بنسبة 2% جالب للمطعم + مصروف رواتب 5000 بعد 5 أيام).
     const emp = await req('POST', '/admin/employees/with-user', owner, {
       phone: `011${Math.floor(10000000 + Math.random() * 89999999)}`,
-      fullName: 'موظف مستحقات اختبار عام', jobTitle: 'موظف مبيعات',
+      fullName: 'موظف مستحقات اختبار عام',
+      jobTitle: 'موظف مبيعات',
     });
     expect([200, 201]).toContain(emp.status);
-    const empId = emp.body.employee.id as string;
+    const empId = emp.body.employee.id;
     expect(empId).toBeTruthy();
-    const rate = await req('PATCH', `/admin/employees/${empId}/commission-rate`, owner, { ratePercent: 2 });
+    const rate = await req(
+      'PATCH',
+      `/admin/employees/${empId}/commission-rate`,
+      owner,
+      { ratePercent: 2 },
+    );
     expect([200, 201]).toContain(rate.status);
-    const rec = await req('PATCH', `/admin/vendors/${restaurant.vendor.id}/recruiter`, owner, { employeeId: empId });
+    const rec = await req(
+      'PATCH',
+      `/admin/vendors/${restaurant.vendor.id}/recruiter`,
+      owner,
+      { employeeId: empId },
+    );
     expect([200, 201]).toContain(rec.status);
     const cats = await get('/finance/expense-categories', owner);
     expect(cats.status).toBe(200);
-    const salCat = (cats.body as any[]).find((c) => c.name === 'رواتب الموظفين');
+    const salCat = must(
+      (cats.body as unknown as ApiBody[]).find(
+        (c) => c.name === 'رواتب الموظفين',
+      ),
+      'salCat',
+    );
     expect(salCat).toBeTruthy();
-    const salDate = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    const salDate = new Date(Date.now() + 5 * 86400000)
+      .toISOString()
+      .slice(0, 10);
     const sal = await req('POST', '/finance/expenses', owner, {
-      date: salDate, label: 'رواتب مجدولة اختبار مستحقات', amount: 5000, categoryId: salCat.id,
+      date: salDate,
+      label: 'رواتب مجدولة اختبار مستحقات',
+      amount: 5000,
+      categoryId: salCat.id,
     });
     expect([200, 201]).toContain(sal.status);
 
-    await makePaidOrder(customer.token, vTok, restaurant.vendor.id, restaurant.product.id, 'A');
+    await makePaidOrder(
+      customer.token,
+      vTok,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'A',
+    );
 
     // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
     // النقدية (120) بحوزة شركة البراق حتى تُسلَّم، والطلب مباع (120 × 2% عمولة).
-    const cod = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'cash_on_delivery');
-    codOrderNo = cod.orderNumber as string;
+    const cod = await makeOrder(
+      customer.token,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'cash_on_delivery',
+    );
+    codOrderNo = cod.orderNumber;
     // COD بلا إيصال: التاجر يقبل الطلب بـ PATCH status=confirmed
     // (confirm-payment مسار الأونلاين ويشترط إيصالًا معلّقًا) —
     // القبول يضع الطلب في مجمع التوصيل، ويبقى pending_cod.
-    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
+    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, {
+      status: 'confirmed',
+      prepMinutes: 0,
+    });
     expect([200, 201]).toContain(codConf.status);
     expect(codConf.body.paymentStatus).toBe('pending_cod');
     expect(codConf.body.status).toBe('confirmed');
     const pool = await get('/deliveries?status=pending', owner);
     expect(pool.status).toBe(200);
-    const job = (pool.body as any[]).find((d) => d.orderId === cod.id);
+    const job = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === cod.id),
+      'job',
+    );
     expect(job).toBeTruthy();
-    const acc = await req('POST', `/deliveries/${job.id}/accept`, courier.token, {});
+    const acc = await req(
+      'POST',
+      `/deliveries/${job.id}/accept`,
+      courier.token,
+      {},
+    );
     expect([200, 201]).toContain(acc.status);
     // مراحل بطاقة المهمة (أحمد 2026-12-08): قبول ← استلام ← على
     // الطريق ← «تم التسليم» تطلب كود العميل، والتأكيد بالكود يُتمّ
     // التسليم (القفز المباشر لـ delivered صار 400 — توقع هارنس قديم).
     for (const stage of ['picked_up', 'on_way', 'delivered']) {
-      const st = await req('PATCH', `/deliveries/${job.id}/status`, courier.token, { status: stage });
+      const st = await req(
+        'PATCH',
+        `/deliveries/${job.id}/status`,
+        courier.token,
+        { status: stage },
+      );
       expect([200, 201]).toContain(st.status);
     }
     const mine = await get('/deliveries/my-orders', customer.token);
-    const code = String((mine.body as any[]).find((d) => d.id === job.id)?.deliveryCode);
+    const code = String(
+      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
+        ?.deliveryCode,
+    );
     expect(code).toMatch(/^[0-9]{6}$/);
-    const del = await req('POST', `/deliveries/${job.id}/confirm-code`, customer.token, { code });
+    const del = await req(
+      'POST',
+      `/deliveries/${job.id}/confirm-code`,
+      customer.token,
+      { code },
+    );
     expect([200, 201]).toContain(del.status);
     expect(del.body.status).toBe('delivered');
 
@@ -214,39 +389,77 @@ describe('budget-receivables (ليه وعليه)', () => {
     // الخميس 20% حسب اليوم — يُقرأ الإجمالي الفعلي لا يُفترض).
     const resList = await get('/resources?type=hall');
     expect(resList.status).toBe(200);
-    const hall = (resList.body as any[]).find((r) => (r.nameAr as string).includes('ليالينا'));
+    const hall = must(
+      (resList.body as unknown as ApiBody[]).find((r) =>
+        r.nameAr.includes('ليالينا'),
+      ),
+      'hall',
+    );
     expect(hall).toBeTruthy();
     expect(Number(hall.depositAmount)).toBe(3000);
     const slotDay = new Date(Date.now() + (30 + (Date.now() % 200)) * 86400000);
     const slotDate = slotDay.toISOString().slice(0, 10);
-    const { status: bkStatus, body: booking } = await req('POST', '/bookings', customer.token, {
-      resourceId: hall.id, date: slotDate, startTime: '12:00',
-      hoursCount: 1, paymentMethod: 'instapay',
-    });
+    const { status: bkStatus, body: booking } = await req(
+      'POST',
+      '/bookings',
+      customer.token,
+      {
+        resourceId: hall.id,
+        date: slotDate,
+        startTime: '12:00',
+        hoursCount: 1,
+        paymentMethod: 'instapay',
+      },
+    );
     expect([200, 201]).toContain(bkStatus);
     expect(Number(booking.totalPrice)).toBeGreaterThan(3000);
     hallBalance = Number(booking.totalPrice) - 3000;
-    hallBookingNo = booking.bookingNumber as string;
-    const brc = await req('POST', `/bookings/${booking.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `RCPT-BRC-HALL-${Date.now()}`, amount: 3000,
-    });
+    hallBookingNo = booking.bookingNumber;
+    const brc = await req(
+      'POST',
+      `/bookings/${booking.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `RCPT-BRC-HALL-${Date.now()}`,
+        amount: 3000,
+      },
+    );
     expect([200, 201]).toContain(brc.status);
-    const bconf = await req('POST', `/bookings/${booking.id}/confirm-payment`, hTok);
+    const bconf = await req(
+      'POST',
+      `/bookings/${booking.id}/confirm-payment`,
+      hTok,
+    );
     expect([200, 201]).toContain(bconf.status);
     expect(bconf.body.paymentStatus).toBe('partially_paid');
 
     // (د) طلب مدفوع يُلغى → مسترد معلّق 120 (التاجر مدين للعميل).
-    const doomed = await makePaidOrder(customer.token, vTok, restaurant.vendor.id, restaurant.product.id, 'D');
-    const cancelled = await req('POST', `/orders/${doomed.id}/cancel`, customer.token, { reason: 'إلغاء اختبار مستحقات' });
+    const doomed = await makePaidOrder(
+      customer.token,
+      vTok,
+      restaurant.vendor.id,
+      restaurant.product.id,
+      'D',
+    );
+    const cancelled = await req(
+      'POST',
+      `/orders/${doomed.id}/cancel`,
+      customer.token,
+      { reason: 'إلغاء اختبار مستحقات' },
+    );
     expect([200, 201]).toContain(cancelled.status);
     expect(cancelled.body.refund).toBeTruthy();
-    refundNo = (cancelled.body.refund.requestNumber ?? cancelled.body.refund.refundRequestNumber) as string;
+    refundNo =
+      cancelled.body.refund.requestNumber ??
+      cancelled.body.refund.refundRequestNumber;
     expect(refundNo).toBeTruthy();
 
     // (هـ) تسوية تاجر بانتظار الصرف — RC-F1: الصافي بيحسبه الخادم
     // من المصدر، فبنلتقطه من الرد بدل افتراض رقم.
     const st = await req('POST', '/settlements', owner, {
-      vendorId: restaurant.vendor.id, period: '2026-12',
+      vendorId: restaurant.vendor.id,
+      period: '2026-12',
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');
@@ -257,75 +470,111 @@ describe('budget-receivables (ليه وعليه)', () => {
   async function receivables(token?: string) {
     const r = await get('/finance/receivables', token);
     expect(r.status).toBe(200);
-    return r.body as any;
+    return r.body;
   }
 
   test('المالك يرى كل الأنواع السبعة بإجماليات متصالحة', async () => {
     const d = await receivables(owner);
     expect(d.scope).toBe('all');
     expect(d.asOf).toBe(today);
-    const kindsToUs = d.dueToUs.items.map((i: any) => i.kind);
-    const kindsFromUs = d.dueFromUs.items.map((i: any) => i.kind);
-    for (const k of ['subscription', 'installment', 'delivery_company']) expect(kindsToUs).toContain(k);
-    for (const k of ['employee_commission', 'refund', 'salary_rent', 'settlement']) expect(kindsFromUs).toContain(k);
+    const kindsToUs = d.dueToUs.items.map((i: ApiBody) => i.kind);
+    const kindsFromUs = d.dueFromUs.items.map((i: ApiBody) => i.kind);
+    for (const k of ['subscription', 'installment', 'delivery_company'])
+      expect(kindsToUs).toContain(k);
+    for (const k of [
+      'employee_commission',
+      'refund',
+      'salary_rent',
+      'settlement',
+    ])
+      expect(kindsFromUs).toContain(k);
     // بواقي القسط: الإجمالي − العربون 3000، بتاريخ الحجز ورقمه.
-    const inst = d.dueToUs.items.find((i: any) => i.kind === 'installment');
+    const inst = must(
+      d.dueToUs.items.find((i: ApiBody) => i.kind === 'installment'),
+      'inst',
+    );
     expect(inst).toBeTruthy();
     expect(Number(inst.amount)).toBe(hallBalance);
     expect(inst.ref).toBe(hallBookingNo);
     expect(inst.creditorId).toBeTruthy();
     // نقدية COD: 120 بحوزة شركة البراق (مال التاجر فقط).
-    const cod = d.dueToUs.items.find((i: any) => i.kind === 'delivery_company');
+    const cod = must(
+      d.dueToUs.items.find((i: ApiBody) => i.kind === 'delivery_company'),
+      'cod',
+    );
     expect(cod).toBeTruthy();
     expect(Number(cod.amount)).toBe(120);
     expect(cod.debtorName).toBe('شركة البراق للتوصيل');
     expect(cod.ref).toBe(codOrderNo);
     // مسترد معلّق: التاجر مدين للعميل بالمبلغ.
-    const rf = d.dueFromUs.items.find((i: any) => i.kind === 'refund');
+    const rf = must(
+      d.dueFromUs.items.find((i: ApiBody) => i.kind === 'refund'),
+      'rf',
+    );
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(120);
     expect(rf.ref).toBe(refundNo);
     expect(rf.debtorId).toBe(restaurant.vendor.id);
     expect(rf.creditorId).toBe(customer.id);
     // عمولة موظف: طلبان مباعان × 120 × 2% = 4.8 (الملغي لا يُحسب).
-    const comm = d.dueFromUs.items.find((i: any) => i.kind === 'employee_commission');
+    const comm = must(
+      d.dueFromUs.items.find((i: ApiBody) => i.kind === 'employee_commission'),
+      'comm',
+    );
     expect(comm).toBeTruthy();
     expect(Number(comm.amount)).toBeCloseTo(4.8, 2);
     expect(comm.creditorName).toBeTruthy();
     // راتب مجدول: 5000 بعد 5 أيام.
-    const sal = d.dueFromUs.items.find((i: any) => i.kind === 'salary_rent');
+    const sal = must(
+      d.dueFromUs.items.find((i: ApiBody) => i.kind === 'salary_rent'),
+      'sal',
+    );
     expect(sal).toBeTruthy();
     expect(Number(sal.amount)).toBe(5000);
     expect(sal.status).toBe('due_soon');
     // تسوية بانتظار الصرف: بنفس صافي الخادم الملتقط عند الإنشاء.
-    const stl = d.dueFromUs.items.find((i: any) => i.kind === 'settlement' && i.ref === '2026-12');
+    const stl = must(
+      d.dueFromUs.items.find(
+        (i: ApiBody) => i.kind === 'settlement' && i.ref === '2026-12',
+      ),
+      'stl',
+    );
     expect(stl).toBeTruthy();
     expect(Number(stl.amount)).toBe(settlementNet);
     expect(stl.ref).toBe('2026-12');
     // الإجماليات = مجموع البنود، والصافي = ليه − عليه.
-    const sum = (items: any[]) => items.reduce((a, i) => a + Number(i.amount), 0);
+    const sum = (items: ApiBody[]) =>
+      items.reduce((a, i) => a + Number(i.amount), 0);
     expect(Number(d.totals.dueToUs)).toBeCloseTo(sum(d.dueToUs.items), 2);
     expect(Number(d.totals.dueFromUs)).toBeCloseTo(sum(d.dueFromUs.items), 2);
-    expect(Number(d.totals.net)).toBeCloseTo(Number(d.totals.dueToUs) - Number(d.totals.dueFromUs), 2);
+    expect(Number(d.totals.net)).toBeCloseTo(
+      Number(d.totals.dueToUs) - Number(d.totals.dueFromUs),
+      2,
+    );
     expect(d.totals.countToUs).toBe(d.dueToUs.items.length);
     expect(d.totals.countFromUs).toBe(d.dueFromUs.items.length);
     // النموذجان مدمجان: بلا فجوات، وملاحظتا التنسيق موجودتان.
     expect(d.gaps).toEqual([]);
-    expect(d.notes.map((n: any) => n.code).sort()).toEqual(['installment_model', 'refund_loop']);
+    expect(d.notes.map((n: ApiBody) => n.code).sort()).toEqual([
+      'installment_model',
+      'refund_loop',
+    ]);
   });
 
   test('اشتراكات متأخرة: المجموع يطابق تقرير المستحقات الحالي', async () => {
     const d = await receivables(owner);
     const subTotal = d.dueToUs.items
-      .filter((i: any) => i.kind === 'subscription')
-      .reduce((a: number, i: any) => a + Number(i.amount), 0);
+      .filter((i: ApiBody) => i.kind === 'subscription')
+      .reduce((a: number, i: ApiBody) => a + Number(i.amount), 0);
     expect(subTotal).toBeGreaterThan(0);
     const dues = await get('/admin/reports/dues', owner);
     expect(dues.status).toBe(200);
     expect(typeof dues.body.totalOwed).toBe('number');
     expect(subTotal).toBeCloseTo(Number(dues.body.totalOwed), 2);
     // كل بند اشتراك بتاريخ استحقاق أول الشهر وحالة متأخر/مستحق.
-    for (const i of d.dueToUs.items.filter((x: any) => x.kind === 'subscription')) {
+    for (const i of d.dueToUs.items.filter(
+      (x: ApiBody) => x.kind === 'subscription',
+    )) {
       expect(String(i.dueDate)).toMatch(/^\d{4}-\d{2}-01$/);
       expect(['overdue', 'due']).toContain(i.status);
       expect(Number(i.amount)).toBeGreaterThan(0);
@@ -335,7 +584,9 @@ describe('budget-receivables (ليه وعليه)', () => {
   test('نطاق التاجر: صاحب المطعم يرى مستحقات تجاره هو فقط', async () => {
     const d = await receivables(vTok);
     expect(d.scope).toBe('vendor');
-    const kinds = [...d.dueToUs.items, ...d.dueFromUs.items].map((i: any) => i.kind);
+    const kinds = [...d.dueToUs.items, ...d.dueFromUs.items].map(
+      (i: ApiBody) => i.kind,
+    );
     expect(kinds).toContain('subscription');
     expect(kinds).toContain('refund');
     expect(kinds).toContain('settlement');
@@ -345,20 +596,46 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(kinds).not.toContain('employee_commission');
     // بنوده مجموعة جزئية من بنود المالك (نفس المعرفات — لا تسريب).
     const all = await receivables(owner);
-    const ownerIds = new Set([...all.dueToUs.items, ...all.dueFromUs.items].map((i: any) => i.id));
-    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) expect(ownerIds.has(i.id)).toBe(true);
+    const ownerIds = new Set(
+      [...all.dueToUs.items, ...all.dueFromUs.items].map((i: ApiBody) => i.id),
+    );
+    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items])
+      expect(ownerIds.has(i.id)).toBe(true);
     // بنود المطعم نفسه حاضرة (صاحب الحساب يملك أنشطة أخرى أيضًا،
     // فاشتراكاته ليست للمطعم وحده — المجموعة الجزئية هي الضمان).
-    expect(d.dueToUs.items.some((i: any) => i.kind === 'subscription' && i.debtorId === restaurant.vendor.id)).toBe(true);
-    expect(d.dueFromUs.items.some((i: any) => i.kind === 'refund' && i.debtorId === restaurant.vendor.id)).toBe(true);
-    expect(d.dueFromUs.items.some((i: any) => i.kind === 'settlement' && i.creditorId === restaurant.vendor.id)).toBe(true);
-    expect(d.dueToUs.items.some((i: any) => i.kind === 'delivery_company' && i.creditorId === restaurant.vendor.id)).toBe(true);
+    expect(
+      d.dueToUs.items.some(
+        (i: ApiBody) =>
+          i.kind === 'subscription' && i.debtorId === restaurant.vendor.id,
+      ),
+    ).toBe(true);
+    expect(
+      d.dueFromUs.items.some(
+        (i: ApiBody) =>
+          i.kind === 'refund' && i.debtorId === restaurant.vendor.id,
+      ),
+    ).toBe(true);
+    expect(
+      d.dueFromUs.items.some(
+        (i: ApiBody) =>
+          i.kind === 'settlement' && i.creditorId === restaurant.vendor.id,
+      ),
+    ).toBe(true);
+    expect(
+      d.dueToUs.items.some(
+        (i: ApiBody) =>
+          i.kind === 'delivery_company' &&
+          i.creditorId === restaurant.vendor.id,
+      ),
+    ).toBe(true);
   });
 
   test('نطاق تاجر القاعة: يرى باقي قسطه، لا مستحقات المطعم', async () => {
     const d = await receivables(hTok);
     expect(d.scope).toBe('vendor');
-    const inst = d.dueToUs.items.filter((i: any) => i.kind === 'installment');
+    const inst = d.dueToUs.items.filter(
+      (i: ApiBody) => i.kind === 'installment',
+    );
     expect(inst.length).toBe(1);
     expect(Number(inst[0].amount)).toBe(hallBalance);
     expect(inst[0].ref).toBe(hallBookingNo);
@@ -367,7 +644,9 @@ describe('budget-receivables (ليه وعليه)', () => {
       expect(i.debtorId).not.toBe(restaurant.vendor.id);
       expect(i.creditorId).not.toBe(restaurant.vendor.id);
     }
-    expect(d.dueFromUs.items.filter((i: any) => i.kind === 'refund').length).toBe(0);
+    expect(
+      d.dueFromUs.items.filter((i: ApiBody) => i.kind === 'refund').length,
+    ).toBe(0);
   });
 
   test('نطاق العميل: يرى مسترداته هو فقط، ولا شيء «ليه»', async () => {
@@ -413,8 +692,11 @@ describe('budget-receivables (ليه وعليه)', () => {
     // — المعادلة تشملها بعد دمج نموذج الإحالة.
     expect(Number(t.employeeCommission)).toBeCloseTo(4.8, 2);
     expect(Number(t.profit)).toBeCloseTo(
-      Number(t.commission) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.costs) - Number(t.employeeCommission ?? 0),
+      Number(t.commission) +
+        Number(t.subscription) +
+        Number(t.adRevenue) -
+        Number(t.costs) -
+        Number(t.employeeCommission ?? 0),
       2,
     );
   });
