@@ -1,3 +1,40 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  availability: string;
+  body: ApiBody;
+  bodyAr: string;
+  code: string;
+  courier: string;
+  courierId: string;
+  customer: string;
+  data: ApiBody;
+  delivery: string;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  handoverPending: boolean;
+  id: string;
+  length: number;
+  nameAr: string;
+  order: string;
+  orderId: string;
+  product: string;
+  status: string;
+  title: string;
+  titleAr: string;
+  token: string;
+  vendor: string;
+  vendorTok: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // تحقق S1 (جولة 4): سرية كود التسليم في ردود API + سباق تأكيد الكود.
 // DEL-01: رد القبول + قراءات المندوب/التاجر/المالك لا تحمل قيمة الكود.
 // DEL-02: ردود المراحل/الاعتذار/الإسناد/الرفض/إعادة الإسناد كذلك،
@@ -24,7 +61,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -37,7 +74,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -50,7 +87,7 @@ async function seedLogin(phone: string): Promise<string> {
     password: seedPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -67,18 +104,24 @@ async function freshCustomer() {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = must(
+    (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ),
+    'vendor',
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = must(
+    (prods.body as unknown as ApiBody[]).find((p) => p.nameAr.includes('فراخ')),
+    'product',
+  );
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -103,7 +146,7 @@ async function freshCourier() {
     availability: 'available',
   });
   expect([200, 201]).toContain(av.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 // طلب COD مؤكد بتجهيز فوري -> مهمة في المجمّع.
@@ -129,7 +172,10 @@ async function confirmedDelivery(
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = must(
+    (pool.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+    'delivery',
+  );
   expect(delivery).toBeTruthy();
   return { order, delivery, vendorTok };
 }
@@ -140,7 +186,10 @@ async function customerCode(
 ): Promise<string> {
   const mine = await get('/deliveries/my-orders', customerToken);
   expect(mine.status).toBe(200);
-  const myD = (mine.body as any[]).find((d) => d.id === deliveryId);
+  const myD = must(
+    (mine.body as unknown as ApiBody[]).find((d) => d.id === deliveryId),
+    'myD',
+  );
   expect(myD).toBeTruthy();
   expect(myD.deliveryCodeSet).toBe(true);
   expect(String(myD.deliveryCode)).toMatch(/^[0-9]{6}$/);
@@ -150,7 +199,7 @@ async function customerCode(
 // إزالة الحقول التي قد تحمل سلاسل أرقام بريئة (هواتف/أرقام طلبات/
 // معرّفات/طوابع) قبل البحث النصي عن قيمة الكود، حتى لا يكون التطابق
 // مصادفة — التسريب الحقيقي يظهر في حقل deliveryCode نفسه أو نص حر.
-function scrub(value: any): any {
+function scrub(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrub);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -164,7 +213,7 @@ function scrub(value: any): any {
   return value;
 }
 
-function expectNoCode(body: any, code: string, label: string) {
+function expectNoCode(body: unknown, code: string, label: string) {
   if (
     body &&
     typeof body === 'object' &&
@@ -187,9 +236,9 @@ function expectNoCode(body: any, code: string, label: string) {
 async function notificationsOf(token: string) {
   const r = await get('/notifications?limit=200', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiBody[];
 }
-const notifText = (n: any) =>
+const notifText = (n: Pick<ApiBody, 'body' | 'bodyAr' | 'title' | 'titleAr'>) =>
   `${n.titleAr ?? n.title ?? ''} ${n.bodyAr ?? n.body ?? ''}`;
 
 async function jobAtHandover() {
@@ -273,19 +322,25 @@ describe('S1: سرية كود التسليم + سباق التأكيد (DEL-01/0
     // قراءات المندوب/التاجر/المالك لنفس المهمة.
     const mine = await get('/deliveries/mine', courier.token);
     expectNoCode(
-      (mine.body as any[]).find((d) => d.id === delivery.id),
+      must(
+        (mine.body as unknown as ApiBody[]).find((d) => d.id === delivery.id),
+      ),
       code,
       'courier-mine',
     );
     const vList = await get('/deliveries/vendor', vendorTok);
     expectNoCode(
-      (vList.body as any[]).find((d) => d.id === delivery.id),
+      must(
+        (vList.body as unknown as ApiBody[]).find((d) => d.id === delivery.id),
+      ),
       code,
       'vendor-list',
     );
     const oList = await get('/deliveries', admin);
     expectNoCode(
-      (oList.body as any[]).find((d) => d.id === delivery.id),
+      must(
+        (oList.body as unknown as ApiBody[]).find((d) => d.id === delivery.id),
+      ),
       code,
       'owner-list',
     );
@@ -331,7 +386,10 @@ describe('S1: سرية كود التسليم + سباق التأكيد (DEL-01/0
     const expectCodeVoided = async (label: string) => {
       const mine = await get('/deliveries/my-orders', customer.token);
       expect(mine.status).toBe(200);
-      const row = (mine.body as any[]).find((d) => d.id === delivery.id);
+      const row = must(
+        (mine.body as unknown as ApiBody[]).find((d) => d.id === delivery.id),
+        'row',
+      );
       expect(row).toBeTruthy();
       expect({
         label,
@@ -363,7 +421,10 @@ describe('S1: سرية كود التسليم + سباق التأكيد (DEL-01/0
     await expectCodeVoided('after-apologize');
 
     const pool = await get('/deliveries/pool', c2.token);
-    const poolRow = (pool.body as any[]).find((d) => d.id === delivery.id);
+    const poolRow = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.id === delivery.id),
+      'poolRow',
+    );
     expect(poolRow).toBeTruthy();
     expect(poolRow.deliveryCodeSet).toBe(false);
     expectNoCode(poolRow, code1, 'pool-after-apologize');

@@ -17,13 +17,79 @@
 // - القاعدة المالية: الأساس = order.total (فلوس التاجر بس — رسوم
 //   التوصيل نقدًا عند الاستلام ومش جواه)؛ الملغي لا يُحسب في أي عمود.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  DateTimeFormat: string;
+  action: string;
+  amount: number;
+  body: ApiBody;
+  cashOnDeliveryFee: number;
+  code: string;
+  commission: number;
+  currentRate: number;
+  employee: ApiBody;
+  employeeId: string;
+  employees: ApiBody[];
+  executedCount: number;
+  executedTotal: number;
+  fromDate: string;
+  history: ApiBody;
+  id: string;
+  items: ApiBody[];
+  lb: string;
+  lb2: string;
+  length: number;
+  ls: string;
+  ls2: string;
+  mustChangePassword: boolean;
+  net: number;
+  order: string;
+  paidPeriods: ApiBody[];
+  paymentStatus: string;
+  pending: string;
+  pendingCount: number;
+  pendingTotal: number;
+  productId: string;
+  ps: string;
+  ratePercent: number;
+  ratesUsed: ApiBody[];
+  recruitedByEmployeeId: string;
+  refund: ApiBody;
+  refundRequestId: string;
+  refundedCount: number;
+  refundedTotal: number;
+  role: string;
+  rows: ApiBody[];
+  rs: string;
+  scope: string;
+  slug: string;
+  status: string;
+  tempPassword: string;
+  toDate: string;
+  token: string;
+  total: number;
+  totals: ApiBody;
+  userId: string;
+  vendorId: string;
+  vendors: ApiBody[];
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -41,7 +107,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -55,14 +121,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
-}
-
-function seedPassword(): string {
-  const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw)
-    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
-  return pw;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -85,7 +144,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function freshEmployee(tag: string) {
@@ -106,7 +165,7 @@ async function freshEmployee(tag: string) {
   expect(body.employee?.id).toBeTruthy();
   const { status: ls, body: lb } = await req('POST', '/auth/login', undefined, {
     phone,
-    password: body.tempPassword as string,
+    password: body.tempPassword,
   });
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
@@ -115,7 +174,7 @@ async function freshEmployee(tag: string) {
   // المرور المؤقتة أولًا») — نفس نمط security-finish: تغييرها ثم دخول
   // جديد بكلمة المرور الدائمة.
   const changed = await req('POST', '/auth/change-password', lb.token, {
-    currentPassword: body.tempPassword as string,
+    currentPassword: body.tempPassword,
     newPassword: 'EmpPass2026!',
   });
   expect([200, 201]).toContain(changed.status);
@@ -131,11 +190,11 @@ async function freshEmployee(tag: string) {
   expect([200, 201]).toContain(ls2);
   expect(lb2.token).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
     phone,
-    tempPassword: body.tempPassword as string,
-    token: lb2.token as string,
+    tempPassword: body.tempPassword,
+    token: lb2.token,
   };
 }
 
@@ -156,7 +215,12 @@ async function makeVendor(
 ) {
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+  const rest = must(
+    (cats.body as unknown as ApiBody[]).find(
+      (c: ApiBody) => c.slug === 'restaurants',
+    ),
+    'rest',
+  );
   expect(rest).toBeTruthy();
   const name = `نشاط عمولة ${tag} ` + Date.now();
   const { status, body } = await req('POST', '/vendors', owner.token, {
@@ -168,7 +232,7 @@ async function makeVendor(
     lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
-  const vendorId = body.id as string;
+  const vendorId = body.id;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
     amountMonthly: 100,
@@ -215,7 +279,7 @@ async function makeVendor(
     stock: 100000,
   });
   expect([200, 201]).toContain(prod.status);
-  return { vendorId, productId: prod.body.id as string, name };
+  return { vendorId, productId: prod.body.id, name };
 }
 
 async function paidOrder(
@@ -250,7 +314,7 @@ async function paidOrder(
   expect([200, 201]).toContain(conf.status);
   expect(conf.body.paymentStatus).toBe('paid');
   return {
-    id: order.id as string,
+    id: order.id,
     total,
     cashOnDeliveryFee: Number(order.cashOnDeliveryFee ?? 0),
   };
@@ -364,7 +428,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
       { reason: 'اختبار عمولة' },
     );
     expect(cancelled.body.status).toBe('cancelled');
-    const refundId = cancelled.body.refund?.refundRequestId as string;
+    const refundId = cancelled.body.refund?.refundRequestId;
     expect(refundId).toBeTruthy();
     expect(Number(cancelled.body.refund.amount)).toBe(100);
     const approved = await req('POST', `/refunds/${refundId}/approve`, owner);
@@ -380,7 +444,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
     );
     expect(repA.status).toBe(200);
     expect(
-      (repA.body.employees?.[0]?.vendors ?? []).map((v: any) => v.vendorId),
+      (repA.body.employees?.[0]?.vendors ?? []).map((v: ApiBody) => v.vendorId),
     ).toContain(vendorA.vendorId);
     // تغيير الجالب من «أ» إلى «ب» — مالك بس.
     const ch = await req(
@@ -396,7 +460,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
       owner,
     );
     expect(
-      (repB.body.employees?.[0]?.vendors ?? []).map((v: any) => v.vendorId),
+      (repB.body.employees?.[0]?.vendors ?? []).map((v: ApiBody) => v.vendorId),
     ).toContain(vendorA.vendorId);
     // الموظف نفسه ممنوع يغيّر الجالب (403 — مالك بس).
     const empTry = await req(
@@ -665,7 +729,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
       `/admin/employee-commissions?employeeId=${empA.employeeId}`,
       owner,
     );
-    const periods = rep.body.employees[0].paidPeriods as any[];
+    const periods = rep.body.employees[0].paidPeriods;
     expect(
       periods.some((p) => p.fromDate === today && p.toDate === today),
     ).toBe(true);
@@ -674,8 +738,10 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
   it('إدخالات التدقيق تتسجل (تغيير الجالب + ضبط النسبة + تعليم الدفع)', async () => {
     const { status, body } = await get('/admin/audit-log', owner);
     expect(status).toBe(200);
-    const rows = Array.isArray(body) ? body : (body.rows ?? body.items ?? []);
-    const actions = rows.map((r: any) => r.action);
+    const rows = Array.isArray(body)
+      ? (body as unknown as ApiBody[])
+      : (body.rows ?? body.items ?? []);
+    const actions = rows.map((r: ApiBody) => r.action);
     expect(actions).toContain('vendor.recruiter_changed');
     expect(actions).toContain('employee.commission_rate_set');
     expect(actions).toContain('employee.commission_marked_paid');

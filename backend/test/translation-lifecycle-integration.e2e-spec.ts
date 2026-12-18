@@ -18,6 +18,24 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { Client } from 'pg';
+// pg ships no types in this repo; this is the slice of its client API
+// the spec actually uses.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+const PgClient = Client as unknown as PgClientCtor;
 import { DataSource } from 'typeorm';
 import { ALL_ENTITIES, Category, Product, User, Vendor } from '../src/entities';
 import { ContentI18nSubscriber } from '../src/content-i18n.subscriber';
@@ -43,37 +61,44 @@ interface CtRow {
   failureReason: string | null;
 }
 
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
+
 itDescribe('translation lifecycle — migration + subscriber on real PG', () => {
   jest.setTimeout(180000);
-  let client: Client;
+  let client: PgClient;
   let ds: DataSource;
   let productId: string;
 
   const ctRows = async (field = 'nameEn'): Promise<CtRow[]> => {
-    const r = await client.query(
+    const r = await client.query<CtRow>(
       `SELECT * FROM public.content_translations
         WHERE "entityTable"='products' AND "entityId"=$1 AND field=$2
         ORDER BY "targetLang"`,
       [productId, field],
     );
-    return r.rows as CtRow[];
+    return r.rows;
   };
 
   const rowsFor = async (id: string, field?: string): Promise<CtRow[]> => {
     const r = field
-      ? await client.query(
+      ? await client.query<CtRow>(
           `SELECT * FROM public.content_translations
           WHERE "entityTable"='products' AND "entityId"=$1 AND field=$2
           ORDER BY "targetLang"`,
           [id, field],
         )
-      : await client.query(
+      : await client.query<CtRow>(
           `SELECT * FROM public.content_translations
           WHERE "entityTable"='products' AND "entityId"=$1
           ORDER BY field, "targetLang"`,
           [id],
         );
-    return r.rows as CtRow[];
+    return r.rows;
   };
 
   // Fresh product under the vendor/category the suite already made.
@@ -91,7 +116,7 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     );
   };
 
-  const norm = (rows: CtRow[]) => JSON.parse(JSON.stringify(rows));
+  const norm = (rows: CtRow[]) => JSON.parse(JSON.stringify(rows)) as CtRow[];
 
   beforeAll(async () => {
     const url = new URL(DB_URL as string);
@@ -104,7 +129,7 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
           'on its own port (never the shared :5432, never remote)',
       );
     }
-    client = new Client({ connectionString: DB_URL });
+    client = new PgClient({ connectionString: DB_URL });
     await client.connect();
     // uuid_generate_v4() shim the harness owns per database (AGENTS.md):
     // the migration's PK default and every TypeORM uuid PK need it.
@@ -145,15 +170,12 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     expect(rls.rows[0].relrowsecurity).toBe(true);
     expect(rls.rows[0].relforcerowsecurity).toBe(false);
 
-    const cons = await client.query(
+    const cons = await client.query<{ conname: string; contype: string }>(
       `SELECT conname, contype FROM pg_constraint
         WHERE conrelid = 'public.content_translations'::regclass`,
     );
     const byName = Object.fromEntries(
-      cons.rows.map((r: { conname: string; contype: string }) => [
-        r.conname,
-        r.contype,
-      ]),
+      cons.rows.map((r) => [r.conname, r.contype]),
     );
     expect(byName.CHK_content_translation_status).toBe('c');
     expect(byName.CHK_content_translation_langs).toBe('c');
@@ -455,7 +477,10 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     cur.nameEn = 'My Own Kunafa Name';
     await repo.save(cur);
     const before = norm(await rowsFor(p.id));
-    const nameRow = before.find((r: CtRow) => r.field === 'nameEn');
+    const nameRow = must(
+      before.find((r) => r.field === 'nameEn'),
+      'nameRow',
+    );
     expect(nameRow.status).toBe('completed');
     expect(nameRow.manual).toBe(true);
     expect(nameRow.translatedText).toBe('My Own Kunafa Name');
@@ -476,7 +501,7 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
       nameAr: 'برجر لحم',
       description: 'برجر لحم طازج',
       descriptionAr: 'برجر لحم طازج',
-    } as Partial<Product>);
+    });
     const nameRow = async () => (await rowsFor(p.id, 'nameEn'))[0];
     const descRow = async () => (await rowsFor(p.id, 'descriptionEn'))[0];
 
@@ -567,7 +592,10 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     const after = norm(await rowsFor(productId));
     expect(after).toHaveLength(before.length);
     expect(after.map((r: CtRow) => r.id).sort()).toEqual(beforeIds);
-    const nameRow = after.find((r: CtRow) => r.field === 'nameEn');
+    const nameRow = must(
+      after.find((r) => r.field === 'nameEn'),
+      'nameRow',
+    );
     expect(nameRow.status).toBe('stale');
     expect(nameRow.manual).toBe(true);
     expect(nameRow.translatedText).toBe('My Special Kofta');

@@ -30,6 +30,58 @@
 //  8. Deleting a company frees its couriers (they become «حر») —
 //     both the new entity delete and the legacy delete-by-name.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  amount: number;
+  balance: number;
+  billable: boolean;
+  body: ApiBody;
+  code: string;
+  commission: ApiBody;
+  commissionPercent: number;
+  company: string;
+  companyId: string;
+  companyName: string;
+  courierId: string;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  due: number;
+  fee: number;
+  handoverPending: boolean;
+  id: string;
+  item: string;
+  length: number;
+  lines: ApiBody[];
+  month: string;
+  months: ApiBody[];
+  name: string;
+  nameAr: string;
+  no: string;
+  orderId: string;
+  orders: ApiBody[];
+  paid: number;
+  product: string;
+  rate: number;
+  revenueModel: string;
+  status: string;
+  subscription: ApiBody;
+  subscriptionAmountMonthly: number;
+  task: ApiBody;
+  token: string;
+  totals: ApiBody;
+  vendor: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 jest.setTimeout(60000);
@@ -48,8 +100,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 
 function ownerPassword(): string {
@@ -75,7 +127,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
@@ -84,7 +136,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 async function freshCustomer(tag: string) {
   const phone = freshPhone();
@@ -101,7 +153,7 @@ async function freshCustomer(tag: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 async function makeCompany(
@@ -126,15 +178,18 @@ async function makeCompany(
   );
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
-  return body as Record<string, unknown>;
+  return body;
 }
 async function courierRow(admin: string, courierId: string) {
   const list = await req('GET', '/couriers', admin);
   expect(list.status).toBe(200);
-  const rows = list.body as unknown as Record<string, unknown>[];
-  const row = rows.find((c) => c.id === courierId);
+  const rows = list.body as unknown as ApiBody[];
+  const row = must(
+    rows.find((c) => c.id === courierId),
+    'row',
+  );
   expect(row).toBeTruthy();
-  return row!;
+  return row;
 }
 /** Fresh courier registered with an affiliation (join-request path). */
 async function freshCourier(
@@ -169,19 +224,23 @@ async function freshCourier(
     availability: 'available',
   });
   expect([200, 201]).toContain(av.status);
-  return { ...u, courierId: body.id as string };
+  return { ...u, courierId: body.id };
 }
 async function seededRestaurant() {
   const vendors = await req('GET', '/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as unknown as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = must(
+    (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ),
+    'vendor',
   );
   expect(vendor).toBeTruthy();
   const prods = await req('GET', `/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as unknown as any[]).find((p) =>
-    p.nameAr.includes('فراخ'),
+  const product = must(
+    (prods.body as unknown as ApiBody[]).find((p) => p.nameAr.includes('فراخ')),
+    'product',
   );
   expect(product).toBeTruthy();
   return { vendor, product };
@@ -220,8 +279,9 @@ async function deliverOne(
   expect([200, 201]).toContain(conf.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const task = (pool.body as unknown as any[]).find(
-    (d) => d.orderId === order.id,
+  const task = must(
+    (pool.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+    'task',
   );
   expect(task).toBeTruthy();
   const fee = Number(task.fee);
@@ -253,7 +313,10 @@ async function deliverOne(
   expect(del.body.handoverPending).toBe(true);
   expect(del.body.status).toBe('on_way');
   const mine = await req('GET', '/deliveries/my-orders', customer.token);
-  const myD = (mine.body as unknown as any[]).find((d) => d.id === task.id);
+  const myD = must(
+    (mine.body as unknown as ApiBody[]).find((d) => d.id === task.id),
+    'myD',
+  );
   expect(myD?.deliveryCodeSet).toBe(true);
   const conf2 = await req(
     'POST',
@@ -283,7 +346,7 @@ describe('courier affiliation + delivery-company billing', () => {
     const list = await req('GET', '/delivery-companies', admin);
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body)).toBe(true);
-    for (const c of list.body as unknown as any[]) {
+    for (const c of list.body as unknown as ApiBody[]) {
       expect(Object.keys(c).sort()).toEqual(['id', 'name']);
     }
   });
@@ -312,19 +375,19 @@ describe('courier affiliation + delivery-company billing', () => {
     // The public list now carries the new company (id+name only).
     const list = await req('GET', '/delivery-companies', admin);
     expect(
-      (list.body as unknown as any[]).some(
+      (list.body as unknown as ApiBody[]).some(
         (x) => x.id === c.id && x.name === c.name,
       ),
     ).toBe(true);
     expect(
-      (list.body as unknown as any[]).find((x) => x.id === c.id),
+      (list.body as unknown as ApiBody[]).find((x) => x.id === c.id),
     ).not.toHaveProperty('subscriptionAmountMonthly');
   });
 
   it('(3) join-request with companyId links the courier; null = freelance; unknown id 400', async () => {
     const tag = `b${Date.now()}`;
     const c = await makeCompany(admin, tag, 'subscription', 200, 0);
-    const linked = await freshCourier(admin, c.id as string, `مرتبط-${tag}`);
+    const linked = await freshCourier(admin, c.id, `مرتبط-${tag}`);
     const row = await courierRow(admin, linked.courierId);
     expect(row.companyId).toBe(c.id);
     expect(row.company).toBe(c.name);
@@ -374,13 +437,11 @@ describe('courier affiliation + delivery-company billing', () => {
     );
     expect(billing.status).toBe(200);
     expect(billing.body.billable).toBe(false);
-    expect(Number((billing.body.totals as any)?.due ?? 0)).toBe(0);
+    expect(Number(billing.body.totals?.due ?? 0)).toBe(0);
     expect(
-      ((billing.body.subscription as any).months as any[]).every(
-        (m) => Number(m.due) === 0,
-      ),
+      billing.body.subscription.months.every((m) => Number(m.due) === 0),
     ).toBe(true);
-    expect((billing.body.commission as any).orders as any[]).toHaveLength(0);
+    expect(billing.body.commission.orders).toHaveLength(0);
     const pay = await req(
       'POST',
       `/admin/delivery-companies/${c.id}/payments`,
@@ -398,7 +459,7 @@ describe('courier affiliation + delivery-company billing', () => {
   it('(6) billing ties dues to delivered orders; vendor fee untouched; forward-only rates', async () => {
     const tag = `e${Date.now()}`;
     const c = await makeCompany(admin, tag, 'both', 300, 10);
-    const courier = await freshCourier(admin, c.id as string, `محاسبة-${tag}`);
+    const courier = await freshCourier(admin, c.id, `محاسبة-${tag}`);
     // First delivery at 10%.
     const first = await deliverOne(admin, courier.token, courier.courierId);
     let billing = await req(
@@ -409,18 +470,22 @@ describe('courier affiliation + delivery-company billing', () => {
     expect(billing.status).toBe(200);
     expect(billing.body.billable).toBe(true);
     const curMonth = monthStart().slice(0, 7);
-    const subMonth = ((billing.body.subscription as any).months as any[]).find(
-      (m) => m.month === curMonth,
+    const subMonth = must(
+      billing.body.subscription.months.find((m) => m.month === curMonth),
+      'subMonth',
     );
     expect(subMonth).toBeTruthy();
     expect(Number(subMonth.amount)).toBe(300);
-    const comLine1 = ((billing.body.commission as any).orders as any[]).find(
-      (l) => l.deliveryId === first.task.id,
+    const comLine1 = must(
+      billing.body.commission.orders.find(
+        (l) => l.deliveryId === first.task.id,
+      ),
+      'comLine1',
     );
     expect(comLine1).toBeTruthy();
     expect(Number(comLine1.commission)).toBeCloseTo(first.fee * 0.1, 2);
     expect(Number(comLine1.rate)).toBe(10);
-    expect(Number((billing.body.totals as any)?.due ?? 0)).toBeCloseTo(
+    expect(Number(billing.body.totals?.due ?? 0)).toBeCloseTo(
       300 + first.fee * 0.1,
       2,
     );
@@ -440,16 +505,23 @@ describe('courier affiliation + delivery-company billing', () => {
       `/admin/delivery-companies/${c.id}/billing`,
       admin,
     );
-    const orders2 = (billing.body.commission as any).orders as any[];
-    const comOld = orders2.find((l) => l.deliveryId === first.task.id);
-    const comNew = orders2.find((l) => l.deliveryId === second.task.id);
+    const orders2 = billing.body.commission.orders;
+    const comOld = must(
+      orders2.find((l) => l.deliveryId === first.task.id),
+      'comOld',
+    );
+    const comNew = must(
+      orders2.find((l) => l.deliveryId === second.task.id),
+      'comNew',
+    );
     expect(Number(comOld.commission)).toBeCloseTo(first.fee * 0.1, 2);
     expect(Number(comOld.rate)).toBe(10);
     expect(Number(comNew.commission)).toBeCloseTo(second.fee * 0.2, 2);
     expect(Number(comNew.rate)).toBe(20);
     // The current month is priced by the latest covering row (D-17 rule).
-    const subMonth2 = ((billing.body.subscription as any).months as any[]).find(
-      (m) => m.month === curMonth,
+    const subMonth2 = must(
+      billing.body.subscription.months.find((m) => m.month === curMonth),
+      'subMonth2',
     );
     expect(Number(subMonth2.amount)).toBe(500);
   });
@@ -457,14 +529,14 @@ describe('courier affiliation + delivery-company billing', () => {
   it('(7) payments: partial month stays due + top-up + caps (dup 409 when settled), balance drops, finance report shows DCP- lines', async () => {
     const tag = `f${Date.now()}`;
     const c = await makeCompany(admin, tag, 'both', 300, 10);
-    const courier = await freshCourier(admin, c.id as string, `دفع-${tag}`);
+    const courier = await freshCourier(admin, c.id, `دفع-${tag}`);
     await deliverOne(admin, courier.token, courier.courierId);
     const before = await req(
       'GET',
       `/admin/delivery-companies/${c.id}/billing`,
       admin,
     );
-    const dueBefore = Number((before.body.totals as any)?.due ?? 0);
+    const dueBefore = Number(before.body.totals?.due ?? 0);
     expect(dueBefore).toBeGreaterThan(0);
     // Partial subscription payment: the month is NOT zeroed —
     // the remainder stays due and can be topped up (money fix
@@ -487,9 +559,12 @@ describe('courier affiliation + delivery-company billing', () => {
       `/admin/delivery-companies/${c.id}/billing`,
       admin,
     );
-    const midMonth = (
-      (midBilling.body.subscription as any).months as any[]
-    ).find((m) => m.month === monthStart().slice(0, 7));
+    const midMonth = must(
+      midBilling.body.subscription.months.find(
+        (m) => m.month === monthStart().slice(0, 7),
+      ),
+      'midMonth',
+    );
     expect(Number(midMonth.paid)).toBe(100);
     expect(Number(midMonth.due)).toBe(200);
     // Overpaying the month's remainder is capped.
@@ -532,9 +607,7 @@ describe('courier affiliation + delivery-company billing', () => {
     );
     expect(dup.status).toBe(409);
     // Commission payment is capped at the commission balance.
-    const comBalance = Number(
-      (midBilling.body.commission as any)?.balance ?? 0,
-    );
+    const comBalance = Number(midBilling.body.commission?.balance ?? 0);
     expect(comBalance).toBeGreaterThan(0);
     const comOver = await req(
       'POST',
@@ -563,33 +636,31 @@ describe('courier affiliation + delivery-company billing', () => {
       `/admin/delivery-companies/${c.id}/billing`,
       admin,
     );
-    expect(Number((after.body.totals as any)?.paid ?? 0)).toBeCloseTo(
+    expect(Number(after.body.totals?.paid ?? 0)).toBeCloseTo(
       300 + comBalance,
       2,
     );
-    expect(Number((after.body.totals as any)?.balance ?? 0)).toBeCloseTo(
+    expect(Number(after.body.totals?.balance ?? 0)).toBeCloseTo(
       dueBefore - 300 - comBalance,
       2,
     );
     // Owner finance report carries the company payment lines.
     const rep = await req('GET', '/finance/report', admin);
     expect(rep.status).toBe(200);
-    const lines = (rep.body.lines as any[]) ?? [];
+    const lines = rep.body.lines ?? [];
     const dcp = lines.filter((l) => String(l.no || '').startsWith('DCP-'));
     expect(dcp.length).toBeGreaterThanOrEqual(2);
-    expect(
-      dcp.some((l) => String(l.item || '').includes(c.name as string)),
-    ).toBe(true);
-    expect(
-      Number((rep.body.totals as any)?.subscription ?? 0),
-    ).toBeGreaterThanOrEqual(300);
+    expect(dcp.some((l) => String(l.item || '').includes(c.name))).toBe(true);
+    expect(Number(rep.body.totals?.subscription ?? 0)).toBeGreaterThanOrEqual(
+      300,
+    );
   });
 
   it('(8) owner moves a courier between companies and to freelance; affiliation follows', async () => {
     const tag = `g${Date.now()}`;
     const c1 = await makeCompany(admin, tag, 'subscription', 100, 0);
     const c2 = await makeCompany(admin, `${tag}2`, 'subscription', 100, 0);
-    const courier = await freshCourier(admin, c1.id as string, `نقل-${tag}`);
+    const courier = await freshCourier(admin, c1.id, `نقل-${tag}`);
     let row = await courierRow(admin, courier.courierId);
     expect(row.companyId).toBe(c1.id);
     const moved = await req('PATCH', `/couriers/${courier.courierId}`, admin, {
@@ -612,7 +683,7 @@ describe('courier affiliation + delivery-company billing', () => {
   it('(9) deleting a company frees its couriers — entity delete and legacy delete-by-name', async () => {
     const tag = `h${Date.now()}`;
     const c1 = await makeCompany(admin, tag, 'subscription', 100, 0);
-    const courier1 = await freshCourier(admin, c1.id as string, `حذف1-${tag}`);
+    const courier1 = await freshCourier(admin, c1.id, `حذف1-${tag}`);
     const del = await req(
       'DELETE',
       `/admin/delivery-companies/${c1.id}`,
@@ -624,10 +695,10 @@ describe('courier affiliation + delivery-company billing', () => {
     expect(row.company).toBeNull();
     // Legacy path: delete by name also clears the link.
     const c2 = await makeCompany(admin, `${tag}2`, 'subscription', 100, 0);
-    const courier2 = await freshCourier(admin, c2.id as string, `حذف2-${tag}`);
+    const courier2 = await freshCourier(admin, c2.id, `حذف2-${tag}`);
     const delName = await req(
       'DELETE',
-      `/admin/courier-companies/${encodeURIComponent(c2.name as string)}`,
+      `/admin/courier-companies/${encodeURIComponent(c2.name)}`,
       admin,
     );
     expect(delName.status).toBe(200);
@@ -637,7 +708,7 @@ describe('courier affiliation + delivery-company billing', () => {
     // The company is gone from the admin list too.
     const adminList = await req('GET', '/admin/delivery-companies', admin);
     expect(
-      (adminList.body as unknown as any[]).some((x) => x.id === c2.id),
+      (adminList.body as unknown as ApiBody[]).some((x) => x.id === c2.id),
     ).toBe(false);
   });
 });

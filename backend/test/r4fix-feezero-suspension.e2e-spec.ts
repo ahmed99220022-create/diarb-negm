@@ -9,6 +9,55 @@
 // R4-D445..D450: نص الإشعار يعرض التاريخ بالعربي («10 فبراير 2027»)
 // لا ISO خامًا — التوقع بنفس الصيغة لا أضعف.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  activationState: string;
+  amountMonthly: number;
+  body: ApiBody;
+  bodyAr: string;
+  bystander: ApiBody[];
+  code: string;
+  commOwner: ApiBody[];
+  commissionPercent: number;
+  effectiveDate: string;
+  id: string;
+  isRead: boolean;
+  items: ApiBody[];
+  message: string;
+  name: string;
+  needsAgreement: boolean;
+  needsPayment: boolean;
+  noPerm: ApiBody[];
+  otherOwner: ApiBody[];
+  owner: ApiBody[];
+  payEmp: ApiBody[];
+  pendingTerms: ApiBody;
+  phone: string;
+  powersOn: boolean;
+  previousStatus: string;
+  resourceId: string;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  type: string;
+  victim: ApiBody[];
+  zeroOwner: ApiBody[];
+};
+// A locally built actor (fresh user/customer): identity fields are
+// always present, the rest of the API shape is not.
+type ApiEntity = Partial<ApiBody> &
+  Pick<ApiBody, 'id' | 'token' | 'phone' | 'name'>;
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const MONTHS_AR_T = [
   'يناير',
   'فبراير',
@@ -44,8 +93,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -55,7 +104,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -72,9 +121,9 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
@@ -84,24 +133,24 @@ async function login(phone: string) {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
-async function bell(token: string) {
+async function bell(token: string): Promise<ApiBody[]> {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return Array.isArray(r.body) ? r.body : (r.body.items ?? []);
 }
-async function snap(people: Record<string, any>) {
+async function snap(people: Record<string, ApiEntity>) {
   const out: Record<string, Set<string>> = {};
   for (const [k, p] of Object.entries(people))
     out[k] = new Set((await bell(p.token)).map((n) => n.id));
   return out;
 }
 async function delta(
-  people: Record<string, any>,
+  people: Record<string, ApiEntity>,
   before: Record<string, Set<string>>,
 ) {
-  const fresh: Record<string, any[]> = {};
+  const fresh: Record<string, ApiBody[]> = {};
   for (const [k, p] of Object.entries(people)) {
     fresh[k] = (await bell(p.token)).filter((n) => !before[k].has(n.id));
   }
@@ -120,7 +169,7 @@ describe('r4fix feezero + suspension D420/D421', () => {
   let restCat = '';
 
   async function makeVendor(
-    owner: any,
+    owner: Pick<ApiBody, 'id' | 'phone' | 'token'>,
     name: string,
     approveBody: Record<string, unknown>,
   ) {
@@ -144,9 +193,9 @@ describe('r4fix feezero + suspension D420/D421', () => {
     return join.body;
   }
   async function invite(
-    owner: any,
+    owner: Pick<ApiBody, 'token'>,
     vendorId: string,
-    emp: any,
+    emp: Pick<ApiBody, 'name' | 'phone' | 'token'>,
     permissions: string[],
   ) {
     const inv = await req(
@@ -200,7 +249,9 @@ describe('r4fix feezero + suspension D420/D421', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await req('GET', '/categories', admin);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants').id;
+    restCat = must(
+      (cats.body as unknown as ApiBody[]).find((c) => c.slug === 'restaurants'),
+    ).id;
     expect(restCat).toBeTruthy();
   });
 
@@ -455,7 +506,7 @@ describe('r4fix feezero + suspension D420/D421', () => {
       { commissionPercent: 10, effectiveDate: cairoToday() },
       { commissionPercent: '', effectiveDate: cairoToday() },
     ]) {
-      const bad = await changeFees(commVendor.id, dto as any);
+      const bad = await changeFees(commVendor.id, dto);
       expect(bad.status).toBe(400);
       expect(String(bad.body?.message ?? '')).toMatch(/[\u0600-\u06FF]/);
     }
@@ -552,9 +603,11 @@ describe('r4fix feezero + suspension D420/D421', () => {
       admin,
     );
     expect(audit.status).toBe(200);
-    expect((audit.body as any[]).some((a) => a.resourceId === victim.id)).toBe(
-      true,
-    );
+    expect(
+      (audit.body as unknown as ApiBody[]).some(
+        (a) => a.resourceId === victim.id,
+      ),
+    ).toBe(true);
   });
 
   it('D421 انتقالات موقوف/محظور: إشعار لكل انتقال فعلي، والمكرر صفر، والفك بلا نسخة', async () => {

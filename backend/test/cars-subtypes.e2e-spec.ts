@@ -1,3 +1,53 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  balanceDue: number;
+  balanceMethod: string;
+  body: ApiBody;
+  bookedStartTimes: string[];
+  bookingNumber: string;
+  carsKind: string;
+  commission: number;
+  commissionPercent: number;
+  from: string;
+  id: string;
+  kind: string;
+  length: number;
+  lines: ApiBody[];
+  maxBookingsPerHalfHour: number;
+  maxBookingsPerHour: number;
+  message: string;
+  nameAr: string;
+  no: string;
+  paid: number;
+  paidAmount: number;
+  paidCashAmount: number;
+  paidOnlineAmount: number;
+  paymentMode: string;
+  paymentStatus: string;
+  price: number;
+  pricePerUnit: number;
+  revenueModel: string;
+  slug: string;
+  status: string;
+  subscription: string;
+  to: string;
+  token: string;
+  totalPrice: number;
+  type: string;
+  vendor: ApiBody;
+  vendorDepositAmount: number;
+  vendorId: string;
+  workingHours: ApiBody;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // Cars section split into 4 subtypes (Ahmed 2026-12-09).
 // Real HTTP against $API_BASE (default http://localhost:3000), like
 // outings-games.e2e-spec.ts: the local API must be running with a
@@ -48,7 +98,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -65,7 +115,7 @@ async function loginAs(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -77,7 +127,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // تفاصيل الدفع الأصلية لمكتب التأجير (من seed.ts —
@@ -92,8 +142,8 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
   let customer: string;
   let owner: string;
   let carsOwner: string;
-  let vendorsByName: Record<string, any>;
-  let rentalRes: any;
+  let vendorsByName: Record<string, ApiBody>;
+  let rentalRes: ApiBody;
   let carsCatId: string;
   let rentalTermsBefore: { revenueModel: string; commissionPercent: number };
   const createdIds: string[] = [];
@@ -105,7 +155,8 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     const vendors = await req('GET', '/vendors', customer);
     expect(vendors.status).toBe(200);
     vendorsByName = {};
-    for (const v of vendors.body as any[]) vendorsByName[v.nameAr] = v;
+    for (const v of vendors.body as unknown as ApiBody[])
+      vendorsByName[v.nameAr] = v;
     for (const n of [
       'معرض النور للسيارات',
       'معرض الفجر للسيارات الجديدة',
@@ -116,13 +167,20 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     }
     const res = await req('GET', '/resources?type=rental', customer);
     expect(res.status).toBe(200);
-    rentalRes = (res.body as any[]).find(
-      (x: any) => x.nameAr === 'تويوتا كورولا 2022 — للإيجار',
+    rentalRes = must(
+      (res.body as unknown as ApiBody[]).find(
+        (x: ApiBody) => x.nameAr === 'تويوتا كورولا 2022 — للإيجار',
+      ),
+      'rentalRes',
     );
     expect(rentalRes).toBeTruthy();
     const cats = await req('GET', '/categories', customer);
     expect(cats.status).toBe(200);
-    carsCatId = (cats.body as any[]).find((c: any) => c.slug === 'cars').id;
+    carsCatId = must(
+      (cats.body as unknown as ApiBody[]).find(
+        (c: ApiBody) => c.slug === 'cars',
+      ),
+    ).id;
     expect(carsCatId).toBeTruthy();
     // شروط مكتب التأجير قبل التعديل — للاستعادة في afterAll.
     const rv = await req(
@@ -132,8 +190,8 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     );
     expect(rv.status).toBe(200);
     rentalTermsBefore = {
-      revenueModel: (rv.body as any).revenueModel ?? 'subscription',
-      commissionPercent: Number((rv.body as any).commissionPercent ?? 0),
+      revenueModel: rv.body.revenueModel ?? 'subscription',
+      commissionPercent: Number(rv.body.commissionPercent ?? 0),
     };
   });
 
@@ -169,7 +227,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     expect(body.status).toBe(expectedStatus);
-    createdIds.push(body.id as string);
+    createdIds.push(body.id);
     return body;
   }
 
@@ -196,8 +254,11 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       owner,
     );
     expect(rep.status).toBe(200);
-    const line = (rep.body.lines as any[]).find(
-      (l) => l.kind === 'booking' && l.no === bookingNumber,
+    const line = must(
+      rep.body.lines.find(
+        (l) => l.kind === 'booking' && l.no === bookingNumber,
+      ),
+      'line',
     );
     expect(line).toBeTruthy();
     return line;
@@ -216,7 +277,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(one.status).toBe(200);
-    expect((one.body as any).carsKind).toBe('rental');
+    expect(one.body.carsKind).toBe('rental');
   });
 
   it('C2 — used-car ad is free (price 0, paid 0) and owner approval skips D-05', async () => {
@@ -233,16 +294,13 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       idempotencyKey: 'cars-c2-used',
     });
     expect([200, 201]).toContain(ad.status);
-    expect(Number((ad.body as any).price)).toBe(0);
-    expect(Number((ad.body as any).paidAmount ?? 0)).toBe(0);
-    const review = await req(
-      'POST',
-      `/ads/${(ad.body as any).id}/review`,
-      owner,
-      { status: 'approved' },
-    );
+    expect(Number(ad.body.price)).toBe(0);
+    expect(Number(ad.body.paidAmount ?? 0)).toBe(0);
+    const review = await req('POST', `/ads/${ad.body.id}/review`, owner, {
+      status: 'approved',
+    });
     expect([200, 201]).toContain(review.status);
-    expect((review.body as any).status).toBe('approved');
+    expect(review.body.status).toBe('approved');
   });
 
   it('C3 — new-car ad (سيارات جديدة) is free and D-05 exempt too', async () => {
@@ -259,16 +317,13 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       idempotencyKey: 'cars-c3-new',
     });
     expect([200, 201]).toContain(ad.status);
-    expect(Number((ad.body as any).price)).toBe(0);
-    expect(Number((ad.body as any).paidAmount ?? 0)).toBe(0);
-    const review = await req(
-      'POST',
-      `/ads/${(ad.body as any).id}/review`,
-      owner,
-      { status: 'approved' },
-    );
+    expect(Number(ad.body.price)).toBe(0);
+    expect(Number(ad.body.paidAmount ?? 0)).toBe(0);
+    const review = await req('POST', `/ads/${ad.body.id}/review`, owner, {
+      status: 'approved',
+    });
     expect([200, 201]).toContain(review.status);
-    expect((review.body as any).status).toBe('approved');
+    expect(review.body.status).toBe('approved');
   });
 
   it('C4 — a rental vendor car ad is NOT free: unpaid creation -> 400; paid creation -> 201 at 200, then approval passes', async () => {
@@ -310,19 +365,16 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       idempotencyKey: 'cars-c4-rental-ad',
     });
     expect([200, 201]).toContain(ad.status);
-    expect(Number((ad.body as any).price)).toBe(200);
-    expect(Number((ad.body as any).paidAmount ?? 0)).toBe(200);
-    const review = await req(
-      'POST',
-      `/ads/${(ad.body as any).id}/review`,
-      owner,
-      { status: 'approved' },
-    );
+    expect(Number(ad.body.price)).toBe(200);
+    expect(Number(ad.body.paidAmount ?? 0)).toBe(200);
+    const review = await req('POST', `/ads/${ad.body.id}/review`, owner, {
+      status: 'approved',
+    });
     expect([200, 201]).toContain(review.status);
-    expect((review.body as any).status).toBe('approved');
+    expect(review.body.status).toBe('approved');
   });
 
-  it('C5 — seeded rental resource: type rental, 800/day, 09:00–21:00, capacity 1', async () => {
+  it('C5 — seeded rental resource: type rental, 800/day, 09:00–21:00, capacity 1', () => {
     expect(rentalRes.type).toBe('rental');
     expect(Number(rentalRes.pricePerUnit)).toBe(800);
     expect(rentalRes.workingHours.from).toBe('09:00');
@@ -350,7 +402,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       paymentMethod: 'instapay',
     });
     expect(second.status).toBe(409);
-    expect(String((second.body as any).message || '')).toContain(
+    expect(String(second.body.message || '')).toContain(
       'محجوزة بالفعل في هذا اليوم',
     );
   });
@@ -362,7 +414,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(av.status).toBe(200);
-    const booked = (av.body as any).bookedStartTimes as string[];
+    const booked = av.body.bookedStartTimes;
     expect(Array.isArray(booked)).toBe(true);
     expect(booked.length).toBe(24);
     expect(booked).toContain('10:00');
@@ -383,7 +435,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(pol.status);
-    expect((pol.body as any).paymentMode).toBe('split_cash');
+    expect(pol.body.paymentMode).toBe('split_cash');
     const b = await createBooking(rentalRes.id, {
       date: '2027-06-11',
       startTime: '10:00',
@@ -498,15 +550,20 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       workingHours: { from: '09:00', to: '21:00', slotMinutes: 60 },
     });
     expect([200, 201]).toContain(good.status);
-    expect((good.body as any).type).toBe('rental');
-    expect(Number((good.body as any).pricePerUnit)).toBe(600);
+    expect(good.body.type).toBe('rental');
+    expect(Number(good.body.pricePerUnit)).toBe(600);
   });
 
   it('C12 — workshop service booking -> 400 (contact-only, like estate)', async () => {
     const wsId = vendorsByName['مركز الأمان لصيانة السيارات'].id;
     const prods = await req('GET', `/vendors/${wsId}/products`, customer);
     expect(prods.status).toBe(200);
-    const svc = (prods.body as any[]).find((p: any) => p.kind === 'service');
+    const svc = must(
+      (prods.body as unknown as ApiBody[]).find(
+        (p: ApiBody) => p.kind === 'service',
+      ),
+      'svc',
+    );
     expect(svc).toBeTruthy();
     const r = await req('POST', '/bookings/service', customer, {
       vendorId: wsId,
@@ -516,14 +573,16 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       paymentMethod: 'instapay',
     });
     expect(r.status).toBe(400);
-    expect(String((r.body as any).message || '')).toContain('بلا دفع');
+    expect(String(r.body.message || '')).toContain('بلا دفع');
   });
 
   it('C13 — approval with carsKind + revenue-model gate', async () => {
     // carsKind في قسم تاني مرفوضة.
     const cats = await req('GET', '/categories', customer);
-    const restCatId = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const restCatId = must(
+      (cats.body as unknown as ApiBody[]).find(
+        (c: ApiBody) => c.slug === 'restaurants',
+      ),
     ).id;
     const wrongCat = await req('POST', '/vendors', customer, {
       nameAr: 'مطعم تجريبي — نوع سيارات',
@@ -546,7 +605,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       lng: 31.45,
     });
     expect([200, 201]).toContain(rentalJoin.status);
-    const rentalVendorId = (rentalJoin.body as any).id;
+    const rentalVendorId = rentalJoin.body.id;
     expect(rentalVendorId).toBeTruthy();
     const ok = await req('POST', `/vendors/${rentalVendorId}/approve`, owner, {
       revenueModel: 'commission',
@@ -555,8 +614,8 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect([200, 201]).toContain(ok.status);
     const got = await req('GET', `/vendors/${rentalVendorId}`, customer);
     expect(got.status).toBe(200);
-    expect((got.body as any).carsKind).toBe('rental');
-    expect((got.body as any).status).toBe('approved');
+    expect(got.body.carsKind).toBe('rental');
+    expect(got.body.status).toBe('approved');
     // مستعملة + عمولة عند الاعتماد -> يمشي (الخيار مفتوح لكل تاجر،
     // أحمد 2026-12-09).
     const usedJoin = await req('POST', '/vendors', customer, {
@@ -569,7 +628,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       lng: 31.45,
     });
     expect([200, 201]).toContain(usedJoin.status);
-    const usedVendorId = (usedJoin.body as any).id;
+    const usedVendorId = usedJoin.body.id;
     const okUsed = await req(
       'POST',
       `/vendors/${usedVendorId}/approve`,
@@ -580,9 +639,9 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(okUsed.status);
-    expect((okUsed.body as any).vendor.revenueModel).toBe('commission');
-    expect(Number((okUsed.body as any).vendor.commissionPercent)).toBe(10);
-    expect((okUsed.body as any).subscription).toBeFalsy();
+    expect(okUsed.body.vendor.revenueModel).toBe('commission');
+    expect(Number(okUsed.body.vendor.commissionPercent)).toBe(10);
+    expect(okUsed.body.subscription).toBeFalsy();
   });
 
   it('C14 — default for used/new approval: no revenueModel typed -> subscription, commission 0 (Ahmed 2026-12-09)', async () => {
@@ -604,9 +663,9 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
         amountMonthly: 400,
       });
       expect([200, 201]).toContain(res.status);
-      expect((res.body as any).vendor.revenueModel).toBe('subscription');
-      expect(Number((res.body as any).vendor.commissionPercent)).toBe(0);
-      expect((res.body as any).subscription).toBeTruthy();
+      expect(res.body.vendor.revenueModel).toBe('subscription');
+      expect(Number(res.body.vendor.commissionPercent)).toBe(0);
+      expect(res.body.subscription).toBeTruthy();
     }
   });
 });

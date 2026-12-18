@@ -9,6 +9,56 @@
 // D401 service booking past date -> Arabic 400; future accepted.
 // D133 suspended vendor activation powersOn=false/blocked=true.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  Client: string;
+  amountDueOnline: number;
+  amountMonthly: number;
+  approved_refunds: number;
+  balance: number;
+  blocked: boolean;
+  body: ApiBody;
+  catId: string;
+  code: string;
+  commission: number;
+  commissionPercent: number;
+  depositAmount: number;
+  id: string;
+  items: ApiBody[];
+  length: number;
+  orderId: string;
+  orders: ApiBody[];
+  owed: number;
+  ownerToken: string;
+  paidAmount: number;
+  paymentStatus: string;
+  pendingTerms: ApiBody;
+  phone: string;
+  powersOn: boolean;
+  refundAmount: number;
+  refunded: number;
+  rows: ApiBody[];
+  slug: string;
+  status: string;
+  token: string;
+  totalBalance: number;
+  totalPrice: number;
+  totals: ApiBody;
+  vendorDepositAmount: number;
+  vendorId: string;
+  vendorStatus: string;
+  wallet_sum: number;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -26,11 +76,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
+  let body = {} as ApiBody;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiBody;
   } catch {
-    body = text;
+    body = text as unknown as ApiBody;
   }
   return { status: res.status, body, text };
 }
@@ -59,7 +109,7 @@ async function freshUser(name: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function ownerToken(): Promise<string> {
@@ -70,7 +120,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function login(phone: string): Promise<string> {
@@ -79,14 +129,17 @@ async function login(phone: string): Promise<string> {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function catId(slug: string): Promise<string> {
   const cats = await req('GET', '/categories');
-  const cat = (cats.body as any[]).find((c) => c.slug === slug);
+  const cat = must(
+    (cats.body as unknown as ApiBody[]).find((c) => c.slug === slug),
+    'cat',
+  );
   expect(cat).toBeTruthy();
-  return cat.id as string;
+  return cat.id;
 }
 
 /** Vendor approved with the given terms; agree-terms applied, and a
@@ -109,7 +162,7 @@ async function makeVendor(
     ...extra,
   });
   expect([200, 201]).toContain(v.status);
-  const vendorId = v.body.id as string;
+  const vendorId = v.body.id;
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
     ownerId: owner.id,
     categoryId,
@@ -153,10 +206,31 @@ async function makeVendor(
   return { vendorId, ownerToken: token, catId: categoryId };
 }
 
-async function sqlOne(query: string, params: unknown[]): Promise<any | null> {
+// pg ships no types in this repo; this is the slice of its client API
+// the spec actually uses.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+
+async function sqlOne(
+  query: string,
+  params: unknown[],
+): Promise<ApiBody | null> {
   if (!process.env.E2E_DB_PORT) return null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { Client } = require('pg');
+  const { Client } = require('pg') as { Client: PgClientCtor };
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT),
@@ -165,7 +239,7 @@ async function sqlOne(query: string, params: unknown[]): Promise<any | null> {
   });
   await client.connect();
   try {
-    const r = await client.query(query, params as any[]);
+    const r = await client.query<ApiBody>(query, params);
     return r.rows[0] ?? null;
   } finally {
     await client.end();
@@ -278,7 +352,7 @@ describe('R3-F2 money/business rules', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(o.status);
-    const orderId = o.body.id as string;
+    const orderId = o.body.id;
 
     // Before delivery: no commission, no refund.
     const owed0 = await req(
@@ -334,7 +408,8 @@ describe('R3-F2 money/business rules', () => {
     );
     expect(owed2.body.owed).toBe(10);
     expect(
-      owed2.body.orders.find((x: any) => x.orderId === orderId)?.commission,
+      must(owed2.body.orders.find((x: ApiBody) => x.orderId === orderId))
+        ?.commission,
     ).toBe(10);
     const wallet = await req('GET', '/wallet/mine', customer.token);
     expect(Number(wallet.body.totalBalance ?? wallet.body.balance)).toBe(50);

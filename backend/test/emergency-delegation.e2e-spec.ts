@@ -1,3 +1,50 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  Client: string;
+  DateTimeFormat: string;
+  b: ApiBody;
+  body: ApiBody;
+  booking: ApiBody;
+  categoryId: string;
+  code: string;
+  createdAt: string;
+  date: string;
+  delegationId: string;
+  details: ApiBody;
+  emergencyDelegation: ApiBody;
+  emergencyRecovery: ApiBody;
+  expiresAt: string;
+  grantedAt: string;
+  id: string;
+  length: number;
+  nameAr: string;
+  options: ApiBody[];
+  permissions: string;
+  phone: string;
+  resourceId: string;
+  resourceIds: ApiBody[];
+  resourceScopes: ApiBody[];
+  resources: ApiBody[];
+  revokedAt: string;
+  startTime: string;
+  status: string;
+  substitutes: ApiBody[];
+  token: string;
+  type: string;
+  value: string;
+  vendorId: string;
+  window: ApiBody;
+  windowId: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // Emergency delegation (R6): owner grants a resource-scoped,
 // max-72h delegation; delegate manages ONLY scheduling grants inside
 // scope; self-delegation / never-exceeds / direct-API 403 / instant
@@ -9,8 +56,25 @@
 // delegate 01000000012, target 01000000010, plain employee
 // 01000000006, customer 01000000011, platform admin 01000000000.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// pg ships no types in this repo; this is the slice of its client API
+// the spec actually uses.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { Client } = require('pg');
+const { Client } = require('pg') as { Client: PgClientCtor };
 
 async function req(
   method: string,
@@ -26,8 +90,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 async function login(phone: string, pw?: string): Promise<string> {
   const password = pw || process.env.SEED_DEFAULT_PASSWORD;
@@ -37,7 +101,7 @@ async function login(phone: string, pw?: string): Promise<string> {
     password,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 function cairoDatePlus(days: number): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -72,8 +136,8 @@ describe('emergency delegation (R6)', () => {
   let customer: string;
   let admin: string;
   let clinicId: string;
-  let docA: any;
-  let docB: any;
+  let docA: ApiBody;
+  let docB: ApiBody;
   let delegateMemberId: string;
   let targetMemberId: string;
   let plainMemberId: string;
@@ -94,8 +158,11 @@ describe('emergency delegation (R6)', () => {
     });
     expect([200, 201]).toContain(invite.status);
     const mine = await req('GET', '/team-invitations/mine', token);
-    const inv = (mine.body as any[]).find(
-      (x) => x.vendorId === clinicId && x.status === 'pending',
+    const inv = must(
+      (mine.body as unknown as ApiBody[]).find(
+        (x) => x.vendorId === clinicId && x.status === 'pending',
+      ),
+      'inv',
     );
     expect(inv).toBeTruthy();
     const accept = await req(
@@ -109,7 +176,7 @@ describe('emergency delegation (R6)', () => {
   const ownerTeam = async () => {
     const r = await req('GET', `/vendors/${clinicId}/team`, owner);
     expect(r.status).toBe(200);
-    return r.body as any[];
+    return r.body as unknown as ApiBody[];
   };
   const auditActions = async (action: string) => {
     const r = await req(
@@ -118,7 +185,7 @@ describe('emergency delegation (R6)', () => {
       admin,
     );
     expect(r.status).toBe(200);
-    return r.body as any[];
+    return r.body as unknown as ApiBody[];
   };
 
   beforeAll(async () => {
@@ -133,12 +200,15 @@ describe('emergency delegation (R6)', () => {
     );
     const resources = await req('GET', '/resources?type=doctor', customer);
     docA =
-      (resources.body as any[]).find(
+      (resources.body as unknown as ApiBody[]).find(
         (r) => r.nameAr === 'عيادة د. أحمد — أطفال',
-      ) ?? (resources.body as any[])[0];
+      ) ?? (resources.body as unknown as ApiBody[])[0];
     clinicId = docA.vendorId;
     const vendors = await req('GET', '/vendors', customer);
-    const clinic = (vendors.body as any[]).find((v) => v.id === clinicId);
+    const clinic = must(
+      (vendors.body as unknown as ApiBody[]).find((v) => v.id === clinicId),
+      'clinic',
+    );
     const created = await req('POST', `/resources/vendor/${clinicId}`, owner, {
       categoryId: clinic.categoryId,
       type: 'doctor',
@@ -177,9 +247,9 @@ describe('emergency delegation (R6)', () => {
       { 'bookings.view': [docA.id] },
     );
     const team = await ownerTeam();
-    delegateMemberId = team.find((m) => m.phone === '01000000012').id;
-    targetMemberId = team.find((m) => m.phone === '01000000010').id;
-    plainMemberId = team.find((m) => m.phone === '01000000006').id;
+    delegateMemberId = must(team.find((m) => m.phone === '01000000012')).id;
+    targetMemberId = must(team.find((m) => m.phone === '01000000010')).id;
+    plainMemberId = must(team.find((m) => m.phone === '01000000006')).id;
   });
 
   it('plain employee: direct API edits/audit are refused, sees own row only', async () => {
@@ -271,9 +341,12 @@ describe('emergency delegation (R6)', () => {
   it('delegate sees scope only: redacted team + filtered catalogue', async () => {
     const list = await req('GET', `/vendors/${clinicId}/team`, delegate);
     expect(list.status).toBe(200);
-    const rows = list.body as any[];
+    const rows = list.body as unknown as ApiBody[];
     expect(rows.length).toBeGreaterThanOrEqual(3);
-    const t = rows.find((m) => m.id === targetMemberId);
+    const t = must(
+      rows.find((m) => m.id === targetMemberId),
+      't',
+    );
     expect(t.phone).toBeNull();
     expect(t.permissions).not.toContain('payments.view');
     expect(t.resourceScopes['payments.view']).toBeUndefined();
@@ -283,8 +356,8 @@ describe('emergency delegation (R6)', () => {
       delegate,
     );
     expect(opts.status).toBe(200);
-    expect(opts.body.resources.map((r: any) => r.id)).toEqual([docA.id]);
-    expect(opts.body.options.map((o: any) => o.code).sort()).toEqual([
+    expect(opts.body.resources.map((r: ApiBody) => r.id)).toEqual([docA.id]);
+    expect(opts.body.options.map((o: ApiBody) => o.code).sort()).toEqual([
       'bookings.cancel',
       'bookings.reschedule',
       'bookings.view',
@@ -310,7 +383,10 @@ describe('emergency delegation (R6)', () => {
       },
     );
     expect(r.status).toBe(200);
-    const t = (await ownerTeam()).find((m) => m.id === targetMemberId);
+    const t = must(
+      (await ownerTeam()).find((m) => m.id === targetMemberId),
+      't',
+    );
     expect(t.permissions).toContain('payments.view');
     expect(t.resourceScopes['payments.view']).toEqual([docB.id]);
     expect(t.permissions).toContain('bookings.cancel');
@@ -447,7 +523,9 @@ describe('emergency delegation (R6)', () => {
       (Date.parse(rec.expiresAt) - Date.parse(rec.createdAt)) / 3600000;
     expect(ttlH).toBeGreaterThan(71.9);
     expect(ttlH).toBeLessThanOrEqual(72);
-    expect(rec.substitutes.map((x: any) => x.resourceId)).toContain(docB.id);
+    expect(rec.substitutes.map((x: ApiBody) => x.resourceId)).toContain(
+      docB.id,
+    );
     const choice = await req(
       'POST',
       `/bookings/${b.id}/emergency-choice`,
@@ -605,7 +683,9 @@ describe('emergency delegation (R6)', () => {
 
   it('delegation expiry at 72h (timestamp-manipulated) stops same token + audited once', async () => {
     const team = await ownerTeam();
-    const d = team.find((m) => m.id === delegateMemberId).emergencyDelegation;
+    const d = must(
+      team.find((m) => m.id === delegateMemberId),
+    ).emergencyDelegation;
     expect(d?.id).toBeTruthy();
     const past = new Date(Date.now() - 3600000);
     const grantedPast = new Date(past.getTime() - 72 * 3600000);

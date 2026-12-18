@@ -1,3 +1,41 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  body: ApiBody;
+  bodyAr: string;
+  code: string;
+  courierId: string;
+  data: ApiBody;
+  deliveredAt: string;
+  delivery: ApiBody;
+  deliveryCode: string;
+  deliveryFee: number;
+  fee: number;
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  meal: string;
+  nameAr: string;
+  order: ApiBody;
+  orderId: string;
+  pharmacy: string;
+  restaurant: string;
+  status: string;
+  title: string;
+  titleAr: string;
+  token: string;
+  total: number;
+  vendorTok: string;
+  vitamin: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // Gap-ops A (2026-12-17) — delivery-job stage vs order-status gaps:
 //  1) customer-cancel / vendor-refuse / PATCH-cancel after the job is
 //     picked_up/on_way must be refused even when the ORDER status
@@ -22,7 +60,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -40,7 +78,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -54,7 +92,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -71,7 +109,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -93,26 +131,40 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedFixtures() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const restaurant = (vendors.body as any[]).find(
-    (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+  const restaurant = must(
+    (vendors.body as unknown as ApiBody[]).find(
+      (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+    ),
+    'restaurant',
   );
-  const pharmacy = (vendors.body as any[]).find(
-    (v) => v.nameAr === 'صيدلية النور',
+  const pharmacy = must(
+    (vendors.body as unknown as ApiBody[]).find(
+      (v) => v.nameAr === 'صيدلية النور',
+    ),
+    'pharmacy',
   );
   expect(restaurant).toBeTruthy();
   expect(pharmacy).toBeTruthy();
-  const meal = (
-    (await get(`/vendors/${restaurant.id}/products`)).body as any[]
-  ).find((p) => p.nameAr === 'وجبة فراخ مشوية');
-  const vitamin = (
-    (await get(`/vendors/${pharmacy.id}/products`)).body as any[]
-  ).find((p) => p.nameAr === 'فيتامين سي 1000');
+  const meal = must(
+    (
+      (await get(`/vendors/${restaurant.id}/products`))
+        .body as unknown as ApiBody[]
+    ).find((p) => p.nameAr === 'وجبة فراخ مشوية'),
+    'meal',
+  );
+  const vitamin = must(
+    (
+      (await get(`/vendors/${pharmacy.id}/products`))
+        .body as unknown as ApiBody[]
+    ).find((p) => p.nameAr === 'فيتامين سي 1000'),
+    'vitamin',
+  );
   expect(meal).toBeTruthy();
   expect(vitamin).toBeTruthy();
   return { restaurant, pharmacy, meal, vitamin };
@@ -138,7 +190,7 @@ async function freshCourier() {
     availability: 'available',
   });
   expect([200, 201]).toContain(av.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 // COD order confirmed with prepMinutes 0 (pickup allowed at once);
@@ -168,7 +220,10 @@ async function confirmedCod(
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = must(
+    (pool.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+    'delivery',
+  );
   expect(delivery).toBeTruthy();
   return { order, delivery, vendorTok };
 }
@@ -191,22 +246,26 @@ async function courierStage(
 async function orderStatus(orderId: string, token: string): Promise<string> {
   const r = await get(`/orders/${orderId}`, token);
   expect(r.status).toBe(200);
-  return r.body.status as string;
+  return r.body.status;
 }
 
 async function myDelivery(customerToken: string, deliveryId: string) {
   const mine = await get('/deliveries/my-orders', customerToken);
   expect(mine.status).toBe(200);
-  return (mine.body as any[]).find((d) => d.id === deliveryId);
+  return must(
+    (mine.body as unknown as ApiBody[]).find((d) => d.id === deliveryId),
+  );
 }
 
 async function notificationsOf(token: string) {
   const r = await get('/notifications?limit=50', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiBody[];
 }
 
-function notifText(n: any): string {
+function notifText(
+  n: Pick<ApiBody, 'body' | 'bodyAr' | 'title' | 'titleAr'>,
+): string {
   return `${n.titleAr ?? n.title ?? ''} ${n.bodyAr ?? n.body ?? ''}`;
 }
 
@@ -398,11 +457,14 @@ describe('gap-ops A 2026-12-17', () => {
             deliveryGroupId: groupId,
           });
           expect(o.status).toBe(201);
-          return o.body as any;
+          return o.body;
         };
         const o1 = await mk(restaurant.id, meal.id);
         const o2 = await mk(pharmacy.id, vitamin.id);
-        const payConfirm = async (o: any, no: string) => {
+        const payConfirm = async (
+          o: Pick<ApiBody, 'id' | 'total'>,
+          no: string,
+        ) => {
           await req('POST', `/orders/${o.id}/receipt`, customer.token, {
             method: 'vodafone_cash',
             receiptNumber: no,
@@ -419,7 +481,10 @@ describe('gap-ops A 2026-12-17', () => {
         await payConfirm(o1, `GAP-A-${stage}-1-${Date.now()}`);
         const admin = await ownerToken();
         const pool = await req('GET', '/deliveries/pool', admin);
-        const job1 = (pool.body as any[]).find((d) => d.orderId === o1.id);
+        const job1 = must(
+          (pool.body as unknown as ApiBody[]).find((d) => d.orderId === o1.id),
+          'job1',
+        );
         expect(job1).toBeTruthy();
         await req('POST', `/deliveries/${job1.id}/accept`, courier.token);
         await courierStage(job1.id, courier.token, 'picked_up');
@@ -429,16 +494,22 @@ describe('gap-ops A 2026-12-17', () => {
         // the job already under way.
         await payConfirm(o2, `GAP-A-${stage}-2-${Date.now()}`);
         const mine = await get('/deliveries/my-orders', customer.token);
-        const jobs = (mine.body as any[]).filter(
+        const jobs = (mine.body as unknown as ApiBody[]).filter(
           (d) =>
             (d.groupOrderIds || []).includes(o1.id) ||
             (d.groupOrderIds || []).includes(o2.id),
         );
         expect(jobs.length).toBe(2);
-        const first = jobs.find((d) => d.id === job1.id);
+        const first = must(
+          jobs.find((d) => d.id === job1.id),
+          'first',
+        );
         expect(first.status).toBe(stage);
         expect(first.groupOrderIds).toEqual([o1.id]);
-        const second = jobs.find((d) => d.id !== job1.id);
+        const second = must(
+          jobs.find((d) => d.id !== job1.id),
+          'second',
+        );
         expect(second.status).toBe('pending');
         expect(second.groupOrderIds).toEqual([o2.id]);
         // The independent job keeps its own fee (not zeroed as a joiner).
@@ -514,9 +585,9 @@ describe('gap-ops A 2026-12-17', () => {
       expect(await orderStatus(order.id, customer.token)).toBe('new');
       const admin = await ownerToken();
       const pool = await req('GET', '/deliveries/pool', admin);
-      expect((pool.body as any[]).some((d) => d.orderId === order.id)).toBe(
-        false,
-      );
+      expect(
+        (pool.body as unknown as ApiBody[]).some((d) => d.orderId === order.id),
+      ).toBe(false);
       const notes = (await notificationsOf(customer.token)).filter(
         (n) =>
           String(n.data?.orderId ?? '') === order.id &&

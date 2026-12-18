@@ -8,6 +8,51 @@
 //  4) فك التجميد عند الدفع. E2E over HTTP.
 
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  activityFrozen: boolean;
+  amount: number;
+  amountDueOnline: number;
+  body: ApiBody;
+  changed: boolean;
+  code: string;
+  data: ApiBody;
+  dueOn: number;
+  escalated: number;
+  extendedUntil: string;
+  id: string;
+  late: boolean;
+  length: number;
+  message: string;
+  name: string;
+  order: ApiBody;
+  orderId: string;
+  ownerToken: string;
+  phone: string;
+  product: ApiBody;
+  slug: string;
+  statementId: string;
+  status: string;
+  teamUser: ApiBody;
+  token: string;
+  total: number;
+  type: string;
+  vendorId: string;
+};
+// A locally built actor (fresh user/customer): identity fields are
+// always present, the rest of the API shape is not.
+type ApiEntity = Partial<ApiBody> &
+  Pick<ApiBody, 'id' | 'token' | 'phone' | 'name'>;
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 // كل اختبار بيبني تاجر/فريق/طلب كاملين عبر HTTP — أطول من مهلة
@@ -28,7 +73,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -42,7 +87,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -62,10 +107,10 @@ async function freshUser(fullName = 'CFREEZE test user عام') {
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return {
-    id: body.id as string,
+    id: body.id,
     phone,
     name: fullName,
-    token: v.body.token as string,
+    token: v.body.token,
   };
 }
 
@@ -75,7 +120,7 @@ async function login(phone: string): Promise<string> {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -90,15 +135,18 @@ function shiftDays(ymd: string, n: number): string {
 
 describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
   let admin: string;
-  let restCat: any;
-  let customer: any;
-  let employee: any; // موظف منصة بصلاحية subscriptions.manage
+  let restCat: ApiBody;
+  let customer: ApiEntity;
+  let employee: ApiEntity; // موظف منصة بصلاحية subscriptions.manage
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await req('GET', '/categories', admin);
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = must(
+      (cats.body as unknown as ApiBody[]).find((c) => c.slug === 'restaurants'),
+      'restCat',
+    );
     expect(restCat).toBeTruthy();
     customer = await freshUser();
     // موظف التواصل/المطالبة: دور مخصص بـsubscriptions.manage.
@@ -125,22 +173,22 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     employee.token = await login(employee.phone);
   });
 
-  async function bells(token: string) {
+  async function bells(token: string): Promise<ApiBody[]> {
     const d = await req('GET', '/notifications?limit=100', token);
     expect(d.status).toBe(200);
-    return (Array.isArray(d.body) ? d.body : []) as any[];
+    return Array.isArray(d.body) ? d.body : [];
   }
   const hasBell = (
-    list: any[],
+    list: ApiBody[],
     type: string,
     vendorId?: string,
     statementId?: string,
   ) =>
     list.some(
-      (n: any) =>
+      (n: ApiBody) =>
         n.type === type &&
-        (!vendorId || (n.data as any)?.vendorId === vendorId) &&
-        (!statementId || (n.data as any)?.statementId === statementId),
+        (!vendorId || n.data?.vendorId === vendorId) &&
+        (!statementId || n.data?.statementId === statementId),
     );
 
   /** تاجر عمولة-بس معتمد + منتج + طلب مدفوع → عمولة مستحقة، وفريق. */
@@ -155,7 +203,7 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(pending.status);
-    const vendorId = pending.body.id as string;
+    const vendorId = pending.body.id;
     const approved = await req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId: owner.id,
       revenueModel: 'commission',
@@ -278,7 +326,7 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     );
     expect(list.status).toBe(200);
     expect(list.body.length).toBeGreaterThanOrEqual(1);
-    return list.body[0];
+    return (list.body as unknown as ApiBody[])[0];
   }
   const runReminders = async (date: string) => {
     const d = await req(
@@ -390,9 +438,13 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       `/subscriptions/vendor/${v.id}/commission-statements`,
       admin,
     );
-    expect(list.body[0].extendedUntil).toBe(shiftDays(today, 14));
-    expect(list.body[0].dueOn).toBe(shiftDays(today, 14));
-    expect(list.body[0].late).toBe(false);
+    expect((list.body as unknown as ApiBody[])[0].extendedUntil).toBe(
+      shiftDays(today, 14),
+    );
+    expect((list.body as unknown as ApiBody[])[0].dueOn).toBe(
+      shiftDays(today, 14),
+    );
+    expect((list.body as unknown as ApiBody[])[0].late).toBe(false);
     // بعد المهلة الممدودة (+15): التأخر يتصعّد من جديد للطرفين.
     await runReminders(shiftDays(today, 15));
     expect(
@@ -502,22 +554,26 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       v.ownerToken,
     );
     expect(products.status).toBe(200);
-    expect((products.body as any[]).some((p) => p.id === v.product.id)).toBe(
-      true,
-    );
+    expect(
+      (products.body as unknown as ApiBody[]).some(
+        (p) => p.id === v.product.id,
+      ),
+    ).toBe(true);
     const statements = await req(
       'GET',
       `/subscriptions/vendor/${v.id}/commission-statements`,
       v.ownerToken,
     );
     expect(statements.status).toBe(200);
-    expect(statements.body[0].activityFrozen).toBe(true);
+    expect((statements.body as unknown as ApiBody[])[0].activityFrozen).toBe(
+      true,
+    );
     const report = await req('GET', '/finance/report', v.ownerToken);
     expect(report.status).toBe(200);
     // لا إشعارات نشاط: المالك يحرّك حالة الطلب القائم (مستثنى من
     // التجميد) — إشعار الطلب ما يوصلش للتاجر المجمّد ولا فريقه.
     const orderBellsBefore = (await bells(v.ownerToken)).filter(
-      (n: any) => (n.data as any)?.orderId === v.order.id,
+      (n: ApiBody) => n.data?.orderId === v.order.id,
     ).length;
     const adminMove = await req(
       'PATCH',
@@ -527,7 +583,7 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     );
     expect([200, 201]).toContain(adminMove.status);
     const orderBellsAfter = (await bells(v.ownerToken)).filter(
-      (n: any) => (n.data as any)?.orderId === v.order.id,
+      (n: ApiBody) => n.data?.orderId === v.order.id,
     ).length;
     expect(orderBellsAfter).toBe(orderBellsBefore);
     // صلاحيات العميل العادي: التاجر المجمّد يطلب من نشاط تاني عادي،
@@ -542,9 +598,7 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     expect([200, 201]).toContain(asCustomer.status);
     const custBells = await bells(v.ownerToken);
     expect(
-      custBells.some(
-        (n: any) => (n.data as any)?.orderId === asCustomer.body.id,
-      ),
+      custBells.some((n: ApiBody) => n.data?.orderId === asCustomer.body.id),
     ).toBe(true);
     // دفع المستحقات شغال وقت التجميد، والسداد يفك التجميد تلقائيًا.
     const submitted = await req(
