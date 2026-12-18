@@ -297,4 +297,87 @@ describe('expansion center', () => {
       }),
     ).rejects.toThrow();
   });
+  it('account email/mobile save independently, no draft or provider needed', async () => {
+    const { svc, auditRows } = makeSvc();
+    const st = await svc.saveAccount(owner, {
+      serviceId: 'database',
+      accountEmail: 'owner@example.com',
+      accountMobile: '+201000000000',
+    });
+    const db = service(st, 'database');
+    expect(db.accountEmail).toBe('owner@example.com');
+    expect(db.accountMobile).toBe('+201000000000');
+    expect(db.draft).toBeNull();
+    expect(db.active).toBeNull();
+    expect(JSON.stringify(auditRows)).not.toContain('owner@example.com');
+    expect(JSON.stringify(auditRows)).not.toContain('201000000000');
+    await expect(
+      svc.saveAccount(owner, { serviceId: 'database', accountEmail: 'bad' }),
+    ).rejects.toThrow();
+  });
+  it('servers page function executes standalone (not nested in settings)', () => {
+    const html = readFileSync(
+      join(__dirname, '../../../frontend/index.html'),
+      'utf8',
+    );
+    const start = html.indexOf('function adminServersControl()');
+    const end = html.indexOf('function saveCitySettings()', start);
+    expect(start).toBeGreaterThan(html.indexOf('function adminSettings()'));
+    const code = html.slice(start, end);
+    const services = Array.from({ length: 22 }, (_, i) => ({
+      id: 'svc' + i,
+      titleAr: 'خدمة ' + i,
+      statusAr: 'شغال',
+      purposeAr: 'غرض',
+      currentProvider: 'مزود',
+      currentLink: 'https://example.com',
+      categoryAr: 'تصنيف',
+      dashboardLink: null,
+      alternativesAr: [],
+      autoApplyAr: '',
+      externalStepAr: '',
+      envVars: [],
+      previous: null,
+      draft: null,
+      fields: [],
+      lastTest: null,
+      canActivate: false,
+      freezeAllowed: false,
+      activationNoteAr: '',
+      accountEmail: 'owner@example.com',
+      accountMobile: '+201000000000',
+    }));
+    const factory = new Function(
+      'w4IsOwner',
+      'W4',
+      'apiGet',
+      'esc',
+      'render',
+      's2pol',
+      code + '; return adminServersControl;',
+    ) as (
+      a: () => boolean,
+      b: unknown,
+      c: unknown,
+      d: (v: unknown) => string,
+      e: () => void,
+      f: (v: string) => string,
+    ) => () => string;
+    const fn = factory(
+      () => true,
+      { expansionCenter: { services } },
+      () => Promise.resolve({}),
+      (v) => String(v ?? ''),
+      () => undefined,
+      (v: string) => v,
+    );
+    const out = fn();
+    expect(out).toContain('سيرفرات التحكم في التطبيق');
+    expect(out).toContain('id="ec-search"');
+    expect(out).toContain('حفظ بيانات الحساب');
+    expect((out.match(/expansion-service-/g) || []).length).toBe(22);
+    expect(html).toContain('window.confirm');
+    expect(html).toContain("expansionPost('/admin/expansion-center/account'");
+  });
+
 });

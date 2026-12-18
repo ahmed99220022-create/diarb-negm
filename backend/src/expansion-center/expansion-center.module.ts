@@ -50,7 +50,7 @@ export interface ExpansionField {
   helpAr: string;
   required: boolean;
   secret?: boolean;
-  type: 'text' | 'url' | 'password';
+  type: 'text' | 'url' | 'password' | 'email' | 'tel';
 }
 export interface ExpansionServiceDef {
   id: string;
@@ -868,7 +868,7 @@ const ACCOUNT_FIELDS: ExpansionField[] = [
     helpAr:
       'الإيميل المسجل به الحساب عند المزود. لتغييره: غيّره الأول من لوحة المزود (إعدادات الحساب)، وبعد تأكيد الإيميل الجديد اكتبه هنا واحفظ. لا تكتب كلمة السر هنا أبدًا.',
     required: false,
-    type: 'text',
+    type: 'email',
   },
   {
     key: 'accountMobile',
@@ -876,7 +876,7 @@ const ACCOUNT_FIELDS: ExpansionField[] = [
     helpAr:
       'رقم الموبايل المرتبط بالحساب عند المزود للتحقق والاسترداد. لتغييره: حدّثه الأول من لوحة المزود وأكد الكود اللي هيوصلك، وبعدها اكتب الرقم الجديد هنا واحفظ.',
     required: false,
-    type: 'text',
+    type: 'tel',
   },
 ];
 
@@ -893,6 +893,7 @@ interface ExpansionConfig {
   activatedAt?: string | null;
 }
 interface ExpansionServiceState {
+  account?: { email: string | null; mobile: string | null } | null;
   active?: ExpansionConfig | null;
   previous?: ExpansionConfig | null;
   draft?: ExpansionConfig | null;
@@ -1121,6 +1122,10 @@ export class ExpansionCenterService {
       autoApplyAr: EXPANSION_SERVICE_META[def.id]?.autoApplyAr ?? '',
       externalStepAr: EXPANSION_SERVICE_META[def.id]?.externalStepAr ?? '',
       fields: [...ACCOUNT_FIELDS, ...def.fields],
+      accountEmail:
+        state.account?.email ?? active?.accountEmail ?? null,
+      accountMobile:
+        state.account?.mobile ?? active?.accountMobile ?? null,
       active: publicConfig(active),
       previous: publicConfig(state.previous),
       draft: publicConfig(state.draft),
@@ -1194,6 +1199,33 @@ export class ExpansionCenterService {
       savedAt: new Date().toISOString(),
       activatedAt: null,
     };
+  }
+  async saveAccount(user: AuthedUser, dto: ExpansionDraftDto) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    const email = clean(dto.accountEmail, 254);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      throw new BadRequestException(
+        'إيميل حساب الخدمة شكله مش مظبوط — راجعه واحفظ تاني',
+      );
+    const mobile = clean(dto.accountMobile, 32)?.replace(/[\s-]/g, '') ?? null;
+    if (mobile && !/^\+?[0-9]{8,15}$/.test(mobile))
+      throw new BadRequestException(
+        'رقم موبايل حساب الخدمة شكله مش مظبوط — اكتبه بأرقام بس مع كود الدولة لو بره مصر',
+      );
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    store.services[def.id] = {
+      ...state,
+      account: { email, mobile },
+      version: (state.version ?? 0) + 1,
+    };
+    await this.writeStore(store);
+    await this.log(user.id, 'expansion_center.account_saved', def.id, {
+      hasEmail: !!email,
+      hasMobile: !!mobile,
+    });
+    return this.statusView(store);
   }
   async saveDraft(user: AuthedUser, dto: ExpansionDraftDto) {
     await this.assertOwner(user, true);
@@ -1452,6 +1484,12 @@ export class ExpansionCenterController {
   @Get('status')
   status(@CurrentUser() u: AuthedUser) {
     return this.svc.getStatus(u);
+  }
+  @RequirePermissions('admin.config')
+  @HttpCode(200)
+  @Post('account')
+  account(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionDraftDto) {
+    return this.svc.saveAccount(u, dto);
   }
   @RequirePermissions('admin.config')
   @HttpCode(200)
