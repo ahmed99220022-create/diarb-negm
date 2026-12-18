@@ -12,6 +12,87 @@
 // a second activity of the SAME vendor, audit trail, and financial
 // settlement reconciliation (report reconciliation block + dues).
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  action: string;
+  activationState: string;
+  all: ApiRow;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  byVendor: ApiRow[];
+  byVendorGross: number;
+  code: string;
+  commission: number;
+  commissionRate: number;
+  commissionReason: string;
+  company: ApiRow;
+  count: number;
+  courier: ApiRow;
+  created: ApiRow[];
+  createdCount: number;
+  customer: ApiRow;
+  descriptionEn: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  enabledPaymentMethods: string[];
+  entries: ApiRow[];
+  errors: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  failedCount: number;
+  gross: number;
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  length: number;
+  lines: ApiRow[];
+  mapping: unknown;
+  name: string;
+  nameAr: string;
+  nameEn: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orders: number;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  paymentMethods: string[];
+  phone: string;
+  product: ApiRow;
+  products: ApiRow[];
+  reconciliation: ApiRow;
+  revenue: number;
+  rows: ApiRow[];
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  totalCommissionOwed: number;
+  totalRows: number;
+  totals: ApiRow;
+  user: ApiRow;
+  validCount: number;
+  vendor: ApiRow;
+  vendorIds: string[];
+  vendors: ApiRow[];
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(240000);
 const log = (...a: unknown[]) => console.log('[P2VS]', ...a);
@@ -31,13 +112,13 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiRow | string;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiRow;
   } catch {
     body = txt;
   }
-  return { status: res.status, body, txt };
+  return { status: res.status, body: body as ApiRow, txt };
 }
 async function upload(
   path: string,
@@ -53,13 +134,13 @@ async function upload(
     body: fd,
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiRow | string;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiRow;
   } catch {
     body = txt;
   }
-  return { status: res.status, body, txt };
+  return { status: res.status, body: body as ApiRow, txt };
 }
 let seq = 0;
 const freshPhone = () => `011${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
@@ -77,17 +158,17 @@ const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
 describe('P2 vertical slice', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let vendor: any;
-  let vendorB: any;
-  let cust: any;
-  let stranger: any;
-  let product: any;
-  let order: any;
+  let owner: ApiRow;
+  let vendor: ApiRow;
+  let vendorB: ApiRow;
+  let cust: ApiRow;
+  let stranger: ApiRow;
+  let product: ApiRow;
+  let order: ApiRow;
   let payable = 0;
   const receiptRef = uniqRef();
 
-  async function freshUser(name: string) {
+  async function freshUser(name: string): Promise<ApiRow> {
     name = lettersOnlyName(name);
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
@@ -102,13 +183,17 @@ describe('P2 vertical slice', () => {
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
-    };
+    } as ApiRow;
   }
-  async function makeActivity(nameAr: string, slug: string, terms: any) {
+  async function makeActivity(
+    nameAr: string,
+    slug: string,
+    terms: Partial<ApiRow>,
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr,
       categoryId: cats[slug],
@@ -145,7 +230,7 @@ describe('P2 vertical slice', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of asRows((await req('GET', '/categories', admin)).body))
       cats[c.slug] = c.id;
     expect(cats['supermarkets']).toBeTruthy();
     expect(cats['restaurants']).toBeTruthy();
@@ -333,9 +418,11 @@ describe('P2 vertical slice', () => {
       owner.token,
     );
     const rows = Array.isArray(list.body)
-      ? list.body
+      ? asRows(list.body)
       : (list.body.items ?? list.body.products ?? []);
-    const cheese = rows.find((r: any) => r.nameAr === 'جبنة بيضاء');
+    const cheese = mustRow(
+      asRows(rows).find((r: ApiRow) => r.nameAr === 'جبنة بيضاء'),
+    );
     expect(cheese).toBeTruthy();
     log('imported cheese en', cheese.nameEn);
     expect(String(cheese.nameEn)).toContain('Cheese');
@@ -355,7 +442,7 @@ describe('P2 vertical slice', () => {
       'POST',
       `/vendors/${vendor.id}/products/import/undo`,
       owner.token,
-      { productIds: imp2.body.created.map((c: any) => c.id) },
+      { productIds: imp2.body.created.map((c: ApiRow) => c.id) },
     );
     expect([200, 201]).toContain(undo.status);
     log('undo', JSON.stringify(undo.body).slice(0, 200));
@@ -423,7 +510,7 @@ describe('P2 vertical slice', () => {
     log('vendorB', vendorB.id);
     const me = await req('GET', '/auth/me', owner.token);
     const ids =
-      me.body.vendorIds ?? (me.body.vendors ?? []).map((v: any) => v.id);
+      me.body.vendorIds ?? (me.body.vendors ?? []).map((v: ApiRow) => v.id);
     log('one login vendorIds', JSON.stringify(ids));
     expect(ids).toContain(vendor.id);
     expect(ids).toContain(vendorB.id);
@@ -434,10 +521,10 @@ describe('P2 vertical slice', () => {
       owner.token,
     );
     const rowsB = Array.isArray(listB.body)
-      ? listB.body
+      ? asRows(listB.body)
       : (listB.body.items ?? listB.body.products ?? []);
     log('activity B product count', rowsB.length);
-    expect(rowsB.find((r: any) => r.id === product.id)).toBeFalsy(); // A's product not in B
+    expect(asRows(rowsB).find((r: ApiRow) => r.id === product.id)).toBeFalsy(); // A's product not in B
 
     const repB = await req(
       'GET',
@@ -459,7 +546,7 @@ describe('P2 vertical slice', () => {
     const rev = await req('GET', `/admin/reports/revenue?${qs}`, admin);
     expect(rev.status).toBe(200);
     const headline = Number(rev.body.all.revenue);
-    const detailSum = (rev.body.byVendor as any[]).reduce(
+    const detailSum = rev.body.byVendor.reduce(
       (a, r) => a + Number(r.revenue),
       0,
     );
@@ -474,8 +561,8 @@ describe('P2 vertical slice', () => {
       JSON.stringify(rev.body.totals),
     );
     expect(headline).toBeGreaterThan(0);
-    expect(near(Number(rev.body.totals.revenue), detailSum)).toBe(true);
-    expect(near(headline, detailSum)).toBe(true);
+    expect(near(Number(rev.body.totals.revenue), Number(detailSum))).toBe(true);
+    expect(near(headline, Number(detailSum))).toBe(true);
     expect(rev.body.all.orders).toBe(1); // duplicate confirm did not double-count
 
     const csvRes = await fetch(`${BASE}/admin/reports/revenue.csv?${qs}`, {
@@ -505,15 +592,15 @@ describe('P2 vertical slice', () => {
     log('reconciliation', JSON.stringify(fin.body.reconciliation));
     const rec = fin.body.reconciliation;
     expect(rec).toBeTruthy();
-    expect(rec.lines).toBe(fin.body.totals.count);
+    expect(Number(rec.lines)).toBe(fin.body.totals.count);
     expect(near(rec.gross, rec.byVendorGross)).toBe(true);
     expect(near(rec.gross, Number(fin.body.totals.gross))).toBe(true);
-    const lineGross = (fin.body.lines as any[]).reduce(
+    const lineGross = fin.body.lines.reduce(
       (a, l) => a + Number(l.gross ?? 0),
       0,
     );
     log('lines gross sum', lineGross, 'totals gross', fin.body.totals.gross);
-    expect(near(lineGross, Number(fin.body.totals.gross))).toBe(true);
+    expect(near(Number(lineGross), Number(fin.body.totals.gross))).toBe(true);
   });
 
   it('8) settlement: trial activity commission is honestly 0; non-trial commission activity accrues exactly 10% and reconciles', async () => {
@@ -528,7 +615,7 @@ describe('P2 vertical slice', () => {
       admin,
     );
     expect(finA.status).toBe(200);
-    const rowA = (finA.body.byVendor as any[]).find((r) => r.id === vendor.id);
+    const rowA = mustRow(finA.body.byVendor.find((r) => r.id === vendor.id));
     log(
       'trial byVendor A commission/rate',
       rowA.commission,
@@ -623,7 +710,7 @@ describe('P2 vertical slice', () => {
       admin,
     );
     expect(finC.status).toBe(200);
-    const rowC = (finC.body.byVendor as any[]).find((r) => r.id === vendorC.id);
+    const rowC = mustRow(finC.body.byVendor.find((r) => r.id === vendorC.id));
     log('C totals', JSON.stringify(finC.body.totals));
     log('C byVendor', JSON.stringify(rowC));
     log('C reconciliation', JSON.stringify(finC.body.reconciliation));
@@ -670,9 +757,9 @@ describe('P2 vertical slice', () => {
     const a = await req('GET', '/admin/audit-log?limit=200', admin);
     expect(a.status).toBe(200);
     const rows = Array.isArray(a.body)
-      ? a.body
+      ? asRows(a.body)
       : (a.body.items ?? a.body.rows ?? []);
-    const actions = [...new Set(rows.map((r: any) => r.action))];
+    const actions = [...new Set(asRows(rows).map((r: ApiRow) => r.action))];
     log(
       'audit count',
       rows.length,

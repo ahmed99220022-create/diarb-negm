@@ -23,6 +23,84 @@
 // work on the transaction manager incl. subscriptionSummary); the
 // four D452 cases below use the same external-client pattern.
 import { lettersOnlyName } from './letters-name';
+import { Client } from 'pg';
+
+type ApiRow = {
+  [key: string]: unknown;
+  message: string;
+  activationState: string;
+  agreedAt: unknown;
+  amountMonthly?: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  c: unknown;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  label: string;
+  length: number;
+  name: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  pendingTerms: ApiRow;
+  phone: string;
+  product: ApiRow;
+  revenueModel: string;
+  rows: ApiRow[];
+  skip: unknown;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  totalPrice: number;
+  trialEndsAt: unknown;
+  user: ApiRow;
+  value: number | string;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: ApiRow[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -40,21 +118,21 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `011${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 const uniq = (base: string) => `${base} ${Date.now()}-${seq++}`;
 const ref = () => `R4PT-${Date.now()}-${seq++}`;
 const ARABIC = /[\u0600-\u06FF]/;
-const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
+const msgOf = (r: { body: ApiRow }) => String(r.body?.message ?? '');
 
 function expectOneWinner(
-  results: { status: number; body: any }[],
+  results: { status: number; body: ApiRow }[],
   total: number,
 ) {
-  expect(results.some((r) => r.status >= 500)).toBe(false);
+  expect(results.some((r) => Number(r.status) >= 500)).toBe(false);
   expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(1);
   const losses = results.filter((r) => r.status === 409);
   expect(losses).toHaveLength(total - 1);
@@ -63,16 +141,16 @@ function expectOneWinner(
 
 describe('R4-D409/D410 payment reference + terms agreement', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
   let adType: string | undefined;
-  let shopOwner: any;
-  let shop: any;
-  let product: any;
-  let sportsOwner: any;
-  let sports: any;
-  let field: any;
+  let shopOwner: ApiRow;
+  let shop: ApiRow;
+  let product: ApiRow;
+  let sportsOwner: ApiRow;
+  let sports: ApiRow;
+  let field: ApiRow;
 
-  async function freshUser(name: string) {
+  async function freshUser(name: string): Promise<ApiRow> {
     name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
@@ -87,17 +165,17 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
-    };
+    } as ApiRow;
   }
   async function makeVendor(
-    owner: any,
+    owner: ApiRow,
     slug: string,
     name: string,
-    approve: any = {},
+    approve: Partial<ApiRow> = {},
   ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
@@ -109,7 +187,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const approveBody: any = {
+    const approveBody: Partial<ApiRow> = {
       ownerId: owner.id,
       categoryId: cats[slug],
       revenueModel: 'subscription',
@@ -134,7 +212,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     owner.token = login.body.token;
     return join.body;
   }
-  async function setPay(owner: any, vendorId: string) {
+  async function setPay(owner: ApiRow, vendorId: string) {
     const r = await req(
       'PATCH',
       `/vendors/${vendorId}/payment-details`,
@@ -187,7 +265,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     }
     return { owner, vendor };
   }
-  async function makeOrder(customer: any, method = 'instapay') {
+  async function makeOrder(customer: ApiRow, method = 'instapay') {
     const r = await req('POST', '/orders', customer.token, {
       vendorId: shop.id,
       items: [{ productId: product.id, quantity: 1 }],
@@ -199,8 +277,8 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     return r.body;
   }
   const orderReceipt = (
-    customer: any,
-    order: any,
+    customer: ApiRow,
+    order: ApiRow,
     rn: string,
     method = 'instapay',
   ) =>
@@ -209,7 +287,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
       receiptNumber: rn,
       amount: Number(order.onlinePayableTotal ?? order.total),
     });
-  async function makeBooking(customer: any, method = 'instapay') {
+  async function makeBooking(customer: ApiRow, method = 'instapay') {
     const date = new Date(Date.now() + (40 + (seq++ % 250)) * 86400000)
       .toISOString()
       .slice(0, 10);
@@ -224,8 +302,8 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     return bk.body;
   }
   const bookingReceipt = (
-    customer: any,
-    bk: any,
+    customer: ApiRow,
+    bk: ApiRow,
     rn: string,
     method = 'instapay',
   ) =>
@@ -234,7 +312,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
       receiptNumber: rn,
       amount: Number(bk.totalPrice),
     });
-  const adCreate = (customer: any, rn: string, method = 'instapay') =>
+  const adCreate = (customer: ApiRow, rn: string, method = 'instapay') =>
     req('POST', '/ads', customer.token, {
       package: 'monthly',
       titleAr: uniq('إعلان مرجع دفع'),
@@ -250,8 +328,8 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
       description: 'سباق مرجع',
     });
   const subReceipt = (
-    owner: any,
-    vendor: any,
+    owner: ApiRow,
+    vendor: ApiRow,
     rn: string,
     amount = 150,
     method = 'instapay',
@@ -265,12 +343,14 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   async function bell(token: string) {
     const r = await req('GET', '/notifications?limit=200', token);
     expect(r.status).toBe(200);
-    return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+    return asRows(
+      Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []),
+    );
   }
 
   const commissionReceipt = (
-    owner: any,
-    vendor: any,
+    owner: ApiRow,
+    vendor: ApiRow,
     rn: string,
     amount: number,
     method = 'instapay',
@@ -342,7 +422,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     expect(owed).toBeGreaterThan(0);
     return { owner, vendor, owed };
   }
-  const markPaid = (customer: any, bk: any, rn: string) =>
+  const markPaid = (customer: ApiRow, bk: ApiRow, rn: string) =>
     req('POST', `/bookings/${bk.id}/mark-paid`, customer.token, {
       receiptNumber: rn,
       amount: Number(bk.totalPrice),
@@ -356,12 +436,12 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     const types = await req('GET', '/ads/types');
     const rows = Array.isArray(types.body)
-      ? types.body
+      ? asRows(types.body)
       : (types.body.items ?? []);
-    const first = rows[0];
+    const first = asRows(rows)[0];
     adType =
       typeof first === 'string'
         ? first
@@ -533,7 +613,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   });
 
   it('D440: burst of 12 concurrent agree-terms for different vendors — zero 500, all succeed, one notification each', async () => {
-    const pending: { owner: any; vendor: any }[] = [];
+    const pending: { owner: ApiRow; vendor: ApiRow }[] = [];
     for (let i = 0; i < 12; i++) pending.push(await subVendor(150 + i, false));
     const results = await Promise.all(
       pending.map(({ owner, vendor }) =>
@@ -545,8 +625,8 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         ),
       ),
     );
-    expect(results.some((r) => r.status >= 500)).toBe(false);
-    for (const r of results) expect([200, 201]).toContain(r.status);
+    expect(results.some((r) => Number(r.status) >= 500)).toBe(false);
+    for (const r of asRows(results)) expect([200, 201]).toContain(r.status);
     for (const { owner } of pending) {
       const notices = (await bell(owner.token)).filter(
         (n) => n.titleAr === 'وافقت على الشروط — ادفع الاشتراك',
@@ -560,7 +640,6 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   itDb(
     'D410: agree blocked by another process advisory lock — loser gets Arabic 409, no second notification',
     async () => {
-      const { Client } = require('pg');
       const { owner, vendor } = await subVendor(190, false);
       const view = await req(
         'GET',
@@ -572,7 +651,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         ...view.body.pendingTerms,
         agreedAt: new Date().toISOString(),
       };
-      const db = new Client({ connectionString: e2eDbUrl });
+      const db = new PgClient({ connectionString: e2eDbUrl });
       await db.connect();
       try {
         // Simulate the winner in ANOTHER process: hold the advisory
@@ -594,7 +673,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
           const q = await db.query(
             "SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
           );
-          waiting = q.rows[0].c;
+          waiting = Number(q.rows[0].c);
           if (waiting < 1) await new Promise((r) => setTimeout(r, 100));
         }
         expect(waiting).toBeGreaterThanOrEqual(1);
@@ -640,11 +719,10 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   // queued and could overwrite the winner's pendingTerms.
   async function queuedBehindExternalLock(
     vendorId: string,
-    fire: () => Promise<{ status: number; body: any }>,
-    mutate: (db: any) => Promise<void>,
+    fire: () => Promise<{ status: number; body: ApiRow }>,
+    mutate: (db: DbClient) => Promise<void>,
   ) {
-    const { Client } = require('pg');
-    const db = new Client({ connectionString: e2eDbUrl });
+    const db = new PgClient({ connectionString: e2eDbUrl });
     await db.connect();
     try {
       await db.query('BEGIN');
@@ -657,7 +735,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         const q = await db.query(
           "SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
         );
-        waiting = q.rows[0].c;
+        waiting = Number(q.rows[0].c);
         if (waiting < 1) await new Promise((r) => setTimeout(r, 100));
       }
       expect(waiting).toBeGreaterThanOrEqual(1);
@@ -671,7 +749,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   }
   const futureDay = (days: number) =>
     new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-  async function agreedPending(vendor: any, owner: any) {
+  async function agreedPending(vendor: ApiRow, owner: ApiRow) {
     const view = await req(
       'GET',
       `/subscriptions/vendor/${vendor.id}/activation`,
@@ -692,7 +770,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
           req('POST', `/subscriptions/vendor/${vendor.id}/grant-trial`, admin, {
             days: 7,
           }),
-        async (db) => {
+        async (db: DbClient) => {
           await db.query(
             'UPDATE vendors SET "pendingTerms" = $1::jsonb, "termsAgreedAt" = now(), "activationState" = $2 WHERE id = $3',
             [JSON.stringify(pendingTerms), 'pending_payment', vendor.id],
@@ -700,10 +778,10 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         },
       );
       expect([200, 201]).toContain(grant.status);
-      expect(grant.body.activationState).toBe('trial');
-      expect(grant.body.pendingTerms.kind).toBe('trial');
-      expect(grant.body.pendingTerms.amountMonthly).toBe(190);
-      expect(grant.body.pendingTerms.agreedAt).toBeTruthy();
+      expect(asRow(grant.body).activationState).toBe('trial');
+      expect(asRow(grant.body).pendingTerms.kind).toBe('trial');
+      expect(asRow(grant.body).pendingTerms.amountMonthly).toBe(190);
+      expect(asRow(grant.body).pendingTerms.agreedAt).toBeTruthy();
       const notices = await bell(owner.token);
       expect(
         notices.filter((n) => n.titleAr === 'بدأت فترة تجربتك كتاجر'),
@@ -726,7 +804,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
             amountMonthly: 240,
             effectiveDate: futureDay(30),
           }),
-        async (db) => {
+        async (db: DbClient) => {
           await db.query(
             'UPDATE vendors SET "pendingTerms" = $1::jsonb, "termsAgreedAt" = now(), "activationState" = $2 WHERE id = $3',
             [JSON.stringify(pendingTerms), 'pending_payment', vendor.id],
@@ -734,9 +812,9 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         },
       );
       expect([200, 201]).toContain(change.status);
-      expect(change.body.pendingTerms.kind).toBe('fee_change');
-      expect(change.body.pendingTerms.amountMonthly).toBe(240);
-      expect(change.body.pendingTerms.agreedAt).toBeFalsy();
+      expect(asRow(change.body).pendingTerms.kind).toBe('fee_change');
+      expect(asRow(change.body).pendingTerms.amountMonthly).toBe(240);
+      expect(asRow(change.body).pendingTerms.agreedAt).toBeFalsy();
       const notices = await bell(owner.token);
       expect(
         notices.filter(
@@ -771,7 +849,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
             owner.token,
             {},
           ),
-        async (db) => {
+        async (db: DbClient) => {
           await db.query(
             'UPDATE vendors SET "pendingTerms" = $1::jsonb, "activationState" = $2, "trialEndsAt" = $3, "trialDays" = 7 WHERE id = $4',
             [JSON.stringify(pendingTerms), 'trial', trialEndsAt, vendor.id],
@@ -779,10 +857,10 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         },
       );
       expect([200, 201]).toContain(agree.status);
-      expect(agree.body.activationState).toBe('trial');
-      expect(agree.body.trialEndsAt).toBe(trialEndsAt);
-      expect(agree.body.pendingTerms.kind).toBe('trial');
-      expect(agree.body.pendingTerms.agreedAt).toBeTruthy();
+      expect(asRow(agree.body).activationState).toBe('trial');
+      expect(asRow(agree.body).trialEndsAt).toBe(trialEndsAt);
+      expect(asRow(agree.body).pendingTerms.kind).toBe('trial');
+      expect(asRow(agree.body).pendingTerms.agreedAt).toBeTruthy();
       const notices = await bell(owner.token);
       expect(
         notices.filter((n) => n.titleAr === 'وافقت على الشروط'),
@@ -820,7 +898,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
             owner.token,
             {},
           ),
-        async (db) => {
+        async (db: DbClient) => {
           await db.query(
             'UPDATE vendors SET "pendingTerms" = $1::jsonb, "activationState" = $2, "termsAgreedAt" = NULL WHERE id = $3',
             [JSON.stringify(pendingTerms), 'active', vendor.id],
@@ -828,10 +906,10 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         },
       );
       expect([200, 201]).toContain(agree.status);
-      expect(agree.body.needsPayment).toBe(true);
-      expect(agree.body.pendingTerms.kind).toBe('fee_change');
-      expect(agree.body.pendingTerms.amountMonthly).toBe(260);
-      expect(agree.body.pendingTerms.agreedAt).toBeTruthy();
+      expect(Boolean(asRow(agree.body).needsPayment)).toBe(true);
+      expect(asRow(agree.body).pendingTerms.kind).toBe('fee_change');
+      expect(asRow(agree.body).pendingTerms.amountMonthly).toBe(260);
+      expect(asRow(agree.body).pendingTerms.agreedAt).toBeTruthy();
       const notices = await bell(owner.token);
       expect(
         notices.filter((n) => n.titleAr === 'وافقت على الرسوم الجديدة'),

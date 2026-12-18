@@ -18,6 +18,95 @@
 //  5. الشركة تشيل مندوبها فيرجع حرًا ويوصله إشعار؛ وحرّاس: صاحب
 //     نشاط تاني 403، نشاط مش نقل 400، خطف مندوب شركة تانية 409.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  affiliationLabel: string;
+  affiliationSource: string;
+  amount: number;
+  approveBody: ApiRow;
+  billable: boolean;
+  body: string;
+  booking: ApiRow;
+  cashHeldOwed: number;
+  code: string;
+  commission: ApiRow;
+  companies: ApiRow[];
+  company: ApiRow;
+  companyFees: number;
+  companyId: string;
+  courier: ApiRow;
+  courierId: string;
+  couriers: ApiRow[];
+  customer: ApiRow;
+  data: ApiRow;
+  deliveredCount: number;
+  deliveryCode: string;
+  deliveryCompany: ApiRow;
+  deliveryWork: ApiRow;
+  doctor: ApiRow;
+  dueFromUs: ApiRow;
+  dueToUs: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  fee: number;
+  feesEarned: number;
+  found: boolean;
+  freelance: ApiRow[];
+  freelanceFees: number;
+  gpsAcknowledged: boolean;
+  groupOrderIds: string[];
+  handoverPending: boolean;
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  length: number;
+  mirroredForUserId: string;
+  name: string | null;
+  nameAr: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  ownerUserId: string;
+  patient: ApiRow;
+  pendingInvitations: ApiRow[];
+  permissions: string[];
+  phone: string;
+  product: ApiRow;
+  revenueModel: unknown;
+  role: string;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  task: ApiRow;
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  totals: ApiRow;
+  type: string;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vendorId: string;
+  vendors: ApiRow[];
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -35,8 +124,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
@@ -46,7 +135,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function seedLogin(phone: string) {
   const r = await req('POST', '/auth/login', undefined, {
@@ -54,9 +143,9 @@ async function seedLogin(phone: string) {
     password: process.env.SEED_DEFAULT_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
-async function freshCustomer(name: string) {
+async function freshCustomer(name: string): Promise<ApiRow> {
   name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, {
@@ -70,13 +159,13 @@ async function freshCustomer(name: string) {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string };
+  return { id: r.body.id, phone, token: v.body.token } as ApiRow;
 }
 async function bellTypes(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  const rows = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
-  return rows as any[];
+  const rows = Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []);
+  return asRows(rows);
 }
 async function deliverOne(
   admin: string,
@@ -84,12 +173,14 @@ async function deliverOne(
   courierId: string,
 ) {
   const vendors = await req('GET', '/vendors', admin);
-  const vendor = (vendors.body as any[]).find((v) =>
-    String(v.nameAr).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) =>
+      String(v.nameAr).includes('الشيف'),
+    ),
   );
   const prods = await req('GET', `/vendors/${vendor.id}/products`, admin);
-  const product = (prods.body as any[]).find((p) =>
-    String(p.nameAr).includes('فراخ'),
+  const product = mustRow(
+    asRows(asRows(prods.body)).find((p) => String(p.nameAr).includes('فراخ')),
   );
   const customer = await freshCustomer('زبون اختبار فكرة اثنين توصيل');
   const vTok = await seedLogin('01000000001');
@@ -107,7 +198,9 @@ async function deliverOne(
   });
   expect([200, 201]).toContain(conf.status);
   const pool = await req('GET', '/deliveries/pool', admin);
-  const task = (pool.body as any[]).find((d) => d.orderId === order.body.id);
+  const task = mustRow(
+    asRows(asRows(pool.body)).find((d) => d.orderId === order.body.id),
+  );
   expect(task).toBeTruthy();
   const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
     courierId,
@@ -143,7 +236,7 @@ async function deliverOne(
   expect(del.body.handoverPending).toBe(true);
   expect(del.body.status).toBe('on_way');
   const mine = await req('GET', '/deliveries/my-orders', customer.token);
-  const myD = (mine.body as any[]).find((d) => d.id === task.id);
+  const myD = mustRow(asRows(asRows(mine.body)).find((d) => d.id === task.id));
   const conf2 = await req(
     'POST',
     `/deliveries/${task.id}/confirm-code`,
@@ -157,18 +250,18 @@ async function deliverOne(
 
 describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
   const tag = `i2${Date.now()}`;
-  let companyOwner: any;
-  let companyVendor: any;
-  let company: any;
-  let courierUser: any;
+  let companyOwner: ApiRow;
+  let companyVendor: ApiRow;
+  let company: ApiRow;
+  let courierUser: ApiRow;
   let courierId = '';
 
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     expect(cats['transport']).toBeTruthy();
   });
 
@@ -281,7 +374,7 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     expect(hit.body).toEqual({
       found: true,
       name: 'مندوب شركة اختبار فكرة اثنين',
-    });
+    } as ApiRow);
     // دعوة بصلاحيات جانب التاجر؛ أكواد المنصة مرفوضة عند الكتابة
     // (refunds.execute بقت قابلة للمنح لموظف النشاط 2026-12-15).
     const badPerm = await req(
@@ -318,7 +411,7 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       companyOwner.token,
     );
     expect(
-      (teamBefore.body as any[]).some((m) => m.userId === courierUser.id),
+      asRows(asRows(teamBefore.body)).some((m) => m.userId === courierUser.id),
     ).toBe(false);
     const viewBefore = await req(
       'GET',
@@ -331,7 +424,9 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     const bellInvite = await bellTypes(courierUser.token);
     expect(bellInvite.some((n) => n.type === 'team_invitation')).toBe(true);
     const mine = await req('GET', '/team-invitations/mine', courierUser.token);
-    expect((mine.body as any[]).some((i) => i.id === invitationId)).toBe(true);
+    expect(asRows(asRows(mine.body)).some((i) => i.id === invitationId)).toBe(
+      true,
+    );
     // غريب ما يردش على دعوة غيره.
     const stranger = await freshCustomer('غريب دعوة اختبار فكرة اثنين');
     const denied = await req(
@@ -366,7 +461,9 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       `/vendors/${companyVendor.id}/team`,
       companyOwner.token,
     );
-    const row = (team.body as any[]).find((m) => m.userId === courierUser.id);
+    const row = asRows(asRows(team.body)).find(
+      (m) => m.userId === courierUser.id,
+    );
     expect(row?.role).toBe('courier');
     expect(row?.permissions).toEqual(['orders.view']);
     // الشركة تضبط صلاحياته بكامل حريتها ضمن جانب التاجر.
@@ -447,7 +544,7 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     );
     const st = await req('GET', '/couriers/me/statement', courierUser.token);
     expect(st.status).toBe(200);
-    expect(st.body.courier.freelance).toBe(false);
+    expect(Boolean(st.body.courier.freelance)).toBe(false);
     expect(st.body.courier.affiliationLabel).toBe(`شركة توصيل فكرة٢ ${tag}`);
     expect(st.body.totals.deliveredCount).toBe(1);
     expect(st.body.totals.feesEarned).toBeCloseTo(fee, 2);
@@ -489,8 +586,10 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       companyOwner.token,
     );
     expect(companyReport.status).toBe(200);
-    const dwCompany = (companyReport.body.deliveryWork.companies as any[]).find(
-      (c) => c.companyId === company.id,
+    const dwCompany = mustRow(
+      companyReport.body.deliveryWork.companies.find(
+        (c) => c.companyId === company.id,
+      ),
     );
     expect(dwCompany).toBeTruthy();
     expect(dwCompany.totals.deliveredCount).toBe(1);
@@ -506,8 +605,8 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       companyOwner.token,
     );
     expect(vendorAccount.status).toBe(200);
-    const va = (vendorAccount.body.vendors as any[]).find(
-      (v) => v.vendorId === companyVendor.id,
+    const va = mustRow(
+      vendorAccount.body.vendors.find((v) => v.vendorId === companyVendor.id),
     );
     expect(va.deliveryWork.totals.feesEarned).toBeCloseTo(fee, 2);
     expect(va.deliveryWork.totals.cashHeldOwed).toBeCloseTo(
@@ -521,12 +620,10 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       companyOwner.token,
     );
     expect(receivables.status).toBe(200);
-    const cod = (
-      [
-        ...(receivables.body.dueToUs?.items ?? []),
-        ...(receivables.body.dueFromUs?.items ?? []),
-      ] as any[]
-    ).filter((i) => i.kind === 'delivery_company');
+    const cod = asRows([
+      ...(receivables.body.dueToUs?.items ?? []),
+      ...(receivables.body.dueFromUs?.items ?? []),
+    ]).filter((i) => i.kind === 'delivery_company');
     expect(
       cod.some((i) => Math.abs(Number(i.amount) - Number(order.total)) < 0.01),
     ).toBe(true);
@@ -558,7 +655,7 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     const { fee, order } = await deliverOne(admin, free.token, join.body.id);
     const st = await req('GET', '/couriers/me/statement', free.token);
     expect(st.status).toBe(200);
-    expect(st.body.courier.freelance).toBe(true);
+    expect(Boolean(st.body.courier.freelance)).toBe(true);
     expect(st.body.courier.affiliationLabel).toBe('حر');
     expect(st.body.totals.deliveredCount).toBe(1);
     expect(st.body.totals.feesEarned).toBeCloseTo(fee, 2);
@@ -572,8 +669,8 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     );
     expect(billing.status).toBe(200);
     expect(billing.body.billable).toBe(true);
-    const orderLines = billing.body.commission?.orders ?? [];
-    expect(orderLines.some((l: any) => l.courierId === join.body.id)).toBe(
+    const orderLines = asRows(billing.body.commission?.orders);
+    expect(orderLines.some((l: ApiRow) => l.courierId === join.body.id)).toBe(
       false,
     );
     // تقرير المالك: الحر في قسمه المنفصل بأرقام كشفه، وشغل الشركة
@@ -581,14 +678,14 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     const ownerReport = await req('GET', '/finance/report', admin);
     expect(ownerReport.status).toBe(200);
     const dw = ownerReport.body.deliveryWork;
-    const freeRow = (dw.freelance as any[]).find(
-      (r) => r.courierId === join.body.id,
+    const freeRow = mustRow(
+      dw.freelance.find((r) => r.courierId === join.body.id),
     );
     expect(freeRow).toBeTruthy();
     expect(freeRow.feesEarned).toBeCloseTo(fee, 2);
     expect(freeRow.cashHeldOwed).toBeCloseTo(Number(order.total), 2);
-    const compRow = (dw.companies as any[]).find(
-      (c) => c.companyId === company.id,
+    const compRow = mustRow(
+      dw.companies.find((c) => c.companyId === company.id),
     );
     expect(compRow.totals.deliveredCount).toBe(1);
     expect(dw.totals.feesEarned).toBeCloseTo(
@@ -694,12 +791,12 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
       companyOwner.token,
     );
     expect(
-      (team.body as any[]).some(
+      asRows(asRows(team.body)).some(
         (m) => m.userId === courierUser.id && m.role === 'courier',
       ),
     ).toBe(false);
     const st = await req('GET', '/couriers/me/statement', courierUser.token);
-    expect(st.body.courier.freelance).toBe(true);
+    expect(Boolean(st.body.courier.freelance)).toBe(true);
     expect(st.body.totals.deliveredCount).toBe(1);
     // إزالة تانية: مش تابع لها خلاص.
     const again = await req(

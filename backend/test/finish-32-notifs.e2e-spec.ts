@@ -1,3 +1,74 @@
+import * as crypto from 'crypto';
+
+type ApiRow = {
+  [key: string]: unknown;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  bodyAr: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  couriers: ApiRow[];
+  created: boolean;
+  customer: ApiRow;
+  customerName: string;
+  customerPhone: string;
+  data: ApiRow;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  handoverPending: boolean;
+  id: string;
+  length: number;
+  method: string;
+  name: string;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptNumber: string;
+  senderName: string;
+  slug: string;
+  stars: number;
+  status: string;
+  storageFailedPaths: string[];
+  subscribed: boolean;
+  teamMemberships: ApiRow[];
+  tempPassword: string;
+  titleAr: string;
+  token: string;
+  totalPrice: number;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 // F32 — notifications matrix (2026-12-08, branch fix-f32-notifs).
 //
 // Proves every notification the F32 matrix slice added actually fires
@@ -41,12 +112,12 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -59,7 +130,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -73,7 +144,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001');
 const customerToken = () => seedLogin('01000000003');
@@ -86,15 +157,15 @@ const homeServiceToken = () => seedLogin('01000000011');
 async function seededHomeService() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('أبو يوسف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('أبو يوسف')),
   );
   expect(vendor).toBeTruthy();
   return { vendor };
 }
 
 let phoneSeq = 0;
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -111,11 +182,11 @@ async function freshCustomer() {
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return {
-    id: body.id as string,
+    id: body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: 'F ثلاثة اثنان test user عام',
-  };
+  } as ApiRow;
 }
 // Register but do NOT verify: the account stays pending (for the
 // manual-activation notice test).
@@ -128,21 +199,23 @@ async function pendingCustomer() {
   });
   expect(status).toBe(201);
   expect(body.id).toBeTruthy();
-  return { id: body.id as string, phone };
+  return { id: body.id, phone };
 }
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = mustRow(
+    asRows(asRows(prods.body)).find((p) => p.nameAr.includes('فراخ')),
+  );
   expect(product).toBeTruthy();
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 async function makeOrder(
   token: string,
@@ -161,29 +234,11 @@ async function makeOrder(
   expect(body.id).toBeTruthy();
   return body;
 }
-async function makePaidOrder(
-  customer: string,
-  vTok: string,
-  vendorId: string,
-  productId: string,
-) {
-  const order = await makeOrder(customer, vendorId, productId, 'instapay');
-  const rn = `NF32-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-  const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
-    method: 'instapay',
-    receiptNumber: rn,
-    amount: Number(order.onlinePayableTotal),
-  });
-  expect([200, 201]).toContain(sub.status);
-  const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
-  expect([200, 201]).toContain(conf.status);
-  expect(conf.body.paymentStatus).toBe('paid');
-  return conf.body;
-}
+
 async function makeFieldBooking(customer: string) {
   const resources = await get('/resources?type=field');
   expect(resources.status).toBe(200);
-  const field = (resources.body as any[])[0];
+  const field = asRows(asRows(resources.body))[0];
   expect(field).toBeTruthy();
   const days = 100 + Math.floor(Math.random() * 50);
   const date = new Date(Date.now() + days * 86400000)
@@ -213,15 +268,17 @@ async function makeFieldBooking(customer: string) {
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return asRows(r.body);
 }
-function findNote(rows: any[], key: string, id: string, titleAr: string) {
+function findNote(rows: ApiRow[], key: string, id: string, titleAr: string) {
   return rows.find((n) => n.data?.[key] === id && n.titleAr === titleAr);
 }
 async function poolTaskForOrder(admin: string, orderId: string) {
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const task = (pool.body as any[]).find((d) => d.orderId === orderId);
+  const task = mustRow(
+    asRows(asRows(pool.body)).find((d) => d.orderId === orderId),
+  );
   expect(task).toBeTruthy();
   return task;
 }
@@ -233,11 +290,13 @@ async function assignAndAccept(
 ) {
   const couriers = await req('GET', '/couriers', admin);
   expect(couriers.status).toBe(200);
-  const rows = (couriers.body as any[]).length
-    ? (couriers.body as any[])
-    : ((couriers.body as any).couriers ?? []);
-  const cRow = rows.find(
-    (c: any) => c.phone === '01000000004' && c.status === 'approved',
+  const rows = asRows(couriers.body).length
+    ? asRows(couriers.body)
+    : (couriers.body.couriers ?? []);
+  const cRow = mustRow(
+    asRows(rows).find(
+      (c: ApiRow) => c.phone === '01000000004' && c.status === 'approved',
+    ),
   );
   expect(cRow).toBeTruthy();
   const asg = await req('POST', `/deliveries/${taskId}/assign`, vTok, {
@@ -268,11 +327,13 @@ describe('F32 — notifications matrix', () => {
     const task = await poolTaskForOrder(admin, order.id);
     // The seed courier (approved + available + complete profile) gets
     // a named new-task notice carrying the delivery id.
-    const note = findNote(
-      await bell(courier),
-      'deliveryId',
-      task.id,
-      'مهمة توصيل جديدة متاحة',
+    const note = mustRow(
+      findNote(
+        await bell(courier),
+        'deliveryId',
+        task.id,
+        'مهمة توصيل جديدة متاحة',
+      ),
     );
     expect(note).toBeTruthy();
     expect(note.data.orderId).toBe(order.id);
@@ -304,11 +365,13 @@ describe('F32 — notifications matrix', () => {
       status: 'picked_up',
     });
     expect([200, 201]).toContain(pk.status);
-    const cPick = findNote(
-      await bell(customer),
-      'orderId',
-      order.id,
-      'استلم مسؤول التوصيل طلبك',
+    const cPick = mustRow(
+      findNote(
+        await bell(customer),
+        'orderId',
+        order.id,
+        'استلم مسؤول التوصيل طلبك',
+      ),
     );
     expect(cPick).toBeTruthy();
     expect(cPick.data.senderName).toBeTruthy();
@@ -352,7 +415,9 @@ describe('F32 — notifications matrix', () => {
     // غير بتأكيد العميل بكوده (OTP)، وإلا (o) يلاقيه مشغول 400.
     expect(dv.body.handoverPending).toBe(true);
     const mine = await req('GET', '/deliveries/my-orders', customer);
-    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    const myD = mustRow(
+      asRows(asRows(mine.body)).find((d) => d.id === task.id),
+    );
     expect(myD?.deliveryCodeSet).toBe(true);
     const conf = await req(
       'POST',
@@ -387,11 +452,13 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(cx.status);
     expect(cx.body.status).toBe('cancelled');
-    const note = findNote(
-      await bell(courier),
-      'deliveryId',
-      task.id,
-      'أُلغيت مهمة توصيل مسندة إليك',
+    const note = mustRow(
+      findNote(
+        await bell(courier),
+        'deliveryId',
+        task.id,
+        'أُلغيت مهمة توصيل مسندة إليك',
+      ),
     );
     expect(note).toBeTruthy();
     expect(note.data.senderName).toBe('مالك المنصة');
@@ -418,11 +485,13 @@ describe('F32 — notifications matrix', () => {
       status: 'accepted',
     });
     expect([200, 201]).toContain(acc.status);
-    const aNote = findNote(
-      await bell(fresh.token),
-      'applicationId',
-      app.body.id,
-      'تم قبول طلب توظيفك',
+    const aNote = mustRow(
+      findNote(
+        await bell(fresh.token),
+        'applicationId',
+        app.body.id,
+        'تم قبول طلب توظيفك',
+      ),
     );
     expect(aNote).toBeTruthy();
     expect(aNote.data.senderName).toBe(vendor.nameAr);
@@ -471,11 +540,13 @@ describe('F32 — notifications matrix', () => {
       status: 'accepted',
     });
     expect([200, 201]).toContain(acc.status);
-    const aNote = findNote(
-      await bell(fresh.token),
-      'requestId',
-      sr.body.id,
-      'قبل صاحب النشاط طلب الخدمة',
+    const aNote = mustRow(
+      findNote(
+        await bell(fresh.token),
+        'requestId',
+        sr.body.id,
+        'قبل صاحب النشاط طلب الخدمة',
+      ),
     );
     expect(aNote).toBeTruthy();
     expect(aNote.data.senderName).toBe(vendor.nameAr);
@@ -530,7 +601,7 @@ describe('F32 — notifications matrix', () => {
     const customer = await customerToken();
     const vTok = await vendorToken();
     // A completed transaction first (review gate): order + deliver it.
-    const admin = await ownerToken();
+    await ownerToken();
     const order = await makeOrder(
       customer,
       vendor.id,
@@ -552,11 +623,8 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(rv.status);
     expect(rv.body.created).toBe(true);
-    const note = findNote(
-      await bell(vTok),
-      'vendorId',
-      vendor.id,
-      'تقييم جديد لنشاطك',
+    const note = mustRow(
+      findNote(await bell(vTok), 'vendorId', vendor.id, 'تقييم جديد لنشاطك'),
     );
     expect(note).toBeTruthy();
     expect(note.data.stars).toBe(5);
@@ -577,11 +645,8 @@ describe('F32 — notifications matrix', () => {
       amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const vNote = findNote(
-      await bell(vTok),
-      'orderId',
-      order.id,
-      'إيصال دفع جديد لطلب',
+    const vNote = mustRow(
+      findNote(await bell(vTok), 'orderId', order.id, 'إيصال دفع جديد لطلب'),
     );
     expect(vNote).toBeTruthy();
     expect(Number(vNote.data.amount)).toBe(Number(order.onlinePayableTotal));
@@ -610,11 +675,13 @@ describe('F32 — notifications matrix', () => {
     );
     expect([200, 201]).toContain(bsub.status);
     const fieldTok = await fieldOwnerToken();
-    const bvNote = findNote(
-      await bell(fieldTok),
-      'bookingId',
-      booking.id,
-      'إيصال دفع جديد لحجز',
+    const bvNote = mustRow(
+      findNote(
+        await bell(fieldTok),
+        'bookingId',
+        booking.id,
+        'إيصال دفع جديد لحجز',
+      ),
     );
     expect(bvNote).toBeTruthy();
     expect(Number(bvNote.data.amount)).toBe(Number(booking.totalPrice));
@@ -645,11 +712,13 @@ describe('F32 — notifications matrix', () => {
     expect([200, 201]).toContain(rep.status);
     expect(rep.body.id).toBeTruthy();
     // The owner hears the new report (already the case) — with the reporter named.
-    const aNote = findNote(
-      await bell(admin),
-      'reportId',
-      rep.body.id,
-      'بلاغ جديد بانتظار مراجعتك',
+    const aNote = mustRow(
+      findNote(
+        await bell(admin),
+        'reportId',
+        rep.body.id,
+        'بلاغ جديد بانتظار مراجعتك',
+      ),
     );
     expect(aNote).toBeTruthy();
     expect(aNote.data.senderName).toBeTruthy();
@@ -658,11 +727,13 @@ describe('F32 — notifications matrix', () => {
       note: 'F32 لا يستدعي إجراء',
     });
     expect([200, 201]).toContain(act.status);
-    const note = findNote(
-      await bell(fresh.token),
-      'reportId',
-      rep.body.id,
-      'تمت مراجعة بلاغك',
+    const note = mustRow(
+      findNote(
+        await bell(fresh.token),
+        'reportId',
+        rep.body.id,
+        'تمت مراجعة بلاغك',
+      ),
     );
     expect(note).toBeTruthy();
     expect(note.data.senderName).toBe('مالك المنصة');
@@ -698,8 +769,10 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(chg.status);
     expect(chg.body.token).toBeTruthy();
-    const rNote = (await bell(chg.body.token as string)).find(
-      (n) => n.titleAr === 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+    const rNote = mustRow(
+      (await bell(chg.body.token)).find(
+        (n) => n.titleAr === 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      ),
     );
     expect(rNote).toBeTruthy();
     expect(rNote.data.senderName).toBe('مالك المنصة');
@@ -713,8 +786,10 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(login.status);
     expect(login.body.token).toBeTruthy();
-    const aNote = (await bell(login.body.token as string)).find(
-      (n) => n.titleAr === 'تم تفعيل حسابك',
+    const aNote = mustRow(
+      (await bell(login.body.token)).find(
+        (n) => n.titleAr === 'تم تفعيل حسابك',
+      ),
     );
     expect(aNote).toBeTruthy();
     expect(aNote.data.senderName).toBe('مالك المنصة');
@@ -749,7 +824,9 @@ describe('F32 — notifications matrix', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendor.id}/team`, vTok);
-    const row = (team.body as any[]).find((m: any) => m.userId === fresh.id);
+    const row = mustRow(
+      asRows(asRows(team.body)).find((m: ApiRow) => m.userId === fresh.id),
+    );
     expect(row).toBeTruthy();
     // R4-D407: لا نسخة مرآة للمدعو الفاعل عند قبول دعوته؛
     // صاحب النشاط هو من يأخذ إشعار القبول.
@@ -785,7 +862,6 @@ describe('F32 — notifications matrix', () => {
 
   it('(w) web push: SSRF endpoints rejected, real push-service shape accepted', async () => {
     if (!process.env.VAPID_PUBLIC_KEY) {
-      // eslint-disable-next-line no-console
       console.log('SKIP (w): VAPID_PUBLIC_KEY not set — run via run-f32.sh');
       return;
     }
@@ -795,7 +871,7 @@ describe('F32 — notifications matrix', () => {
     // المستخدم). تسليم الحمولة متغطي باختبارات الوحدة بمُرسل
     // وهمي؛ هنا بنثبّت على HTTP: الداخلي 400، وشكل FCM الحقيقي
     // بيتقبل اشتراكه.
-    const crypto = require('crypto') as typeof import('crypto');
+
     const ecdh = crypto.createECDH('prime256v1');
     ecdh.generateKeys();
     const p256dh = ecdh.getPublicKey().toString('base64url');

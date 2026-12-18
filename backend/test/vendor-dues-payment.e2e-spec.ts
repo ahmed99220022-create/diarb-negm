@@ -9,12 +9,87 @@
 // (push + صف جرس).
 // E2E over HTTP, harness from revenue-followup-2.e2e-spec.ts.
 import * as http from 'http';
+type ApiRow = {
+  [key: string]: unknown;
+  error: string;
+  accountBalance: number;
+  amount: number;
+  approveBody: ApiRow;
+  bankAccount: string;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commissionPaid: number;
+  company: ApiRow;
+  configured: boolean;
+  courier: ApiRow;
+  customer: ApiRow;
+  data: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  instapay: string;
+  length: number;
+  name: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  owed: number;
+  owedAmount: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptPhotoHash: unknown;
+  revenueModel: string;
+  skipped: boolean;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  subscribers: ApiRow[];
+  subscriptionPaid: number;
+  subscriptionReceiptId: string;
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  type: string;
+  url: string;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorId: string;
+  vendorIds: string[];
+  vendors: ApiRow[];
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+  writeHead: unknown;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -32,7 +107,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -46,11 +121,11 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
-async function freshUser() {
+async function freshUser(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -66,7 +141,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token } as ApiRow;
 }
 
 async function login(phone: string): Promise<string> {
@@ -76,7 +151,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -84,7 +159,7 @@ const uniqName = (base: string) => `${base} VDUE ${Date.now()}-${nameSeq++}`;
 
 describe('Vendor dues payment — owner wallet + vendor account + receipt photo + notifications', () => {
   let admin: string;
-  let restCat: any;
+  let restCat: ApiRow;
   let customer: { token: string };
   let photoServer: http.Server;
   let photoA: string;
@@ -94,7 +169,9 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = mustRow(
+      asRows(asRows(cats.body)).find((c) => c.slug === 'restaurants'),
+    );
     expect(restCat).toBeTruthy();
     customer = await freshUser();
     // خادم صور محلي صغير لصور الإيصالات (بايتان مختلفتان تمامًا).
@@ -115,7 +192,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     await new Promise<void>((resolve) =>
       photoServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    const port = (photoServer.address() as any).port;
+    const port = (photoServer.address() as { port: number }).port;
     photoA = `http://127.0.0.1:${port}/a.png`;
     photoB = `http://127.0.0.1:${port}/b.png`;
   });
@@ -125,7 +202,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   });
 
   async function makePendingVendor(
-    owner: any,
+    owner: ApiRow,
     categoryId: string,
     nameAr: string,
   ) {
@@ -142,7 +219,11 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     return body;
   }
 
-  async function approveVendor(vendorId: string, ownerId: string, body: any) {
+  async function approveVendor(
+    vendorId: string,
+    ownerId: string,
+    body: Partial<ApiRow>,
+  ) {
     return req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId,
       ...body,
@@ -204,7 +285,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
   // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
-  async function payOrder(order: any, vendorOwnerToken: string) {
+  async function payOrder(order: ApiRow, vendorOwnerToken: string) {
     const sub = await req(
       'POST',
       `/orders/${order.id}/receipt`,
@@ -238,8 +319,8 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   async function subscriptionOwed(vendorId: string) {
     const d = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect(d.status).toBe(200);
-    const row = (d.body.subscribers as any[]).find(
-      (r) => r.vendorId === vendorId,
+    const row = mustRow(
+      d.body.subscribers.find((r) => r.vendorId === vendorId),
     );
     expect(row).toBeTruthy();
     return Number(row.owedAmount ?? 0);
@@ -248,7 +329,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   async function wallet() {
     const d = await req('GET', '/subscriptions/owner-wallet', admin);
     expect(d.status).toBe(200);
-    return d.body as any;
+    return d.body;
   }
 
   async function account(token: string, vendorId: string) {
@@ -260,7 +341,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body.vendors)).toBe(true);
     expect(d.body.vendors).toHaveLength(1);
-    return d.body.vendors[0] as any;
+    return d.body.vendors[0];
   }
 
   async function vendorReceipts(token: string, vendorId: string) {
@@ -271,17 +352,17 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     );
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body)).toBe(true);
-    return d.body as any[];
+    return asRows(d.body);
   }
 
   async function bells(token: string) {
     const d = await req('GET', '/notifications?limit=100', token);
     expect(d.status).toBe(200);
     expect(Array.isArray(d.body)).toBe(true);
-    return d.body as any[];
+    return asRows(d.body);
   }
 
-  async function makeSubscriptionVendor() {
+  async function makeSubscriptionVendor(): Promise<ApiRow> {
     const owner = await freshUser();
     const pending = await makePendingVendor(
       owner,
@@ -296,10 +377,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('subscription');
     const ownerTok = await login(owner.phone);
-    return { id: pending.id, owner, ownerToken: ownerTok };
+    return { id: pending.id, owner, ownerToken: ownerTok } as ApiRow;
   }
 
-  async function makeCommissionVendor(price: number) {
+  async function makeCommissionVendor(price: number): Promise<ApiRow> {
     const owner = await freshUser();
     const pending = await makePendingVendor(
       owner,
@@ -327,7 +408,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     await payOrder(order, ownerTok);
     const owed = await commissionOwed(pending.id);
     expect(owed).toBeGreaterThan(0);
-    return { id: pending.id, owner, ownerToken: ownerTok, owed };
+    return { id: pending.id, owner, ownerToken: ownerTok, owed } as ApiRow;
   }
 
   it('طرق دفع المالك ظاهرة للتاجر (بنك + إنستاباي + محفظة)', async () => {
@@ -364,7 +445,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(Number(accBefore.accountBalance)).toBeCloseTo(0, 2);
     const wBefore = await wallet();
     const collectedBefore = Number(
-      wBefore.collected?.subscriptionLifetime ?? 0,
+      asRow(wBefore.collected)?.subscriptionLifetime ?? 0,
     );
     // الإرسال: إيصال كاش 500.
     const submitted = await req(
@@ -378,7 +459,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     );
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.status).toBe('pending');
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     // المحفظة: البند معلّق بالمبلغ كاملًا…
     const wPending = await wallet();
     expect(Number(wPending.pendingTotal)).toBeCloseTo(
@@ -386,7 +467,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       2,
     );
     expect(
-      (wPending.pending as any[]).some(
+      asRows(asRows(wPending.pending)).some(
         (r) => r.id === receiptId && Number(r.amount) === 500,
       ),
     ).toBe(true);
@@ -409,7 +490,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       ownerBells.some(
         (n) =>
           n.type === 'subscription' &&
-          (n.data as any)?.subscriptionReceiptId === receiptId,
+          n.data?.subscriptionReceiptId === receiptId,
       ),
     ).toBe(true);
     // التأكيد: المحفظة تتصفّر من البند، والمحصّل يزيد، وحساب التاجر يُخصم.
@@ -426,10 +507,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       Number(wBefore.pendingTotal),
       2,
     );
-    expect((wAfter.pending as any[]).some((r) => r.id === receiptId)).toBe(
+    expect(asRows(asRows(wAfter.pending)).some((r) => r.id === receiptId)).toBe(
       false,
     );
-    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(
+    expect(Number(asRow(wAfter.collected)?.subscriptionLifetime)).toBeCloseTo(
       collectedBefore + 500,
       2,
     );
@@ -446,7 +527,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       vendorBells.some(
         (n) =>
           n.type === 'subscription' &&
-          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          n.data?.subscriptionReceiptId === receiptId &&
           String(n.titleAr ?? '').includes('تم تسجيل دفعة اشتراكك'),
       ),
     ).toBe(true);
@@ -460,7 +541,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const v = await makeSubscriptionVendor();
     const wBefore = await wallet();
     const collectedBefore = Number(
-      wBefore.collected?.subscriptionLifetime ?? 0,
+      asRow(wBefore.collected)?.subscriptionLifetime ?? 0,
     );
     const submitted = await req(
       'POST',
@@ -472,7 +553,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       },
     );
     expect([200, 201]).toContain(submitted.status);
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     const wPending = await wallet();
     expect(Number(wPending.pendingTotal)).toBeCloseTo(
       Number(wBefore.pendingTotal) + 500,
@@ -492,7 +573,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       Number(wBefore.pendingTotal),
       2,
     );
-    expect(Number(wAfter.collected?.subscriptionLifetime)).toBeCloseTo(
+    expect(Number(asRow(wAfter.collected)?.subscriptionLifetime)).toBeCloseTo(
       collectedBefore,
       2,
     );
@@ -505,7 +586,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(
       vendorBells.some(
         (n) =>
-          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          n.data?.subscriptionReceiptId === receiptId &&
           String(n.titleAr ?? '').includes('لم يُعتمد'),
       ),
     ).toBe(true);
@@ -556,9 +637,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       },
     );
     expect(dup.status).toBe(409);
-    expect(String((dup.body as any)?.error ?? '')).toBe(
-      'DUPLICATE_RECEIPT_NUMBER',
-    );
+    expect(String(dup.body?.error ?? '')).toBe('DUPLICATE_RECEIPT_NUMBER');
     // تنظيف: تأكيد إيصال التاجر الأول.
     const confirmed = await req(
       'POST',
@@ -599,9 +678,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       },
     );
     expect(dup.status).toBe(409);
-    expect(String((dup.body as any)?.error ?? '')).toBe(
-      'DUPLICATE_RECEIPT_PHOTO',
-    );
+    expect(String(dup.body?.error ?? '')).toBe('DUPLICATE_RECEIPT_PHOTO');
     // C: صورة مختلفة — تقبل.
     const third = await req(
       'POST',
@@ -641,7 +718,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       },
     );
     expect([200, 201]).toContain(submitted.status);
-    const receiptId = submitted.body.id as string;
+    const receiptId = submitted.body.id;
     // قبل التأكيد: العمولة المدفوعة صفر.
     const accPending = await account(v.ownerToken, v.id);
     expect(Number(accPending.commissionPaid)).toBe(0);
@@ -664,7 +741,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       vendorBells.some(
         (n) =>
           n.type === 'commission' &&
-          (n.data as any)?.subscriptionReceiptId === receiptId &&
+          n.data?.subscriptionReceiptId === receiptId &&
           String(n.titleAr ?? '').includes('تم تأكيد إيصال عمولتك'),
       ),
     ).toBe(true);
@@ -682,16 +759,15 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(
       vendorBells.some(
         (n) =>
-          n.type === 'subscription_due_reminder' &&
-          (n.data as any)?.vendorId === v.id,
+          n.type === 'subscription_due_reminder' && n.data?.vendorId === v.id,
       ),
     ).toBe(true);
     const ownerBells = await bells(admin);
-    const digest = ownerBells.find(
-      (n) => n.type === 'subscription_overdue_digest',
+    const digest = mustRow(
+      ownerBells.find((n) => n.type === 'subscription_overdue_digest'),
     );
     expect(digest).toBeTruthy();
-    expect((digest.data as any)?.vendorIds).toContain(v.id);
+    expect(digest.data?.vendorIds).toContain(v.id);
   });
 
   it('إيصالات التاجر: التاجر يرى إيصالاته فقط، وتاجر آخر 403، ومحفظة المالك 403 لغير المالك', async () => {

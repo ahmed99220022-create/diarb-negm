@@ -5,6 +5,62 @@
 // ودفع المستحقات وصلاحيات العميل والمالك يفضلوا شغالين. E2E HTTP.
 
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  activityFrozen: unknown;
+  amountDueOnline: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  companyId: string;
+  courier: ApiRow;
+  customer: ApiRow;
+  depositAmount: number;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  message: string;
+  name: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  phone: string;
+  product: ApiRow;
+  request: ApiRow;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  totalPrice: number;
+  user: ApiRow;
+  userId: string;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -22,12 +78,12 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
 let phoneSeq = 0;
-async function freshUser(fullName = 'FGATE test user عام') {
+async function freshUser(fullName = 'FGATE test user عام'): Promise<ApiRow> {
   fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
@@ -42,11 +98,11 @@ async function freshUser(fullName = 'FGATE test user عام') {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: body.id as string,
+    id: body.id,
     phone,
     name: fullName,
-    token: v.body.token as string,
-  };
+    token: v.body.token,
+  } as ApiRow;
 }
 async function login(phone: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
@@ -54,7 +110,7 @@ async function login(phone: string): Promise<string> {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 let nameSeq = 0;
 const uniqName = (base: string) => `${base} FGATE ${Date.now()}-${nameSeq++}`;
@@ -65,8 +121,8 @@ const datePlus = (n: number) => {
 
 describe('Freeze gate — activity read-only (2026-12-11)', () => {
   let admin: string;
-  let cats: Record<string, string> = {};
-  let customer: any;
+  const cats: Record<string, string> = {};
+  let customer: ApiRow;
 
   beforeAll(async () => {
     const ownerPassword = process.env.OWNER_PASSWORD;
@@ -79,11 +135,14 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     admin = body.token;
     const catsRes = await req('GET', '/categories', admin);
     expect(catsRes.status).toBe(200);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     customer = await freshUser('عميل بوابة تجميد اختبار');
   });
 
-  async function makeVendor(slug: string, opts: { pay?: boolean } = {}) {
+  async function makeVendor(
+    slug: string,
+    opts: { pay?: boolean } = {},
+  ): Promise<ApiRow> {
     const owner = await freshUser(`صاحب نشاط تجميد ${slug}`);
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: uniqName(`نشاط تجميد ${slug}`),
@@ -119,7 +178,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
       );
       expect(pay.status).toBe(200);
     }
-    return { id: join.body.id as string, owner, ownerToken, slug };
+    return { id: join.body.id, owner, ownerToken, slug } as ApiRow;
   }
 
   const freeze = async (vendorId: string, frozen = true) => {
@@ -132,13 +191,13 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     expect([200, 201]).toContain(r.status);
     expect(r.body.activityFrozen).toBe(frozen);
   };
-  const expectFrozen = (r: { status: number; body: any }) => {
+  const expectFrozen = (r: { status: number; body: ApiRow }) => {
     expect(r.status).toBe(400);
     expect(String(r.body.message ?? '')).toContain('مجمّد');
   };
 
   async function makeProduct(
-    v: any,
+    v: ApiRow,
     price = 100,
     kind?: string,
     name?: string,
@@ -155,7 +214,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     return p.body;
   }
 
-  async function orderWithReceipt(v: any, productId: string) {
+  async function orderWithReceipt(v: ApiRow, productId: string) {
     const order = await req('POST', '/orders', customer.token, {
       vendorId: v.id,
       items: [{ productId, quantity: 1 }],
@@ -203,8 +262,8 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const teamList = await req('GET', `/vendors/${v.id}/team`, v.ownerToken);
-    const member = (teamList.body as any[]).find(
-      (m) => m.userId === teamUser.id,
+    const member = mustRow(
+      asRows(asRows(teamList.body)).find((m) => m.userId === teamUser.id),
     );
     expect(member).toBeTruthy();
     const pendingUser = await freshUser('مدعو معلق بوابة تجميد');
@@ -405,7 +464,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     );
     expectFrozen(
       await req('POST', `/orders/${order.id}/exchange`, v.ownerToken, {
-        itemId: order.items?.[0]?.id ?? product.id,
+        itemId: asRows(order.items)?.[0]?.id ?? product.id,
         size: 'L',
       }),
     );
@@ -439,8 +498,8 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     expect([200, 201]).toContain(cf.status);
     const deliveries = await req('GET', '/deliveries/vendor', v.ownerToken);
     expect(deliveries.status).toBe(200);
-    const delivery = (deliveries.body as any[]).find(
-      (d) => d.orderId === order.id,
+    const delivery = mustRow(
+      asRows(asRows(deliveries.body)).find((d) => d.orderId === order.id),
     );
     expect(delivery).toBeTruthy();
     // مندوب معتمد للإسناد.

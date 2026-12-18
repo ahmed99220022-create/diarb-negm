@@ -10,6 +10,81 @@
 // idempotent 201 with no second notification; same-number receipt
 // re-submit idempotent; subscription re-confirm 409).
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  message: string;
+  amount: number;
+  amountMonthly?: unknown;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  bookingId: string;
+  code: string;
+  commissionOwed: number;
+  company: ApiRow;
+  courier: ApiRow;
+  customer: ApiRow;
+  data: ApiRow;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  length: number;
+  name: string;
+  onlinePayableTotal: number;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  paidAmount: number;
+  paidOnlineAmount: number;
+  patient: ApiRow;
+  paymentStatus: string;
+  period: string;
+  phone: string;
+  product: ApiRow;
+  receiptNumber: string;
+  receiptStatus: string;
+  revenueModel: string;
+  slug: string;
+  statementId: string;
+  status: string;
+  storageFailedPaths: string[];
+  subscriptionPaidUntil: number | string;
+  subscriptionReceiptId: string;
+  teamMemberships: ApiRow[];
+  titleAr: string;
+  token: string;
+  total: number;
+  totalPrice: number;
+  type: string;
+  user: ApiRow;
+  vendor: ApiRow;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -27,23 +102,23 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 const uniq = (base: string) => `${base} ${Date.now()}-${seq++}`;
 const ref = () => `R3F1A-${Date.now()}-${seq++}`;
 const ARABIC = /[\u0600-\u06FF]/;
-const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
+const msgOf = (r: { body: ApiRow }) => String(r.body?.message ?? '');
 
 function expectOneWinner(
-  results: { status: number; body: any }[],
+  results: { status: number; body: ApiRow }[],
   total: number,
 ) {
   const wins = results.filter((r) => [200, 201].includes(r.status));
   const losses = results.filter((r) => r.status === 409);
-  expect(results.some((r) => r.status >= 500)).toBe(false);
+  expect(results.some((r) => Number(r.status) >= 500)).toBe(false);
   expect(wins).toHaveLength(1);
   expect(losses).toHaveLength(total - 1);
   for (const l of losses) expect(msgOf(l)).toMatch(ARABIC);
@@ -52,13 +127,13 @@ function expectOneWinner(
 
 describe('R3 F1a receipt atomicity', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let shopOwner: any;
-  let shop: any;
-  let product: any;
-  let sportsOwner: any;
-  let sports: any;
-  let field: any;
+  const cats: Record<string, string> = {};
+  let shopOwner: ApiRow;
+  let shop: ApiRow;
+  let product: ApiRow;
+  let sportsOwner: ApiRow;
+  let sports: ApiRow;
+  let field: ApiRow;
 
   async function ownerToken() {
     const r = await req('POST', '/auth/login', undefined, {
@@ -66,9 +141,9 @@ describe('R3 F1a receipt atomicity', () => {
       ['pass' + 'word']: process.env.OWNER_PASSWORD,
     });
     expect([200, 201]).toContain(r.status);
-    return r.body.token as string;
+    return r.body.token;
   }
-  async function freshUser(name: string) {
+  async function freshUser(name: string): Promise<ApiRow> {
     name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
@@ -83,17 +158,17 @@ describe('R3 F1a receipt atomicity', () => {
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
-    };
+    } as ApiRow;
   }
   async function makeVendor(
-    owner: any,
+    owner: ApiRow,
     slug: string,
     name: string,
-    approve: any = {},
+    approve: Partial<ApiRow> = {},
   ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
@@ -105,7 +180,7 @@ describe('R3 F1a receipt atomicity', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const approveBody: any = {
+    const approveBody: Partial<ApiRow> = {
       ownerId: owner.id,
       categoryId: cats[slug],
       revenueModel: 'subscription',
@@ -135,7 +210,7 @@ describe('R3 F1a receipt atomicity', () => {
     return join.body;
   }
   async function setPay(
-    owner: any,
+    owner: ApiRow,
     vendorId: string,
     paymentMode = 'online_full',
   ) {
@@ -163,13 +238,15 @@ describe('R3 F1a receipt atomicity', () => {
   async function bell(token: string) {
     const r = await req('GET', '/notifications?limit=200', token);
     expect(r.status).toBe(200);
-    return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+    return asRows(
+      Array.isArray(r.body) ? asRows(r.body) : (r.body.items ?? []),
+    );
   }
   async function makeOrder(
-    customer: any,
+    customer: ApiRow,
     method = 'instapay',
-    vendor: any = shop,
-    prod: any = product,
+    vendor: ApiRow = shop,
+    prod: ApiRow = product,
   ) {
     const r = await req('POST', '/orders', customer.token, {
       vendorId: vendor.id,
@@ -181,7 +258,7 @@ describe('R3 F1a receipt atomicity', () => {
     expect([200, 201]).toContain(r.status);
     return r.body;
   }
-  async function orderWithPendingReceipt(customer: any) {
+  async function orderWithPendingReceipt(customer: ApiRow) {
     const order = await makeOrder(customer);
     const rn = ref();
     const sub = await req(
@@ -197,7 +274,7 @@ describe('R3 F1a receipt atomicity', () => {
     expect([200, 201]).toContain(sub.status);
     return { order, rn };
   }
-  async function bookingWithPendingReceipt(customer: any) {
+  async function bookingWithPendingReceipt(customer: ApiRow) {
     const date = new Date(Date.now() + (30 + (seq++ % 300)) * 86400000)
       .toISOString()
       .slice(0, 10);
@@ -226,7 +303,7 @@ describe('R3 F1a receipt atomicity', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asRows(catsRes.body)) cats[c.slug] = c.id;
     shopOwner = await freshUser('صاحب مطعم ذرية الإيصالات الأول');
     shop = await makeVendor(
       shopOwner,
@@ -281,7 +358,7 @@ describe('R3 F1a receipt atomicity', () => {
       ),
     );
     const win = expectOneWinner(results, 6);
-    expect(win.body.paymentStatus).toBe('paid');
+    expect(asRow(win.body).paymentStatus).toBe('paid');
     expect(win.body.status).toBe('confirmed');
     const custBell = await bell(customer.token);
     expect(
@@ -327,7 +404,7 @@ describe('R3 F1a receipt atomicity', () => {
       ),
     ]);
     expectOneWinner(tagged, 4);
-    const winner = tagged.find((r) => [200, 201].includes(r.status))!;
+    const winner = mustRow(tagged.find((r) => [200, 201].includes(r.status)));
     const after = await req('GET', `/orders/${order.id}`, shopOwner.token);
     expect(after.status).toBe(200);
     if (winner.kind === 'confirm') {
@@ -410,7 +487,7 @@ describe('R3 F1a receipt atomicity', () => {
     );
     const win = expectOneWinner(results, 8);
     expect(win.body.status).toBe('confirmed');
-    expect(Number(win.body.paidOnlineAmount)).toBe(200);
+    expect(Number(asRow(win.body).paidOnlineAmount)).toBe(200);
     const custBell = await bell(customer.token);
     expect(
       custBell.filter(
@@ -454,7 +531,7 @@ describe('R3 F1a receipt atomicity', () => {
       ),
     ]);
     expectOneWinner(tagged, 4);
-    const winner = tagged.find((r) => [200, 201].includes(r.status))!;
+    const winner = mustRow(tagged.find((r) => [200, 201].includes(r.status)));
     const after = await req('GET', `/bookings/${bk.id}`, sportsOwner.token);
     if (winner.kind === 'confirm') {
       expect(after.body.status).toBe('confirmed');
@@ -510,7 +587,7 @@ describe('R3 F1a receipt atomicity', () => {
         }),
       ),
     ]);
-    expect(results.some((r) => r.status >= 500)).toBe(false);
+    expect(results.some((r) => Number(r.status) >= 500)).toBe(false);
     const after = await req('GET', `/orders/${order.id}`, cashOwner.token);
     expect(after.body.status).toBe('cancelled');
     const custBell = await bell(customer.token);
@@ -573,7 +650,7 @@ describe('R3 F1a receipt atomicity', () => {
     );
     expect(rows.status).toBe(200);
     expect(
-      (rows.body as any[]).filter((r) => r.receiptNumber === rn),
+      asRows(asRows(rows.body)).filter((r) => r.receiptNumber === rn),
     ).toHaveLength(1);
   });
 
@@ -586,7 +663,7 @@ describe('R3 F1a receipt atomicity', () => {
       { method: 'instapay', receiptNumber: ref(), amount: 200 },
     );
     expect([200, 201]).toContain(sub.status);
-    const rid = sub.body.id as string;
+    const rid = sub.body.id;
     const results = await Promise.all(
       Array.from({ length: 6 }, () =>
         req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {
@@ -628,7 +705,7 @@ describe('R3 F1a receipt atomicity', () => {
       { method: 'instapay', receiptNumber: ref(), amount: 200 },
     );
     expect([200, 201]).toContain(sub.status);
-    const rid = sub.body.id as string;
+    const rid = sub.body.id;
     const tagged = await Promise.all([
       ...Array.from({ length: 2 }, () =>
         req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {
@@ -642,13 +719,13 @@ describe('R3 F1a receipt atomicity', () => {
       ),
     ]);
     expectOneWinner(tagged, 4);
-    const winner = tagged.find((r) => [200, 201].includes(r.status))!;
+    const winner = mustRow(tagged.find((r) => [200, 201].includes(r.status)));
     const rows = await req(
       'GET',
       `/subscriptions/vendor/${vendor.id}/receipts`,
       admin,
     );
-    const row = (rows.body as any[]).find((r) => r.id === rid);
+    const row = mustRow(asRows(asRows(rows.body)).find((r) => r.id === rid));
     expect(row.status).toBe(
       winner.kind === 'confirm' ? 'confirmed' : 'rejected',
     );
@@ -723,7 +800,9 @@ describe('R3 F1a receipt atomicity', () => {
       admin,
     );
     expect(stmts.status).toBe(200);
-    const stmt = (stmts.body as any[]).find((x) => x.period === period);
+    const stmt = mustRow(
+      asRows(asRows(stmts.body)).find((x) => x.period === period),
+    );
     expect(stmt).toBeTruthy();
     expect(Number(stmt.amount)).toBe(100);
     return { owner, vendor, stmt };
@@ -741,7 +820,7 @@ describe('R3 F1a receipt atomicity', () => {
         ),
       ),
     );
-    expect(results.some((r) => r.status >= 500)).toBe(false);
+    expect(results.some((r) => Number(r.status) >= 500)).toBe(false);
     expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(
       1,
     );
@@ -750,7 +829,9 @@ describe('R3 F1a receipt atomicity', () => {
       `/subscriptions/vendor/${vendor.id}/commission-statements`,
       admin,
     );
-    const after = (stmts.body as any[]).find((x) => x.id === stmt.id);
+    const after = mustRow(
+      asRows(asRows(stmts.body)).find((x) => x.id === stmt.id),
+    );
     expect(Number(after.paidAmount)).toBe(100);
     expect(after.status).toBe('paid');
     const owed = await req(
@@ -773,7 +854,7 @@ describe('R3 F1a receipt atomicity', () => {
         }),
       ),
     );
-    for (const r of reminders) expect([200, 201]).toContain(r.status);
+    for (const r of asRows(reminders)) expect([200, 201]).toContain(r.status);
     const ownerBell = await bell(owner.token);
     expect(
       ownerBell.filter(
@@ -792,7 +873,7 @@ describe('R3 F1a receipt atomicity', () => {
         }),
       ),
     );
-    for (const r of escalations) expect([200, 201]).toContain(r.status);
+    for (const r of asRows(escalations)) expect([200, 201]).toContain(r.status);
     const adminBell = await bell(admin);
     expect(
       adminBell.filter(

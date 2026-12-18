@@ -1,3 +1,85 @@
+type ApiRow = {
+  [key: string]: unknown;
+  action: string;
+  actorName: string;
+  approveBody: ApiRow;
+  audit: unknown;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  company: ApiRow;
+  courier: ApiRow;
+  createdAtCairo: string;
+  customer: ApiRow;
+  customerId: string;
+  customRoleId: string;
+  details: ApiRow;
+  doctor: ApiRow;
+  each: unknown;
+  employee: ApiRow;
+  employeeId: string;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  lines: ApiRow[];
+  method: string;
+  mustChangePassword: boolean;
+  name: string;
+  nameAr: string;
+  no: unknown;
+  orange: string;
+  order: ApiRow;
+  orderNumber: string;
+  orders: ApiRow[];
+  owed: number;
+  owner: ApiRow;
+  ownerId: string;
+  ownerToken: string;
+  password: string;
+  patient: ApiRow;
+  payload: ApiRow;
+  paymentDetails: ApiRow;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptNumber: string;
+  refund: ApiRow;
+  refundRequestId: string;
+  refunds: ApiRow[];
+  resourceId: string;
+  resourceName: string;
+  roles: string[];
+  rows: ApiRow[];
+  scope: string;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  tempPassword: string;
+  ticket: ApiRow;
+  token: string;
+  total: number;
+  transport: unknown;
+  user: ApiRow;
+  userId: string;
+  users: ApiRow[];
+  vendor: ApiRow;
+  vendorId: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 // Security finish-line slice (2026-12-07) — real HTTP against a running API
 // (API_BASE, default http://localhost:3000), same pattern as
 // app.e2e-spec.ts. OWNER_PASSWORD / SEED_DEFAULT_PASSWORD come from env.
@@ -33,7 +115,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -51,7 +133,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -76,10 +158,13 @@ async function loginEmail(email: string, password: string) {
 let ownerTok: string | null = null;
 async function ownerToken(): Promise<string> {
   if (ownerTok) return ownerTok;
-  const { status, body } = await loginPhone('01000000000', ownerPassword());
+  const { status, body } = await loginPhone(
+    '01000000000',
+    String(ownerPassword()),
+  );
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  ownerTok = body.token as string;
+  ownerTok = body.token;
   return ownerTok;
 }
 
@@ -89,7 +174,7 @@ function freshPhone(): string {
   return `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
 }
 
-async function freshCustomer(password = 'TestPass2026!') {
+async function freshCustomer(password = 'TestPass2026!'): Promise<ApiRow> {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone,
@@ -105,11 +190,11 @@ async function freshCustomer(password = 'TestPass2026!') {
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return {
-    id: body.id as string,
+    id: body.id,
     phone,
     password,
-    token: v.body.token as string,
-  };
+    token: v.body.token,
+  } as ApiRow;
 }
 
 async function freshEmployee(jobTitle = 'موظف اختبار أمني') {
@@ -130,10 +215,10 @@ async function freshEmployee(jobTitle = 'موظف اختبار أمني') {
   expect(body.tempPassword).toBeTruthy();
   expect(body.employee?.id).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
     phone,
-    tempPassword: body.tempPassword as string,
+    tempPassword: body.tempPassword,
   };
 }
 
@@ -141,17 +226,17 @@ async function loginAsEmployeeTemp(phone: string, tempPassword: string) {
   const { status, body } = await loginPhone(phone, tempPassword);
   expect([200, 201]).toContain(status);
   expect(body.mustChangePassword).toBe(true);
-  return body.token as string;
+  return body.token;
 }
 
 async function roleIdByName(name: string): Promise<string> {
   const owner = await ownerToken();
   const { status, body } = await get('/admin/roles', owner);
   expect(status).toBe(200);
-  const rows = Array.isArray(body) ? body : (body.roles ?? []);
-  const row = rows.find((r: any) => r.name === name);
+  const rows = Array.isArray(body) ? asRows(body) : (body.roles ?? []);
+  const row = mustRow(asRows(rows).find((r: ApiRow) => r.name === name));
   expect(row).toBeTruthy();
-  return row.id as string;
+  return row.id;
 }
 
 async function assignRole(userId: string, customRoleId: string) {
@@ -166,24 +251,26 @@ async function assignRole(userId: string, customRoleId: string) {
   return body;
 }
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = mustRow(
+    asRows(asRows(prods.body)).find((p) => p.nameAr.includes('فراخ')),
+  );
   expect(product).toBeTruthy();
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 
 const vendorToken = () =>
-  loginPhone('01000000001', seedPassword()).then((r) => {
+  loginPhone('01000000001', String(seedPassword())).then((r) => {
     expect([200, 201]).toContain(r.status);
-    return r.body.token as string;
+    return r.body.token;
   });
 
 const CAIRO_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
@@ -206,7 +293,7 @@ describe('security-finish: login lockout', () => {
     const spaced = `${c.phone.slice(0, 4)} ${c.phone.slice(4, 7)} ${c.phone.slice(7)}`;
     const intl = `+20${c.phone.slice(1)}`;
     for (const variant of [spaced, intl, c.phone, spaced, intl]) {
-      const r = await loginPhone(variant, 'WrongPass000!');
+      const r = await loginPhone(String(variant), 'WrongPass000!');
       expect([401, 429]).toContain(r.status);
     }
     // 5 failures across variants -> the canonical form is locked too.
@@ -246,7 +333,7 @@ describe('security-finish: tokenVersion revocation', () => {
     const c = await freshCustomer();
     const second = await loginPhone(c.phone, c.password);
     expect([200, 201]).toContain(second.status);
-    const token2 = second.body.token as string;
+    const token2 = second.body.token;
     // Continuous sessions: each sign-in is its own registry session
     // (sid), so the two devices hold distinct tokens. A plain logout
     // is per-device by design (other devices stay signed in);
@@ -336,7 +423,7 @@ describe('security-finish: temp passwords', () => {
       permissions: ['employees.manage'],
     });
     expect([200, 201]).toContain(status);
-    const roleId = body.id as string;
+    const roleId = body.id;
     expect(roleId).toBeTruthy();
     const hr = await freshEmployee('موظف موارد بشرية');
     await assignRole(hr.userId, roleId);
@@ -347,8 +434,7 @@ describe('security-finish: temp passwords', () => {
       newPassword: 'HrPass2026!',
     });
     expect([200, 201]).toContain(changed.status);
-    const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body
-      .token as string;
+    const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body.token;
     const victim = await freshEmployee('موظف ضحية اختبار');
     const attempt = await req(
       'POST',
@@ -383,8 +469,7 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
       newPassword: 'AcctPass2026!',
     });
     expect([200, 201]).toContain(changed.status);
-    const staffTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body
-      .token as string;
+    const staffTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token;
     // The seed creates NO orders, so the platform-wide view needs a
     // real line to freeze/restore: another customer's COD order at
     // the seeded restaurant. The accountant must see THAT line while
@@ -400,14 +485,14 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(placed.status);
-    const orderNumber = placed.body.orderNumber as string;
+    const orderNumber = placed.body.orderNumber;
     expect(orderNumber).toBeTruthy();
     // Platform-wide finance view while active.
     const before = await get('/finance/report', staffTok);
     expect(before.status).toBe(200);
-    const linesBefore = (before.body.lines ?? []) as any[];
+    const linesBefore = asRows(before.body.lines ?? []);
     expect(linesBefore.length).toBeGreaterThan(0);
-    expect(linesBefore.some((l: any) => l.no === orderNumber)).toBe(true);
+    expect(linesBefore.some((l: ApiRow) => l.no === orderNumber)).toBe(true);
     // Suspend: ALL sessions revoked at once (2026-12-15) — the SAME
     // token is dead (401), stronger than merely losing the view.
     const susp = await req(
@@ -429,15 +514,12 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     );
     expect(react.status).toBe(200);
     expect((await get('/finance/report', staffTok)).status).toBe(401);
-    const afterTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body
-      .token as string;
+    const afterTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token;
     const after = await get('/finance/report', afterTok);
     expect(after.status).toBe(200);
-    expect(((after.body.lines ?? []) as any[]).length).toBeGreaterThan(0);
+    expect(asRows(after.body.lines ?? []).length).toBeGreaterThan(0);
     expect(
-      ((after.body.lines ?? []) as any[]).some(
-        (l: any) => l.no === orderNumber,
-      ),
+      asRows(after.body.lines ?? []).some((l: ApiRow) => l.no === orderNumber),
     ).toBe(true);
     // Terminate: role cleared permanently; sessions revoked again.
     const term = await req(
@@ -451,9 +533,12 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     expect(gone.status).toBe(401);
     const users = await get('/admin/users', owner);
     expect(users.status).toBe(200);
-    const row = (
-      Array.isArray(users.body) ? users.body : (users.body.users ?? [])
-    ).find((u: any) => u.id === emp.userId);
+    const row = mustRow(
+      (Array.isArray(users.body)
+        ? asRows(users.body)
+        : (users.body.users ?? [])
+      ).find((u: ApiRow) => u.id === emp.userId),
+    );
     expect(row).toBeTruthy();
     expect(row.customRoleId ?? null).toBeNull();
   });
@@ -489,7 +574,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
   let ownVendorIds = new Set<string>();
 
   beforeAll(async () => {
-    const owner = await ownerToken();
+    await ownerToken();
     // Accountant (admin.reports) + receptionist (no admin.*) staff.
     const acc = await freshEmployee('محاسب مصفوفة أمنية');
     await assignRole(acc.userId, await roleIdByName('role-accountant'));
@@ -498,8 +583,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
       currentPassword: acc.tempPassword,
       newPassword: 'Matrix2026!',
     });
-    accountantTok = (await loginPhone(acc.phone, 'Matrix2026!')).body
-      .token as string;
+    accountantTok = (await loginPhone(acc.phone, 'Matrix2026!')).body.token;
     const rec = await freshEmployee('موظف استقبال مصفوفة');
     await assignRole(rec.userId, await roleIdByName('vendor_receptionist'));
     tok = await loginAsEmployeeTemp(rec.phone, rec.tempPassword);
@@ -507,25 +591,24 @@ describe('security-finish: endpoint authorisation matrix', () => {
       currentPassword: rec.tempPassword,
       newPassword: 'Matrix2026!',
     });
-    receptionistTok = (await loginPhone(rec.phone, 'Matrix2026!')).body
-      .token as string;
+    receptionistTok = (await loginPhone(rec.phone, 'Matrix2026!')).body.token;
     // Vendor (seed owner) + fresh customer.
     vendorTok = await vendorToken();
     const c = await freshCustomer();
     customerTok = c.token;
     customerId = c.id;
     const vendors = await get('/vendors');
-    vendorId = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
+    vendorId = mustRow(
+      asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
     ).id;
     const me = await get('/auth/me', vendorTok);
-    const vendorUserId = (me.body as any)?.user?.id ?? (me.body as any)?.id;
+    const vendorUserId = me.body?.user?.id ?? me.body?.id;
     ownVendorIds = new Set(
-      (vendors.body as any[])
+      asRows(asRows(vendors.body))
         .filter((v) => v.ownerId === vendorUserId)
-        .map((v) => v.id as string),
+        .map((v) => v.id),
     );
-    expect(ownVendorIds.size).toBeGreaterThan(1);
+    expect(Number(ownVendorIds.size)).toBeGreaterThan(1);
     expect(ownVendorIds.has(vendorId)).toBe(true);
   });
 
@@ -541,7 +624,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
   ];
   it.each(ownerOnly)(
     '%s %s: owner 200, accountant/receptionist/vendor/customer 403, guest 401',
-    async (method, path) => {
+    async (method: string, path: string) => {
       const owner = await ownerToken();
       const payload =
         method === 'POST'
@@ -603,14 +686,13 @@ describe('security-finish: endpoint authorisation matrix', () => {
     });
     expect([200, 201]).toContain(created.status);
     const emp = await freshEmployee('موظف اشتراكات أمني');
-    await assignRole(emp.userId, created.body.id as string);
+    await assignRole(emp.userId, created.body.id);
     const tok0 = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
     await req('POST', '/auth/change-password', tok0, {
       currentPassword: emp.tempPassword,
       newPassword: 'Matrix2026!',
     });
-    const staffTok = (await loginPhone(emp.phone, 'Matrix2026!')).body
-      .token as string;
+    const staffTok = (await loginPhone(emp.phone, 'Matrix2026!')).body.token;
     const fakeId = '00000000-0000-4000-8000-000000000000';
     const probes: Array<[string, string, unknown?]> = [
       ['POST', `/subscriptions/${fakeId}/record-payment`, { method: 'cash' }],
@@ -623,7 +705,12 @@ describe('security-finish: endpoint authorisation matrix', () => {
       ['POST', '/subscriptions/admin/due-sweep', { force: false }],
     ];
     for (const [method, path, payload] of probes) {
-      const asStaff = await req(method, path, staffTok, payload);
+      const asStaff = await req(
+        String(method),
+        String(path),
+        staffTok,
+        payload,
+      );
       // Granted power executes: fake ids 404 (gate passed), sweep 201.
       expect([201, 404]).toContain(asStaff.status);
     }
@@ -662,12 +749,12 @@ describe('security-finish: endpoint authorisation matrix', () => {
   it('finance report is scoped, never cross-tenant: vendor/customer see only their own rows', async () => {
     const asVendor = await get('/finance/report', vendorTok);
     expect(asVendor.status).toBe(200);
-    for (const l of (asVendor.body.lines ?? []) as any[]) {
+    for (const l of asRows(asVendor.body.lines ?? [])) {
       expect(ownVendorIds.has(l.vendorId)).toBe(true);
     }
     const asCustomer = await get('/finance/report', customerTok);
     expect(asCustomer.status).toBe(200);
-    for (const l of (asCustomer.body.lines ?? []) as any[]) {
+    for (const l of asRows(asCustomer.body.lines ?? [])) {
       expect(l.customerId).toBe(customerId);
     }
     // A vendor may not pull another customer's report; a customer may
@@ -683,7 +770,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
     );
     expect([200, 403]).toContain(asCustomerVendor.status);
     if (asCustomerVendor.status === 200) {
-      for (const l of (asCustomerVendor.body.lines ?? []) as any[]) {
+      for (const l of asRows(asCustomerVendor.body.lines ?? [])) {
         expect(l.customerId).toBe(customerId);
       }
     }
@@ -726,7 +813,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
       { reason: 'اختبار أمني' },
     );
     expect(cancelled.body.status).toBe('cancelled');
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     expect(requestId).toBeTruthy();
     // Accountant (refunds.view, no refunds.execute) cannot approve.
     expect(
@@ -738,9 +825,9 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const mine = await get('/refunds/mine', stranger.token);
     expect(mine.status).toBe(200);
     const rows = Array.isArray(mine.body)
-      ? mine.body
+      ? asRows(mine.body)
       : (mine.body.refunds ?? mine.body.rows ?? []);
-    expect(rows.some((r: any) => r.id === requestId)).toBe(false);
+    expect(asRows(rows).some((r: ApiRow) => r.id === requestId)).toBe(false);
     const owner = await ownerToken();
     const approved = await req('POST', `/refunds/${requestId}/approve`, owner);
     expect(approved.status).toBe(201);
@@ -762,17 +849,18 @@ describe('security-finish: endpoint authorisation matrix', () => {
     expect([403, 404]).toContain(asStranger.status);
     const asGuest = await get(`/vendors/${vendor.id}`);
     expect(asGuest.status).toBe(200);
-    expect(asGuest.body.paymentDetails).toEqual({});
+    expect(asGuest.body.paymentDetails).toEqual({} as ApiRow);
     expect(JSON.stringify(asGuest.body)).not.toMatch(/010\d{8}/);
   });
 
   it('vendor payment details: another vendor 403, owner 200, no secrets in the audit echo', async () => {
-    const otherVendorTok = await loginPhone('01000000002', seedPassword()).then(
-      (r) => {
-        expect([200, 201]).toContain(r.status);
-        return r.body.token as string;
-      },
-    );
+    const otherVendorTok = await loginPhone(
+      '01000000002',
+      String(seedPassword()),
+    ).then((r) => {
+      expect([200, 201]).toContain(r.status);
+      return r.body.token;
+    });
     const attempt = await req(
       'PATCH',
       `/vendors/${vendorId}/payment-details`,
@@ -828,26 +916,31 @@ describe('security-finish: audit-log coverage of payment events', () => {
       c.token,
       { reason: 'اختبار تدقيق' },
     );
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     const owner = await ownerToken();
     const approved = await req('POST', `/refunds/${requestId}/approve`, owner);
     expect(approved.status).toBe(201);
     const log = await get('/admin/audit-log', owner);
     expect(log.status).toBe(200);
     const rows = Array.isArray(log.body)
-      ? log.body
+      ? asRows(log.body)
       : (log.body.rows ?? log.body.audit ?? []);
-    const byAction = (a: string) => rows.filter((r: any) => r.action === a);
-    const receiptRow = byAction('order.receipt_confirmed').find(
-      (r: any) =>
-        r.details?.receiptNumber === receiptNo ||
-        r.resourceName === order.body.orderNumber,
+    const byAction = (a: string) =>
+      asRows(rows).filter((r: ApiRow) => r.action === a);
+    const receiptRow = mustRow(
+      byAction('order.receipt_confirmed').find(
+        (r: ApiRow) =>
+          r.details?.receiptNumber === receiptNo ||
+          r.resourceName === order.body.orderNumber,
+      ),
     );
     expect(receiptRow).toBeTruthy();
     expect(receiptRow.actorName).toBeTruthy();
     expect(receiptRow.createdAtCairo).toMatch(CAIRO_RE);
-    const approveRow = byAction('refund.approved').find(
-      (r: any) => r.resourceId === requestId,
+    const approveRow = mustRow(
+      byAction('refund.approved').find(
+        (r: ApiRow) => r.resourceId === requestId,
+      ),
     );
     expect(approveRow).toBeTruthy();
     expect(approveRow.actorName).toBeTruthy();
@@ -856,7 +949,7 @@ describe('security-finish: audit-log coverage of payment events', () => {
     expect(loginRows.length).toBeGreaterThan(0);
     expect(
       loginRows.every(
-        (r: any) => r.actorName && r.createdAtCairo?.match(CAIRO_RE),
+        (r: ApiRow) => r.actorName && r.createdAtCairo?.match(CAIRO_RE),
       ),
     ).toBe(true);
     // No payment-event row ever carries a secret.
@@ -920,9 +1013,9 @@ describe('security-finish: rate limits + input handling + secrets', () => {
     const mine = await get('/orders/mine', c.token);
     expect(mine.status).toBe(200);
     const rows = Array.isArray(mine.body)
-      ? mine.body
+      ? asRows(mine.body)
       : (mine.body.orders ?? []);
-    expect(rows.some((o: any) => o.id === order.body.id)).toBe(true);
+    expect(asRows(rows).some((o: ApiRow) => o.id === order.body.id)).toBe(true);
   });
 
   it('responses never carry secrets: me / login / mail-status', async () => {
@@ -953,9 +1046,12 @@ describe('security-finish: email-alias lockout unification (LAST — locks the o
         (await loginEmail('ahmed99220022@gmail.com', 'WrongPass000!')).status,
       ).toBe(401);
     }
-    expect((await loginEmail('admin', ownerPassword())).status).toBe(429);
+    expect((await loginEmail('admin', String(ownerPassword()))).status).toBe(
+      429,
+    );
     expect(
-      (await loginEmail('ahmed99220022@gmail.com', ownerPassword())).status,
+      (await loginEmail('ahmed99220022@gmail.com', String(ownerPassword())))
+        .status,
     ).toBe(429);
   });
 });

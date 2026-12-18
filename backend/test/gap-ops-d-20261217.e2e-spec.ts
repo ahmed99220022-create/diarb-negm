@@ -17,6 +17,73 @@
 // Real HTTP against $API_BASE, seeded DB, same pattern as
 // gap-ops-a-20261217.e2e-spec.ts. Every test makes its own actors.
 import { lettersOnlyName } from './letters-name';
+type ApiRow = {
+  [key: string]: unknown;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commission: number;
+  company: ApiRow;
+  courier: ApiRow;
+  courierId: string;
+  courierName: string;
+  customer: ApiRow;
+  deleted: boolean;
+  delivery: ApiRow;
+  deliveryCode: string;
+  deliveryCodeLocked: boolean;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  etisalat: string;
+  extras: ApiRow[];
+  fee: number;
+  fullName: string;
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  meal: ApiRow;
+  name: string;
+  nameAr: string;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  phone: string;
+  product: ApiRow;
+  slug: string;
+  status: string;
+  storageFailedPaths: string[];
+  teamMemberships: ApiRow[];
+  token: string;
+  total: number;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorTok: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function asRow(value: unknown): ApiRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ApiRow)
+    : ({} as ApiRow);
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -33,7 +100,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -46,7 +113,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -56,11 +123,11 @@ async function seedLogin(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let seq = 0;
-async function freshCustomer(tag: string) {
+async function freshCustomer(tag: string): Promise<ApiRow> {
   const phone =
     `011${String(Date.now()).slice(-7)}${String(seq++).padStart(2, '0')}`.slice(
       0,
@@ -77,19 +144,23 @@ async function freshCustomer(tag: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 async function seedFixtures() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const restaurant = (vendors.body as any[]).find(
-    (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+  const restaurant = mustRow(
+    asRows(asRows(vendors.body)).find(
+      (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+    ),
   );
   expect(restaurant).toBeTruthy();
-  const meal = (
-    (await get(`/vendors/${restaurant.id}/products`)).body as any[]
-  ).find((p) => p.nameAr === 'وجبة فراخ مشوية');
+  const meal = mustRow(
+    asRows(asRows((await get(`/vendors/${restaurant.id}/products`)).body)).find(
+      (p) => p.nameAr === 'وجبة فراخ مشوية',
+    ),
+  );
   expect(meal).toBeTruthy();
   return { restaurant, meal };
 }
@@ -118,7 +189,7 @@ async function freshCourier(tag: string, companyId?: string | null) {
   const me = await get('/couriers/me', customer.token);
   return {
     ...customer,
-    courierId: body.id as string,
+    courierId: body.id,
     courierName: me.body.fullName ?? null,
   };
 }
@@ -163,7 +234,9 @@ async function confirmedCod(customerToken: string) {
   expect([200, 201]).toContain(acc.status);
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = mustRow(
+    asRows(asRows(pool.body)).find((d) => d.orderId === order.id),
+  );
   expect(delivery).toBeTruthy();
   return { order, delivery, vendorTok, restaurant };
 }
@@ -197,7 +270,9 @@ async function paidOrder(customerToken: string) {
   expect([200, 201]).toContain(cf.status);
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = mustRow(
+    asRows(asRows(pool.body)).find((d) => d.orderId === order.id),
+  );
   expect(delivery).toBeTruthy();
   return { order, delivery, vendorTok, restaurant };
 }
@@ -215,7 +290,7 @@ async function stage(deliveryId: string, courierToken: string, status: string) {
 async function myDelivery(customerToken: string, deliveryId: string) {
   const mine = await get('/deliveries/my-orders', customerToken);
   expect(mine.status).toBe(200);
-  return (mine.body as any[]).find((d) => d.id === deliveryId);
+  return asRows(asRows(mine.body)).find((d) => d.id === deliveryId);
 }
 async function orderOf(orderId: string, token: string) {
   const r = await get(`/orders/${orderId}`, token);
@@ -387,7 +462,7 @@ describe('gap-ops D 2026-12-17', () => {
         req('POST', `/deliveries/${delivery.id}/accept`, courier.token),
       ]);
       const o = await orderOf(order.id, customer.token);
-      const d = await myDelivery(customer.token, delivery.id);
+      const d = mustRow(await myDelivery(customer.token, delivery.id));
       if ([200, 201].includes(cancel.status)) {
         // Cancel won (possibly after accept): order cancelled and the
         // job must NOT be live-accepted for a cancelled order.
@@ -408,7 +483,7 @@ describe('gap-ops D 2026-12-17', () => {
     const c1 = await freshCustomer('حذف-تاريخ');
     const first = await confirmedCod(c1.token);
     await deliverFully(c1.token, courier.token, first.delivery.id);
-    const histBefore = await myDelivery(c1.token, first.delivery.id);
+    const histBefore = mustRow(await myDelivery(c1.token, first.delivery.id));
     expect(histBefore.courierName).toBeTruthy();
     // Second job accepted = mid-job.
     const c2 = await freshCustomer('حذف-جاري');
@@ -422,7 +497,7 @@ describe('gap-ops D 2026-12-17', () => {
     const delMid = await req('DELETE', `/couriers/${courier.courierId}`, admin);
     expect(delMid.status).toBe(409);
     // Job is still his and still accepted (not stranded).
-    const live = await myDelivery(c2.token, second.delivery.id);
+    const live = mustRow(await myDelivery(c2.token, second.delivery.id));
     expect(live.status).toBe('accepted');
     expect(live.courierId).toBe(courier.courierId);
     // Release, then delete succeeds; history keeps the name snapshot.
@@ -435,7 +510,7 @@ describe('gap-ops D 2026-12-17', () => {
     expect([200, 201]).toContain(ap.status);
     const del = await req('DELETE', `/couriers/${courier.courierId}`, admin);
     expect([200, 201]).toContain(del.status);
-    const histAfter = await myDelivery(c1.token, first.delivery.id);
+    const histAfter = mustRow(await myDelivery(c1.token, first.delivery.id));
     expect(histAfter.status).toBe('delivered');
     expect(histAfter.courierName).toBe(histBefore.courierName);
   });
@@ -483,10 +558,12 @@ describe('gap-ops D 2026-12-17', () => {
       `/admin/delivery-companies/${compB.id}/billing`,
       admin,
     );
-    const lineA = ((billA.body.commission as any).orders as any[]).find(
-      (l) => l.deliveryId === delivery.id,
+    const lineA = mustRow(
+      asRows(asRows(asRow(billA.body.commission).orders)).find(
+        (l) => l.deliveryId === delivery.id,
+      ),
     );
-    const lineB = ((billB.body.commission as any).orders as any[]).find(
+    const lineB = asRows(asRows(asRow(billB.body.commission).orders)).find(
       (l) => l.deliveryId === delivery.id,
     );
     expect(lineA).toBeTruthy();
@@ -502,8 +579,10 @@ describe('gap-ops D 2026-12-17', () => {
       `/admin/delivery-companies/${compA.id}/billing`,
       admin,
     );
-    const lineA2 = ((billA2.body.commission as any).orders as any[]).find(
-      (l) => l.deliveryId === delivery.id,
+    const lineA2 = mustRow(
+      asRows(asRows(asRow(billA2.body.commission).orders)).find(
+        (l) => l.deliveryId === delivery.id,
+      ),
     );
     expect(lineA2).toBeTruthy();
     expect(Number(lineA2.commission)).toBeCloseTo(fee * 0.1, 2);
@@ -522,7 +601,9 @@ describe('gap-ops D 2026-12-17', () => {
     const order = made.body;
     const admin = await ownerToken();
     const pool = await req('GET', '/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const delivery = mustRow(
+      asRows(asRows(pool.body)).find((d) => d.orderId === order.id),
+    );
     expect(delivery).toBeTruthy();
     const fee = Number(delivery.fee);
     await req('POST', `/deliveries/${delivery.id}/accept`, courierA.token);
@@ -581,7 +662,9 @@ describe('gap-ops D 2026-12-17', () => {
     expect([200, 201]).toContain(made.status);
     const order = made.body;
     const pool = await req('GET', '/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const delivery = mustRow(
+      asRows(asRows(pool.body)).find((d) => d.orderId === order.id),
+    );
     expect(delivery).toBeTruthy();
     await req('POST', `/deliveries/${delivery.id}/accept`, courierA.token);
     await req(
@@ -607,7 +690,7 @@ describe('gap-ops D 2026-12-17', () => {
     const courierB = await freshCourier('كود-اعتذار-ب');
     const { delivery } = await confirmedCod(customer.token);
     await req('POST', `/deliveries/${delivery.id}/accept`, courierA.token);
-    const before = await myDelivery(customer.token, delivery.id);
+    const before = mustRow(await myDelivery(customer.token, delivery.id));
     expect(before.deliveryCodeSet).toBe(true);
     expect(String(before.deliveryCode)).toMatch(/^[0-9]{6}$/);
     await req(
@@ -616,13 +699,13 @@ describe('gap-ops D 2026-12-17', () => {
       courierA.token,
       {},
     );
-    const released = await myDelivery(customer.token, delivery.id);
+    const released = mustRow(await myDelivery(customer.token, delivery.id));
     expect(released.status).toBe('pending');
     expect(released.deliveryCodeSet).toBe(false);
     expect(released.deliveryCode ?? null).toBeNull();
     expect(released.deliveryCodeLocked).toBe(false);
     await req('POST', `/deliveries/${delivery.id}/accept`, courierB.token);
-    const reissued = await myDelivery(customer.token, delivery.id);
+    const reissued = mustRow(await myDelivery(customer.token, delivery.id));
     expect(reissued.deliveryCodeSet).toBe(true);
     expect(String(reissued.deliveryCode)).toMatch(/^[0-9]{6}$/);
   });
@@ -633,7 +716,7 @@ describe('gap-ops D 2026-12-17', () => {
     const { order, delivery } = await confirmedCod(customer.token);
     await req('POST', `/deliveries/${delivery.id}/accept`, courier.token);
     expect(
-      (await myDelivery(customer.token, delivery.id)).deliveryCodeSet,
+      mustRow(await myDelivery(customer.token, delivery.id)).deliveryCodeSet,
     ).toBe(true);
     const cancel = await req(
       'POST',
@@ -642,7 +725,7 @@ describe('gap-ops D 2026-12-17', () => {
       { reason: 'غيرت رأيي' },
     );
     expect([200, 201]).toContain(cancel.status);
-    const after = await myDelivery(customer.token, delivery.id);
+    const after = mustRow(await myDelivery(customer.token, delivery.id));
     expect(after.status).toBe('cancelled');
     expect(after.deliveryCodeSet).toBe(false);
     expect(after.deliveryCode ?? null).toBeNull();
@@ -664,7 +747,7 @@ describe('gap-ops D 2026-12-17', () => {
       );
     }
     expect(
-      (await myDelivery(customer.token, delivery.id)).deliveryCodeLocked,
+      mustRow(await myDelivery(customer.token, delivery.id)).deliveryCodeLocked,
     ).toBe(true);
     const rf = await req('POST', `/orders/${order.id}/refund`, admin, {
       reason: 'استرداد كامل بعد قفل الكود',
@@ -678,7 +761,7 @@ describe('gap-ops D 2026-12-17', () => {
       {},
     );
     expect([400, 409]).toContain(unlock.status);
-    const after = await myDelivery(customer.token, delivery.id);
+    const after = mustRow(await myDelivery(customer.token, delivery.id));
     expect(after.deliveryCodeSet).toBe(false);
   });
 
@@ -691,16 +774,23 @@ describe('gap-ops D 2026-12-17', () => {
     expect([200, 201]).toContain(del.status);
     expect(del.body.deleted).toBe(true);
     const pool1 = await req('GET', '/deliveries/pool', admin);
-    expect((pool1.body as any[]).some((d) => d.orderId === order.id)).toBe(
+    expect(asRows(asRows(pool1.body)).some((d) => d.orderId === order.id)).toBe(
       false,
     );
     // Recreation path: vendor moves the paid order to preparing.
-    const prep = await req('PATCH', `/orders/${order.id}/status`, vendorTok, {
-      status: 'preparing',
-    });
+    const prep = await req(
+      'PATCH',
+      `/orders/${order.id}/status`,
+      String(vendorTok),
+      {
+        status: 'preparing',
+      },
+    );
     expect([200, 201]).toContain(prep.status);
     const pool2 = await req('GET', '/deliveries/pool', admin);
-    const recreated = (pool2.body as any[]).find((d) => d.orderId === order.id);
+    const recreated = mustRow(
+      asRows(asRows(pool2.body)).find((d) => d.orderId === order.id),
+    );
     expect(recreated).toBeTruthy();
     expect(recreated.id).not.toBe(delivery.id);
     expect(recreated.status).toBe('pending');
@@ -722,14 +812,16 @@ describe('gap-ops D 2026-12-17', () => {
     });
     expect([200, 201]).toContain(made.status);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find(
-      (d) => d.orderId === made.body.id,
+    const delivery = mustRow(
+      asRows(asRows(pool.body)).find((d) => d.orderId === made.body.id),
     );
     expect(delivery).toBeTruthy();
     const del = await req('DELETE', `/deliveries/${delivery.id}`, admin);
     expect(del.status).toBe(409);
     const pool2 = await req('GET', '/deliveries/pool', admin);
-    expect((pool2.body as any[]).some((d) => d.id === delivery.id)).toBe(true);
+    expect(asRows(asRows(pool2.body)).some((d) => d.id === delivery.id)).toBe(
+      true,
+    );
     // Cleanup so the pool is not polluted for later suites.
     await req('POST', `/orders/${made.body.id}/cancel`, customer.token, {});
   });
