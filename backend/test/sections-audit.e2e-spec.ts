@@ -40,7 +40,7 @@ interface ApiRow {
   title?: string | null;
   titleAr?: string | null;
   totalPrice?: number | string;
-  vendorId?: string;
+  vendorId?: string | null;
   windows?: ApiNested | null;
 }
 interface ApiBody extends Array<ApiRow>, ApiRow {
@@ -80,7 +80,13 @@ function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
         new TypeError(`API field ${name}: expected ${want}`);
       switch (kind) {
         case 'string':
-          if (typeof value !== 'string') throw bad('string');
+          // vendorId is nullable only on the top-level auth user shape
+          // (login/register: no vendor yet); nested rows must carry it.
+          if (
+            typeof value !== 'string' &&
+            !(value === null && top && name === 'vendorId')
+          )
+            throw bad('string');
           break;
         case 'nullableString':
           if (value !== null && typeof value !== 'string')

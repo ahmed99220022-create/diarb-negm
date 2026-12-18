@@ -18,7 +18,7 @@ jest.setTimeout(180000);
 interface ApiNested {
   [key: string]: unknown;
   all?: ApiNested | null;
-  from?: string;
+  from?: string | null;
 }
 interface ApiRow {
   [key: string]: unknown;
@@ -65,7 +65,13 @@ function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
         new TypeError(`API field ${name}: expected ${want}`);
       switch (kind) {
         case 'string':
-          if (typeof value !== 'string') throw bad('string');
+          // finance report range: from is null when no date filter
+          // was given; nested from fields must still be strings.
+          if (
+            typeof value !== 'string' &&
+            !(value === null && top && name === 'from')
+          )
+            throw bad('string');
           break;
         case 'nullableString':
           if (value !== null && typeof value !== 'string')

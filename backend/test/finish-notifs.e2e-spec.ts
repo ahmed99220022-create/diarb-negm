@@ -236,7 +236,8 @@ async function bell(token: string) {
   return r.body as unknown as ApiBody[];
 }
 function findNote(rows: ApiBody[], key: string, id: string, titleAr: string) {
-  return must(rows.find((n) => n.data?.[key] === id && n.titleAr === titleAr));
+  // Absence is asserted by callers (no bell for the actor): return it.
+  return rows.find((n) => n.data?.[key] === id && n.titleAr === titleAr);
 }
 
 describe('Finish-line — notifications audit', () => {
@@ -253,20 +254,20 @@ describe('Finish-line — notifications audit', () => {
     const cbell = await bell(customer);
     const created = findNote(cbell, 'orderId', order.id, 'تم استلام طلبك');
     expect(created).toBeTruthy();
-    expect(created.data.senderName).toBe(vendor.nameAr);
+    expect(created?.data.senderName).toBe(vendor.nameAr);
     // The vendor's own new-order notice is FROM the customer.
     const vbell = await bell(vTok);
     const vnote = findNote(vbell, 'orderId', order.id, 'طلب جديد');
     expect(vnote).toBeTruthy();
-    expect(vnote.data.senderName).toBeTruthy();
-    expect(vnote.data.senderName).not.toBe(vendor.nameAr);
+    expect(vnote?.data.senderName).toBeTruthy();
+    expect(vnote?.data.senderName).not.toBe(vendor.nameAr);
     // Booking created: same rule — customer notice is FROM the merchant.
     const booking = await makeFieldBooking(customer);
     const cbell2 = await bell(customer);
     const bnote = findNote(cbell2, 'bookingId', booking.id, 'تم استلام حجزك');
     expect(bnote).toBeTruthy();
-    expect(bnote.data.senderName).toBeTruthy();
-    expect(bnote.data.senderName).not.toContain('01000000003');
+    expect(bnote?.data.senderName).toBeTruthy();
+    expect(bnote?.data.senderName).not.toContain('01000000003');
   });
 
   it('(b) order delivered via vendor PATCH: customer + owner hear it, vendor-actor hears nothing twice', async () => {
@@ -296,7 +297,7 @@ describe('Finish-line — notifications audit', () => {
       'تم توصيل طلبك',
     );
     expect(cnote).toBeTruthy();
-    expect(cnote.data.senderName).toBe(vendor.nameAr);
+    expect(cnote?.data.senderName).toBe(vendor.nameAr);
     const anote = findNote(
       await bell(admin),
       'orderId',
@@ -368,8 +369,8 @@ describe('Finish-line — notifications audit', () => {
       'قَبِل مسؤول التوصيل مهمة التوصيل',
     );
     expect(cAccept).toBeTruthy();
-    expect(cAccept.data.senderName).toBeTruthy();
-    expect(cAccept.bodyAr).toContain('في طريقه إليك');
+    expect(cAccept?.data.senderName).toBeTruthy();
+    expect(cAccept?.bodyAr).toContain('في طريقه إليك');
     // Courier marks delivered: stages in order, then the customer's
     // code confirms it (بطاقة مهمة المندوب §5 — the courier tap alone
     // only requests the handover now).
@@ -438,7 +439,7 @@ describe('Finish-line — notifications audit', () => {
       'تم إلغاء طلب',
     );
     expect(vnote).toBeTruthy();
-    expect(vnote.data.senderName).toBeTruthy();
+    expect(vnote?.data.senderName).toBeTruthy();
     expect(
       findNote(await bell(admin), 'orderId', order.id, 'تم إلغاء طلب'),
     ).toBeTruthy();
@@ -459,7 +460,7 @@ describe('Finish-line — notifications audit', () => {
       'تم إلغاء الحجز',
     );
     expect(cnote).toBeTruthy();
-    expect(cnote.data.senderName).toBeTruthy();
+    expect(cnote?.data.senderName).toBeTruthy();
     expect(
       findNote(await bell(admin), 'bookingId', booking.id, 'تم إلغاء حجز'),
     ).toBeTruthy();
@@ -630,7 +631,7 @@ describe('Finish-line — notifications audit', () => {
       'رد جديد على تذكرتك',
     );
     expect(cReply).toBeTruthy();
-    expect(cReply.data.senderName).toBe('فريق الدعم');
+    expect(cReply?.data.senderName).toBe('فريق الدعم');
     const close = await req('PATCH', `/tickets/${ticketId}/status`, admin, {
       status: 'closed',
     });

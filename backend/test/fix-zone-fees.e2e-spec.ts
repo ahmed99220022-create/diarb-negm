@@ -567,8 +567,9 @@ describe('ZONE-4 — orders, pickup, and the courier pool', () => {
     const pool = async () => {
       const p = await get('/deliveries/pool', admin);
       expect(p.status).toBe(200);
-      return must(
-        (p.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+      // Absence is asserted before confirmation: return it as-is.
+      return (p.body as unknown as ApiBody[]).find(
+        (d) => d.orderId === order.id,
       );
     };
     expect(await pool()).toBeUndefined();
@@ -581,7 +582,7 @@ describe('ZONE-4 — orders, pickup, and the courier pool', () => {
     expect([200, 201]).toContain(acc.status);
     const task = await pool();
     expect(task).toBeTruthy();
-    expect(Number(task.fee)).toBe(35);
+    expect(Number(task?.fee)).toBe(35);
     // Same-village order: the 10-EGP same-zone fee.
     const same = await makeOrder(
       customer.token,
@@ -613,8 +614,9 @@ describe('ZONE-4 — orders, pickup, and the courier pool', () => {
     const pool = async () => {
       const p = await get('/deliveries/pool', admin);
       expect(p.status).toBe(200);
-      return must(
-        (p.body as unknown as ApiBody[]).find((d) => d.orderId === pick.id),
+      // A pickup order must never enter the pool: absence is asserted.
+      return (p.body as unknown as ApiBody[]).find(
+        (d) => d.orderId === pick.id,
       );
     };
     expect(await pool()).toBeUndefined();

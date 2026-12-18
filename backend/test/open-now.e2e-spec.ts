@@ -18,7 +18,7 @@ jest.setTimeout(60000);
 interface ApiNested {
   [key: string]: unknown;
   closed?: boolean;
-  messageAr?: string;
+  messageAr?: string | null;
   reason?: string | null;
 }
 interface ApiRow {
@@ -51,7 +51,13 @@ function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
         new TypeError(`API field ${name}: expected ${want}`);
       switch (kind) {
         case 'string':
-          if (typeof value !== 'string') throw bad('string');
+          // closedStatus.messageAr is null while the vendor is open;
+          // a top-level error messageAr must still be a string.
+          if (
+            typeof value !== 'string' &&
+            !(value === null && !top && name === 'messageAr')
+          )
+            throw bad('string');
           break;
         case 'nullableString':
           if (value !== null && typeof value !== 'string')

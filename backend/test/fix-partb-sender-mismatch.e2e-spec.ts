@@ -27,7 +27,7 @@ interface ApiRow {
   items?: ApiRow[];
   nameAr?: string;
   paymentStatus?: string;
-  receiptStatus?: string;
+  receiptStatus?: string | null;
   senderMismatch?: boolean;
   senderMismatchDetail?: string | null;
   status?: string;
@@ -65,7 +65,13 @@ function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
         new TypeError(`API field ${name}: expected ${want}`);
       switch (kind) {
         case 'string':
-          if (typeof value !== 'string') throw bad('string');
+          // a fresh booking has receiptStatus null until a receipt
+          // is submitted; nested receipt rows must carry a string.
+          if (
+            typeof value !== 'string' &&
+            !(value === null && top && name === 'receiptStatus')
+          )
+            throw bad('string');
           break;
         case 'nullableString':
           if (value !== null && typeof value !== 'string')
