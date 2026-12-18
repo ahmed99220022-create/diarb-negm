@@ -705,7 +705,7 @@ export const EXPANSION_SERVICE_META: Record<
     envVars: ['DATABASE_URL'],
     autoApplyAr: 'البيانات تتحفظ مشفرة وجاهزة للنقل',
     externalStepAr:
-      'نقل البيانات وضبط DATABASE_URL وإعادة تشغيل الخادم — خطوة خارجية مجدولة، لا تتم تلقائيًا',
+      'نقل البيانات وضبط DATABASE_URL وإعادة تشغيل الخادم — خطوة خارجية مجدولة، لا تتم لوحدها',
   },
   database_fallback: {
     categoryAr: 'قاعدة البيانات',
@@ -1457,6 +1457,19 @@ export class ExpansionCenterService {
   }
 }
 
+/* قائمة سماح النشر العلني (P2 2026-12-18): خدمات عامة بس تظهر في
+   public-settings. الداخلية (قاعدة/نسخ/Redis/إيميل/تخزين...) لا
+   يظهر اسم مزودها ولا رابطها ولا تجميدها لأي زائر. */
+export const EXPANSION_PUBLIC_ALLOWLIST = new Set([
+  'domain',
+  'frontend',
+  'frontend_mirror',
+  'backend',
+  'maps',
+  'code',
+  'monitoring',
+  'ci_tests',
+]);
 export async function expansionPublicLinks(config: Repository<AppConfig>) {
   const row = await config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
   const services = (row?.value as ExpansionStore | undefined)?.services ?? {};
@@ -1465,6 +1478,7 @@ export async function expansionPublicLinks(config: Repository<AppConfig>) {
     { provider: string; link: string | null; frozen: boolean }
   > = {};
   for (const def of EXPANSION_SERVICES) {
+    if (!EXPANSION_PUBLIC_ALLOWLIST.has(def.id)) continue;
     const state = services[def.id];
     if (!state?.active && !state?.frozen) continue;
     out[def.id] = {

@@ -6,6 +6,7 @@ import type { AppConfig, AuditLog, User } from '../entities';
 import {
   ExpansionCenterService,
   EXPANSION_SERVICES,
+  expansionPublicLinks,
 } from './expansion-center.module';
 
 type FetchFn = (url: string) => Promise<{ status: number; body: string }>;
@@ -393,6 +394,66 @@ describe('expansion center', () => {
     expect((out.match(/expansion-service-/g) || []).length).toBe(22);
     expect(html).toContain('window.confirm');
     expect(html).toContain("expansionPost('/admin/expansion-center/account'");
+  });
+
+  it('public links allowlist hides internal services and account data', async () => {
+    const { svc, rows } = makeSvc(() =>
+      Promise.resolve({ status: 200, body: 'ok' }),
+    );
+    await svc.saveAccount(owner, {
+      serviceId: 'database',
+      accountEmail: 'owner@example.com',
+      accountMobile: '+201000000000',
+    });
+    await svc.saveDraft(owner, {
+      serviceId: 'database',
+      provider: 'SecretDBProvider',
+      link: 'https://db.example.com',
+      secret: 'shh-secret',
+    });
+    await svc.test(owner, { serviceId: 'database' });
+    await svc.activate(owner, { serviceId: 'database' });
+    await svc.saveDraft(owner, {
+      serviceId: 'maps',
+      provider: 'OpenStreetMap',
+      link: 'https://maps.example.com',
+    });
+    await svc.test(owner, { serviceId: 'maps' });
+    await svc.activate(owner, { serviceId: 'maps' });
+    const repo = {
+      findOne: ({ where }: { where: { key: string } }) =>
+        Promise.resolve(rows.get(where.key) ?? null),
+    };
+    const links = await expansionPublicLinks(
+      repo as never,
+    );
+    expect(links.maps?.provider).toBe('OpenStreetMap');
+    expect(links.database).toBeUndefined();
+    const json = JSON.stringify(links);
+    expect(json).not.toContain('SecretDBProvider');
+    expect(json).not.toContain('owner@example.com');
+    expect(json).not.toContain('201000000000');
+    expect(json).not.toContain('shh-secret');
+  });
+
+  it('every Arabic server string has an English DICT entry (zero Arabic in EN)', () => {
+    const html = readFileSync(
+      join(__dirname, '../../../frontend/index.html'),
+      'utf8',
+    );
+    const mod = readFileSync(
+      join(__dirname, 'expansion-center.module.ts'),
+      'utf8',
+    );
+    const literals = new Set(
+      [...mod.matchAll(/'([^'\n]*[\u0600-\u06FF][^'\n]*)'/g)].map(
+        (m) => m[1],
+      ),
+    );
+    const missing = [...literals].filter(
+      (x) => !html.includes(`'${x}':`),
+    );
+    expect(missing).toEqual([]);
   });
 
 });
