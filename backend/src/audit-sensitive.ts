@@ -4,6 +4,7 @@
 // mandatory audit write is unavailable the sensitive operation does
 // NOT run (fail-closed, same pattern as backup auditStrict).
 import type { DataSource, EntityManager } from 'typeorm';
+import { arabicDiagnosticError } from './http-exception-filter';
 
 export class AuditUnavailableError extends Error {
   constructor(cause: string) {
@@ -118,7 +119,14 @@ export async function runSensitiveWithAudit<T>(
       await recordMandatoryAudit(ds, {
         ...entry,
         outcome: rejected ? 'rejected' : 'failed',
-        details: { ...(entry.details ?? {}), error: (e as Error).message },
+        details: {
+          ...(entry.details ?? {}),
+          // Never persist the raw exception text (may carry English
+          // internals/secrets); fixed Arabic diagnostic per project
+          // pattern (R4-D502), raw error stays server-side only.
+          error: arabicDiagnosticError('العملية الحساسة'),
+          errorCode: (e as { code?: string }).code ?? (e as Error).name,
+        },
       });
     } catch {
       // Outcome row could not be written; surface the original error.
