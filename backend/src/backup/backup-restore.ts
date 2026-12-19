@@ -587,7 +587,7 @@ export class OwnerRestoreService {
         actor,
         'backup.restore_failed',
         row.id,
-        { reason: (e as Error).message?.slice(0, 200) },
+        { reason: 'فشلت الاستعادة واتراجعت بالكامل' },
         ip,
         ua,
       );
