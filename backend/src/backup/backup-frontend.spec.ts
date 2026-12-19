@@ -87,8 +87,12 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('externalMediaRefs');
     // زر التنفيذ كبير وواضح، وخانات بعرض كامل وحجم خط 16 للموبايل.
     expect(HTML).toContain('restore-execute');
-    expect(HTML).toContain('#owner-restore-card .restore-execute{width:100%;min-height:56px');
-    expect(HTML).toContain('@media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%');
+    expect(HTML).toContain(
+      '#owner-restore-card .restore-execute{width:100%;min-height:56px',
+    );
+    expect(HTML).toContain(
+      '@media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%',
+    );
     // مصطلحات عربية موحدة: «نسخة أمان» و«نسخة احتياطية» بس.
     expect(HTML).not.toContain('نسخة حماية');
     expect(HTML).not.toContain('نسخة الحماية');
