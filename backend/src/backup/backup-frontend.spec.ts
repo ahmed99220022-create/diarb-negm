@@ -65,7 +65,8 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('h += ownerRestoreCard();');
     expect(HTML).toContain('id="owner-restore-card"');
     expect(HTML).toContain('استعادة نسخة احتياطية');
-    expect(HTML).toContain('/restore-preview');
+    expect(HTML).toContain("actionPreview('backup.restore'");
+    expect(HTML).not.toContain('/restore-preview');
     expect(HTML).toContain('/admin/backups/restore-history');
     expect(HTML).toContain('owner-restore-confirm');
     expect(HTML).toContain('سجل تدقيق الاستعادة');

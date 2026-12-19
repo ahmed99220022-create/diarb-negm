@@ -1,0 +1,667 @@
+// Action Registry Phase 1 — contract, executor negatives, secret
+// leakage, route classification and frontend wiring pins.
+import { execFileSync } from 'child_process';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import {
+  ACTION_DEFS,
+  ActionDef,
+  ActionRegistry,
+  actionRegistry,
+  redactForAudit,
+  validateActionDef,
+  validateActionInput,
+} from './action-registry';
+import { ActionExecutorService } from './action-executor.service';
+import { ADMIN_ROUTE_CLASSIFICATION } from './admin-route-classification';
+import type { AuthedUser } from '../common';
+import { ExpansionCenterService } from '../expansion-center/expansion-center.module';
+import { ActionRegistryModule } from './action-registry.module';
+
+const OWNER_ID = '11111111-1111-4111-8111-111111111111';
+const EMPLOYEE_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_ADMIN_ID = '33333333-3333-4333-8333-333333333333';
+const BACKUP_ID = '44444444-4444-4444-8444-444444444444';
+const SECRET = 'sk-live-super-secret-value-123';
+
+function baseDef(patch: Partial<ActionDef>): ActionDef {
+  return {
+    id: 'test.action',
+    titleAr: 'فعل اختبار',
+    titleEn: 'Test action',
+    domain: 'system',
+    risk: 'medium',
+    actor: 'owner-only',
+    stepUp: true,
+    confirm: 'click',
+    preview: false,
+    reversible: 'yes',
+    idempotent: false,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    },
+    audit: { action: 'action.test.action', redact: [] },
+    assistant: 'never',
+    handler: 'test.handler',
+    ...patch,
+  };
+}
+
+describe('action registry: definition contract', () => {
+  it('the five phase-1 actions are registered with server-side risk', () => {
+    expect(
+      actionRegistry
+        .list()
+        .map((d) => `${d.id}:${d.risk}`)
+        .sort(),
+    ).toEqual([
+      'backup.restore:destructive',
+      'provider.activate:high',
+      'provider.draft.save:medium',
+      'provider.rollback:high',
+      'provider.status:read',
+    ]);
+    const restore = actionRegistry.get('backup.restore')!;
+    expect(restore.actor).toBe('owner-only');
+    expect(restore.stepUp).toBe(true);
+    expect(restore.confirm).toBe('typed-phrase+preview');
+    expect(restore.protection).toBe('safety-backup');
+    expect(restore.independentAudit).toBe(true);
+    expect(restore.assistant).toBe('never');
+  });
+
+  it('incomplete or weakened definitions cannot be registered', () => {
+    expect(() => validateActionDef(baseDef({ titleEn: '' }))).toThrow(
+      /titleEn/,
+    );
+    expect(() => validateActionDef(baseDef({ handler: '' }))).toThrow(
+      /handler/,
+    );
+    // high without step-up / phrase / preview is definitionally impossible
+    expect(() =>
+      validateActionDef(baseDef({ risk: 'high', stepUp: false })),
+    ).toThrow(/step-up/);
+    expect(() =>
+      validateActionDef(
+        baseDef({ risk: 'high', confirm: 'click', preview: false }),
+      ),
+    ).toThrow(/typed-phrase\+preview/);
+    // destructive must be owner-only + protection + independent audit
+    expect(() =>
+      validateActionDef(
+        baseDef({
+          risk: 'destructive',
+          actor: 'permission',
+          permission: 'admin.backup',
+          confirm: 'typed-phrase+preview',
+          preview: true,
+          confirmPhrases: ['x'],
+          protection: 'safety-backup',
+          independentAudit: true,
+        }),
+      ),
+    ).toThrow(/owner-only/);
+    expect(() =>
+      validateActionDef(
+        baseDef({
+          risk: 'destructive',
+          confirm: 'typed-phrase+preview',
+          preview: true,
+          confirmPhrases: ['x'],
+        }),
+      ),
+    ).toThrow(/protection/);
+    // assistant can never execute high/destructive
+    expect(() =>
+      validateActionDef(
+        baseDef({
+          risk: 'high',
+          confirm: 'typed-phrase+preview',
+          preview: true,
+          confirmPhrases: ['x'],
+          assistant: 'execute-with-approval',
+        }),
+      ),
+    ).toThrow(/assistant/);
+    // duplicate ids fail
+    expect(() => new ActionRegistry([baseDef({}), baseDef({})])).toThrow(
+      /duplicate/,
+    );
+  });
+
+  it('input validation is strict: unknown fields and bad shapes refuse', () => {
+    const def = actionRegistry.get('provider.activate')!;
+    expect(validateActionInput(def, { serviceId: 'backend' })).toEqual({
+      serviceId: 'backend',
+    });
+    expect(() =>
+      validateActionInput(def, { serviceId: 'backend', risk: 'read' }),
+    ).toThrow(/غير معروفة/);
+    expect(() => validateActionInput(def, {})).toThrow(/مطلوبة/);
+    expect(() =>
+      validateActionInput(def, { serviceId: 'Backend; DROP' }),
+    ).toThrow(/شكلها/);
+  });
+
+  it('redaction removes secret values at any depth', () => {
+    const out = JSON.stringify(
+      redactForAudit({ secret: SECRET, nested: { apiKey: SECRET, ok: 1 } }),
+    );
+    expect(out).not.toContain(SECRET);
+    expect(out).toContain('[redacted]');
+  });
+});
+
+// --- executor harness -------------------------------------------------
+interface AuditRow {
+  action: string;
+  details: Record<string, unknown>;
+}
+function makeExecutor(opts: { freshStepUp?: boolean } = {}) {
+  const users: Record<string, Record<string, unknown>> = {
+    [OWNER_ID]: {
+      id: OWNER_ID,
+      role: 'admin',
+      email: 'ahmed99220022@gmail.com',
+      fullName: 'Ahmed',
+    },
+    [EMPLOYEE_ID]: {
+      id: EMPLOYEE_ID,
+      role: 'employee',
+      email: 'emp@example.com',
+      fullName: 'Employee',
+    },
+    [OTHER_ADMIN_ID]: {
+      id: OTHER_ADMIN_ID,
+      role: 'admin',
+      email: 'other-admin@example.com',
+      fullName: 'Other Admin',
+    },
+  };
+  const auditRows: AuditRow[] = [];
+  const ds = {
+    query: () =>
+      Promise.resolve([
+        {
+          authTimeAt:
+            opts.freshStepUp === false
+              ? new Date(Date.now() - 60 * 60_000)
+              : new Date(),
+          stepUpRequired: false,
+          revokedAt: null,
+          expiresAt: null,
+          createdAt: new Date(),
+          lastUsedAt: new Date(),
+          userRole: 'admin',
+        },
+      ]),
+    getRepository: () => ({
+      findOne: () => Promise.resolve(null),
+      find: () => Promise.resolve([]),
+    }),
+  };
+  const auditRepo = {
+    create: (x: AuditRow) => x,
+    save: (x: AuditRow) => {
+      auditRows.push(x);
+      return Promise.resolve(x);
+    },
+  };
+  const userRepo = {
+    findOne: ({ where }: { where: { id: string } }) =>
+      Promise.resolve(users[where.id] ?? null),
+  };
+  const executor = new ActionExecutorService(
+    ds as never,
+    auditRepo as never,
+    userRepo as never,
+  );
+  const calls: string[] = [];
+  let draftVersion = 1;
+  executor.registerHandler('provider.status', {
+    execute: () => {
+      calls.push('status');
+      return Promise.resolve({ services: [] });
+    },
+  });
+  executor.registerHandler('provider.draft.save', {
+    execute: (_u, input) => {
+      calls.push('draft');
+      // handler result must not echo the secret back
+      return Promise.resolve({
+        services: [],
+        secretPresent: !!input.secret,
+      });
+    },
+  });
+  executor.registerHandler('provider.activate', {
+    preview: () =>
+      Promise.resolve({
+        data: { serviceId: 'backend', canActivate: true },
+        state: { version: draftVersion },
+      }),
+    previewState: () => Promise.resolve({ version: draftVersion }),
+    execute: () => {
+      calls.push('activate');
+      return Promise.resolve({ services: [] });
+    },
+  });
+  executor.registerHandler('provider.rollback', {
+    preview: () =>
+      Promise.resolve({
+        data: { serviceId: 'backend', canRollback: true },
+        state: { version: draftVersion },
+      }),
+    previewState: () => Promise.resolve({ version: draftVersion }),
+    execute: () => {
+      calls.push('rollback');
+      return Promise.resolve({ services: [] });
+    },
+  });
+  executor.registerHandler('backup.restore', {
+    preview: () =>
+      Promise.resolve({
+        data: { id: BACKUP_ID, compatible: true },
+        state: { backupId: BACKUP_ID, sha256: 'a'.repeat(64) },
+      }),
+    previewState: () =>
+      Promise.resolve({ backupId: BACKUP_ID, sha256: 'a'.repeat(64) }),
+    execute: () => {
+      calls.push('restore');
+      return Promise.resolve({ tablesRestored: 3 });
+    },
+  });
+  const as = (id: string): AuthedUser =>
+    ({ id, sid: 'sess-1' }) as unknown as AuthedUser;
+  return {
+    executor,
+    auditRows,
+    calls,
+    owner: as(OWNER_ID),
+    employee: as(EMPLOYEE_ID),
+    otherAdmin: as(OTHER_ADMIN_ID),
+    bumpDraft: () => {
+      draftVersion++;
+    },
+  };
+}
+
+describe('action executor: unified path + server-side negatives', () => {
+  it('read action executes for the owner and is audited', async () => {
+    const w = makeExecutor();
+    const res = await w.executor.execute(w.owner, 'provider.status', {
+      input: {},
+    });
+    expect(res.risk).toBe('read');
+    expect(w.calls).toEqual(['status']);
+    expect(w.auditRows.map((r) => r.action)).toContain(
+      'action.provider.status.executed',
+    );
+  });
+
+  it('employee and non-owner admin are refused + audited, handler untouched', async () => {
+    const w = makeExecutor();
+    await expect(
+      w.executor.execute(w.employee, 'provider.status', { input: {} }),
+    ).rejects.toThrow(/مالك المنصة/);
+    await expect(
+      w.executor.execute(w.otherAdmin, 'backup.restore', {
+        input: { backupId: BACKUP_ID },
+        confirmText: 'استعادة',
+        previewHash: 'x',
+      }),
+    ).rejects.toThrow(/مالك المنصة/);
+    expect(w.calls).toEqual([]);
+    const refused = w.auditRows.filter((r) => r.action.endsWith('.refused'));
+    expect(refused.length).toBe(2);
+    // catalog hides owner-only actions from non-owners entirely
+    expect((await w.executor.catalog(w.employee)).actions).toEqual([]);
+    expect(
+      (await w.executor.catalog(w.owner)).actions.map((a) => a.id).sort(),
+    ).toEqual(ACTION_DEFS.map((d) => d.id).sort());
+  });
+
+  it('client cannot lower risk or renegotiate the definition', async () => {
+    const w = makeExecutor();
+    await expect(
+      w.executor.execute(w.owner, 'backup.restore', {
+        input: { backupId: BACKUP_ID },
+        confirmText: 'استعادة',
+        previewHash: 'x',
+        // @ts-expect-error deliberate smuggled field
+        risk: 'read',
+      }),
+    ).rejects.toThrow(/غير مسموحة/);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('wrong phrase, missing preview and stale preview hash all refuse', async () => {
+    const w = makeExecutor();
+    const pv = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    await expect(
+      w.executor.execute(w.owner, 'provider.activate', {
+        input: { serviceId: 'backend' },
+        confirmText: 'غلط',
+        previewHash: pv.previewHash,
+      }),
+    ).rejects.toThrow(/كلمة التأكيد/);
+    await expect(
+      w.executor.execute(w.owner, 'provider.activate', {
+        input: { serviceId: 'backend' },
+        confirmText: 'تفعيل',
+      }),
+    ).rejects.toThrow(/تعاين/);
+    w.bumpDraft(); // state changed after preview
+    await expect(
+      w.executor.execute(w.owner, 'provider.activate', {
+        input: { serviceId: 'backend' },
+        confirmText: 'تفعيل',
+        previewHash: pv.previewHash,
+      }),
+    ).rejects.toThrow(/قديمة/);
+    expect(w.calls).toEqual([]);
+    expect(
+      w.auditRows.filter((r) => r.action.endsWith('.refused')).length,
+    ).toBe(3);
+  });
+
+  it('fresh preview + phrase executes high and destructive, audited started+executed', async () => {
+    const w = makeExecutor();
+    const pv = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    await w.executor.execute(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+      confirmText: 'ACTIVATE',
+      previewHash: pv.previewHash,
+    });
+    const rp = await w.executor.preview(w.owner, 'backup.restore', {
+      input: { backupId: BACKUP_ID },
+    });
+    const done = await w.executor.execute(w.owner, 'backup.restore', {
+      input: { backupId: BACKUP_ID },
+      confirmText: 'RESTORE',
+      previewHash: rp.previewHash,
+    });
+    expect(done.risk).toBe('destructive');
+    expect(w.calls).toEqual(['activate', 'restore']);
+    const actions = w.auditRows.map((r) => r.action);
+    expect(actions).toContain('action.provider.activate.started');
+    expect(actions).toContain('action.backup.restore.started');
+    expect(actions).toContain('action.backup.restore.executed');
+    const started = w.auditRows.find(
+      (r) => r.action === 'action.backup.restore.started',
+    )!;
+    expect(started.details.protection).toBe('safety-backup');
+  });
+
+  it('stale step-up refuses medium/high/destructive before the handler', async () => {
+    const w = makeExecutor({ freshStepUp: false });
+    await expect(
+      w.executor.execute(w.owner, 'provider.draft.save', {
+        input: { serviceId: 'backend', provider: 'x' },
+      }),
+    ).rejects.toThrow(/STEP_UP_REQUIRED/);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('secrets never appear in results or audit details', async () => {
+    const w = makeExecutor();
+    const res = await w.executor.execute(w.owner, 'provider.draft.save', {
+      input: { serviceId: 'backend', provider: 'x', secret: SECRET },
+    });
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    expect(JSON.stringify(w.auditRows)).not.toContain(SECRET);
+    expect(JSON.stringify(w.auditRows)).toContain('[redacted]');
+  });
+
+  it('unregistered action id is a 404, never a fallback path', async () => {
+    const w = makeExecutor();
+    await expect(
+      w.executor.execute(w.owner, 'provider.freeze', {
+        input: { serviceId: 'ai' },
+      }),
+    ).rejects.toThrow(/مش مسجل/);
+  });
+});
+
+describe('admin route classification gate', () => {
+  const tool = join(__dirname, '..', '..', 'tools', 'route-inventory.mjs');
+  const inv = JSON.parse(
+    execFileSync('node', [tool, '--format', 'json'], {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    }),
+  ) as {
+    routes: Array<{
+      method: string;
+      path: string;
+      permissions: string[];
+    }>;
+  };
+  const adminRoutes = inv.routes.filter(
+    (r) =>
+      r.path.startsWith('/admin') ||
+      r.permissions.some((p) => p.startsWith('admin.')),
+  );
+
+  it('every admin route is classified; no stale or duplicate entries', () => {
+    const key = (m: string, p: string) => `${m} ${p}`;
+    const classified = ADMIN_ROUTE_CLASSIFICATION.map((c) =>
+      key(c.method, c.path),
+    );
+    expect(new Set(classified).size).toBe(classified.length);
+    // A new admin route fails here until it is registered as an action
+    // or explicitly classified with justification in the same commit.
+    expect(classified.sort()).toEqual(
+      adminRoutes.map((r) => key(r.method, r.path)).sort(),
+    );
+  });
+
+  it('legacy entries carry risk + written justification; registry routes are the unified three', () => {
+    for (const c of ADMIN_ROUTE_CLASSIFICATION) {
+      expect(c.justification.length).toBeGreaterThan(40);
+      if (c.kind === 'legacy') expect(c.risk).toBeDefined();
+    }
+    expect(
+      ADMIN_ROUTE_CLASSIFICATION.filter((c) => c.kind === 'registry')
+        .map((c) => `${c.method} ${c.path}`)
+        .sort(),
+    ).toEqual([
+      'GET /admin/actions',
+      'POST /admin/actions/:id/execute',
+      'POST /admin/actions/:id/preview',
+    ]);
+    // migrated legacy routes are gone — no bypass around the registry
+    const paths = ADMIN_ROUTE_CLASSIFICATION.map(
+      (c) => `${c.method} ${c.path}`,
+    );
+    for (const gone of [
+      'GET /admin/expansion-center/status',
+      'POST /admin/expansion-center/draft',
+      'POST /admin/expansion-center/activate',
+      'POST /admin/expansion-center/rollback',
+      'GET /admin/backups/:id/restore-preview',
+      'POST /admin/backups/:id/restore',
+    ])
+      expect(paths).not.toContain(gone);
+  });
+});
+
+describe('frontend wiring pins', () => {
+  const html = readFileSync(
+    join(__dirname, '..', '..', '..', 'frontend', 'index.html'),
+    'utf8',
+  );
+  it('the five migrated actions call the unified registry path', () => {
+    for (const id of [
+      'provider.status',
+      'provider.draft.save',
+      'provider.activate',
+      'provider.rollback',
+      'backup.restore',
+    ])
+      expect(html).toContain(`'${id}'`);
+    expect(html).toContain('/admin/actions/');
+    for (const gone of [
+      '/admin/expansion-center/status',
+      '/admin/expansion-center/draft',
+      '/admin/expansion-center/activate',
+      '/admin/expansion-center/rollback',
+      'restore-preview',
+    ])
+      expect(html).not.toContain(gone);
+  });
+});
+
+describe('phase-1 migration: five actions through the unified path (real provider service)', () => {
+  it('status → draft(secret) → test → activate → rollback → restore', async () => {
+    const configRows = new Map<string, { key: string; value: unknown }>();
+    const auditRows: AuditRow[] = [];
+    const ownerRow = {
+      id: OWNER_ID,
+      role: 'admin',
+      email: 'ahmed99220022@gmail.com',
+      fullName: 'Ahmed',
+    };
+    const ds = {
+      query: () =>
+        Promise.resolve([
+          {
+            authTimeAt: new Date(),
+            stepUpRequired: false,
+            revokedAt: null,
+            expiresAt: null,
+            createdAt: new Date(),
+            lastUsedAt: new Date(),
+            userRole: 'admin',
+          },
+        ]),
+      getRepository: () => ({
+        findOne: () => Promise.resolve(null),
+        find: () => Promise.resolve([]),
+      }),
+    };
+    const auditRepo = {
+      create: (x: AuditRow) => x,
+      save: (x: AuditRow) => {
+        auditRows.push(x);
+        return Promise.resolve(x);
+      },
+    };
+    const expansion = new ExpansionCenterService(
+      {
+        findOne: ({ where }: { where: { key: string } }) =>
+          Promise.resolve(configRows.get(where.key) ?? null),
+        create: (v: { key: string; value: unknown }) => v,
+        save: (v: { key: string; value: unknown }) => {
+          configRows.set(v.key, v);
+          return Promise.resolve(v);
+        },
+      },
+      auditRepo,
+      { findOne: () => Promise.resolve(ownerRow) },
+      ds,
+      () => Promise.resolve({ status: 200, body: '{"status":"ok"}' }),
+    );
+    const restoreCalls: string[] = [];
+    const restore = {
+      preview: () => Promise.resolve({ id: BACKUP_ID, compatible: true }),
+      previewState: () =>
+        Promise.resolve({
+          backupId: BACKUP_ID,
+          sha256: 'b'.repeat(64),
+          status: 'ready',
+          sizeBytes: 10,
+        }),
+      execute: () => {
+        restoreCalls.push('restore');
+        return Promise.resolve({ tablesRestored: 1 });
+      },
+    };
+    const executor = new ActionExecutorService(
+      ds as never,
+      auditRepo as never,
+      { findOne: () => Promise.resolve(ownerRow) } as never,
+    );
+    new ActionRegistryModule(executor, expansion, restore).onModuleInit();
+    const owner = { id: OWNER_ID, sid: 's1' } as unknown as AuthedUser;
+
+    const status = await executor.execute(owner, 'provider.status', {
+      input: {},
+    });
+    expect(
+      (status.result as { services: unknown[] }).services.length,
+    ).toBeGreaterThan(20);
+
+    const prevKey = process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY;
+    process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY = Buffer.alloc(
+      32,
+      7,
+    ).toString('base64');
+    try {
+      const draft = await executor.execute(owner, 'provider.draft.save', {
+        input: {
+          serviceId: 'backend',
+          provider: 'Render',
+          link: 'https://api.example.com',
+          secret: SECRET,
+        },
+      });
+      expect(JSON.stringify(draft)).not.toContain(SECRET);
+      expect(JSON.stringify(auditRows)).not.toContain(SECRET);
+    } finally {
+      if (prevKey === undefined)
+        delete process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY;
+      else process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY = prevKey;
+    }
+    // legacy test route still gates activation by fingerprint
+    await expansion.test(owner, { serviceId: 'backend' });
+
+    const pv = await executor.preview(owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    expect((pv.preview as { canActivate: boolean }).canActivate).toBe(true);
+    const activated = await executor.execute(owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+      confirmText: 'تفعيل',
+      previewHash: pv.previewHash,
+    });
+    const svcAfter = (
+      activated.result as {
+        services: Array<{ id: string; currentProvider: string }>;
+      }
+    ).services.find((s) => s.id === 'backend')!;
+    expect(svcAfter.currentProvider).toBe('Render');
+
+    const rb = await executor.preview(owner, 'provider.rollback', {
+      input: { serviceId: 'backend' },
+    });
+    const rolled = await executor.execute(owner, 'provider.rollback', {
+      input: { serviceId: 'backend' },
+      confirmText: 'رجوع',
+      previewHash: rb.previewHash,
+    });
+    expect(
+      (
+        rolled.result as {
+          services: Array<{ id: string; currentProvider: string }>;
+        }
+      ).services.find((s) => s.id === 'backend')!.currentProvider,
+    ).toBe('Railway');
+
+    const rp = await executor.preview(owner, 'backup.restore', {
+      input: { backupId: BACKUP_ID },
+    });
+    await executor.execute(owner, 'backup.restore', {
+      input: { backupId: BACKUP_ID },
+      confirmText: 'استعادة',
+      previewHash: rp.previewHash,
+    });
+    expect(restoreCalls).toEqual(['restore']);
+  });
+});

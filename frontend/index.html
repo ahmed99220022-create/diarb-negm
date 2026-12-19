@@ -11622,14 +11622,26 @@ function ownerRestoreLoad(){
     render();
   });
 }
+/* سجل الأفعال الموحد (مرحلة 1): الأفعال المهاجرة بتتنفذ من
+   /admin/actions/:id/preview|execute بس — الخادم هو اللي بيحدد
+   الخطر والاحتياطات، والواجهة بتبعت المدخلات والعبارة وبصمة
+   المعاينة بس. */
+function actionPreview(actionId, input, opts){
+  return apiPost('/admin/actions/' + actionId + '/preview', {input: input || {}}, opts);
+}
+function actionExecute(actionId, input, extra, opts){
+  var body = {input: input || {}};
+  if(extra){ if(extra.confirmText) body.confirmText = extra.confirmText; if(extra.previewHash) body.previewHash = extra.previewHash; }
+  return apiPost('/admin/actions/' + actionId + '/execute', body, opts).then(function(res){ return res && res.result; });
+}
 function ownerRestorePreview(){
   var R = ownerRestoreState(); if(!R || R.busy) return;
   var sel = document.getElementById('owner-restore-select');
   var id = sel ? sel.value : '';
   if(!id){ toast('اختار نسخة الأول', true); return; }
-  R.busy = true; R.preview = null; R.done = null; render();
-  apiGet('/admin/backups/' + id + '/restore-preview', {timeoutMs: 300000}).then(function(res){
-    R.busy = false; R.preview = res; render();
+  R.busy = true; R.preview = null; R.previewHash = null; R.done = null; render();
+  actionPreview('backup.restore', {backupId: id}, {timeoutMs: 300000}).then(function(res){
+    R.busy = false; R.preview = res && res.preview; R.previewHash = res && res.previewHash; render();
   }).catch(function(e){
     R.busy = false; render();
     toast((e && e.message) || 'فحص النسخة فشل', true);
@@ -11644,8 +11656,8 @@ function ownerRestoreExecute(){
   }
   R.busy = true; render();
   toast('جاري الاستعادة… ما تقفلش الصفحة');
-  apiPost('/admin/backups/' + R.preview.id + '/restore',
-    {confirmText: confirmText, expectedSha256: R.preview.sha256},
+  actionExecute('backup.restore', {backupId: R.preview.id},
+    {confirmText: confirmText, previewHash: R.previewHash},
     {timeoutMs: 1860000, retries: 0}).then(function(res){
     R.busy = false; R.done = res; R.preview = null; render();
     toast('تمت الاستعادة — سجل دخول من جديد');
@@ -11803,7 +11815,7 @@ function adminServersControl(){
   if(typeof w4IsOwner === 'function' && w4IsOwner()){
     if(typeof W4 !== 'undefined' && W4 && !W4.expansionCenter && !W4._expansionLoading && typeof apiGet === 'function'){
       W4._expansionLoading = true;
-      apiGet('/admin/expansion-center/status').then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
+      actionExecute('provider.status', {}).then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
     }
     var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
     h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">سيرفرات التحكم في التطبيق <span class="demo-badge">للمالك بس</span></h3>'
@@ -12134,7 +12146,18 @@ function expansionPost(path, body, okMsg){
   });
 }
 function expansionSave(serviceId){
-  return expansionPost('/admin/expansion-center/draft', expansionReadFields(serviceId), 'اتحفظ البديل — الشغال الحالي ما اتغيرش. اختبره قبل التفعيل.');
+  if(window.__expansionBusy) return Promise.reject(new Error('استنى العملية الحالية تخلص'));
+  window.__expansionBusy = true;
+  return actionExecute('provider.draft.save', expansionReadFields(serviceId)).then(function(res){
+    window.__expansionBusy = false;
+    toast('اتحفظ البديل — الشغال الحالي ما اتغيرش. اختبره قبل التفعيل.');
+    expansionApplyStatus(res);
+    return res;
+  }).catch(function(e){
+    window.__expansionBusy = false;
+    toast((e && e.message) || 'ماقدرناش نكمل — راجع الخانات وحاول تاني.', true);
+    throw e;
+  });
 }
 function expansionTest(serviceId){
   var dto = expansionReadFields(serviceId);
@@ -12153,11 +12176,32 @@ function expansionSaveAccount(serviceId){
   expansionPost('/admin/expansion-center/account', {serviceId: serviceId, accountEmail: em?em.value.trim():'', accountMobile: mo?mo.value.trim():''}, 'اتحفظت بيانات الحساب — الشغال والبديل ما اتغيروش.').catch(function(){});
 }
 function expansionActivate(serviceId){
-  var svc=expansionSvc(serviceId), d=svc.draft||{};
+  var svc=expansionSvc(serviceId);
   if(!svc.canActivate){ toast('لازم اختبار البديل ينجح بنفس البيانات قبل التفعيل — الشغال الحالي ما اتغيرش', true); return; }
-  var msg='تفعيل بديل «'+(svc.titleAr||serviceId)+'»؟'+String.fromCharCode(10)+'الشغال دلوقتي: '+(svc.currentProvider||'')+String.fromCharCode(10)+'البديل الجديد: '+(d.provider||'')+((d.link)?' — '+d.link:'')+String.fromCharCode(10)+'بيتضبط لوحده: '+(svc.autoApplyAr||'الحالة والروابط في اللوحة')+String.fromCharCode(10)+'لسه خطوة خارجية: '+(svc.externalStepAr||'لا شيء مذكور');
-  if(!window.confirm(msg)) return;
-  expansionPost('/admin/expansion-center/activate', {serviceId: serviceId}, 'تم التفعيل — السابق محفوظ للرجوع. راجع الخطوة الخارجية المكتوبة في خانة الخدمة.').catch(function(){});
+  actionPreview('provider.activate', {serviceId: serviceId}).then(function(pv){
+    var p=(pv && pv.preview) || {}, d=p.draft || {};
+    var en = (typeof dnLang === 'function' && dnLang() === 'en');
+    var msg=(en?'Activate the alternative for ':'تفعيل بديل «')+(p.titleAr||serviceId)+(en?'?':'»؟')+String.fromCharCode(10)
+      +(en?'Current: ':'الشغال دلوقتي: ')+(p.currentProvider||'')+String.fromCharCode(10)
+      +(en?'New: ':'البديل الجديد: ')+(d.provider||'')+((d.link)?' — '+d.link:'')+String.fromCharCode(10)
+      +(en?'Auto-applied: ':'بيتضبط لوحده: ')+(p.autoApplyAr||'')+String.fromCharCode(10)
+      +(en?'External step left: ':'لسه خطوة خارجية: ')+(p.externalStepAr||'')+String.fromCharCode(10)
+      +(en?'Type ACTIVATE to confirm:':'للتأكيد اكتب كلمة «تفعيل»:');
+    var phrase=window.prompt(msg, '');
+    if(phrase===null) return;
+    phrase=String(phrase||'').trim();
+    if(phrase!=='تفعيل' && phrase!=='ACTIVATE'){ toast(en?'Type ACTIVATE exactly to continue':'اكتب كلمة «تفعيل» بالظبط عشان نكمل', true); return; }
+    if(window.__expansionBusy) return;
+    window.__expansionBusy = true;
+    actionExecute('provider.activate', {serviceId: serviceId}, {confirmText: phrase, previewHash: pv.previewHash}).then(function(res){
+      window.__expansionBusy = false;
+      toast('تم التفعيل — السابق محفوظ للرجوع. راجع الخطوة الخارجية المكتوبة في خانة الخدمة.');
+      expansionApplyStatus(res);
+    }).catch(function(e){
+      window.__expansionBusy = false;
+      toast((e && e.message) || 'ماقدرناش نفعّل — الشغال الحالي ما اتغيرش.', true);
+    });
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نعاين التفعيل.', true); });
 }
 function expansionFreeze(serviceId, frozen){
   var svc=expansionSvc(serviceId);
@@ -12165,9 +12209,29 @@ function expansionFreeze(serviceId, frozen){
   expansionPost('/admin/expansion-center/freeze', {serviceId: serviceId, frozen: frozen}, frozen ? 'اتجمدت الخدمة من غير مسح إعداداتها.' : 'اتفك تجميد الخدمة.').catch(function(){});
 }
 function expansionRollback(serviceId){
-  var svc=expansionSvc(serviceId), pv=svc.previous||{};
-  if(!window.confirm('رجوع «'+(svc.titleAr||serviceId)+'» للسابق؟'+String.fromCharCode(10)+'الشغال دلوقتي: '+(svc.currentProvider||'')+String.fromCharCode(10)+'المزود السابق: '+(pv.provider||'')+((pv.link)?' — '+pv.link:''))) return;
-  expansionPost('/admin/expansion-center/rollback', {serviceId: serviceId}, 'رجعنا للسابق المحفوظ.').catch(function(){});
+  actionPreview('provider.rollback', {serviceId: serviceId}).then(function(pv){
+    var p=(pv && pv.preview) || {}, prev=p.previous || {};
+    var en = (typeof dnLang === 'function' && dnLang() === 'en');
+    if(!p.canRollback){ toast(en?'No previous configuration is saved':'مفيش سابق محفوظ نرجع له', true); return; }
+    var msg=(en?'Roll back ':'رجوع «')+(p.titleAr||serviceId)+(en?' to the previous provider?':'» للسابق؟')+String.fromCharCode(10)
+      +(en?'Current: ':'الشغال دلوقتي: ')+(p.currentProvider||'')+String.fromCharCode(10)
+      +(en?'Previous: ':'المزود السابق: ')+(prev.provider||'')+((prev.link)?' — '+prev.link:'')+String.fromCharCode(10)
+      +(en?'Type ROLLBACK to confirm:':'للتأكيد اكتب كلمة «رجوع»:');
+    var phrase=window.prompt(msg, '');
+    if(phrase===null) return;
+    phrase=String(phrase||'').trim();
+    if(phrase!=='رجوع' && phrase!=='ROLLBACK'){ toast(en?'Type ROLLBACK exactly to continue':'اكتب كلمة «رجوع» بالظبط عشان نكمل', true); return; }
+    if(window.__expansionBusy) return;
+    window.__expansionBusy = true;
+    actionExecute('provider.rollback', {serviceId: serviceId}, {confirmText: phrase, previewHash: pv.previewHash}).then(function(res){
+      window.__expansionBusy = false;
+      toast('رجعنا للسابق المحفوظ.');
+      expansionApplyStatus(res);
+    }).catch(function(e){
+      window.__expansionBusy = false;
+      toast((e && e.message) || 'ماقدرناش نرجع للسابق.', true);
+    });
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نعاين الرجوع.', true); });
 }
 function expansionCopyLink(serviceId){
   var svc = ((W4.expansionCenter && W4.expansionCenter.services) || []).filter(function(s){ return s.id === serviceId; })[0];

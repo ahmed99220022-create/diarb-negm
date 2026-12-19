@@ -1,0 +1,366 @@
+// Unified action executor (Phase 1): one path for preview/execute with
+// server-side actor, step-up, typed-phrase, preview-fingerprint and
+// rate-limit checks, plus append-only audit of every attempt — success,
+// failure and refusal alike. Handlers are the existing services; this
+// layer adds the contract around them, it does not reimplement them.
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import type { AuthedUser } from '../common';
+import { AuditLog, User } from '../entities';
+import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
+import { assertStepUpFor } from '../auth/session-revoke';
+import { effectivePermissions } from '../rbac';
+import {
+  ActionDef,
+  ActionRegistry,
+  actionRegistry,
+  previewHash,
+  publicActionDef,
+  redactForAudit,
+  validateActionInput,
+} from './action-registry';
+
+export interface ActionHandler {
+  preview?: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+  ) => Promise<{ data: unknown; state: unknown }>;
+  /** Cheap live-state fingerprint source for stale-preview checks. */
+  previewState?: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+  ) => Promise<unknown>;
+  execute: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+    meta: { ip?: string; userAgent?: string },
+  ) => Promise<unknown>;
+}
+
+export interface ExecuteEnvelope {
+  input?: unknown;
+  confirmText?: unknown;
+  previewHash?: unknown;
+  idempotencyKey?: unknown;
+}
+
+const RATE_LIMITS: Record<
+  ActionDef['risk'],
+  { max: number; windowMs: number }
+> = {
+  read: { max: 240, windowMs: 60_000 },
+  low: { max: 60, windowMs: 60_000 },
+  medium: { max: 30, windowMs: 60_000 },
+  high: { max: 10, windowMs: 60_000 },
+  destructive: { max: 6, windowMs: 600_000 },
+};
+
+@Injectable()
+export class ActionExecutorService {
+  private handlers = new Map<string, ActionHandler>();
+  private hits = new Map<string, number[]>();
+  private idempotentResults = new Map<
+    string,
+    { at: number; result: unknown }
+  >();
+
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(User) private users: Repository<User>,
+  ) {}
+
+  /** Registry is injectable in tests; production uses the singleton. */
+  registry: ActionRegistry = actionRegistry;
+
+  registerHandler(actionId: string, handler: ActionHandler): void {
+    if (!this.registry.get(actionId))
+      throw new Error(`handler for unregistered action "${actionId}"`);
+    if (this.handlers.has(actionId))
+      throw new Error(`duplicate handler for action "${actionId}"`);
+    this.handlers.set(actionId, handler);
+  }
+
+  private defOr404(actionId: string): ActionDef {
+    const def = this.registry.get(actionId);
+    if (!def) throw new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
+    return def;
+  }
+
+  private handlerOr500(def: ActionDef): ActionHandler {
+    const h = this.handlers.get(def.id);
+    if (!h)
+      throw new HttpException(
+        'الفعل مسجل بس منفذه مش مربوط — اتوقف من غير تنفيذ',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    return h;
+  }
+
+  /** Actor identity is re-read from the DB every time — token claims
+   *  alone never open an action. Owner-only means the Platform Owner
+   *  identity (role=admin AND owner email), exactly as the control
+   *  servers page; a granted employee or another admin is refused. */
+  async assertActor(def: ActionDef, user: AuthedUser): Promise<User> {
+    const db = user?.id
+      ? await this.users.findOne({ where: { id: user.id } })
+      : null;
+    if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
+    if (def.actor === 'owner-only') {
+      if (
+        db.role !== 'admin' ||
+        (db.email ?? '').trim().toLowerCase() !== platformOwnerEmail()
+      )
+        throw new ForbiddenException('الفعل ده لمالك المنصة بس');
+    } else if (def.actor === 'any-admin') {
+      if (db.role !== 'admin')
+        throw new ForbiddenException('الفعل ده للإدارة بس');
+    } else {
+      const eff = await effectivePermissions(this.ds, user);
+      if (
+        !eff.permissions.includes('*') &&
+        !eff.permissions.includes(def.permission as string)
+      )
+        throw new ForbiddenException('معندكش صلاحية الفعل ده');
+    }
+    return db;
+  }
+
+  private async log(
+    actor: { id?: string; name?: string | null },
+    def: ActionDef,
+    outcome: string,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    await this.audit.save(
+      this.audit.create({
+        actorId: actor.id,
+        actorName: actor.name ?? null,
+        action: `${def.audit.action}.${outcome}`,
+        resourceType: 'action_registry',
+        resourceId: def.id,
+        details: redactForAudit(details, def.audit.redact) as Record<
+          string,
+          unknown
+        >,
+      }),
+    );
+  }
+
+  /** Refusals are audited best-effort: the refusal itself always stands
+   *  even if the audit write fails, and the original error is kept. */
+  private async logRefusal(
+    user: AuthedUser,
+    def: ActionDef,
+    phase: string,
+    input: unknown,
+    err: unknown,
+  ): Promise<void> {
+    try {
+      const db = user?.id
+        ? await this.users.findOne({ where: { id: user.id } })
+        : null;
+      await this.log({ id: user?.id, name: db?.fullName }, def, 'refused', {
+        phase,
+        risk: def.risk,
+        input: redactForAudit(input, def.audit.redact),
+        reason: err instanceof Error ? err.message.slice(0, 300) : 'refused',
+      });
+    } catch {
+      /* refusal stands regardless */
+    }
+  }
+
+  private rateLimit(def: ActionDef, userId: string): void {
+    const { max, windowMs } = RATE_LIMITS[def.risk];
+    const key = `${userId}:${def.id}`;
+    const now = Date.now();
+    const recent = (this.hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= max)
+      throw new HttpException(
+        'محاولات كتير في وقت قصير — استنى شوية وحاول تاني',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    recent.push(now);
+    this.hits.set(key, recent);
+  }
+
+  async catalog(user: AuthedUser) {
+    const visible: ReturnType<typeof publicActionDef>[] = [];
+    for (const def of this.registry.list()) {
+      try {
+        await this.assertActor(def, user);
+        visible.push(publicActionDef(def));
+      } catch {
+        /* not eligible — the action is not even listed */
+      }
+    }
+    return { actions: visible };
+  }
+
+  async preview(
+    user: AuthedUser,
+    actionId: string,
+    envelope: { input?: unknown },
+  ) {
+    const def = this.defOr404(actionId);
+    let input: Record<string, unknown> = {};
+    try {
+      const actor = await this.assertActor(def, user);
+      if (!def.preview) throw new BadRequestException('الفعل ده مالوش معاينة');
+      input = validateActionInput(def, envelope?.input ?? {});
+      const handler = this.handlerOr500(def);
+      if (!handler.preview)
+        throw new HttpException(
+          'معاينة الفعل مش مربوطة — اتوقف من غير تنفيذ',
+          HttpStatus.INTERNAL_SERVER_ERROR,
+        );
+      this.rateLimit(def, user.id);
+      const { data, state } = await handler.preview(user, input);
+      const hash = previewHash(def.id, input, state);
+      await this.log({ id: actor.id, name: actor.fullName }, def, 'preview', {
+        risk: def.risk,
+        input: redactForAudit(input, def.audit.redact),
+        previewHash: hash,
+      });
+      return {
+        actionId: def.id,
+        risk: def.risk,
+        confirmPhrases: def.confirmPhrases ?? [],
+        preview: data,
+        previewHash: hash,
+      };
+    } catch (err) {
+      await this.logRefusal(user, def, 'preview', envelope?.input, err);
+      throw err instanceof HttpException
+        ? err
+        : err instanceof Error && err.message.startsWith('مدخلات الفعل')
+          ? new BadRequestException(err.message)
+          : new HttpException(
+              'المعاينة فشلت — مفيش حاجة اتغيرت',
+              HttpStatus.INTERNAL_SERVER_ERROR,
+            );
+    }
+  }
+
+  async execute(
+    user: AuthedUser,
+    actionId: string,
+    envelope: ExecuteEnvelope,
+    meta: { ip?: string; userAgent?: string } = {},
+  ) {
+    const def = this.defOr404(actionId);
+    const started = Date.now();
+    try {
+      // Strict envelope: a client-supplied risk/actor/stepUp field is
+      // an attempt to renegotiate the server-side definition — refuse.
+      for (const key of Object.keys(envelope ?? {})) {
+        if (
+          !['input', 'confirmText', 'previewHash', 'idempotencyKey'].includes(
+            key,
+          )
+        )
+          throw new BadRequestException(
+            `خانة غير مسموحة في طلب التنفيذ «${key}»`,
+          );
+      }
+      const actor = await this.assertActor(def, user);
+      const input = validateActionInput(def, envelope?.input ?? {});
+      const handler = this.handlerOr500(def);
+
+      const idemKey =
+        typeof envelope?.idempotencyKey === 'string' && envelope.idempotencyKey
+          ? `${user.id}:${def.id}:${envelope.idempotencyKey.slice(0, 128)}`
+          : null;
+      if (idemKey && !def.idempotent)
+        throw new BadRequestException(
+          'الفعل ده مش قابل لإعادة آمنة بمفتاح تكرار',
+        );
+      if (idemKey) {
+        const seen = this.idempotentResults.get(idemKey);
+        if (seen && Date.now() - seen.at < 10 * 60_000)
+          return { actionId: def.id, risk: def.risk, result: seen.result };
+      }
+
+      // Count every authenticated attempt (including wrong-phrase and
+      // stale-preview refusals below) against the rate limit.
+      this.rateLimit(def, user.id);
+
+      if (def.stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+
+      if (def.confirm.includes('typed-phrase')) {
+        const phrase =
+          typeof envelope?.confirmText === 'string'
+            ? envelope.confirmText.trim()
+            : '';
+        if (!def.confirmPhrases?.includes(phrase))
+          throw new BadRequestException(
+            `اكتب كلمة التأكيد «${def.confirmPhrases?.[0]}» بالظبط عشان نكمل`,
+          );
+      }
+      if (def.preview) {
+        const given =
+          typeof envelope?.previewHash === 'string' ? envelope.previewHash : '';
+        if (!given)
+          throw new BadRequestException('لازم تعاين الفعل الأول قبل التنفيذ');
+        if (!handler.previewState)
+          throw new HttpException(
+            'فحص بصمة المعاينة مش مربوط — اتوقف من غير تنفيذ',
+            HttpStatus.INTERNAL_SERVER_ERROR,
+          );
+        const state = await handler.previewState(user, input);
+        if (previewHash(def.id, input, state) !== given)
+          throw new ConflictException(
+            'المعاينة قديمة والحالة اتغيرت — عاين من جديد الأول',
+          );
+      }
+
+      // High/destructive: intent is audited BEFORE the handler runs and
+      // a failed audit write stops execution (fail closed). The audit
+      // table is never mutated by restore, so this trail is independent.
+      if (def.risk === 'high' || def.risk === 'destructive') {
+        await this.log({ id: actor.id, name: actor.fullName }, def, 'started', {
+          risk: def.risk,
+          input: redactForAudit(input, def.audit.redact),
+          previewHash:
+            typeof envelope?.previewHash === 'string'
+              ? envelope.previewHash
+              : null,
+          protection: def.protection ?? null,
+          ip: meta.ip ?? null,
+        });
+      }
+
+      const result = await handler.execute(user, input, meta);
+
+      await this.log({ id: actor.id, name: actor.fullName }, def, 'executed', {
+        risk: def.risk,
+        input: redactForAudit(input, def.audit.redact),
+        durationMs: Date.now() - started,
+        ip: meta.ip ?? null,
+      });
+      if (idemKey)
+        this.idempotentResults.set(idemKey, { at: Date.now(), result });
+      return { actionId: def.id, risk: def.risk, result };
+    } catch (err) {
+      await this.logRefusal(user, def, 'execute', envelope?.input, err);
+      throw err instanceof HttpException
+        ? err
+        : err instanceof Error && err.message.startsWith('مدخلات الفعل')
+          ? new BadRequestException(err.message)
+          : new HttpException(
+              'تنفيذ الفعل فشل',
+              HttpStatus.INTERNAL_SERVER_ERROR,
+            );
+    }
+  }
+}

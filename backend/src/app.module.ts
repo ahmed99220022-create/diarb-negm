@@ -46,6 +46,7 @@ import { ExpansionCenterModule } from './expansion-center/expansion-center.modul
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
 import { OwnerOptionsModule } from './owner-options.module';
+import { ActionRegistryModule } from './action-registry/action-registry.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import {
   collectGauges,
@@ -264,6 +265,7 @@ export class HealthController {
     RecurringModule,
     BackupModule,
     OwnerOptionsModule,
+    ActionRegistryModule,
   ],
   controllers: [HealthController],
 })

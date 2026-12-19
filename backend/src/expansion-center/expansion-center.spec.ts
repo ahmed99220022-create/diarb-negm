@@ -342,7 +342,8 @@ describe('expansion center', () => {
       'disabled aria-disabled="true" title="لسه مفيش سابق محفوظ',
     );
     expect(html).toContain("svc.id==='domain'?'open':''");
-    expect(html).toContain("apiGet('/admin/expansion-center/status')");
+    expect(html).toContain("actionExecute('provider.status'");
+    expect(html).not.toContain('/admin/expansion-center/status');
     expect(html).toContain('سيرفرات التحكم في التطبيق');
     // صفحة مستقلة لوحدها (أحمد 2026-12-18): تبويب خاص يفتحها لوحدها،
     // للمالك بس، ومش جزء من صفحة إعدادات المنصة.

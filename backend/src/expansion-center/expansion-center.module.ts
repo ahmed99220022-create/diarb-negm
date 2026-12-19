@@ -8,7 +8,6 @@ import {
   Module,
   Injectable,
   Controller,
-  Get,
   Post,
   Body,
   UseGuards,
@@ -1169,6 +1168,63 @@ export class ExpansionCenterService {
     await this.assertOwner(user);
     return this.statusView();
   }
+  /** Action-registry preview for provider.activate / provider.rollback:
+   *  read-only owner view of what would change, plus the live-state
+   *  fingerprint components the executor binds into the preview hash
+   *  (service version + draft/active/previous fingerprints + test
+   *  verdict). Any edit after preview changes the hash and the
+   *  executor refuses the stale preview. No secret ever leaves here:
+   *  publicConfig exposes secretPresent only. */
+  async previewProviderAction(
+    user: AuthedUser,
+    serviceId: string,
+    kind: 'activate' | 'rollback',
+  ): Promise<{
+    data: Record<string, unknown>;
+    state: Record<string, unknown>;
+  }> {
+    await this.assertOwner(user);
+    const def = this.def(serviceId);
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    const view = this.view(def, state);
+    const data: Record<string, unknown> =
+      kind === 'activate'
+        ? {
+            serviceId: def.id,
+            titleAr: def.titleAr,
+            currentProvider: view.currentProvider,
+            currentLink: view.currentLink,
+            draft: view.draft,
+            canActivate: view.canActivate,
+            lastTest: view.lastTest,
+            autoApplyAr: view.autoApplyAr,
+            externalStepAr: view.externalStepAr,
+          }
+        : {
+            serviceId: def.id,
+            titleAr: def.titleAr,
+            currentProvider: view.currentProvider,
+            currentLink: view.currentLink,
+            active: view.active,
+            previous: view.previous,
+            canRollback: !!state.previous,
+          };
+    return {
+      data,
+      state: {
+        kind,
+        serviceId: def.id,
+        version: state.version ?? 0,
+        frozen: state.frozen === true,
+        draftFingerprint: state.draft?.fingerprint ?? null,
+        activeFingerprint: state.active?.fingerprint ?? null,
+        previousFingerprint: state.previous?.fingerprint ?? null,
+        lastTestOk: state.lastTest?.ok ?? null,
+        lastTestFingerprint: state.lastTest?.fingerprint ?? null,
+      },
+    };
+  }
   private buildDraft(
     def: ExpansionServiceDef,
     dto: ExpansionDraftDto,
@@ -1510,26 +1566,22 @@ export async function expansionPublicLinks(config: Repository<AppConfig>) {
   return out;
 }
 
+/* Phase 1 action registry: status/draft/activate/rollback legacy
+   routes are REMOVED — they run only through POST
+   /admin/actions/:id/preview|execute (provider.status,
+   provider.draft.save, provider.activate, provider.rollback) so no
+   path bypasses the registry contract. account/test/freeze stay
+   legacy until their migration phase (classified in
+   action-registry/admin-route-classification.ts). */
 @Controller('admin/expansion-center')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class ExpansionCenterController {
   constructor(private svc: ExpansionCenterService) {}
   @RequirePermissions('admin.config')
-  @Get('status')
-  status(@CurrentUser() u: AuthedUser) {
-    return this.svc.getStatus(u);
-  }
-  @RequirePermissions('admin.config')
   @HttpCode(200)
   @Post('account')
   account(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionDraftDto) {
     return this.svc.saveAccount(u, dto);
-  }
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
-  @Post('draft')
-  draft(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionDraftDto) {
-    return this.svc.saveDraft(u, dto);
   }
   @RequirePermissions('admin.config')
   @HttpCode(200)
@@ -1539,24 +1591,12 @@ export class ExpansionCenterController {
   }
   @RequirePermissions('admin.config')
   @HttpCode(200)
-  @Post('activate')
-  activate(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) {
-    return this.svc.activate(u, dto);
-  }
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
   @Post('freeze')
   freeze(
     @CurrentUser() u: AuthedUser,
     @Body() dto: ExpansionActionDto & { frozen?: boolean },
   ) {
     return this.svc.freeze(u, dto);
-  }
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
-  @Post('rollback')
-  rollback(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) {
-    return this.svc.rollback(u, dto);
   }
 }
 

@@ -46,16 +46,16 @@ interface Route {
 describe('api-governance: route inventory', () => {
   const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (568 routes: 565 +3 owner restore preview/history/execute; none removed)', () => {
-    expect(inv.summary.total).toBe(568);
+  it('pins the total surface (565 routes: 568 −6 legacy routes migrated to the action registry +3 unified /admin/actions routes)', () => {
+    expect(inv.summary.total).toBe(565);
     expect(inv.summary.byMethod).toEqual({
-      POST: 233,
-      GET: 220,
+      POST: 231,
+      GET: 219,
       PATCH: 57,
       DELETE: 55,
       PUT: 3,
     });
-    expect(inv.summary.controllers).toBe(67);
+    expect(inv.summary.controllers).toBe(68);
     expect(inv.summary.duplicates).toEqual([]);
     expect(inv.routes.every((r) => r.handler !== '(unknown)')).toBe(true);
   });
@@ -67,11 +67,11 @@ describe('api-governance: route inventory', () => {
     // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
     // escalate + ops escalate-pending), all permission-gated.
     expect(inv.summary.byAuth).toEqual({
-      required: 511,
+      required: 508,
       public: 42,
       optional: 15,
     });
-    expect(inv.summary.withPermissions).toBe(375);
+    expect(inv.summary.withPermissions).toBe(371);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -162,7 +162,7 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(160); // +6 expansion-center DTOs
+    expect(inv.summary.withBodyDto).toBe(158); // −3 expansion/restore DTO routes +1 action execute envelope (net of phase-1 migration)
     expect(inv.summary.withInlineBody).toBe(61); // +owner restore execute inline body
   });
 
@@ -177,7 +177,7 @@ describe('api-governance: route inventory', () => {
       (n, p) => n + Object.keys(p).length,
       0,
     );
-    expect(ops).toBe(568);
+    expect(ops).toBe(565);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

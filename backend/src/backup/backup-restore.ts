@@ -453,6 +453,25 @@ export class OwnerRestoreService {
     };
   }
 
+  /** Action-registry preview fingerprint state: binds the preview to
+   *  this exact backup row (id + file sha256 + status) without
+   *  re-decrypting it at execute time. Execute itself still re-runs
+   *  the full verification (decrypt, manifest, schema, lockout,
+   *  safety backup) before any write. */
+  async previewState(
+    user: AuthedUser,
+    id: string,
+  ): Promise<Record<string, unknown>> {
+    await this.assertOwner(user);
+    const row = await this.backups.getRow(id).catch(() => null);
+    return {
+      backupId: id,
+      sha256: row?.sha256 ?? null,
+      status: row?.status ?? null,
+      sizeBytes: row ? Number(row.sizeBytes) : null,
+    };
+  }
+
   /** سجل تدقيق الاستعادة المستقل (طلب حسن): آخر أحداث
    *  backup.restore_* من سجل التدقيق المحفوظ، للمالك وحده. */
   async history(user: AuthedUser): Promise<Record<string, unknown>> {

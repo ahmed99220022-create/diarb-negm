@@ -360,7 +360,9 @@ describe('stepup-coverage: stale session cannot reach sensitive writes', () => {
       removeHeader: jest.fn(),
     } as unknown as Parameters<BackupController['download']>[3];
     await deny(ctrl.download(a, TARGET, req, res));
-    await deny(ctrl.restoreExecute(a, TARGET, { confirmText: 'استعادة' }, req));
+    // backup.restore step-up is enforced by the action-registry
+    // executor (action-registry.spec.ts) since phase 1 removed the
+    // legacy restore route.
     expect(restoreSvc.execute).not.toHaveBeenCalled();
     expect(svc.createManual).not.toHaveBeenCalled();
     expect(svc.download).not.toHaveBeenCalled();
