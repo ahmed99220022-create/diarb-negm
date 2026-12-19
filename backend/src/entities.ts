@@ -2522,6 +2522,19 @@ export class AuditLog {
   @Column({ type: 'varchar', nullable: true }) resourceName?: string | null;
   @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  /** Hash chain (2026-12-19): assigned by the DB trigger on INSERT —
+   *  monotonic seq, prevHash link, entryHash over row content.
+   *  NULL on legacy rows written before the chain existed. */
+  @Column({ type: 'bigint', nullable: true }) seq?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  prevHash?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  entryHash?: string | null;
+  /** Environment + build SHA that wrote the row (sensitive ops). */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  environment?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  buildSha?: string | null;
 }
 
 @Entity('app_config')

@@ -19,6 +19,7 @@ import {
 } from './seed';
 import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
 import { enforceAuditAppendOnly } from './audit-append-only';
+import { enforceAuditHashChain } from './audit-hash-chain';
 import { PeopleService } from './people/people.module';
 import {
   SubscriptionSchedulerService,
@@ -819,6 +820,14 @@ async function bootstrap() {
       console.log(
         '[audit-append-only]',
         redactLogString(JSON.stringify(auditGuard), 500),
+      );
+      // Audit hash chain (Hassan P1): tamper-evident seq/prevHash/
+      // entryHash on every INSERT + forced server timestamp — same
+      // fail-closed gate as append-only above.
+      const chainGuard = await enforceAuditHashChain(ds);
+      console.log(
+        '[audit-hash-chain]',
+        redactLogString(JSON.stringify(chainGuard), 500),
       );
     } catch (e) {
       console.error('[rls] failed:', redactLogString((e as Error).message));
