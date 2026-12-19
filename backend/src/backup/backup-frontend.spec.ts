@@ -130,6 +130,58 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('restore-confirm-field{margin-top:22px}');
   });
 
+  it('مراجعة Gemini البصرية 2026-12-19: قائمة قصيرة وسهم طي وplaceholder وبصمة monospace وإطار جانبي', () => {
+    // 1) نص خيار النسخة مختصر (من غير كلمات المنطقة الزمنية والثواني)
+    // عشان ما يتقصش على الموبايل، مع ellipsis احتياطي.
+    expect(HTML).toContain(
+      "replace(' Africa/Cairo', '').replace(/(\\d{2}:\\d{2}):\\d{2}/, '$1')",
+    );
+    expect(HTML).toContain('#owner-restore-card select{text-overflow:ellipsis');
+    expect(HTML).toContain("replace('ميجابايت','ميجا')");
+    // 2) سهم طي واضح لصندوقي الطي وبيلف عند الفتح.
+    expect(HTML).toContain('details.restore-details summary::after');
+    expect(HTML).toContain("content:'\\25BE'");
+    expect(HTML).toContain(
+      'details.restore-details[open] summary::after{transform:rotate(180deg)}',
+    );
+    // 3) placeholder تعليمي مش الكلمة لوحدها، عربي وإنجليزي.
+    expect(HTML).toContain("(en ? 'Type RESTORE' : 'اكتب كلمة استعادة')");
+    expect(HTML).not.toContain("placeholder=\"' + (en ? 'RESTORE'");
+    // 4) البصمة monospace في الملخص والتفاصيل.
+    expect(HTML).toContain('.restore-fingerprint{overflow-wrap:anywhere');
+    expect(HTML).toContain('ui-monospace');
+    expect(HTML).toContain(
+      'slice(0, 16).replace(/(.{4})(?=.)/g',
+    );
+    // 5) إطار جانبي مميز للبيئة المستهدفة والتحذيرات.
+    expect(HTML).toContain(
+      '.restore-target{margin-top:12px;font-size:1.05rem;font-weight:900;line-height:1.7;border-inline-start:6px solid #b91c1c}',
+    );
+    expect(HTML).toContain('border-inline-start:6px solid #d97706');
+    expect(HTML).toContain(
+      '.restore-external{border-inline-start:6px solid #b91c1c}',
+    );
+  });
+
+  it('مراجعة كلود البصرية 2026-12-19: أرقام عريضة واسم قاعدة ثابت وبصمة مجمعة وشارة بيئة', () => {
+    // أرقام السجلات والفرق عريضة في الملخص والتحذير.
+    expect(HTML).toContain("'<b>' + pv.backupRows + '</b>'");
+    expect(HTML).toContain("'<b>' + pv.currentRows + '</b>'");
+    expect(HTML).toContain("'<b>' + rowDiff + '</b>'");
+    // اسم قاعدة البيانات سطر مستقل ما ينكسرش.
+    expect(HTML).toContain('.restore-db-name{display:block;white-space:nowrap');
+    expect(HTML).toContain('class="restore-db-name"');
+    // البصمة monospace بمجموعات 4 للقراءة (النسخ من الحالة الخام).
+    expect(HTML).toContain("replace(/(.{4})(?=.)/g, '$1 ')");
+    // شارة بيئة + اسم القاعدة جنب زر الاستعادة.
+    expect(HTML).toContain('restore-env-badge');
+    expect(HTML).toContain("msT('البيئة: ','Environment: ') + envLabel");
+    const badgeAt = HTML.indexOf('class="restore-env-badge">');
+    const executeAt = HTML.indexOf('btn restore-execute');
+    expect(badgeAt).toBeGreaterThan(-1);
+    expect(executeAt).toBeGreaterThan(badgeAt);
+  });
+
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
     expect(HTML).toContain(
       "apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})",
