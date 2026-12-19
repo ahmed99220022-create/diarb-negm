@@ -47,6 +47,44 @@ describe('audit hash chain SQL', () => {
     );
   });
 
+  it('initializes head/sequence atomically from max(seq), fails on inconsistency', () => {
+    // Hassan: never blindly seed genesis over a live chain.
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('pg_advisory_xact_lock');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'LOCK TABLE public.audit_log IN SHARE ROW EXCLUSIVE MODE',
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('max("seq")');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      "setval('public.audit_log_seq', v_max_seq, true)",
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('audit chain inconsistent');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'refusing to reseed genesis over a live chain',
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).not.toContain(
+      'INSERT INTO public.audit_chain_head (id, last_hash, last_seq)\n  VALUES (1, repeat',
+    );
+  });
+
+  it('blocks service_role forged head advance and head TRUNCATE', () => {
+    // Hassan: service_role bypasses RLS and holds default-privilege
+    // grants; revoke it on log/head/sequence, guard the head
+    // against forged UPDATE and TRUNCATE at trigger level too.
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      "ARRAY['anon', 'authenticated', 'service_role']",
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'REVOKE ALL ON SEQUENCE public.audit_log_seq FROM PUBLIC',
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('trg_audit_chain_head_no_truncate');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'audit_chain_head is append-only: TRUNCATE forbidden',
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('forged advance rejected');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('AFTER INSERT');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('trg_audit_log_hash_chain_advance');
+  });
+
   it('boot enforces the chain fail-closed beside append-only', () => {
     const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
     expect(main).toContain('enforceAuditHashChain(ds)');
