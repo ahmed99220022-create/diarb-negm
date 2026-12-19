@@ -251,6 +251,137 @@ describe('owner restore pure guards', () => {
     ).resolves.toMatchObject({ id: OWNER_ID, role: 'owner' });
     expect(denied.length).toBe(2);
   });
+
+  // أدلة حسن 2026-12-19: التزامن + ملفات التخزين الخارجي.
+  function ownerService(backups: Record<string, unknown>) {
+    const ds = {
+      query: (sql: string) =>
+        Promise.resolve(
+          sql.includes('FROM users')
+            ? [
+                {
+                  id: OWNER_ID,
+                  role: 'admin',
+                  email: 'ahmed99220022@gmail.com',
+                  fullName: 'Ahmed',
+                },
+              ]
+            : [{ n: '0' }],
+        ),
+      createQueryRunner: () => ({
+        connect: () => Promise.resolve(),
+        query: () => Promise.resolve([{ ok: true }]),
+        release: () => Promise.resolve(),
+      }),
+    } as unknown as DataSource;
+    return new OwnerRestoreService(ds, backups as unknown as BackupService);
+  }
+
+  it('concurrent execute: second is refused before loading the backup', async () => {
+    let releaseLoad: (v: null) => void = () => undefined;
+    const hanging = new Promise<null>((res) => {
+      releaseLoad = res;
+    });
+    let getRowCalls = 0;
+    const svc = ownerService({
+      enabled: () => true,
+      ensureSchema: () => Promise.resolve(),
+      getRow: () => {
+        getRowCalls++;
+        return hanging;
+      },
+      auditAccessDenied: () => Promise.resolve(),
+      audit: () => Promise.resolve(),
+    });
+    const first = svc.execute({ id: OWNER_ID } as never, 'b1', {
+      confirmText: 'استعادة',
+    });
+    first.catch(() => undefined);
+    // الأول حجز الاستعادة وعلّق في تحميل النسخة؛ التاني يترفض
+    // فورًا من غير ما يلمس النسخة ولا يعمل نسخة حماية تانية.
+    await new Promise((r) => setTimeout(r, 20));
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'b1', {
+        confirmText: 'استعادة',
+      }),
+    ).rejects.toThrow('فيه استعادة شغالة دلوقتي');
+    expect(getRowCalls).toBe(1);
+    releaseLoad(null);
+    await expect(first).rejects.toThrow('مش جاهزة للاستعادة');
+    // بعد انتهاء الأول الحجز اتحرر: محاولة جديدة توصل للتحميل.
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'b1', {
+        confirmText: 'استعادة',
+      }),
+    ).rejects.toThrow('مش جاهزة للاستعادة');
+    expect(getRowCalls).toBe(2);
+  });
+
+  it('preview during a running restore is refused, not queued', async () => {
+    const svc = ownerService({
+      auditAccessDenied: () => Promise.resolve(),
+    });
+    (svc as unknown as { running: boolean }).running = true;
+    await expect(svc.preview({ id: OWNER_ID } as never, 'b1')).rejects.toThrow(
+      'المعاينة تستنى',
+    );
+  });
+
+  it('preview always states the external-files boundary with counts', async () => {
+    const svc = ownerService({
+      auditAccessDenied: () => Promise.resolve(),
+    });
+    const doc = makeDoc();
+    doc.manifest.external_media = {
+      storage_refs_total: 5,
+      storage_refs_distinct: 3,
+      by_bucket: { photos: 2, 'photos-private': 1 },
+      paths_sha256: 'a'.repeat(64),
+      data_url_images: 1,
+    };
+    const row = {
+      id: 'b1',
+      kind: 'manual',
+      fileName: 'x.enc',
+      sizeBytes: '1234',
+      sha256: 'b'.repeat(64),
+      createdAt: new Date(),
+      appCommit: 'abc',
+    };
+    const priv = svc as unknown as {
+      loadVerifiedDoc: () => Promise<unknown>;
+      currentSchema: () => Promise<unknown>;
+    };
+    priv.loadVerifiedDoc = () => Promise.resolve({ row, doc });
+    priv.currentSchema = () =>
+      Promise.resolve(
+        new Map(doc.manifest.tables.map((t) => [t.name, t.columns])),
+      );
+    const pv = await svc.preview({ id: OWNER_ID } as never, 'b1');
+    // Ported onto be1aa4d3: preview carries the evolved
+    // externalMedia inventory + reconcile (declared counts here do
+    // not match the synthetic rows, so reconcile says mismatch and
+    // the warning states the count is unconfirmed — never silent).
+    expect(pv.externalMedia).toMatchObject({
+      known: true,
+      refsDistinct: 3,
+      refsTotal: 5,
+      byBucket: { photos: 2, 'photos-private': 1 },
+    });
+    expect(pv.externalMediaRefs).toBe(3);
+    expect((pv.warningsAr as string[]).join(' ')).toContain(
+      'مش مطابق لصفوفها',
+    );
+    expect((pv.warningsEn as string[]).join(' ')).toContain(
+      'does not match the backup rows',
+    );
+
+    // صفر مراجع: العدد صفر صريح في المعاينة، لا غياب ملتبس.
+    doc.manifest.external_media = { storage_refs_distinct: 0 };
+    const pv0 = await svc.preview({ id: OWNER_ID } as never, 'b1');
+    expect(pv0.externalMediaRefs).toBe(0);
+    expect(pv0.externalMedia).toMatchObject({ known: true, refsDistinct: 0 });
+  });
 });
 
 describe('owner restore execute: mandatory audit binding (Hassan)', () => {

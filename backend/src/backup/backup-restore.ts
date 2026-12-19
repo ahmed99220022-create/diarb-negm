@@ -105,6 +105,14 @@ export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
 ];
 const RESTORE_MAX_BYTES = 512 * 1024 * 1024;
 const RESTORE_LOCK_KEY = 20261219;
+/** Session-level execute lock (ported 2026-12-21 from
+ *  owner-restore-evidence bc9bae62; different key from the
+ *  transaction lock so execution never blocks itself): claimed
+ *  before loading the backup / safety backup and released at the
+ *  end of execution or by connection/process death, so a second
+ *  restore from another process/replica is refused 409 at once
+ *  instead of taking a safety backup then hitting the xact lock. */
+const RESTORE_EXECUTE_LOCK_KEY = 20261220;
 
 /** action_idempotency_records DDL — verbatim mirror of
  *  migrations/action-idempotency.sql (spec-pinned). The table is
@@ -748,6 +756,35 @@ export class OwnerRestoreService {
     return { id: user.id, label: 'preparer', role: 'preparer' };
   }
 
+  /** Claim the session execute lock on a dedicated connection held
+   *  for the whole execution; null = another process holds it.
+   *  Process death releases it in Postgres — no stuck lock. */
+  private async acquireExecuteLock(): Promise<QueryRunner | null> {
+    const runner = this.ds.createQueryRunner();
+    await runner.connect();
+    try {
+      const rows = (await runner.query(
+        'SELECT pg_try_advisory_lock($1) AS ok',
+        [RESTORE_EXECUTE_LOCK_KEY],
+      )) as Array<{ ok: boolean }>;
+      if (!rows[0]?.ok) {
+        await runner.release();
+        return null;
+      }
+      return runner;
+    } catch (e) {
+      await runner.release().catch(() => undefined);
+      throw e;
+    }
+  }
+
+  private async releaseExecuteLock(runner: QueryRunner): Promise<void> {
+    await runner
+      .query('SELECT pg_advisory_unlock($1)', [RESTORE_EXECUTE_LOCK_KEY])
+      .catch(() => undefined);
+    await runner.release().catch(() => undefined);
+  }
+
   private async loadVerifiedDoc(
     id: string,
   ): Promise<{ row: BackupRow; doc: RestoreDoc }> {
@@ -944,6 +981,24 @@ export class OwnerRestoreService {
     const actor = preparePermission
       ? await this.assertOwnerOrPreparer(user, preparePermission)
       : await this.assertOwner(user);
+    // Preview during a running restore would read counts behind
+    // the restore's exclusive locks or post-restore state — refuse
+    // explicitly instead of queueing / misleading numbers
+    // (owner-restore-evidence, ported 2026-12-21). Cross-process:
+    // the session execute lock being held means a restore runs on
+    // another replica; probe = claim + immediate release, no write.
+    if (this.running) {
+      throw new ConflictException(
+        'فيه استعادة شغالة دلوقتي — المعاينة تستنى لما تخلص',
+      );
+    }
+    const probe = await this.acquireExecuteLock();
+    if (!probe) {
+      throw new ConflictException(
+        'فيه استعادة شغالة دلوقتي على الخادم — المعاينة تستنى لما تخلص',
+      );
+    }
+    await this.releaseExecuteLock(probe);
     const { row, doc } = await this.loadVerifiedDoc(id);
     const current = await this.currentSchema();
     const compat = restoreCompatibilityProblems(doc, current);
@@ -1164,9 +1219,21 @@ export class OwnerRestoreService {
       throw new ConflictException('فيه استعادة شغالة دلوقتي — استنى لما تخلص');
     }
     this.running = true;
+    let lockRunner: QueryRunner | null = null;
     try {
+      // Cross-process claim BEFORE loading the backup or taking a
+      // safety backup (owner-restore-evidence, ported 2026-12-21):
+      // a second restore on another replica is refused 409 here,
+      // not after its safety backup hits the transaction lock.
+      lockRunner = await this.acquireExecuteLock();
+      if (!lockRunner) {
+        throw new ConflictException(
+          'فيه استعادة شغالة دلوقتي على الخادم — استنى لما تخلص',
+        );
+      }
       return await this.executeClaimed(user, id, body, ip, ua);
     } finally {
+      if (lockRunner) await this.releaseExecuteLock(lockRunner);
       this.running = false;
     }
   }

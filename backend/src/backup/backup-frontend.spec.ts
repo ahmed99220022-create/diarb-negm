@@ -72,6 +72,18 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('سجل تدقيق الاستعادة');
     // فصل Restore عن Rollback وData Reset مكتوب صراحة في القسم.
     expect(HTML).toContain('غير تصفير البيانات');
+    // ملفات التخزين الخارجي: تحذير ثابت قبل المعاينة + عدد في
+    // المعاينة + تنبيه بعد النجاح (أدلة حسن 2026-12-19).
+    // Ported onto be1aa4d3: the evolved card states the same
+    // boundary in its own wording (external box + count + reconcile).
+    expect(HTML).toContain('الصور والإيصالات مش جوه النسخة الاحتياطية');
+    expect(HTML).toContain(
+      'Photos and receipts are not inside the backup',
+    );
+    expect(HTML).toContain('pv.externalMediaRefs');
+    expect(HTML).toContain(
+      'الملفات الخارجية نفسها مش مشمولة في النسخة الاحتياطية',
+    );
   });
 
   it('ملاحظات حسن البصرية: ملخص فوري وتفاصيل مطوية وتحذير خارجي مستقل', () => {
