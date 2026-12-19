@@ -180,6 +180,11 @@ describe('platform backup — frontend pins', () => {
     const executeAt = HTML.indexOf('btn restore-execute');
     expect(badgeAt).toBeGreaterThan(-1);
     expect(executeAt).toBeGreaterThan(badgeAt);
+    // جولة كلود التانية: اسم القاعدة سطر مقصود داخل الشارة، ورقم النسخة ما ينكسرش.
+    expect(HTML).toContain('.restore-env-db{display:block;white-space:nowrap');
+    expect(HTML).toContain('class="restore-env-db"');
+    expect(HTML).toContain('.restore-backup-id{white-space:nowrap');
+    expect(HTML).toContain('class="restore-backup-id"');
   });
 
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {

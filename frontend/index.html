@@ -502,7 +502,9 @@
       #owner-restore-card .restore-confirm-field{margin-top:22px}
       #owner-restore-card .notice>span{min-width:0;flex:1}
       #owner-restore-card .restore-db-name{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.95em}
-      #owner-restore-card .restore-env-badge{display:inline-block;margin:14px 0 4px;padding:6px 14px;border-radius:999px;background:#fef2f2;border:2px solid #b91c1c;color:#7f1d1d;font-weight:900;font-size:.98rem;max-width:100%;box-sizing:border-box;text-align:center;line-height:1.5}
+      #owner-restore-card .restore-env-badge{display:inline-block;margin:14px 0 4px;padding:8px 16px;border-radius:14px;background:#fef2f2;border:2px solid #b91c1c;color:#7f1d1d;font-weight:900;font-size:.98rem;max-width:100%;box-sizing:border-box;text-align:center;line-height:1.6}
+      #owner-restore-card .restore-env-db{display:block;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem;font-weight:800}
+      #owner-restore-card .restore-backup-id{white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
       #owner-restore-card .restore-fingerprint{overflow-wrap:anywhere;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:.92em;letter-spacing:.02em}
       @media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%;min-height:52px;font-size:1rem}}
       .kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
@@ -11720,7 +11722,7 @@ function ownerRestoreCard(){
       + (pv.compatible
           ? msT('حالة التحقق: ناجح','Verification status: passed')
           : msT('حالة التحقق: فاشل','Verification status: failed')) + '<br />'
-      + msT('رقم النسخة الاحتياطية: ','Backup ID: ') + '<span dir="ltr">' + esc(pv.id) + '</span><br />'
+      + msT('رقم النسخة الاحتياطية: ','Backup ID: ') + '<span class="restore-backup-id" dir="ltr">' + esc(pv.id) + '</span><br />'
       + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + esc(String(pv.sha256 || '').replace(/(.{4})(?=.)/g, '$1 ')) + '</span> '
       + '<button type="button" class="btn btn-ghost btn-sm" onclick="ownerRestoreCopyFingerprint()">' + msT('نسخ البصمة','Copy fingerprint') + '</button>'
       + '</span></div>';
@@ -11758,7 +11760,7 @@ function ownerRestoreCard(){
         + '<div class="field restore-confirm-field"><label for="owner-restore-confirm">'
         + msT('للتأكيد اكتب كلمة «استعادة» هنا','To confirm, type RESTORE here') + '</label>'
         + '<input id="owner-restore-confirm" type="text" autocomplete="off" placeholder="' + (en ? 'Type RESTORE' : 'اكتب كلمة استعادة') + '" /></div>'
-        + '<div><span class="restore-env-badge">' + msT('البيئة: ','Environment: ') + envLabel + (pv.targetDatabase ? ' — ' + esc(pv.targetDatabase) : '') + '</span></div>'
+        + '<div><span class="restore-env-badge">' + msT('البيئة: ','Environment: ') + envLabel + (pv.targetDatabase ? '<span class="restore-env-db" dir="ltr">' + esc(pv.targetDatabase) + '</span>' : '') + '</span></div>'
         + '<div class="form-actions"><button class="btn restore-execute" onclick="ownerRestoreExecute()" ' + (R.busy ? 'disabled' : '') + '>'
         + (R.busy ? msT('جاري الاستعادة…','Restoring…') : msT('استعادة النسخة الاحتياطية الآن','Restore this backup now')) + '</button></div>'
         + '<p class="small muted">' + msT('هيتطلب تأكيد كلمة سرّك قبل التنفيذ، وبعده هتسجل دخول من جديد.',
