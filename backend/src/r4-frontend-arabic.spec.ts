@@ -439,7 +439,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
         else if (e.name.endsWith('.ts') && !e.name.endsWith('.spec.ts')) {
           const src = fs.readFileSync(full, 'utf-8');
           const pats = [
-            /action:\s*'([a-z][\w-]*\.[\w.]+)'/g,
+            /\baction:\s*'([a-z][\w-]*\.[\w.]+)'/g,
             /(?:this\.log|this\.audit|logExpense|logReceivablesAudit|auditAction:)\s*\(?\s*(?:[^,()]*,\s*)?'([a-z][\w-]*\.[\w.]+)'/g,
             // RC-F1: this.auditTx(tx, actorId, 'x.y', ...) — الكود
             // الوسيط الثالث (تدقيق ذري داخل معاملة التسوية)
@@ -447,7 +447,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
             // ternary قد يتقسم على أسطر بعد تنسيق الإنتاج
             // (action: cond\n ? 'x.y'\n : 'x.z') — الشرط بلا
             // فاصلة/قوس كائن حتى لا نعبر لحقل آخر
-            /action:\s*[^,;{}]{0,200}?\?\s*'([a-z][\w-]*\.[\w.]+)'\s*:\s*'([a-z][\w-]*\.[\w.]+)'/g,
+            /\baction:\s*[^,;{}]{0,200}?\?\s*'([a-z][\w-]*\.[\w.]+)'\s*:\s*'([a-z][\w-]*\.[\w.]+)'/g,
           ];
           for (const re of pats) {
             let m: RegExpExecArray | null;
@@ -463,7 +463,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           // logReceivablesAudit (الوسيط الثاني هو كود التدقيق؛
           // قوالب الوسائط اللاحقة مثل resourceId ليست أكوادًا)
           const tres = [
-            /action\s*:\s*`([^`]+)`/g,
+            /\baction\s*:\s*`([^`]+)`/g,
             /auditAction\s*:\s*`([^`]+)`/g,
             /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*`([^`]+)`/g,
             /this\.auditTx\s*\(\s*[^,()]+,\s*[^,()]+,\s*`([^`]+)`/g,
@@ -475,7 +475,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           // دمج سلاسل 'x.' + y كود تدقيق: لا وجود له اليوم، وأي
           // ظهور جديد يفشل حتى يُزرع تعداده ويُسمّى
           const cres = [
-            /(?:action|auditAction)\s*:\s*'([a-z][\w-]*\.)'\s*\+/g,
+            /\b(?:action|auditAction)\s*:\s*'([a-z][\w-]*\.)'\s*\+/g,
             /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*'([a-z][\w-]*\.)'\s*\+/g,
             /this\.auditTx\s*\(\s*[^,()]+,\s*[^,()]+,\s*'([a-z][\w-]*\.)'\s*\+/g,
           ];
@@ -488,7 +488,8 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           // LOGIN_AUDIT_ACTION = 'user.login' مزروع، q.action
           // فلتر استعلام وr.action تمرير قراءة لا كتابة)؛
           // 'string' إعلان نوع في توقيعات المساعدات لا كود
-          const vre = /action\s*:\s*([A-Za-z_$][\w$.]*)\s*[,}]/g;
+          // \b: multiTransaction: true is not an audit action
+          const vre = /\baction\s*:\s*([A-Za-z_$][\w$.]*)\s*[,}]/g;
           let vm: RegExpExecArray | null;
           while ((vm = vre.exec(src))) {
             if (vm[1] !== 'string') varActions.add(vm[1]);
@@ -535,7 +536,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(284); // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
+    expect(codes.size).toBe(285); // +1 backup.restore_execute (audit binding 2026-12-20, labelled) // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل',
     );

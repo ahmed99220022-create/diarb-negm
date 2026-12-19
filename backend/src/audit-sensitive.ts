@@ -5,6 +5,7 @@
 // NOT run (fail-closed, same pattern as backup auditStrict).
 import type { DataSource, EntityManager } from 'typeorm';
 import { arabicDiagnosticError } from './http-exception-filter';
+import { redactLogString } from './observability';
 
 export class AuditUnavailableError extends Error {
   constructor(cause: string) {
@@ -143,7 +144,7 @@ export async function runSensitiveWithAudit<T>(
         console.error(
           '[audit] succeeded outcome write failed after committed ' +
             'multi-transaction operation:',
-          (auditErr as Error).message,
+          redactLogString((auditErr as Error).message),
         );
       }
       return result;
