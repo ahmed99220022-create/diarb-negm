@@ -60,6 +60,36 @@ export IDEA1FIN_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB
 # is not. The value is passed only as a per-command prefix on the jest
 # invocation below (and on the presence check), never printed.
 JEST_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
+# CircleCI #350 cause 1: a2-0347-money-matrix and a2-reverify-ads-ledger
+# open a direct pg client from $A2_DB_URL (the seeded main DB) and died
+# in beforeAll when it was absent. A2_DB_URL is therefore passed to the
+# jest process only, with the same value/target as DATABASE_URL above.
+# CircleCI #350 cause 2: translation-lifecycle-integration and
+# translation-r2-no-updatedat-worker skip entirely without
+# TRANSLATION_*_TEST_DB_URL, and their guard rightly refuses port 5432
+# (they DROP content_translations), so they must never point at the
+# main CI Postgres on 5432. Each gets its OWN dedicated, freshly
+# created database on a SEPARATE throwaway Postgres instance
+# (TRANSLATION_DB_HOST/PORT/USER; CI provides a sidecar on 55432 — see
+# .circleci/config.yml and .github/workflows/ci.yml). The URLs are
+# derived here and passed only to that suite's jest process; a missing
+# or unreachable translation Postgres is a loud boot failure for the
+# suite, never a skip counted as a pass.
+TRANSLATION_DB_HOST="${TRANSLATION_DB_HOST:-127.0.0.1}"
+TRANSLATION_DB_PORT="${TRANSLATION_DB_PORT:-55432}"
+TRANSLATION_DB_USER="${TRANSLATION_DB_USER:-$E2E_DB_USER}"
+TRANSLATION_LIFECYCLE_DB_NAME="diarbnegm_ci_translation_lifecycle"
+TRANSLATION_R2_DB_NAME="diarbnegm_ci_translation_r2"
+case "$TRANSLATION_DB_PORT" in ''|*[!0-9]*)
+  echo "bad TRANSLATION_DB_PORT: $TRANSLATION_DB_PORT" >&2; exit 1;; esac
+if [ "$TRANSLATION_DB_PORT" = "5432" ]; then
+  echo "TRANSLATION_DB_PORT must not be 5432 (translation suites refuse the shared/main port by design)" >&2
+  exit 1
+fi
+if [ "$TRANSLATION_DB_HOST" = "$E2E_DB_HOST" ] && [ "$TRANSLATION_DB_PORT" = "$E2E_DB_PORT" ]; then
+  echo "translation Postgres ($TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT) must be a separate instance from the main e2e Postgres" >&2
+  exit 1
+fi
 export LEGACY_EMAIL="${LEGACY_EMAIL:-legacy-ci@example.com}"
 export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
 export NODE_TLS_REJECT_UNAUTHORIZED=0
@@ -140,14 +170,18 @@ elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
 # mismatch fails the shard instead of silently skipping cross-process
 # cases. Also asserts this shell itself does not export them, so the
 # backend child started via stack.sh cannot inherit DATABASE_URL.
-if [ -n "${DATABASE_URL:-}" ] || [ -n "${E2E_DB_URL:-}" ]; then
-  echo "DATABASE_URL/E2E_DB_URL leaked into run-e2e.sh shell env — must be jest-only" >&2
+if [ -n "${DATABASE_URL:-}" ] || [ -n "${E2E_DB_URL:-}" ] \
+   || [ -n "${A2_DB_URL:-}" ] \
+   || [ -n "${TRANSLATION_LIFECYCLE_TEST_DB_URL:-}" ] \
+   || [ -n "${TRANSLATION_R2_TEST_DB_URL:-}" ]; then
+  echo "DATABASE_URL/E2E_DB_URL/A2_DB_URL/TRANSLATION_*_TEST_DB_URL leaked into run-e2e.sh shell env — must be jest-only" >&2
   exit 1
 fi
-DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" node -e '
+DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" node -e '
   const a = process.env.DATABASE_URL || "";
   const b = process.env.E2E_DB_URL || "";
-  let ok = a.length > 0 && a === b;
+  const c = process.env.A2_DB_URL || "";
+  let ok = a.length > 0 && a === b && a === c;
   try {
     const u = new URL(a);
     ok = ok && u.hostname === process.env.E2E_DB_HOST
@@ -156,10 +190,37 @@ DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" node -e '
   } catch { ok = false; }
   console.log("jest DB env: DATABASE_URL=" + (a ? "present" : "MISSING")
     + " E2E_DB_URL=" + (b ? "present" : "MISSING")
+    + " A2_DB_URL=" + (c ? "present" : "MISSING")
     + " same-ephemeral-target=" + (ok ? "yes" : "NO")
     + " (values not printed)");
   if (!ok) process.exit(1);
 ' || exit 1
+
+# Provision one dedicated translation database, fresh, on the separate
+# translation Postgres. $1 = fixed database name (constants above only,
+# never caller input). Waits for the sidecar, then drop+create so the
+# suite proves its migration from an empty database. Returns non-zero
+# (loudly) if the sidecar is unreachable — the caller records a boot
+# failure instead of running the suite into a silent skip.
+provision_translation_db() {
+  local db="$1" i
+  for i in $(seq 1 30); do
+    if psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
+         -U "$TRANSLATION_DB_USER" -d postgres -tAc 'select 1' \
+         >/dev/null 2>&1; then
+      break
+    fi
+    if [ "$i" -eq 30 ]; then
+      echo "translation Postgres unreachable at $TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT after 60s" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
+    -U "$TRANSLATION_DB_USER" -v ON_ERROR_STOP=1 -d postgres -q \
+    -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" \
+    -c "CREATE DATABASE $db"
+}
 
 "$SCRIPT_DIR/stack.sh" start-storage
 SUMMARY="$LOG_DIR/e2e-summary-shard$SHARD.txt"
@@ -202,11 +263,41 @@ for s in $SUITES; do
     fail_base="$API_BASE_FAIL"
     echo "app: second API up at $API_BASE_FAIL (db=$E2E_DB_NAME_FAIL) — R64 tests execute, not skip"
   fi
-  # DATABASE_URL/E2E_DB_URL only on this jest process (see JEST_DB_URL
-  # above) — cross-process cases read them here; backend never sees them.
-  # API_BASE_FAIL likewise: set only for suite=app, empty otherwise.
+  # Translation suites: fresh dedicated DB on the separate translation
+  # Postgres, URL only on this suite's jest process. Provisioning
+  # failure = boot failure (never run jest into a full skip).
+  trans_lifecycle_url=""
+  trans_r2_url=""
+  trans_db=""
+  case "$s" in
+    translation-lifecycle-integration) trans_db="$TRANSLATION_LIFECYCLE_DB_NAME" ;;
+    translation-r2-no-updatedat-worker) trans_db="$TRANSLATION_R2_DB_NAME" ;;
+  esac
+  if [ -n "$trans_db" ]; then
+    if ! provision_translation_db "$trans_db" > "$LOG_DIR/$s.translation-db.log" 2>&1; then
+      echo "$s TRANSLATION-DB-BOOT-FAIL (dedicated db=$trans_db on $TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT) — refusing to run translation suite into a skip" | tee -a "$SUMMARY"
+      printf '%s\t1\t0\t0\t0\t%s\n' "$s" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+      tail -n 20 "$LOG_DIR/$s.translation-db.log"
+      FAILED="$FAILED $s(translation-db-boot)"
+      "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME" >/dev/null 2>&1 || true
+      continue
+    fi
+    if [ "$s" = "translation-lifecycle-integration" ]; then
+      trans_lifecycle_url="postgres://$TRANSLATION_DB_USER:$PGPASSWORD@$TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT/$trans_db"
+    else
+      trans_r2_url="postgres://$TRANSLATION_DB_USER:$PGPASSWORD@$TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT/$trans_db"
+    fi
+    echo "$s: dedicated translation DB $trans_db fresh on $TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT — suite executes, not skips"
+  fi
+  # DATABASE_URL/E2E_DB_URL/A2_DB_URL only on this jest process (see
+  # JEST_DB_URL above) — cross-process and a2 cases read them here;
+  # backend never sees them. API_BASE_FAIL likewise: set only for
+  # suite=app, empty otherwise. TRANSLATION_*_TEST_DB_URL likewise:
+  # set only for its own translation suite, empty otherwise.
   API_BASE_FAIL="$fail_base" \
-  DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" \
+  DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" \
+  TRANSLATION_LIFECYCLE_TEST_DB_URL="$trans_lifecycle_url" \
+  TRANSLATION_R2_TEST_DB_URL="$trans_r2_url" \
   NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
     npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1
@@ -228,14 +319,19 @@ for s in $SUITES; do
   if [ "$t_total" -eq 0 ] && [ "$row_exit" -eq 0 ]; then row_exit=1; fi
   # With the second API wired in, the app suite must execute every test:
   # any skip means the API_BASE_FAIL wiring regressed — fail, don't pass
-  # with silently skipped R64 tests.
-  if [ "$s" = "app" ]; then
-    t_skipped="$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '^[0-9]+' || true)"
-    if [ "${t_skipped:-0}" -ne 0 ]; then
-      echo "app: $t_skipped skipped test(s) despite API_BASE_FAIL wiring — failing run" | tee -a "$SUMMARY"
-      row_exit=1
-    fi
-  fi
+  # with silently skipped R64 tests. Same for the two translation
+  # suites with their dedicated DBs wired in (CircleCI #350): any skip
+  # means the TRANSLATION_* wiring regressed. These three are the only
+  # suites with conditional describe.skip in backend/test.
+  case "$s" in
+    app|translation-lifecycle-integration|translation-r2-no-updatedat-worker)
+      t_skipped="$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '^[0-9]+' || true)"
+      if [ "${t_skipped:-0}" -ne 0 ]; then
+        echo "$s: $t_skipped skipped test(s) despite dedicated wiring — failing run" | tee -a "$SUMMARY"
+        row_exit=1
+      fi
+      ;;
+  esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$row_exit" "$t_passed" "$t_failed" \
     "$t_total" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
   if [ $code -ne 0 ] || [ "$row_exit" -ne 0 ]; then

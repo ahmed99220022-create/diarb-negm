@@ -5,8 +5,9 @@
 # Usage: stack.sh fresh <dbname> | start-backend <dbname> | stop-backend
 #        | start-storage | stop-storage
 # All secrets are fake CI values supplied via env by the workflow.
-# start-backend unsets DATABASE_URL/E2E_DB_URL for the backend process:
-# those names are jest-only in run-e2e.sh (cross-process e2e cases), and
+# start-backend unsets DATABASE_URL/E2E_DB_URL/A2_DB_URL and
+# TRANSLATION_*_TEST_DB_URL for the backend process: those names are
+# jest-only in run-e2e.sh (cross-process/a2/translation e2e cases), and
 # a set DATABASE_URL would switch the backend to hosted-Postgres SSL
 # mode against this job's plain local Postgres service.
 set -u
@@ -68,7 +69,8 @@ start-backend)
   NODE_OPTIONS=--max-old-space-size=2048 \
   PLATFORM_BACKUP_ENABLED=true PLATFORM_BACKUP_NIGHTLY_DISABLED=true \
   BUILD_COMMIT_SHA="${GITHUB_SHA:-${CIRCLE_SHA1:-ci-local}}" \
-  env -u DATABASE_URL -u E2E_DB_URL \
+  env -u DATABASE_URL -u E2E_DB_URL -u A2_DB_URL \
+  -u TRANSLATION_LIFECYCLE_TEST_DB_URL -u TRANSLATION_R2_TEST_DB_URL \
   nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &
   echo $! > "$ROOT/backend.pid"
   for _ in $(seq 1 90); do

@@ -475,9 +475,12 @@ describe('expansion center', () => {
       'utf8',
     );
     const start = html.indexOf('function adminServersControl()');
+    const restoreStart = html.indexOf('function ownerRestoreState()');
     const end = html.indexOf('function saveCitySettings()', start);
     expect(start).toBeGreaterThan(html.indexOf('function adminSettings()'));
-    const code = html.slice(start, end);
+    expect(restoreStart).toBeGreaterThan(-1);
+    expect(restoreStart).toBeLessThan(start);
+    const code = html.slice(restoreStart, end);
     const services = Array.from({ length: 22 }, (_, i) => ({
       id: 'svc' + i,
       titleAr: 'خدمة ' + i,
@@ -509,11 +512,16 @@ describe('expansion center', () => {
         typeof v === 'string' || typeof v === 'number' ? String(v) : '',
       render: () => undefined,
       s2pol: (v: string) => v,
+      msT: (ar: string) => ar,
+      dnLang: () => 'ar',
+      wBackupFmtSize: (n: number) => String(n) + ' B',
     });
     new Script(code).runInContext(ctx);
     const fn = ctx.adminServersControl as () => string;
     const out = fn();
     expect(out).toContain('سيرفرات التحكم في التطبيق');
+    expect(out).toContain('id="owner-restore-card"');
+    expect(out).toContain('استعادة نسخة احتياطية');
     expect(out).toContain('id="ec-search"');
     expect(out).toContain('حفظ بيانات الحساب');
     expect((out.match(/expansion-service-/g) || []).length).toBe(22);

@@ -46,11 +46,11 @@ interface Route {
 describe('api-governance: route inventory', () => {
   const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (565 routes: 564 +1 expansion-center account save; none removed)', () => {
-    expect(inv.summary.total).toBe(565);
+  it('pins the total surface (568 routes: 565 +3 owner restore preview/history/execute; none removed)', () => {
+    expect(inv.summary.total).toBe(568);
     expect(inv.summary.byMethod).toEqual({
-      POST: 232,
-      GET: 218,
+      POST: 233,
+      GET: 220,
       PATCH: 57,
       DELETE: 55,
       PUT: 3,
@@ -67,7 +67,7 @@ describe('api-governance: route inventory', () => {
     // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
     // escalate + ops escalate-pending), all permission-gated.
     expect(inv.summary.byAuth).toEqual({
-      required: 508,
+      required: 511,
       public: 42,
       optional: 15,
     });
@@ -163,7 +163,7 @@ describe('api-governance: route inventory', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
     expect(inv.summary.withBodyDto).toBe(160); // +6 expansion-center DTOs
-    expect(inv.summary.withInlineBody).toBe(60); // +emergency regroup inline body
+    expect(inv.summary.withInlineBody).toBe(61); // +owner restore execute inline body
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
@@ -177,7 +177,7 @@ describe('api-governance: route inventory', () => {
       (n, p) => n + Object.keys(p).length,
       0,
     );
-    expect(ops).toBe(565);
+    expect(ops).toBe(568);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

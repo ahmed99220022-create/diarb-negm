@@ -18,7 +18,13 @@
 #
 # Each job runs on its own separate executor (CircleCI gives every job
 # a fresh container); the e2e matrix expands to 4 parallel shard jobs,
-# each with its own Postgres 16 sidecar. Default pipeline = 6 parallel
+# each with its own Postgres 16 sidecar plus a second, separate
+# Postgres 16 sidecar on port 55432 for the dedicated translation-suite
+# databases (CircleCI #350: those suites refuse port 5432 by design and
+# skipped without TRANSLATION_*_TEST_DB_URL; run-e2e.sh creates one
+# fresh dedicated DB per translation suite on that sidecar and passes
+# A2_DB_URL + TRANSLATION_*_TEST_DB_URL to the jest process only).
+# Default pipeline = 6 parallel
 # jobs: unit + frontend + e2e shards 0-3. Python FULL is a 7th job in
 # its own workflow, only when explicitly requested (see parameters).
 
@@ -77,6 +83,27 @@ executors:
       # (CircleCI docker executor shares one network namespace), which is
       # exactly what .github/ci/stack.sh and run-e2e.sh expect.
       - image: postgres:16
+        environment:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+    resource_class: medium
+  # e2e only: main Postgres on 5432 + separate translation Postgres on
+  # 55432 (shared network namespace, so the second instance must listen
+  # on its own port). run-e2e.sh creates the dedicated per-suite
+  # translation databases on the 55432 instance; the translation suites'
+  # guard refuses 5432, so reusing the main instance is not an option.
+  node-postgres-translation:
+    docker:
+      - image: cimg/node:24
+        environment: *fake-env
+      - image: postgres:16
+        environment:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+      - image: postgres:16
+        command: postgres -c port=55432
         environment:
           POSTGRES_USER: diarbnegm
           POSTGRES_PASSWORD: ci-fake-pg-password
@@ -168,6 +195,21 @@ commands:
             echo "postgres did not come up"
             exit 1
 
+  wait-translation-postgres:
+    steps:
+      - run:
+          name: Wait for translation Postgres (55432)
+          command: |
+            for i in $(seq 1 60); do
+              if psql -h 127.0.0.1 -p 55432 -U diarbnegm -d postgres -tAc 'select 1' >/dev/null 2>&1; then
+                echo "translation postgres up"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "translation postgres did not come up"
+            exit 1
+
 jobs:
   unit:
     executor: node
@@ -214,9 +256,15 @@ jobs:
     parameters:
       shard:
         type: integer
-    executor: node-postgres
+    executor: node-postgres-translation
     environment:
       ONLY_SUITE: << pipeline.parameters.only-e2e-suite >>
+      # Separate translation Postgres sidecar (see executor above);
+      # run-e2e.sh derives the jest-only TRANSLATION_*_TEST_DB_URL
+      # values from this. Never set those URLs (or A2_DB_URL) here.
+      TRANSLATION_DB_HOST: 127.0.0.1
+      TRANSLATION_DB_PORT: '55432'
+      TRANSLATION_DB_USER: diarbnegm
     steps:
       - checkout
       - run:
@@ -227,6 +275,7 @@ jobs:
           check: 'python3 curl psql'
           packages: 'python3 curl tzdata postgresql-client'
       - wait-postgres
+      - wait-translation-postgres
       - install-backend
       - generate-vapid
       - run:

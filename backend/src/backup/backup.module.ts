@@ -13,6 +13,7 @@ import {
   Get,
   Injectable,
   Module,
+  Body,
   Param,
   Post,
   Req,
@@ -29,6 +30,7 @@ import { RoleEntity, User } from '../entities';
 import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
+import { OwnerRestoreService } from './backup-restore';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -111,6 +113,7 @@ function actorOf(
 export class BackupController {
   constructor(
     private backups: BackupService,
+    private restore: OwnerRestoreService,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
@@ -208,6 +211,41 @@ export class BackupController {
     }
   }
 
+  /** معاينة استعادة (أحمد 2026-12-19) — مالك المنصة بهويته وحده
+   *  داخل الخدمة؛ الحارس العام يعدّي الممنوح admin.backup لكن
+   *  الخدمة ترفضه هنا 403. بلا أي كتابة. */
+  @Get('restore-history')
+  async restoreHistory(@CurrentUser() user: AuthedUser) {
+    return this.restore.history(user);
+  }
+
+  @Get(':id/restore-preview')
+  async restorePreview(
+    @CurrentUser() user: AuthedUser,
+    @Param('id') id: string,
+  ) {
+    return this.restore.preview(user, id);
+  }
+
+  /** تنفيذ الاستعادة — مالك وحده + تأكيد كلمة سر (step-up) +
+   *  كلمة تأكيد مكتوبة + نسخة أمان قبل المسح + معاملة واحدة. */
+  @Post(':id/restore')
+  async restoreExecute(
+    @CurrentUser() user: AuthedUser,
+    @Param('id') id: string,
+    @Body() body: { confirmText?: unknown; expectedSha256?: unknown },
+    @Req() req: Request,
+  ) {
+    await this.stepUp(user);
+    return this.restore.execute(
+      user,
+      id,
+      body ?? {},
+      req.ip,
+      req.headers['user-agent'],
+    );
+  }
+
   @Delete(':id')
   async remove(
     @CurrentUser() user: AuthedUser,
@@ -226,7 +264,7 @@ export class BackupController {
 
 @Module({
   controllers: [BackupController],
-  providers: [BackupService, BackupGuard],
+  providers: [BackupService, BackupGuard, OwnerRestoreService],
   exports: [BackupService],
 })
 export class BackupModule {}

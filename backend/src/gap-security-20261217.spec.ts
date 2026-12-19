@@ -407,6 +407,12 @@ describe('gap-security 10) raw SQL interpolation allowlist', () => {
               'bookingCommissionSql',
               'insertGuard',
               'updateOrderGuard',
+              // owner restore: quoted column lists, $n placeholders,
+              // fixed OVERRIDING literal — never request data.
+              'colSql',
+              'selectList',
+              "hasIdentity ? 'OVERRIDING SYSTEM VALUE' : ''",
+              "values.join(', ')",
             ].includes(expr);
           if (!safe) bad.push(`${path.relative(ROOT, file)}: \${${expr}}`);
         }
