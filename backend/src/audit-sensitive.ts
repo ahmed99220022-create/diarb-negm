@@ -90,30 +90,82 @@ export async function recordMandatoryAudit(
   }
 }
 
+export interface SensitiveAuditOptions<T> {
+  /**
+   * The operation manages its own transactions and cannot share the
+   * audit transaction (owner restore: safety-backup creation plus a
+   * separate restore transaction; holding the audit chain-head lock
+   * across both would deadlock the safety backup's own audit writes).
+   * The mandatory 'started' row is committed FIRST, on its own: if
+   * that write fails the operation never runs and nothing is written.
+   * The outcome row follows the operation; for restore the atomic
+   * in-transaction 'backup.restore_committed' row is the success
+   * proof, so a failed post-hoc 'succeeded' write is logged, not
+   * turned into a false failure of an already-committed restore.
+   */
+  multiTransaction?: boolean;
+  /** Extra non-secret details for the 'succeeded' row. */
+  resultDetails?: (result: T) => Record<string, unknown>;
+}
+
 /**
- * Run a sensitive operation inside one transaction with mandatory
- * audit: intent row first, then the operation, then the outcome row.
- * If audit is unavailable at any point the transaction rolls back —
- * the operation leaves no effect. A rejected/failed operation still
- * gets its outcome row committed (separate best-effort write after
- * rollback; if that also fails the original error still propagates).
+ * Run a sensitive operation with mandatory audit: intent row first,
+ * then the operation, then the outcome row. Default: all inside one
+ * transaction — if audit is unavailable at any point the transaction
+ * rolls back and the operation leaves no effect. A rejected/failed
+ * operation still gets its outcome row committed (separate
+ * best-effort write after rollback; if that also fails the original
+ * error still propagates). See multiTransaction for operations that
+ * own their transactions (restore).
  */
 export async function runSensitiveWithAudit<T>(
   ds: DataSource,
   entry: Omit<SensitiveAuditEntry, 'outcome'>,
-  op: (em: EntityManager) => Promise<T>,
+  op: (em: EntityManager | null) => Promise<T>,
+  options: SensitiveAuditOptions<T> = {},
 ): Promise<T> {
   try {
+    if (options.multiTransaction) {
+      // Fail-closed gate: committed before the operation writes
+      // anything at all (safety backup included).
+      await recordMandatoryAudit(ds, { ...entry, outcome: 'started' });
+      const result = await op(null);
+      try {
+        await recordMandatoryAudit(ds, {
+          ...entry,
+          outcome: 'succeeded',
+          details: {
+            ...(entry.details ?? {}),
+            ...(options.resultDetails ? options.resultDetails(result) : {}),
+          },
+        });
+      } catch (auditErr) {
+        console.error(
+          '[audit] succeeded outcome write failed after committed ' +
+            'multi-transaction operation:',
+          (auditErr as Error).message,
+        );
+      }
+      return result;
+    }
     return await ds.transaction(async (em) => {
       await recordMandatoryAudit(em, { ...entry, outcome: 'started' });
       const result = await op(em);
-      await recordMandatoryAudit(em, { ...entry, outcome: 'succeeded' });
+      await recordMandatoryAudit(em, {
+        ...entry,
+        outcome: 'succeeded',
+        details: {
+          ...(entry.details ?? {}),
+          ...(options.resultDetails ? options.resultDetails(result) : {}),
+        },
+      });
       return result;
     });
   } catch (e) {
     if (e instanceof AuditUnavailableError) throw e;
+    const status = (e as { status?: number }).status;
     const rejected =
-      (e as { status?: number }).status === 403 ||
+      (typeof status === 'number' && status >= 400 && status < 500) ||
       /forbidden|not allowed|rejected/i.test((e as Error).message);
     try {
       await recordMandatoryAudit(ds, {
@@ -126,6 +178,7 @@ export async function runSensitiveWithAudit<T>(
           // pattern (R4-D502), raw error stays server-side only.
           error: arabicDiagnosticError('العملية الحساسة'),
           errorCode: (e as { code?: string }).code ?? (e as Error).name,
+          ...(typeof status === 'number' ? { status } : {}),
         },
       });
     } catch {
