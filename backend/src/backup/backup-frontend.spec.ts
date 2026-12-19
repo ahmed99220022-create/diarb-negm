@@ -112,6 +112,24 @@ describe('platform backup — frontend pins', () => {
     expect(summaryBlock).toContain('حالة التحقق');
   });
 
+  it('تعديلات حسن 2026-12-19: بيئة مستهدفة وفرق سجلات وبصمة وزر تدميري', () => {
+    expect(HTML).toContain('restore-target');
+    expect(HTML).toContain('البيئة المستهدفة: ');
+    expect(HTML).toContain('pv.targetDatabase');
+    expect(HTML).toContain('restore-diff');
+    expect(HTML).toContain('تحذير: فرق عدد السجلات');
+    expect(HTML).toContain('رقم النسخة الاحتياطية: ');
+    expect(HTML).toContain('ownerRestoreCopyFingerprint');
+    expect(HTML).toContain('نسخ البصمة');
+    expect(HTML).toContain('مربوط بالنسخة والبيئة والبصمة المعروضة فوق');
+    expect(HTML).toContain(
+      'background:linear-gradient(135deg,#b91c1c,#7f1d1d)',
+    );
+    expect(HTML).not.toContain('btn btn-green restore-execute');
+    expect(HTML).toContain('الملفات الخارجية نفسها مش مشمولة');
+    expect(HTML).toContain('restore-confirm-field{margin-top:22px}');
+  });
+
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
     expect(HTML).toContain(
       "apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})",

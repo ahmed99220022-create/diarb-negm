@@ -490,7 +490,12 @@
       #owner-restore-card details.restore-details summary{cursor:pointer;font-weight:800;min-height:44px;display:flex;align-items:center}
       #owner-restore-card .restore-external{margin-top:10px;font-size:1rem;line-height:1.7}
       #owner-restore-card select,#owner-restore-card input{width:100%;min-height:52px;font-size:16px}
-      #owner-restore-card .restore-execute{width:100%;min-height:56px;font-size:1.05rem;font-weight:900}
+      #owner-restore-card .restore-execute{width:100%;min-height:56px;font-size:1.05rem;font-weight:900;background:linear-gradient(135deg,#b91c1c,#7f1d1d);color:#fff;border:2px solid #7f1d1d;box-shadow:0 8px 20px rgba(185,28,28,.35)}
+      #owner-restore-card .restore-target{margin-top:12px;font-size:1.05rem;font-weight:900;line-height:1.7}
+      #owner-restore-card .restore-diff{margin-top:10px;font-size:1rem;line-height:1.7}
+      #owner-restore-card .restore-external ul{margin:6px 0 0;padding-inline-start:22px}
+      #owner-restore-card .restore-confirm-field{margin-top:22px}
+      #owner-restore-card .restore-fingerprint{overflow-wrap:anywhere;word-break:break-all}
       @media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%;min-height:52px;font-size:1rem}}
       .kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
       .kv:last-child{border-bottom:0}
@@ -11636,6 +11641,14 @@ function ownerRestoreExecute(){
     ownerRestoreLoad();
   });
 }
+function ownerRestoreCopyFingerprint(){
+  var R = ownerRestoreState(); if(!R || !R.preview) return;
+  var fp = String(R.preview.sha256 || '');
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(fp).then(function(){ toast(msT('اتنسخت البصمة','Fingerprint copied')); })
+      .catch(function(){ toast(msT('ماقدرناش ننسخ البصمة','Could not copy the fingerprint'), true); });
+  } else toast(msT('ماقدرناش ننسخ البصمة','Could not copy the fingerprint'), true);
+}
 function ownerRestoreCard(){
   var R = ownerRestoreState(); if(!R) return '';
   if(!R.data && !R.loading && !R.error) ownerRestoreLoad();
@@ -11677,6 +11690,15 @@ function ownerRestoreCard(){
        وتحذير الملفات الخارجية في صندوق مستقل واضح، وباقي التفاصيل
        والتحذيرات مطوية تحت «التفاصيل». */
     var extRefs = Number(pv.externalMediaRefs || 0);
+    var envLabel = pv.targetEnvironment === 'production'
+      ? msT('الإنتاج','Production')
+      : (pv.targetEnvironment === 'test' ? msT('الاختبار','Test') : msT('المحلية','Local'));
+    var rowDiff = Math.abs(Number(pv.currentRows || 0) - Number(pv.backupRows || 0));
+    h += '<div class="notice notice-red restore-target"><span>'
+      + msT('البيئة المستهدفة: ','Target environment: ') + envLabel
+      + (pv.targetDatabase ? ' — ' + msT('قاعدة البيانات: ','Database: ') + '<b dir="ltr">' + esc(pv.targetDatabase) + '</b>' : '')
+      + '<br />' + msT('الاستعادة هتغيّر قاعدة البيانات دي وترجعها لحالة النسخة المحددة.','The restore will change this database and return it to the selected backup state.')
+      + '</span></div>';
     h += '<div class="notice ' + (pv.compatible ? 'notice-green' : 'notice-red') + ' restore-summary" style="margin-top:12px"><span>'
       + '<span class="restore-verdict">' + (pv.compatible
           ? msT('✓ النسخة الاحتياطية سليمة ومتوافقة','✓ Backup is valid and compatible')
@@ -11688,15 +11710,28 @@ function ownerRestoreCard(){
       + pv.currentRows + msT(' سجل دلوقتي',' records now') + '<br />'
       + (pv.compatible
           ? msT('حالة التحقق: ناجح','Verification status: passed')
-          : msT('حالة التحقق: فاشل','Verification status: failed'))
+          : msT('حالة التحقق: فاشل','Verification status: failed')) + '<br />'
+      + msT('رقم النسخة الاحتياطية: ','Backup ID: ') + '<span dir="ltr">' + esc(pv.id) + '</span><br />'
+      + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + esc(String(pv.sha256 || '')) + '</span> '
+      + '<button type="button" class="btn btn-ghost btn-sm" onclick="ownerRestoreCopyFingerprint()">' + msT('نسخ البصمة','Copy fingerprint') + '</button>'
       + '</span></div>';
-    if(extRefs > 0){
-      h += '<div class="notice notice-red restore-external"><span><b>'
-        + msT('⚠ الصور والإيصالات مش جوه النسخة الاحتياطية','⚠ Photos and receipts are not inside the backup') + '</b><br />'
-        + msT('فيه ' + extRefs + ' ملف في التخزين الخارجي — روابطهم بس اللي هترجع بالاستعادة، والملفات نفسها لا هتتمسح ولا هترجع. اللي اتمسح من التخزين بعد النسخة هيفضل رابطه مكسور، واللي اترفع بعدها هيفضل موجود بلا رابط.',
-            extRefs + ' files live in external storage — only their links return with the restore; the files themselves are neither deleted nor restored. Anything deleted from storage after the backup stays a broken link, and anything uploaded after it stays unlinked.')
-        + '</span></div>';
-    }
+    h += '<div class="notice notice-gold restore-diff"><span><b>'
+      + msT('تحذير: فرق عدد السجلات','Warning: record-count difference') + '</b><br />'
+      + pv.backupRows + msT(' سجل في النسخة الاحتياطية مقابل ',' records in the backup vs ')
+      + pv.currentRows + msT(' سجل دلوقتي',' records now')
+      + (rowDiff ? msT(' — الفرق ',' — difference ') + rowDiff + msT(' سجل.',' records.') : msT(' — مفيش فرق في العدد.',' — no count difference.'))
+      + '<br />' + msT('الاستعادة هترجع قاعدة البيانات لحالة النسخة المحددة، والتغييرات اللي اتعملت بعد تاريخ النسخة ممكن ما تكونش موجودة بعد الاستعادة.','The restore returns the database to the selected backup state; changes made after the backup date may not exist after the restore.')
+      + '</span></div>';
+    h += '<div class="notice notice-red restore-external"><span><b>'
+      + msT('⚠ الصور والإيصالات مش جوه النسخة الاحتياطية','⚠ Photos and receipts are not inside the backup') + '</b>'
+      + (extRefs > 0
+          ? '<br />' + msT('عدد الملفات المرتبطة في التخزين الخارجي: ','Linked files in external storage: ') + extRefs
+          : '<br />' + msT('مفيش ملفات خارجية مرتبطة بالنسخة دي.','No external files are linked to this backup.'))
+      + '<ul>'
+      + '<li>' + msT('الملفات الخارجية نفسها مش مشمولة في النسخة الاحتياطية؛ روابطها بس اللي في قاعدة البيانات.','External files themselves are not included in the backup; only their links are in the database.') + '</li>'
+      + '<li>' + msT('اللي اتمسح من التخزين بعد النسخة مش هيرجع، ورابطه هيفضل مكسور.','Anything deleted from storage after the backup will not return; its link stays broken.') + '</li>'
+      + '<li>' + msT('اللي اترفع بعد النسخة هيفضل موجود، لكن ممكن ما يبقاش مرتبط بعد استعادة قاعدة البيانات.','Anything uploaded after the backup stays in storage, but may be unlinked after the database restore.') + '</li>'
+      + '</ul></span></div>';
     h += '<details class="restore-details"><summary>' + msT('تفاصيل الفحص والتحذيرات','Check details and warnings') + '</summary>'
       + '<div class="small" style="margin-top:6px;line-height:1.8">'
       + msT('الحجم: ','Size: ') + esc(wBackupFmtSize(pv.sizeBytes)) + ' — '
@@ -11708,10 +11743,13 @@ function ownerRestoreCard(){
       + warnings.map(function(w){ return '<br />• ' + esc(w); }).join('')
       + '</div></details>';
     if(pv.compatible){
-      h += '<div class="field" style="margin-top:12px"><label for="owner-restore-confirm">'
+      h += '<p class="small" style="margin:18px 0 0"><b>'
+        + msT('التأكيد اللي تحت مربوط بالنسخة والبيئة والبصمة المعروضة فوق بس؛ لو غيّرت النسخة لازم تفحص من جديد.','The confirmation below is bound only to the backup, environment and fingerprint shown above; changing the backup requires a new check.')
+        + '</b></p>'
+        + '<div class="field restore-confirm-field"><label for="owner-restore-confirm">'
         + msT('للتأكيد اكتب كلمة «استعادة» هنا','To confirm, type RESTORE here') + '</label>'
         + '<input id="owner-restore-confirm" type="text" autocomplete="off" placeholder="' + (en ? 'RESTORE' : 'استعادة') + '" /></div>'
-        + '<div class="form-actions"><button class="btn btn-green restore-execute" onclick="ownerRestoreExecute()" ' + (R.busy ? 'disabled' : '') + '>'
+        + '<div class="form-actions"><button class="btn restore-execute" onclick="ownerRestoreExecute()" ' + (R.busy ? 'disabled' : '') + '>'
         + (R.busy ? msT('جاري الاستعادة…','Restoring…') : msT('استعادة النسخة الاحتياطية الآن','Restore this backup now')) + '</button></div>'
         + '<p class="small muted">' + msT('هيتطلب تأكيد كلمة سرّك قبل التنفيذ، وبعده هتسجل دخول من جديد.',
             'Your password will be re-checked before execution, and you will sign in again afterwards.') + '</p>';

@@ -412,6 +412,11 @@ export class OwnerRestoreService {
     const mediaRefs = Number(
       doc.manifest.external_media?.storage_refs_distinct ?? 0,
     );
+    // البيئة وقاعدة البيانات المستهدفة (حسن): المالك لازم يشوف
+    // بنفسه الاستعادة هتغيّر أنهي قاعدة قبل ما يؤكد.
+    const dbRows = await this.ds.query<Array<{ db: string }>>(
+      'SELECT current_database() AS db',
+    );
     return {
       id: row.id,
       kind: row.kind,
@@ -426,6 +431,8 @@ export class OwnerRestoreService {
       // عدد ملفات التخزين الخارجي المرتبطة — الواجهة تعرضه في
       // تحذير مستقل واضح (ملاحظات حسن البصرية)، مش مدفون في القائمة.
       externalMediaRefs: mediaRefs,
+      targetEnvironment: process.env.NODE_ENV ?? 'local',
+      targetDatabase: dbRows[0]?.db ?? null,
       compatible: compat.length === 0 && !lockout,
       problems: [...compat, ...(lockout ? [lockout] : [])],
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
