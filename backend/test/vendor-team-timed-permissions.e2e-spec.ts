@@ -866,7 +866,11 @@ describe('vendor team timed permission windows', () => {
     );
     expect(w).toBeTruthy();
     expect(Date.parse(w.startsAt)).toBeGreaterThanOrEqual(beforeAccept - 5000);
-    expect(Date.parse(w.endsAt) - Date.parse(w.startsAt)).toBe(2 * H);
+    // هامش ثانية واحدة: الخادم يحسب البداية والنهاية بقراءتين منفصلتين
+    // للساعة، ففرق 1ms ظهر فعليًا في CircleCI ولا يغيّر معنى الساعتين.
+    const windowMs = Date.parse(w.endsAt) - Date.parse(w.startsAt);
+    expect(windowMs).toBeGreaterThanOrEqual(2 * H - 1000);
+    expect(windowMs).toBeLessThanOrEqual(2 * H + 1000);
     expect(
       (
         await req(
