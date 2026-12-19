@@ -148,15 +148,21 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain("(en ? 'Type RESTORE' : 'اكتب كلمة استعادة')");
     expect(HTML).not.toContain("placeholder=\"' + (en ? 'RESTORE'");
     // 4) البصمة monospace في الملخص والتفاصيل.
-    expect(HTML).toContain('.restore-fingerprint{overflow-wrap:normal;word-break:normal');
-    expect(HTML).toContain('.restore-fp-group{display:inline-block;white-space:nowrap}');
-    expect(HTML).toContain('#owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline-end:28px;font-size:15px}');
-    expect(HTML).toContain('.notice-green.restore-summary{border-inline-start:6px solid #16a34a}');
+    expect(HTML).toContain(
+      '.restore-fingerprint{overflow-wrap:normal;word-break:normal',
+    );
+    expect(HTML).toContain(
+      '.restore-fp-group{display:inline-block;white-space:nowrap}',
+    );
+    expect(HTML).toContain(
+      '#owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline-end:28px;font-size:15px}',
+    );
+    expect(HTML).toContain(
+      '.notice-green.restore-summary{border-inline-start:6px solid #16a34a}',
+    );
     expect(HTML).toContain('.restore-actions .btn{flex:1 1 0;min-height:52px');
     expect(HTML).toContain('ui-monospace');
-    expect(HTML).toContain(
-      'slice(0, 16)).match(/.{1,4}/g',
-    );
+    expect(HTML).toContain('slice(0, 16)).match(/.{1,4}/g');
     // 5) إطار جانبي مميز للبيئة المستهدفة والتحذيرات.
     expect(HTML).toContain(
       '.restore-target{margin-top:12px;font-size:1.05rem;font-weight:900;line-height:1.7;border-inline-start:6px solid #b91c1c}',
@@ -176,7 +182,7 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('.restore-db-name{display:block;white-space:nowrap');
     expect(HTML).toContain('class="restore-db-name"');
     // البصمة monospace بمجموعات 4 للقراءة (النسخ من الحالة الخام).
-    expect(HTML).toContain("match(/.{1,4}/g");
+    expect(HTML).toContain('match(/.{1,4}/g');
     // شارة بيئة + اسم القاعدة جنب زر الاستعادة.
     expect(HTML).toContain('restore-env-badge');
     expect(HTML).toContain("msT('البيئة: ','Environment: ') + envLabel");
