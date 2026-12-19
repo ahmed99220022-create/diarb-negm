@@ -31,6 +31,7 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
+import { recordMandatoryAudit } from '../audit-sensitive';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -236,7 +237,22 @@ export class BackupController {
     @Body() body: { confirmText?: unknown; expectedSha256?: unknown },
     @Req() req: Request,
   ) {
-    await this.stepUp(user);
+    try {
+      await this.stepUp(user);
+    } catch (e) {
+      // Step-up refusal is a restore attempt too (Hassan closure):
+      // record rejected outcome, never the password/body.
+      await recordMandatoryAudit(this.ds, {
+        actorId: user?.id ?? null,
+        actorRole: 'owner-candidate',
+        action: 'backup.restore_execute',
+        resourceType: 'platform_backup',
+        resourceId: id,
+        outcome: 'rejected',
+        details: { stage: 'step_up' },
+      }).catch(() => undefined);
+      throw e;
+    }
     return this.restore.execute(
       user,
       id,

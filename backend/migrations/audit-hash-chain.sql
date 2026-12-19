@@ -7,6 +7,9 @@ ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "prevHash" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "entryHash" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "environment" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "buildSha" varchar(64);
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar(255);
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorRole" varchar(255);
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar(255);
 CREATE SEQUENCE IF NOT EXISTS public.audit_log_seq;
 DO $$
 BEGIN
@@ -64,9 +67,14 @@ BEGIN
     NEW."prevHash" || '|' || NEW."seq"::text || '|' ||
     COALESCE(NEW.id::text, '') || '|' ||
     COALESCE(NEW."actorId"::text, '') || '|' ||
+    COALESCE(NEW."actorName", '') || '|' ||
+    COALESCE(NEW."actorRole", '') || '|' ||
     COALESCE(NEW.action, '') || '|' ||
     COALESCE(NEW."resourceType", '') || '|' ||
     COALESCE(NEW."resourceId", '') || '|' ||
+    COALESCE(NEW."resourceName", '') || '|' ||
+    COALESCE(NEW."environment", '') || '|' ||
+    COALESCE(NEW."buildSha", '') || '|' ||
     COALESCE(NEW.details::text, '{}') || '|' ||
     to_char(NEW."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
     'UTF8')), 'hex');
@@ -80,3 +88,47 @@ DROP TRIGGER IF EXISTS trg_audit_log_hash_chain ON public.audit_log;
 CREATE TRIGGER trg_audit_log_hash_chain
   BEFORE INSERT ON public.audit_log
   FOR EACH ROW EXECUTE FUNCTION public.audit_log_hash_chain();
+
+-- Genesis/head protection (Hassan closure): the head row is the
+-- chain anchor. Deleting it would re-seed genesis on next insert;
+-- rewinding it would fork the chain. Guard trigger: no DELETE,
+-- no second row, UPDATE only monotonic (last_seq strictly grows,
+-- id fixed). The insert trigger is the only legitimate updater.
+CREATE OR REPLACE FUNCTION public.audit_chain_head_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'audit_chain_head is append-only: DELETE forbidden';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.id <> 1 THEN
+      RAISE EXCEPTION 'audit_chain_head: only genesis row id=1';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.id <> OLD.id OR NEW.last_seq <= OLD.last_seq THEN
+    RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+DROP TRIGGER IF EXISTS trg_audit_chain_head_guard ON public.audit_chain_head;
+CREATE TRIGGER trg_audit_chain_head_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON public.audit_chain_head
+  FOR EACH ROW EXECUTE FUNCTION public.audit_chain_head_guard();
+-- DB permissions: no public/API-role access to the log or its head.
+-- Guarded: anon/authenticated exist only on Supabase-shaped DBs.
+REVOKE ALL ON TABLE public.audit_log FROM PUBLIC;
+REVOKE ALL ON TABLE public.audit_chain_head FROM PUBLIC;
+DO $$
+DECLARE r text;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.audit_log FROM %I', r);
+      EXECUTE format('REVOKE ALL ON TABLE public.audit_chain_head FROM %I', r);
+    END IF;
+  END LOOP;
+END $$;

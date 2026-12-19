@@ -28,6 +28,25 @@ describe('audit hash chain SQL', () => {
     expect(migration).toContain('audit_log_seq');
   });
 
+  it('hash covers identity, environment and build; head is guarded', () => {
+    for (const f of [
+      'actorName',
+      'actorRole',
+      'resourceName',
+      'environment',
+      'buildSha',
+    ])
+      expect(AUDIT_HASH_CHAIN_SQL).toContain(`NEW."${f}"`);
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('trg_audit_chain_head_guard');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain('only monotonic advance');
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'REVOKE ALL ON TABLE public.audit_chain_head FROM PUBLIC',
+    );
+    expect(AUDIT_HASH_CHAIN_SQL).toContain(
+      'REVOKE ALL ON TABLE public.audit_log FROM PUBLIC',
+    );
+  });
+
   it('boot enforces the chain fail-closed beside append-only', () => {
     const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
     expect(main).toContain('enforceAuditHashChain(ds)');

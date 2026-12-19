@@ -49,6 +49,7 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'platform_backups',
   'platform_backup_chunks',
   'audit_log',
+  'audit_chain_head',
   'schema_migrations',
   'auth_sessions',
   'auth_refresh_tokens',
@@ -540,6 +541,26 @@ export class OwnerRestoreService {
     ip?: string,
     ua?: string,
   ): Promise<Record<string, unknown>> {
+    // Atomic claim BEFORE any await: two concurrent executes must not
+    // both pass the running check during owner/preview loading.
+    if (this.running) {
+      throw new ConflictException('فيه استعادة شغالة دلوقتي — استنى لما تخلص');
+    }
+    this.running = true;
+    try {
+      return await this.executeClaimed(user, id, body, ip, ua);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async executeClaimed(
+    user: AuthedUser,
+    id: string,
+    body: { confirmText?: unknown; expectedSha256?: unknown },
+    ip?: string,
+    ua?: string,
+  ): Promise<Record<string, unknown>> {
     const actor = await this.assertOwner(user);
     const confirmText = (
       typeof body?.confirmText === 'string' ? body.confirmText : ''
@@ -548,9 +569,6 @@ export class OwnerRestoreService {
       throw new BadRequestException(
         'اكتب كلمة التأكيد «استعادة» بالظبط عشان نكمل',
       );
-    }
-    if (this.running) {
-      throw new ConflictException('فيه استعادة شغالة دلوقتي — استنى لما تخلص');
     }
     const { row, doc } = await this.loadVerifiedDoc(id);
     if (
@@ -585,36 +603,31 @@ export class OwnerRestoreService {
       );
     }
 
-    this.running = true;
     const startedAt = Date.now();
+    // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
+    let safety: BackupRow;
     try {
-      // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
-      let safety: BackupRow;
-      try {
-        safety = await this.backups.createManual(actor, ip, ua);
-      } catch {
-        // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
-        throw new HttpException(
-          'نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش',
-          500,
-        );
-      }
-      // صفا البدء والنتيجة حول التنفيذ كله من runSensitiveWithAudit
-      // في execute؛ وصف backup.restore_committed داخل معاملة
-      // الاستعادة نفسها إثبات النجاح الذري.
-      const result = await this.restoreInTransaction(actor, row, doc, safety);
-      return {
-        restored: true,
-        backupId: row.id,
-        safetyBackupId: safety.id,
-        tablesRestored: result.tablesRestored,
-        rowsRestored: result.rowsRestored,
-        durationMs: Date.now() - startedAt,
-        signOutRequired: true,
-      };
-    } finally {
-      this.running = false;
+      safety = await this.backups.createManual(actor, ip, ua);
+    } catch {
+      // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
+      throw new HttpException(
+        'نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش',
+        500,
+      );
     }
+    // صفا البدء والنتيجة حول التنفيذ كله من runSensitiveWithAudit
+    // في execute؛ وصف backup.restore_committed داخل معاملة
+    // الاستعادة نفسها إثبات النجاح الذري.
+    const result = await this.restoreInTransaction(actor, row, doc, safety);
+    return {
+      restored: true,
+      backupId: row.id,
+      safetyBackupId: safety.id,
+      tablesRestored: result.tablesRestored,
+      rowsRestored: result.rowsRestored,
+      durationMs: Date.now() - startedAt,
+      signOutRequired: true,
+    };
   }
 
   private async restoreInTransaction(
@@ -693,6 +706,9 @@ export class OwnerRestoreService {
         if (lastValue === null || lastValue === undefined) continue;
         const name = typeof seq.name === 'string' ? seq.name : '';
         if (!name) continue;
+        // Audit chain seq is preserved with audit_log/head: rewinding
+        // it would reuse seq values and fork/break the hash chain.
+        if (name === 'audit_log_seq') continue;
         const exists = (await runner.query(
           `SELECT EXISTS (SELECT 1 FROM pg_sequences
             WHERE schemaname = 'public' AND sequencename = $1) AS ok`,

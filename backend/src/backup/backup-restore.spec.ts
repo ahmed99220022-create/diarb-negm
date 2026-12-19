@@ -92,6 +92,7 @@ describe('owner restore pure guards', () => {
         'platform_backups',
         'platform_backup_chunks',
         'audit_log',
+        'audit_chain_head',
         'schema_migrations',
         'auth_sessions',
         'auth_refresh_tokens',
