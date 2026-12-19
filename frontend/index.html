@@ -493,7 +493,10 @@
       #owner-restore-card details.restore-details[open] summary::after{transform:rotate(180deg)}
       #owner-restore-card .restore-external{margin-top:10px;font-size:1rem;line-height:1.7}
       #owner-restore-card select,#owner-restore-card input{width:100%;min-height:52px;font-size:16px}
-      #owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+      #owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline-end:28px;font-size:15px}
+      #owner-restore-card .restore-actions{display:flex;gap:10px;flex-wrap:wrap}
+      #owner-restore-card .restore-actions .btn{flex:1 1 0;min-height:52px;display:inline-flex;align-items:center;justify-content:center}
+      #owner-restore-card .notice-green.restore-summary{border-inline-start:6px solid #16a34a}
       #owner-restore-card .restore-execute{width:100%;min-height:56px;font-size:1.05rem;font-weight:900;background:linear-gradient(135deg,#b91c1c,#7f1d1d);color:#fff;border:2px solid #7f1d1d;box-shadow:0 8px 20px rgba(185,28,28,.35)}
       #owner-restore-card .restore-target{margin-top:12px;font-size:1.05rem;font-weight:900;line-height:1.7;border-inline-start:6px solid #b91c1c}
       #owner-restore-card .restore-diff{margin-top:10px;font-size:1rem;line-height:1.7;border-inline-start:6px solid #d97706}
@@ -505,7 +508,8 @@
       #owner-restore-card .restore-env-badge{display:inline-block;margin:14px 0 4px;padding:8px 16px;border-radius:14px;background:#fef2f2;border:2px solid #b91c1c;color:#7f1d1d;font-weight:900;font-size:.98rem;max-width:100%;box-sizing:border-box;text-align:center;line-height:1.6}
       #owner-restore-card .restore-env-db{display:block;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem;font-weight:800}
       #owner-restore-card .restore-backup-id{white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
-      #owner-restore-card .restore-fingerprint{overflow-wrap:anywhere;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:.92em;letter-spacing:.02em}
+      #owner-restore-card .restore-fingerprint{overflow-wrap:normal;word-break:normal;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:.92em;letter-spacing:.02em}
+      #owner-restore-card .restore-fp-group{display:inline-block;white-space:nowrap}
       @media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%;min-height:52px;font-size:1rem}}
       .kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
       .kv:last-child{border-bottom:0}
@@ -11689,7 +11693,7 @@ function ownerRestoreCard(){
             return '<option value="' + esc(r.id) + '">' + esc(kind + ' · ' + when + ' · ' + sizeShort) + '</option>';
           }).join('')
         + '</select></div>'
-        + '<div class="form-actions"><button class="btn" onclick="ownerRestorePreview()" ' + (R.busy ? 'disabled' : '') + '>'
+        + '<div class="form-actions restore-actions"><button class="btn" onclick="ownerRestorePreview()" ' + (R.busy ? 'disabled' : '') + '>'
         + (R.busy ? msT('جاري فحص النسخة الاحتياطية…','Checking the backup…') : msT('فحص النسخة الاحتياطية','Check the backup')) + '</button>'
         + ' <button class="btn btn-ghost btn-sm" onclick="ownerRestoreLoad()">' + msT('تحديث القائمة','Refresh list') + '</button></div>';
     }
@@ -11723,7 +11727,7 @@ function ownerRestoreCard(){
           ? msT('حالة التحقق: ناجح','Verification status: passed')
           : msT('حالة التحقق: فاشل','Verification status: failed')) + '<br />'
       + msT('رقم النسخة الاحتياطية: ','Backup ID: ') + '<span class="restore-backup-id" dir="ltr">' + esc(pv.id) + '</span><br />'
-      + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + esc(String(pv.sha256 || '').replace(/(.{4})(?=.)/g, '$1 ')) + '</span> '
+      + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + (esc(String(pv.sha256 || '')).match(/.{1,4}/g) || []).map(function(g){return '<span class="restore-fp-group">' + g + '</span>';}).join(' ') + '</span> '
       + '<button type="button" class="btn btn-ghost btn-sm" onclick="ownerRestoreCopyFingerprint()">' + msT('نسخ البصمة','Copy fingerprint') + '</button>'
       + '</span></div>';
     h += '<div class="notice notice-gold restore-diff"><span><b>'
@@ -11747,7 +11751,7 @@ function ownerRestoreCard(){
       + '<div class="small" style="margin-top:6px;line-height:1.8">'
       + msT('الحجم: ','Size: ') + esc(wBackupFmtSize(pv.sizeBytes)) + ' — '
       + pv.tablesCount + msT(' جدول',' tables') + '<br />'
-      + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + esc(String(pv.sha256 || '').slice(0, 16).replace(/(.{4})(?=.)/g, '$1 ')) + '…</span><br />'
+      + msT('البصمة: ','Fingerprint: ') + '<span class="restore-fingerprint" dir="ltr">' + (esc(String(pv.sha256 || '').slice(0, 16)).match(/.{1,4}/g) || []).map(function(g){return '<span class="restore-fp-group">' + g + '</span>';}).join(' ') + '…</span><br />'
       + (pv.compatible
           ? msT('التشفير والبصمات والمخطط متوافقين.','Encryption, fingerprints and schema are compatible.')
           : msT('النسخة الاحتياطية دي مش متوافقة مع الحالة الحالية.','This backup is not compatible with the current state.'))
