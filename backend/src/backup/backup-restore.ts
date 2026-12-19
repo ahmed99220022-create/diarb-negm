@@ -423,6 +423,9 @@ export class OwnerRestoreService {
       tablesCount: replace.length,
       backupRows,
       currentRows,
+      // عدد ملفات التخزين الخارجي المرتبطة — الواجهة تعرضه في
+      // تحذير مستقل واضح (ملاحظات حسن البصرية)، مش مدفون في القائمة.
+      externalMediaRefs: mediaRefs,
       compatible: compat.length === 0 && !lockout,
       problems: [...compat, ...(lockout ? [lockout] : [])],
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
@@ -431,22 +434,12 @@ export class OwnerRestoreService {
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
-        ...(mediaRefs > 0
-          ? [
-              `الصور/الإيصالات في التخزين الخارجي (${mediaRefs} ملف) مش داخل النسخة — روابطها بس اللي هترجع.`,
-            ]
-          : []),
       ],
       warningsEn: [
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
-        ...(mediaRefs > 0
-          ? [
-              `External storage files (${mediaRefs}) are not inside the backup — only their links return.`,
-            ]
-          : []),
       ],
     };
   }

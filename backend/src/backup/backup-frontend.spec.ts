@@ -73,6 +73,28 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('غير تصفير البيانات');
   });
 
+  it('ملاحظات حسن البصرية: ملخص فوري وتفاصيل مطوية وتحذير خارجي مستقل', () => {
+    // ملخص فوري بالحكم قبل أي تفاصيل.
+    expect(HTML).toContain('restore-summary');
+    expect(HTML).toContain('النسخة الاحتياطية سليمة ومتوافقة');
+    // التفاصيل والتحذيرات مطوية، وشرح آلية الاستعادة مطوي كمان.
+    expect(HTML).toContain('details class="restore-details"');
+    expect(HTML).toContain('تفاصيل الفحص والتحذيرات');
+    expect(HTML).toContain('إزاي الاستعادة بتشتغل؟');
+    // تحذير الملفات الخارجية صندوق مستقل واضح بعدد الملفات.
+    expect(HTML).toContain('restore-external');
+    expect(HTML).toContain('الصور والإيصالات مش جوه النسخة الاحتياطية');
+    expect(HTML).toContain('externalMediaRefs');
+    // زر التنفيذ كبير وواضح، وخانات بعرض كامل وحجم خط 16 للموبايل.
+    expect(HTML).toContain('restore-execute');
+    expect(HTML).toContain('#owner-restore-card .restore-execute{width:100%;min-height:56px');
+    expect(HTML).toContain('@media (max-width:480px){#owner-restore-card .form-actions .btn{flex:1 1 100%');
+    // مصطلحات عربية موحدة: «نسخة أمان» و«نسخة احتياطية» بس.
+    expect(HTML).not.toContain('نسخة حماية');
+    expect(HTML).not.toContain('نسخة الحماية');
+    expect(HTML).toContain('فحص النسخة الاحتياطية');
+  });
+
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
     expect(HTML).toContain(
       "apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})",
