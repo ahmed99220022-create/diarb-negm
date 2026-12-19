@@ -2298,10 +2298,13 @@ psql(f"DELETE FROM vendor_terms_history WHERE \"vendorId\"='{_g4_vid_a}';")  # �
 _g4_vid_b, _g4_sub_b = _g4_mk_vendor("نشاط G1 متقطع — اختبار", _REST_CAT["id"], 400)
 psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M3.isoformat()}' WHERE id='{_g4_sub_b}';")
 psql(f"DELETE FROM vendor_terms_history WHERE \"vendorId\"='{_g4_vid_b}';")  # شروط ثابتة 400 من البداية
+# الدفعتان في جدول المدفوعات مباشرة: سجل التدقيق بقى بسلسلة هاش
+# وتريجر بيفرض createdAt بوقت السيرفر (منع التاريخ المزور)، فزرع
+# سطر تدقيق بتاريخ قديم بقى مستحيلًا بالتصميم وبيتختم بتاريخ اليوم.
 for _d in (_G4_M3.isoformat(), _G4_CUR.isoformat()):
-    psql(f"INSERT INTO audit_log (\"actorId\", action, \"resourceType\", \"resourceId\", details, \"createdAt\") "
-         f"VALUES (NULL, 'subscription.cash_paid', 'subscription', '{_g4_sub_b}', "
-         f"'{{\"vendorId\": \"{_g4_vid_b}\"}}', '{_d} 10:00:00');")
+    psql(f"INSERT INTO subscription_payments (id, \"vendorId\", \"subscriptionId\", kind, amount, method, \"paidAt\", \"periodStart\", \"periodEnd\", source, \"createdAt\") "
+         f"VALUES (gen_random_uuid(), '{_g4_vid_b}', '{_g4_sub_b}', 'subscription', 400, 'cash', '{_d} 10:00:00', '{_d}', "
+         f"(date_trunc('month', DATE '{_d}') + interval '1 month' - interval '1 day')::date, 'live', now());")
 _g4_vid_c, _g4_sub_c = _g4_mk_vendor("نشاط G1 مستمر — اختبار", _REST_CAT["id"], 350)
 s, _mcp = call("POST", f"/subscriptions/{_g4_sub_c}/mark-cash-paid", admin)
 check("G1 continuous vendor marked cash-paid", s in (200, 201), _mcp)
