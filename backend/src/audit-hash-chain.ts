@@ -33,6 +33,14 @@ ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "entryHash" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "environment" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "buildSha" varchar(64);
 CREATE SEQUENCE IF NOT EXISTS public.audit_log_seq;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conname = 'CK_dbh_audit_log_seq') THEN
+    ALTER TABLE public.audit_log
+      ADD CONSTRAINT "CK_dbh_audit_log_seq" CHECK ("seq" > 0) NOT VALID;
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_log_seq
   ON public.audit_log ("seq") WHERE "seq" IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_log_entry_hash
