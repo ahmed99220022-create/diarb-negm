@@ -11755,7 +11755,7 @@ function ownerRestoreCard(){
       + (pv.compatible
           ? msT('التشفير والبصمات والمخطط متوافقين.','Encryption, fingerprints and schema are compatible.')
           : msT('النسخة الاحتياطية دي مش متوافقة مع الحالة الحالية.','This backup is not compatible with the current state.'))
-      + warnings.map(function(w){ return '<br />• ' + esc(w); }).join('')
+      + (pv.warningsAr || warnings).map(function(w,i){ var we=(pv.warningsEn||[])[i]; return '<br />• ' + (we ? msT(w, we) : esc(w)); }).join('')
       + '</div></details>';
     if(pv.compatible){
       h += '<p class="small" style="margin:18px 0 0"><b>'
@@ -66466,6 +66466,13 @@ function translateStringUncached(s){
   out = out.replace(/(^|\s)اشتراك\s+(?=\d)/g, '$1Subscription ');
   out = out.replace(/(^|\s|\u2014\s*)طلب\s+(?=[#\dA-Z])/g, '$1Order ');
   out = out.replace(/(^|\s|\u2014\s*)حجز\s+(?=[#\dA-Z])/g, '$1Booking ');
+  /* Restore backup composites: option «يدوية · 19-12-2026 00:35 · 4.60 ميجا»
+     and size «4.60 ميجابايت» rendered before an in-place language switch. */
+  out = out.replace(/^(يدوية|ليلية) · (.+) · ([\d.]+) (ميجا|كيلو|بايت)$/, function(m,k,when,n,u){
+    return (k==='ليلية'?'Nightly':'Manual') + ' · ' + when + ' · ' + n + ' ' + (u==='ميجا'?'MB':(u==='كيلو'?'KB':'B')); });
+  out = out.replace(/^([\d.]+) (ميجابايت|كيلوبايت|ميجا|كيلو|بايت)$/, function(m,n,u){
+    return n + ' ' + (u==='ميجابايت'||u==='ميجا'?'MB':(u==='كيلوبايت'||u==='كيلو'?'KB':'B')); });
+  out = out.replace(/ بتوقيت القاهرة$/, ' Cairo time');
   if(out.indexOf('ج.م') !== -1) out = out.replace(/ج\.م/g, 'EGP');
   if(out.indexOf('المبلغ') !== -1 && out.indexOf('EGP') !== -1) out = out.replace('المبلغ', 'Amount');
   return lead + digits(out) + trail;
