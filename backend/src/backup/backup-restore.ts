@@ -1,0 +1,766 @@
+// استعادة من داخل التطبيق — زر المالك في «سيرفرات التحكم في
+// التطبيق» (أحمد 2026-12-19: «لازم انا مش انت» + «حطه ف التحكم
+// ف السيرفر»). أحمد نفسه يختار نسخة موجودة، يعاينها، يؤكد بكلمة
+// سرّه وكلمة تأكيد مكتوبة، والاستعادة تتم بأمان:
+//
+// - مالك المنصة وحده بهويته (role=admin + إيميل المالك، نفس قاعدة
+//   سيرفرات التحكم) — أي admin آخر أو ممنوح admin.backup مرفوض 403.
+// - معاينة قبل أي كتابة: فك تشفير + تحقق بصمة الملف وبصمة محتوى
+//   كل جدول وتوافق المخطط الحالي، وعدّ الحالي مقابل النسخة.
+// - قبل التنفيذ: نسخة أمان يدوية فورية من الحالة الحالية — لو
+//   فشلت، الاستعادة لا تبدأ (فشل مغلق).
+// - التنفيذ معاملة واحدة: قفل جداول، تعطيل triggers، مسح وإدخال،
+//   ضبط تسلسلات، تحقق عدّ وبصمة كل جدول داخل المعاملة — أي اختلاف
+//   = تراجع كامل والحي كما كان. لا نصف استعادة أبدًا.
+// - جداول لا تُستبدل أبدًا: تخزين النسخ نفسه، سجل التدقيق
+//   (append-only ويُضاف له حدث الاستعادة)، سجل الهجرات (المخطط
+//   الحالي هو الحكم)، وجداول الجلسات/OTP (تُمسح فالكل يسجل دخول
+//   من جديد — لا إحياء لجلسات ملغاة من نسخة قديمة).
+// - حماية قفل المالك: النسخة لازم تحمل حساب أحمد نفسه admin
+//   بإيميل المالك، وإلا رفض قبل أي كتابة.
+// - نسخة غير مشفرة مرفوضة من داخل التطبيق (القديمة الصريحة
+//   لأداة المشغّل بس بقرار موثق).
+// حدود موثقة: النسخة تُقرأ كلها في الذاكرة (حد 512MB)، والصور/
+// الإيصالات في التخزين الخارجي ليست داخل النسخة (روابطها بس).
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  Injectable,
+} from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
+import { createHash } from 'crypto';
+import { gunzipSync } from 'zlib';
+import type { AuthedUser } from '../common';
+import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
+import { BackupActor, BackupRow, BackupService } from './backup.service';
+import { canonicalRow, cairoIso } from './backup-math';
+import {
+  decryptBackupBuffer,
+  isEncryptedBackup,
+  loadBackupKeyFromEnv,
+} from './backup-crypto';
+
+/** جداول لا تستبدلها الاستعادة من النسخة أبدًا. */
+export const RESTORE_PRESERVE_TABLES: readonly string[] = [
+  'platform_backups',
+  'platform_backup_chunks',
+  'audit_log',
+  'schema_migrations',
+  'auth_sessions',
+  'auth_refresh_tokens',
+  'otp_codes',
+  'logout_nonces',
+  'auth_lockout_counters',
+];
+/** من المحفوظة: جداول جلسات تُمسح بعد الاستعادة (تسجيل دخول جديد للكل). */
+export const RESTORE_CLEAR_TABLES: readonly string[] = [
+  'auth_sessions',
+  'auth_refresh_tokens',
+  'otp_codes',
+  'logout_nonces',
+  'auth_lockout_counters',
+];
+export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
+  'استعادة',
+  'RESTORE',
+];
+const RESTORE_MAX_BYTES = 512 * 1024 * 1024;
+const RESTORE_LOCK_KEY = 20261219;
+
+export interface RestoreColumn {
+  name: string;
+  type: string;
+  generated?: string | null;
+  identity?: string | null;
+}
+export interface RestoreTable {
+  name: string;
+  columns: RestoreColumn[];
+  primary_key?: string[];
+  row_count: number;
+  content_sha256: string;
+}
+export interface RestoreDoc {
+  format: string;
+  format_version: number;
+  created_at_utc?: string;
+  created_at_cairo?: string;
+  kind?: string;
+  app_commit?: string;
+  manifest: {
+    tables: RestoreTable[];
+    tables_count: number;
+    rows_total: number;
+    sequences?: Array<Record<string, unknown>>;
+    external_media?: { storage_refs_distinct?: number } | null;
+  };
+  tables: Record<string, Array<Record<string, unknown>>>;
+}
+
+function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** اتساق البيان الداخلي — نفس فحص أداة الاستعادة (tools/restore-backup.js). */
+export function restoreManifestProblems(doc: RestoreDoc): string[] {
+  const problems: string[] = [];
+  const tables = doc?.manifest?.tables ?? [];
+  const rowsByTable = doc?.tables ?? {};
+  if (tables.length !== doc.manifest.tables_count) {
+    problems.push(
+      `tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`,
+    );
+  }
+  const rowSum = tables.reduce((n, t) => n + Number(t.row_count || 0), 0);
+  if (rowSum !== Number(doc.manifest.rows_total)) {
+    problems.push(
+      `rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const t of tables) {
+    if (seen.has(t.name)) problems.push(`duplicate manifest table ${t.name}`);
+    seen.add(t.name);
+    if (!Array.isArray(rowsByTable[t.name]))
+      problems.push(`missing rows for table ${t.name}`);
+    else if (rowsByTable[t.name].length !== Number(t.row_count)) {
+      problems.push(
+        `table ${t.name}: ${rowsByTable[t.name].length} rows in file vs row_count ${t.row_count}`,
+      );
+    }
+    if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
+      problems.push(`table ${t.name}: content_sha256 missing/malformed`);
+    }
+  }
+  for (const name of Object.keys(rowsByTable)) {
+    if (!seen.has(name))
+      problems.push(`rows present for table ${name} absent from manifest`);
+  }
+  return problems;
+}
+
+/** بصمة محتوى جدول من صفوفه بترتيبها في الملف (ترتيب PK وقت النسخ). */
+export function restoreTableSha(rows: Array<Record<string, unknown>>): string {
+  const hash = createHash('sha256');
+  for (const row of rows) hash.update(`${canonicalRow(row)}\n`);
+  return hash.digest('hex');
+}
+
+export function restoreReplaceTables(doc: RestoreDoc): RestoreTable[] {
+  return doc.manifest.tables.filter(
+    (t) => !RESTORE_PRESERVE_TABLES.includes(t.name),
+  );
+}
+
+/** توافق المخطط: جداول الاستبدال وأعمدتها (اسم+نوع) لازم تطابق
+ *  الحالي بالظبط — نسخة من مخطط أقدم/أحدث تُرفض بدل ما تكسر الحي.
+ *  جداول حالية خارج النسخة والمحفوظة = انحراف مخطط = رفض. */
+export function restoreCompatibilityProblems(
+  doc: RestoreDoc,
+  current: Map<string, RestoreColumn[]>,
+): string[] {
+  const problems: string[] = [];
+  const replace = restoreReplaceTables(doc);
+  const replaceNames = new Set(replace.map((t) => t.name));
+  for (const t of replace) {
+    const cur = current.get(t.name);
+    if (!cur) {
+      problems.push(`table ${t.name} in backup but not in current schema`);
+      continue;
+    }
+    const curSig = cur.map((c) => `${c.name}:${c.type}`).join('|');
+    const bakSig = t.columns.map((c) => `${c.name}:${c.type}`).join('|');
+    if (curSig !== bakSig)
+      problems.push(`table ${t.name} columns differ from current schema`);
+  }
+  for (const name of current.keys()) {
+    if (!replaceNames.has(name) && !RESTORE_PRESERVE_TABLES.includes(name))
+      problems.push(`table ${name} in current schema but not in backup`);
+  }
+  return problems;
+}
+
+/** حماية قفل المالك: حساب أحمد نفسه لازم يكون داخل النسخة admin
+ *  بإيميل المالك — غير كده الاستعادة تقفله بره تطبيقه. */
+export function restoreOwnerLockoutProblem(
+  doc: RestoreDoc,
+  actorId: string,
+  ownerEmail: string,
+): string | null {
+  const users = doc.tables['users'] ?? [];
+  const me = users.find((u) => String(u.id) === actorId);
+  if (!me) return 'owner account missing from backup';
+  if (me.role !== 'admin') return 'owner account in backup is not admin';
+  if (
+    (typeof me.email === 'string' ? me.email : '').trim().toLowerCase() !==
+    ownerEmail
+  )
+    return 'owner email in backup does not match platform owner';
+  return null;
+}
+
+/** عكس تطبيع النسخة عند الإدخال — مرآة denormalize في أداة الاستعادة. */
+export function restoreDenormalize(
+  value: unknown,
+  column: RestoreColumn,
+): unknown {
+  if (value === null || value === undefined) return null;
+  const type = column.type || '';
+  if (type === 'jsonb' || type === 'json') return JSON.stringify(value);
+  if (Array.isArray(value) && type.endsWith('[]')) {
+    const elemType = type.slice(0, -2);
+    return value.map((v) =>
+      restoreDenormalize(v, { name: column.name, type: elemType }),
+    );
+  }
+  if (
+    type === 'bytea' &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof (value as { __bytea_b64?: unknown }).__bytea_b64 === 'string'
+  ) {
+    return Buffer.from(
+      (value as { __bytea_b64: string }).__bytea_b64,
+      'base64',
+    );
+  }
+  return value;
+}
+
+interface ChunkRow {
+  seq: number;
+  data: Buffer;
+}
+interface ColumnRow {
+  table_name: string;
+  name: string;
+  type: string;
+}
+interface CountRow {
+  n: string;
+}
+
+@Injectable()
+export class OwnerRestoreService {
+  private running = false;
+
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    private backups: BackupService,
+  ) {}
+
+  /** مالك المنصة بهويته وحده — نفس قاعدة سيرفرات التحكم. */
+  async assertOwner(user: AuthedUser): Promise<BackupActor> {
+    const rows = user?.id
+      ? await this.ds.query<
+          Array<{
+            id: string;
+            email: string | null;
+            role: string;
+            fullName: string | null;
+          }>
+        >('SELECT id, email, role, "fullName" FROM users WHERE id = $1', [
+          user.id,
+        ])
+      : [];
+    const db = rows[0] ?? null;
+    if (
+      !db ||
+      db.role !== 'admin' ||
+      (db.email ?? '').trim().toLowerCase() !== platformOwnerEmail()
+    ) {
+      await this.backups.auditAccessDenied(
+        { id: user?.id ?? null, label: db?.fullName ?? 'user', role: db?.role },
+        'backup.restore',
+      );
+      throw new ForbiddenException('الاستعادة لمالك المنصة بس');
+    }
+    return { id: db.id, label: db.fullName ?? 'owner', role: 'owner' };
+  }
+
+  private async loadVerifiedDoc(
+    id: string,
+  ): Promise<{ row: BackupRow; doc: RestoreDoc }> {
+    if (!this.backups.enabled()) {
+      throw new ForbiddenException(
+        'النسخ الاحتياطي مش مفعّل لسه — التفعيل بعد فحص الأمان',
+      );
+    }
+    await this.backups.ensureSchema();
+    const row = await this.backups.getRow(id);
+    if (!row || row.status !== 'ready') {
+      throw new HttpException('النسخة دي مش جاهزة للاستعادة', 404);
+    }
+    if (Number(row.sizeBytes) > RESTORE_MAX_BYTES) {
+      throw new BadRequestException(
+        'النسخة أكبر من حد الاستعادة من داخل التطبيق — استخدم أداة المشغّل',
+      );
+    }
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    for (;;) {
+      const part = await this.ds.query<ChunkRow[]>(
+        `SELECT seq, data FROM platform_backup_chunks
+          WHERE "backupId" = $1 AND seq >= $2 ORDER BY seq LIMIT 8`,
+        [id, offset],
+      );
+      if (!part.length) break;
+      for (const c of part) {
+        if (Number(c.seq) !== offset)
+          throw new HttpException('النسخة ناقصة قطع — الاستعادة اتوقفت', 422);
+        chunks.push(c.data);
+        offset++;
+      }
+      if (part.length < 8) break;
+    }
+    const buf = Buffer.concat(chunks);
+    if (buf.length !== Number(row.sizeBytes)) {
+      throw new HttpException('حجم النسخة مش مطابق لسجلها — اتوقفت', 422);
+    }
+    const sha = createHash('sha256').update(buf).digest('hex');
+    if (row.sha256 && sha !== row.sha256) {
+      throw new HttpException('بصمة النسخة مش مطابقة — اتوقفت', 422);
+    }
+    if (!isEncryptedBackup(buf)) {
+      throw new BadRequestException(
+        'النسخة دي غير مشفرة — الاستعادة من داخل التطبيق للمشفرة بس',
+      );
+    }
+    let plain: Buffer;
+    try {
+      const key = loadBackupKeyFromEnv(process.env, { required: true });
+      plain = decryptBackupBuffer(buf, key, { context: 'db-backup' });
+    } catch {
+      throw new HttpException(
+        'ماقدرناش نفك تشفير النسخة بالمفتاح الحالي — اتوقفت من غير أي تغيير',
+        422,
+      );
+    }
+    let doc: RestoreDoc;
+    try {
+      doc = JSON.parse(gunzipSync(plain).toString('utf8')) as RestoreDoc;
+    } catch {
+      throw new HttpException('النسخة تالفة — اتوقفت من غير أي تغيير', 422);
+    }
+    if (doc.format !== 'diarb-negm-backup' || doc.format_version !== 1) {
+      throw new BadRequestException('صيغة النسخة غير معروفة — اتوقفت');
+    }
+    const problems = restoreManifestProblems(doc);
+    if (problems.length) {
+      throw new HttpException(
+        'بيان النسخة مش متسق — اتوقفت من غير أي تغيير',
+        422,
+      );
+    }
+    for (const t of doc.manifest.tables) {
+      if (restoreTableSha(doc.tables[t.name]) !== t.content_sha256) {
+        throw new HttpException(
+          `بصمة محتوى جدول ${t.name} مش مطابقة — اتوقفت من غير أي تغيير`,
+          422,
+        );
+      }
+    }
+    return { row, doc };
+  }
+
+  private async currentSchema(): Promise<Map<string, RestoreColumn[]>> {
+    const rows = await this.ds.query<ColumnRow[]>(
+      `SELECT c.relname AS table_name, a.attname AS name,
+              format_type(a.atttypid, a.atttypmod) AS type
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+          AND a.attnum > 0 AND NOT a.attisdropped
+        ORDER BY c.relname, a.attnum`,
+    );
+    const map = new Map<string, RestoreColumn[]>();
+    for (const r of rows) {
+      const list = map.get(r.table_name) ?? [];
+      list.push({ name: r.name, type: r.type });
+      map.set(r.table_name, list);
+    }
+    return map;
+  }
+
+  /** معاينة بلا أي كتابة: تحقق كامل + مقارنة الحالي بالنسخة. */
+  async preview(
+    user: AuthedUser,
+    id: string,
+  ): Promise<Record<string, unknown>> {
+    const actor = await this.assertOwner(user);
+    const { row, doc } = await this.loadVerifiedDoc(id);
+    const current = await this.currentSchema();
+    const compat = restoreCompatibilityProblems(doc, current);
+    const lockout = restoreOwnerLockoutProblem(
+      doc,
+      actor.id as string,
+      platformOwnerEmail(),
+    );
+    const replace = restoreReplaceTables(doc);
+    let currentRows = 0;
+    for (const t of replace) {
+      const r = await this.ds.query<CountRow[]>(
+        `SELECT count(*)::bigint AS n FROM public.${quoteIdent(t.name)}`,
+      );
+      currentRows += Number(r[0]?.n ?? 0);
+    }
+    const backupRows = replace.reduce((n, t) => n + Number(t.row_count), 0);
+    const mediaRefs = Number(
+      doc.manifest.external_media?.storage_refs_distinct ?? 0,
+    );
+    return {
+      id: row.id,
+      kind: row.kind,
+      fileName: row.fileName,
+      sizeBytes: Number(row.sizeBytes),
+      sha256: row.sha256,
+      createdAtCairo: cairoIso(new Date(row.createdAt)),
+      appCommit: doc.app_commit ?? row.appCommit,
+      tablesCount: replace.length,
+      backupRows,
+      currentRows,
+      compatible: compat.length === 0 && !lockout,
+      problems: [...compat, ...(lockout ? [lockout] : [])],
+      confirmPhrases: RESTORE_CONFIRM_PHRASES,
+      warningsAr: [
+        'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
+        'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
+        'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
+        'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
+        ...(mediaRefs > 0
+          ? [
+              `الصور/الإيصالات في التخزين الخارجي (${mediaRefs} ملف) مش داخل النسخة — روابطها بس اللي هترجع.`,
+            ]
+          : []),
+      ],
+      warningsEn: [
+        'All data created after this backup will be removed; the app returns to the backup moment.',
+        'A safety backup of the current state is taken first, so you can go back.',
+        'The audit log and the backups themselves are never wiped.',
+        'Everyone will be signed out and must sign in again, including you.',
+        ...(mediaRefs > 0
+          ? [
+              `External storage files (${mediaRefs}) are not inside the backup — only their links return.`,
+            ]
+          : []),
+      ],
+    };
+  }
+
+  /** سجل تدقيق الاستعادة المستقل (طلب حسن): آخر أحداث
+   *  backup.restore_* من سجل التدقيق المحفوظ، للمالك وحده. */
+  async history(user: AuthedUser): Promise<Record<string, unknown>> {
+    await this.assertOwner(user);
+    const rows = await this.ds.query<
+      Array<{
+        id: string;
+        action: string;
+        resourceId: string | null;
+        details: Record<string, unknown> | null;
+        createdAt: Date;
+      }>
+    >(
+      `SELECT id, action, "resourceId", details, "createdAt"
+         FROM audit_log
+        WHERE action LIKE 'backup.restore_%'
+        ORDER BY "createdAt" DESC LIMIT 50`,
+    );
+    return {
+      events: rows.map((r) => ({
+        id: r.id,
+        action: r.action,
+        backupId: r.resourceId,
+        details: r.details ?? {},
+        createdAtCairo: cairoIso(new Date(r.createdAt)),
+      })),
+    };
+  }
+
+  /** التنفيذ: نسخة أمان ثم معاملة واحدة بتحقق داخلي. */
+  async execute(
+    user: AuthedUser,
+    id: string,
+    body: { confirmText?: unknown; expectedSha256?: unknown },
+    ip?: string,
+    ua?: string,
+  ): Promise<Record<string, unknown>> {
+    const actor = await this.assertOwner(user);
+    const confirmText = (
+      typeof body?.confirmText === 'string' ? body.confirmText : ''
+    ).trim();
+    if (!RESTORE_CONFIRM_PHRASES.includes(confirmText)) {
+      throw new BadRequestException(
+        'اكتب كلمة التأكيد «استعادة» بالظبط عشان نكمل',
+      );
+    }
+    if (this.running) {
+      throw new ConflictException('فيه استعادة شغالة دلوقتي — استنى لما تخلص');
+    }
+    const { row, doc } = await this.loadVerifiedDoc(id);
+    if (
+      typeof body?.expectedSha256 === 'string' &&
+      body.expectedSha256 &&
+      row.sha256 &&
+      body.expectedSha256 !== row.sha256
+    ) {
+      throw new ConflictException(
+        'النسخة اتغيرت بعد المعاينة — عاينها من جديد الأول',
+      );
+    }
+    const current = await this.currentSchema();
+    const compat = restoreCompatibilityProblems(doc, current);
+    const lockout = restoreOwnerLockoutProblem(
+      doc,
+      actor.id as string,
+      platformOwnerEmail(),
+    );
+    if (compat.length || lockout) {
+      throw new HttpException(
+        'النسخة مش متوافقة مع المخطط الحالي — الاستعادة اتوقفت من غير أي تغيير',
+        422,
+      );
+    }
+    const runningBackup = await this.ds.query<Array<{ id: string }>>(
+      `SELECT id FROM platform_backups WHERE status = 'running' LIMIT 1`,
+    );
+    if (runningBackup.length) {
+      throw new ConflictException(
+        'فيه نسخة احتياطية بتتعمل دلوقتي — استنى لما تخلص وحاول تاني',
+      );
+    }
+
+    this.running = true;
+    const startedAt = Date.now();
+    try {
+      // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
+      let safety: BackupRow;
+      try {
+        safety = await this.backups.createManual(actor, ip, ua);
+      } catch (e) {
+        throw new HttpException(
+          `نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش: ${(e as Error).message}`,
+          500,
+        );
+      }
+      await this.backups.auditStrict(
+        actor,
+        'backup.restore_started',
+        row.id,
+        {
+          kind: row.kind,
+          sha256: row.sha256,
+          safetyBackupId: safety.id,
+          tables: restoreReplaceTables(doc).length,
+        },
+        ip,
+        ua,
+      );
+      const result = await this.restoreInTransaction(actor, row, doc, safety);
+      await this.backups.audit(
+        actor,
+        'backup.restore_completed',
+        row.id,
+        {
+          safetyBackupId: safety.id,
+          tablesRestored: result.tablesRestored,
+          rowsRestored: result.rowsRestored,
+          durationMs: Date.now() - startedAt,
+        },
+        ip,
+        ua,
+      );
+      return {
+        restored: true,
+        backupId: row.id,
+        safetyBackupId: safety.id,
+        tablesRestored: result.tablesRestored,
+        rowsRestored: result.rowsRestored,
+        durationMs: Date.now() - startedAt,
+        signOutRequired: true,
+      };
+    } catch (e) {
+      await this.backups.audit(
+        actor,
+        'backup.restore_failed',
+        row.id,
+        { reason: (e as Error).message?.slice(0, 200) },
+        ip,
+        ua,
+      );
+      throw e;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async restoreInTransaction(
+    actor: BackupActor,
+    row: BackupRow,
+    doc: RestoreDoc,
+    safety: BackupRow,
+  ): Promise<{ tablesRestored: number; rowsRestored: number }> {
+    const replace = restoreReplaceTables(doc);
+    const runner: QueryRunner = this.ds.createQueryRunner();
+    await runner.connect();
+    try {
+      await runner.query('BEGIN');
+      const lock = (await runner.query(
+        'SELECT pg_try_advisory_xact_lock($1) AS ok',
+        [RESTORE_LOCK_KEY],
+      )) as Array<{ ok: boolean }>;
+      if (!lock[0]?.ok) {
+        throw new ConflictException('فيه استعادة شغالة دلوقتي على الخادم');
+      }
+      await runner.query(`SET LOCAL lock_timeout = '30s'`);
+      await runner.query(`SET LOCAL statement_timeout = 0`);
+      const lockTables = [
+        ...replace.map((t) => t.name),
+        ...RESTORE_CLEAR_TABLES,
+      ].filter((name, i, a) => a.indexOf(name) === i);
+      await runner.query(
+        `LOCK TABLE ${lockTables
+          .map((n) => `public.${quoteIdent(n)}`)
+          .join(', ')} IN ACCESS EXCLUSIVE MODE`,
+      );
+      for (const t of replace) {
+        await runner.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} DISABLE TRIGGER ALL`,
+        );
+      }
+      // مسح واحد يشمل جداول الجلسات (مرجعها users فلا TRUNCATE
+      // من غيرها) وكل جداول الاستبدال — بلا CASCADE حتى لا يمتد
+      // المسح لأي جدول محفوظ.
+      const truncateTables = [
+        ...replace.map((t) => t.name),
+        ...RESTORE_CLEAR_TABLES,
+      ].filter((name, i, a) => a.indexOf(name) === i);
+      await runner.query(
+        `TRUNCATE TABLE ${truncateTables
+          .map((n) => `public.${quoteIdent(n)}`)
+          .join(', ')}`,
+      );
+      let rowsRestored = 0;
+      for (const t of replace) {
+        const rows = doc.tables[t.name] ?? [];
+        const insertCols = t.columns.filter((c) => !c.generated);
+        const hasIdentity = insertCols.some((c) => c.identity);
+        const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
+        for (let i = 0; i < rows.length; i += 200) {
+          const batch = rows.slice(i, i + 200);
+          const values: string[] = [];
+          const params: unknown[] = [];
+          batch.forEach((r, bi) => {
+            const ph = insertCols.map((c, ci) => {
+              params.push(restoreDenormalize(r[c.name], c));
+              return `$${bi * insertCols.length + ci + 1}`;
+            });
+            values.push(`(${ph.join(', ')})`);
+          });
+          await runner.query(
+            `INSERT INTO public.${quoteIdent(t.name)} (${colSql})
+             ${hasIdentity ? 'OVERRIDING SYSTEM VALUE' : ''} VALUES ${values.join(', ')}`,
+            params,
+          );
+        }
+        rowsRestored += rows.length;
+      }
+      for (const seq of doc.manifest.sequences ?? []) {
+        const lastValue = seq.last_value;
+        if (lastValue === null || lastValue === undefined) continue;
+        const name = typeof seq.name === 'string' ? seq.name : '';
+        if (!name) continue;
+        const exists = (await runner.query(
+          `SELECT EXISTS (SELECT 1 FROM pg_sequences
+            WHERE schemaname = 'public' AND sequencename = $1) AS ok`,
+          [name],
+        )) as Array<{ ok: boolean }>;
+        if (!exists[0]?.ok) continue;
+        await runner.query('SELECT setval($1::regclass, $2::bigint, $3)', [
+          `public.${quoteIdent(name)}`,
+          typeof lastValue === 'number' || typeof lastValue === 'string'
+            ? String(lastValue)
+            : '0',
+          seq.is_called === true,
+        ]);
+      }
+      // تحقق داخل المعاملة: عدّ وبصمة كل جدول مقابل البيان.
+      const textTypes = new Set([
+        'date',
+        'timestamp without time zone',
+        'time without time zone',
+        'time with time zone',
+        'interval',
+      ]);
+      for (const t of replace) {
+        const order =
+          t.primary_key && t.primary_key.length
+            ? t.primary_key.map(quoteIdent).join(', ')
+            : 'ctid';
+        const selectList = t.columns
+          .map((c) =>
+            textTypes.has(c.type)
+              ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
+              : quoteIdent(c.name),
+          )
+          .join(', ');
+        const hash = createHash('sha256');
+        let count = 0;
+        for (let offset = 0; ; offset += 1000) {
+          const part = (await runner.query(
+            `SELECT ${selectList} FROM public.${quoteIdent(t.name)}
+              ORDER BY ${order} LIMIT 1000 OFFSET $1`,
+            [offset],
+          )) as Array<Record<string, unknown>>;
+          if (!part.length) break;
+          for (const r of part) {
+            hash.update(`${canonicalRow(r)}\n`);
+            count++;
+          }
+          if (part.length < 1000) break;
+        }
+        if (
+          count !== Number(t.row_count) ||
+          hash.digest('hex') !== t.content_sha256
+        ) {
+          throw new HttpException(
+            `تحقق الاستعادة فشل في جدول ${t.name} — اتراجع بكل شيء والحي زي ما كان`,
+            500,
+          );
+        }
+      }
+      for (const t of replace) {
+        await runner.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} ENABLE TRIGGER ALL`,
+        );
+      }
+      // حدث التدقيق داخل نفس المعاملة (audit_log محفوظ append-only).
+      await runner.query(
+        `INSERT INTO audit_log ("actorId", "actorName", "actorRole", action,
+           "resourceType", "resourceId", details)
+         VALUES ($1, $2, 'owner', 'backup.restore_committed',
+           'platform_backup', $3, $4::jsonb)`,
+        [
+          actor.id,
+          actor.label.slice(0, 200),
+          row.id,
+          JSON.stringify({
+            safetyBackupId: safety.id,
+            tablesRestored: replace.length,
+            rowsRestored,
+          }),
+        ],
+      );
+      await runner.query('COMMIT');
+      return { tablesRestored: replace.length, rowsRestored };
+    } catch (e) {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      await runner.release();
+    }
+  }
+}

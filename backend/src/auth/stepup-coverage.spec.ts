@@ -344,7 +344,12 @@ describe('stepup-coverage: stale session cannot reach sensitive writes', () => {
       enabled: () => true,
       list: jest.fn(),
     };
-    const ctrl = new BackupController(svc as never, w.ds);
+    const restoreSvc = {
+      execute: jest.fn(),
+      preview: jest.fn(),
+      history: jest.fn(),
+    };
+    const ctrl = new BackupController(svc as never, restoreSvc as never, w.ds);
     const req = { ip: '1.2.3.4', headers: {} } as Parameters<
       BackupController['create']
     >[1];
@@ -355,6 +360,8 @@ describe('stepup-coverage: stale session cannot reach sensitive writes', () => {
       removeHeader: jest.fn(),
     } as unknown as Parameters<BackupController['download']>[3];
     await deny(ctrl.download(a, TARGET, req, res));
+    await deny(ctrl.restoreExecute(a, TARGET, { confirmText: 'استعادة' }, req));
+    expect(restoreSvc.execute).not.toHaveBeenCalled();
     expect(svc.createManual).not.toHaveBeenCalled();
     expect(svc.download).not.toHaveBeenCalled();
     expect(svc.remove).not.toHaveBeenCalled();
@@ -376,7 +383,12 @@ describe('stepup-coverage: sid-less (impersonation-shaped) actor fails closed', 
       remove: jest.fn(),
       getRow: jest.fn(),
     };
-    const ctrl = new BackupController(svc as never, w.ds);
+    const restoreSvc = {
+      execute: jest.fn(),
+      preview: jest.fn(),
+      history: jest.fn(),
+    };
+    const ctrl = new BackupController(svc as never, restoreSvc as never, w.ds);
     await deny(ctrl.create(a, { ip: null, headers: {} } as never));
     expect(svc.createManual).not.toHaveBeenCalled();
   });
@@ -425,7 +437,12 @@ describe('stepup-coverage: fresh proof passes the gate (next check decides)', ()
       remove: jest.fn(() => Promise.resolve({ deleted: true })),
       getRow: jest.fn(() => Promise.resolve(null)),
     };
-    const ctrl = new BackupController(svc as never, w.ds);
+    const restoreSvc = {
+      execute: jest.fn(),
+      preview: jest.fn(),
+      history: jest.fn(),
+    };
+    const ctrl = new BackupController(svc as never, restoreSvc as never, w.ds);
     await expect(
       ctrl.create(a, { ip: null, headers: {} } as never),
     ).resolves.toMatchObject({ id: TARGET });

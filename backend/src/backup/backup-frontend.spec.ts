@@ -60,6 +60,19 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي');
   });
 
+  it('قسم استعادة مستقل داخل سيرفرات التحكم للمالك بس (أحمد 2026-12-19)', () => {
+    expect(HTML).toContain('function ownerRestoreCard()');
+    expect(HTML).toContain('h += ownerRestoreCard();');
+    expect(HTML).toContain('id="owner-restore-card"');
+    expect(HTML).toContain('استعادة نسخة احتياطية');
+    expect(HTML).toContain('/restore-preview');
+    expect(HTML).toContain('/admin/backups/restore-history');
+    expect(HTML).toContain('owner-restore-confirm');
+    expect(HTML).toContain('سجل تدقيق الاستعادة');
+    // فصل Restore عن Rollback وData Reset مكتوب صراحة في القسم.
+    expect(HTML).toContain('غير تصفير البيانات');
+  });
+
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
     expect(HTML).toContain(
       "apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})",
