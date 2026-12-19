@@ -93,6 +93,19 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).not.toContain('نسخة حماية');
     expect(HTML).not.toContain('نسخة الحماية');
     expect(HTML).toContain('فحص النسخة الاحتياطية');
+    // ملخص فوري كامل (حسن): تاريخ وحجم وجداول وسجلات وحالة تحقق
+    // قبل التفاصيل المطوية، وزر بصياغة عربية موحدة.
+    expect(HTML).toContain('حالة التحقق: ناجح');
+    expect(HTML).toContain('حالة التحقق: فاشل');
+    expect(HTML).toContain('استعادة النسخة الاحتياطية الآن');
+    expect(HTML).not.toContain("msT('استعادة النسخة الاحتياطية دي دلوقتي'");
+    const summaryAt = HTML.indexOf('restore-summary" style');
+    const foldedAt = HTML.indexOf('تفاصيل الفحص والتحذيرات');
+    const summaryBlock = HTML.slice(summaryAt, foldedAt);
+    expect(summaryBlock).toContain('wBackupFmtSize(pv.sizeBytes)');
+    expect(summaryBlock).toContain('pv.tablesCount');
+    expect(summaryBlock).toContain('pv.backupRows');
+    expect(summaryBlock).toContain('حالة التحقق');
   });
 
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
