@@ -1,0 +1,763 @@
+// Unified action executor (Phase 1): one path for preview/execute with
+// server-side actor, step-up, typed-phrase, preview-fingerprint and
+// rate-limit checks, plus append-only audit of every attempt — success,
+// failure and refusal alike. Handlers are the existing services; this
+// layer adds the contract around them, it does not reimplement them.
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import type { AuthedUser } from '../common';
+import { AuditLog, User } from '../entities';
+import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
+import { assertStepUpFor } from '../auth/session-revoke';
+import { effectivePermissions } from '../rbac';
+import { tryPlatformDestructiveLock } from '../single-flight';
+import { redactLogString } from '../observability';
+import {
+  ActionDef,
+  ActionRegistry,
+  actionRegistry,
+  previewHash,
+  publicActionDef,
+  redactForAudit,
+  riskAtLeast,
+  scrubSecretText,
+  validateActionInput,
+} from './action-registry';
+
+export interface ActionHandler {
+  preview?: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+  ) => Promise<{ data: unknown; state: unknown }>;
+  /** Cheap live-state fingerprint source for stale-preview checks. */
+  previewState?: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+  ) => Promise<unknown>;
+  execute: (
+    user: AuthedUser,
+    input: Record<string, unknown>,
+    meta: { ip?: string; userAgent?: string },
+  ) => Promise<unknown>;
+}
+
+export interface ExecuteEnvelope {
+  input?: unknown;
+  confirmText?: unknown;
+  previewHash?: unknown;
+  idempotencyKey?: unknown;
+}
+
+const RATE_LIMITS: Record<
+  ActionDef['risk'],
+  { max: number; windowMs: number }
+> = {
+  read: { max: 240, windowMs: 60_000 },
+  low: { max: 60, windowMs: 60_000 },
+  medium: { max: 30, windowMs: 60_000 },
+  high: { max: 10, windowMs: 60_000 },
+  destructive: { max: 6, windowMs: 600_000 },
+};
+
+/** Process-wide half of the mutating-action lock (module-level so two
+ *  executor instances in one process still serialise). The
+ *  cross-instance half is the platform advisory lock — the SAME lock
+ *  reset / demo-seed / user-delete hold — so a registry mutation
+ *  (above all backup.restore) can never race those, nor another
+ *  registry mutation on another replica. */
+let mutatingActionInFlight = false;
+
+@Injectable()
+export class ActionExecutorService {
+  private handlers = new Map<string, ActionHandler>();
+  private hits = new Map<string, number[]>();
+  /** Refusals whose audit write failed twice (see logRefusal). The
+   *  refusal always stands; this counter + the structured error log
+   *  are the visible trace that the audit trail has a hole. */
+  refusalAuditFailures = 0;
+  /** In-flight idempotent executions: a concurrent retry with the same
+   *  key joins the first run instead of executing the handler twice. */
+  private idempotentInFlight = new Map<
+    string,
+    { fingerprint: string; promise: Promise<unknown> }
+  >();
+
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(User) private users: Repository<User>,
+  ) {}
+
+  /** Registry is injectable in tests; production uses the singleton. */
+  registry: ActionRegistry = actionRegistry;
+
+  registerHandler(actionId: string, handler: ActionHandler): void {
+    if (!this.registry.get(actionId))
+      throw new Error(`handler for unregistered action "${actionId}"`);
+    if (this.handlers.has(actionId))
+      throw new Error(`duplicate handler for action "${actionId}"`);
+    this.handlers.set(actionId, handler);
+  }
+
+  private handlerOr500(def: ActionDef): ActionHandler {
+    const h = this.handlers.get(def.id);
+    if (!h)
+      throw new HttpException(
+        'الفعل مسجل بس منفذه مش مربوط — اتوقف من غير تنفيذ',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    return h;
+  }
+
+  /** Actor identity is re-read from the DB every time — token claims
+   *  alone never open an action. Owner-only means the Platform Owner
+   *  identity (role=admin AND owner email), exactly as the control
+   *  servers page; a granted employee or another admin is refused. */
+  async assertActor(
+    def: ActionDef,
+    user: AuthedUser,
+    mode: 'execute' | 'preview' | 'catalog' = 'execute',
+  ): Promise<{ db: User; actorKind: 'owner' | 'preparer' | 'executor' }> {
+    const db = user?.id
+      ? await this.users.findOne({ where: { id: user.id } })
+      : null;
+    if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
+    if (
+      def.actor !== 'owner-only' &&
+      def.actor !== 'permission' &&
+      def.actor !== 'any-admin'
+    )
+      throw new ForbiddenException('نوع منفذ الفعل ده مش معروف — اتوقف');
+    const isOwner =
+      db.role === 'admin' &&
+      (db.email ?? '').trim().toLowerCase() === platformOwnerEmail();
+    // INVARIANT (Hassan verdict 2026-12-20), repeated at runtime so a
+    // definition that bypassed validateActionDef (cast, hand-built
+    // registry, future actor) still cannot widen execution: high and
+    // destructive EXECUTE is owner-only. A permission — declared as
+    // preparePermission, or smuggled in as a permission actor — only
+    // ever authorises PREPARATION (preview/catalog), never execution.
+    // The wildcard '*' is not an explicit prepare grant either: any
+    // other admin account must not prepare by default.
+    if (riskAtLeast(def.risk, 'high')) {
+      if (isOwner) return { db, actorKind: 'owner' };
+      const prepareCode =
+        def.preparePermission ??
+        (def.actor === 'permission' ? def.permission : undefined);
+      let preparer = false;
+      if (prepareCode?.trim()) {
+        const eff = await effectivePermissions(this.ds, user, db);
+        preparer = eff.permissions.includes(prepareCode);
+      }
+      if (mode !== 'execute' && preparer) return { db, actorKind: 'preparer' };
+      throw new ForbiddenException(
+        preparer
+          ? 'صلاحيتك تحضير ومعاينة بس — تنفيذ الفعل ده لمالك المنصة بس'
+          : 'الفعل ده لمالك المنصة بس',
+      );
+    }
+    if (def.actor === 'owner-only') {
+      if (!isOwner) throw new ForbiddenException('الفعل ده لمالك المنصة بس');
+      return { db, actorKind: 'owner' };
+    }
+    if (def.actor === 'any-admin') {
+      if (db.role !== 'admin')
+        throw new ForbiddenException('الفعل ده للإدارة بس');
+      return { db, actorKind: 'executor' };
+    }
+    // permission actor, below high only (invariant above took high+)
+    if (!def.permission?.trim())
+      throw new ForbiddenException('صلاحية الفعل ده مش متعرفة — اتوقف');
+    const eff = await effectivePermissions(this.ds, user, db);
+    if (
+      !eff.permissions.includes('*') &&
+      !eff.permissions.includes(def.permission)
+    )
+      throw new ForbiddenException('معندكش صلاحية الفعل ده');
+    return { db, actorKind: 'executor' };
+  }
+
+  private async log(
+    actor: { id?: string; name?: string | null },
+    def: ActionDef,
+    outcome: string,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    await this.audit.save(
+      this.audit.create({
+        actorId: actor.id,
+        actorName: actor.name ?? null,
+        action: `${def.audit.action}.${outcome}`,
+        resourceType: 'action_registry',
+        resourceId: def.id,
+        details: redactForAudit(details, def.audit.redact) as Record<
+          string,
+          unknown
+        >,
+      }),
+    );
+  }
+
+  /** Refusals are audited with one retry; the refusal itself always
+   *  stands even if both writes fail, and the original error is kept.
+   *  A double failure is counted and logged (redacted) so a hole in
+   *  the audit trail is visible, never silent. def=null audits an
+   *  attempt against an UNREGISTERED action id — probing the registry
+   *  surface is itself an auditable refusal. */
+  private async logRefusal(
+    user: AuthedUser,
+    def: ActionDef | null,
+    phase: string,
+    input: unknown,
+    err: unknown,
+    actionId?: string,
+  ): Promise<void> {
+    const details = {
+      phase,
+      risk: def?.risk ?? null,
+      ownerOnlyInvariant: def ? riskAtLeast(def.risk, 'high') : null,
+      input: redactForAudit(input, def?.audit.redact ?? []),
+      reason:
+        err instanceof Error
+          ? scrubSecretText(err.message).slice(0, 300)
+          : 'refused',
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const db = user?.id
+          ? await this.users.findOne({ where: { id: user.id } })
+          : null;
+        if (def) {
+          await this.log(
+            { id: user?.id, name: db?.fullName },
+            def,
+            'refused',
+            details,
+          );
+        } else {
+          await this.audit.save(
+            this.audit.create({
+              actorId: user?.id,
+              actorName: db?.fullName ?? null,
+              action: 'action.unknown.refused',
+              resourceType: 'action_registry',
+              resourceId: (actionId ?? 'unknown').slice(0, 128),
+              details: redactForAudit(details) as Record<string, unknown>,
+            }),
+          );
+        }
+        return;
+      } catch {
+        /* retry once, then count + log below */
+      }
+    }
+    this.refusalAuditFailures++;
+    console.error(
+      redactLogString(
+        JSON.stringify({
+          event: 'action_refusal_audit_failed',
+          actionId: def?.id ?? actionId ?? null,
+          phase,
+          reason: details.reason,
+        }),
+      ),
+    );
+  }
+
+  /** Serialise every non-read execution from the preview-hash check
+   *  through the handler. Without this the hash check is TOCTOU: two
+   *  concurrent executes carrying the same previewHash both pass it
+   *  and both run (double restore / double activate), and a medium
+   *  draft.save can slip between a high action's hash check and its
+   *  handler, so the handler acts on state nobody previewed.
+   *  Try-lock, never queue: the loser gets an immediate 409 and must
+   *  re-preview — after the winner, its hash is stale anyway.
+   *  Lock-infra failure throws (fail closed, handler untouched).
+   *  Handlers must not re-enter execute() for a mutating action nor
+   *  take the platform lock themselves — that now 409s by design. */
+  private async acquireMutatingLock(): Promise<() => Promise<void>> {
+    if (mutatingActionInFlight)
+      throw new ConflictException(
+        'في فعل تاني شغال دلوقتي — استنى يخلص وعاين من جديد',
+      );
+    // Check-and-set with no await between: atomic in one process.
+    mutatingActionInFlight = true;
+    let releasePlatform: (() => Promise<void>) | null | undefined;
+    try {
+      releasePlatform = await tryPlatformDestructiveLock(this.ds);
+    } catch (err) {
+      mutatingActionInFlight = false;
+      throw err;
+    }
+    if (releasePlatform === null) {
+      mutatingActionInFlight = false;
+      throw new ConflictException(
+        'في عملية حساسة شغالة دلوقتي — استنى تخلص وعاين من جديد',
+      );
+    }
+    // releasePlatform === undefined: no lock infra (unit-test fakes
+    // without createQueryRunner) — in-process half only. Production
+    // DataSource always has a runner, so replicas serialise in PG
+    // (session-pooling caveat documented in single-flight.ts).
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        await releasePlatform?.();
+      } finally {
+        mutatingActionInFlight = false;
+      }
+    };
+  }
+
+  /** Durable idempotency claim (Hassan P0): the DB row is the
+   *  cross-replica arbiter — INSERT ... ON CONFLICT DO NOTHING wins
+   *  exactly once per (actor, action, key). The fingerprint binds the
+   *  key to one exact input; a completed row replays its redacted
+   *  result until expiry; a fresh in-progress row refuses 409 (the
+   *  same-process join above handles the local retry); a stale
+   *  in-progress row (crashed replica, lease passed) is taken over by
+   *  CAS on updated_at. Any DB failure fails closed: the handler
+   *  never runs unclaimed. Returns 'claimed' or the replay result. */
+  private async claimIdempotency(
+    actorId: string,
+    def: ActionDef,
+    key: string,
+    fingerprint: string,
+  ): Promise<{ claimed: true } | { claimed: false; result: unknown }> {
+    const q = (sql: string, params: unknown[]) =>
+      this.ds.query<Array<Record<string, unknown>>>(sql, params);
+    const insert = () =>
+      q(
+        `INSERT INTO action_idempotency_records
+           (actor_id, action_id, idempotency_key, fingerprint, status)
+         VALUES ($1, $2, $3, $4, 'in_progress')
+         ON CONFLICT (actor_id, action_id, idempotency_key) DO NOTHING
+         RETURNING status`,
+        [actorId, def.id, key, fingerprint],
+      );
+    try {
+      if ((await insert()).length) return { claimed: true };
+      const rows = await q(
+        `SELECT fingerprint, status, result,
+                (expires_at <= now()) AS expired,
+                (updated_at <= now() - interval '2 minutes') AS stale
+           FROM action_idempotency_records
+          WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3`,
+        [actorId, def.id, key],
+      );
+      const row = rows[0];
+      if (!row) {
+        // Raced with an expiry delete between insert and select:
+        // one more claim attempt, then fail closed.
+        if ((await insert()).length) return { claimed: true };
+        throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
+      }
+      if (row.expired === true) {
+        // Expired record: CAS-delete exactly the expired row, re-claim.
+        await q(
+          `DELETE FROM action_idempotency_records
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND expires_at <= now()`,
+          [actorId, def.id, key],
+        );
+        if ((await insert()).length) return { claimed: true };
+        throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
+      }
+      if (row.fingerprint !== fingerprint)
+        throw new ConflictException(
+          'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
+        );
+      if (row.status === 'completed')
+        return { claimed: false, result: row.result ?? null };
+      if (row.stale === true) {
+        const taken = await q(
+          `UPDATE action_idempotency_records
+              SET updated_at = now(),
+                  expires_at = now() + interval '10 minutes'
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'
+              AND updated_at <= now() - interval '2 minutes'
+            RETURNING status`,
+          [actorId, def.id, key, fingerprint],
+        );
+        if (taken.length) return { claimed: true };
+      }
+      throw new ConflictException(
+        'نفس الطلب لسه شغال بمفتاح التكرار ده — استنى وحاول تاني',
+      );
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        'فحص مفتاح التكرار فشل — اتوقف من غير تنفيذ',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  private async settleIdempotency(
+    actorId: string,
+    def: ActionDef,
+    key: string,
+    fingerprint: string,
+    result: unknown,
+    release: boolean,
+  ): Promise<void> {
+    // release=true drops the claim (handler/refusal failed) so a
+    // genuine retry can run; a result completes the record for replay.
+    // Best-effort by design: the handler outcome already happened —
+    // a settle failure leaves an in-progress row that expires, and
+    // must never mask the real result or error.
+    try {
+      if (release) {
+        await this.ds.query(
+          `DELETE FROM action_idempotency_records
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'`,
+          [actorId, def.id, key, fingerprint],
+        );
+      } else {
+        await this.ds.query(
+          `UPDATE action_idempotency_records
+              SET status = 'completed', result = $5::jsonb,
+                  updated_at = now(),
+                  expires_at = now() + interval '10 minutes'
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'`,
+          [actorId, def.id, key, fingerprint, JSON.stringify(result)],
+        );
+      }
+    } catch {
+      /* lease expiry is the backstop */
+    }
+  }
+
+  private rateLimit(def: ActionDef, userId: string): void {
+    const { max, windowMs } = RATE_LIMITS[def.risk];
+    const key = `${userId}:${def.id}`;
+    const now = Date.now();
+    const recent = (this.hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= max)
+      throw new HttpException(
+        'محاولات كتير في وقت قصير — استنى شوية وحاول تاني',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    recent.push(now);
+    this.hits.set(key, recent);
+  }
+
+  async catalog(user: AuthedUser) {
+    const visible: ReturnType<typeof publicActionDef>[] = [];
+    for (const def of this.registry.list()) {
+      try {
+        const { actorKind } = await this.assertActor(def, user, 'catalog');
+        visible.push(publicActionDef(def, actorKind !== 'preparer'));
+      } catch {
+        /* not eligible — the action is not even listed */
+      }
+    }
+    return { actions: visible };
+  }
+
+  async preview(
+    user: AuthedUser,
+    actionId: string,
+    envelope: { input?: unknown },
+  ) {
+    const known = this.registry.get(actionId);
+    if (!known) {
+      const err = new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
+      await this.logRefusal(
+        user,
+        null,
+        'preview',
+        envelope?.input,
+        err,
+        actionId,
+      );
+      throw err;
+    }
+    const def = known;
+    let input: Record<string, unknown> = {};
+    try {
+      const { db: actor, actorKind } = await this.assertActor(
+        def,
+        user,
+        'preview',
+      );
+      if (!def.preview) throw new BadRequestException('الفعل ده مالوش معاينة');
+      input = validateActionInput(def, envelope?.input ?? {});
+      const handler = this.handlerOr500(def);
+      if (!handler.preview)
+        throw new HttpException(
+          'معاينة الفعل مش مربوطة — اتوقف من غير تنفيذ',
+          HttpStatus.INTERNAL_SERVER_ERROR,
+        );
+      this.rateLimit(def, user.id);
+      const { data, state } = await handler.preview(user, input);
+      const hash = previewHash(def.id, input, state);
+      await this.log({ id: actor.id, name: actor.fullName }, def, 'preview', {
+        risk: def.risk,
+        actorKind,
+        preparePermission: def.preparePermission ?? null,
+        input: redactForAudit(input, def.audit.redact),
+        previewHash: hash,
+      });
+      return {
+        actionId: def.id,
+        risk: def.risk,
+        canExecute: actorKind !== 'preparer',
+        confirmPhrases: def.confirmPhrases ?? [],
+        preview: redactForAudit(data, def.audit.redact),
+        previewHash: hash,
+      };
+    } catch (err) {
+      await this.logRefusal(user, def, 'preview', envelope?.input, err);
+      throw err instanceof HttpException
+        ? err
+        : err instanceof Error && err.message.startsWith('مدخلات الفعل')
+          ? new BadRequestException(err.message)
+          : new HttpException(
+              'المعاينة فشلت — مفيش حاجة اتغيرت',
+              HttpStatus.INTERNAL_SERVER_ERROR,
+            );
+    }
+  }
+
+  async execute(
+    user: AuthedUser,
+    actionId: string,
+    envelope: ExecuteEnvelope,
+    meta: { ip?: string; userAgent?: string } = {},
+  ) {
+    const known = this.registry.get(actionId);
+    if (!known) {
+      const err = new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
+      await this.logRefusal(
+        user,
+        null,
+        'execute',
+        envelope?.input,
+        err,
+        actionId,
+      );
+      throw err;
+    }
+    const def = known;
+    const started = Date.now();
+    let claimedKey: string | null = null;
+    let durableClaim: { key: string; fingerprint: string } | null = null;
+    let releaseMutating: (() => Promise<void>) | null = null;
+    const settleClaim: {
+      resolve: ((v: unknown) => void) | null;
+      reject: ((e: unknown) => void) | null;
+    } = { resolve: null, reject: null };
+    try {
+      // Strict envelope: a client-supplied risk/actor/stepUp field is
+      // an attempt to renegotiate the server-side definition — refuse.
+      for (const key of Object.keys(envelope ?? {})) {
+        if (
+          !['input', 'confirmText', 'previewHash', 'idempotencyKey'].includes(
+            key,
+          )
+        )
+          throw new BadRequestException(
+            `خانة غير مسموحة في طلب التنفيذ «${key}»`,
+          );
+      }
+      const { db: actor, actorKind } = await this.assertActor(def, user);
+      const input = validateActionInput(def, envelope?.input ?? {});
+      const handler = this.handlerOr500(def);
+
+      if (
+        envelope?.idempotencyKey !== undefined &&
+        (typeof envelope.idempotencyKey !== 'string' ||
+          !envelope.idempotencyKey ||
+          envelope.idempotencyKey.length > 128)
+      )
+        throw new BadRequestException('مفتاح التكرار شكله مش مظبوط');
+      const rawIdemKey =
+        typeof envelope?.idempotencyKey === 'string'
+          ? envelope.idempotencyKey
+          : null;
+      const idemKey = rawIdemKey ? `${user.id}:${def.id}:${rawIdemKey}` : null;
+      const idemFingerprint = previewHash(def.id, input, null);
+      if (idemKey && !def.idempotent)
+        throw new BadRequestException(
+          'الفعل ده مش قابل لإعادة آمنة بمفتاح تكرار',
+        );
+      if (idemKey && rawIdemKey) {
+        // Same-process concurrent retry joins the first run.
+        const inFlight = this.idempotentInFlight.get(idemKey);
+        if (inFlight) {
+          if (inFlight.fingerprint !== idemFingerprint)
+            throw new ConflictException(
+              'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
+            );
+          this.rateLimit(def, user.id);
+          const joined = await inFlight.promise;
+          await this.log(
+            { id: actor.id, name: actor.fullName },
+            def,
+            'replayed',
+            { risk: def.risk, actorKind, joinedInFlight: true },
+          ).catch(() => undefined);
+          return { actionId: def.id, risk: def.risk, result: joined };
+        }
+        // Local claim first (synchronous check-and-set above already
+        // ran): a concurrent same-process retry joins this run even
+        // while the durable claim below is still in flight.
+        claimedKey = idemKey;
+        const local = new Promise<unknown>((resolve, reject) => {
+          settleClaim.resolve = resolve;
+          settleClaim.reject = reject;
+        });
+        local.catch(() => undefined);
+        this.idempotentInFlight.set(idemKey, {
+          fingerprint: idemFingerprint,
+          promise: local,
+        });
+        // Durable cross-replica claim / replay (DB arbiter).
+        const claim = await this.claimIdempotency(
+          user.id,
+          def,
+          rawIdemKey,
+          idemFingerprint,
+        );
+        if (!claim.claimed) {
+          this.idempotentInFlight.delete(idemKey);
+          claimedKey = null;
+          settleClaim.resolve?.(claim.result);
+          this.rateLimit(def, user.id);
+          await this.log(
+            { id: actor.id, name: actor.fullName },
+            def,
+            'replayed',
+            { risk: def.risk, actorKind, durable: true },
+          ).catch(() => undefined);
+          return { actionId: def.id, risk: def.risk, result: claim.result };
+        }
+        durableClaim = { key: rawIdemKey, fingerprint: idemFingerprint };
+      }
+
+      // Count every authenticated attempt (including wrong-phrase and
+      // stale-preview refusals below) against the rate limit.
+      this.rateLimit(def, user.id);
+
+      if (def.stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+
+      if (def.confirm.includes('typed-phrase')) {
+        const phrase =
+          typeof envelope?.confirmText === 'string'
+            ? envelope.confirmText.trim()
+            : '';
+        if (!def.confirmPhrases?.includes(phrase))
+          throw new BadRequestException(
+            `اكتب كلمة التأكيد «${def.confirmPhrases?.[0]}» بالظبط عشان نكمل`,
+          );
+      }
+      // Critical section starts here: preview-hash check, started
+      // audit, handler and executed audit are one serialised unit
+      // for every mutating (non-read) action — see acquireMutatingLock.
+      if (def.risk !== 'read')
+        releaseMutating = await this.acquireMutatingLock();
+      if (def.preview) {
+        const given =
+          typeof envelope?.previewHash === 'string' ? envelope.previewHash : '';
+        if (!given)
+          throw new BadRequestException('لازم تعاين الفعل الأول قبل التنفيذ');
+        if (!handler.previewState)
+          throw new HttpException(
+            'فحص بصمة المعاينة مش مربوط — اتوقف من غير تنفيذ',
+            HttpStatus.INTERNAL_SERVER_ERROR,
+          );
+        const state = await handler.previewState(user, input);
+        if (previewHash(def.id, input, state) !== given)
+          throw new ConflictException(
+            'المعاينة قديمة والحالة اتغيرت — عاين من جديد الأول',
+          );
+      }
+
+      // Medium/high/destructive: intent is audited BEFORE the handler runs and
+      // a failed audit write stops execution (fail closed). The audit
+      // table is never mutated by restore, so this trail is independent.
+      if (riskAtLeast(def.risk, 'medium')) {
+        await this.log({ id: actor.id, name: actor.fullName }, def, 'started', {
+          risk: def.risk,
+          actorKind,
+          input: redactForAudit(input, def.audit.redact),
+          previewHash:
+            typeof envelope?.previewHash === 'string'
+              ? envelope.previewHash
+              : null,
+          protection: def.protection ?? null,
+          ip: meta.ip ?? null,
+        });
+      }
+
+      const result = redactForAudit(
+        await handler.execute(user, input, meta),
+        def.audit.redact,
+      );
+
+      await this.log({ id: actor.id, name: actor.fullName }, def, 'executed', {
+        risk: def.risk,
+        actorKind,
+        input: redactForAudit(input, def.audit.redact),
+        durationMs: Date.now() - started,
+        ip: meta.ip ?? null,
+      });
+      if (durableClaim)
+        await this.settleIdempotency(
+          user.id,
+          def,
+          durableClaim.key,
+          durableClaim.fingerprint,
+          result,
+          false,
+        );
+      if (claimedKey) {
+        this.idempotentInFlight.delete(claimedKey);
+        settleClaim.resolve?.(result);
+      }
+      await releaseMutating?.();
+      releaseMutating = null;
+      return { actionId: def.id, risk: def.risk, result };
+    } catch (err) {
+      await releaseMutating?.().catch(() => undefined);
+      releaseMutating = null;
+      if (claimedKey) {
+        this.idempotentInFlight.delete(claimedKey);
+        settleClaim.reject?.(err);
+      }
+      if (durableClaim)
+        await this.settleIdempotency(
+          user.id,
+          def,
+          durableClaim.key,
+          durableClaim.fingerprint,
+          null,
+          true,
+        );
+      await this.logRefusal(user, def, 'execute', envelope?.input, err);
+      throw err instanceof HttpException
+        ? err
+        : err instanceof Error && err.message.startsWith('مدخلات الفعل')
+          ? new BadRequestException(err.message)
+          : new HttpException(
+              'تنفيذ الفعل فشل',
+              HttpStatus.INTERNAL_SERVER_ERROR,
+            );
+    }
+  }
+}

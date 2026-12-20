@@ -13,7 +13,6 @@ import {
   Get,
   Injectable,
   Module,
-  Body,
   Param,
   Post,
   Req,
@@ -31,7 +30,6 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
-import { recordMandatoryAudit } from '../audit-sensitive';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -220,48 +218,11 @@ export class BackupController {
     return this.restore.history(user);
   }
 
-  @Get(':id/restore-preview')
-  async restorePreview(
-    @CurrentUser() user: AuthedUser,
-    @Param('id') id: string,
-  ) {
-    return this.restore.preview(user, id);
-  }
-
-  /** تنفيذ الاستعادة — مالك وحده + تأكيد كلمة سر (step-up) +
-   *  كلمة تأكيد مكتوبة + نسخة أمان قبل المسح + معاملة واحدة. */
-  @Post(':id/restore')
-  async restoreExecute(
-    @CurrentUser() user: AuthedUser,
-    @Param('id') id: string,
-    @Body() body: { confirmText?: unknown; expectedSha256?: unknown },
-    @Req() req: Request,
-  ) {
-    try {
-      await this.stepUp(user);
-    } catch (e) {
-      // Step-up refusal is a restore attempt too (Hassan closure):
-      // record rejected outcome, never the password/body.
-      await recordMandatoryAudit(this.ds, {
-        actorId: user?.id ?? null,
-        actorRole: 'owner-candidate',
-        action: 'backup.restore_execute',
-        resourceType: 'platform_backup',
-        resourceId: id,
-        outcome: 'rejected',
-        details: { stage: 'step_up' },
-      }).catch(() => undefined);
-      throw e;
-    }
-    return this.restore.execute(
-      user,
-      id,
-      body ?? {},
-      req.ip,
-      req.headers['user-agent'],
-    );
-  }
-
+  /* Phase 1 action registry: restore preview/execute legacy routes
+     are REMOVED — backup.restore runs only through POST
+     /admin/actions/backup.restore/preview|execute (owner-only +
+     step-up + typed phrase + preview fingerprint + safety backup +
+     independent audit, enforced by the registry executor). */
   @Delete(':id')
   async remove(
     @CurrentUser() user: AuthedUser,
@@ -281,6 +242,6 @@ export class BackupController {
 @Module({
   controllers: [BackupController],
   providers: [BackupService, BackupGuard, OwnerRestoreService],
-  exports: [BackupService],
+  exports: [BackupService, OwnerRestoreService],
 })
 export class BackupModule {}

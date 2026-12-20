@@ -37,7 +37,12 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { BackupActor, BackupRow, BackupService } from './backup.service';
-import { canonicalRow, cairoIso } from './backup-math';
+import {
+  canonicalRow,
+  cairoIso,
+  ExternalMediaCollector,
+  type ExternalMediaInventory,
+} from './backup-math';
 import {
   decryptBackupBuffer,
   isEncryptedBackup,
@@ -56,6 +61,9 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'otp_codes',
   'logout_nonces',
   'auth_lockout_counters',
+  // Durable idempotency claims: never restored from an old backup
+  // (stale replay), cleared after restore like sessions.
+  'action_idempotency_records',
 ];
 /** من المحفوظة: جداول جلسات تُمسح بعد الاستعادة (تسجيل دخول جديد للكل). */
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
@@ -64,6 +72,7 @@ export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'otp_codes',
   'logout_nonces',
   'auth_lockout_counters',
+  'action_idempotency_records',
 ];
 export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
   'استعادة',
@@ -97,7 +106,7 @@ export interface RestoreDoc {
     tables_count: number;
     rows_total: number;
     sequences?: Array<Record<string, unknown>>;
-    external_media?: { storage_refs_distinct?: number } | null;
+    external_media?: Partial<ExternalMediaInventory> | null;
   };
   tables: Record<string, Array<Record<string, unknown>>>;
 }
@@ -157,9 +166,216 @@ export function restoreReplaceTables(doc: RestoreDoc): RestoreTable[] {
   );
 }
 
+export interface ExternalMediaPreview {
+  /** false = النسخة بلا جرد (قديمة) — العدد غير معروف، مش صفر. */
+  known: boolean;
+  refsDistinct: number | null;
+  refsTotal: number | null;
+  byBucket: Record<string, number> | null;
+  pathsSha256: string | null;
+  dataUrlImages: number | null;
+  /** مطابقة الجرد المُعلن مع إعادة حسابه من صفوف النسخة نفسها.
+   *  unknown: لا جرد أصلًا؛ mismatch: الجرد لا يطابق الصفوف؛
+   *  match: متطابق. فحص وجود الملفات فعليًا في التخزين الخارجي
+   *  (reconcileMediaManifest) يفضل خطوة مشغّل — المعاينة لا تتصل
+   *  بالتخزين، فلا تدّعيه. */
+  reconcile: {
+    status: 'match' | 'mismatch' | 'unknown';
+    recomputedRefsDistinct: number;
+    recomputedPathsSha256: string;
+    problems: string[];
+  };
+}
+
+/** جرد الملفات الخارجية للمعاينة: غياب الجرد = غير معروف (تحذير)
+ *  لا صفر مطمئن، والحاضر يُطابَق بإعادة حسابه من صفوف النسخة. */
+export function restoreExternalMediaPreview(
+  doc: RestoreDoc,
+): ExternalMediaPreview {
+  const collector = new ExternalMediaCollector();
+  for (const rows of Object.values(doc.tables ?? {})) {
+    for (const row of rows) collector.addValue(row);
+  }
+  const recomputed = collector.inventory();
+  const declared = doc.manifest.external_media;
+  const reconcileBase = {
+    recomputedRefsDistinct: recomputed.storage_refs_distinct,
+    recomputedPathsSha256: recomputed.paths_sha256,
+  };
+  if (!declared || typeof declared !== 'object') {
+    return {
+      known: false,
+      refsDistinct: null,
+      refsTotal: null,
+      byBucket: null,
+      pathsSha256: null,
+      dataUrlImages: null,
+      reconcile: {
+        status: 'unknown',
+        ...reconcileBase,
+        problems: ['external_media inventory missing from backup manifest'],
+      },
+    };
+  }
+  const problems: string[] = [];
+  const checkNum = (label: string, declaredVal: unknown, actual: number) => {
+    if (typeof declaredVal !== 'number' || !Number.isFinite(declaredVal)) {
+      problems.push(`external_media.${label} missing/malformed`);
+    } else if (declaredVal !== actual) {
+      problems.push(
+        `external_media.${label} ${declaredVal} != recomputed ${actual}`,
+      );
+    }
+  };
+  checkNum(
+    'storage_refs_distinct',
+    declared.storage_refs_distinct,
+    recomputed.storage_refs_distinct,
+  );
+  checkNum(
+    'storage_refs_total',
+    declared.storage_refs_total,
+    recomputed.storage_refs_total,
+  );
+  checkNum(
+    'data_url_images',
+    declared.data_url_images,
+    recomputed.data_url_images,
+  );
+  if (
+    typeof declared.paths_sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(declared.paths_sha256)
+  ) {
+    problems.push('external_media.paths_sha256 missing/malformed');
+  } else if (declared.paths_sha256 !== recomputed.paths_sha256) {
+    problems.push('external_media.paths_sha256 != recomputed paths sha256');
+  }
+  const declaredBuckets =
+    declared.by_bucket && typeof declared.by_bucket === 'object'
+      ? declared.by_bucket
+      : null;
+  if (!declaredBuckets) {
+    problems.push('external_media.by_bucket missing/malformed');
+  } else {
+    const keys = new Set([
+      ...Object.keys(declaredBuckets),
+      ...Object.keys(recomputed.by_bucket),
+    ]);
+    for (const k of keys) {
+      if (Number(declaredBuckets[k] ?? 0) !== (recomputed.by_bucket[k] ?? 0)) {
+        problems.push(
+          `external_media.by_bucket.${k} ${declaredBuckets[k] ?? 0} != recomputed ${recomputed.by_bucket[k] ?? 0}`,
+        );
+      }
+    }
+  }
+  return {
+    known: true,
+    refsDistinct:
+      typeof declared.storage_refs_distinct === 'number'
+        ? declared.storage_refs_distinct
+        : null,
+    refsTotal:
+      typeof declared.storage_refs_total === 'number'
+        ? declared.storage_refs_total
+        : null,
+    byBucket: declaredBuckets,
+    pathsSha256:
+      typeof declared.paths_sha256 === 'string' ? declared.paths_sha256 : null,
+    dataUrlImages:
+      typeof declared.data_url_images === 'number'
+        ? declared.data_url_images
+        : null,
+    reconcile: {
+      status: problems.length ? 'mismatch' : 'match',
+      ...reconcileBase,
+      problems,
+    },
+  };
+}
+
 /** توافق المخطط: جداول الاستبدال وأعمدتها (اسم+نوع) لازم تطابق
  *  الحالي بالظبط — نسخة من مخطط أقدم/أحدث تُرفض بدل ما تكسر الحي.
  *  جداول حالية خارج النسخة والمحفوظة = انحراف مخطط = رفض. */
+export interface ExternalMediaActualEntry {
+  /** "bucket/path" exactly as the storage listing reports it. */
+  path: string;
+  sizeBytes?: number | null;
+  sha256?: string | null;
+}
+
+/** Read-only storage reconcile (Hassan P0): compares the paths the
+ *  backup rows reference against an operator-supplied storage
+ *  listing and NAMES missing / extra / corrupt objects. It mutates
+ *  nothing — extra objects are reported, never deleted; missing or
+ *  corrupt fail the verdict. Size/sha are checked only when the
+ *  listing carries them AND the caller supplies expectations via
+ *  `expectedMeta` (the backup manifest itself stores no per-object
+ *  size/sha, so absence is "unverified", never invented as corrupt). */
+export function reconcileExternalMediaReadOnly(
+  doc: RestoreDoc,
+  actual: ExternalMediaActualEntry[],
+  expectedMeta: Record<string, { sizeBytes?: number; sha256?: string }> = {},
+): {
+  status: 'match' | 'mismatch' | 'unknown';
+  expectedCount: number;
+  actualCount: number;
+  missing: string[];
+  extra: string[];
+  corrupt: string[];
+  unverified: string[];
+} {
+  const collector = new ExternalMediaCollector();
+  for (const rows of Object.values(doc.tables ?? {})) {
+    for (const row of rows) collector.addValue(row);
+  }
+  const expected = collector.sortedPaths();
+  const declared = doc.manifest.external_media;
+  if (!declared || typeof declared !== 'object') {
+    return {
+      status: 'unknown',
+      expectedCount: expected.length,
+      actualCount: actual.length,
+      missing: [],
+      extra: [],
+      corrupt: [],
+      unverified: expected,
+    };
+  }
+  const actualByPath = new Map(actual.map((e) => [e.path, e]));
+  const expectedSet = new Set(expected);
+  const missing = expected.filter((path) => !actualByPath.has(path));
+  const extra = actual
+    .map((e) => e.path)
+    .filter((path) => !expectedSet.has(path))
+    .sort();
+  const corrupt: string[] = [];
+  const unverified: string[] = [];
+  for (const path of expected) {
+    const entry = actualByPath.get(path);
+    if (!entry) continue;
+    const meta = expectedMeta[path];
+    if (!meta || (meta.sizeBytes === undefined && !meta.sha256)) {
+      unverified.push(path);
+      continue;
+    }
+    if (
+      (meta.sizeBytes !== undefined && entry.sizeBytes !== meta.sizeBytes) ||
+      (meta.sha256 && entry.sha256 !== meta.sha256)
+    )
+      corrupt.push(path);
+  }
+  return {
+    status: missing.length || corrupt.length ? 'mismatch' : 'match',
+    expectedCount: expected.length,
+    actualCount: actual.length,
+    missing,
+    extra,
+    corrupt,
+    unverified,
+  };
+}
+
 export function restoreCompatibilityProblems(
   doc: RestoreDoc,
   current: Map<string, RestoreColumn[]>,
@@ -411,9 +627,7 @@ export class OwnerRestoreService {
       currentRows += Number(r[0]?.n ?? 0);
     }
     const backupRows = replace.reduce((n, t) => n + Number(t.row_count), 0);
-    const mediaRefs = Number(
-      doc.manifest.external_media?.storage_refs_distinct ?? 0,
-    );
+    const externalMedia = restoreExternalMediaPreview(doc);
     // البيئة وقاعدة البيانات المستهدفة (حسن): المالك لازم يشوف
     // بنفسه الاستعادة هتغيّر أنهي قاعدة قبل ما يؤكد.
     const dbRows = await this.ds.query<Array<{ db: string }>>(
@@ -432,24 +646,64 @@ export class OwnerRestoreService {
       currentRows,
       // عدد ملفات التخزين الخارجي المرتبطة — الواجهة تعرضه في
       // تحذير مستقل واضح (ملاحظات حسن البصرية)، مش مدفون في القائمة.
-      externalMediaRefs: mediaRefs,
+      // غياب الجرد = null (غير معروف) لا صفر، ومعاه حالة مطابقة
+      // الجرد لصفوف النسخة (reconcile) — فحص التخزين نفسه لا تدّعيه.
+      externalMediaRefs: externalMedia.refsDistinct,
+      externalMedia,
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
       compatible: compat.length === 0 && !lockout,
       problems: [...compat, ...(lockout ? [lockout] : [])],
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
       warningsAr: [
+        ...(!externalMedia.known
+          ? [
+              'النسخة دي قديمة ومفيهاش جرد للملفات الخارجية — عدد الصور والإيصالات المرتبطة غير معروف، مش صفر. اتأكد من التخزين الخارجي بنفسك قبل الاستعادة.',
+            ]
+          : externalMedia.reconcile.status === 'mismatch'
+            ? [
+                'جرد الملفات الخارجية في النسخة مش مطابق لصفوفها — اعتبر عدد الملفات المرتبطة غير مؤكد واتأكد من التخزين الخارجي قبل الاستعادة.',
+              ]
+            : []),
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
       warningsEn: [
+        ...(!externalMedia.known
+          ? [
+              'This backup has no external-media inventory — the number of linked photos/receipts is unknown, not zero. Verify external storage yourself before restoring.',
+            ]
+          : externalMedia.reconcile.status === 'mismatch'
+            ? [
+                'The external-media inventory does not match the backup rows — treat the linked-file count as unconfirmed and verify external storage before restoring.',
+              ]
+            : []),
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
       ],
+    };
+  }
+
+  /** Action-registry preview fingerprint state: binds the preview to
+   *  this exact backup row (id + file sha256 + status) without
+   *  re-decrypting it at execute time. Execute itself still re-runs
+   *  the full verification (decrypt, manifest, schema, lockout,
+   *  safety backup) before any write. */
+  async previewState(
+    user: AuthedUser,
+    id: string,
+  ): Promise<Record<string, unknown>> {
+    await this.assertOwner(user);
+    const row = await this.backups.getRow(id).catch(() => null);
+    return {
+      backupId: id,
+      sha256: row?.sha256 ?? null,
+      status: row?.status ?? null,
+      sizeBytes: row ? Number(row.sizeBytes) : null,
     };
   }
 
