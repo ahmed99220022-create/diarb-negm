@@ -918,9 +918,52 @@ describe('admin route classification gate', () => {
   });
 
   it('legacy entries carry risk + written justification; registry routes are the unified three', () => {
+    const inventoried = new Map(
+      adminRoutes.map((r) => [
+        `${r.method} ${r.path}`,
+        r.permissions[0] ?? null,
+      ]),
+    );
     for (const c of ADMIN_ROUTE_CLASSIFICATION) {
       expect(c.justification.length).toBeGreaterThan(40);
-      if (c.kind === 'legacy') expect(c.risk).toBeDefined();
+      // permission is the exact inventoried decorator (null = the
+      // service/guard check named in the justification, never invented)
+      expect(c.permission).toBe(inventoried.get(`${c.method} ${c.path}`));
+      if (c.kind === 'legacy') {
+        expect(c.risk).toBeDefined();
+        // inventory never enables a legacy route through the registry
+        expect(c.status).toBe('legacy-pending-migration');
+        expect(c.enabled).toBe(false);
+        // no blanket protection claims: legacy justifications must not
+        // assert step-up/phrase/audit protections wholesale
+        expect(c.justification).not.toContain('protections unchanged');
+        expect(c.justification).not.toContain('step-up/audit unchanged');
+      } else {
+        expect(c.status).toBe('registry-enabled');
+        expect(c.enabled).toBe(true);
+        expect(c.permission).toBeNull();
+      }
+    }
+    // the three destructive legacy routes state their real gaps
+    const byKey = new Map(
+      ADMIN_ROUTE_CLASSIFICATION.map((c) => [`${c.method} ${c.path}`, c]),
+    );
+    expect(byKey.get('POST /admin/reset')?.justification).toContain(
+      'not fingerprint-bound',
+    );
+    expect(byKey.get('DELETE /admin/storage/*path')?.justification).toContain(
+      'no step-up, typed phrase, bound preview or fail-closed pre-audit',
+    );
+    expect(byKey.get('DELETE /admin/users/:id')?.justification).toContain(
+      'grantable rather than true owner-only',
+    );
+    for (const key of [
+      'POST /admin/reset',
+      'DELETE /admin/storage/*path',
+      'DELETE /admin/users/:id',
+    ]) {
+      expect(byKey.get(key)?.risk).toBe('destructive');
+      expect(byKey.get(key)?.enabled).toBe(false);
     }
     expect(
       ADMIN_ROUTE_CLASSIFICATION.filter((c) => c.kind === 'registry')
