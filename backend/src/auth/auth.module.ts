@@ -1253,6 +1253,27 @@ export class AuthService {
     }
     return { revoked: true, id: r.id };
   }
+  async revokeOwnSessions(
+    userId: string,
+    exceptCurrent: boolean,
+    currentSid?: string | null,
+  ) {
+    const count = exceptCurrent
+      ? await this.revokeSessions(userId, 'user-revoke-all', currentSid ?? null)
+      : await this.centralRevoke(userId, 'user-revoke-all');
+    if (count !== 0) {
+      await this.recordAuthAudit('user.sessions_revoked', userId, {
+        outcome: 'succeeded',
+        scope: exceptCurrent ? 'others' : 'all',
+        reason: 'user-revoke-all',
+        revokedSessions: count > 0 ? count : null,
+      });
+    }
+    return {
+      revoked: true,
+      scope: exceptCurrent ? ('others' as const) : ('all' as const),
+    };
+  }
 
   async assertStepUp(userId: string, sid?: string | null) {
     if (!sid || !this.sessions) {
@@ -2568,6 +2589,12 @@ export class AuthService {
         'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
       );
     }
+    await this.recordAuthAudit(
+      'user.password_reset',
+      u.id,
+      { outcome: 'started', scope: 'all' },
+      { mandatory: true, actorName: u.fullName, actorRole: u.role },
+    );
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = false;
     if (!u.emailVerified) {
@@ -2577,6 +2604,12 @@ export class AuthService {
     await this.users.save(u);
     await this.clearInboxRecencyGate(em);
     await this.centralRevoke(u.id, 'password-reset');
+    await this.recordAuthAudit(
+      'user.password_reset',
+      u.id,
+      { outcome: 'succeeded', scope: 'all' },
+      { actorName: u.fullName, actorRole: u.role },
+    );
     return { reset: true };
   }
 
@@ -3656,12 +3689,11 @@ export class AuthController {
     @Body() body: { exceptCurrent?: boolean },
   ) {
     await this.svc.assertStepUp(u.id, u.sid ?? null);
-    if (body?.exceptCurrent) {
-      await this.svc.revokeSessions(u.id, 'user-revoke-all', u.sid ?? null);
-      return { revoked: true, scope: 'others' as const };
-    }
-    await this.svc.centralRevoke(u.id, 'user-revoke-all');
-    return { revoked: true, scope: 'all' as const };
+    return this.svc.revokeOwnSessions(
+      u.id,
+      !!body?.exceptCurrent,
+      u.sid ?? null,
+    );
   }
 
   @UseGuards(JwtAuthGuard)

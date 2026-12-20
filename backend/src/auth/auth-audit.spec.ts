@@ -97,9 +97,10 @@ async function makeWorld() {
   const refreshTokens = empty();
   const audit = empty();
   const notifications = empty();
+  const otps = empty();
   const svc = new AuthService(
     users as never,
-    empty() as never,
+    otps as never,
     empty() as never,
     empty() as never,
     empty() as never,
@@ -141,6 +142,7 @@ async function makeWorld() {
     refreshTokens,
     audit,
     notifications,
+    otps,
     svc,
     web,
     login,
@@ -222,6 +224,30 @@ describe('authentication audit gaps', () => {
     expect(w.audit.rows[0].details).toMatchObject({
       scope: 'device',
       reason: 'user-revoke',
+    });
+    w.noSecrets();
+  });
+
+  it('own revoke-all/others audits once per transition; repeat does not duplicate', async () => {
+    const w = await makeWorld();
+    const a = await w.login();
+    await w.login();
+    await w.svc.revokeOwnSessions(w.user.id as string, true, a.sessionId);
+    await w.svc.revokeOwnSessions(w.user.id as string, true, a.sessionId);
+    expect(w.auditActions()).toEqual(['user.sessions_revoked']);
+    expect(w.audit.rows[0].details).toMatchObject({
+      scope: 'others',
+      revokedSessions: 1,
+    });
+    await w.svc.revokeOwnSessions(w.user.id as string, false, a.sessionId);
+    await w.svc.revokeOwnSessions(w.user.id as string, false, a.sessionId);
+    expect(w.auditActions()).toEqual([
+      'user.sessions_revoked',
+      'user.sessions_revoked',
+    ]);
+    expect(w.audit.rows[1].details).toMatchObject({
+      scope: 'all',
+      revokedSessions: 1,
     });
     w.noSecrets();
   });
@@ -315,6 +341,50 @@ describe('authentication audit gaps', () => {
     expect(w.audit.rows[0].details).toMatchObject({ outcome: 'rejected' });
     expect(JSON.stringify(w.audit.rows)).not.toContain('WrongPass1!');
     w.noSecrets();
+  });
+
+  it('password reset audits started+succeeded and revokes all; audit-down is fail-closed', async () => {
+    const w = await makeWorld();
+    await w.login();
+    const code = '123456';
+    w.otps.rows.push({
+      id: 'otp-1',
+      email: 'a@example.test',
+      purpose: 'password_reset',
+      codeHash: await bcrypt.hash(code, 4),
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 600000),
+      attempts: 0,
+      createdAt: new Date(),
+    });
+    const before = w.user.passwordHash;
+    await w.svc.resetPassword('a@example.test', code, NEW_PW);
+    expect(w.user.passwordHash).not.toBe(before);
+    expect(w.auditActions()).toEqual([
+      'user.password_reset',
+      'user.password_reset',
+    ]);
+    expect(w.sessions.rows.every((x) => x.revokedAt != null)).toBe(true);
+    expect(JSON.stringify(w.audit.rows)).not.toContain(code);
+    w.noSecrets();
+    const w2 = await makeWorld();
+    await w2.login();
+    w2.otps.rows.push({
+      id: 'otp-2',
+      email: 'a@example.test',
+      purpose: 'password_reset',
+      codeHash: await bcrypt.hash(code, 4),
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 600000),
+      attempts: 0,
+      createdAt: new Date(),
+    });
+    const before2 = w2.user.passwordHash;
+    w2.audit.failSave = true;
+    await expect(
+      w2.svc.resetPassword('a@example.test', code, NEW_PW),
+    ).rejects.toBeInstanceOf(AuditUnavailableError);
+    expect(w2.user.passwordHash).toBe(before2);
   });
 
   it('password change is fail-closed when audit is unavailable', async () => {
