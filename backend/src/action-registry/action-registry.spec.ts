@@ -8,6 +8,7 @@ import {
   ActionDef,
   ActionRegistry,
   actionRegistry,
+  previewHash,
   redactForAudit,
   validateActionDef,
   validateActionInput,
@@ -159,7 +160,13 @@ interface AuditRow {
   action: string;
   details: Record<string, unknown>;
 }
-function makeExecutor(opts: { freshStepUp?: boolean } = {}) {
+function makeExecutor(
+  opts: {
+    freshStepUp?: boolean;
+    auditFails?: boolean;
+    slowStatus?: boolean;
+  } = {},
+) {
   const users: Record<string, Record<string, unknown>> = {
     [OWNER_ID]: {
       id: OWNER_ID,
@@ -205,6 +212,7 @@ function makeExecutor(opts: { freshStepUp?: boolean } = {}) {
   const auditRepo = {
     create: (x: AuditRow) => x,
     save: (x: AuditRow) => {
+      if (opts.auditFails) return Promise.reject(new Error('audit down'));
       auditRows.push(x);
       return Promise.resolve(x);
     },
@@ -221,9 +229,10 @@ function makeExecutor(opts: { freshStepUp?: boolean } = {}) {
   const calls: string[] = [];
   let draftVersion = 1;
   executor.registerHandler('provider.status', {
-    execute: () => {
+    execute: async () => {
       calls.push('status');
-      return Promise.resolve({ services: [] });
+      if (opts.slowStatus) await new Promise((r) => setTimeout(r, 30));
+      return { services: [] };
     },
   });
   executor.registerHandler('provider.draft.save', {
@@ -426,6 +435,37 @@ describe('action executor: unified path + server-side negatives', () => {
         input: { serviceId: 'ai' },
       }),
     ).rejects.toThrow(/مش مسجل/);
+  });
+
+  it('concurrent retry with same idempotency key executes handler once', async () => {
+    const w = makeExecutor({ slowStatus: true });
+    const env = { input: {}, idempotencyKey: 'retry-1' };
+    const [a, b] = await Promise.all([
+      w.executor.execute(w.owner, 'provider.status', env),
+      w.executor.execute(w.owner, 'provider.status', env),
+    ]);
+    expect(w.calls).toEqual(['status']);
+    expect(a.result).toEqual(b.result);
+    // sequential retry also replays from cache, handler still once
+    await w.executor.execute(w.owner, 'provider.status', env);
+    expect(w.calls).toEqual(['status']);
+  });
+
+  it('audit failure before a high action fails closed, handler untouched', async () => {
+    const w = makeExecutor({ auditFails: true });
+    const hash = previewHash(
+      'provider.activate',
+      { serviceId: 'backend' },
+      { version: 1 },
+    );
+    await expect(
+      w.executor.execute(w.owner, 'provider.activate', {
+        input: { serviceId: 'backend' },
+        confirmText: 'تفعيل',
+        previewHash: hash,
+      }),
+    ).rejects.toThrow();
+    expect(w.calls).not.toContain('activate');
   });
 });
 

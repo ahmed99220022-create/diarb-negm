@@ -72,6 +72,9 @@ export class ActionExecutorService {
     string,
     { at: number; result: unknown }
   >();
+  /** In-flight idempotent executions: a concurrent retry with the same
+   *  key joins the first run instead of executing the handler twice. */
+  private idempotentInFlight = new Map<string, Promise<unknown>>();
 
   constructor(
     @InjectDataSource() private ds: DataSource,
@@ -260,6 +263,11 @@ export class ActionExecutorService {
   ) {
     const def = this.defOr404(actionId);
     const started = Date.now();
+    let claimedKey: string | null = null;
+    const settleClaim: {
+      resolve: ((v: unknown) => void) | null;
+      reject: ((e: unknown) => void) | null;
+    } = { resolve: null, reject: null };
     try {
       // Strict envelope: a client-supplied risk/actor/stepUp field is
       // an attempt to renegotiate the server-side definition — refuse.
@@ -289,6 +297,24 @@ export class ActionExecutorService {
         const seen = this.idempotentResults.get(idemKey);
         if (seen && Date.now() - seen.at < 10 * 60_000)
           return { actionId: def.id, risk: def.risk, result: seen.result };
+        const inFlight = this.idempotentInFlight.get(idemKey);
+        if (inFlight)
+          return {
+            actionId: def.id,
+            risk: def.risk,
+            result: await inFlight,
+          };
+      }
+      // Claim the key synchronously (no await between check and set) so a
+      // concurrent retry joins this run; released on any outcome below.
+      if (idemKey) {
+        claimedKey = idemKey;
+        const claim = new Promise<unknown>((resolve, reject) => {
+          settleClaim.resolve = resolve;
+          settleClaim.reject = reject;
+        });
+        claim.catch(() => undefined);
+        this.idempotentInFlight.set(idemKey, claim);
       }
 
       // Count every authenticated attempt (including wrong-phrase and
@@ -350,8 +376,16 @@ export class ActionExecutorService {
       });
       if (idemKey)
         this.idempotentResults.set(idemKey, { at: Date.now(), result });
+      if (claimedKey) {
+        this.idempotentInFlight.delete(claimedKey);
+        settleClaim.resolve?.(result);
+      }
       return { actionId: def.id, risk: def.risk, result };
     } catch (err) {
+      if (claimedKey) {
+        this.idempotentInFlight.delete(claimedKey);
+        settleClaim.reject?.(err);
+      }
       await this.logRefusal(user, def, 'execute', envelope?.input, err);
       throw err instanceof HttpException
         ? err
