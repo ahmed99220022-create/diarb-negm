@@ -79,10 +79,10 @@ let mutatingActionInFlight = false;
 export class ActionExecutorService {
   private handlers = new Map<string, ActionHandler>();
   private hits = new Map<string, number[]>();
-  private idempotentResults = new Map<
-    string,
-    { at: number; result: unknown; fingerprint: string }
-  >();
+  /** Refusals whose audit write failed twice (see logRefusal). The
+   *  refusal always stands; this counter + the structured error log
+   *  are the visible trace that the audit trail has a hole. */
+  refusalAuditFailures = 0;
   /** In-flight idempotent executions: a concurrent retry with the same
    *  key joins the first run instead of executing the handler twice. */
   private idempotentInFlight = new Map<
@@ -105,12 +105,6 @@ export class ActionExecutorService {
     if (this.handlers.has(actionId))
       throw new Error(`duplicate handler for action "${actionId}"`);
     this.handlers.set(actionId, handler);
-  }
-
-  private defOr404(actionId: string): ActionDef {
-    const def = this.registry.get(actionId);
-    if (!def) throw new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
-    return def;
   }
 
   private handlerOr500(def: ActionDef): ActionHandler {
@@ -212,32 +206,68 @@ export class ActionExecutorService {
     );
   }
 
-  /** Refusals are audited best-effort: the refusal itself always stands
-   *  even if the audit write fails, and the original error is kept. */
+  /** Refusals are audited with one retry; the refusal itself always
+   *  stands even if both writes fail, and the original error is kept.
+   *  A double failure is counted and logged (redacted) so a hole in
+   *  the audit trail is visible, never silent. def=null audits an
+   *  attempt against an UNREGISTERED action id — probing the registry
+   *  surface is itself an auditable refusal. */
   private async logRefusal(
     user: AuthedUser,
-    def: ActionDef,
+    def: ActionDef | null,
     phase: string,
     input: unknown,
     err: unknown,
+    actionId?: string,
   ): Promise<void> {
-    try {
-      const db = user?.id
-        ? await this.users.findOne({ where: { id: user.id } })
-        : null;
-      await this.log({ id: user?.id, name: db?.fullName }, def, 'refused', {
-        phase,
-        risk: def.risk,
-        ownerOnlyInvariant: riskAtLeast(def.risk, 'high'),
-        input: redactForAudit(input, def.audit.redact),
-        reason:
-          err instanceof Error
-            ? scrubSecretText(err.message).slice(0, 300)
-            : 'refused',
-      });
-    } catch {
-      /* refusal stands regardless */
+    const details = {
+      phase,
+      risk: def?.risk ?? null,
+      ownerOnlyInvariant: def ? riskAtLeast(def.risk, 'high') : null,
+      input: redactForAudit(input, def?.audit.redact ?? []),
+      reason:
+        err instanceof Error
+          ? scrubSecretText(err.message).slice(0, 300)
+          : 'refused',
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const db = user?.id
+          ? await this.users.findOne({ where: { id: user.id } })
+          : null;
+        if (def) {
+          await this.log(
+            { id: user?.id, name: db?.fullName },
+            def,
+            'refused',
+            details,
+          );
+        } else {
+          await this.audit.save(
+            this.audit.create({
+              actorId: user?.id,
+              actorName: db?.fullName ?? null,
+              action: 'action.unknown.refused',
+              resourceType: 'action_registry',
+              resourceId: (actionId ?? 'unknown').slice(0, 128),
+              details: redactForAudit(details) as Record<string, unknown>,
+            }),
+          );
+        }
+        return;
+      } catch {
+        /* retry once, then count + log below */
+      }
     }
+    this.refusalAuditFailures++;
+    console.error(
+      JSON.stringify({
+        event: 'action_refusal_audit_failed',
+        actionId: def?.id ?? actionId ?? null,
+        phase,
+        reason: details.reason,
+      }),
+    );
   }
 
   /** Serialise every non-read execution from the preview-hash check
@@ -287,6 +317,128 @@ export class ActionExecutorService {
     };
   }
 
+  /** Durable idempotency claim (Hassan P0): the DB row is the
+   *  cross-replica arbiter — INSERT ... ON CONFLICT DO NOTHING wins
+   *  exactly once per (actor, action, key). The fingerprint binds the
+   *  key to one exact input; a completed row replays its redacted
+   *  result until expiry; a fresh in-progress row refuses 409 (the
+   *  same-process join above handles the local retry); a stale
+   *  in-progress row (crashed replica, lease passed) is taken over by
+   *  CAS on updated_at. Any DB failure fails closed: the handler
+   *  never runs unclaimed. Returns 'claimed' or the replay result. */
+  private async claimIdempotency(
+    actorId: string,
+    def: ActionDef,
+    key: string,
+    fingerprint: string,
+  ): Promise<{ claimed: true } | { claimed: false; result: unknown }> {
+    const q = (sql: string, params: unknown[]) =>
+      this.ds.query<Array<Record<string, unknown>>>(sql, params);
+    const insert = () =>
+      q(
+        `INSERT INTO action_idempotency_records
+           (actor_id, action_id, idempotency_key, fingerprint, status)
+         VALUES ($1, $2, $3, $4, 'in_progress')
+         ON CONFLICT (actor_id, action_id, idempotency_key) DO NOTHING
+         RETURNING status`,
+        [actorId, def.id, key, fingerprint],
+      );
+    try {
+      if ((await insert()).length) return { claimed: true };
+      const rows = await q(
+        `SELECT fingerprint, status, result,
+                (expires_at <= now()) AS expired,
+                (updated_at <= now() - interval '2 minutes') AS stale
+           FROM action_idempotency_records
+          WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3`,
+        [actorId, def.id, key],
+      );
+      const row = rows[0];
+      if (!row) {
+        // Raced with an expiry delete between insert and select:
+        // one more claim attempt, then fail closed.
+        if ((await insert()).length) return { claimed: true };
+        throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
+      }
+      if (row.expired === true) {
+        // Expired record: CAS-delete exactly the expired row, re-claim.
+        await q(
+          `DELETE FROM action_idempotency_records
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND expires_at <= now()`,
+          [actorId, def.id, key],
+        );
+        if ((await insert()).length) return { claimed: true };
+        throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
+      }
+      if (row.fingerprint !== fingerprint)
+        throw new ConflictException(
+          'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
+        );
+      if (row.status === 'completed')
+        return { claimed: false, result: row.result ?? null };
+      if (row.stale === true) {
+        const taken = await q(
+          `UPDATE action_idempotency_records
+              SET updated_at = now(),
+                  expires_at = now() + interval '10 minutes'
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'
+              AND updated_at <= now() - interval '2 minutes'
+            RETURNING status`,
+          [actorId, def.id, key, fingerprint],
+        );
+        if (taken.length) return { claimed: true };
+      }
+      throw new ConflictException(
+        'نفس الطلب لسه شغال بمفتاح التكرار ده — استنى وحاول تاني',
+      );
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        'فحص مفتاح التكرار فشل — اتوقف من غير تنفيذ',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  private async settleIdempotency(
+    actorId: string,
+    def: ActionDef,
+    key: string,
+    fingerprint: string,
+    result: unknown,
+    release: boolean,
+  ): Promise<void> {
+    // release=true drops the claim (handler/refusal failed) so a
+    // genuine retry can run; a result completes the record for replay.
+    // Best-effort by design: the handler outcome already happened —
+    // a settle failure leaves an in-progress row that expires, and
+    // must never mask the real result or error.
+    try {
+      if (release) {
+        await this.ds.query(
+          `DELETE FROM action_idempotency_records
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'`,
+          [actorId, def.id, key, fingerprint],
+        );
+      } else {
+        await this.ds.query(
+          `UPDATE action_idempotency_records
+              SET status = 'completed', result = $5::jsonb,
+                  updated_at = now(),
+                  expires_at = now() + interval '10 minutes'
+            WHERE actor_id = $1 AND action_id = $2 AND idempotency_key = $3
+              AND fingerprint = $4 AND status = 'in_progress'`,
+          [actorId, def.id, key, fingerprint, JSON.stringify(result)],
+        );
+      }
+    } catch {
+      /* lease expiry is the backstop */
+    }
+  }
+
   private rateLimit(def: ActionDef, userId: string): void {
     const { max, windowMs } = RATE_LIMITS[def.risk];
     const key = `${userId}:${def.id}`;
@@ -319,7 +471,20 @@ export class ActionExecutorService {
     actionId: string,
     envelope: { input?: unknown },
   ) {
-    const def = this.defOr404(actionId);
+    const known = this.registry.get(actionId);
+    if (!known) {
+      const err = new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
+      await this.logRefusal(
+        user,
+        null,
+        'preview',
+        envelope?.input,
+        err,
+        actionId,
+      );
+      throw err;
+    }
+    const def = known;
     let input: Record<string, unknown> = {};
     try {
       const { db: actor, actorKind } = await this.assertActor(
@@ -372,9 +537,23 @@ export class ActionExecutorService {
     envelope: ExecuteEnvelope,
     meta: { ip?: string; userAgent?: string } = {},
   ) {
-    const def = this.defOr404(actionId);
+    const known = this.registry.get(actionId);
+    if (!known) {
+      const err = new NotFoundException('الفعل ده مش مسجل في سجل الأفعال');
+      await this.logRefusal(
+        user,
+        null,
+        'execute',
+        envelope?.input,
+        err,
+        actionId,
+      );
+      throw err;
+    }
+    const def = known;
     const started = Date.now();
     let claimedKey: string | null = null;
+    let durableClaim: { key: string; fingerprint: string } | null = null;
     let releaseMutating: (() => Promise<void>) | null = null;
     const settleClaim: {
       resolve: ((v: unknown) => void) | null;
@@ -404,49 +583,68 @@ export class ActionExecutorService {
           envelope.idempotencyKey.length > 128)
       )
         throw new BadRequestException('مفتاح التكرار شكله مش مظبوط');
-      const idemKey = envelope?.idempotencyKey
-        ? `${user.id}:${def.id}:${envelope.idempotencyKey}`
-        : null;
+      const rawIdemKey =
+        typeof envelope?.idempotencyKey === 'string'
+          ? envelope.idempotencyKey
+          : null;
+      const idemKey = rawIdemKey ? `${user.id}:${def.id}:${rawIdemKey}` : null;
       const idemFingerprint = previewHash(def.id, input, null);
       if (idemKey && !def.idempotent)
         throw new BadRequestException(
           'الفعل ده مش قابل لإعادة آمنة بمفتاح تكرار',
         );
-      if (idemKey) {
-        const seen = this.idempotentResults.get(idemKey);
-        if (seen && Date.now() - seen.at < 10 * 60_000) {
-          if (seen.fingerprint !== idemFingerprint)
-            throw new ConflictException(
-              'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
-            );
-          return { actionId: def.id, risk: def.risk, result: seen.result };
-        }
+      if (idemKey && rawIdemKey) {
+        // Same-process concurrent retry joins the first run.
         const inFlight = this.idempotentInFlight.get(idemKey);
         if (inFlight) {
           if (inFlight.fingerprint !== idemFingerprint)
             throw new ConflictException(
               'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
             );
-          return {
-            actionId: def.id,
-            risk: def.risk,
-            result: await inFlight.promise,
-          };
+          this.rateLimit(def, user.id);
+          const joined = await inFlight.promise;
+          await this.log(
+            { id: actor.id, name: actor.fullName },
+            def,
+            'replayed',
+            { risk: def.risk, actorKind, joinedInFlight: true },
+          ).catch(() => undefined);
+          return { actionId: def.id, risk: def.risk, result: joined };
         }
-      }
-      // Claim the key synchronously (no await between check and set) so a
-      // concurrent retry joins this run; released on any outcome below.
-      if (idemKey) {
+        // Local claim first (synchronous check-and-set above already
+        // ran): a concurrent same-process retry joins this run even
+        // while the durable claim below is still in flight.
         claimedKey = idemKey;
-        const claim = new Promise<unknown>((resolve, reject) => {
+        const local = new Promise<unknown>((resolve, reject) => {
           settleClaim.resolve = resolve;
           settleClaim.reject = reject;
         });
-        claim.catch(() => undefined);
+        local.catch(() => undefined);
         this.idempotentInFlight.set(idemKey, {
           fingerprint: idemFingerprint,
-          promise: claim,
+          promise: local,
         });
+        // Durable cross-replica claim / replay (DB arbiter).
+        const claim = await this.claimIdempotency(
+          user.id,
+          def,
+          rawIdemKey,
+          idemFingerprint,
+        );
+        if (!claim.claimed) {
+          this.idempotentInFlight.delete(idemKey);
+          claimedKey = null;
+          settleClaim.resolve?.(claim.result);
+          this.rateLimit(def, user.id);
+          await this.log(
+            { id: actor.id, name: actor.fullName },
+            def,
+            'replayed',
+            { risk: def.risk, actorKind, durable: true },
+          ).catch(() => undefined);
+          return { actionId: def.id, risk: def.risk, result: claim.result };
+        }
+        durableClaim = { key: rawIdemKey, fingerprint: idemFingerprint };
       }
 
       // Count every authenticated attempt (including wrong-phrase and
@@ -516,12 +714,15 @@ export class ActionExecutorService {
         durationMs: Date.now() - started,
         ip: meta.ip ?? null,
       });
-      if (idemKey)
-        this.idempotentResults.set(idemKey, {
-          at: Date.now(),
+      if (durableClaim)
+        await this.settleIdempotency(
+          user.id,
+          def,
+          durableClaim.key,
+          durableClaim.fingerprint,
           result,
-          fingerprint: idemFingerprint,
-        });
+          false,
+        );
       if (claimedKey) {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.resolve?.(result);
@@ -536,6 +737,15 @@ export class ActionExecutorService {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.reject?.(err);
       }
+      if (durableClaim)
+        await this.settleIdempotency(
+          user.id,
+          def,
+          durableClaim.key,
+          durableClaim.fingerprint,
+          null,
+          true,
+        );
       await this.logRefusal(user, def, 'execute', envelope?.input, err);
       throw err instanceof HttpException
         ? err

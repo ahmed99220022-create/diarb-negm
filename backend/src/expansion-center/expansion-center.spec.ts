@@ -46,6 +46,7 @@ interface UsersRepo {
 }
 interface MockDataSource {
   query: () => Promise<StepUpRow[]>;
+  transaction: <T>(fn: (mgr: unknown) => Promise<T>) => Promise<T>;
 }
 type StatusView = Awaited<ReturnType<ExpansionCenterService['getStatus']>>;
 type ServiceView = StatusView['services'][number];
@@ -99,6 +100,31 @@ function makeSvc(fetchFn?: FetchFn) {
       }),
   };
   const ds: MockDataSource = {
+    transaction: (fn) =>
+      fn({
+        query: (sql: string, params: unknown[] = []) => {
+          if (sql.includes('pg_advisory_xact_lock')) return Promise.resolve([]);
+          if (sql.includes('FROM app_config')) {
+            const row = rows.get(String(params[0]));
+            return Promise.resolve(
+              row ? [{ id: row.key, value: row.value }] : [],
+            );
+          }
+          return Promise.resolve([]);
+        },
+        getRepository: () => ({
+          update: (where: { id: string }, patch: { value: unknown }) => {
+            const row = rows.get(where.id);
+            if (row) row.value = patch.value;
+            return Promise.resolve({ affected: row ? 1 : 0 });
+          },
+          create: (v: ConfigRow) => v,
+          save: (v: ConfigRow) => {
+            rows.set(v.key, v);
+            return Promise.resolve(v);
+          },
+        }),
+      }),
     query: () =>
       Promise.resolve([
         {
@@ -589,6 +615,35 @@ describe('expansion center', () => {
     expect(json).not.toContain('owner@example.com');
     expect(json).not.toContain('201000000000');
     expect(json).not.toContain('shh-secret');
+  });
+
+  it('CAS: a concurrent writer during probe makes test() refuse 409, no lost update', async () => {
+    let rowsRef: Map<string, ConfigRow> | null = null;
+    const { svc, rows } = makeSvc(() => {
+      // Another tab/replica writes while the probe is in flight.
+      const row = rowsRef!.get('expansion_center_v1')!;
+      const value = row.value as { services: Record<string, unknown> };
+      value.services = {
+        ...value.services,
+        maps: { version: 99 },
+      };
+      return Promise.resolve({ status: 200, body: '{"status":"ok"}' });
+    });
+    rowsRef = rows;
+    await svc.saveDraft(owner, {
+      serviceId: 'backend',
+      provider: 'Render',
+      link: 'https://api.example.com',
+    });
+    await expect(svc.test(owner, { serviceId: 'backend' })).rejects.toThrow(
+      /اتغيرت من مكان تاني/,
+    );
+    // The other writer's change survived; lastTest was not written.
+    const stored = rows.get('expansion_center_v1')!.value as {
+      services: Record<string, { version?: number; lastTest?: unknown }>;
+    };
+    expect(stored.services.maps.version).toBe(99);
+    expect(stored.services.backend.lastTest ?? null).toBeNull();
   });
 
   it('every Arabic server string has an English DICT entry (zero Arabic in EN)', () => {

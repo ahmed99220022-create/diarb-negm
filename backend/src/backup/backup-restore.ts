@@ -61,6 +61,9 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'otp_codes',
   'logout_nonces',
   'auth_lockout_counters',
+  // Durable idempotency claims: never restored from an old backup
+  // (stale replay), cleared after restore like sessions.
+  'action_idempotency_records',
 ];
 /** من المحفوظة: جداول جلسات تُمسح بعد الاستعادة (تسجيل دخول جديد للكل). */
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
@@ -69,6 +72,7 @@ export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'otp_codes',
   'logout_nonces',
   'auth_lockout_counters',
+  'action_idempotency_records',
 ];
 export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
   'استعادة',
@@ -293,6 +297,85 @@ export function restoreExternalMediaPreview(
 /** توافق المخطط: جداول الاستبدال وأعمدتها (اسم+نوع) لازم تطابق
  *  الحالي بالظبط — نسخة من مخطط أقدم/أحدث تُرفض بدل ما تكسر الحي.
  *  جداول حالية خارج النسخة والمحفوظة = انحراف مخطط = رفض. */
+export interface ExternalMediaActualEntry {
+  /** "bucket/path" exactly as the storage listing reports it. */
+  path: string;
+  sizeBytes?: number | null;
+  sha256?: string | null;
+}
+
+/** Read-only storage reconcile (Hassan P0): compares the paths the
+ *  backup rows reference against an operator-supplied storage
+ *  listing and NAMES missing / extra / corrupt objects. It mutates
+ *  nothing — extra objects are reported, never deleted; missing or
+ *  corrupt fail the verdict. Size/sha are checked only when the
+ *  listing carries them AND the caller supplies expectations via
+ *  `expectedMeta` (the backup manifest itself stores no per-object
+ *  size/sha, so absence is "unverified", never invented as corrupt). */
+export function reconcileExternalMediaReadOnly(
+  doc: RestoreDoc,
+  actual: ExternalMediaActualEntry[],
+  expectedMeta: Record<string, { sizeBytes?: number; sha256?: string }> = {},
+): {
+  status: 'match' | 'mismatch' | 'unknown';
+  expectedCount: number;
+  actualCount: number;
+  missing: string[];
+  extra: string[];
+  corrupt: string[];
+  unverified: string[];
+} {
+  const collector = new ExternalMediaCollector();
+  for (const rows of Object.values(doc.tables ?? {})) {
+    for (const row of rows) collector.addValue(row);
+  }
+  const expected = collector.sortedPaths();
+  const declared = doc.manifest.external_media;
+  if (!declared || typeof declared !== 'object') {
+    return {
+      status: 'unknown',
+      expectedCount: expected.length,
+      actualCount: actual.length,
+      missing: [],
+      extra: [],
+      corrupt: [],
+      unverified: expected,
+    };
+  }
+  const actualByPath = new Map(actual.map((e) => [e.path, e]));
+  const expectedSet = new Set(expected);
+  const missing = expected.filter((path) => !actualByPath.has(path));
+  const extra = actual
+    .map((e) => e.path)
+    .filter((path) => !expectedSet.has(path))
+    .sort();
+  const corrupt: string[] = [];
+  const unverified: string[] = [];
+  for (const path of expected) {
+    const entry = actualByPath.get(path);
+    if (!entry) continue;
+    const meta = expectedMeta[path];
+    if (!meta || (meta.sizeBytes === undefined && !meta.sha256)) {
+      unverified.push(path);
+      continue;
+    }
+    if (
+      (meta.sizeBytes !== undefined && entry.sizeBytes !== meta.sizeBytes) ||
+      (meta.sha256 && entry.sha256 !== meta.sha256)
+    )
+      corrupt.push(path);
+  }
+  return {
+    status: missing.length || corrupt.length ? 'mismatch' : 'match',
+    expectedCount: expected.length,
+    actualCount: actual.length,
+    missing,
+    extra,
+    corrupt,
+    unverified,
+  };
+}
+
 export function restoreCompatibilityProblems(
   doc: RestoreDoc,
   current: Map<string, RestoreColumn[]>,

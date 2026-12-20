@@ -122,6 +122,8 @@ FILES=(
   rc-f1-settlement-recalc.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
+  # Durable action-registry idempotency table (own RLS in-file).
+  action-idempotency.sql
 )
 
 CONVERGENT=(

@@ -11,6 +11,7 @@ import {
   restoreManifestProblems,
   restoreOwnerLockoutProblem,
   restoreExternalMediaPreview,
+  reconcileExternalMediaReadOnly,
   restoreReplaceTables,
   restoreTableSha,
   type RestoreDoc,
@@ -431,5 +432,57 @@ describe('external media inventory preview (gap: missing inventory)', () => {
     expect(pv.reconcile.problems.join(' ')).toMatch(/storage_refs_distinct/);
     expect(pv.reconcile.problems.join(' ')).toMatch(/paths_sha256/);
     expect(pv.reconcile.recomputedRefsDistinct).toBe(1);
+  });
+});
+
+describe('external media reconcile read-only (Hassan P0)', () => {
+  const PHOTO = 'https://x.supabase.co/storage/v1/object/public/photos/a/b.jpg';
+  function docWithPhoto() {
+    const doc = makeDoc();
+    doc.tables.users[0].photo = PHOTO;
+    const { ExternalMediaCollector } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('./backup-math') as typeof import('./backup-math');
+    const c = new ExternalMediaCollector();
+    for (const rows of Object.values(doc.tables))
+      for (const r of rows) c.addValue(r);
+    doc.manifest.external_media = c.inventory();
+    return doc;
+  }
+
+  it('names missing/extra/corrupt, mutates nothing, extra never deleted', () => {
+    const doc = docWithPhoto();
+    const actual = [
+      { path: 'photos/extra.jpg', sizeBytes: 5 },
+      { path: 'photos/a/b.jpg', sizeBytes: 10, sha256: 'bad' },
+    ];
+    const before = JSON.stringify(actual);
+    const rec = reconcileExternalMediaReadOnly(doc, actual, {
+      'photos/a/b.jpg': { sizeBytes: 10, sha256: 'good' },
+    });
+    expect(rec.status).toBe('mismatch');
+    expect(rec.corrupt).toEqual(['photos/a/b.jpg']);
+    expect(rec.extra).toEqual(['photos/extra.jpg']);
+    expect(rec.missing).toEqual([]);
+    expect(JSON.stringify(actual)).toBe(before);
+    const missing = reconcileExternalMediaReadOnly(doc, []);
+    expect(missing.status).toBe('mismatch');
+    expect(missing.missing).toEqual(['photos/a/b.jpg']);
+  });
+
+  it('match with unverified meta; missing inventory is unknown', () => {
+    const doc = docWithPhoto();
+    const rec = reconcileExternalMediaReadOnly(doc, [
+      { path: 'photos/a/b.jpg' },
+    ]);
+    expect(rec.status).toBe('match');
+    expect(rec.unverified).toEqual(['photos/a/b.jpg']);
+    delete doc.manifest.external_media;
+    expect(reconcileExternalMediaReadOnly(doc, []).status).toBe('unknown');
+  });
+
+  it('idempotency records preserved-then-cleared on restore, never replaced', () => {
+    expect(RESTORE_PRESERVE_TABLES).toContain('action_idempotency_records');
+    expect(RESTORE_CLEAR_TABLES).toContain('action_idempotency_records');
   });
 });

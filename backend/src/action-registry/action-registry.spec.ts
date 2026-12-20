@@ -219,6 +219,8 @@ function makeExecutor(
     slowActivate?: boolean;
     platformLock?: boolean | 'error';
     granted?: string[];
+    sharedIdem?: Map<string, Record<string, unknown>>;
+    idemDbFails?: boolean;
   } = {},
 ) {
   const users: Record<string, Record<string, unknown>> = {
@@ -243,6 +245,7 @@ function makeExecutor(
     },
   };
   const auditRows: AuditRow[] = [];
+  const idemStore = new Map<string, Record<string, unknown>>();
   const lockQueries: string[] = [];
   const ds = {
     ...(opts.platformLock !== undefined
@@ -263,8 +266,54 @@ function makeExecutor(
           }),
         }
       : {}),
-    query: () =>
-      Promise.resolve([
+    query: (sql: string, params: unknown[] = []) => {
+      if (sql.includes('action_idempotency_records')) {
+        if (opts.idemDbFails) return Promise.reject(new Error('idem db down'));
+        const store = opts.sharedIdem ?? idemStore;
+        const k = `${String(params[0])}:${String(params[1])}:${String(params[2])}`;
+        if (sql.startsWith('INSERT')) {
+          if (store.has(k)) return Promise.resolve([]);
+          store.set(k, {
+            fingerprint: params[3],
+            status: 'in_progress',
+            result: null,
+            expired: false,
+            stale: false,
+          });
+          return Promise.resolve([{ status: 'in_progress' }]);
+        }
+        if (sql.startsWith('SELECT')) {
+          const row = store.get(k);
+          return Promise.resolve(row ? [row] : []);
+        }
+        if (sql.startsWith('DELETE')) {
+          const row = store.get(k);
+          if (
+            row &&
+            (sql.includes('expires_at <= now()')
+              ? row.expired === true
+              : row.fingerprint === params[3] && row.status === 'in_progress')
+          )
+            store.delete(k);
+          return Promise.resolve([]);
+        }
+        if (sql.startsWith('UPDATE')) {
+          const row = store.get(k);
+          if (!row || row.fingerprint !== params[3]) return Promise.resolve([]);
+          if (sql.includes("'completed'")) {
+            row.status = 'completed';
+            row.result = JSON.parse(String(params[4])) as unknown;
+            return Promise.resolve([{ status: 'completed' }]);
+          }
+          if (row.stale === true && row.status === 'in_progress') {
+            row.stale = false;
+            return Promise.resolve([{ status: 'in_progress' }]);
+          }
+          return Promise.resolve([]);
+        }
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([
         {
           authTimeAt:
             opts.freshStepUp === false
@@ -277,7 +326,8 @@ function makeExecutor(
           lastUsedAt: new Date(),
           userRole: 'admin',
         },
-      ]),
+      ]);
+    },
     getRepository: (entity: { name?: string }) => ({
       findOne: ({ where }: { where: Record<string, string> }) => {
         if (entity?.name === 'User')
@@ -381,6 +431,7 @@ function makeExecutor(
     owner: as(OWNER_ID),
     employee: as(EMPLOYEE_ID),
     otherAdmin: as(OTHER_ADMIN_ID),
+    idemStore: opts.sharedIdem ?? idemStore,
     bumpDraft: () => {
       draftVersion++;
     },
@@ -949,6 +1000,30 @@ describe('phase-1 migration: five actions through the unified path (real provide
         findOne: () => Promise.resolve(null),
         find: () => Promise.resolve([]),
       }),
+      transaction: (fn: (mgr: unknown) => Promise<unknown>) =>
+        fn({
+          query: (sql: string, params: unknown[] = []) => {
+            if (sql.includes('FROM app_config')) {
+              const row = configRows.get(String(params[0]));
+              return Promise.resolve(
+                row ? [{ id: row.key, value: row.value }] : [],
+              );
+            }
+            return Promise.resolve([]);
+          },
+          getRepository: () => ({
+            update: (where: { id: string }, patch: { value: unknown }) => {
+              const row = configRows.get(where.id);
+              if (row) row.value = patch.value;
+              return Promise.resolve({ affected: row ? 1 : 0 });
+            },
+            create: (v: { key: string; value: unknown }) => v,
+            save: (v: { key: string; value: unknown }) => {
+              configRows.set(v.key, v);
+              return Promise.resolve(v);
+            },
+          }),
+        }),
     };
     const auditRepo = {
       create: (x: AuditRow) => x,
@@ -1072,5 +1147,127 @@ describe('phase-1 migration: five actions through the unified path (real provide
       previewHash: rp.previewHash,
     });
     expect(restoreCalls).toEqual(['restore']);
+  });
+});
+
+describe('action executor: durable idempotency + refusal audit (Hassan P0)', () => {
+  const key = (ownerId: string, k: string) => `${ownerId}:provider.status:${k}`;
+
+  it('durable replay crosses executor instances, handler runs once, replay audited', async () => {
+    const shared = new Map<string, Record<string, unknown>>();
+    const a = makeExecutor({ sharedIdem: shared });
+    const env = { input: {}, idempotencyKey: 'durable-1' };
+    const first = await a.executor.execute(a.owner, 'provider.status', env);
+    // A second process/replica: fresh executor, same DB records.
+    const b = makeExecutor({ sharedIdem: shared });
+    const replay = await b.executor.execute(b.owner, 'provider.status', env);
+    expect(replay.result).toEqual(first.result);
+    expect(b.calls).toEqual([]);
+    expect(b.auditRows.map((r) => r.action)).toContain(
+      'action.provider.status.replayed',
+    );
+  });
+
+  it('durable fingerprint mismatch and fresh in-progress refuse, handler untouched', async () => {
+    const shared = new Map<string, Record<string, unknown>>();
+    shared.set(key(OWNER_ID, 'k-mismatch'), {
+      fingerprint: 'f'.repeat(64),
+      status: 'completed',
+      result: { services: [] },
+      expired: false,
+      stale: false,
+    });
+    const w = makeExecutor({ sharedIdem: shared });
+    await expect(
+      w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'k-mismatch',
+      }),
+    ).rejects.toThrow(/مدخلات مختلفة/);
+    shared.set(key(OWNER_ID, 'k-busy'), {
+      fingerprint: previewHash('provider.status', {}, null),
+      status: 'in_progress',
+      result: null,
+      expired: false,
+      stale: false,
+    });
+    await expect(
+      w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'k-busy',
+      }),
+    ).rejects.toThrow(/لسه شغال/);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('stale in-progress lease is taken over by CAS; expired record re-claims', async () => {
+    const shared = new Map<string, Record<string, unknown>>();
+    const fp = previewHash('provider.status', {}, null);
+    shared.set(key(OWNER_ID, 'k-stale'), {
+      fingerprint: fp,
+      status: 'in_progress',
+      result: null,
+      expired: false,
+      stale: true,
+    });
+    shared.set(key(OWNER_ID, 'k-expired'), {
+      fingerprint: fp,
+      status: 'completed',
+      result: { services: ['old'] },
+      expired: true,
+      stale: false,
+    });
+    const w = makeExecutor({ sharedIdem: shared });
+    await w.executor.execute(w.owner, 'provider.status', {
+      input: {},
+      idempotencyKey: 'k-stale',
+    });
+    const fresh = await w.executor.execute(w.owner, 'provider.status', {
+      input: {},
+      idempotencyKey: 'k-expired',
+    });
+    expect(fresh.result).toEqual({ services: [] });
+    expect(w.calls).toEqual(['status', 'status']);
+  });
+
+  it('idempotency DB failure fails closed, handler untouched', async () => {
+    const w = makeExecutor({ idemDbFails: true });
+    await expect(
+      w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'k-down',
+      }),
+    ).rejects.toThrow(/فحص مفتاح التكرار فشل/);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('unregistered action probe is refused AND audited', async () => {
+    const w = makeExecutor();
+    await expect(
+      w.executor.execute(w.owner, 'provider.freeze', {
+        input: { serviceId: 'ai' },
+      }),
+    ).rejects.toThrow(/مش مسجل/);
+    const refused = w.auditRows.filter(
+      (r) => r.action === 'action.unknown.refused',
+    );
+    expect(refused).toHaveLength(1);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('refusal stands when refusal-audit write fails twice, hole is counted', async () => {
+    const w = makeExecutor({ auditFails: true });
+    const spy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      await expect(
+        w.executor.execute(w.employee, 'provider.status', { input: {} }),
+      ).rejects.toThrow(/مالك المنصة/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(w.executor.refusalAuditFailures).toBe(1);
+    expect(w.calls).toEqual([]);
   });
 });

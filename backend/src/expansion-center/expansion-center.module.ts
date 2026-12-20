@@ -13,6 +13,7 @@ import {
   UseGuards,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   HttpCode,
   Optional,
   Inject,
@@ -1038,6 +1039,18 @@ function publicConfig(cfg?: ExpansionConfig | null) {
   };
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object')
+    return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(',')}}`;
+}
+
 @Injectable()
 export class ExpansionCenterService {
   constructor(
@@ -1076,26 +1089,67 @@ export class ExpansionCenterService {
     if (stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
   }
   private async readStore(): Promise<ExpansionStore> {
+    return (await this.readStoreCas()).store;
+  }
+  /** Read + the exact stored value, canonicalised, as the CAS token
+   *  writeStore compares against. Mutators must use this pair: the
+   *  store is one JSON row, so a plain read-modify-write loses a
+   *  concurrent tab/replica update to a DIFFERENT service. */
+  private async readStoreCas(): Promise<{
+    store: ExpansionStore;
+    expected: string;
+  }> {
     const row = await this.config.findOne({
       where: { key: EXPANSION_CENTER_KEY },
     });
     const value = row?.value as ExpansionStore | undefined;
     return {
-      services:
-        value?.services && typeof value.services === 'object'
-          ? value.services
-          : {},
+      // Deep clone: mutators assign into store.services, and that
+      // must never alias the stored row value the CAS token was
+      // captured from.
+      store: {
+        services:
+          value?.services && typeof value.services === 'object'
+            ? structuredClone(value.services)
+            : {},
+      },
+      expected: canonicalJson(row?.value ?? null),
     };
   }
-  private async writeStore(store: ExpansionStore): Promise<void> {
-    const row = await this.config.findOne({
-      where: { key: EXPANSION_CENTER_KEY },
-    });
-    if (row) await this.config.save(Object.assign(row, { value: store }));
-    else
-      await this.config.save(
-        this.config.create({ key: EXPANSION_CENTER_KEY, value: store }),
+  /** Advisory-lock + CAS write (Hassan P0): one transaction takes
+   *  pg_advisory_xact_lock (app_config.key has no unique constraint,
+   *  so first creation needs serialising too), locks the row(s)
+   *  FOR UPDATE, and refuses 409 if the stored value no longer
+   *  equals what the caller read — the caller re-reads/re-previews
+   *  instead of silently overwriting the other writer. Duplicate
+   *  rows (pre-existing) are healed to the same value. */
+  private async writeStore(
+    store: ExpansionStore,
+    expected: string,
+  ): Promise<void> {
+    await this.ds.transaction(async (mgr) => {
+      await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        'expansion_center_store',
+      ]);
+      const locked = await mgr.query<Array<{ id: string; value: unknown }>>(
+        'SELECT id, value FROM app_config WHERE key = $1 FOR UPDATE',
+        [EXPANSION_CENTER_KEY],
       );
+      const current = canonicalJson(locked[0]?.value ?? null);
+      if (current !== expected)
+        throw new ConflictException(
+          'بيانات سيرفرات التحكم اتغيرت من مكان تاني — حدّث الصفحة وعاين من جديد',
+        );
+      const cfgRepo = mgr.getRepository(AppConfig);
+      if (locked.length) {
+        for (const row of locked)
+          await cfgRepo.update({ id: row.id }, { value: store });
+      } else {
+        await cfgRepo.save(
+          cfgRepo.create({ key: EXPANSION_CENTER_KEY, value: store }),
+        );
+      }
+    });
   }
   private async log(
     actorId: string,
@@ -1289,14 +1343,14 @@ export class ExpansionCenterService {
       throw new BadRequestException(
         'رقم موبايل حساب الخدمة شكله مش مظبوط — اكتبه بأرقام بس مع كود الدولة لو بره مصر',
       );
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     store.services[def.id] = {
       ...state,
       account: { email, mobile },
       version: (state.version ?? 0) + 1,
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.account_saved', def.id, {
       hasEmail: !!email,
       hasMobile: !!mobile,
@@ -1306,7 +1360,7 @@ export class ExpansionCenterService {
   async saveDraft(user: AuthedUser, dto: ExpansionDraftDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     const draft = this.buildDraft(def, dto, state.draft ?? state.active);
     store.services[def.id] = {
@@ -1315,7 +1369,7 @@ export class ExpansionCenterService {
       lastTest: null,
       version: (state.version ?? 0) + 1,
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.draft_saved', def.id, {
       provider: draft.provider,
       hasLink: !!draft.link,
@@ -1396,7 +1450,7 @@ export class ExpansionCenterService {
   async test(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     if (!state.draft)
       throw new BadRequestException('اكتب البديل واحفظه الأول، وبعدها اختبره');
@@ -1410,7 +1464,7 @@ export class ExpansionCenterService {
         messageAr: result.messageAr,
       },
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.tested', def.id, {
       provider: state.draft.provider,
       ok: result.ok,
@@ -1424,7 +1478,7 @@ export class ExpansionCenterService {
   async activate(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     if (!state.draft)
       throw new BadRequestException('اكتب البديل واحفظه واختبره الأول');
@@ -1454,7 +1508,7 @@ export class ExpansionCenterService {
       frozen: false,
       version: (state.version ?? 0) + 1,
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.activated', def.id, {
       provider: state.draft.provider,
       hasLink: !!state.draft.link,
@@ -1472,7 +1526,7 @@ export class ExpansionCenterService {
         'الخدمة دي أساسية وتجميدها هيكسر التطبيق — تقدر تختبر بديل وتفعّله أو ترجع للسابق بس',
       );
     }
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     const frozen = dto.frozen !== false;
     store.services[def.id] = {
@@ -1480,7 +1534,7 @@ export class ExpansionCenterService {
       frozen,
       version: (state.version ?? 0) + 1,
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(
       user.id,
       frozen ? 'expansion_center.frozen' : 'expansion_center.unfrozen',
@@ -1492,7 +1546,7 @@ export class ExpansionCenterService {
   async rollback(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
-    const store = await this.readStore();
+    const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
     if (!state.previous)
       throw new BadRequestException('مفيش سابق محفوظ نرجع له');
@@ -1505,7 +1559,7 @@ export class ExpansionCenterService {
       frozen: false,
       version: (state.version ?? 0) + 1,
     };
-    await this.writeStore(store);
+    await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.rolled_back', def.id, {
       provider: state.previous.provider,
     });

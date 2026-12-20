@@ -212,7 +212,13 @@ interface GrantRow {
 
 const CHUNK_BYTES = 1024 * 1024;
 const BATCH_ROWS = 1000;
-const EXCLUDED_TABLES = ['platform_backups', 'platform_backup_chunks'];
+const EXCLUDED_TABLES = [
+  'platform_backups',
+  'platform_backup_chunks',
+  // Idempotency claims/results are runtime state, not business data:
+  // backing them up would resurrect stale replays after a restore.
+  'action_idempotency_records',
+];
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
 const ENV_VAR_NAMES_EXPECTED = [
