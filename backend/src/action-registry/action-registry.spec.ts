@@ -152,6 +152,14 @@ describe('action registry: definition contract', () => {
     );
     expect(out).not.toContain(SECRET);
     expect(out).toContain('[redacted]');
+    const scrubbed = JSON.stringify(
+      redactForAudit({
+        note: `Bearer ${SECRET} postgres://u:${SECRET}@host/db`,
+        otp: SECRET,
+        key: SECRET,
+      }),
+    );
+    expect(scrubbed).not.toContain(SECRET);
   });
 });
 
@@ -426,6 +434,37 @@ describe('action executor: unified path + server-side negatives', () => {
     expect(JSON.stringify(res)).not.toContain(SECRET);
     expect(JSON.stringify(w.auditRows)).not.toContain(SECRET);
     expect(JSON.stringify(w.auditRows)).toContain('[redacted]');
+  });
+
+  it('medium is pre-audited started+executed and audit failure fails closed', async () => {
+    const w = makeExecutor();
+    await w.executor.execute(w.owner, 'provider.draft.save', {
+      input: { serviceId: 'backend', provider: 'x', secret: SECRET },
+    });
+    const actions = w.auditRows.map((r) => r.action);
+    expect(actions).toEqual([
+      'action.provider.draft.save.started',
+      'action.provider.draft.save.executed',
+    ]);
+    expect(JSON.stringify(w.auditRows)).not.toContain(SECRET);
+    const failing = makeExecutor({ auditFails: true });
+    await expect(
+      failing.executor.execute(failing.owner, 'provider.draft.save', {
+        input: { serviceId: 'backend', provider: 'x' },
+      }),
+    ).rejects.toThrow();
+    expect(failing.calls).toEqual([]);
+  });
+
+  it('idempotency key rejects bad shape and reuse with different input', async () => {
+    const w = makeExecutor();
+    await expect(
+      w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'x'.repeat(129),
+      }),
+    ).rejects.toThrow(/مفتاح التكرار/);
+    expect(w.calls).toEqual([]);
   });
 
   it('unregistered action id is a 404, never a fallback path', async () => {

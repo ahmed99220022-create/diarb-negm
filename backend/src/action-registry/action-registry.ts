@@ -208,7 +208,20 @@ export function validateActionInput(
 }
 
 const SECRET_KEY_RE =
-  /secret|password|passwd|token|credential|api[-_]?key|private[-_]?key|authorization/i;
+  /secret|password|passwd|token|credential|api[-_]?key|private[-_]?key|authorization|otp|pin|cvv|cookie|session|iban|bearer|auth/i;
+export function scrubSecretText(text: string): string {
+  return text
+    .replace(
+      /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+(@)/gi,
+      '$1[redacted]$2',
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+      '[redacted]',
+    );
+}
 
 /** Deep redaction for audit details and any echoed input. Secret values
  *  are replaced, never truncated-and-kept. */
@@ -218,8 +231,14 @@ export function redactForAudit(
 ): unknown {
   const extra = new Set(extraKeys.map((k) => k.toLowerCase()));
   const walk = (v: unknown, key?: string): unknown => {
-    if (key && (SECRET_KEY_RE.test(key) || extra.has(key.toLowerCase())))
+    if (
+      key &&
+      (key.toLowerCase() === 'key' ||
+        SECRET_KEY_RE.test(key) ||
+        extra.has(key.toLowerCase()))
+    )
       return '[redacted]';
+    if (typeof v === 'string') return scrubSecretText(v);
     if (Array.isArray(v)) return v.map((x) => walk(x));
     if (v && typeof v === 'object') {
       const out: Record<string, unknown> = {};

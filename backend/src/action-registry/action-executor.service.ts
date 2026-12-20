@@ -26,6 +26,8 @@ import {
   previewHash,
   publicActionDef,
   redactForAudit,
+  riskAtLeast,
+  scrubSecretText,
   validateActionInput,
 } from './action-registry';
 
@@ -70,11 +72,14 @@ export class ActionExecutorService {
   private hits = new Map<string, number[]>();
   private idempotentResults = new Map<
     string,
-    { at: number; result: unknown }
+    { at: number; result: unknown; fingerprint: string }
   >();
   /** In-flight idempotent executions: a concurrent retry with the same
    *  key joins the first run instead of executing the handler twice. */
-  private idempotentInFlight = new Map<string, Promise<unknown>>();
+  private idempotentInFlight = new Map<
+    string,
+    { fingerprint: string; promise: Promise<unknown> }
+  >();
 
   constructor(
     @InjectDataSource() private ds: DataSource,
@@ -176,7 +181,10 @@ export class ActionExecutorService {
         phase,
         risk: def.risk,
         input: redactForAudit(input, def.audit.redact),
-        reason: err instanceof Error ? err.message.slice(0, 300) : 'refused',
+        reason:
+          err instanceof Error
+            ? scrubSecretText(err.message).slice(0, 300)
+            : 'refused',
       });
     } catch {
       /* refusal stands regardless */
@@ -239,7 +247,7 @@ export class ActionExecutorService {
         actionId: def.id,
         risk: def.risk,
         confirmPhrases: def.confirmPhrases ?? [],
-        preview: data,
+        preview: redactForAudit(data, def.audit.redact),
         previewHash: hash,
       };
     } catch (err) {
@@ -285,25 +293,42 @@ export class ActionExecutorService {
       const input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
 
-      const idemKey =
-        typeof envelope?.idempotencyKey === 'string' && envelope.idempotencyKey
-          ? `${user.id}:${def.id}:${envelope.idempotencyKey.slice(0, 128)}`
-          : null;
+      if (
+        envelope?.idempotencyKey !== undefined &&
+        (typeof envelope.idempotencyKey !== 'string' ||
+          !envelope.idempotencyKey ||
+          envelope.idempotencyKey.length > 128)
+      )
+        throw new BadRequestException('مفتاح التكرار شكله مش مظبوط');
+      const idemKey = envelope?.idempotencyKey
+        ? `${user.id}:${def.id}:${envelope.idempotencyKey}`
+        : null;
+      const idemFingerprint = previewHash(def.id, input, null);
       if (idemKey && !def.idempotent)
         throw new BadRequestException(
           'الفعل ده مش قابل لإعادة آمنة بمفتاح تكرار',
         );
       if (idemKey) {
         const seen = this.idempotentResults.get(idemKey);
-        if (seen && Date.now() - seen.at < 10 * 60_000)
+        if (seen && Date.now() - seen.at < 10 * 60_000) {
+          if (seen.fingerprint !== idemFingerprint)
+            throw new ConflictException(
+              'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
+            );
           return { actionId: def.id, risk: def.risk, result: seen.result };
+        }
         const inFlight = this.idempotentInFlight.get(idemKey);
-        if (inFlight)
+        if (inFlight) {
+          if (inFlight.fingerprint !== idemFingerprint)
+            throw new ConflictException(
+              'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
+            );
           return {
             actionId: def.id,
             risk: def.risk,
-            result: await inFlight,
+            result: await inFlight.promise,
           };
+        }
       }
       // Claim the key synchronously (no await between check and set) so a
       // concurrent retry joins this run; released on any outcome below.
@@ -314,7 +339,10 @@ export class ActionExecutorService {
           settleClaim.reject = reject;
         });
         claim.catch(() => undefined);
-        this.idempotentInFlight.set(idemKey, claim);
+        this.idempotentInFlight.set(idemKey, {
+          fingerprint: idemFingerprint,
+          promise: claim,
+        });
       }
 
       // Count every authenticated attempt (including wrong-phrase and
@@ -350,10 +378,10 @@ export class ActionExecutorService {
           );
       }
 
-      // High/destructive: intent is audited BEFORE the handler runs and
+      // Medium/high/destructive: intent is audited BEFORE the handler runs and
       // a failed audit write stops execution (fail closed). The audit
       // table is never mutated by restore, so this trail is independent.
-      if (def.risk === 'high' || def.risk === 'destructive') {
+      if (riskAtLeast(def.risk, 'medium')) {
         await this.log({ id: actor.id, name: actor.fullName }, def, 'started', {
           risk: def.risk,
           input: redactForAudit(input, def.audit.redact),
@@ -366,7 +394,10 @@ export class ActionExecutorService {
         });
       }
 
-      const result = await handler.execute(user, input, meta);
+      const result = redactForAudit(
+        await handler.execute(user, input, meta),
+        def.audit.redact,
+      );
 
       await this.log({ id: actor.id, name: actor.fullName }, def, 'executed', {
         risk: def.risk,
@@ -375,7 +406,11 @@ export class ActionExecutorService {
         ip: meta.ip ?? null,
       });
       if (idemKey)
-        this.idempotentResults.set(idemKey, { at: Date.now(), result });
+        this.idempotentResults.set(idemKey, {
+          at: Date.now(),
+          result,
+          fingerprint: idemFingerprint,
+        });
       if (claimedKey) {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.resolve?.(result);
