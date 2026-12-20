@@ -4666,20 +4666,34 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     await assertCanActOnUser(this.ds, admin, u.id);
+    // Audit exactly one row per real transition: a repeat revoke of
+    // an already-dead session (or revoke-all with nothing live) is
+    // idempotent and must not duplicate the audit row.
+    let transitioned = false;
     if (sessionId) {
       if (!UUID_RE.test(sessionId))
         throw new NotFoundException('الجلسة غير موجودة');
-      await this.ds.query(
+      const rows = await this.ds.query<Array<{ id: string }>>(
         `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
-          WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL`,
+          WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL
+          RETURNING id`,
         [sessionId, id],
       );
+      transitioned = Array.isArray(rows) && rows.length === 1;
       try {
         this.realtime?.closeSession(id, sessionId, 'admin-revoke');
       } catch {
         /* */
       }
     } else {
+      const live = await this.ds
+        .query<Array<{ c: number }>>(
+          `SELECT count(*)::int AS c FROM auth_sessions
+            WHERE "userId" = $1 AND "revokedAt" IS NULL`,
+          [id],
+        )
+        .catch(() => null);
+      transitioned = !live || (live[0]?.c ?? 0) > 0;
       await revokeAllUserSessions(this.ds, id, 'admin-revoke-all');
       try {
         this.realtime?.closeUser(id, 'admin-revoke-all');
@@ -4687,19 +4701,23 @@ export class AdminService {
         /* */
       }
     }
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        action: 'user.sessions_revoked',
-        resourceType: 'user',
-        resourceId: id,
-        resourceName: u.fullName,
-        details: {
-          sessionId: sessionId ?? null,
-          scope: sessionId ? 'device' : 'all',
-        },
-      }),
-    );
+    if (transitioned) {
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          action: 'user.sessions_revoked',
+          resourceType: 'user',
+          resourceId: id,
+          resourceName: u.fullName,
+          details: {
+            sessionId: sessionId ?? null,
+            scope: sessionId ? 'device' : 'all',
+            outcome: 'succeeded',
+            reason: sessionId ? 'admin-revoke' : 'admin-revoke-all',
+          },
+        }),
+      );
+    }
     return { revoked: true, scope: sessionId ? 'device' : 'all' };
   }
 

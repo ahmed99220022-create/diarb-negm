@@ -89,6 +89,12 @@ import {
   effectiveTeamPermissionsWithToggles,
 } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
+import {
+  AuditUnavailableError,
+  auditBuildSha,
+  auditEnvironment,
+  redactAuditDetails,
+} from '../audit-sensitive';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
@@ -432,6 +438,64 @@ export class AuthService {
       this.realtime?.closeSession(userId, sid, reason);
     } catch {
       /* */
+    }
+  }
+
+  /** Authentication audit (2026-12-20): logout / own-session revoke /
+   *  refresh-token reuse / password change were invisible in the
+   *  hash-chained audit log (only login was recorded). One row per
+   *  real state transition — callers gate on the conditional-update
+   *  `affected` count so repeats/replays never duplicate a row.
+   *  Details are deep-redacted and carry only scope/session id/
+   *  generation/outcome: never a password, token, nonce or hash.
+   *  `mandatory` (password change) is fail-closed: the caller writes
+   *  the 'started' row BEFORE mutating credentials and aborts if the
+   *  audit write is unavailable. Protective revocations (logout,
+   *  revoke, reuse) always execute — access dies even if the audit
+   *  store is down (that is the fail-closed direction for access) —
+   *  and a failed audit write is logged server-side, never silently
+   *  swallowed and never resurrects the session. */
+  private async recordAuthAudit(
+    action: string,
+    userId: string,
+    details: Record<string, unknown>,
+    opts: {
+      mandatory?: boolean;
+      actorName?: string | null;
+      actorRole?: string | null;
+    } = {},
+  ): Promise<void> {
+    try {
+      // No extra user lookup here: callers that already hold the
+      // user pass the name/role snapshot; otherwise actorId alone
+      // is stored and listAudit resolves name/role at read time
+      // (same as legacy rows). Keeps logoutPending's atomic-claim
+      // path free of any verify-style read.
+      const actorName = opts.actorName ?? null;
+      const actorRole = opts.actorRole ?? null;
+      await this.audit.save(
+        this.audit.create({
+          actorId: userId,
+          actorName: actorName?.slice(0, 200) ?? null,
+          actorRole,
+          action,
+          resourceType: 'user',
+          resourceId: userId,
+          resourceName: actorName?.slice(0, 200) ?? null,
+          details: redactAuditDetails(details) as Record<string, unknown>,
+          environment: auditEnvironment(),
+          buildSha: auditBuildSha(),
+        }),
+      );
+    } catch (e) {
+      if (opts.mandatory) {
+        throw new AuditUnavailableError(redactLogString((e as Error).message));
+      }
+      console.error(
+        '[audit-auth] failed:',
+        action,
+        redactLogString((e as Error).message),
+      );
     }
   }
 
@@ -1026,8 +1090,8 @@ export class AuthService {
     userId: string,
     reason: string,
     exceptSessionId?: string | null,
-  ) {
-    if (!this.sessions) return;
+  ): Promise<number> {
+    if (!this.sessions) return -1;
     const mgr = this.realManager();
     if (mgr) {
       // Fix D: ONE conditional UPDATE instead of snapshot + per-row
@@ -1046,26 +1110,30 @@ export class AuthService {
         this.closeRealtimeSession(userId, r.id, reason);
         await this.stampLogoutNonces(userId, r.id);
       }
-      return;
+      return rows.length;
     }
     const rows = await this.sessions.find({
       where: { userId, revokedAt: IsNull() },
     });
     const now = new Date();
+    let revoked = 0;
     for (const r of rows) {
       if (exceptSessionId && r.id === exceptSessionId) continue;
-      await this.sessions.update(
+      const upd = await this.sessions.update(
         { id: r.id, revokedAt: IsNull() },
         { revokedAt: now, revokeReason: reason },
       );
+      if ((upd.affected ?? 0) !== 1) continue;
+      revoked++;
       // Per-device revoke does not move tokenVersion — close
       // that session's open SSE streams explicitly (the sweep
       // against auth_sessions is the backstop).
       this.closeRealtimeSession(userId, r.id, reason);
       await this.stampLogoutNonces(userId, r.id);
     }
+    return revoked;
   }
-  async centralRevoke(userId: string, reason: string) {
+  async centralRevoke(userId: string, reason: string): Promise<number> {
     const mgr = this.realManager();
     if (mgr) {
       // Fix D: sessions + tokenVersion + nonce stamps commit or
@@ -1102,7 +1170,7 @@ export class AuthService {
         for (const id of revokedIds)
           this.closeRealtimeSession(userId, id, reason);
         this.closeRealtime(userId, reason);
-        return;
+        return revokedIds.length;
       } catch (e) {
         console.error(
           '[auth] central revoke transaction failed, falling back:',
@@ -1110,7 +1178,7 @@ export class AuthService {
         );
       }
     }
-    await this.revokeSessions(userId, reason);
+    const revokedCount = await this.revokeSessions(userId, reason);
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
     // No nonce (registry row or legacy slot) may outlive a central
     // revoke: a pending offline logout completing afterwards must
@@ -1126,6 +1194,7 @@ export class AuthService {
     // every open stream of the user closes now, incl. any
     // unbound/impersonation stream the sid closes cannot reach.
     this.closeRealtime(userId, reason);
+    return revokedCount;
   }
 
   private sessionView(r: AuthSession, currentSid?: string | null) {
@@ -1162,15 +1231,48 @@ export class AuthService {
       throw new NotFoundException('الجلسة غير موجودة');
     const r = await this.sessions.findOne({ where: { id: sessionId, userId } });
     if (!r) throw new NotFoundException('الجلسة غير موجودة');
+    let transitioned = false;
     if (!r.revokedAt) {
-      await this.sessions.update(
+      const upd = await this.sessions.update(
         { id: r.id, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'user-revoke' },
       );
+      transitioned = (upd.affected ?? 0) === 1;
     }
     await this.stampLogoutNonces(userId, r.id);
     this.closeRealtimeSession(userId, r.id, 'user-revoke');
+    // Repeat revoke of an already-dead session: idempotent success,
+    // no duplicate audit row.
+    if (transitioned) {
+      await this.recordAuthAudit('user.sessions_revoked', userId, {
+        outcome: 'succeeded',
+        scope: 'device',
+        sessionId: r.id,
+        reason: 'user-revoke',
+      });
+    }
     return { revoked: true, id: r.id };
+  }
+  async revokeOwnSessions(
+    userId: string,
+    exceptCurrent: boolean,
+    currentSid?: string | null,
+  ) {
+    const count = exceptCurrent
+      ? await this.revokeSessions(userId, 'user-revoke-all', currentSid ?? null)
+      : await this.centralRevoke(userId, 'user-revoke-all');
+    if (count !== 0) {
+      await this.recordAuthAudit('user.sessions_revoked', userId, {
+        outcome: 'succeeded',
+        scope: exceptCurrent ? 'others' : 'all',
+        reason: 'user-revoke-all',
+        revokedSessions: count > 0 ? count : null,
+      });
+    }
+    return {
+      revoked: true,
+      scope: exceptCurrent ? ('others' as const) : ('all' as const),
+    };
   }
 
   async assertStepUp(userId: string, sid?: string | null) {
@@ -1354,7 +1456,23 @@ export class AuthService {
     if (row.usedAt) {
       const age = now.getTime() - new Date(row.usedAt).getTime();
       if (age > REFRESH_REUSE_LEEWAY_MS) {
+        // Atomic claim: concurrent presentations of the same burned
+        // generation race here — only the winner (the conditional
+        // session revoke) central-revokes, audits and notifies, so
+        // one reuse event never duplicates audit rows/notifications.
+        const claim = await this.sessions.update(
+          { id: sess.id, revokedAt: IsNull() },
+          { revokedAt: now, revokeReason: 'refresh-reuse' },
+        );
+        if ((claim.affected ?? 0) !== 1) throw fail();
         await this.centralRevoke(row.userId, 'refresh-reuse');
+        await this.recordAuthAudit('user.refresh_reuse_detected', row.userId, {
+          outcome: 'succeeded',
+          scope: 'all',
+          sessionId: sess.id,
+          generation: row.generation ?? null,
+          reason: 'refresh-reuse',
+        });
         await this.notifySecurity(
           row.userId,
           'تم إيقاف جلسات حسابك لحمايته',
@@ -2471,6 +2589,12 @@ export class AuthService {
         'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
       );
     }
+    await this.recordAuthAudit(
+      'user.password_reset',
+      u.id,
+      { outcome: 'started', scope: 'all' },
+      { mandatory: true, actorName: u.fullName, actorRole: u.role },
+    );
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = false;
     if (!u.emailVerified) {
@@ -2480,6 +2604,12 @@ export class AuthService {
     await this.users.save(u);
     await this.clearInboxRecencyGate(em);
     await this.centralRevoke(u.id, 'password-reset');
+    await this.recordAuthAudit(
+      'user.password_reset',
+      u.id,
+      { outcome: 'succeeded', scope: 'all' },
+      { actorName: u.fullName, actorRole: u.role },
+    );
     return { reset: true };
   }
 
@@ -2602,7 +2732,29 @@ export class AuthService {
       throw new UnauthorizedException('المستخدم غير موجود');
     }
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
+      await this.recordAuthAudit(
+        'user.password_changed',
+        userId,
+        { outcome: 'rejected', reason: 'current-password-mismatch' },
+        { actorName: u.fullName, actorRole: u.role },
+      );
       throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
+    }
+    // Fail-closed: mandatory audit row BEFORE the credential change.
+    // If the audit store is unavailable the password does not change.
+    // No password (old or new) ever enters the row.
+    try {
+      await this.recordAuthAudit(
+        'user.password_changed',
+        userId,
+        { outcome: 'started', scope: 'all-other-sessions' },
+        { mandatory: true, actorName: u.fullName, actorRole: u.role },
+      );
+    } catch (e) {
+      // Correct current password, audit store down: do not burn the
+      // attempt budget for an infrastructure failure.
+      await this.releaseLoginAttempt(key);
+      throw e;
     }
     u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     u.mustChangePassword = false;
@@ -2699,6 +2851,12 @@ export class AuthService {
       sessionClient = created.client;
       refreshExpiresAt = created.expiresAt;
     }
+    await this.recordAuthAudit(
+      'user.password_changed',
+      userId,
+      { outcome: 'succeeded', scope: 'all-other-sessions', sessionId },
+      { actorName: u.fullName, actorRole: u.role },
+    );
     return {
       changed: true,
       sessionId,
@@ -2722,17 +2880,38 @@ export class AuthService {
     // central-revoke for internal/unit callers.)
     if (all && sid) await this.assertStepUp(userId, sid);
     if (all || !sid) {
-      await this.centralRevoke(userId, all ? 'logout-all' : 'logout');
+      const revokedCount = await this.centralRevoke(
+        userId,
+        all ? 'logout-all' : 'logout',
+      );
+      // Repeat logout-all with nothing left to revoke: no duplicate
+      // audit row (-1 = no session registry wired, still record).
+      if (revokedCount !== 0) {
+        await this.recordAuthAudit('user.logout', userId, {
+          outcome: 'succeeded',
+          scope: 'all',
+          revokedSessions: revokedCount > 0 ? revokedCount : null,
+        });
+      }
       return { loggedOut: true, scope: 'all' as const };
     }
+    let transitioned = !this.sessions;
     if (this.sessions) {
-      await this.sessions.update(
+      const upd = await this.sessions.update(
         { id: sid, userId, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'logout' },
       );
+      transitioned = (upd.affected ?? 0) === 1;
     }
     await this.stampLogoutNonces(userId, sid);
     this.closeRealtimeSession(userId, sid, 'logout');
+    if (transitioned) {
+      await this.recordAuthAudit('user.logout', userId, {
+        outcome: 'succeeded',
+        scope: 'device',
+        sessionId: sid,
+      });
+    }
     return { loggedOut: true, scope: 'device' as const };
   }
 
@@ -2793,6 +2972,12 @@ export class AuthService {
     if ((upd.affected ?? 0) === 1) {
       await this.stampLogoutNonces(sess.userId, sess.id);
       this.closeRealtimeSession(sess.userId, sess.id, 'logout');
+      await this.recordAuthAudit('user.logout', sess.userId, {
+        outcome: 'succeeded',
+        scope: 'device',
+        sessionId: sess.id,
+        via: 'offline-device',
+      });
     }
     return { loggedOut: true, revoked: (upd.affected ?? 0) === 1 };
   }
@@ -2867,6 +3052,12 @@ export class AuthService {
           await this.stampLogoutNonces(userId, row.sessionId);
           this.closeRealtimeSession(userId, row.sessionId, 'logout');
         }
+        await this.recordAuthAudit('user.logout', userId, {
+          outcome: 'succeeded',
+          scope: 'device',
+          sessionId: row.sessionId ?? null,
+          via: 'offline-pending',
+        });
         return { loggedOut: true };
       }
       // Row absent: pre-registry token, fall through to the slot.
@@ -2900,6 +3091,11 @@ export class AuthService {
           await this.revokeSessions(userId, 'logout-pending-legacy');
           await this.stampLogoutNonces(userId);
           this.closeRealtime(userId, 'logout');
+          await this.recordAuthAudit('user.logout', userId, {
+            outcome: 'succeeded',
+            scope: 'all',
+            via: 'offline-pending-legacy',
+          });
         } catch (e) {
           console.error(
             '[logout-nonce] legacy pending revoke of sessions failed:',
@@ -3493,12 +3689,11 @@ export class AuthController {
     @Body() body: { exceptCurrent?: boolean },
   ) {
     await this.svc.assertStepUp(u.id, u.sid ?? null);
-    if (body?.exceptCurrent) {
-      await this.svc.revokeSessions(u.id, 'user-revoke-all', u.sid ?? null);
-      return { revoked: true, scope: 'others' as const };
-    }
-    await this.svc.centralRevoke(u.id, 'user-revoke-all');
-    return { revoked: true, scope: 'all' as const };
+    return this.svc.revokeOwnSessions(
+      u.id,
+      !!body?.exceptCurrent,
+      u.sid ?? null,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
