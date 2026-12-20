@@ -195,6 +195,10 @@ describe('CUS-014 forgot/reset password', () => {
       reserveOtpAttempt: jest.Mock<Promise<undefined>, never[]>;
       clearInboxRecencyGate: jest.Mock<Promise<undefined>, never[]>;
       centralRevoke: jest.Mock<Promise<undefined>, never[]>;
+      audit: {
+        create: (x: Record<string, unknown>) => Record<string, unknown>;
+        save: (x: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
     };
     const svc = Object.create(AuthService.prototype) as AuthInternals;
     svc.users = {
@@ -210,6 +214,10 @@ describe('CUS-014 forgot/reset password', () => {
     svc.reserveOtpAttempt = jest.fn(() => Promise.resolve(undefined));
     svc.clearInboxRecencyGate = jest.fn(() => Promise.resolve(undefined));
     svc.centralRevoke = jest.fn(() => Promise.resolve(undefined));
+    svc.audit = {
+      create: (x) => x,
+      save: (x) => Promise.resolve(x),
+    };
     type AuthSvcView = {
       forgotPassword: (email: string) => Promise<unknown>;
       resetPassword: (
