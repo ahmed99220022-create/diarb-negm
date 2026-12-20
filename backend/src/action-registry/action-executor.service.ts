@@ -127,46 +127,68 @@ export class ActionExecutorService {
    *  alone never open an action. Owner-only means the Platform Owner
    *  identity (role=admin AND owner email), exactly as the control
    *  servers page; a granted employee or another admin is refused. */
-  async assertActor(def: ActionDef, user: AuthedUser): Promise<User> {
+  async assertActor(
+    def: ActionDef,
+    user: AuthedUser,
+    mode: 'execute' | 'preview' | 'catalog' = 'execute',
+  ): Promise<{ db: User; actorKind: 'owner' | 'preparer' | 'executor' }> {
     const db = user?.id
       ? await this.users.findOne({ where: { id: user.id } })
       : null;
     if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
-    // Runtime floors, repeated here so a definition that somehow
-    // bypassed validateActionDef (cast, future actor type, hand-built
-    // registry) still fails closed instead of falling through to the
-    // permission branch: unknown actors authorise nobody, high is
-    // never any-admin, destructive is owner-only, full stop.
     if (
       def.actor !== 'owner-only' &&
       def.actor !== 'permission' &&
       def.actor !== 'any-admin'
     )
       throw new ForbiddenException('نوع منفذ الفعل ده مش معروف — اتوقف');
-    if (riskAtLeast(def.risk, 'high') && def.actor === 'any-admin')
-      throw new ForbiddenException('الفعل ده مش متاح لأي إدارة وخلاص');
-    if (def.risk === 'destructive' && def.actor !== 'owner-only')
-      throw new ForbiddenException('الفعل ده لمالك المنصة بس');
+    const isOwner =
+      db.role === 'admin' &&
+      (db.email ?? '').trim().toLowerCase() === platformOwnerEmail();
+    // INVARIANT (Hassan verdict 2026-12-20), repeated at runtime so a
+    // definition that bypassed validateActionDef (cast, hand-built
+    // registry, future actor) still cannot widen execution: high and
+    // destructive EXECUTE is owner-only. A permission — declared as
+    // preparePermission, or smuggled in as a permission actor — only
+    // ever authorises PREPARATION (preview/catalog), never execution.
+    // The wildcard '*' is not an explicit prepare grant either: any
+    // other admin account must not prepare by default.
+    if (riskAtLeast(def.risk, 'high')) {
+      if (isOwner) return { db, actorKind: 'owner' };
+      const prepareCode =
+        def.preparePermission ??
+        (def.actor === 'permission' ? def.permission : undefined);
+      let preparer = false;
+      if (prepareCode?.trim()) {
+        const eff = await effectivePermissions(this.ds, user, db);
+        preparer = eff.permissions.includes(prepareCode);
+      }
+      if (mode !== 'execute' && preparer) return { db, actorKind: 'preparer' };
+      throw new ForbiddenException(
+        preparer
+          ? 'صلاحيتك تحضير ومعاينة بس — تنفيذ الفعل ده لمالك المنصة بس'
+          : 'الفعل ده لمالك المنصة بس',
+      );
+    }
     if (def.actor === 'owner-only') {
-      if (
-        db.role !== 'admin' ||
-        (db.email ?? '').trim().toLowerCase() !== platformOwnerEmail()
-      )
-        throw new ForbiddenException('الفعل ده لمالك المنصة بس');
-    } else if (def.actor === 'any-admin') {
+      if (!isOwner) throw new ForbiddenException('الفعل ده لمالك المنصة بس');
+      return { db, actorKind: 'owner' };
+    }
+    if (def.actor === 'any-admin') {
       if (db.role !== 'admin')
         throw new ForbiddenException('الفعل ده للإدارة بس');
-    } else if (def.actor === 'permission') {
-      if (!def.permission?.trim())
-        throw new ForbiddenException('صلاحية الفعل ده مش متعرفة — اتوقف');
-      const eff = await effectivePermissions(this.ds, user);
-      if (
-        !eff.permissions.includes('*') &&
-        !eff.permissions.includes(def.permission)
-      )
-        throw new ForbiddenException('معندكش صلاحية الفعل ده');
+      return { db, actorKind: 'executor' };
     }
-    return db;
+    // permission actor, below high only (invariant above took high+)
+    if (!def.permission?.trim())
+      throw new ForbiddenException('صلاحية الفعل ده مش متعرفة — اتوقف');
+    const eff = await effectivePermissions(this.ds, user, db);
+    if (
+      !eff.permissions.includes('*') &&
+      !eff.permissions.includes(def.permission)
+    )
+      throw new ForbiddenException('معندكش صلاحية الفعل ده');
+    return { db, actorKind: 'executor' };
   }
 
   private async log(
@@ -206,6 +228,7 @@ export class ActionExecutorService {
       await this.log({ id: user?.id, name: db?.fullName }, def, 'refused', {
         phase,
         risk: def.risk,
+        ownerOnlyInvariant: riskAtLeast(def.risk, 'high'),
         input: redactForAudit(input, def.audit.redact),
         reason:
           err instanceof Error
@@ -282,8 +305,8 @@ export class ActionExecutorService {
     const visible: ReturnType<typeof publicActionDef>[] = [];
     for (const def of this.registry.list()) {
       try {
-        await this.assertActor(def, user);
-        visible.push(publicActionDef(def));
+        const { actorKind } = await this.assertActor(def, user, 'catalog');
+        visible.push(publicActionDef(def, actorKind !== 'preparer'));
       } catch {
         /* not eligible — the action is not even listed */
       }
@@ -299,7 +322,11 @@ export class ActionExecutorService {
     const def = this.defOr404(actionId);
     let input: Record<string, unknown> = {};
     try {
-      const actor = await this.assertActor(def, user);
+      const { db: actor, actorKind } = await this.assertActor(
+        def,
+        user,
+        'preview',
+      );
       if (!def.preview) throw new BadRequestException('الفعل ده مالوش معاينة');
       input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
@@ -313,12 +340,15 @@ export class ActionExecutorService {
       const hash = previewHash(def.id, input, state);
       await this.log({ id: actor.id, name: actor.fullName }, def, 'preview', {
         risk: def.risk,
+        actorKind,
+        preparePermission: def.preparePermission ?? null,
         input: redactForAudit(input, def.audit.redact),
         previewHash: hash,
       });
       return {
         actionId: def.id,
         risk: def.risk,
+        canExecute: actorKind !== 'preparer',
         confirmPhrases: def.confirmPhrases ?? [],
         preview: redactForAudit(data, def.audit.redact),
         previewHash: hash,
@@ -363,7 +393,7 @@ export class ActionExecutorService {
             `خانة غير مسموحة في طلب التنفيذ «${key}»`,
           );
       }
-      const actor = await this.assertActor(def, user);
+      const { db: actor, actorKind } = await this.assertActor(def, user);
       const input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
 
@@ -463,6 +493,7 @@ export class ActionExecutorService {
       if (riskAtLeast(def.risk, 'medium')) {
         await this.log({ id: actor.id, name: actor.fullName }, def, 'started', {
           risk: def.risk,
+          actorKind,
           input: redactForAudit(input, def.audit.redact),
           previewHash:
             typeof envelope?.previewHash === 'string'
@@ -480,6 +511,7 @@ export class ActionExecutorService {
 
       await this.log({ id: actor.id, name: actor.fullName }, def, 'executed', {
         risk: def.risk,
+        actorKind,
         input: redactForAudit(input, def.audit.redact),
         durationMs: Date.now() - started,
         ip: meta.ip ?? null,

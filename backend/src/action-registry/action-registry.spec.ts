@@ -139,23 +139,29 @@ describe('action registry: definition contract', () => {
       preview: true,
       confirmPhrases: ['x'],
     };
-    // any-admin would hand a high action to every current/future
-    // admin account by default — owner-only or explicit permission.
-    expect(() =>
-      validateActionDef(baseDef({ ...high, actor: 'any-admin' })),
-    ).toThrow(/any-admin/);
-    expect(() =>
-      validateActionDef(
-        baseDef({ ...high, actor: 'permission', permission: 'admin.backup' }),
-      ),
-    ).not.toThrow();
-    // wildcard / bare permission codes silently widen the actor set
-    for (const permission of ['*', 'admin', 'Admin.Backup', ''])
+    // INVARIANT (Hassan 2026-12-20): high execution is owner-only.
+    // any-admin AND permission actors are both unregistrable for
+    // high — a permission may only prepare (preview).
+    for (const actor of ['any-admin', 'permission'] as const)
       expect(() =>
         validateActionDef(
-          baseDef({ ...high, actor: 'permission', permission }),
+          baseDef({ ...high, actor, permission: 'admin.backup' }),
         ),
-      ).toThrow(/permission/);
+      ).toThrow(/owner-only; permission is preparation only/);
+    expect(() =>
+      validateActionDef(
+        baseDef({ ...high, preparePermission: 'admin.config' }),
+      ),
+    ).not.toThrow();
+    // wildcard / bare prepare codes silently widen who may prepare
+    for (const preparePermission of ['*', 'admin', 'Admin.Config', ''])
+      expect(() =>
+        validateActionDef(baseDef({ ...high, preparePermission })),
+      ).toThrow(/preparePermission/);
+    // preparePermission below high is meaningless — refuse it
+    expect(() =>
+      validateActionDef(baseDef({ preparePermission: 'admin.config' })),
+    ).toThrow(/preparePermission/);
     // a future actor type is unknown until the executor learns it —
     // at every risk, and it never defaults to the permission branch
     for (const actor of ['assistant', 'system', 'vendor', 'owner'])
@@ -212,6 +218,7 @@ function makeExecutor(
     slowStatus?: boolean;
     slowActivate?: boolean;
     platformLock?: boolean | 'error';
+    granted?: string[];
   } = {},
 ) {
   const users: Record<string, Record<string, unknown>> = {
@@ -226,6 +233,7 @@ function makeExecutor(
       role: 'employee',
       email: 'emp@example.com',
       fullName: 'Employee',
+      ...(opts.granted ? { customRoleId: 'preparer-role' } : {}),
     },
     [OTHER_ADMIN_ID]: {
       id: OTHER_ADMIN_ID,
@@ -270,9 +278,20 @@ function makeExecutor(
           userRole: 'admin',
         },
       ]),
-    getRepository: () => ({
-      findOne: () => Promise.resolve(null),
+    getRepository: (entity: { name?: string }) => ({
+      findOne: ({ where }: { where: Record<string, string> }) => {
+        if (entity?.name === 'User')
+          return Promise.resolve(users[where.id] ?? null);
+        if (entity?.name === 'RoleEntity' && where.id && opts.granted)
+          return Promise.resolve({
+            id: where.id,
+            name: 'preparer',
+            permissions: opts.granted,
+          });
+        return Promise.resolve(null);
+      },
       find: () => Promise.resolve([]),
+      count: () => Promise.resolve(0),
     }),
   };
   const auditRepo = {
@@ -601,9 +620,128 @@ describe('action executor: unified path + server-side negatives', () => {
           confirmText: 'x',
           previewHash: previewHash('test.future', {}, {}),
         }),
-      ).rejects.toThrow(/مش معروف|مش متاح/);
+      ).rejects.toThrow(/مش معروف|مالك المنصة/);
       expect(ran).toBe(false);
     }
+  });
+
+  it('permission prepares high but never executes it (owner-only invariant)', async () => {
+    const w = makeExecutor({ granted: ['admin.config', 'admin.backup'] });
+    // preparer may preview high + destructive, marked canExecute=false
+    const pv = await w.executor.preview(w.employee, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    expect(pv.canExecute).toBe(false);
+    const rp = await w.executor.preview(w.employee, 'backup.restore', {
+      input: { backupId: BACKUP_ID },
+    });
+    expect(rp.canExecute).toBe(false);
+    const previewAudit = w.auditRows.filter((r) =>
+      r.action.endsWith('.preview'),
+    );
+    expect(previewAudit).toHaveLength(2);
+    expect(previewAudit.every((r) => r.details.actorKind === 'preparer')).toBe(
+      true,
+    );
+    // catalog shows them prepare-only, nothing else
+    const cat = await w.executor.catalog(w.employee);
+    expect(cat.actions.map((a) => a.id).sort()).toEqual([
+      'backup.restore',
+      'provider.activate',
+      'provider.rollback',
+    ]);
+    expect(cat.actions.every((a) => a.canExecute === false)).toBe(true);
+    // execution refused even with fresh hash + correct phrase, audited
+    await expect(
+      w.executor.execute(w.employee, 'provider.activate', {
+        input: { serviceId: 'backend' },
+        confirmText: 'تفعيل',
+        previewHash: pv.previewHash,
+      }),
+    ).rejects.toThrow(/تحضير ومعاينة بس/);
+    await expect(
+      w.executor.execute(w.employee, 'backup.restore', {
+        input: { backupId: BACKUP_ID },
+        confirmText: 'استعادة',
+        previewHash: rp.previewHash,
+      }),
+    ).rejects.toThrow(/تحضير ومعاينة بس/);
+    expect(w.calls).toEqual([]);
+    const refused = w.auditRows.filter((r) => r.action.endsWith('.refused'));
+    expect(refused).toHaveLength(2);
+    expect(refused.every((r) => r.details.ownerOnlyInvariant === true)).toBe(
+      true,
+    );
+    // the owner can still execute from the preparer's preview hash
+    await w.executor.execute(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+      confirmText: 'تفعيل',
+      previewHash: pv.previewHash,
+    });
+    expect(w.calls).toEqual(['activate']);
+  });
+
+  it('wildcard admin and ungranted employee cannot even prepare high', async () => {
+    const w = makeExecutor();
+    // other admin holds '*' — not an explicit prepare grant
+    await expect(
+      w.executor.preview(w.otherAdmin, 'provider.activate', {
+        input: { serviceId: 'backend' },
+      }),
+    ).rejects.toThrow(/مالك المنصة/);
+    await expect(
+      w.executor.preview(w.employee, 'provider.activate', {
+        input: { serviceId: 'backend' },
+      }),
+    ).rejects.toThrow(/مالك المنصة/);
+    expect(w.calls).toEqual([]);
+    expect(
+      w.auditRows.filter((r) => r.action.endsWith('.refused')),
+    ).toHaveLength(2);
+  });
+
+  it('smuggled high permission-actor def still executes owner-only', async () => {
+    const w = makeExecutor({ granted: ['admin.config'] });
+    const def = baseDef({
+      id: 'test.smuggled',
+      risk: 'high',
+      actor: 'permission',
+      permission: 'admin.config',
+      confirm: 'typed-phrase+preview',
+      preview: true,
+      confirmPhrases: ['x'],
+    });
+    w.executor.registry = {
+      get: (id: string) => (id === def.id ? def : undefined),
+      list: () => [def],
+    } as never;
+    let ran = 0;
+    w.executor.registerHandler('test.smuggled', {
+      preview: () => Promise.resolve({ data: {}, state: {} }),
+      previewState: () => Promise.resolve({}),
+      execute: () => {
+        ran++;
+        return Promise.resolve({});
+      },
+    });
+    const pv = await w.executor.preview(w.employee, 'test.smuggled', {
+      input: {},
+    });
+    expect(pv.canExecute).toBe(false);
+    await expect(
+      w.executor.execute(w.employee, 'test.smuggled', {
+        input: {},
+        confirmText: 'x',
+        previewHash: pv.previewHash,
+      }),
+    ).rejects.toThrow(/تحضير ومعاينة بس/);
+    expect(ran).toBe(0);
+    await w.executor.execute(w.owner, 'test.smuggled', {
+      input: {},
+      confirmText: 'x',
+      previewHash: pv.previewHash,
+    });
+    expect(ran).toBe(1);
   });
 
   it('concurrent executes with the same previewHash run the handler once', async () => {

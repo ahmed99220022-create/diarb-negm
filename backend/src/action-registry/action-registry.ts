@@ -48,6 +48,10 @@ export interface ActionDef {
   risk: ActionRisk;
   actor: ActionActor;
   permission?: string;
+  /** High/destructive only: explicit permission whose holder may
+   *  PREPARE (preview) the action. It never authorises execution —
+   *  execution is owner-only invariant (Hassan verdict 2026-12-20). */
+  preparePermission?: string;
   stepUp: boolean;
   confirm: ActionConfirm;
   /** Accepted typed phrases (Arabic + English) when confirm needs one. */
@@ -117,11 +121,26 @@ export function validateActionDef(def: ActionDef): void {
     problems.push(
       `${def.id}: permission code only allowed for permission actor`,
     );
-  // High actions are never open to every admin account by default:
-  // owner-only, or an explicit permission Ahmed grants/revokes.
-  // (Destructive is stricter still — owner-only, checked below.)
-  if (riskAtLeast(def.risk, 'high') && def.actor === 'any-admin')
-    problems.push(`${def.id}: ${def.risk} actions cannot use any-admin actor`);
+  // INVARIANT (Hassan verdict 2026-12-20): high AND destructive
+  // execution is owner-only, full stop. A permission may only
+  // authorise PREPARATION (preview) via preparePermission — never
+  // execution, never via any-admin, never via a granted code.
+  if (riskAtLeast(def.risk, 'high') && def.actor !== 'owner-only')
+    problems.push(
+      `${def.id}: ${def.risk} actions are owner-only; permission is preparation only`,
+    );
+  if (def.preparePermission !== undefined) {
+    if (!riskAtLeast(def.risk, 'high'))
+      problems.push(
+        `${def.id}: preparePermission is only for high/destructive actions`,
+      );
+    if (!/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/.test(def.preparePermission))
+      problems.push(
+        `${def.id}: preparePermission needs a specific dotted permission code`,
+      );
+    if (!def.preview)
+      problems.push(`${def.id}: preparePermission requires preview`);
+  }
 
   // Risk floors — precautions can be raised, never lowered.
   if (def.risk === 'read') {
@@ -367,6 +386,7 @@ export const ACTION_DEFS: ActionDef[] = [
     domain: 'providers',
     risk: 'high',
     actor: 'owner-only',
+    preparePermission: 'admin.config',
     stepUp: true,
     confirm: 'typed-phrase+preview',
     confirmPhrases: ['رجوع', 'ROLLBACK'],
@@ -390,6 +410,7 @@ export const ACTION_DEFS: ActionDef[] = [
     domain: 'providers',
     risk: 'high',
     actor: 'owner-only',
+    preparePermission: 'admin.config',
     stepUp: true,
     confirm: 'typed-phrase+preview',
     confirmPhrases: ['تفعيل', 'ACTIVATE'],
@@ -413,6 +434,7 @@ export const ACTION_DEFS: ActionDef[] = [
     domain: 'data',
     risk: 'destructive',
     actor: 'owner-only',
+    preparePermission: 'admin.backup',
     stepUp: true,
     confirm: 'typed-phrase+preview',
     confirmPhrases: ['استعادة', 'RESTORE'],
@@ -443,7 +465,7 @@ export const ACTION_DEFS: ActionDef[] = [
 export const actionRegistry = new ActionRegistry(ACTION_DEFS);
 
 /** Public catalog shape — no handler internals, no secrets. */
-export function publicActionDef(def: ActionDef) {
+export function publicActionDef(def: ActionDef, canExecute = true) {
   return {
     id: def.id,
     titleAr: def.titleAr,
@@ -451,6 +473,8 @@ export function publicActionDef(def: ActionDef) {
     domain: def.domain,
     risk: def.risk,
     actor: def.actor,
+    canExecute,
+    prepareOnly: !canExecute,
     stepUp: def.stepUp,
     confirm: def.confirm,
     confirmPhrases: def.confirmPhrases ?? [],
