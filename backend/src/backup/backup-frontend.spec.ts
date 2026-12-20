@@ -107,6 +107,10 @@ describe('platform backup — frontend pins', () => {
     // قبل التفاصيل المطوية، وزر بصياغة عربية موحدة.
     expect(HTML).toContain('حالة التحقق: ناجح');
     expect(HTML).toContain('حالة التحقق: فاشل');
+    // أسباب الرفض الخام من الخادم تظهر للمالك، مش حكم عام بس.
+    expect(HTML).toContain('restore-problems');
+    expect(HTML).toContain('pv.problems.map');
+    expect(HTML).toContain('أسباب الرفض:');
     expect(HTML).toContain('استعادة النسخة الاحتياطية الآن');
     expect(HTML).not.toContain("msT('استعادة النسخة الاحتياطية دي دلوقتي'");
     const summaryAt = HTML.indexOf('restore-summary" style');

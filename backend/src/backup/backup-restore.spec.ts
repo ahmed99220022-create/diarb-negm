@@ -139,7 +139,14 @@ describe('owner restore pure guards', () => {
       doc.manifest.tables.map((t) => [t.name, t.columns]),
     );
     current.set('platform_backups', [{ name: 'id', type: 'uuid' }]);
+    // Archive created after this backup must not lock its restore.
+    current.set('audit_log_backup_20261220_premigration', [
+      { name: 'id', type: 'uuid' },
+    ]);
     expect(restoreCompatibilityProblems(doc, current)).toEqual([]);
+    expect(RESTORE_PRESERVE_TABLES).toContain(
+      'audit_log_backup_20261220_premigration',
+    );
 
     const drifted = new Map(current);
     drifted.set('orders', [

@@ -55,6 +55,9 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'platform_backup_chunks',
   'audit_log',
   'audit_chain_head',
+  // Pre-migration audit archive (2026-12-20): created after older
+  // backups, never replaced or cleared by a restore.
+  'audit_log_backup_20261220_premigration',
   'schema_migrations',
   'auth_sessions',
   'auth_refresh_tokens',

@@ -215,6 +215,9 @@ const BATCH_ROWS = 1000;
 const EXCLUDED_TABLES = [
   'platform_backups',
   'platform_backup_chunks',
+  // Pre-migration audit archive: operational copy, not app data;
+  // excluding it keeps older backups restorable (preserved on restore).
+  'audit_log_backup_20261220_premigration',
   // Idempotency claims/results are runtime state, not business data:
   // backing them up would resurrect stale replays after a restore.
   'action_idempotency_records',
