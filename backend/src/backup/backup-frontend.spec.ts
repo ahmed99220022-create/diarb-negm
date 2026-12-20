@@ -86,6 +86,11 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('restore-external');
     expect(HTML).toContain('الصور والإيصالات مش جوه النسخة الاحتياطية');
     expect(HTML).toContain('externalMediaRefs');
+    // غياب الجرد = غير معروف لا صفر (gap external_media).
+    expect(HTML).toContain('pv.externalMedia.known');
+    expect(HTML).toContain('غير معروف — النسخة دي مفيهاش جرد ملفات خارجية');
+    expect(HTML).toContain('does not mean zero');
+    expect(HTML).toContain('extReconcile');
     // زر التنفيذ كبير وواضح، وخانات بعرض كامل وحجم خط 16 للموبايل.
     expect(HTML).toContain('restore-execute');
     expect(HTML).toContain(
