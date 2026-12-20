@@ -11704,7 +11704,9 @@ function ownerRestoreCard(){
     /* ملخص فوري أول حاجة (حسن): الحكم والتاريخ والسجلات في سطرين،
        وتحذير الملفات الخارجية في صندوق مستقل واضح، وباقي التفاصيل
        والتحذيرات مطوية تحت «التفاصيل». */
-    var extRefs = Number(pv.externalMediaRefs || 0);
+    var extKnown = pv.externalMedia ? pv.externalMedia.known !== false : (pv.externalMediaRefs !== null && pv.externalMediaRefs !== undefined);
+    var extRefs = extKnown ? Number(pv.externalMediaRefs || 0) : null;
+    var extReconcile = pv.externalMedia && pv.externalMedia.reconcile ? pv.externalMedia.reconcile.status : null;
     var envLabel = pv.targetEnvironment === 'production'
       ? msT('الإنتاج','Production')
       : (pv.targetEnvironment === 'test' ? msT('الاختبار','Test') : msT('المحلية','Local'));
@@ -11739,9 +11741,16 @@ function ownerRestoreCard(){
       + '</span></div>';
     h += '<div class="notice notice-red restore-external"><span><b>'
       + msT('⚠ الصور والإيصالات مش جوه النسخة الاحتياطية','⚠ Photos and receipts are not inside the backup') + '</b>'
-      + (extRefs > 0
-          ? '<br />' + msT('عدد الملفات المرتبطة في التخزين الخارجي: ','Linked files in external storage: ') + extRefs
-          : '<br />' + msT('مفيش ملفات خارجية مرتبطة بالنسخة دي.','No external files are linked to this backup.'))
+      + (!extKnown
+          ? '<br />' + msT('عدد الملفات المرتبطة في التخزين الخارجي: غير معروف — النسخة دي مفيهاش جرد ملفات خارجية، وده مش معناه صفر. اتأكد من التخزين الخارجي بنفسك قبل الاستعادة.','Linked files in external storage: unknown — this backup has no external-media inventory, which does not mean zero. Verify external storage yourself before restoring.')
+          : extRefs > 0
+            ? '<br />' + msT('عدد الملفات المرتبطة في التخزين الخارجي: ','Linked files in external storage: ') + extRefs
+            : '<br />' + msT('مفيش ملفات خارجية مرتبطة بالنسخة دي.','No external files are linked to this backup.'))
+      + (extReconcile === 'mismatch'
+          ? '<br />' + msT('⚠ جرد الملفات الخارجية مش مطابق لصفوف النسخة — العدد غير مؤكد.','⚠ The external-media inventory does not match the backup rows — the count is unconfirmed.')
+          : extReconcile === 'match'
+            ? '<br />' + msT('جرد الملفات الخارجية مطابق لصفوف النسخة.','The external-media inventory matches the backup rows.')
+            : '')
       + '<ul>'
       + '<li>' + msT('الملفات الخارجية نفسها مش مشمولة في النسخة الاحتياطية؛ روابطها بس اللي في قاعدة البيانات.','External files themselves are not included in the backup; only their links are in the database.') + '</li>'
       + '<li>' + msT('اللي اتمسح من التخزين بعد النسخة مش هيرجع، ورابطه هيفضل مكسور.','Anything deleted from storage after the backup will not return; its link stays broken.') + '</li>'
