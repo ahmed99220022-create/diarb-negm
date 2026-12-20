@@ -175,8 +175,8 @@ describe('migration chain completeness', () => {
     const runAllUnique = [...new Set(runAll)];
     expect([...runAllUnique].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAllUnique);
-    expect(runAll.length).toBe(75); // 74 unique + dual-listed platform-backup.sql
-    expect(verify.length).toBe(74); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17) +rc-f1-settlement-recalc (2026-12-18)
+    expect(runAll.length).toBe(76); // 75 unique + dual-listed platform-backup.sql
+    expect(verify.length).toBe(75); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17) +rc-f1-settlement-recalc (2026-12-18) +audit-hash-chain (2026-12-19)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

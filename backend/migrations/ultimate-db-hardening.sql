@@ -256,7 +256,13 @@ BEGIN
       -- points-ledger.sql + entity @Check, so no CK_dbh row.
       -- (amountDueNow/balanceDue/extrasTotal CK rows are above,
       -- beside the other orders money checks; merge dedupe.)
-      ('auth_lockout_counters', 'windowMs', '"windowMs" > 0', 'CK_dbh_auth_lockout_counters_windowMs')
+      ('auth_lockout_counters', 'windowMs', '"windowMs" > 0', 'CK_dbh_auth_lockout_counters_windowMs'),
+      -- Audit hash chain (2026-12-19): trigger-assigned seq is
+      -- always positive; legacy pre-chain rows keep seq NULL
+      -- (CHECK passes on NULL). Column arrives with
+      -- audit-hash-chain.sql, so this row is column-guarded and
+      -- lands on the next convergent run if seq is not there yet.
+      ('audit_log', 'seq', '"seq" > 0', 'CK_dbh_audit_log_seq')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL

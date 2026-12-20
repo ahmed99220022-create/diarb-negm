@@ -16,6 +16,7 @@ import {
 } from './backup-restore';
 import type { DataSource } from 'typeorm';
 import type { BackupService } from './backup.service';
+import { AuditUnavailableError } from '../audit-sensitive';
 
 const OWNER_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -91,6 +92,7 @@ describe('owner restore pure guards', () => {
         'platform_backups',
         'platform_backup_chunks',
         'audit_log',
+        'audit_chain_head',
         'schema_migrations',
         'auth_sessions',
         'auth_refresh_tokens',
@@ -229,5 +231,133 @@ describe('owner restore pure guards', () => {
       owner.assertOwner({ id: OWNER_ID } as never),
     ).resolves.toMatchObject({ id: OWNER_ID, role: 'owner' });
     expect(denied.length).toBe(2);
+  });
+});
+
+describe('owner restore execute: mandatory audit binding (Hassan)', () => {
+  const SECRET = 'super-secret-value-123';
+  function harness(opts: {
+    dbUser?: Record<string, unknown> | null;
+    auditFails?: boolean;
+    safetyFails?: boolean;
+  }) {
+    const auditWrites: string[] = [];
+    const createManual = jest.fn(() =>
+      opts.safetyFails
+        ? Promise.reject(new Error(`boom ${SECRET}`))
+        : Promise.resolve({ id: 'safety-1' }),
+    );
+    const backups = {
+      auditAccessDenied: jest.fn(() => Promise.resolve()),
+      createManual,
+    } as unknown as BackupService;
+    const ds = {
+      query: (sql: string, params?: unknown[]) => {
+        if (sql.includes('INSERT INTO audit_log')) {
+          if (opts.auditFails)
+            return Promise.reject(new Error('audit table gone'));
+          auditWrites.push(JSON.stringify(params));
+          return Promise.resolve([]);
+        }
+        if (sql.includes('FROM users'))
+          return Promise.resolve(opts.dbUser ? [opts.dbUser] : []);
+        if (sql.includes('platform_backups')) return Promise.resolve([]);
+        return Promise.resolve([]);
+      },
+    } as unknown as DataSource;
+    const svc = new OwnerRestoreService(ds, backups);
+    const doc = makeDoc();
+    (svc as unknown as Record<string, unknown>).loadVerifiedDoc = () =>
+      Promise.resolve({
+        row: { id: 'bk-1', kind: 'manual', sha256: 'a'.repeat(64) },
+        doc,
+      });
+    (svc as unknown as Record<string, unknown>).currentSchema = () =>
+      Promise.resolve(
+        new Map([
+          ...doc.manifest.tables.map((t) => [t.name, t.columns] as const),
+          ['platform_backups', [{ name: 'id', type: 'uuid' }]],
+        ]),
+      );
+    (svc as unknown as Record<string, unknown>).restoreInTransaction = () =>
+      Promise.resolve({ tablesRestored: 2, rowsRestored: 3 });
+    return { svc, auditWrites, createManual };
+  }
+  const owner = {
+    id: OWNER_ID,
+    role: 'admin',
+    email: 'ahmed99220022@gmail.com',
+    fullName: 'Ahmed',
+  };
+  const body = {
+    confirmText: 'استعادة',
+    expectedSha256: 'a'.repeat(64),
+    password: SECRET,
+  } as never;
+
+  it('audit failure prevents any write: no safety backup, no restore', async () => {
+    const { svc, createManual } = harness({
+      dbUser: owner,
+      auditFails: true,
+    });
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'bk-1', body),
+    ).rejects.toBeInstanceOf(AuditUnavailableError);
+    expect(createManual).not.toHaveBeenCalled();
+  });
+
+  it('rejected attempt (non-owner) is audited started+rejected, no write', async () => {
+    const { svc, auditWrites, createManual } = harness({
+      dbUser: { ...owner, email: 'other@example.com' },
+    });
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'bk-1', body),
+    ).rejects.toThrow('الاستعادة لمالك المنصة بس');
+    expect(createManual).not.toHaveBeenCalled();
+    expect(auditWrites[0]).toContain('backup.restore_execute');
+    expect(auditWrites[0]).toContain('started');
+    expect(auditWrites[1]).toContain('rejected');
+    expect(auditWrites.join(' ')).not.toContain(SECRET);
+  });
+
+  it('rejected confirm phrase is audited, no safety backup', async () => {
+    const { svc, auditWrites, createManual } = harness({ dbUser: owner });
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'bk-1', {
+        confirmText: 'غلط',
+      }),
+    ).rejects.toThrow('كلمة التأكيد');
+    expect(createManual).not.toHaveBeenCalled();
+    expect(auditWrites[1]).toContain('rejected');
+  });
+
+  it('failed safety backup is audited failed without leaking the raw error', async () => {
+    const { svc, auditWrites } = harness({
+      dbUser: owner,
+      safetyFails: true,
+    });
+    await expect(
+      svc.execute({ id: OWNER_ID } as never, 'bk-1', body),
+    ).rejects.toThrow('نسخة الأمان قبل الاستعادة فشلت');
+    expect(auditWrites[0]).toContain('started');
+    expect(auditWrites[1]).toContain('failed');
+    expect(auditWrites.join(' ')).not.toContain(SECRET);
+    expect(auditWrites.join(' ')).not.toContain('boom');
+  });
+
+  it('successful restore is audited started+succeeded with safety id, no secrets', async () => {
+    const { svc, auditWrites, createManual } = harness({ dbUser: owner });
+    const result = await svc.execute({ id: OWNER_ID } as never, 'bk-1', body);
+    expect(result).toMatchObject({
+      restored: true,
+      safetyBackupId: 'safety-1',
+    });
+    expect(createManual).toHaveBeenCalledTimes(1);
+    expect(auditWrites).toHaveLength(2);
+    expect(auditWrites[0]).toContain('started');
+    expect(auditWrites[1]).toContain('succeeded');
+    expect(auditWrites[1]).toContain('safety-1');
+    expect(auditWrites.join(' ')).not.toContain(SECRET);
+    expect(auditWrites.join(' ')).not.toContain('استعادة\\"');
   });
 });

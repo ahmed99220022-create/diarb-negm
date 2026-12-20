@@ -145,6 +145,6 @@ describe('db constraints coverage', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
     expect(fkRows.length).toBe(32); // +card gateway (4) +RC-F1 settlement_lines
-    expect(ckRows.length).toBe(131); // +card gateway amounts (5) +RC-F1 commissionAmt/calcVersion (2)
+    expect(ckRows.length).toBe(132); // +card gateway amounts (5) +RC-F1 commissionAmt/calcVersion (2) +audit_log.seq (2026-12-19)
   });
 });

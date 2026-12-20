@@ -129,6 +129,10 @@ CONVERGENT=(
   # Audit append-only triggers: re-asserted every run (a dropped
   # trigger must not stay dropped because the file once applied).
   audit-append-only.sql
+  # Audit hash-chain trigger + columns: re-asserted every run for
+  # the same reason (a dropped chain trigger must not stay dropped;
+  # boot src/audit-hash-chain.ts enforces the same SQL).
+  audit-hash-chain.sql
   # Backup-storage tables: excluded from every backup, so a restored
   # DB has the registry row without the tables and the chain SKIP
   # above would leave production unable to boot (RLS gate: missing).
