@@ -20,6 +20,7 @@ import { platformOwnerEmail } from '../expansion-center/expansion-center.module'
 import { assertStepUpFor } from '../auth/session-revoke';
 import { effectivePermissions } from '../rbac';
 import { tryPlatformDestructiveLock } from '../single-flight';
+import { redactLogString } from '../observability';
 import {
   ActionDef,
   ActionRegistry,
@@ -261,12 +262,14 @@ export class ActionExecutorService {
     }
     this.refusalAuditFailures++;
     console.error(
-      JSON.stringify({
-        event: 'action_refusal_audit_failed',
-        actionId: def?.id ?? actionId ?? null,
-        phase,
-        reason: details.reason,
-      }),
+      redactLogString(
+        JSON.stringify({
+          event: 'action_refusal_audit_failed',
+          actionId: def?.id ?? actionId ?? null,
+          phase,
+          reason: details.reason,
+        }),
+      ),
     );
   }
 

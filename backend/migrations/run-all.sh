@@ -120,10 +120,11 @@ FILES=(
   gap-ops-f-escalation-stamps.sql
   gap-ops-g-pending-escalation.sql
   rc-f1-settlement-recalc.sql
+  # Durable action-registry idempotency table (own RLS in-file),
+  # before the deny-all sweep so the sweep covers it too.
+  action-idempotency.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
-  # Durable action-registry idempotency table (own RLS in-file).
-  action-idempotency.sql
 )
 
 CONVERGENT=(
