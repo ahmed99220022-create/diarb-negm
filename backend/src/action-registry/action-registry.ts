@@ -94,12 +94,34 @@ export function validateActionDef(def: ActionDef): void {
     problems.push(`${def.id}: inputSchema must be an object schema`);
   if (def.inputSchema && def.inputSchema.additionalProperties !== false)
     problems.push(`${def.id}: inputSchema must forbid additional properties`);
-  if (def.actor === 'permission' && !def.permission?.trim())
-    problems.push(`${def.id}: permission actor needs a permission code`);
+  // Actor is an allowlist, checked at runtime too: a future actor type
+  // (assistant/system/vendor/…) added to the union — or smuggled past
+  // the compiler with a cast — must fail registration until the
+  // executor explicitly learns how to authorise it. It must never
+  // fall through to some default branch.
+  const ACTORS: ActionActor[] = ['owner-only', 'permission', 'any-admin'];
+  if (!ACTORS.includes(def.actor))
+    problems.push(`${def.id}: unknown actor "${def.actor}"`);
+  if (def.actor === 'permission') {
+    // A specific, grantable code only: '*' or a bare segment would
+    // silently widen who may run the action.
+    if (
+      !def.permission ||
+      !/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/.test(def.permission)
+    )
+      problems.push(
+        `${def.id}: permission actor needs a specific dotted permission code`,
+      );
+  }
   if (def.actor !== 'permission' && def.permission)
     problems.push(
       `${def.id}: permission code only allowed for permission actor`,
     );
+  // High actions are never open to every admin account by default:
+  // owner-only, or an explicit permission Ahmed grants/revokes.
+  // (Destructive is stricter still — owner-only, checked below.)
+  if (riskAtLeast(def.risk, 'high') && def.actor === 'any-admin')
+    problems.push(`${def.id}: ${def.risk} actions cannot use any-admin actor`);
 
   // Risk floors — precautions can be raised, never lowered.
   if (def.risk === 'read') {

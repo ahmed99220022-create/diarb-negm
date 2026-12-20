@@ -132,6 +132,43 @@ describe('action registry: definition contract', () => {
     );
   });
 
+  it('future/unknown actor types and any-admin high cannot be registered', () => {
+    const high = {
+      risk: 'high' as const,
+      confirm: 'typed-phrase+preview' as const,
+      preview: true,
+      confirmPhrases: ['x'],
+    };
+    // any-admin would hand a high action to every current/future
+    // admin account by default — owner-only or explicit permission.
+    expect(() =>
+      validateActionDef(baseDef({ ...high, actor: 'any-admin' })),
+    ).toThrow(/any-admin/);
+    expect(() =>
+      validateActionDef(
+        baseDef({ ...high, actor: 'permission', permission: 'admin.backup' }),
+      ),
+    ).not.toThrow();
+    // wildcard / bare permission codes silently widen the actor set
+    for (const permission of ['*', 'admin', 'Admin.Backup', ''])
+      expect(() =>
+        validateActionDef(
+          baseDef({ ...high, actor: 'permission', permission }),
+        ),
+      ).toThrow(/permission/);
+    // a future actor type is unknown until the executor learns it —
+    // at every risk, and it never defaults to the permission branch
+    for (const actor of ['assistant', 'system', 'vendor', 'owner'])
+      expect(() =>
+        validateActionDef(
+          baseDef({ ...high, actor: actor as ActionDef['actor'] }),
+        ),
+      ).toThrow(/unknown actor/);
+    expect(() =>
+      validateActionDef(baseDef({ actor: 'assistant' as ActionDef['actor'] })),
+    ).toThrow(/unknown actor/);
+  });
+
   it('input validation is strict: unknown fields and bad shapes refuse', () => {
     const def = actionRegistry.get('provider.activate')!;
     expect(validateActionInput(def, { serviceId: 'backend' })).toEqual({
@@ -173,6 +210,8 @@ function makeExecutor(
     freshStepUp?: boolean;
     auditFails?: boolean;
     slowStatus?: boolean;
+    slowActivate?: boolean;
+    platformLock?: boolean | 'error';
   } = {},
 ) {
   const users: Record<string, Record<string, unknown>> = {
@@ -196,7 +235,26 @@ function makeExecutor(
     },
   };
   const auditRows: AuditRow[] = [];
+  const lockQueries: string[] = [];
   const ds = {
+    ...(opts.platformLock !== undefined
+      ? {
+          createQueryRunner: () => ({
+            connect: () => Promise.resolve(),
+            query: (sql: string) => {
+              lockQueries.push(sql);
+              if (opts.platformLock === 'error')
+                return Promise.reject(new Error('lock infra down'));
+              return Promise.resolve(
+                sql.includes('pg_try_advisory_lock')
+                  ? [{ locked: opts.platformLock }]
+                  : [{ unlocked: true }],
+              );
+            },
+            release: () => Promise.resolve(),
+          }),
+        }
+      : {}),
     query: () =>
       Promise.resolve([
         {
@@ -260,9 +318,13 @@ function makeExecutor(
         state: { version: draftVersion },
       }),
     previewState: () => Promise.resolve({ version: draftVersion }),
-    execute: () => {
+    execute: async () => {
       calls.push('activate');
-      return Promise.resolve({ services: [] });
+      if (opts.slowActivate) {
+        await new Promise((r) => setTimeout(r, 40));
+        draftVersion++; // winner changes the previewed state
+      }
+      return { services: [] };
     },
   });
   executor.registerHandler('provider.rollback', {
@@ -296,6 +358,7 @@ function makeExecutor(
     executor,
     auditRows,
     calls,
+    lockQueries,
     owner: as(OWNER_ID),
     employee: as(EMPLOYEE_ID),
     otherAdmin: as(OTHER_ADMIN_ID),
@@ -505,6 +568,130 @@ describe('action executor: unified path + server-side negatives', () => {
       }),
     ).rejects.toThrow();
     expect(w.calls).not.toContain('activate');
+  });
+
+  it('runtime actor floors fail closed even if a def bypassed validation', async () => {
+    // Hand-built registry (cast past validateActionDef): a future
+    // actor type and any-admin high must authorise nobody.
+    for (const actor of ['assistant', 'any-admin']) {
+      const w = makeExecutor();
+      const def = baseDef({
+        id: 'test.future',
+        risk: 'high',
+        actor: actor as ActionDef['actor'],
+        confirm: 'typed-phrase+preview',
+        preview: true,
+        confirmPhrases: ['x'],
+      });
+      w.executor.registry = {
+        get: (id: string) => (id === def.id ? def : undefined),
+        list: () => [def],
+      } as never;
+      let ran = false;
+      w.executor.registerHandler('test.future', {
+        previewState: () => Promise.resolve({}),
+        execute: () => {
+          ran = true;
+          return Promise.resolve({});
+        },
+      });
+      await expect(
+        w.executor.execute(w.otherAdmin, 'test.future', {
+          input: {},
+          confirmText: 'x',
+          previewHash: previewHash('test.future', {}, {}),
+        }),
+      ).rejects.toThrow(/مش معروف|مش متاح/);
+      expect(ran).toBe(false);
+    }
+  });
+
+  it('concurrent executes with the same previewHash run the handler once', async () => {
+    const w = makeExecutor({ slowActivate: true });
+    const pv = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    const env = {
+      input: { serviceId: 'backend' },
+      confirmText: 'تفعيل',
+      previewHash: pv.previewHash,
+    };
+    const settled = await Promise.allSettled([
+      w.executor.execute(w.owner, 'provider.activate', env),
+      w.executor.execute(w.owner, 'provider.activate', env),
+    ]);
+    expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(1);
+    const loser = settled.find((s) => s.status === 'rejected')!;
+    expect(String(loser.reason)).toMatch(/شغال|قديمة/);
+    expect(w.calls).toEqual(['activate']);
+    // lock was released: a fresh preview executes normally after
+    const pv2 = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    await w.executor.execute(w.owner, 'provider.activate', {
+      ...env,
+      previewHash: pv2.previewHash,
+    });
+    expect(w.calls).toEqual(['activate', 'activate']);
+  });
+
+  it('a medium write cannot interleave a high action critical section', async () => {
+    const w = makeExecutor({ slowActivate: true });
+    const pv = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    const running = w.executor.execute(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+      confirmText: 'تفعيل',
+      previewHash: pv.previewHash,
+    });
+    // draft.save would change the very state the hash was checked
+    // against; it must 409 instead of slipping in mid-execute.
+    while (!w.calls.includes('activate'))
+      await new Promise((r) => setTimeout(r, 1));
+    await expect(
+      w.executor.execute(w.owner, 'provider.draft.save', {
+        input: { serviceId: 'backend', provider: 'x' },
+      }),
+    ).rejects.toThrow(/شغال/);
+    await running;
+    expect(w.calls).toEqual(['activate']);
+  });
+
+  it('platform lock held elsewhere (or lock infra down) fails closed', async () => {
+    for (const platformLock of [false, 'error'] as const) {
+      const w = makeExecutor({ platformLock });
+      const hash = previewHash(
+        'provider.activate',
+        { serviceId: 'backend' },
+        { version: 1 },
+      );
+      await expect(
+        w.executor.execute(w.owner, 'provider.activate', {
+          input: { serviceId: 'backend' },
+          confirmText: 'تفعيل',
+          previewHash: hash,
+        }),
+      ).rejects.toThrow();
+      expect(w.calls).toEqual([]);
+      expect(
+        w.lockQueries.some((q) => q.includes('pg_try_advisory_lock')),
+      ).toBe(true);
+    }
+    // lock won: execution proceeds and the session lock is released
+    const w = makeExecutor({ platformLock: true });
+    const pv = await w.executor.preview(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+    });
+    await w.executor.execute(w.owner, 'provider.activate', {
+      input: { serviceId: 'backend' },
+      confirmText: 'تفعيل',
+      previewHash: pv.previewHash,
+    });
+    expect(w.calls).toEqual(['activate']);
+    expect(w.lockQueries.some((q) => q.includes('pg_advisory_unlock'))).toBe(
+      true,
+    );
   });
 });
 

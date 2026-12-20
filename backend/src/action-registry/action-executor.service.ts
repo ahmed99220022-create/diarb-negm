@@ -19,6 +19,7 @@ import { AuditLog, User } from '../entities';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { effectivePermissions } from '../rbac';
+import { tryPlatformDestructiveLock } from '../single-flight';
 import {
   ActionDef,
   ActionRegistry,
@@ -65,6 +66,14 @@ const RATE_LIMITS: Record<
   high: { max: 10, windowMs: 60_000 },
   destructive: { max: 6, windowMs: 600_000 },
 };
+
+/** Process-wide half of the mutating-action lock (module-level so two
+ *  executor instances in one process still serialise). The
+ *  cross-instance half is the platform advisory lock — the SAME lock
+ *  reset / demo-seed / user-delete hold — so a registry mutation
+ *  (above all backup.restore) can never race those, nor another
+ *  registry mutation on another replica. */
+let mutatingActionInFlight = false;
 
 @Injectable()
 export class ActionExecutorService {
@@ -123,6 +132,21 @@ export class ActionExecutorService {
       ? await this.users.findOne({ where: { id: user.id } })
       : null;
     if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
+    // Runtime floors, repeated here so a definition that somehow
+    // bypassed validateActionDef (cast, future actor type, hand-built
+    // registry) still fails closed instead of falling through to the
+    // permission branch: unknown actors authorise nobody, high is
+    // never any-admin, destructive is owner-only, full stop.
+    if (
+      def.actor !== 'owner-only' &&
+      def.actor !== 'permission' &&
+      def.actor !== 'any-admin'
+    )
+      throw new ForbiddenException('نوع منفذ الفعل ده مش معروف — اتوقف');
+    if (riskAtLeast(def.risk, 'high') && def.actor === 'any-admin')
+      throw new ForbiddenException('الفعل ده مش متاح لأي إدارة وخلاص');
+    if (def.risk === 'destructive' && def.actor !== 'owner-only')
+      throw new ForbiddenException('الفعل ده لمالك المنصة بس');
     if (def.actor === 'owner-only') {
       if (
         db.role !== 'admin' ||
@@ -132,11 +156,13 @@ export class ActionExecutorService {
     } else if (def.actor === 'any-admin') {
       if (db.role !== 'admin')
         throw new ForbiddenException('الفعل ده للإدارة بس');
-    } else {
+    } else if (def.actor === 'permission') {
+      if (!def.permission?.trim())
+        throw new ForbiddenException('صلاحية الفعل ده مش متعرفة — اتوقف');
       const eff = await effectivePermissions(this.ds, user);
       if (
         !eff.permissions.includes('*') &&
-        !eff.permissions.includes(def.permission as string)
+        !eff.permissions.includes(def.permission)
       )
         throw new ForbiddenException('معندكش صلاحية الفعل ده');
     }
@@ -189,6 +215,53 @@ export class ActionExecutorService {
     } catch {
       /* refusal stands regardless */
     }
+  }
+
+  /** Serialise every non-read execution from the preview-hash check
+   *  through the handler. Without this the hash check is TOCTOU: two
+   *  concurrent executes carrying the same previewHash both pass it
+   *  and both run (double restore / double activate), and a medium
+   *  draft.save can slip between a high action's hash check and its
+   *  handler, so the handler acts on state nobody previewed.
+   *  Try-lock, never queue: the loser gets an immediate 409 and must
+   *  re-preview — after the winner, its hash is stale anyway.
+   *  Lock-infra failure throws (fail closed, handler untouched).
+   *  Handlers must not re-enter execute() for a mutating action nor
+   *  take the platform lock themselves — that now 409s by design. */
+  private async acquireMutatingLock(): Promise<() => Promise<void>> {
+    if (mutatingActionInFlight)
+      throw new ConflictException(
+        'في فعل تاني شغال دلوقتي — استنى يخلص وعاين من جديد',
+      );
+    // Check-and-set with no await between: atomic in one process.
+    mutatingActionInFlight = true;
+    let releasePlatform: (() => Promise<void>) | null | undefined;
+    try {
+      releasePlatform = await tryPlatformDestructiveLock(this.ds);
+    } catch (err) {
+      mutatingActionInFlight = false;
+      throw err;
+    }
+    if (releasePlatform === null) {
+      mutatingActionInFlight = false;
+      throw new ConflictException(
+        'في عملية حساسة شغالة دلوقتي — استنى تخلص وعاين من جديد',
+      );
+    }
+    // releasePlatform === undefined: no lock infra (unit-test fakes
+    // without createQueryRunner) — in-process half only. Production
+    // DataSource always has a runner, so replicas serialise in PG
+    // (session-pooling caveat documented in single-flight.ts).
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        await releasePlatform?.();
+      } finally {
+        mutatingActionInFlight = false;
+      }
+    };
   }
 
   private rateLimit(def: ActionDef, userId: string): void {
@@ -272,6 +345,7 @@ export class ActionExecutorService {
     const def = this.defOr404(actionId);
     const started = Date.now();
     let claimedKey: string | null = null;
+    let releaseMutating: (() => Promise<void>) | null = null;
     const settleClaim: {
       resolve: ((v: unknown) => void) | null;
       reject: ((e: unknown) => void) | null;
@@ -361,6 +435,11 @@ export class ActionExecutorService {
             `اكتب كلمة التأكيد «${def.confirmPhrases?.[0]}» بالظبط عشان نكمل`,
           );
       }
+      // Critical section starts here: preview-hash check, started
+      // audit, handler and executed audit are one serialised unit
+      // for every mutating (non-read) action — see acquireMutatingLock.
+      if (def.risk !== 'read')
+        releaseMutating = await this.acquireMutatingLock();
       if (def.preview) {
         const given =
           typeof envelope?.previewHash === 'string' ? envelope.previewHash : '';
@@ -415,8 +494,12 @@ export class ActionExecutorService {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.resolve?.(result);
       }
+      await releaseMutating?.();
+      releaseMutating = null;
       return { actionId: def.id, risk: def.risk, result };
     } catch (err) {
+      await releaseMutating?.().catch(() => undefined);
+      releaseMutating = null;
       if (claimedKey) {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.reject?.(err);
