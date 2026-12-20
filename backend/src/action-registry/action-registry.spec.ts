@@ -555,6 +555,7 @@ describe('phase-1 migration: five actions through the unified path (real provide
     };
     const expansion = new ExpansionCenterService(
       {
+        // mock repo (cast at end)
         findOne: ({ where }: { where: { key: string } }) =>
           Promise.resolve(configRows.get(where.key) ?? null),
         create: (v: { key: string; value: unknown }) => v,
@@ -562,10 +563,10 @@ describe('phase-1 migration: five actions through the unified path (real provide
           configRows.set(v.key, v);
           return Promise.resolve(v);
         },
-      },
-      auditRepo,
-      { findOne: () => Promise.resolve(ownerRow) },
-      ds,
+      } as never,
+      auditRepo as never,
+      { findOne: () => Promise.resolve(ownerRow) } as never,
+      ds as never,
       () => Promise.resolve({ status: 200, body: '{"status":"ok"}' }),
     );
     const restoreCalls: string[] = [];
@@ -588,7 +589,11 @@ describe('phase-1 migration: five actions through the unified path (real provide
       auditRepo as never,
       { findOne: () => Promise.resolve(ownerRow) } as never,
     );
-    new ActionRegistryModule(executor, expansion, restore).onModuleInit();
+    new ActionRegistryModule(
+      executor,
+      expansion,
+      restore as never,
+    ).onModuleInit();
     const owner = { id: OWNER_ID, sid: 's1' } as unknown as AuthedUser;
 
     const status = await executor.execute(owner, 'provider.status', {
