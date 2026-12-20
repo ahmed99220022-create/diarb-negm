@@ -249,6 +249,15 @@ export class ActionExecutorService {
     );
   }
 
+  /** Audited copy of the input: redact + redactInput keys. The handler
+   *  result/preview keep redact-only so the owner UI is not blinded. */
+  private auditInput(def: ActionDef, input: unknown): unknown {
+    return redactForAudit(input, [
+      ...def.audit.redact,
+      ...(def.audit.redactInput ?? []),
+    ]);
+  }
+
   /** Refusals are audited with one retry; the refusal itself always
    *  stands even if both writes fail, and the original error is kept.
    *  A double failure is counted and logged (redacted) so a hole in
@@ -268,7 +277,7 @@ export class ActionExecutorService {
       phase,
       risk: def?.risk ?? null,
       ownerOnlyInvariant: def ? riskAtLeast(def.risk, 'high') : null,
-      input: redactForAudit(input, def?.audit.redact ?? []),
+      input: def ? this.auditInput(def, input) : redactForAudit(input, []),
       reason:
         err instanceof Error
           ? scrubSecretText(err.message).slice(0, 300)
@@ -678,7 +687,7 @@ export class ActionExecutorService {
         risk: def.risk,
         actorKind,
         preparePermission: def.preparePermission ?? null,
-        input: redactForAudit(input, def.audit.redact),
+        input: this.auditInput(def, input),
         previewHash: hash,
       });
       return {
@@ -877,7 +886,7 @@ export class ActionExecutorService {
         await this.log({ id: actor.id, name: actor.fullName }, def, 'started', {
           risk: def.risk,
           actorKind,
-          input: redactForAudit(input, def.audit.redact),
+          input: this.auditInput(def, input),
           previewHash:
             typeof envelope?.previewHash === 'string'
               ? envelope.previewHash
@@ -911,7 +920,7 @@ export class ActionExecutorService {
             {
               risk: def.risk,
               actorKind,
-              input: redactForAudit(input, def.audit.redact),
+              input: this.auditInput(def, input),
               durationMs: Date.now() - started,
               ip: meta.ip ?? null,
             },

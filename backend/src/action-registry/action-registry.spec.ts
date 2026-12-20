@@ -126,6 +126,30 @@ describe('action registry: definition contract', () => {
         }),
       ),
     ).toThrow(/assistant/);
+    // high can never be carried by a permission/any-admin actor
+    for (const actorPatch of [
+      { actor: 'permission' as const, permission: 'admin.providers' },
+      { actor: 'any-admin' as const },
+    ])
+      expect(() =>
+        validateActionDef(
+          baseDef({
+            risk: 'high',
+            confirm: 'typed-phrase+preview',
+            preview: true,
+            confirmPhrases: ['x'],
+            assistant: 'propose-only',
+            ...actorPatch,
+          }),
+        ),
+      ).toThrow(/owner-only/);
+    // assistant unattended execution is read/low only
+    expect(() =>
+      validateActionDef(baseDef({ risk: 'medium', assistant: 'execute' })),
+    ).toThrow(/assistant execute is read\/low only/);
+    expect(() =>
+      validateActionDef(baseDef({ risk: 'low', assistant: 'execute' })),
+    ).not.toThrow();
     // duplicate ids fail
     expect(() => new ActionRegistry([baseDef({}), baseDef({})])).toThrow(
       /duplicate/,
@@ -413,6 +437,7 @@ function makeExecutor(
       // handler result must not echo the secret back
       return Promise.resolve({
         services: [],
+        provider: input.provider ?? null,
         secretPresent: !!input.secret,
       });
     },
@@ -606,6 +631,26 @@ describe('action executor: unified path + server-side negatives', () => {
     expect(JSON.stringify(w.auditRows)).toContain('[redacted]');
   });
 
+  it('draft account/link values never land in audit rows, owner result intact', async () => {
+    const w = makeExecutor();
+    const values = {
+      provider: 'ProviderXYZ',
+      link: 'https://link-xyz.example.com',
+      accountId: 'acct-xyz-123',
+      accountEmail: 'acct-xyz@example.com',
+      accountMobile: '01099998888',
+    };
+    const res = await w.executor.execute(w.owner, 'provider.draft.save', {
+      input: { serviceId: 'backend', ...values, secret: SECRET },
+    });
+    const auditJson = JSON.stringify(w.auditRows);
+    for (const v of [...Object.values(values), SECRET])
+      expect(auditJson).not.toContain(v);
+    // result redaction stays secret-only: the owner page still works
+    expect(JSON.stringify(res)).toContain(values.provider);
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+  });
+
   it('medium is pre-audited started+executed and audit failure fails closed', async () => {
     const w = makeExecutor();
     await w.executor.execute(w.owner, 'provider.draft.save', {
@@ -658,6 +703,10 @@ describe('action executor: unified path + server-side negatives', () => {
     // sequential retry also replays from cache, handler still once
     await w.executor.execute(w.owner, 'provider.status', env);
     expect(w.calls).toEqual(['status']);
+    // both replays (in-flight join + cache) are audited, never silent
+    expect(
+      w.auditRows.filter((r) => r.action.endsWith('.replayed')),
+    ).toHaveLength(2);
   });
 
   it('audit failure before a high action fails closed, handler untouched', async () => {
