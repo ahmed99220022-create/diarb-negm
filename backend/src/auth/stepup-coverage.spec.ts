@@ -33,6 +33,7 @@ type UserRow = {
   role: string;
   status: string;
   fullName: string;
+  email?: string | null;
 };
 type GenericRepo = {
   findOne: () => Promise<null>;
@@ -70,7 +71,18 @@ function makeWorld(
   opts: { stepUpRequired?: boolean } = {},
 ) {
   const users = new Map<string, UserRow>([
-    [ADMIN, { id: ADMIN, role: 'admin', status: 'active', fullName: 'Owner' }],
+    [
+      ADMIN,
+      {
+        id: ADMIN,
+        role: 'admin',
+        status: 'active',
+        fullName: 'Owner',
+        // Platform Owner identity: destructive owner-only routes
+        // (deleteVendor) must reach the step-up check for him.
+        email: 'ahmed99220022@gmail.com',
+      },
+    ],
     [
       VENDOR_OWNER,
       {

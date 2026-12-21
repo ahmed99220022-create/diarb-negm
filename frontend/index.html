@@ -45917,7 +45917,7 @@ function w6ConfirmRun(btn){
   try{ closeModal(); }catch(e){}
 }
 function w6AskDeleteVendor(id){
-  if(guardCode('vendors.manage','مسح الأنشطة')) return;
+  if(guardOwnerOnly('مسح الأنشطة')) return;
   var b = null;
   try{ b = bizOf(id); }catch(e){}
   w6ConfirmDo('مسح النشاط نهائي', 'هيتمسح النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
@@ -49312,7 +49312,7 @@ if(__w10orig_w4Err){
 
 /* ---------- G3: مسح النشاط — إزالة فورية من المرآة وبعدين جلب وبعدين رسم ---------- */
 w6AskDeleteVendor = function(id){
-  if(guardCode('vendors.manage','مسح الأنشطة')) return;
+  if(guardOwnerOnly('مسح الأنشطة')) return;
   var b = null;
   try{ b = bizOf(id); }catch(e){}
   if(!b){ toast('مبقاش هذا النشاط موجودًا — اتلغى المسح وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }

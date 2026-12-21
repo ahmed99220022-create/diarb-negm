@@ -22,6 +22,10 @@
 //   permission is never owner-only execution for high/destructive.
 //
 // "Admin route" = path under /admin/* OR carrying an admin.* permission.
+// Plus explicitly inventoried destructive legacy routes outside
+// /admin/* (DELETE /vendors/:id): a destructive handler must not
+// escape classification merely because its path is not /admin/*. The
+// classification gate includes those named routes in its inventory.
 import type { ActionRisk } from './action-registry';
 
 export type AdminRouteStatus = 'registry-enabled' | 'legacy-pending-migration';
@@ -1280,5 +1284,16 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     permission: 'admin.reports',
     justification:
       'GET /orders/receipt-reject-review is a pre-registry read guarded by grantable permission admin.reports. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
+  },
+  {
+    method: 'DELETE',
+    path: '/vendors/:id',
+    kind: 'legacy',
+    risk: 'destructive',
+    status: 'legacy-pending-migration',
+    enabled: false,
+    permission: null,
+    justification:
+      'DELETE /vendors/:id hard-deletes a business and its cascade outside /admin/*, so it is inventoried here explicitly rather than escaping classification by path. Execution is true owner-only in the backend (assertDestructiveOwnerOnly: DB admin + owner email, re-read every call, before step-up or any effect); no grantable permission decorator is declared, hence permission=null, and a granted vendors.manage, wildcard, another admin or the vendor owner never executes it. It still lacks the registry destructive contract (typed phrase and bound previewHash), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
 ];
