@@ -3,6 +3,10 @@
 // the single source of truth the PermissionsGuard enforces (see rbac.ts).
 // Also: users, delivery fees, app config, audit log, reports.
 import {
+  AdminUserProfileBodyDto,
+  ConfirmTextBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -81,6 +85,7 @@ import {
   clampOffset,
   isRealDateStr,
 } from '../input-limits';
+import { parsePagination } from '../pagination';
 import {
   RoleEntity,
   User,
@@ -1562,32 +1567,34 @@ export class AdminService {
     opts: {
       status?: string;
       pending?: string;
-      limit?: string;
-      offset?: string;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
     } = {},
   ) {
     // Directory = platform owner OR an explicit admin.users grant
     // (Ahmed may grant his powers); the guard's veto still applies.
     await this.assertOwner(admin, 'admin.users');
-    let limit = parseInt(opts.limit ?? '', 10);
-    if (!Number.isFinite(limit)) limit = 500;
-    limit = Math.min(500, Math.max(1, limit));
-    const offset = clampOffset(opts.offset);
-    const qb = this.users
-      .createQueryBuilder('u')
-      .orderBy('u.createdAt', 'DESC')
-      .limit(limit)
-      .offset(offset);
+    // Coverage-API P2-4: filters + bounded page in SQL (default/max
+    // 500, array shape unchanged) instead of loading every user.
+    // pending = neither verified flag (userActivationStatus), pushed
+    // into the query so the cap cannot crowd out pending rows.
+    const pg = parsePagination(opts, 500, 500);
+    const qb = this.users.createQueryBuilder('u');
     if (opts.status) qb.andWhere('u.status = :status', { status: opts.status });
     if (opts.pending === 'true')
       qb.andWhere(
-        '(COALESCE(u."emailVerified", false) = false AND COALESCE(u."phoneVerified", false) = false)',
+        'u."emailVerified" IS NOT TRUE AND u."phoneVerified" IS NOT TRUE',
       );
     if (opts.pending === 'false')
       qb.andWhere(
-        '(COALESCE(u."emailVerified", false) = true OR COALESCE(u."phoneVerified", false) = true)',
+        '(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)',
       );
-    const list = await qb.getMany();
+    const list = await qb
+      .orderBy('u.createdAt', 'DESC')
+      .take(pg.take)
+      .skip(pg.skip)
+      .getMany();
     return list.map((u) =>
       this.presentDirectoryUser(u as unknown as Record<string, unknown>),
     );
@@ -2063,13 +2070,7 @@ export class AdminService {
    *  a phone/email already held by another account is a 409. */
   async updateUserProfile(
     id: string,
-    dto: {
-      fullName?: unknown;
-      phone?: unknown;
-      email?: unknown;
-      city?: unknown;
-      gender?: unknown;
-    },
+    dto: AdminUserProfileBodyDto,
     admin: AuthedUser,
   ) {
     await this.assertOwner(admin, 'admin.users');
@@ -7608,8 +7609,9 @@ export class AdminController {
     @Query('pending') pending?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
-    return this.svc.listUsers(u, { status, pending, limit, offset });
+    return this.svc.listUsers(u, { status, pending, limit, offset, page });
   }
   /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
    *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only
@@ -7656,13 +7658,7 @@ export class AdminController {
   updateUserProfile(
     @Param('id') id: string,
     @Body()
-    dto: {
-      fullName?: unknown;
-      phone?: unknown;
-      email?: unknown;
-      city?: unknown;
-      gender?: unknown;
-    },
+    dto: AdminUserProfileBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.updateUserProfile(id, dto ?? {}, u);
@@ -7757,7 +7753,7 @@ export class AdminController {
   @Delete('users/:id')
   deleteUser(
     @Param('id') id: string,
-    @Body() body: { confirmText?: unknown; previewHash?: unknown },
+    @Body() body: ConfirmTextBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.deleteUser(id, u, body ?? {});
@@ -7832,7 +7828,7 @@ export class AdminController {
   @Delete('storage/*path')
   deleteStorageObject(
     @Param('path') path: unknown,
-    @Body() body: { confirmText?: unknown; previewHash?: unknown },
+    @Body() body: ConfirmTextBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     const raw = Array.isArray(path)

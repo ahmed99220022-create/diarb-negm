@@ -4,6 +4,10 @@
 // explicit local dev/test; in production it is withheld (issuePhoneCode).
 // Team L removed the dead login-OTP pair (/auth/otp/*).
 import {
+  ExceptCurrentBodyDto,
+  LogoutPendingBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -5101,7 +5105,7 @@ export class AuthController {
   @Post('sessions/revoke-all')
   async revokeAllSessions(
     @CurrentUser() u: AuthedUser,
-    @Body() body: { exceptCurrent?: boolean },
+    @Body() body: ExceptCurrentBodyDto,
   ) {
     await this.svc.assertStepUp(u.id, u.sid ?? null);
     return this.svc.revokeOwnSessions(
@@ -5186,7 +5190,7 @@ export class AuthController {
    *  the per-session revocation nonce in the body is the proof
    *  (see AuthService.logoutPending). */
   @Post('logout-pending')
-  logoutPending(@Body() b: { userId?: unknown; nonce?: unknown }) {
+  logoutPending(@Body() b: LogoutPendingBodyDto) {
     return this.svc.logoutPending(b?.userId, b?.nonce);
   }
 

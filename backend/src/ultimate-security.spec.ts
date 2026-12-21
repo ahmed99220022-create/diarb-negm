@@ -261,7 +261,7 @@ describe('6) security headers + trust proxy', () => {
 });
 
 describe('7) ad impression/click cap + atomic increment', () => {
-  it('31st bump from one IP in a minute is 429; increment is atomic', async () => {
+  it('visitor dedupe: repeat bumps uncounted; new visitor counts; increment is atomic', async () => {
     const svc = Object.create(OpsService.prototype) as OpsService;
     const row = {
       id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -281,18 +281,18 @@ describe('7) ad impression/click cap + atomic increment', () => {
         findOne: jest.fn(() => Promise.resolve(row)),
       },
     });
-    // Audit-api-edge (LOW): cap lowered 60 -> 30/min/IP+ad+field.
-    // adv6-sec P2-5: distinct UA per bump (distinct viewers behind
-    // one NAT) so the fingerprint dedupe does not collapse them;
-    // the per-IP ceiling is what this test pins.
-    for (let i = 0; i < 30; i++)
-      await svc.bumpAd(row.id, 'clicks', '1.2.3.4', `viewer-${i}`);
+    // Coverage-API P2-5 (2026-12-21): visitor dedupe replaces the
+    // 30/min cap — one counted click per visitor (IP+UA) per ad per
+    // day; repeats return the counter uncounted, a new visitor
+    // counts. (Was: 31st bump in a minute 429, ~43,200/day/IP.)
+    for (let i = 0; i < 30; i++) await svc.bumpAd(row.id, 'clicks', '1.2.3.4');
+    expect(row.clicks).toBe(1);
     await expect(
-      svc.bumpAd(row.id, 'clicks', '1.2.3.4', 'viewer-31'),
-    ).rejects.toMatchObject({ status: 429 });
+      svc.bumpAd(row.id, 'clicks', '1.2.3.4'),
+    ).resolves.toMatchObject({ clicks: 1, deduped: true });
     await expect(
       svc.bumpAd(row.id, 'clicks', '5.6.7.8'),
-    ).resolves.toMatchObject({ clicks: 31 });
+    ).resolves.toMatchObject({ clicks: 2 });
   });
 });
 

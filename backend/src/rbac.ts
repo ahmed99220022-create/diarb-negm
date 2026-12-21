@@ -1941,6 +1941,69 @@ export async function platformOptionVeto(
   return null;
 }
 
+/** Coverage-API P1-1 (2026-12-21) — OR-list form of the kill-switch:
+ *  service-level checks (assertOwnerOrGranted, hosting hasPerm,
+ *  finance resolveScope) name ALTERNATIVE codes, any one of which
+ *  opens the operation. The owner's global/user disable must close
+ *  the operation for a second admin exactly as PermissionsGuard
+ *  closes a RequirePermissions route — i.e. when EVERY named
+ *  alternative is vetoed (a still-enabled alternative is an option
+ *  the owner left open, same as a delegated holder of that code).
+ *  Returns the first veto when all are vetoed, else null. */
+export async function platformVetoBlocksAll(
+  ds: DataSource | EntityManager,
+  userId: string,
+  perms: string[],
+  now: Date = new Date(),
+): Promise<{ perm: string; source: OptionToggleScope } | null> {
+  const codes = [...new Set(perms.filter(Boolean))];
+  if (!codes.length) return null;
+  const rows = await optionToggleRows(ds, codes, [
+    { scope: 'global', scopeId: '' },
+    { scope: 'user', scopeId: userId },
+  ]);
+  let first: { perm: string; source: OptionToggleScope } | null = null;
+  for (const perm of codes) {
+    const r = resolveOptionToggle(
+      rows.filter((x) => x.optionKey === perm),
+      true,
+      now,
+    );
+    if (!r.vetoed) return null;
+    first ??= { perm, source: r.source as OptionToggleScope };
+  }
+  return first;
+}
+
+/** Throw the guard's kill-switch refusal when every named code is
+ *  vetoed for this user. Only the Platform Owner identity is exempt
+ *  (lockout protection); a second admin's '*' never is. Callers that
+ *  already loaded the DB row pass its authority level to avoid a
+ *  second read; otherwise the row is re-read (fail-closed: a missing
+ *  row is not the owner, so the veto still applies). */
+export async function assertNoPlatformVeto(
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+  perms: string[],
+  authorityLevel?: PlatformAuthorityLevel,
+): Promise<void> {
+  if (!perms.length) return;
+  const level =
+    authorityLevel ??
+    platformAuthorityLevel(
+      user?.id
+        ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+        : null,
+    );
+  if (level === 'platform-owner') return;
+  const veto = await platformVetoBlocksAll(ds, user.id, perms);
+  if (veto) {
+    throw new ForbiddenException(
+      `الخيار ده معطّل حاليًا (${veto.perm}) — ${veto.source === 'global' ? 'معطّل على مستوى المنصة كلها' : 'معطّل لحسابك'}`,
+    );
+  }
+}
+
 /** Team-context option state for ONE employee at ONE vendor:
  *  hierarchy global > vendor > employee (user veto included for
  *  service-direct callers). `teamRowGrants` is what the team row
@@ -2205,14 +2268,10 @@ export async function assertExplicitPrepare(
   if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
   if (isPlatformOwnerRow(db)) return 'owner';
   const eff = await effectivePermissions(ds, user, db);
-  // Adv5 P2-9: a second admin's '*' is not exempt from the platform
-  // kill-switch in service paths either.
-  if (
-    !eff.scopeVendorId &&
-    eff.permissions.includes(permission) &&
-    !(await platformOptionVeto(ds, user.id, [permission]))
-  )
+  if (!eff.scopeVendorId && eff.permissions.includes(permission)) {
+    await assertNoPlatformVeto(ds, user, [permission], eff.authorityLevel);
     return 'preparer';
+  }
   throw new ForbiddenException(
     'تحضير الإجراء ده محتاج صلاحية صريحة بالاسم — التنفيذ لمالك المنصة بس',
   );
@@ -2282,14 +2341,14 @@ export async function assertOwnerOrGranted(
   if (level === 'platform-owner') return;
   // Admin level: the wildcard covers a NAMED delegable operation
   // only. No named code = owner-only operation = denied here.
-  // Adv5 P2-9: a second admin is still bound by the platform
-  // kill-switch in service paths (the guard already binds him).
-  if (
-    level === 'admin' &&
-    grantedPermissions.length &&
-    (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
-  )
+  // Coverage-API P1-1: the owner's global/user kill-switch vetoes
+  // the named codes for a second admin here too — routes without
+  // RequirePermissions metadata never reach the guard's veto, so
+  // this service re-check is the only gate on those paths.
+  if (level === 'admin' && grantedPermissions.length) {
+    await assertNoPlatformVeto(ds, user, grantedPermissions, level);
     return;
+  }
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
     // '*' is never a delegated grant (custom roles strip it); only
@@ -2329,12 +2388,11 @@ export async function assertOwnerOrGrantedForVendor(
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   const level = platformAuthorityLevel(db);
   if (level === 'platform-owner') return;
-  if (
-    level === 'admin' &&
-    grantedPermissions.length &&
-    (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
-  )
+  if (level === 'admin' && grantedPermissions.length) {
+    // Coverage-API P1-1: same kill-switch as assertOwnerOrGranted.
+    await assertNoPlatformVeto(ds, user, grantedPermissions, level);
     return;
+  }
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
     if (

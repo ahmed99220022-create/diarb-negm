@@ -112,7 +112,10 @@ import {
   teamRowGrantsWithToggles,
   platformOptionVeto,
   isPlatformOwnerRow,
+  assertNoPlatformVeto,
+  platformAuthorityLevel,
 } from '../rbac';
+import { parsePagination } from '../pagination';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import {
   computeCourierStatement,
@@ -1722,7 +1725,15 @@ export class FinanceService {
    *  المرتجع). قبل التأكيد لا خصم: الإيصالات المعلقة لا تظهر هنا
    *  إطلاقًا. التاجر يرى أنشطته فقط؛ المالك/الموظف (admin.reports)
    *  يرى الكل أو نشاطًا واحدًا عبر vendorId. العميل/المندوب 403. */
-  async vendorAccount(user: AuthedUser, q: { vendorId?: string }) {
+  async vendorAccount(
+    user: AuthedUser,
+    q: {
+      vendorId?: string;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    },
+  ) {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'customer' || scope.kind === 'courier') {
       throw new ForbiddenException('عرض حساب النشاط للتجار ومالك المنصة بس');
@@ -1739,8 +1750,18 @@ export class FinanceService {
       if (!v) throw new NotFoundException('النشاط غير موجود');
       vendorIds = [q.vendorId];
     } else {
+      // Coverage-API P2-4: the no-vendorId platform read pages the
+      // VENDORS (default 100, max 500) instead of loading every
+      // activity plus all its orders/bookings into memory. A named
+      // vendorId (the frontend's path) is unchanged.
+      const pg = parsePagination(q, 100, 500);
       vendorIds = (
-        await this.vendors.find({ select: { id: true } })
+        await this.vendors.find({
+          order: { createdAt: 'ASC' },
+          take: pg.take,
+          skip: pg.skip,
+          select: { id: true },
+        })
       ).map((v) => v.id);
     }
     if (!vendorIds.length) return { vendors: [] };
@@ -8251,8 +8272,11 @@ export class FinanceController {
   vendorAccount(
     @CurrentUser() u: AuthedUser,
     @Query('vendorId') vendorId?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
-    return this.svc.vendorAccount(u, { vendorId });
+    return this.svc.vendorAccount(u, { vendorId, limit, offset, page });
   }
 
   @UseGuards(JwtAuthGuard)

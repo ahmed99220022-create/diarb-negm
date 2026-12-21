@@ -15,6 +15,30 @@
 // - No admin review for paid product orders: a paid order goes straight
 //   to the vendor and into the courier pool.
 import {
+  AcceptBodyDto,
+  AmountReasonIdempotencyBodyDto,
+  ChatBodyDto,
+  CodeBodyDto,
+  DecisionNoteBodyDto,
+  DeliveryStatusBodyDto,
+  EmergencyAbsenceBodyDto,
+  EmergencyChoiceBodyDto,
+  EmergencyExtraSlotBodyDto,
+  EmergencyRegroupBodyDto,
+  IdempotencyKeyBodyDto,
+  MarkPaidBodyDto,
+  OlderThanHoursBodyDto,
+  OrderStatusBodyDto,
+  PaymentMethodBodyDto,
+  PriceBodyDto,
+  ReasonBodyDto,
+  ReasonCodeBodyDto,
+  ReassignBodyDto,
+  ReceiptSubmitBodyDto,
+  RescheduleBatchBodyDto,
+  RescheduleBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -48,6 +72,7 @@ import {
   In,
   EntityManager,
   IsNull,
+  Not,
   And,
   Between,
   LessThan,
@@ -2555,6 +2580,33 @@ export class CommerceService {
   private async auditActorName(userId: string): Promise<string | null> {
     const u = await this.users.findOne({ where: { id: userId } });
     return u?.fullName ?? null;
+  }
+
+  /** Coverage-API P2-3: audit rows for money/admin writes that had
+   *  none (order cancel/reject/price/payment-method, delivery
+   *  assign/accept/reject). Pass the transaction manager when the
+   *  write itself is transactional so audit commits or rolls back
+   *  with it. Amounts/ids only — never payment values. */
+  private async writeAudit(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    resourceName: string | null,
+    details: Record<string, unknown> = {},
+    tx?: EntityManager,
+  ) {
+    const row = {
+      actorId,
+      actorName: await this.auditActorName(actorId),
+      action,
+      resourceType,
+      resourceId,
+      resourceName,
+      details,
+    };
+    if (tx) await tx.save(AuditLog, row);
+    else await this.audit.save(this.audit.create(row));
   }
 
   /** Prio-money (2026-12-15) — atomic money tails, commerce side:
@@ -7516,6 +7568,20 @@ export class CommerceService {
       changedBy: user.id,
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
     });
+    await this.writeAudit(
+      user.id,
+      'order.priced',
+      'order',
+      o.id,
+      o.orderNumber,
+      {
+        vendorId: v.id,
+        price,
+        discount: rxDiscount,
+        total: rxNet,
+        repriced: wasPriced,
+      },
+    );
     await this.settleRxWallet(o, v, user);
     if (o.status === 'awaiting_payment_confirmation') {
       await this.notify(
@@ -7711,6 +7777,20 @@ export class CommerceService {
     }
     o.paymentMethod = paymentMethod as PaymentMethod;
     o.vendorPaymentDetail = detail;
+    await this.writeAudit(
+      user.id,
+      'order.payment_method_set',
+      'order',
+      o.id,
+      o.orderNumber,
+      {
+        vendorId: v.id,
+        paymentMethod,
+        couponCode: appliedCoupon,
+        discount: rxDiscount,
+        total: rxNet,
+      },
+    );
     // Orders-extra P1-6: wallet credit applies now that price +
     // method both exist; full coverage auto-confirms.
     await this.settleRxWallet(o, v, user);
@@ -9702,6 +9782,24 @@ export class CommerceService {
         refundRequest = res.request;
         refundCreated = res.created;
       }
+      await this.writeAudit(
+        user.id,
+        opts.vendorRefused ? 'order.rejected' : 'order.cancelled',
+        'order',
+        o.id,
+        o.orderNumber,
+        {
+          vendorId: o.vendorId,
+          statusBefore,
+          paymentStatus: o.paymentStatus,
+          total: Number(o.total),
+          refundAmount: comp.amount,
+          refundRule: comp.rule,
+          refundRequestId: refundRequest?.id ?? null,
+          reason: (reason ?? '').slice(0, 500) || null,
+        },
+        tx,
+      );
     });
     if (refundCreated && refundRequest) {
       await this.notifyRefundCreated(refundRequest, {
@@ -10497,15 +10595,7 @@ export class CommerceService {
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
   private validateReceiptInput(
-    b: {
-      method?: unknown;
-      receiptNumber?: unknown;
-      amount?: unknown;
-      receiptPhotoUrl?: unknown;
-      ocrText?: unknown;
-      ocrPayeeName?: unknown;
-      ocrPayeeNumber?: unknown;
-    },
+    b: ReceiptSubmitBodyDto,
     userId?: string,
   ) {
     if (
@@ -16495,8 +16585,17 @@ export class CommerceService {
    *  owner). Optional ?status= / ?vendorId= filters. */
   async listRefunds(
     user: AuthedUser,
-    opts: { status?: string; vendorId?: string },
+    opts: {
+      status?: string;
+      vendorId?: string;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    },
   ) {
+    // Coverage-API P2-4: bounded page (default/max 500, array shape
+    // unchanged) on every branch below instead of the whole table.
+    const pg = parsePagination(opts, 500, 500);
     // Refund loop — مرشحان افتراضيان لحالة الدفع (المالك يرى
     // المتأخرة): awaiting_vendor_payment = معتمد بلا إثبات تحويل؛
     // awaiting_customer_confirmation = معتمد بإثبات بانتظار تأكيد
@@ -16513,13 +16612,26 @@ export class CommerceService {
               : !!r.proofSubmittedAt,
           )
         : list;
+    // The virtual proof split is a DB condition too, so the page
+    // cap below cannot crowd out the rows the filter keeps.
+    const proofWhere = virtual
+      ? {
+          proofSubmittedAt:
+            opts.status === 'awaiting_vendor_payment'
+              ? IsNull()
+              : Not(IsNull()),
+        }
+      : {};
     if (user.role === 'admin') {
       const list = await this.refunds.find({
         where: {
           ...(dbStatus ? { status: dbStatus as RefundRequest['status'] } : {}),
           ...(opts.vendorId ? { vendorId: opts.vendorId } : {}),
+          ...proofWhere,
         },
         order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
       });
       return this.presentRefunds(virtualFilter(list));
     }
@@ -16533,14 +16645,15 @@ export class CommerceService {
     if (await this.unscopedStaffMayReadAll(user, 'refunds.view')) {
       const list = await this.refunds.find({
         where: {
-          ...(opts.status
-            ? { status: opts.status as RefundRequest['status'] }
-            : {}),
+          ...(dbStatus ? { status: dbStatus as RefundRequest['status'] } : {}),
           ...(opts.vendorId ? { vendorId: opts.vendorId } : {}),
+          ...proofWhere,
         },
         order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
       });
-      return this.presentRefunds(list);
+      return this.presentRefunds(virtualFilter(list));
     }
     const ids = await this.readableVendorIds(user, 'refunds.view');
     if (!ids.length)
@@ -16551,8 +16664,11 @@ export class CommerceService {
       where: ids.map((id) => ({
         vendorId: id,
         ...(dbStatus ? { status: dbStatus as RefundRequest['status'] } : {}),
+        ...proofWhere,
       })),
       order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
     });
     // Clinic scope: refunds.view scoped to named doctors narrows
     // booking refunds to those doctors; order refunds excluded.
@@ -33078,6 +33194,15 @@ export class CommerceService {
         row.courierId = courierId;
         row.courierAssignedAt = new Date();
         await tx.save(row);
+        await this.writeAudit(
+          user.id,
+          'delivery.assigned',
+          'delivery',
+          row.id,
+          o?.orderNumber ?? null,
+          { orderId: row.orderId, courierId },
+          tx,
+        );
         return row;
       }),
     );
@@ -33359,6 +33484,15 @@ export class CommerceService {
       c.availabilitySource = 'delivery';
       await tx.save(d);
       await tx.save(c);
+      await this.writeAudit(
+        user.id,
+        'delivery.accepted',
+        'delivery',
+        d.id,
+        null,
+        { orderId: d.orderId, courierId: c.id },
+        tx,
+      );
       return { d, courierId: c.id, courierUserId: c.userId };
     });
     // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
@@ -33557,6 +33691,15 @@ export class CommerceService {
       // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
       // but the delivery stayed assigned to the rejecting courier).
       await tx.save(row);
+      await this.writeAudit(
+        user.id,
+        'delivery.rejected',
+        'delivery',
+        row.id,
+        null,
+        { orderId: row.orderId, courierId: c.id },
+        tx,
+      );
       return row;
     });
     // R35 courier fix (S10-D1) + R35 (D-58): refusal notifies the
@@ -35117,7 +35260,7 @@ export class OrdersController {
   confirm(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { idempotencyKey?: string },
+    @Body() b: IdempotencyKeyBodyDto,
   ) {
     return this.svc.confirmPayment(id, u, b?.idempotencyKey);
   }
@@ -35131,15 +35274,7 @@ export class OrdersController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      method?: unknown;
-      receiptNumber?: unknown;
-      amount?: unknown;
-      receiptPhotoUrl?: unknown;
-      ocrText?: unknown;
-      ocrPayeeName?: unknown;
-      ocrPayeeNumber?: unknown;
-    },
+    b: ReceiptSubmitBodyDto,
   ) {
     return this.svc.submitOrderReceipt(id, u, b ?? {});
   }
@@ -35153,7 +35288,7 @@ export class OrdersController {
   rejectReceipt(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string; reasonCode?: string },
+    @Body() b: ReasonCodeBodyDto,
   ) {
     return this.svc.rejectOrderReceipt(id, u, b?.reason, b?.reasonCode);
   }
@@ -35164,7 +35299,7 @@ export class OrdersController {
   disputeReceipt(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.openReceiptDispute('order', id, u, b?.reason);
   }
@@ -35173,7 +35308,7 @@ export class OrdersController {
   cancel(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.cancelOrder(id, u, b?.reason);
   }
@@ -35185,7 +35320,7 @@ export class OrdersController {
   cancelStale(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.cancelStaleOrder(id, u, b?.reason);
   }
@@ -35229,7 +35364,7 @@ export class OrdersController {
   reject(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.rejectOrder(id, u, b?.reason);
   }
@@ -35243,7 +35378,7 @@ export class OrdersController {
   refund(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { amount?: number; reason?: string; idempotencyKey?: string },
+    @Body() b: AmountReasonIdempotencyBodyDto,
   ) {
     return this.svc.refundOrder(id, u, b?.amount, b?.reason, b?.idempotencyKey);
   }
@@ -35255,7 +35390,7 @@ export class OrdersController {
   price(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { price?: unknown; itemsText?: unknown },
+    @Body() b: PriceBodyDto,
   ) {
     return this.svc.priceOrder(id, u, b ?? {});
   }
@@ -35269,7 +35404,7 @@ export class OrdersController {
   setPaymentMethod(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { paymentMethod?: unknown; couponCode?: unknown },
+    @Body() b: PaymentMethodBodyDto,
   ) {
     return this.svc.setOrderPaymentMethod(
       id,
@@ -35284,12 +35419,7 @@ export class OrdersController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      status?: string;
-      force?: boolean;
-      prepMinutes?: unknown;
-      reason?: string;
-    },
+    b: OrderStatusBodyDto,
   ) {
     // Fix round 15 follow-up (PATCH-status bypass) — the owner-only
     // {force: true} override rides in the same body; the service
@@ -35356,7 +35486,7 @@ export class OrderChatController {
   send(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { body?: unknown },
+    @Body() b: ChatBodyDto,
   ) {
     return this.svc.sendOrderChat(id, u, b?.body);
   }
@@ -35471,12 +35601,7 @@ export class ResourcesController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      startsAt?: unknown;
-      endsAt?: unknown;
-      reason?: unknown;
-      clearWindowId?: unknown;
-    },
+    b: EmergencyAbsenceBodyDto,
   ) {
     return this.svc.setResourceEmergencyAbsence(u, id, b ?? {});
   }
@@ -35488,13 +35613,7 @@ export class ResourcesController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      date?: unknown;
-      startTime?: unknown;
-      durationMins?: unknown;
-      preview?: unknown;
-      notifyPatients?: unknown;
-    },
+    b: EmergencyExtraSlotBodyDto,
   ) {
     return this.svc.openEmergencyExtraSlot(u, id, b ?? {});
   }
@@ -35507,16 +35626,7 @@ export class ResourcesController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      sourceDate?: unknown;
-      sourceHour?: unknown;
-      bookingIds?: unknown;
-      targetDate?: unknown;
-      targetStartTime?: unknown;
-      minutesPerPatient?: unknown;
-      preview?: unknown;
-      notifyPatients?: unknown;
-    },
+    b: EmergencyRegroupBodyDto,
   ) {
     return this.svc.regroupEmergencyPatients(u, id, b ?? {});
   }
@@ -35746,7 +35856,7 @@ export class BookingsController {
   markPaid(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { receiptNumber?: unknown; amount?: unknown },
+    @Body() b: MarkPaidBodyDto,
   ) {
     return this.svc.markBookingPaid(id, u, b ?? {});
   }
@@ -35760,15 +35870,7 @@ export class BookingsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      method?: unknown;
-      receiptNumber?: unknown;
-      amount?: unknown;
-      receiptPhotoUrl?: unknown;
-      ocrText?: unknown;
-      ocrPayeeName?: unknown;
-      ocrPayeeNumber?: unknown;
-    },
+    b: ReceiptSubmitBodyDto,
   ) {
     return this.svc.submitBookingReceipt(id, u, b ?? {});
   }
@@ -35790,7 +35892,7 @@ export class BookingsController {
   rejectReceipt(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string; reasonCode?: string },
+    @Body() b: ReasonCodeBodyDto,
   ) {
     return this.svc.rejectBookingReceipt(id, u, b?.reason, b?.reasonCode);
   }
@@ -35801,7 +35903,7 @@ export class BookingsController {
   disputeReceipt(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.openReceiptDispute('booking', id, u, b?.reason);
   }
@@ -35813,12 +35915,7 @@ export class BookingsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      choice?: unknown;
-      resourceId?: unknown;
-      date?: unknown;
-      startTime?: unknown;
-    },
+    b: EmergencyChoiceBodyDto,
   ) {
     return this.svc.chooseEmergencyRecovery(u, id, b ?? {});
   }
@@ -35827,7 +35924,7 @@ export class BookingsController {
   cancel(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     // Refund loop §1 — سبب الإلغاء (إجباري للتاجر/المالك/الموظف).
     return this.svc.cancelBooking(id, u, b?.reason);
@@ -35842,16 +35939,7 @@ export class BookingsController {
   @Post('reschedule-batch') rescheduleBatch(
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      vendorId?: string;
-      reason?: string;
-      moves?: Array<{
-        bookingId: string;
-        date?: string;
-        startTime?: string;
-        timeSlot?: string;
-      }>;
-    },
+    b: RescheduleBatchBodyDto,
   ) {
     return this.svc.rescheduleBatch(u, b ?? {});
   }
@@ -35859,12 +35947,7 @@ export class BookingsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      date?: string;
-      startTime?: string;
-      timeSlot?: string;
-      reason?: string;
-    },
+    b: RescheduleBodyDto,
   ) {
     return this.svc.rescheduleBooking(id, u, b ?? {});
   }
@@ -35915,7 +35998,7 @@ export class BookingsController {
   refund(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { amount?: number; reason?: string; idempotencyKey?: string },
+    @Body() b: AmountReasonIdempotencyBodyDto,
   ) {
     return this.svc.refundBooking(
       id,
@@ -35983,7 +36066,7 @@ export class PaymentsController {
   @Post('admin/escalate-stale-receipts')
   escalateStale(
     @CurrentUser() u: AuthedUser,
-    @Body() b: { olderThanHours?: number },
+    @Body() b: OlderThanHoursBodyDto,
   ) {
     return this.svc.escalateStaleReceipts(b?.olderThanHours ?? undefined, u);
   }
@@ -35997,7 +36080,7 @@ export class PaymentsController {
   resolveDispute(
     @Param('ticketId') ticketId: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { upheld?: boolean; note?: string },
+    @Body() b: DecisionNoteBodyDto,
   ) {
     return this.svc.resolveReceiptDispute(
       ticketId,
@@ -36074,7 +36157,7 @@ export class DeliveriesController {
   apologize(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.apologize(id, u, b?.reason);
   }
@@ -36085,7 +36168,7 @@ export class DeliveriesController {
   reassign(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { courierId?: string; reason?: string },
+    @Body() b: ReassignBodyDto,
   ) {
     return this.svc.reassign(id, u, b?.courierId ?? '', b?.reason);
   }
@@ -36097,7 +36180,7 @@ export class DeliveriesController {
   confirmCode(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { code?: unknown },
+    @Body() b: CodeBodyDto,
   ) {
     return this.svc.confirmDeliveryCode(id, u, b?.code);
   }
@@ -36135,7 +36218,7 @@ export class DeliveriesController {
   setStatus(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { status: string; proofImageUrl?: string },
+    @Body() b: DeliveryStatusBodyDto,
   ) {
     return this.svc.setDeliveryStatus(id, u, b.status, b.proofImageUrl);
   }
@@ -36170,8 +36253,11 @@ export class RefundsController {
     @CurrentUser() u: AuthedUser,
     @Query('status') status?: string,
     @Query('vendorId') vendorId?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
-    return this.svc.listRefunds(u, { status, vendorId });
+    return this.svc.listRefunds(u, { status, vendorId, limit, offset, page });
   }
   @RequirePermissions('refunds.view')
   @Get('settlement/:vendorId')
@@ -36239,7 +36325,7 @@ export class RefundsController {
   rejectCash(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.rejectCashProof(id, u, b?.reason);
   }
@@ -36267,7 +36353,7 @@ export class RefundsController {
   disputeNotReceived(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.disputeRefundNotReceived(id, u, b?.reason);
   }
@@ -36277,7 +36363,7 @@ export class RefundsController {
   resolveDispute(
     @Param('ticketId') ticketId: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { upheld?: boolean; note?: string },
+    @Body() b: DecisionNoteBodyDto,
   ) {
     return this.svc.resolveRefundDispute(
       ticketId,
@@ -36306,7 +36392,7 @@ export class PartialOffersController {
   respond(
     @Param('offerId') offerId: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { accept?: boolean },
+    @Body() b: AcceptBodyDto,
   ) {
     return this.svc.respondPartialOffer(offerId, u, b?.accept === true);
   }

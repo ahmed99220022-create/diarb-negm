@@ -6,6 +6,13 @@
 // and/or service-level scope checks); sensitive ops write audit_log rows.
 // Points & rewards stay HIDDEN — no loyalty endpoints exist anywhere.
 import {
+  AdReviewBodyDto,
+  AdUpdateBodyDto,
+  DocumentReviewBodyDto,
+  MessageBodyDto,
+  ReasonBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -199,6 +206,7 @@ import {
   assertPlatformOwnerOnly,
   platformAuthorityLevel,
   platformOptionVeto,
+  platformVetoBlocksAll,
 } from '../rbac';
 import {
   parseGrantExpiry,
@@ -997,7 +1005,14 @@ export class OpsService {
     // do NOT ride along with a merchant scope — a scoped employee
     // is confined to his vendor's activity, not the whole platform.
     if (eff.scopeVendorId) return false;
-    return eff.permissions.includes('*') || eff.permissions.includes(perm);
+    if (eff.permissions.includes('*')) {
+      // Coverage-API P1-1: a second admin's '*' is kill-switch
+      // vetoed on service-checked paths too; owner identity only
+      // is exempt.
+      if (eff.authorityLevel === 'platform-owner') return true;
+      return !(await platformVetoBlocksAll(this.ds, user.id, [perm]));
+    }
+    return eff.permissions.includes(perm);
   }
 
   /** Reviews-extra P2-4: per-user ticket budgets (create/reply/
@@ -5605,6 +5620,7 @@ export class OpsService {
   }
   async saveAdPackages(
     pkgs: { id: string; name: string; days: number; price: number }[],
+    actor?: AuthedUser,
   ) {
     // Ahmed 2026-12-09: ONE package only ({id:'mo', days:30,
     // price:200} by default) — the owner changes the AMOUNT later
@@ -5650,6 +5666,7 @@ export class OpsService {
       price: Number(x.price),
     }));
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
+    const beforePackages = row?.value ?? null;
     if (row) {
       row.value = { packages: clean };
       await this.config.save(row);
@@ -5657,6 +5674,14 @@ export class OpsService {
       await this.config.save(
         this.config.create({ key: 'ad_packages', value: { packages: clean } }),
       );
+    // Coverage-API P2-3: ad package PRICE changes are money writes.
+    if (actor?.id) {
+      await this.log(actor.id, 'ads.packages_updated', 'ad_packages', 'mo', {
+        name: clean[0]?.name,
+        before: beforePackages,
+        after: { packages: clean },
+      });
+    }
     return { packages: clean };
   }
   /** adv5 P2-9: idempotency replay must be the SAME ad by the SAME
@@ -6304,6 +6329,14 @@ export class OpsService {
     }
     const ad = created.ad;
     if (created.isNew) {
+      await this.log(user.id, 'ad.created', 'ad_campaign', ad.id, {
+        titleAr: ad.titleAr,
+        vendorId: ad.vendorId ?? null,
+        kind: ad.kind,
+        price: Number(ad.price ?? 0),
+        paidAmount: ad.paidAmount != null ? Number(ad.paidAmount) : null,
+        status: ad.status,
+      });
       // Owner must act: a new ad lands in his bell with an action.
       // Fix round 15 (B-03): the notification names the submitter and
       // the business in the body AND in `data` (same pattern as B6).
@@ -7402,17 +7435,7 @@ export class OpsService {
   async updateAd(
     id: string,
     user: AuthedUser,
-    dto: {
-      titleAr?: unknown;
-      description?: unknown;
-      itemPrice?: unknown;
-      area?: unknown;
-      adType?: unknown;
-      contactPhone?: unknown;
-      sizeSqm?: unknown;
-      features?: unknown;
-      imageUrl?: unknown;
-    },
+    dto: AdUpdateBodyDto,
   ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
@@ -7886,32 +7909,40 @@ export class OpsService {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
     this.limiter ??= sharedLimiter();
-    // adv6-sec P2-5: fingerprint dedupe — one counted impression
-    // per (IP+UA) per ad per 30 min, one click per 10 min. Repeat
-    // bumps inside the window return the current count WITHOUT
-    // incrementing (silent dedupe, not an error: the frontend
-    // fire-and-forgets these). The 30/min/IP cap below stays as
-    // the ceiling for UA rotation from one address. Residual:
-    // distributed IP+UA rotation can still inflate — counters are
-    // statistics only, no billing reads them.
-    const fingerprint = crypto
+    // Coverage-API P2-5: visitor dedupe — one counted impression
+    // per visitor (IP+UA hash) per ad per hour and one counted
+    // click per visitor per ad per day; repeats return the current
+    // counters uncounted (no error: a re-render is not abuse). The
+    // per-IP ceiling behind it bounds UA rotation from one address
+    // (impressions 60/h, clicks 10/h per ad) — the old 30/min alone
+    // allowed ~43,200 clicks/day from a single IP.
+    const visitor = crypto
       .createHash('sha256')
-      .update(`${ip}\n${String(userAgent).slice(0, 256)}`)
+      .update(`${ip}|${String(userAgent ?? '').slice(0, 512)}`)
       .digest('hex')
-      .slice(0, 24);
+      .slice(0, 32);
     const dedupeWindowMs =
-      field === 'impressions' ? 30 * 60 * 1000 : 10 * 60 * 1000;
+      field === 'impressions' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    const counted = await this.limiter.reserve(
+      `ad-bump-visitor:${visitor}:${id}:${field}`,
+      1,
+      dedupeWindowMs,
+    );
+    if (!counted) {
+      const cur = await this.ads.findOne({
+        where: { id },
+        select: { id: true, impressions: true, clicks: true },
+      });
+      return { id, [field]: cur ? cur[field] : a[field], deduped: true };
+    }
+    const ipCeiling = field === 'impressions' ? 60 : 10;
     if (
       !(await this.limiter.reserve(
-        `ad-dedupe:${fingerprint}:${id}:${field}`,
-        1,
-        dedupeWindowMs,
+        `ad-bump-ip:${ip}:${id}:${field}`,
+        ipCeiling,
+        60 * 60 * 1000,
       ))
     ) {
-      return { id, [field]: a[field], deduped: true };
-    }
-    const key = `ad-bump:${ip}:${id}:${field}`;
-    if (!(await this.limiter.reserve(key, 30, 60 * 1000))) {
       throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
     }
     const r = await this.ads.increment({ id }, field, 1);
@@ -10344,7 +10375,7 @@ export class BadgesController {
     @Param('vendorId') vid: string,
     @Param('docId') did: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { status: 'approved' | 'rejected'; note?: string },
+    @Body() b: DocumentReviewBodyDto,
   ) {
     return this.svc.reviewDocument(vid, did, u, b.status, b.note);
   }
@@ -10367,7 +10398,7 @@ export class BadgesController {
   revoke(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { reason?: string },
+    @Body() b: ReasonBodyDto,
   ) {
     return this.svc.revokeBadge(id, u, b?.reason);
   }
@@ -10933,8 +10964,9 @@ export class AdsController {
   @Put('packages')
   savePackages(
     @Body(new ValidationPipe({ whitelist: true })) dto: AdPackagesDto,
+    @CurrentUser() u: AuthedUser,
   ) {
-    return this.svc.saveAdPackages(dto.packages);
+    return this.svc.saveAdPackages(dto.packages, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('ads.view')
@@ -10947,7 +10979,7 @@ export class AdsController {
   reply(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { message?: string },
+    @Body() b: MessageBodyDto,
   ) {
     return this.svc.replyAd(id, u, b?.message);
   }
@@ -10980,11 +11012,7 @@ export class AdsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      status: 'approved' | 'rejected' | 'stopped' | 'banned';
-      note?: string;
-      banOwner?: boolean;
-    },
+    b: AdReviewBodyDto,
   ) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);
   }
@@ -11003,17 +11031,7 @@ export class AdsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    dto: {
-      titleAr?: unknown;
-      description?: unknown;
-      itemPrice?: unknown;
-      area?: unknown;
-      adType?: unknown;
-      contactPhone?: unknown;
-      sizeSqm?: unknown;
-      features?: unknown;
-      imageUrl?: unknown;
-    },
+    dto: AdUpdateBodyDto,
   ) {
     return this.svc.updateAd(id, u, dto ?? {});
   }

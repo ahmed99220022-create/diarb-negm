@@ -31,6 +31,9 @@
 // the caller stores in the entity's imageUrl column exactly like the
 // base64 data URL it replaces.
 import {
+  UploadDeleteBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -1950,7 +1953,7 @@ export class UploadsController {
   @Delete('photo')
   deleteOwnPhoto(
     @CurrentUser() user: AuthedUser,
-    @Body() body: { url?: unknown; path?: unknown },
+    @Body() body: UploadDeleteBodyDto,
   ) {
     return this.uploads.deleteOwnPhoto(user.id, body?.url ?? body?.path);
   }

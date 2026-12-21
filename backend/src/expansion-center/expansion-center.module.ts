@@ -981,6 +981,11 @@ export class ExpansionActionDto {
   // always arrived as freeze.
   @IsOptional() @IsBoolean() frozen?: boolean;
 }
+/** Coverage-API P2-6: freeze body as a real DTO class (was an
+ *  intersection type the global whitelist pipe could not see). */
+export class ExpansionFreezeDto extends ExpansionActionDto {
+  @IsOptional() @IsBoolean() frozen?: boolean;
+}
 
 function clean(v: unknown, max = 2048): string | null {
   const s = (
@@ -1817,7 +1822,10 @@ export class ExpansionCenterController {
   @RequirePermissions('admin.config')
   @HttpCode(200)
   @Post('freeze')
-  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) {
+  freeze(
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: ExpansionFreezeDto,
+  ) {
     return this.svc.freeze(u, dto);
   }
 }
