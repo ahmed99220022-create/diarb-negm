@@ -3962,6 +3962,19 @@ export class CatalogService {
         await this.vendors.save(v);
       }
     }
+    // P1-2 (delivery-extra 2026-12-21): transport approval links a
+    // delivery company by name — a name held by another owner's
+    // company must 409 BEFORE the status flip, not after approval.
+    {
+      const finalCat =
+        changedCat ??
+        (await this.cats.findOne({
+          where: { id: dto.categoryId ?? v.categoryId },
+        }));
+      if (finalCat?.slug === 'transport') {
+        await this.people.assertDeliveryCompanyLinkable(v);
+      }
+    }
     // R65 — validate the revenue model BEFORE the status flip, so a
     // contradictory approve (commission-only + subscription terms)
     // 400s while the vendor is still pending instead of leaving an

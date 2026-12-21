@@ -107,6 +107,9 @@ import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import {
   zoneIdFromPlaceType,
   AREA_ZONE_KEYWORDS,
+  areaZoneId,
+  normalizeArea,
+  effectiveDeliveryFee,
   numCoord,
   courierNearDestination,
   etaMinutesAr,
@@ -935,8 +938,15 @@ export class PeopleService {
       else effective = c.availability;
       out.set(c.id, { availability: effective, hasActiveDelivery: busy });
       if (effective !== c.availability) {
-        c.availability = effective;
-        await this.couriers.save(c);
+        // P2-11: تحديث عمود واحد مشروط بالقيمة المقروءة — save(c)
+        // كاملًا من قراءة قديمة كان يكتب فوق قبول/موقع/انتماء أحدث
+        // (آخر كاتب يكسب). الخاسر في السباق يسيب الأحدث زي ما هو.
+        const prev = c.availability;
+        const claim = await this.couriers.update(
+          { id: c.id, availability: prev },
+          { availability: effective },
+        );
+        if (claim.affected) c.availability = effective;
       }
     }
     return out;
@@ -975,6 +985,34 @@ export class PeopleService {
     };
   }
 
+  /** P2-9: مكان التسعير لازم يطابق العنوان الفعلي — منطقة العنوان
+   *  (area) لو معروفة بمنطقة توصيل مختلفة عن منطقة المكان المختار،
+   *  أو الـarea نفسه مكان مسعّر بصف مختلف عن المختار، فالعنوان
+   *  الفعلي في قرية والمكان المختار مدينة أرخص = تهرب أجرة. */
+  private async assertAddressPlaceMatchesArea(
+    area: string | null | undefined,
+    place: { placeName: string | null; zoneId: string | null },
+  ): Promise<void> {
+    const areaText = area?.trim();
+    if (!areaText || (!place.placeName && !place.zoneId)) return;
+    const areaZone = areaZoneId(areaText);
+    if (areaZone && place.zoneId && areaZone !== place.zoneId) {
+      throw new BadRequestException(
+        'مكان التسعير مش مطابق لمنطقة العنوان — اختر مكان التوصيل الصحيح لعنوانك',
+      );
+    }
+    if (place.placeName && normalizeArea(areaText) !== place.placeName) {
+      const areaRow = await this.deliveryFees.findOne({
+        where: { placeName: normalizeArea(areaText), isActive: true },
+      });
+      if (areaRow && areaRow.placeName !== place.placeName) {
+        throw new BadRequestException(
+          'مكان التسعير مش مطابق لمنطقة العنوان — اختر مكان التوصيل الصحيح لعنوانك',
+        );
+      }
+    }
+  }
+
   // ---- addresses ----
   async listAddresses(userId: string) {
     return this.addresses.find({
@@ -1005,6 +1043,7 @@ export class PeopleService {
     // Fix round 2 (D6): the chosen zone/place is resolved against the
     // live fee table and stored — it is what the checkout prices from.
     const place = await this.resolveAddressPlace(dto.placeName, dto.zoneId);
+    await this.assertAddressPlaceMatchesArea(dto.area, place);
     return this.addresses.save(
       this.addresses.create({
         ...dto,
@@ -1081,7 +1120,19 @@ export class PeopleService {
         { isDefault: false },
       );
     }
+    const placeTouched =
+      dto.area !== undefined ||
+      dto.zoneId !== undefined ||
+      dto.placeName !== undefined;
     Object.assign(a, patch);
+    // التحقق لما المنطقة/المكان يتلمسوا بس — تعديل هاتف على عنوان
+    // قديم ما يتحبسش بخلاف تسعير قديم ما عملوش التعديل ده.
+    if (placeTouched) {
+      await this.assertAddressPlaceMatchesArea(a.area, {
+        placeName: a.placeName ?? null,
+        zoneId: a.zoneId ?? null,
+      });
+    }
     return this.addresses.save(a);
   }
   async deleteAddress(user: AuthedUser, id: string) {
@@ -1252,7 +1303,12 @@ export class PeopleService {
   private async resolveCompanyAffiliation(input: {
     companyId?: string | null;
     company?: string | null;
-  }): Promise<{ companyId: string | null; company: string | null }> {
+  }): Promise<{
+    companyId: string | null;
+    company: string | null;
+    vendorId: string | null;
+    ownerUserId: string | null;
+  }> {
     const id =
       typeof input.companyId === 'string' ? input.companyId.trim() : null;
     if (id) {
@@ -1262,17 +1318,43 @@ export class PeopleService {
       if (!row) throw new BadRequestException('شركة التوصيل غير معروفة');
       if (!row.isActive)
         throw new BadRequestException('شركة التوصيل دي غير نشطة دلوقتي');
-      return { companyId: row.id, company: row.name };
+      return {
+        companyId: row.id,
+        company: row.name,
+        vendorId: row.vendorId ?? null,
+        ownerUserId: row.ownerUserId ?? null,
+      };
     }
     const name =
       typeof input.company === 'string' ? input.company.trim() : null;
-    if (!name) return { companyId: null, company: null };
+    if (!name)
+      return {
+        companyId: null,
+        company: null,
+        vendorId: null,
+        ownerUserId: null,
+      };
     const all = await this.companies.find();
     const hit = all.find(
       (c) => c.name.trim().toLowerCase() === name.toLowerCase(),
     );
-    if (hit) return { companyId: hit.id, company: hit.name };
-    return { companyId: null, company: name };
+    // P2-6: الربط بالاسم لشركة غير نشطة كان يمرّ بينما بالـid
+    // مرفوض — نفس الحكم في الطريقين.
+    if (hit && !hit.isActive)
+      throw new BadRequestException('شركة التوصيل دي غير نشطة دلوقتي');
+    if (hit)
+      return {
+        companyId: hit.id,
+        company: hit.name,
+        vendorId: hit.vendorId ?? null,
+        ownerUserId: hit.ownerUserId ?? null,
+      };
+    return {
+      companyId: null,
+      company: name,
+      vendorId: null,
+      ownerUserId: null,
+    };
   }
   /** تجميد النشاط: شركة توصيل مجمّدة ما تستقبلش مناديب جدد
    *  بانتماء ذاتي (تسجيل/تعديل ملف) — زي ما ما بتستقبلش طلبات. */
@@ -1285,6 +1367,25 @@ export class PeopleService {
     });
     if (vendor?.activityFrozen)
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+  }
+  /** P2-6: شركة مربوطة بنشاط نقل (لها حساب وصاحب) لا ينضم لها
+   *  مندوب بنفسه — الشركة تضيفه بدعوتها (موافقتها) أو المالك
+   *  يضبطه. شركات المالك المسجلة بلا نشاط تفضل قابلة للاختيار من
+   *  القائمة (تسجيلها في القائمة هو موافقة المالك على الاختيار).
+   *  إعادة إرسال نفس الانتماء القائم بلا تغيير مسموحة. */
+  private assertSelfAffiliationAllowed(
+    aff: { companyId: string | null; vendorId: string | null },
+    currentCompanyId: string | null | undefined,
+  ): void {
+    if (
+      aff.companyId &&
+      aff.vendorId &&
+      aff.companyId !== (currentCompanyId ?? null)
+    ) {
+      throw new BadRequestException(
+        'الشركة دي لها حساب نشاط — الانضمام لها بدعوة منها هي، ما تقدرش تربط نفسك بها. سجّل حر والشركة تضيفك، أو تواصل معها',
+      );
+    }
   }
   /** Shared create/re-open for a courier join request (fix round 4, G7).
    *  A REJECTED courier may register again — the old row is re-opened as
@@ -1310,6 +1411,10 @@ export class PeopleService {
       cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const aff = await this.resolveCompanyAffiliation(dto);
     await this.assertCompanyNotFrozen(aff.companyId);
+    {
+      const prior = await this.couriers.findOne({ where: { userId } });
+      this.assertSelfAffiliationAllowed(aff, prior?.companyId ?? null);
+    }
     // ultimate-db: «ملف مندوب واحد لكل مستخدم» كان فحصًا ثم إنشاءً بلا
     // قفل ولا فهرس فريد — 40 طلب تسجيل متزامن أنشأوا صفّين لنفس
     // userId (مُثبت محليًا). الآن الفحص والحفظ داخل معاملة واحدة تحت
@@ -1498,6 +1603,7 @@ export class PeopleService {
       // الحالية بلا تغيير انتماء تفضل شغالة.
       if (aff.companyId !== c.companyId)
         await this.assertCompanyNotFrozen(aff.companyId);
+      this.assertSelfAffiliationAllowed(aff, c.companyId);
       // فكرة 2: مندوب ضافته الشركة كموظف تابع لها ما يغيّرش انتماءه
       // بنفسه (لا يفكّه ولا ينقل لشركة تانية) — الشركة تضيف وتشيل.
       // إعادة إرسال نفس الشركة كما هي مسموحة (حفظ ملف بلا تغيير).
@@ -1822,7 +1928,41 @@ export class PeopleService {
     ) {
       throw new ForbiddenException('ممنوع تمسح شركة مديرك — حماية التسلسل');
     }
-    const mine = await this.couriers.find({ where: { companyId: id } });
+    // P1-5: حذف شركة عليها مستحق أو سجل مال يمحو مستحقاتها من كل
+    // سطح فوترة (الدفعات يتيمة ولقطات التوصيلات بلا كشف). شركة
+    // بسجل دفعات أو توصيلات منفذة بلقطتها أو رصيد مستحق ما تتمسحش
+    // — تتوقف (isActive=false) وسجلها يفضل. الحذف لشركة بلا مال.
+    {
+      // فشل قراءة الرصيد يوقف الحذف (fail-closed) — لا ابتلاع.
+      const billing = await this.getDeliveryCompanyBilling(
+        id,
+        admin,
+        null,
+        null,
+      );
+      const paymentsCount = await this.companyPayments.count({
+        where: { companyId: id },
+      });
+      const snapshotCount = await this.deliveries.count({
+        where: { companyIdSnapshot: id },
+      });
+      if (
+        paymentsCount > 0 ||
+        snapshotCount > 0 ||
+        billing.totals.balance > 0.009
+      ) {
+        throw new ConflictException(
+          'ماينفعش تمسح شركة توصيل عليها مستحقات أو سجل دفعات/توصيلات — سوّي مستحقاتها ووقّفها بدل الحذف عشان سجل المال يفضل',
+        );
+      }
+    }
+    const allCouriers = await this.couriers.find();
+    const mine = allCouriers.filter(
+      (cur) =>
+        cur.companyId === id ||
+        (cur.company ?? '').trim().toLowerCase() ===
+          c.name.trim().toLowerCase(),
+    );
     for (const cur of mine) {
       cur.companyId = null;
       cur.company = null;
@@ -1932,6 +2072,7 @@ export class PeopleService {
     const orderNoById = new Map(
       orders.map((o) => [o.id, o.orderNumber ?? null]),
     );
+    const orderById = new Map(orders.map((o) => [o.id, o]));
     const payments = await this.companyPayments.find({
       where: { companyId },
       order: { paidAt: 'ASC' },
@@ -1958,7 +2099,12 @@ export class PeopleService {
           d.courierNameSnapshot ??
           courierNameById.get(d.courierId ?? '') ??
           null,
-        fee: Number(d.fee),
+        // P2-5: أجرة مخزنة صفر (صف قديم) ترجع لأجرة الطلب زي العرض.
+        fee: effectiveDeliveryFee(
+          d.fee,
+          orderById.get(d.orderId)?.cashOnDeliveryFee,
+          orderById.get(d.orderId)?.deliveryFee,
+        ),
         deliveredAt: d.deliveredAt!,
       })),
       payments: payments.map((p) => ({
@@ -2245,17 +2391,72 @@ export class PeopleService {
    *  (تبنّي، مناديبها القدامى يفضلوا تابعين لها)؛ غير كده صف جديد
    *  بلا نموذج فوترة (محاسبته محاسبة النشاط). المناديب اللي شايلين
    *  اسم الشركة كنص حر بيتربطوا بيها زي إنشاء المالك بالظبط. */
+  /** P1-2: الشركة القابلة للتبنّي بالاسم هي شركة نفس الصاحب
+   *  (سجلّت ثم نشاطها اعتُمد بنفس الحساب — فكرة 2) أو هيكل فارغ
+   *  سجّله المالك بلا صاحب/مناديب/مال. غير كده التبنّي استيلاء. */
+  private async adoptableCompanyByName(
+    all: DeliveryCompany[],
+    vendor: Vendor,
+  ): Promise<DeliveryCompany | undefined> {
+    const candidate = all.find(
+      (c) =>
+        !c.vendorId &&
+        c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase(),
+    );
+    if (!candidate) return undefined;
+    if (candidate.ownerUserId === vendor.ownerId) return candidate;
+    if (candidate.ownerUserId) return undefined;
+    const [courierCount, paymentCount, snapshotCount] = await Promise.all([
+      this.couriers.count({ where: { companyId: candidate.id } }),
+      this.companyPayments.count({ where: { companyId: candidate.id } }),
+      this.deliveries.count({
+        where: { companyIdSnapshot: candidate.id },
+      }),
+    ]);
+    return !courierCount && !paymentCount && !snapshotCount
+      ? candidate
+      : undefined;
+  }
+
+  /** P1-2: فحص مبكر قبل اعتماد نشاط نقل — تعارض اسم شركة قائمة
+   *  يوقف الاعتماد قبل أي آثار، بدل اعتماد ناجح ثم 409 في الربط. */
+  async assertDeliveryCompanyLinkable(vendor: Vendor): Promise<void> {
+    const linked = await this.companies.findOne({
+      where: { vendorId: vendor.id },
+    });
+    if (linked) return;
+    const all = await this.companies.find();
+    const adoptable = await this.adoptableCompanyByName(all, vendor);
+    const nameTaken = all.some(
+      (c) => c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase(),
+    );
+    if (!adoptable && nameTaken) {
+      throw new ConflictException(
+        'في شركة توصيل مسجلة بالاسم ده لصاحب تاني — غيّر اسم النشاط أو تواصل مع مالك المنصة لربط الشركة الصحيحة',
+      );
+    }
+  }
+
   async ensureDeliveryCompanyForVendor(
     vendor: Vendor,
   ): Promise<DeliveryCompany> {
     let row = await this.companies.findOne({ where: { vendorId: vendor.id } });
     if (!row) {
       const all = await this.companies.find();
-      const byName = all.find(
+      // P1-2: التبنّي بمطابقة الاسم وحده كان استيلاءً — نشاط نقل
+      // يتعاد تسميته لاسم شركة مستقلة قائمة فينقل ملكيتها ومناديبها
+      // ويوقف اشتراكها بلا موافقة صاحبها. التبنّي لنفس الصاحب بس
+      // (الشركة سجلّت ثم نشاطها اعتُمد بنفس الحساب — فكرة 2).
+      const byName = await this.adoptableCompanyByName(all, vendor);
+      const nameTaken = all.some(
         (c) =>
-          !c.vendorId &&
           c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase(),
       );
+      if (!byName && nameTaken) {
+        throw new ConflictException(
+          'في شركة توصيل مسجلة بالاسم ده لصاحب تاني — غيّر اسم النشاط أو تواصل مع مالك المنصة لربط الشركة الصحيحة',
+        );
+      }
       if (byName) {
         byName.vendorId = vendor.id;
         byName.ownerUserId = vendor.ownerId;
@@ -2406,10 +2607,22 @@ export class PeopleService {
         })
       : [];
     const stats = new Map<string, { count: number; fees: number }>();
+    const deliveredOrders = delivered.length
+      ? await this.ds.getRepository(Order).find({
+          where: [...new Set(delivered.map((d) => d.orderId))].map((id) => ({
+            id,
+          })),
+        })
+      : [];
+    const deliveredOrderById = new Map(deliveredOrders.map((o) => [o.id, o]));
     for (const d of delivered) {
       const s = stats.get(d.courierId ?? '') ?? { count: 0, fees: 0 };
       s.count += 1;
-      s.fees += Number(d.fee) || 0;
+      s.fees += effectiveDeliveryFee(
+        d.fee,
+        deliveredOrderById.get(d.orderId)?.cashOnDeliveryFee,
+        deliveredOrderById.get(d.orderId)?.deliveryFee,
+      );
       stats.set(d.courierId ?? '', s);
     }
     const teamRows = await this.team.find({ where: { vendorId: vendor.id } });
@@ -3599,7 +3812,12 @@ export class PeopleService {
           vendorName: anchor?.vendorId
             ? (vendorNameById.get(anchor.vendorId) ?? null)
             : null,
-          fee: Number(d.fee),
+          // P2-5: نفس رجوع الأجرة القديمة الصفر لأجرة الطلب.
+          fee: effectiveDeliveryFee(
+            d.fee,
+            anchor?.cashOnDeliveryFee,
+            anchor?.deliveryFee,
+          ),
           deliveredAt: d.deliveredAt!,
           orderPaymentStatus:
             cashHeldTotal > 0 ? 'pending_cod' : (anchor?.paymentStatus ?? null),
@@ -3701,6 +3919,24 @@ export class PeopleService {
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
     // re-promote the role (the courier was already approved once).
     const prevStatus = c.status;
+    // P2-4: رفض مندوب معتمد أثناء مهمة نشطة كان يمرّ بلا حرّاس —
+    // يكمل المراحل ويحصّل COD وهو مرفوض وGPS ممنوع عنه. الرفض
+    // يستنى إنهاء المهمة أو إعادة إسنادها (زي الحذف). الإيقاف
+    // المؤقت يفضل مسموحًا: الموقوف ينهي مهمته النشطة وGPS شغال له.
+    if (status === 'rejected' && prevStatus !== 'rejected') {
+      const liveJob = await this.deliveries.findOne({
+        where: [
+          { courierId: id, status: 'accepted' },
+          { courierId: id, status: 'picked_up' },
+          { courierId: id, status: 'on_way' },
+        ],
+      });
+      if (liveJob) {
+        throw new ConflictException(
+          'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل رفض حسابه، أو أوقفه مؤقتًا',
+        );
+      }
+    }
     c.status = status;
     // R4-D454 (train 22): a courier status transition is a RECURRING
     // stage (approve -> suspend -> unsuspend returns to 'approved'),
@@ -3710,6 +3946,14 @@ export class PeopleService {
     // courier row and its company mirror share it, later cycles differ.
     const courierEventId = `courier-status-${randomUUID()}`;
     await this.couriers.save(c);
+    // P1-3/P2-4: عرض قائم على مندوب اترفض/اتوقف يرجع للمجمّع
+    // فورًا — ما يفضلش محبوسًا عنده لحد انتهاء المهلة.
+    if (status === 'rejected' || status === 'suspended') {
+      await this.deliveries.update(
+        { courierId: id, status: 'pending' },
+        { courierId: null },
+      );
+    }
     await this.audit.save(
       this.audit.create({
         actorId: adminId,

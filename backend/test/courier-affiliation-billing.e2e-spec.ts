@@ -347,7 +347,7 @@ describe('courier affiliation + delivery-company billing', () => {
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body)).toBe(true);
     for (const c of list.body as unknown as ApiBody[]) {
-      expect(Object.keys(c).sort()).toEqual(['id', 'name']);
+      expect(Object.keys(c).sort()).toEqual(['id', 'name', 'nameEn']);
     }
   });
 
@@ -682,7 +682,22 @@ describe('courier affiliation + delivery-company billing', () => {
 
   it('(9) deleting a company frees its couriers — entity delete and legacy delete-by-name', async () => {
     const tag = `h${Date.now()}`;
-    const c1 = await makeCompany(admin, tag, 'subscription', 100, 0);
+    // P1-5 (2026-12-21): a company with subscription dues outstanding
+    // cannot be deleted (409) — settle/deactivate instead.
+    const cDue = await makeCompany(admin, `${tag}due`, 'subscription', 100, 0);
+    const delDue = await req(
+      'DELETE',
+      `/admin/delivery-companies/${cDue.id}`,
+      admin,
+    );
+    expect(delDue.status).toBe(409);
+    const delDueName = await req(
+      'DELETE',
+      `/admin/courier-companies/${encodeURIComponent(cDue.name)}`,
+      admin,
+    );
+    expect(delDueName.status).toBe(409);
+    const c1 = await makeCompany(admin, tag, 'commission', 0, 0);
     const courier1 = await freshCourier(admin, c1.id, `حذف1-${tag}`);
     const del = await req(
       'DELETE',
@@ -694,7 +709,7 @@ describe('courier affiliation + delivery-company billing', () => {
     expect(row.companyId).toBeNull();
     expect(row.company).toBeNull();
     // Legacy path: delete by name also clears the link.
-    const c2 = await makeCompany(admin, `${tag}2`, 'subscription', 100, 0);
+    const c2 = await makeCompany(admin, `${tag}2`, 'commission', 0, 0);
     const courier2 = await freshCourier(admin, c2.id, `حذف2-${tag}`);
     const delName = await req(
       'DELETE',

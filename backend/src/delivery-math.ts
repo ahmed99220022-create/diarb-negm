@@ -719,3 +719,96 @@ export function courierNearbyPushTag(orderId: string): string {
   const clean = String(orderId ?? '').replace(/[^A-Za-z0-9\-_]/g, '');
   return `near-${clean}`.slice(0, 32);
 }
+
+// ---- Delivery-extra adversarial fixes (2026-12-21) ----
+
+/** مدة عرض مهمة على مندوب بعينه قبل ما يرجع للمجمّع تلقائيًا.
+ *  العرض كان بلا انتهاء: مندوب اختفى = مهمة مقفولة للأبد والتاجر
+ *  ما يقدرش يبدّل، والمندوب نفسه محبوس من أي عرض تاني. 30 دقيقة
+ *  مهلة معقولة للرد أثناء الشغل؛ بعدها العرض يسقط والمهمة ترجع
+ *  متاحة (assign/pool/accept يحرّروها كسولًا بشرط ذرّي). */
+export const DELIVERY_OFFER_TTL_MINUTES = 30;
+
+// هل عرض المهمة على المندوب ده انتهى؟ (pending + مسندة + عدّت المهلة من آخر تحديث)
+export function isDeliveryOfferExpired(
+  status: string | null | undefined,
+  courierId: string | null | undefined,
+  updatedAt: Date | string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (status !== 'pending' || !courierId || !updatedAt) return false;
+  const t = new Date(updatedAt).getTime();
+  if (!Number.isFinite(t)) return false;
+  return nowMs - t >= DELIVERY_OFFER_TTL_MINUTES * 60 * 1000;
+}
+
+/** الأجرة الفعلية لتوصيلة منفذة: المخزنة لو موجبة، وإلا أجرة الطلب
+ *  (صفوف قديمة قبل F17 مخزنة صفر والعميل دفع أجرة حقيقية — العرض
+ *  كان يعالجها والكشوف لا، فعمولة الشركة وأجر المندوب يطلعوا صفر). */
+export function effectiveDeliveryFee(
+  storedFee: number | string | null | undefined,
+  orderCashFee: number | string | null | undefined,
+  orderFee: number | string | null | undefined,
+): number {
+  const stored = Number(storedFee ?? 0);
+  if (Number.isFinite(stored) && stored > 0) return stored;
+  const cash = Number(orderCashFee ?? 0);
+  if (Number.isFinite(cash) && cash > 0) return cash;
+  const fee = Number(orderFee ?? 0);
+  return Number.isFinite(fee) && fee > 0 ? fee : 0;
+}
+
+export interface CashCollectOrderInput {
+  total?: number | string | null;
+  paymentStatus?: string | null;
+  receiptStatus?: string | null;
+  balanceMethod?: string | null;
+  balanceDue?: number | string | null;
+  isOpenRequest?: boolean | null;
+  purchaseAmount?: number | string | null;
+}
+
+/** الكاش الواجب تحصيله عند الباب لمهمة (مجموعة أو مفردة): مجموع
+ *  مكوّن الكاش لكل طلب راكب المهمة + أجرة المشوار مرة واحدة.
+ *  قبل كده كان بيتحسب من طلب الـanchor بس، فمندوب مهمة متعددة
+ *  التجار COD يقرأ أقل من المستحق ويحصّل ناقصًا. مكوّن كل طلب:
+ *  مدفوع ومؤكد = صفر؛ جزئي بباقي كاش = الباقي؛ جزئي غير كاش =
+ *  صفر؛ غير كده = إجمالي الطلب. الطلب المفتوح = مبلغ الشراء. */
+export function cashToCollectForOrders(
+  orders: CashCollectOrderInput[],
+  displayFee: number,
+): number {
+  let sum = Number.isFinite(displayFee) && displayFee > 0 ? displayFee : 0;
+  for (const o of orders) {
+    if (o.isOpenRequest) {
+      const p = Number(o.purchaseAmount ?? 0);
+      if (Number.isFinite(p) && p > 0) sum += p;
+      continue;
+    }
+    if (
+      o.paymentStatus === 'paid' &&
+      o.receiptStatus !== 'pending' &&
+      o.receiptStatus !== 'rejected'
+    ) {
+      // Orders-extra P1-1 legacy rows: 'paid' with a cash balance
+      // still owed must still collect it (fee added once above).
+      if (o.balanceMethod === 'cash_on_delivery') {
+        const b = Number(o.balanceDue ?? 0);
+        if (Number.isFinite(b) && b > 0) sum += b;
+      }
+      continue;
+    }
+    if (
+      o.paymentStatus === 'partially_paid' &&
+      o.balanceMethod === 'cash_on_delivery'
+    ) {
+      const b = Number(o.balanceDue ?? 0);
+      if (Number.isFinite(b) && b > 0) sum += b;
+      continue;
+    }
+    if (o.paymentStatus === 'partially_paid') continue;
+    const t = Number(o.total ?? 0);
+    if (Number.isFinite(t) && t > 0) sum += t;
+  }
+  return Math.round((sum + Number.EPSILON) * 100) / 100;
+}

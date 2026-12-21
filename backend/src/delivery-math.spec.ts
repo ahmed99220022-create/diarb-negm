@@ -34,6 +34,10 @@ import {
   vendorDistanceKm,
   zoneRank,
   sortVendorsNearest,
+  isDeliveryOfferExpired,
+  DELIVERY_OFFER_TTL_MINUTES,
+  effectiveDeliveryFee,
+  cashToCollectForOrders,
 } from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
@@ -846,5 +850,51 @@ describe('zone-to-zone fees (2026-12-08 — Ahmed: «مفيش من منطقة ل
     ).toBe('https://www.google.com/maps/dir/?api=1&destination=30.85,31.55');
     expect(vendorDirectionsUrl({ lat: null, lng: null })).toBeNull();
     expect(vendorDirectionsUrl({})).toBeNull();
+  });
+});
+
+// Delivery-extra adversarial fixes (2026-12-21): offer expiry,
+// legacy zero-fee fallback, group cash-to-collect.
+describe('delivery-extra fixes — pure helpers', () => {
+  it('offer expires only for pending assigned jobs past the TTL', () => {
+    const now = Date.now();
+    const old = new Date(now - (DELIVERY_OFFER_TTL_MINUTES + 1) * 60000);
+    const fresh = new Date(now - 5 * 60000);
+    expect(isDeliveryOfferExpired('pending', 'c1', old, now)).toBe(true);
+    expect(isDeliveryOfferExpired('pending', 'c1', fresh, now)).toBe(false);
+    expect(isDeliveryOfferExpired('pending', null, old, now)).toBe(false);
+    expect(isDeliveryOfferExpired('accepted', 'c1', old, now)).toBe(false);
+    expect(isDeliveryOfferExpired('pending', 'c1', null, now)).toBe(false);
+  });
+
+  it('effective fee falls back to the order fee for legacy zero rows', () => {
+    expect(effectiveDeliveryFee(20, 15, 15)).toBe(20);
+    expect(effectiveDeliveryFee(0, 15, 10)).toBe(15);
+    expect(effectiveDeliveryFee('0', null, '25')).toBe(25);
+    expect(effectiveDeliveryFee(0, 0, 0)).toBe(0);
+    expect(effectiveDeliveryFee(null, undefined, null)).toBe(0);
+  });
+
+  it('group cash sums every riding order plus the fee once', () => {
+    const orders = [
+      { total: 100, paymentStatus: 'pending_cod' },
+      { total: 50, paymentStatus: 'pending_cod' },
+      { total: 80, paymentStatus: 'paid', receiptStatus: 'confirmed' },
+      {
+        total: 200,
+        paymentStatus: 'partially_paid',
+        balanceMethod: 'cash_on_delivery',
+        balanceDue: 60,
+      },
+      { total: 70, paymentStatus: 'partially_paid', balanceMethod: 'online' },
+    ];
+    expect(cashToCollectForOrders(orders, 15)).toBe(100 + 50 + 60 + 15);
+    expect(cashToCollectForOrders([orders[2]], 15)).toBe(15);
+    expect(
+      cashToCollectForOrders(
+        [{ isOpenRequest: true, purchaseAmount: 120 }],
+        15,
+      ),
+    ).toBe(135);
   });
 });
