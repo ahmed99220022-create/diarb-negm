@@ -206,13 +206,10 @@ export { scalarQueryParam };
 import {
   syncNewsSectionBase,
   newsSectionEffectivelyVisible,
-  loadOwnerOptionsStore,
-  effectiveOption,
 } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
-  paginateArray,
   paginationQueryError,
   slimProductForList,
 } from '../pagination';
@@ -6234,8 +6231,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const level = await this.productActorAuthority(userId, isAdmin);
-    const mayActOnAnyVendor =
-      level === 'platform-owner' || level === 'admin';
+    const mayActOnAnyVendor = level === 'platform-owner' || level === 'admin';
     const ownerExempt = level === 'platform-owner';
     if (v.ownerId !== userId && !mayActOnAnyVendor) {
       const perms = Array.isArray(perm) ? perm : [perm];
@@ -7277,7 +7273,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         field,
         before:
           typeof before[field] === 'string'
-            ? (before[field] as string).slice(0, 255)
+            ? before[field].slice(0, 255)
             : null,
         after: text.slice(0, 255),
       },
