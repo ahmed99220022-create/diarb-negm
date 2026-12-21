@@ -131,6 +131,74 @@ CREATE INDEX IF NOT EXISTS idx_action_idempotency_expires
   ON public.action_idempotency_records (expires_at);
 `;
 
+/** Adv5-backup P1-3: phone_claims DDL — mirror of
+ *  migrations/auth-extra-phone-claims.sql + hardening FKs (same
+ *  DDL embedded in tools/restore-backup.js). The table is now
+ *  excluded from backups and cleared by restore; a DB lacking
+ *  it (isolated restore by an older tool, pre-migration) must
+ *  self-heal empty before LOCK/TRUNCATE, never resurrect rows. */
+export const PHONE_CLAIMS_DDL = `
+CREATE TABLE IF NOT EXISTS public.phone_claims (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone varchar NOT NULL,
+  "claimantId" uuid NOT NULL,
+  "holderId" uuid NOT NULL,
+  status varchar NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'objected', 'approved', 'cancelled')),
+  "proofType" varchar NOT NULL DEFAULT 'email_verified',
+  "objectionDeadline" timestamptz NOT NULL,
+  "resolvedAt" timestamptz,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  "updatedAt" timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.phone_claims ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.phone_claims FROM PUBLIC;
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_phone_status"
+  ON public.phone_claims (phone, status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_claimant"
+  ON public.phone_claims ("claimantId", status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_holder"
+  ON public.phone_claims ("holderId", status);
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_phone_claims_pending_phone"
+  ON public.phone_claims (phone) WHERE status = 'pending';
+DO $$
+BEGIN
+  IF to_regclass('public.users') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_claimantId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_claimantId"
+        FOREIGN KEY ("claimantId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_holderId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_holderId"
+        FOREIGN KEY ("holderId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+  END IF;
+END $$;
+`;
+
+export async function ensurePhoneClaimsTable(
+  ds: Pick<DataSource, 'query'>,
+): Promise<void> {
+  await ds.query(PHONE_CLAIMS_DDL);
+  const rows = await ds.query<Array<{ rls: boolean }>>(
+    `SELECT c.relrowsecurity AS rls FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'phone_claims'`,
+  );
+  if (!rows[0]?.rls) {
+    throw new HttpException(
+      'جدول مطالبات الهاتف مش جاهز (RLS) — الاستعادة اتوقفت قبل أي مسح',
+      500,
+    );
+  }
+}
+
 /** Expected columns (name -> format_type + NOT NULL). A table
  *  created by an older/partial DDL keeps its wrong shape under
  *  CREATE TABLE IF NOT EXISTS, so existence + RLS + PK + index
@@ -584,6 +652,185 @@ export function restoreCompatibilityProblems(
   return problems;
 }
 
+/** Adv5-backup P2-5: unique-index pre-validation for restore.
+ *  Column-signature compatibility alone let a backup from a
+ *  duplicate-email era preview clean, then fail mid-execute on
+ *  a unique index created after the backup (full rollback, but
+ *  only after the safety backup + write lock). Preview/execute
+ *  now check the backup rows against the CURRENT unique
+ *  indexes first. Plain-column keys, lower()/btrim() expression
+ *  keys, and simple predicates (IS [NOT] NULL, =/<> literal,
+ *  btrim(col) <> '') are evaluated exactly; anything else is
+ *  reported as unvalidated — named, never silently assumed. */
+export interface RestoreUniqueIndex {
+  table: string;
+  index: string;
+  /** Plain key columns in order; null entry = expression key. */
+  keyColumns: Array<string | null>;
+  expression: string | null;
+  predicate: string | null;
+  nullsNotDistinct?: boolean;
+}
+
+function stripSqlNoise(sql: string): string {
+  return sql
+    .replace(/::[a-zA-Z_][a-zA-Z0-9_ ]*(\([^)]*\))?/g, '')
+    .replace(/"/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Strip ONE pair of outer parens only when they wrap the whole
+ *  string (a greedy regex would mangle `(a) AND (b)`). */
+function stripOuterParens(sql: string): string {
+  const t = sql.trim();
+  if (!t.startsWith('(') || !t.endsWith(')')) return t;
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '(') depth++;
+    else if (t[i] === ')') {
+      depth--;
+      if (depth === 0 && i < t.length - 1) return t;
+    }
+  }
+  return depth === 0 ? t.slice(1, -1).trim() : t;
+}
+
+/** Evaluate one predicate term; null = cannot evaluate. */
+function predicateTermOk(
+  term: string,
+  row: Record<string, unknown>,
+): boolean | null {
+  const t = stripOuterParens(stripSqlNoise(term));
+  let m = /^\(?([A-Za-z0-9_]+)\)? IS NOT NULL$/i.exec(t);
+  if (m) return row[m[1]] !== null && row[m[1]] !== undefined;
+  m = /^\(?([A-Za-z0-9_]+)\)? IS NULL$/i.exec(t);
+  if (m) return row[m[1]] === null || row[m[1]] === undefined;
+  m = /^btrim\(\(*([A-Za-z0-9_]+)\)*\)\s*(<>|=)\s*'([^']*)'$/i.exec(t);
+  if (m) {
+    const v = row[m[1]];
+    if (v === null || v === undefined) return false;
+    const eq = (typeof v === 'string' ? v : JSON.stringify(v)).trim() === m[3];
+    return m[2] === '=' ? eq : !eq;
+  }
+  m = /^\(?([A-Za-z0-9_]+)\)?\s*(<>|=)\s*'([^']*)'$/i.exec(t);
+  if (m) {
+    const v = row[m[1]];
+    if (v === null || v === undefined) return false;
+    const eq = (typeof v === 'string' ? v : JSON.stringify(v)) === m[3];
+    return m[2] === '=' ? eq : !eq;
+  }
+  m = /^\(?([A-Za-z0-9_]+)\)?\s*(<>|=)\s*(true|false)$/i.exec(t);
+  if (m) {
+    const v = row[m[1]];
+    if (v === null || v === undefined) return false;
+    const eq = v === (m[3].toLowerCase() === 'true');
+    return m[2] === '=' ? eq : !eq;
+  }
+  return null;
+}
+
+function predicateOk(
+  predicate: string | null,
+  row: Record<string, unknown>,
+): boolean | null {
+  if (!predicate) return true;
+  // Split top-level AND (predicates here carry no nested AND in
+  // parens beyond simple terms; anything fancier returns null
+  // via a term failing to parse).
+  const terms = stripOuterParens(stripSqlNoise(predicate)).split(/\s+AND\s+/i);
+  for (const term of terms) {
+    const ok = predicateTermOk(term, row);
+    if (ok === null) return null;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/** Expression key value; undefined = cannot evaluate. */
+function expressionKeyValue(
+  expression: string,
+  row: Record<string, unknown>,
+): unknown {
+  const e = stripOuterParens(stripSqlNoise(expression));
+  const m =
+    /^(lower\(btrim\(\(*([A-Za-z0-9_]+)\)*\)\)|lower\(\(*([A-Za-z0-9_]+)\)*\)|btrim\(\(*([A-Za-z0-9_]+)\)*\))$/i.exec(
+      e,
+    );
+  if (!m) return undefined;
+  const col = m[2] ?? m[3] ?? m[4];
+  const v = row[col];
+  if (v === null || v === undefined) return null;
+  let s = typeof v === 'string' ? v : JSON.stringify(v);
+  if (/btrim/i.test(e)) s = s.trim();
+  if (/lower/i.test(e)) s = s.toLowerCase();
+  return s;
+}
+
+export function restoreUniqueConstraintProblems(
+  doc: RestoreDoc,
+  indexes: RestoreUniqueIndex[],
+): { problems: string[]; unvalidated: string[] } {
+  const problems: string[] = [];
+  const unvalidated: string[] = [];
+  const replaceNames = new Set(restoreReplaceTables(doc).map((t) => t.name));
+  for (const idx of indexes) {
+    if (!replaceNames.has(idx.table)) continue;
+    const rows = doc.tables[idx.table] ?? [];
+    const seen = new Set<string>();
+    let duplicates = 0;
+    let cannot = false;
+    for (const row of rows) {
+      const pred = predicateOk(idx.predicate, row);
+      if (pred === null) {
+        cannot = true;
+        break;
+      }
+      if (!pred) continue;
+      const keyParts: unknown[] = [];
+      let hasNull = false;
+      for (const col of idx.keyColumns) {
+        let v: unknown;
+        if (col === null) {
+          if (!idx.expression) {
+            cannot = true;
+            break;
+          }
+          v = expressionKeyValue(idx.expression, row);
+          if (v === undefined) {
+            cannot = true;
+            break;
+          }
+        } else {
+          v = row[col] ?? null;
+        }
+        if (v === null) hasNull = true;
+        keyParts.push(v);
+      }
+      if (cannot) break;
+      // Postgres unique: NULLs are distinct unless the index
+      // says NULLS NOT DISTINCT.
+      if (hasNull && !idx.nullsNotDistinct) continue;
+      const key = keyParts
+        .map(
+          (v) =>
+            `${typeof v}:${typeof v === 'object' ? JSON.stringify(v) : String(v as string | number | boolean)}`,
+        )
+        .join('\u0001');
+      if (seen.has(key)) duplicates++;
+      else seen.add(key);
+    }
+    if (cannot) {
+      unvalidated.push(`${idx.table}.${idx.index}`);
+    } else if (duplicates > 0) {
+      problems.push(
+        `table ${idx.table} backup rows violate current unique index ${idx.index} (${duplicates} duplicate key(s)) — restore would fail mid-execute`,
+      );
+    }
+  }
+  return { problems, unvalidated };
+}
+
 /** حماية قفل المالك: حساب أحمد نفسه لازم يكون داخل النسخة admin
  *  بإيميل المالك — غير كده الاستعادة تقفله بره تطبيقه. */
 export function restoreOwnerLockoutProblem(
@@ -859,6 +1106,59 @@ export class OwnerRestoreService {
     return map;
   }
 
+  /** Adv5-backup P2-5: current unique indexes for pre-validation
+   *  of backup rows (see restoreUniqueConstraintProblems). */
+  private async currentUniqueIndexes(): Promise<RestoreUniqueIndex[]> {
+    const rows = await this.ds.query<
+      Array<{
+        table: string;
+        index: string;
+        key_columns: Array<string | null>;
+        expression: string | null;
+        predicate: string | null;
+        nulls_not_distinct: boolean | null;
+      }>
+    >(
+      `SELECT t.relname AS table, i.relname AS index,
+              (SELECT array_agg(a.attname ORDER BY k.ord)
+                 FROM unnest(x.indkey) WITH ORDINALITY AS k(attnum, ord)
+                 LEFT JOIN pg_attribute a
+                   ON a.attrelid = x.indrelid AND a.attnum = k.attnum
+                WHERE k.ord <= x.indnkeyatts) AS key_columns,
+              pg_get_expr(x.indexprs, x.indrelid) AS expression,
+              pg_get_expr(x.indpred, x.indrelid) AS predicate,
+              (to_jsonb(x) ->> 'indnullsnotdistinct')::boolean
+                AS nulls_not_distinct
+         FROM pg_index x
+         JOIN pg_class t ON t.oid = x.indrelid
+         JOIN pg_class i ON i.oid = x.indexrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public' AND t.relkind = 'r'
+          AND x.indisunique AND x.indisvalid`,
+    );
+    return rows.map((r) => ({
+      table: r.table,
+      index: r.index,
+      keyColumns: r.key_columns ?? [],
+      expression: r.expression,
+      predicate: r.predicate,
+      nullsNotDistinct: r.nulls_not_distinct === true,
+    }));
+  }
+
+  private async currentCheckConstraintCount(tables: string[]): Promise<number> {
+    if (!tables.length) return 0;
+    const rows = await this.ds.query<Array<{ n: string }>>(
+      `SELECT count(*)::bigint AS n FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public' AND c.contype = 'c'
+          AND t.relname = ANY($1)`,
+      [tables],
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
   /** Read-only reconcile against the ACTUAL storage listing:
    *  names missing/extra/corrupt (empty) objects, deletes nothing.
    *  Storage unreachable/unconfigured is `unknown` with a problem
@@ -947,6 +1247,11 @@ export class OwnerRestoreService {
     const { row, doc } = await this.loadVerifiedDoc(id);
     const current = await this.currentSchema();
     const compat = restoreCompatibilityProblems(doc, current);
+    // Adv5-backup P2-5: unique-index pre-validation in preview.
+    const uniqueCheck = restoreUniqueConstraintProblems(
+      doc,
+      await this.currentUniqueIndexes(),
+    );
     const lockout = restoreOwnerLockoutProblem(
       doc,
       actor.id as string,
@@ -990,8 +1295,22 @@ export class OwnerRestoreService {
       externalMediaStorage,
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
-      compatible: compat.length === 0 && !lockout,
-      problems: [...compat, ...(lockout ? [lockout] : [])],
+      compatible:
+        compat.length === 0 && uniqueCheck.problems.length === 0 && !lockout,
+      problems: [
+        ...compat,
+        ...uniqueCheck.problems,
+        ...(lockout ? [lockout] : []),
+      ],
+      // Adv5-backup P2-5: unique indexes the preview could not
+      // evaluate exactly — named, never silently assumed clean.
+      uniqueIndexesNotPrevalidated: uniqueCheck.unvalidated,
+      // Check constraints are not pre-evaluated (execute still
+      // fails closed + rolls back on violation); the count is
+      // surfaced so the limit is explicit, not implied clean.
+      checkConstraintsNotPrevalidated: await this.currentCheckConstraintCount(
+        replace.map((t) => t.name),
+      ),
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
       warningsAr: [
         ...(row.status === 'local-only'
@@ -1009,6 +1328,11 @@ export class OwnerRestoreService {
               ]
             : []),
         ...storageReconcileWarnings(externalMediaStorage).ar,
+        ...(uniqueCheck.unvalidated.length
+          ? [
+              `فيه ${uniqueCheck.unvalidated.length} فهرس فريد المعاينة ما قدرتش تتحقق منه مسبقًا (${uniqueCheck.unvalidated.join('، ')}) — لو صفوف النسخة مخالفة له التنفيذ هيفشل ويرجع بالكامل من غير تغيير.`,
+            ]
+          : []),
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'أثناء الاستعادة الكتابة من التطبيق هتقف مؤقتًا برسالة واضحة (503) والقراءة شغالة، عشان الاستعادة تكمل من غير فقد. أي كتابة داخلية تتسلل هتوقف الاستعادة قبل أي مسح وتتعاد مرة تلقائيًا. إشعارات النظام في الفترة دي ممكن تتمسح.',
@@ -1032,6 +1356,11 @@ export class OwnerRestoreService {
               ]
             : []),
         ...storageReconcileWarnings(externalMediaStorage).en,
+        ...(uniqueCheck.unvalidated.length
+          ? [
+              `${uniqueCheck.unvalidated.length} unique index(es) could not be pre-validated (${uniqueCheck.unvalidated.join(', ')}) — if backup rows violate one, execute fails and rolls back fully with no change.`,
+            ]
+          : []),
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
         'During the restore, app writes pause with a clear retryable 503 (reads keep working) so it can complete without loss. A write that bypasses the gate aborts before any wipe and retries once automatically. System notifications in that window may be wiped.',
@@ -1200,12 +1529,18 @@ export class OwnerRestoreService {
     }
     const current = await this.currentSchema();
     const compat = restoreCompatibilityProblems(doc, current);
+    // Adv5-backup P2-5: refuse BEFORE the safety backup/write
+    // gate when backup rows violate a current unique index.
+    const uniqueCheck = restoreUniqueConstraintProblems(
+      doc,
+      await this.currentUniqueIndexes(),
+    );
     const lockout = restoreOwnerLockoutProblem(
       doc,
       actor.id as string,
       platformOwnerEmail(),
     );
-    if (compat.length || lockout) {
+    if (compat.length || uniqueCheck.problems.length || lockout) {
       throw new HttpException(
         'النسخة مش متوافقة مع المخطط الحالي — الاستعادة اتوقفت من غير أي تغيير',
         422,
@@ -1225,6 +1560,9 @@ export class OwnerRestoreService {
     // the restore must not die on LOCK/TRUNCATE of a missing table
     // nor leave idempotent actions broken afterwards.
     await ensureActionIdempotencyTable(this.ds);
+    // Adv5-backup P1-3: same self-heal for phone_claims (now
+    // excluded from backups, cleared below — never resurrected).
+    await ensurePhoneClaimsTable(this.ds);
     const startedAt = Date.now();
     // Write gate BEFORE the safety backup (adversarial audit 2):
     // HTTP writes get an explicit retryable 503 and reads keep

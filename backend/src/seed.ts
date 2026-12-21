@@ -41,6 +41,7 @@ import {
   VendorViolation,
   Department,
   Employee,
+  userSelectWithPasswordHash,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
 import {
@@ -2576,8 +2577,12 @@ export async function applyOwnerPassword(ds: DataSource) {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) return { applied: false, reason: 'OWNER_PASSWORD not set' };
   const users = ds.getRepository(User);
+  // Adv5-sec P2-5: passwordHash is select:false — load it
+  // explicitly for the unchanged-env comparison below.
+  const ownerSelect = userSelectWithPasswordHash(users.metadata);
   const owner = await users.findOne({
     where: { email: 'ahmed99220022@gmail.com' },
+    ...(ownerSelect ? { select: ownerSelect } : {}),
   });
   if (!owner) return { applied: false, reason: 'owner account not found' };
   // Team L (owner env rotation): re-applying the same env value on

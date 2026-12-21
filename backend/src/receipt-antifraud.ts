@@ -28,6 +28,7 @@
 import { createHash } from 'crypto';
 import {
   fetchPinnedPublicUrl,
+  loopbackEscapeAllowed,
   readResponseBodyCapped,
   resolvePublicHost,
 } from './ssrf-guard';
@@ -470,10 +471,14 @@ export async function fetchReceiptPhotoBytes(
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username || parsed.password) return null;
-  const allowLoopback =
+  // Adv5-sec P2-3 (same class): flag alone skipped every
+  // private/reserved check — require a loopback-literal target.
+  const allowLoopback = loopbackEscapeAllowed(
+    url,
     isLocalDevEnv() &&
-    (process.env.NODE_ENV === 'test' ||
-      process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
+      (process.env.NODE_ENV === 'test' ||
+        process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1'),
+  );
   try {
     if (!fetchFn) {
       const res = await fetchPinnedPublicUrl(url, {

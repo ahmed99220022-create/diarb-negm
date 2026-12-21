@@ -65,6 +65,7 @@ import {
   LogoutNonce,
   AppConfig,
   PhoneClaim,
+  userSelectWithPasswordHash,
 } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
@@ -474,6 +475,22 @@ export class AuthService {
     'dn-dummy-timing-guard',
     10,
   );
+  /** Adv5-sec P2-5: passwordHash is select:false — credential
+   *  checks load it explicitly (every column named, derived
+   *  from metadata). All other loads never carry the hash. */
+  private findUserWithHash(where: {
+    id?: string;
+    phone?: string;
+    email?: string;
+  }): Promise<User | null> {
+    const select = userSelectWithPasswordHash(
+      (this.users as unknown as { metadata?: never }).metadata,
+    );
+    return this.users.findOne({
+      where,
+      ...(select ? { select } : {}),
+    });
+  }
   constructor(
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(OtpCode) private otps: Repository<OtpCode>,
@@ -1580,7 +1597,7 @@ export class AuthService {
   ) {
     const key = `stepup:${userId}`;
     await this.reserveLoginAttempt(key);
-    const u = await this.users.findOne({ where: { id: userId } });
+    const u = await this.findUserWithHash({ id: userId });
     if (!u || !(await bcrypt.compare(password ?? '', u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
@@ -2787,7 +2804,7 @@ export class AuthService {
     // password. The lockout key uses the canonical form too, so failures
     // for one number count together however it was typed.
     const phone = canonicalLoginPhone(dto.phone);
-    const u = await this.users.findOne({ where: { phone } });
+    const u = await this.findUserWithHash({ phone });
     const { keys, globalExhausted, base } = await this.reserveLoginBudget(
       u?.id ?? null,
       `phone:${phone}`,
@@ -2839,7 +2856,7 @@ export class AuthService {
     password: string,
     sid?: string | null,
   ): Promise<User> {
-    const u = await this.users.findOne({ where: { id: adminId } });
+    const u = await this.findUserWithHash({ id: adminId });
     if (!u || u.role !== 'admin')
       throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     const key = `acct:${u.id}`; // auth-extra P2-1: same account budget as login
@@ -3480,7 +3497,7 @@ export class AuthService {
     if (!(await otpCodeMatches(code, otp.codeHash, 'password_reset', em))) {
       throw new BadRequestException('كود إعادة التعيين غير صحيح');
     }
-    const u = await this.users.findOne({ where: { email: em } });
+    const u = await this.findUserWithHash({ email: em });
     if (!u)
       throw new BadRequestException(
         'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
@@ -3587,7 +3604,7 @@ export class AuthService {
     if (!(await otpCodeMatches(code, otp.codeHash, 'activation', em))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
-    const u = await this.users.findOne({ where: { email: em } });
+    const u = await this.findUserWithHash({ email: em });
     if (!u)
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     // Team L (pre-hijack): bind credential to code holder BEFORE the
@@ -3644,7 +3661,7 @@ export class AuthService {
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
-    const u = await this.users.findOne({ where: { email } });
+    const u = await this.findUserWithHash({ email });
     const { keys, globalExhausted, base } = await this.reserveLoginBudget(
       u?.id ?? null,
       `email:${email}`,
@@ -3703,7 +3720,7 @@ export class AuthService {
     // submitChangePass stores res.token when present.
     const key = `changepw:${userId}`;
     await this.reserveLoginAttempt(key);
-    const u = await this.users.findOne({ where: { id: userId } });
+    const u = await this.findUserWithHash({ id: userId });
     if (!u) {
       await this.releaseLoginAttempt(key);
       throw new UnauthorizedException('المستخدم غير موجود');
@@ -4429,7 +4446,7 @@ export class AuthService {
     if (!(await otpCodeMatches(code, otp.codeHash, 'activation', phone))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
-    const u = await this.users.findOne({ where: { phone } });
+    const u = await this.findUserWithHash({ phone });
     if (!u)
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     await this.assertVerifyPassword(u, otp, password);

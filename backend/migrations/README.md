@@ -102,7 +102,7 @@ later file before an earlier one.
 | 58R | `i18n-extra-columns.sql` | I18n-extra twin columns (2026-12-21): ~27 EN/AR twin columns on 13 tables for quality-gated translation with original+label fallback; RLS re-asserted in-file; idempotent | I18n-extra (2026-12-21) |
 | 58S | `reviews-extra-20261221.sql` | Reviews-extra adversarial fixes (2026-12-21): `support_tickets.disputeKind/disputeRefId` financial-dispute marker (legacy backfill from `refund_requests.disputeTicketId` + dispute audit rows; ordinary payment tickets stay NULL) + dispute index; courier-review dedupe (newest kept) + partial unique `(userId, orderId)`; no new table, RLS re-asserted on both tables, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe | Reviews-extra P1-1/P1-2/P2-3 |
 | 58T | `team-extra-20261221.sql` | Team-extra adversarial cleanup (2026-12-21): strips delegation-planted codes/scopes from `vendor_team_members` rows carrying an emergency-delegation record (the record itself is now the <=72h grant, read-time), deletes orphan employee-scope + vendor-scope-enabled sensitive `option_toggles`, cancels pending team invitations past the 14-day accept window, and creates a unique `lower(email)` index on `users` when no duplicates exist (NOTICE + skip otherwise, never merges accounts); no new table, RLS re-asserted, before the deny-all sweep (59); idempotent, empty-DB safe | Team extra (2026-12-21) |
-| 58U | `capacity-extra-indexes.sql` | Capacity-extra indexes (2026-12-21): `pg_trgm` extension + `audit_log.actorName/resourceName` + ~25 `CREATE INDEX CONCURRENTLY` (runner runs the file unwrapped); no new table; idempotent | Capacity-extra (2026-12-21) |
+| 58U | `capacity-extra-prep.sql` + `capacity-extra-indexes.sql` | Capacity-extra indexes (2026-12-21): prep (transactional) creates `pg_trgm` extension + `audit_log.actorName/resourceName`; indexes file is ~25 `CREATE INDEX CONCURRENTLY` only (runner runs it unwrapped) so a failure leaves no partial non-index state (adv5-backup P2-7); no new table; idempotent | Capacity-extra (2026-12-21) |
 | 58V | `catalog-extra-ai-image-states.sql` | Catalog-extra AI-image states (2026-12-21): generating/failed states + constraint + indexes on `ai_product_image_variants`, stale-row UPDATE; RLS re-asserted in-file; idempotent | Catalog-extra (2026-12-21) |
 | 58W | `wallet-extra-coupons-points-booking.sql` | Wallet-extra (2026-12-21): coupon cap columns + DIARB10 tombstone in `app_config` + points unique rebuild + `bookings.walletCreditApplied` + `orders.couponType/Value` + `wallet_ledger.bookingId` uniques; existing tables keep RLS; idempotent | Wallet-extra (2026-12-21) |
 | 58X | `assistant-extra-20261221.sql` | Assistant-extra (2026-12-21): `products.imageAiGenerated`, AI-image reservation states (generating/failed/expired) + nullable imageData + expiresAt, `deliveries.courierAssignedAt`, order_messages indexes; no new table, RLS re-asserted; idempotent | Assistant-extra (2026-12-21) |
@@ -186,6 +186,31 @@ The runner records each applied file in the `schema_migrations`
 table (`name` = filename, `applied_at`). It never re-applies a
 recorded file. If a file fails mid-run, fix the cause and re-run —
 every file is idempotent (see below).
+
+## Publish checklist (mandatory, adv5-backup P2-1/P2-3/P2-7)
+
+Schema-changing publishes invalidate every pre-publish backup for
+the in-app restore button (exact column-signature compatibility)
+until the first post-publish nightly — up to ~24h with no
+button-restorable backup. Therefore, immediately after every
+publish, before announcing it:
+
+1. Verify production backup env is set (boot gate refuses
+   otherwise): `PLATFORM_BACKUP_ENABLED=true`,
+   `BACKUP_ENCRYPTION_REQUIRED=true`, valid
+   `BACKUP_ENCRYPTION_KEY`/`_KEY_FILE` (key custody confirmed by
+   the owner — never send/request the key itself).
+2. Take a **manual encrypted backup** from the owner panel and
+   **preview it** (restore preview must show compatible). The
+   backups list warns (`postDeployBackup`) while no ready backup
+   from the current build exists.
+3. `checksum-precheck.sh` clean before the migration run;
+   convergent files that changed need their
+   `ALLOW_CONVERGENT_CHECKSUM_CHANGE="name:sha256"` token each.
+   An applied FILES entry must never be edited (checksum STOP).
+4. `capacity-extra-prep.sql` creates `pg_trgm`: prove the target
+   role can create it on a production-shaped environment first
+   (trusted extension; Supabase postgres role can).
 
 ## Gated irreversible migration (estate listing fee)
 

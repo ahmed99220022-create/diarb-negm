@@ -141,6 +141,7 @@ FILES=(
   i18n-extra-columns.sql
   reviews-extra-20261221.sql
   team-extra-20261221.sql
+  capacity-extra-prep.sql
   capacity-extra-indexes.sql
   catalog-extra-ai-image-states.sql
   wallet-extra-coupons-points-booking.sql

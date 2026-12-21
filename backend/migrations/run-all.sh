@@ -170,8 +170,10 @@ FILES=(
   i18n-extra-columns.sql
   reviews-extra-20261221.sql
   team-extra-20261221.sql
-  # Capacity extra: pg_trgm search + notification-ref indexes
-  # (CONCURRENTLY; no new table).
+  # Capacity extra: pg_trgm + audit columns first (transactional
+  # prep, adv5-backup P2-7), then search/notification-ref
+  # indexes (CONCURRENTLY only; no new table).
+  capacity-extra-prep.sql
   capacity-extra-indexes.sql
   # Catalog-extra AI-image states (generating/failed reservation rows;
   # no new table, RLS re-asserted in-file) before the deny-all sweep.

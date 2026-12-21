@@ -88,6 +88,15 @@ services:
       SCALE_QUEUE_ENABLED: 'true'
       SCALE_CDN_ENABLED: 'true'
       JWT_SECRET: ${JWT_SECRET:?set in .env}
+      # Adv5-backup P2-3: NODE_ENV=production triggers the backup
+      # boot gate (backups ON + encryption REQUIRED + valid key).
+      # The key is interpolated from infra/compose/.env and the
+      # stack refuses to start without it — explicit, not a
+      # crash-loop surprise. Use a THROWAWAY staging key, never
+      # the production backup key.
+      PLATFORM_BACKUP_ENABLED: 'true'
+      BACKUP_ENCRYPTION_REQUIRED: 'true'
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?set BACKUP_ENCRYPTION_KEY in infra/compose/.env - production boot gate requires it}
       # VAPID_*, mail, owner seed etc. come from .env at rehearsal.
     ports:
       - '127.0.0.1:3001-3002:3000' # localhost only, one host port per replica

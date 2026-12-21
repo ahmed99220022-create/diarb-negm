@@ -32,6 +32,7 @@ import type { Request } from 'express';
 import type { AuthedUser } from '../common';
 import { AuditLog, User } from '../entities';
 import { HIGH_RISK_OWNER_ONLY, isPlatformOwnerRow } from '../rbac';
+import { normalizePathForRateLimit } from '../rate-limit-window';
 import { redactLogString } from '../observability';
 import {
   ADMIN_ROUTE_CLASSIFICATION,
@@ -72,8 +73,19 @@ export function legacyOwnerOnlyRouteFor(
   method: string,
   path: string,
 ): AdminRouteClassification | undefined {
-  const clean = (path ?? '').split('?')[0];
-  const m = (method ?? '').toUpperCase();
+  // Adv5-sec P2-2: match at least as wide as the router.
+  // (a) Express runs the GET handler for HEAD, so HEAD must match
+  //     GET-classified routes (body is dropped, handler still runs
+  //     its step-up/audit/side effects).
+  // (b) Normalise with the same canonicaliser the impersonation
+  //     guard uses (decode, backslash, ;param, dot-segments,
+  //     duplicate slashes) so an alternate spelling that any
+  //     layer folds onto the handler cannot slip this layer.
+  //     Widening only ever refuses a delegate / audits — the
+  //     owner still passes — so fail-closed is correct here.
+  const clean = normalizePathForRateLimit(path ?? '');
+  const raw = (method ?? '').toUpperCase();
+  const m = raw === 'HEAD' ? 'GET' : raw;
   return LEGACY_OWNER_ONLY_ROUTES.find(
     (c) => c.method === m && legacyRouteMatches(c.path, clean),
   );

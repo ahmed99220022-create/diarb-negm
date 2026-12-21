@@ -8,13 +8,12 @@
 -- catalog fold 'إأآٱةىؤئ'->'ااااهيوي', admin fold 'أإآةى'->'ااهي'.
 -- Rollback: DROP INDEX CONCURRENTLY IF EXISTS <name>; per index.
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
--- Audit search columns (also added by audit-hash-chain.sql, which
--- runs convergent AFTER this file; add-if-missing so the indexes
--- below never fail on a fresh chain).
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar(255);
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar(255);
+-- Adv5-backup P2-7: pg_trgm extension + audit_log search columns
+-- live in capacity-extra-prep.sql (transactional, recorded
+-- before this file). This file is ONLY idempotent
+-- CREATE INDEX CONCURRENTLY statements, so a failure here
+-- leaves nothing half-applied but indexes, and re-running
+-- converges.
 
 -- Vendor search (catalog.module.ts): folded nameAr, nameEn,
 -- description/descriptionEn, phone substring.

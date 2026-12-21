@@ -226,7 +226,7 @@ interface GrantRow {
 
 const CHUNK_BYTES = 1024 * 1024;
 const BATCH_ROWS = 1000;
-const EXCLUDED_TABLES = [
+export const EXCLUDED_TABLES = [
   'platform_backups',
   'platform_backup_chunks',
   // Pre-migration audit archive: operational copy, not app data;
@@ -235,32 +235,127 @@ const EXCLUDED_TABLES = [
   // Idempotency claims/results are runtime state, not business data:
   // backing them up would resurrect stale replays after a restore.
   'action_idempotency_records',
+  // Adv5-backup P1-3: phone claims are auth runtime state like
+  // sessions (in-app restore preserves+clears them). Carrying
+  // them in backups let the operator tool resurrect a pending
+  // claim whose objection window expired during downtime, and
+  // the sweep then moved the number with no objection window.
+  'phone_claims',
 ];
+/** Adv5-backup P2-4: the manifest must state the REAL reason per
+ *  excluded table (was 'backup storage itself' for all). */
+export const EXCLUDED_TABLE_REASONS: Record<string, string> = {
+  platform_backups: 'backup storage itself',
+  platform_backup_chunks: 'backup storage itself',
+  audit_log_backup_20261220_premigration:
+    'pre-migration audit archive (operational copy, preserved on restore, not app data)',
+  action_idempotency_records:
+    'runtime idempotency claims (restoring them would resurrect stale replays)',
+  phone_claims:
+    'auth runtime state (a restored pending claim would move a phone number with no objection window)',
+};
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
-const ENV_VAR_NAMES_EXPECTED = [
+// Adv5-backup P2-4: EVERY documented env var name (mirrors
+// backend/.env.example exactly; spec-pinned so a new variable
+// cannot silently miss the manifest). Names only, never values:
+// a restore operator reads this to know what to configure.
+export const ENV_VAR_NAMES_EXPECTED = [
+  'PORT',
+  'NODE_ENV',
+  'LOCAL_DEV',
+  'TZ',
+  'CORS_ORIGINS',
+  'TRUST_PROXY',
+  'PUBLIC_API_URL',
+  'PUBLIC_BACKEND_URL',
+  'BUILD_SHA',
+  'GIT_SHA',
+  'DB_HOST',
+  'DB_PORT',
+  'DB_USER',
+  'DB_PASSWORD',
+  'DB_NAME',
   'DATABASE_URL',
+  'DATABASE_SSL_CA',
+  'DB_SYNCHRONIZE',
+  'DB_ALLOW_PROD_SYNCHRONIZE',
+  'DB_LOGGING',
+  'DB_POOL_MODE',
+  'DB_POOL_MAX',
+  'DB_POOL_CONNECT_TIMEOUT_MS',
+  'DB_POOL_IDLE_TIMEOUT_MS',
+  'DB_POOL_MAX_USES',
+  'DB_STATEMENT_TIMEOUT_MS',
+  'DB_LOCK_TIMEOUT_MS',
+  'DB_IDLE_IN_TRANSACTION_TIMEOUT_MS',
+  'DB_APPLICATION_NAME',
+  'DB_REPLICAS',
+  'DB_POOL_CEILING',
   'JWT_SECRET',
+  'JWT_EXPIRES_IN_SECONDS',
+  'AUTH_COOKIE_SAMESITE',
+  'AUTH_ABSOLUTE_SESSION_DAYS_ADMIN',
+  'AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER',
+  'AUTH_IDLE_SESSION_DAYS_ADMIN',
+  'AUTH_IDLE_SESSION_DAYS_CUSTOMER',
+  'AUTH_LOGIN_TARPIT_MS',
+  'AUTH_ENUM_PAD_MS',
+  'DN_MIN_CLIENT_BUILD',
+  'DN_ALLOWED_CLIENT_BUILDS',
+  'SEED',
+  'OWNER_PASSWORD',
+  'SEED_DEFAULT_PASSWORD',
+  'PLATFORM_OWNER_EMAIL',
+  'PRIVATE_PHOTO_LINK_EPOCH',
+  'GMAIL_CLIENT_ID',
+  'GMAIL_CLIENT_SECRET',
+  'GMAIL_REFRESH_TOKEN',
+  'MAIL_HOST',
+  'MAIL_PORT',
+  'MAIL_SECURE',
+  'MAIL_USER',
+  'MAIL_PASS',
+  'MAIL_FROM',
+  'MAIL_OUTBOX_DIR',
   'SUPABASE_URL',
   'SUPABASE_SERVICE_ROLE_KEY',
   'VAPID_PUBLIC_KEY',
   'VAPID_PRIVATE_KEY',
   'VAPID_SUBJECT',
-  'MAIL_HOST',
-  'MAIL_PORT',
-  'MAIL_USER',
-  'MAIL_PASS',
-  'MAIL_FROM',
-  'GMAIL_CLIENT_ID',
-  'GMAIL_CLIENT_SECRET',
-  'GMAIL_REFRESH_TOKEN',
   'WHATSAPP_ACCESS_TOKEN',
   'WHATSAPP_PHONE_NUMBER_ID',
+  'WHATSAPP_APP_SECRET',
   'WHATSAPP_APP_ID',
-  'PUBLIC_BACKEND_URL',
+  'GLOBAL_RATE_LIMIT_IP',
+  'GLOBAL_RATE_LIMIT_USER',
+  'REALTIME_SSE_MAX_CONNECTIONS',
+  'REALTIME_SSE_MAX_BUFFERED_BYTES',
+  'SCHEDULER_ENABLED',
+  'SCHEDULER_LOCK',
+  'SCHEDULER_MAX_CONCURRENT_LOCKS',
+  'SCHEDULER_LOCK_DATABASE_URL',
+  'BOOT_LEADER_GATE',
+  'SCHEDULER_TASK_TIMEOUT_MS',
+  'RECEIPT_ESCALATION_HOURS',
+  'RECEIPT_ESCALATION_SWEEP_MINUTES',
+  'ALLOW_LOOPBACK_RECEIPT_PHOTOS',
   'PLATFORM_BACKUP_ENABLED',
-  // Offsite export (tools/media-backup.js) — names only, disabled
-  // by default; see docs/offsite-media-backup.md.
+  'PLATFORM_BACKUP_NIGHTLY_DISABLED',
+  'BACKUP_NIGHTLY_HOUR_CAIRO',
+  'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
+  'BACKUP_RETENTION_TIERS_ENABLED',
+  'BACKUP_RETENTION_DAILY_KEEP',
+  'BACKUP_RETENTION_WEEKLY_KEEP',
+  'BACKUP_RETENTION_MONTHLY_KEEP',
+  'BACKUP_DB_QUOTA_BYTES',
+  'BACKUP_MAX_MINUTES',
+  'RESTORE_GATE_MAX_MINUTES',
+  'BACKUP_ENCRYPTION_REQUIRED',
+  'BACKUP_ENCRYPTION_KEY',
+  'BACKUP_ENCRYPTION_KEY_FILE',
+  'BACKUP_ENCRYPTION_KEY_OLD',
+  'BACKUP_ENCRYPTION_KEY_OLD_FILE',
   'BACKUP_OFFSITE_ENABLED',
   'BACKUP_OFFSITE_REQUIRED',
   'BACKUP_OFFSITE_ENDPOINT',
@@ -270,28 +365,98 @@ const ENV_VAR_NAMES_EXPECTED = [
   'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
   'BACKUP_OFFSITE_PREFIX',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
-  // Backup encryption (backup-crypto.ts) — names only; the key value
-  // lives in the platform secret store / a 0600 file, never in the
-  // backup, the DB, or logs.
-  'BACKUP_ENCRYPTION_REQUIRED',
-  'BACKUP_ENCRYPTION_KEY',
-  'BACKUP_ENCRYPTION_KEY_FILE',
-  'BACKUP_ENCRYPTION_KEY_OLD',
-  'BACKUP_ENCRYPTION_KEY_OLD_FILE',
-  'PLATFORM_BACKUP_NIGHTLY_DISABLED',
   'BACKUP_OFFSITE_RETENTION_ENABLED',
   'BACKUP_OFFSITE_RETENTION_KEEP',
-  // Backup automation foundations (backup-automation.ts) — names
-  // only, every switch OFF by default; see docs/backup-automation.md.
-  'BACKUP_NIGHTLY_HOUR_CAIRO',
-  'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
-  'BACKUP_RETENTION_TIERS_ENABLED',
-  'BACKUP_RETENTION_DAILY_KEEP',
-  'BACKUP_RETENTION_WEEKLY_KEEP',
-  'BACKUP_RETENTION_MONTHLY_KEEP',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
   'BACKUP_ALERT_WEBHOOK_URL',
+  'BACKUP_APP_COMMIT',
+  'RESTORE_DATABASE_URL',
+  'PARTIAL_RESTORE_DATABASE_URL',
+  'OBSERVABILITY_METRICS_ENABLED',
+  'OBSERVABILITY_METRICS_TOKEN',
+  'OBSERVABILITY_TRACING_ENABLED',
+  'SLOW_REQUEST_MS',
+  'SCALE_REDIS_ENABLED',
+  'REDIS_URL',
+  'SCALE_CACHE_ENABLED',
+  'SCALE_RATE_LIMIT_REDIS',
+  'SCALE_SSE_REDIS',
+  'SCALE_QUEUE_ENABLED',
+  'SCALE_QUEUE_CONCURRENCY',
+  'SCALE_QUEUE_MAX_PENDING',
+  'SCALE_CDN_ENABLED',
+  'SCALE_CDN_S_MAXAGE_SEC',
+  'SCALE_CDN_SWR_SEC',
+  'SCALE_BUS_HMAC_SECRET',
+  'INSTANCE_ID',
+  'GLOBAL_MULTI_COUNTRY_ENABLED',
+  'GLOBAL_MULTI_CURRENCY_ENABLED',
+  'GLOBAL_MULTI_LANGUAGE_ENABLED',
+  'GLOBAL_MULTI_BRANCH_ENABLED',
+  'GLOBAL_COUNTRY',
+  'GLOBAL_CURRENCY',
+  'GLOBAL_LANGUAGE',
+  'GLOBAL_TIMEZONE',
+  'GLOBAL_AI_FORECASTING_ENABLED',
+  'GLOBAL_AUTOMATION_ENABLED',
+  'GLOBAL_LOYALTY_ENABLED',
+  'CARD_GATEWAY_PROVIDER',
+  'CARD_GATEWAY_MODE',
+  'CARD_GATEWAY_API_KEY',
+  'CARD_GATEWAY_WEBHOOK_SECRET',
+  'CARD_GATEWAY_CHECKOUT_BASE_URL',
+  'CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY',
+  'TRANSLATION_DISPLAY_POLICY',
+  'AI_PRODUCT_IMAGE_ENABLED',
+  'AI_PRODUCT_IMAGE_PROVIDER',
+  'AI_PRODUCT_IMAGE_DAILY_LIMIT',
+  'AI_PRODUCT_IMAGE_GLOBAL_DAILY_LIMIT',
+  'AI_PRODUCT_IMAGE_OWNER_DAILY_LIMIT',
+  'AI_PRODUCT_IMAGE_MODEL',
+  'CLOUDFLARE_ACCOUNT_ID',
+  'CLOUDFLARE_WORKERS_AI_TOKEN',
+  'RAILWAY_API_TOKEN',
+  'RAILWAY_DEPLOYMENT_ID',
+  'RAILWAY_ENVIRONMENT_NAME',
+  'RAILWAY_ENVIRONMENT_ID',
+  'RAILWAY_ENVIRONMENT',
+  'RAILWAY_PROJECT_ID',
+  'RAILWAY_SERVICE_ID',
+  'RAILWAY_GIT_COMMIT_SHA',
+  'RAILWAY_GIT_BRANCH',
+  'RAILWAY_PUBLIC_DOMAIN',
+  'RAILWAY_REPLICA_ID',
+  'RENDER',
+  'RENDER_SERVICE_ID',
+  'RENDER_EXTERNAL_URL',
+  'RENDER_INSTANCE_ID',
+  'BUILD_COMMIT_SHA',
+  'GIT_COMMIT_SHA',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
 ];
+
+/** Adv5-backup P2-1: after a schema-changing publish, every
+ *  pre-publish backup is restore-incompatible in-app (exact
+ *  column-signature check) until the first nightly. Surface
+ *  that window explicitly: no ready backup from the CURRENT
+ *  build = warn the owner to take a manual encrypted backup
+ *  and preview it now. Unknown current commit = no warning
+ *  (cannot judge), never a false alarm. */
+export function postDeployBackupWarning(
+  rows: Array<{ status: string; appCommit: string }>,
+  currentCommit: string,
+): string | null {
+  const cur = (currentCommit ?? '').trim();
+  if (cur.length < 7) return null;
+  const hasCurrent = rows.some((r) => {
+    if (!['ready', 'local-only'].includes(r.status)) return false;
+    const c = (r.appCommit ?? '').trim();
+    return c.length >= 7 && (cur.startsWith(c) || c.startsWith(cur));
+  });
+  return hasCurrent
+    ? null
+    : 'مفيش نسخة احتياطية جاهزة من البناء الحالي — النسخ اللي قبل آخر نشر ممكن تكون غير متوافقة مع زر الاستعادة لو المخطط اتغير. اعمل نسخة يدوية مشفرة دلوقتي وعاينها قبل ما تعتمد عليها.';
+}
 
 function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
@@ -1059,7 +1224,7 @@ export class BackupService {
         rows_total: rowsTotal,
         excluded: EXCLUDED_TABLES.map((name) => ({
           name,
-          reason: 'backup storage itself',
+          reason: EXCLUDED_TABLE_REASONS[name] ?? 'excluded by design',
         })),
         sequences: schema.sequences,
         schema_objects: schema.objects,
@@ -1709,6 +1874,7 @@ export class BackupService {
         nightlyDateKey(r.nightlyDateCairo) === today.date,
     );
     const automation = backupAutomationStatus(process.env);
+    const postDeployWarning = postDeployBackupWarning(rows, this.appCommit());
     const auditChain = await auditChainVerificationStatus(this.ds);
     const alert =
       auditChain.status === 'broken'
@@ -1719,11 +1885,13 @@ export class BackupService {
             ? `إعدادات النسخ الاحتياطي مش مضبوطة (${automation.configErrors.join(', ')}) — النسخ/الرفع الخارجي واقف حمايةً للبيانات لحد ما تتظبط`
             : rows.some((r) => r.status === 'local-only')
               ? 'فيه نسخة محلية فقط — الرفع الخارجي الإلزامي فشل فمفيش منها نسخة بره السيرفر؛ النسخة سليمة وقابلة للتنزيل والاستعادة الطارئة، راجع التخزين الخارجي'
-              : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
-                ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
-                : verdict.warn
-                  ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
-                  : null;
+              : postDeployWarning
+                ? postDeployWarning
+                : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+                  ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
+                  : verdict.warn
+                    ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
+                    : null;
     return {
       enabled: true,
       backups: rows.map((r) => ({
@@ -1741,6 +1909,10 @@ export class BackupService {
         quotaWarn: verdict.warn,
       },
       alert,
+      postDeployBackup: {
+        currentCommit: this.appCommit() || null,
+        warning: postDeployWarning,
+      },
       tonightFailedCount: tonightFailed.length,
       automation,
       auditChain,

@@ -386,6 +386,10 @@ export class WhatsappService {
         },
         body: JSON.stringify(args.body),
         signal: ctrl.signal,
+        // Adv5-sec P2-4: fixed-host fetch must never follow a
+        // redirect with the bearer token/body (pinned fetch
+        // refuses redirects; be consistent).
+        redirect: 'error',
       });
       return { ok: res.ok, status: res.status };
     } finally {

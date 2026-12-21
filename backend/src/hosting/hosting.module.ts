@@ -59,7 +59,7 @@ import {
   healthCheckUrl,
   isKnownHostingProvider,
 } from './hosting-metrics';
-import { fetchPinnedPublicUrl } from '../ssrf-guard';
+import { fetchPinnedPublicUrl, loopbackEscapeAllowed } from '../ssrf-guard';
 import { isLocalDevEnv } from '../prod-env';
 import { observabilitySnapshot } from '../observability';
 
@@ -438,10 +438,15 @@ export class HostingService {
     baseUrl: string,
   ): Promise<{ ok: boolean; reason: string; body?: unknown }> {
     try {
-      const res = await fetchPinnedPublicUrl(healthCheckUrl(baseUrl), {
+      const healthUrl = healthCheckUrl(baseUrl);
+      const res = await fetchPinnedPublicUrl(healthUrl, {
         timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
         maxBytes: 64 * 1024,
-        allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+        // Adv5-sec P2-3: loopback-literal target required too.
+        allowLoopback: loopbackEscapeAllowed(
+          healthUrl,
+          isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+        ),
       });
       if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
       let body: { status?: unknown } | null = null;

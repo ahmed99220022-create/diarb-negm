@@ -163,6 +163,68 @@ function idempotencyTableToCreate(manifestTableNames) {
     : [ACTION_IDEMPOTENCY_TABLE];
 }
 
+/** Adv5-backup P1-3: phone_claims is auth runtime state, excluded
+ *  from backups (EXCLUDED_TABLES) and cleared by in-app restore.
+ *  A pre-exclusion backup still CARRIES its rows: inserting them
+ *  would resurrect a pending claim whose objection deadline
+ *  passed during downtime, and the scheduled sweep would then
+ *  move the number with no objection window after restore. So:
+ *  the table schema is restored (or recreated empty below when
+ *  the manifest lacks it) but its rows are NEVER inserted, and
+ *  verification expects zero rows. DDL mirrors
+ *  migrations/auth-extra-phone-claims.sql + the two FKs from
+ *  ultimate-db-hardening.sql (guarded: users must exist). */
+const RUNTIME_CLEAR_TABLES = ['phone_claims'];
+const PHONE_CLAIMS_DDL = `
+CREATE TABLE IF NOT EXISTS public.phone_claims (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone varchar NOT NULL,
+  "claimantId" uuid NOT NULL,
+  "holderId" uuid NOT NULL,
+  status varchar NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'objected', 'approved', 'cancelled')),
+  "proofType" varchar NOT NULL DEFAULT 'email_verified',
+  "objectionDeadline" timestamptz NOT NULL,
+  "resolvedAt" timestamptz,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  "updatedAt" timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.phone_claims ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.phone_claims FROM PUBLIC;
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_phone_status"
+  ON public.phone_claims (phone, status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_claimant"
+  ON public.phone_claims ("claimantId", status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_holder"
+  ON public.phone_claims ("holderId", status);
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_phone_claims_pending_phone"
+  ON public.phone_claims (phone) WHERE status = 'pending';
+DO $$
+BEGIN
+  IF to_regclass('public.users') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_claimantId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_claimantId"
+        FOREIGN KEY ("claimantId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_holderId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_holderId"
+        FOREIGN KEY ("holderId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+  END IF;
+END $$;
+`;
+function phoneClaimsTableToCreate(manifestTableNames) {
+  return (manifestTableNames || []).includes('phone_claims')
+    ? []
+    : ['phone_claims'];
+}
+
 /** Normalize a manifest field that is a Postgres array in the catalog.
  *  New backups capture `roles::text[]` / labels as text[], which node-pg
  *  returns as a JS array. Backups taken before that cast stored the raw
@@ -701,6 +763,15 @@ async function main() {
     // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
     for (const t of doc.manifest.tables) {
       const rows = doc.tables[t.name] || [];
+      if (RUNTIME_CLEAR_TABLES.includes(t.name)) {
+        // Adv5-backup P1-3: never resurrect runtime auth state.
+        if (rows.length) {
+          console.warn(
+            `تحذير صريح: ${rows.length} صف ${t.name} في النسخة لم يُستعد (حالة تشغيل مصادقة — مطالبة معلقة قديمة لا تُحيى بعد الاستعادة)`,
+          );
+        }
+        continue;
+      }
       const insertCols = t.columns.filter((c) => !c.generated);
       const hasIdentity = insertCols.some((c) => c.identity);
       const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
@@ -881,7 +952,12 @@ async function main() {
         if (res.rows.length < 1000) break;
       }
       const digest = hash.digest('hex');
-      const ok = count === t.row_count && digest === t.content_sha256;
+      // Adv5-backup P1-3: runtime-clear tables verify EMPTY,
+      // not against the manifest rows that were dropped.
+      const clearTable = RUNTIME_CLEAR_TABLES.includes(t.name);
+      const ok = clearTable
+        ? count === 0
+        : count === t.row_count && digest === t.content_sha256;
       if (!ok) {
         failures++;
         console.error(
@@ -905,6 +981,25 @@ async function main() {
         await client.query(PLATFORM_BACKUP_DDL);
         console.log(
           `backup-storage tables recreated empty (excluded from backup by design): ${toCreate.join(', ')} — boot needs no manual migration step`,
+        );
+      }
+      if (phoneClaimsTableToCreate(manifestNames).length) {
+        await client.query(PHONE_CLAIMS_DDL);
+        console.log(
+          'phone_claims recreated empty (excluded from backup by design) — no claim is resurrected by a restore',
+        );
+      }
+      const pc = await client.query(
+        `SELECT c.relrowsecurity AS rls,
+                (SELECT count(*)::int FROM public.phone_claims) AS rows
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'phone_claims'`,
+      );
+      if (!pc.rows[0] || !pc.rows[0].rls || pc.rows[0].rows !== 0) {
+        failures++;
+        console.error(
+          'MISMATCH phone_claims: table/RLS/empty verification failed after restore',
         );
       }
       if (idempotencyTableToCreate(manifestNames).length) {
@@ -1038,6 +1133,9 @@ module.exports = {
   ACTION_IDEMPOTENCY_TABLE,
   ACTION_IDEMPOTENCY_DDL,
   idempotencyTableToCreate,
+  RUNTIME_CLEAR_TABLES,
+  PHONE_CLAIMS_DDL,
+  phoneClaimsTableToCreate,
   restoreConnectionConfig,
   missingPolicyRoles,
   isDenyOnlyPolicy,

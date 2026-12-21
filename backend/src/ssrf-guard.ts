@@ -187,6 +187,26 @@ export function isLoopbackHostLiteral(host: string): boolean {
   );
 }
 
+/** Adv5-sec P2-3: the ONE way callers compute the pinned-fetch
+ *  allowLoopback escape — local-dev flag AND a loopback-literal
+ *  target. Passing the flag alone (expansion/hosting before this)
+ *  skipped every private/reserved check, so a public-shaped name
+ *  rebinding to a private address passed in dev. Unparseable
+ *  target = no escape (the fetch itself then fails closed). */
+export function loopbackEscapeAllowed(
+  target: string,
+  localDev: boolean,
+): boolean {
+  if (!localDev) return false;
+  let host = String(target ?? '');
+  try {
+    host = new URL(host).hostname;
+  } catch {
+    /* bare hostname form */
+  }
+  return isLoopbackHostLiteral(host);
+}
+
 export type DnsLookupFn = (
   host: string,
 ) => Promise<Array<{ address: string; family: number }>>;
