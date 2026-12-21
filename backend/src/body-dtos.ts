@@ -187,6 +187,11 @@ export class ImportOptionsBodyDto {
   @IsOptional() @Allow() duplicateStrategy?: unknown;
   @IsOptional() @Allow() fingerprint?: unknown;
   @IsOptional() @Allow() allowDuplicates?: unknown;
+  // ADV7 P2-5 proof (2026-12-22): missing here, the global whitelist
+  // pipe stripped the confirm idempotencyKey and EVERY import
+  // confirm 400'd «ناقص مفتاح منع التكرار» despite the frontend
+  // sending it — parseImportOptions never saw it.
+  @IsOptional() @Allow() idempotencyKey?: unknown;
 }
 
 export class ProductIdsBodyDto {

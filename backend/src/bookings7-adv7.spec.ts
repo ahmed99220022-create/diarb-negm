@@ -130,6 +130,11 @@ describe('ADV7 P2-5/P2-6/P2-7 catalog+lists (source contract)', () => {
     expect(s).toContain('assertSelectionMatch');
     expect(s).toContain('كل صفوف الملف فيها أخطاء');
   });
+  it('import DTO keeps idempotencyKey through the whitelist pipe', () => {
+    const dtos = read('body-dtos.ts');
+    const i = dtos.indexOf('class ImportOptionsBodyDto');
+    expect(dtos.slice(i, i + 900)).toContain('idempotencyKey');
+  });
   it('payments/stale paginated via listPage + expanding window', () => {
     const s = commerce();
     expect(s).toContain('ADV7 P2-6: paginated array');
