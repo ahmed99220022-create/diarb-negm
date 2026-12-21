@@ -20615,26 +20615,37 @@ export class CommerceService {
         if (teamMembershipActive(m)) ownVendorIds.add(m.vendorId);
       }
     }
+    // Stage4 union fix (2026-12-22): orderBy must use the property
+    // path 'r.createdAt', NOT the quoted column 'r."createdAt"'.
+    // With joins + take/skip TypeORM paginates through a DISTINCT
+    // subquery and rewrites the order column onto distinctAlias —
+    // the quoted form produced distinctAlias.r_"createdAt", which
+    // does not exist, so every non-admin GET /resources 500'd and
+    // clients expecting the documented array got an error object
+    // (resources.body.find is not a function / KeyError: 0).
+    // Public branch also mirrors resourcePubliclyVisible exactly:
+    // government/news are directory/read-only, so a resource carried
+    // there (e.g. by a category transfer) is never publicly listed;
+    // the owner/team branch above still sees its own rows.
+    const publicGate =
+      'r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false AND c.slug NOT IN (\'government\', \'news\')';
     const qb = this.resources
       .createQueryBuilder('r')
       .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
       .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
-      .orderBy('r."createdAt"', 'ASC')
+      .orderBy('r.createdAt', 'ASC')
       .addOrderBy('r.id', 'ASC')
       .take(take)
       .skip(skip);
     if (vendorId) qb.andWhere('r."vendorId" = :vendorId', { vendorId });
     if (type) qb.andWhere('r.type = :type', { type });
     if (ownVendorIds.size) {
-      qb.andWhere(
-        '(r."vendorId" IN (:...ownIds) OR (r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false))',
-        { ownIds: [...ownVendorIds], approved: 'approved' },
-      );
+      qb.andWhere(`(r."vendorId" IN (:...ownIds) OR (${publicGate}))`, {
+        ownIds: [...ownVendorIds],
+        approved: 'approved',
+      });
     } else {
-      qb.andWhere(
-        'r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false',
-        { approved: 'approved' },
-      );
+      qb.andWhere(publicGate, { approved: 'approved' });
     }
     const rows = await qb.getMany();
     return rows.map((r) => presentResource(r));

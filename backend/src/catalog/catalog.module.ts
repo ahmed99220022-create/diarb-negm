@@ -2994,7 +2994,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"
+           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"::text
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike})`,
         { like },
