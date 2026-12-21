@@ -81,7 +81,7 @@ describe('P2-10 push direct waiters bounded + shed', () => {
           });
         return { subscriptions: 1, sent: 1, failed: 0, results: [] };
       };
-    const direct = (
+    const direct: (u: string, p: unknown) => Promise<unknown> = (
       svc as unknown as {
         sendToUserDirect: (u: string, p: unknown) => Promise<unknown>;
       }

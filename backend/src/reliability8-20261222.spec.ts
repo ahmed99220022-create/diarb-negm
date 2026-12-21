@@ -11,14 +11,9 @@ import {
   dispatchExternalAlert,
   flushExternalAlerts,
   insertDedupedNotification,
-  opsLabelMetricsSnapshot,
   opsMetricsSnapshot,
   pendingExternalAlertCount,
-  recordOpsOutcome,
-  recordSchedulerTaskOutcome,
   resetOpsMetricsForTest,
-  schedulerLivenessSnapshot,
-  setSchedulerLivenessState,
   type FencingContext,
 } from './reliability';
 import { MailerService } from './mail/mailer.service';
@@ -34,21 +29,6 @@ import {
 import type { PeopleService } from './people/people.module';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const lostCtx = (): FencingContext => ({
-  fencingToken: 1,
-  isCurrent: () => false,
-  assertCurrent: () => {
-    throw new Error('lock test lost');
-  },
-  verifyCurrent: async () => {
-    throw new Error('lock test lost');
-  },
-  verifyInTransaction: async () => {
-    throw new Error('lock test lost');
-  },
-  signal: new AbortController().signal,
-  stop: () => undefined,
-});
 
 describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () => {
   it('half-open heartbeat query times out and marks holder stale', async () => {
@@ -99,12 +79,12 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
       name: 'job',
       fencingToken: 3,
       heartbeatMs: 0,
-      query: async () => ({ rows: [{ ok: 1 }] }),
+      query: () => Promise.resolve({ rows: [{ ok: 1 }] }),
     });
     await expect(
-      ctx.verifyInTransaction(async (sql) => {
+      ctx.verifyInTransaction((sql) => {
         seen.push(sql);
-        return { rows: [{ token: 4 }] };
+        return Promise.resolve({ rows: [{ token: 4 }] });
       }),
     ).rejects.toThrow(/fencing token/);
     expect(seen[0]).toContain('FOR SHARE');
@@ -116,12 +96,12 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
       name: 'job',
       fencingToken: 3,
       heartbeatMs: 0,
-      query: async () => ({ rows: [{ ok: 1 }] }),
+      query: () => Promise.resolve({ rows: [{ ok: 1 }] }),
     });
     await expect(
-      ctx.verifyInTransaction(async () => {
-        throw Object.assign(new Error('no table'), { code: '42P01' });
-      }),
+      ctx.verifyInTransaction(() =>
+        Promise.reject(Object.assign(new Error('no table'), { code: '42P01' })),
+      ),
     ).resolves.toBeUndefined();
     expect(ctx.isCurrent()).toBe(true);
     ctx.stop();
@@ -131,17 +111,25 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
     await expect(
-      bumpFencingToken(async () => {
-        throw Object.assign(new Error('no table'), { code: '42P01' });
-      }, 'x'),
+      bumpFencingToken(
+        () =>
+          Promise.reject(
+            Object.assign(new Error('no table'), { code: '42P01' }),
+          ),
+        'x',
+      ),
     ).resolves.toBeNull();
     expect(errSpy).not.toHaveBeenCalled();
     await expect(
-      bumpFencingToken(async () => {
-        throw Object.assign(new Error('permission denied'), {
-          code: '42501',
-        });
-      }, 'x'),
+      bumpFencingToken(
+        () =>
+          Promise.reject(
+            Object.assign(new Error('permission denied'), {
+              code: '42501',
+            }),
+          ),
+        'x',
+      ),
     ).resolves.toBeNull();
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
@@ -154,10 +142,10 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
     let seenCtx: FencingContext | null = null;
     svc.registerIntervalTask(
       'ctx-probe',
-      async (ctx) => {
+      (ctx) => {
         seenCtx = ctx;
         ctx.assertCurrent();
-        return { errors: ['one item failed'] };
+        return Promise.resolve({ errors: ['one item failed'] });
       },
       60_000,
     );
@@ -188,9 +176,9 @@ describe('P2-2 external alert retry queue + flush + 1h success dedupe', () => {
   beforeEach(() => clearExternalAlertDedupeForTest());
   it('failed delivery retries in background and flush waits for it', async () => {
     let calls = 0;
-    const fetchFn = jest.fn(async () => {
+    const fetchFn = jest.fn(() => {
       calls += 1;
-      return { ok: calls >= 2 };
+      return Promise.resolve({ ok: calls >= 2 });
     });
     await expect(
       dispatchExternalAlert(
@@ -227,9 +215,9 @@ describe('P2-9 dedupe sliding window', () => {
   it('recent row (incl. legacy) suppresses insert', async () => {
     const queries: string[] = [];
     const inserted = await insertDedupedNotification(
-      async (sql) => {
+      (sql) => {
         queries.push(sql);
-        return { rows: [{ '?column?': 1 }] };
+        return Promise.resolve({ rows: [{ '?column?': 1 }] });
       },
       {
         userId: 'u1',
@@ -273,7 +261,7 @@ describe('P2-4 in-process limiter', () => {
 describe('P2-5 redis sliding limiter store + middleware retry-after', () => {
   it('store returns allowed/retry from the Lua verdict', async () => {
     const redis = {
-      command: jest.fn(async () => [0, 1500]),
+      command: jest.fn(() => Promise.resolve([0, 1500])),
     };
     const store = new RedisRateLimitStore(redis as never);
     await expect(store.hitWithRetry('ip:1', 10, 60_000)).resolves.toEqual({
@@ -285,10 +273,11 @@ describe('P2-5 redis sliding limiter store + middleware retry-after', () => {
   });
   it('middleware Retry-After uses the store verdict, not fixed 60', async () => {
     const store = {
-      hit: async () => false,
-      hitWithRetry: async () => ({ allowed: false, retryAfterMs: 2500 }),
+      hit: () => Promise.resolve(false),
+      hitWithRetry: () =>
+        Promise.resolve({ allowed: false, retryAfterMs: 2500 }),
     };
-    const mw = distributedGlobalRateLimitMiddleware(store as never, {
+    const mw = distributedGlobalRateLimitMiddleware(store, {
       windowMs: 60_000,
     });
     const headers: Record<string, string> = {};
@@ -328,7 +317,7 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
   const tokenOk = {
     ok: true,
     status: 200,
-    json: async () => ({ access_token: 'tok', expires_in: 3600 }),
+    json: () => Promise.resolve({ access_token: 'tok', expires_in: 3600 }),
   };
 
   it('total deadline bounds a hanging provider; ambiguous timeout not retried', async () => {
@@ -337,8 +326,8 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     process.env.MAIL_SEND_ATTEMPTS = '3';
     let sends = 0;
     globalThis.fetch = jest.fn(
-      async (url: string, init?: { signal?: AbortSignal }) => {
-        if (String(url).includes('oauth2')) return tokenOk;
+      (url: string, init?: { signal?: AbortSignal }) => {
+        if (String(url).includes('oauth2')) return Promise.resolve(tokenOk);
         sends += 1;
         return new Promise((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
@@ -364,10 +353,10 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     process.env.MAIL_CIRCUIT_THRESHOLD = '2';
     process.env.MAIL_CIRCUIT_OPEN_MS = '60000';
     let sends = 0;
-    globalThis.fetch = jest.fn(async (url: string) => {
-      if (String(url).includes('oauth2')) return tokenOk;
+    globalThis.fetch = jest.fn((url: string) => {
+      if (String(url).includes('oauth2')) return Promise.resolve(tokenOk);
       sends += 1;
-      return { ok: false, status: 500 };
+      return Promise.resolve({ ok: false, status: 500 });
     }) as never;
     const svc = new MailerService();
     await expect(
@@ -389,10 +378,10 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     process.env.MAIL_CIRCUIT_THRESHOLD = '50';
     process.env.MAIL_FAILURE_HOUR_CAP = '1';
     let sends = 0;
-    globalThis.fetch = jest.fn(async (url: string) => {
-      if (String(url).includes('oauth2')) return tokenOk;
+    globalThis.fetch = jest.fn((url: string) => {
+      if (String(url).includes('oauth2')) return Promise.resolve(tokenOk);
       sends += 1;
-      return { ok: false, status: 500 };
+      return Promise.resolve({ ok: false, status: 500 });
     }) as never;
     const svc = new MailerService();
     await expect(
@@ -451,22 +440,23 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     process.env.MAIL_SEND_ATTEMPTS = '1';
     let tokenCalls = 0;
     let sends = 0;
-    globalThis.fetch = jest.fn(async (url: string) => {
+    globalThis.fetch = jest.fn((url: string) => {
       if (String(url).includes('oauth2')) {
         tokenCalls += 1;
-        return {
+        return Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({
-            access_token: `tok${tokenCalls}`,
-            expires_in: 3600,
-          }),
-        };
+          json: () =>
+            Promise.resolve({
+              access_token: `tok${tokenCalls}`,
+              expires_in: 3600,
+            }),
+        });
       }
       sends += 1;
-      return sends === 1
-        ? { ok: false, status: 401 }
-        : { ok: true, status: 200 };
+      return Promise.resolve(
+        sends === 1 ? { ok: false, status: 401 } : { ok: true, status: 200 },
+      );
     }) as never;
     const svc = new MailerService();
     await expect(
@@ -482,10 +472,12 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     process.env.MAIL_CIRCUIT_THRESHOLD = '50';
     let fail = true;
     let sends = 0;
-    globalThis.fetch = jest.fn(async (url: string) => {
-      if (String(url).includes('oauth2')) return tokenOk;
+    globalThis.fetch = jest.fn((url: string) => {
+      if (String(url).includes('oauth2')) return Promise.resolve(tokenOk);
       sends += 1;
-      return fail ? { ok: false, status: 500 } : { ok: true, status: 200 };
+      return Promise.resolve(
+        fail ? { ok: false, status: 500 } : { ok: true, status: 200 },
+      );
     }) as never;
     const svc = new MailerService();
     await expect(

@@ -9,21 +9,17 @@ const lostCtx = (): FencingContext => ({
   assertCurrent: () => {
     throw new Error('lock test lost');
   },
-  verifyCurrent: async () => {
-    throw new Error('lock test lost');
-  },
-  verifyInTransaction: async () => {
-    throw new Error('lock test lost');
-  },
+  verifyCurrent: () => Promise.reject(new Error('lock test lost')),
+  verifyInTransaction: () => Promise.reject(new Error('lock test lost')),
   signal: new AbortController().signal,
   stop: () => undefined,
 });
 describe('P1-1 ctx reaches exclusive task bodies (commit points)', () => {
   it('finance checks abort on lost ctx before any check runs', async () => {
-    const check = jest.fn(async () => ({}));
+    const check = jest.fn(() => Promise.resolve({}));
     const fake = {
       users: {
-        find: async () => [{ id: 'o1', email: 'owner@example.com' }],
+        find: () => Promise.resolve([{ id: 'o1', email: 'owner@example.com' }]),
       },
       checkReceivables: check,
       checkRecurringReminders: check,
@@ -38,12 +34,12 @@ describe('P1-1 ctx reaches exclusive task bodies (commit points)', () => {
     expect(check).not.toHaveBeenCalled();
   });
   it('backup nightly aborts on lost ctx before reaping/creating', async () => {
-    const reapStale = jest.fn(async () => undefined);
+    const reapStale = jest.fn(() => Promise.resolve(undefined));
     const fake = {
       enabled: () => true,
-      ensureSchema: async () => undefined,
+      ensureSchema: () => Promise.resolve(undefined),
       reapStale,
-      dispatchAlert: async () => undefined,
+      dispatchAlert: () => Promise.resolve(undefined),
     };
     delete process.env.PLATFORM_BACKUP_NIGHTLY_DISABLED;
     await expect(
@@ -56,7 +52,7 @@ describe('P1-1 ctx reaches exclusive task bodies (commit points)', () => {
     expect(reapStale).not.toHaveBeenCalled();
   });
   it('audit verification aborts on lost ctx before any query', async () => {
-    const query = jest.fn(async () => []);
+    const query = jest.fn(() => Promise.resolve([]));
     await expect(
       runAuditChainVerification({ query } as never, new Date(), {
         ctx: lostCtx(),

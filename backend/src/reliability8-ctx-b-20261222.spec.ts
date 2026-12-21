@@ -8,23 +8,20 @@ const lostCtx = (): FencingContext => ({
   assertCurrent: () => {
     throw new Error('lock test lost');
   },
-  verifyCurrent: async () => {
-    throw new Error('lock test lost');
-  },
-  verifyInTransaction: async () => {
-    throw new Error('lock test lost');
-  },
+  verifyCurrent: () => Promise.reject(new Error('lock test lost')),
+  verifyInTransaction: () => Promise.reject(new Error('lock test lost')),
   signal: new AbortController().signal,
   stop: () => undefined,
 });
 describe('P1-1 ctx reaches exclusive task bodies (commit points)', () => {
   it('recurring sweep aborts on lost ctx before expiring drafts', async () => {
-    const update = jest.fn(async () => ({ affected: 1 }));
+    const update = jest.fn(() => Promise.resolve({ affected: 1 }));
     const fake = {
       drafts: {
-        find: async () => [
-          { id: 'd1', status: 'pending', expiresAt: new Date(0) },
-        ],
+        find: () =>
+          Promise.resolve([
+            { id: 'd1', status: 'pending', expiresAt: new Date(0) },
+          ]),
         update,
       },
       subs: { createQueryBuilder: jest.fn() },
@@ -42,12 +39,12 @@ describe('P1-1 ctx reaches exclusive task bodies (commit points)', () => {
     const chain: Record<string, unknown> = {};
     for (const m of ['where', 'andWhere', 'orderBy', 'take'])
       chain[m] = () => chain;
-    chain.getMany = async () => [{ id: 'ord1' }];
+    chain.getMany = () => Promise.resolve([{ id: 'ord1' }]);
     const fake = {
       orders: { createQueryBuilder: () => chain },
-      staleOrderStaffUserIds: async () => [],
-      orderPricedAt: jest.fn(async () => null),
-      notify: jest.fn(async () => undefined),
+      staleOrderStaffUserIds: () => Promise.resolve([]),
+      orderPricedAt: jest.fn(() => Promise.resolve(null)),
+      notify: jest.fn(() => Promise.resolve(undefined)),
     };
     await expect(
       CommerceService.prototype.sweepStaleOrders.call(
