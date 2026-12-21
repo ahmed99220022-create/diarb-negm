@@ -4,7 +4,6 @@ import {
   aiImageConfigFromEnv,
   buildAiImagePrompt,
   disabledAiImageProvider,
-  AiImageDailyQuota,
   AI_IMAGE_STATE_AR,
 } from './ai-product-image';
 
@@ -51,7 +50,7 @@ describe('ai-product-image foundation (OFF by default)', () => {
     expect(
       aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '25' })
         .dailyLimitPerActivity,
-    ).toBe(25);
+    ).toBe(3); // coverage AI-P2-4: above the free-quota cap = default
   });
 
   it('never auto-publishes: only explicit approve from preview is publishable', () => {
@@ -97,15 +96,7 @@ describe('ai-product-image foundation (OFF by default)', () => {
     ).rejects.toThrow('مش مفعّل');
   });
 
-  it('daily quota per activity is enforced and isolated', () => {
-    const q = new AiImageDailyQuota(2);
-    expect(q.tryConsume('a1', '2026-12-15')).toBe(true);
-    expect(q.tryConsume('a1', '2026-12-15')).toBe(true);
-    expect(q.tryConsume('a1', '2026-12-15')).toBe(false);
-    expect(q.tryConsume('a2', '2026-12-15')).toBe(true);
-    expect(q.tryConsume('a1', '2026-12-16')).toBe(true);
-    expect(q.remaining('a1', '2026-12-15')).toBe(0);
-  });
+
 
   it('every state has an Arabic message', () => {
     for (const msg of Object.values(AI_IMAGE_STATE_AR)) {

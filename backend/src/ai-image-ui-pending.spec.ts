@@ -14,7 +14,7 @@ const OWNER = '33333333-3333-4333-8333-333333333333';
 const PRODUCT = '44444444-4444-4444-8444-444444444444';
 // PNG 1x1 حقيقي حتى يمر فحص محتوى الرفع عند الموافقة.
 const PNG_B64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  'iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACwUlEQVR4nO3TMQ0AMAzAsPIHMCQDMViD0SOWDCBP5t0DWbNeAIsMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYC0D0bkHw8PQOE1AAAAAElFTkSuQmCC';
 
 type VariantRow = Record<string, unknown> & {
   id?: string;
@@ -282,7 +282,16 @@ describe('ai image UI + pending persistence (OFF gate)', () => {
       nameAr: 'كفتة',
       productId: PRODUCT,
     });
-    const a = await svc.approveAiProductImage(VENDOR, r.variantId, OWNER);
+    const a = await svc.approveAiProductImage(
+      VENDOR,
+      r.variantId,
+      OWNER,
+      false,
+      {
+        confirmNoPeopleOrBrands: true,
+        confirmMatchesProduct: true,
+      },
+    );
     expect(a.state).toBe('approved');
     expect(a.publishable).toBe(true);
     expect(a.imageUrl).toBe('https://cdn.example/product/ai.png');
@@ -319,7 +328,10 @@ describe('ai image UI + pending persistence (OFF gate)', () => {
     });
     expect(r2.state).toBe('quota_exhausted');
     await expect(
-      svc.approveAiProductImage(OTHER, r.variantId, OWNER),
+      svc.approveAiProductImage(OTHER, r.variantId, OWNER, false, {
+        confirmNoPeopleOrBrands: true,
+        confirmMatchesProduct: true,
+      }),
     ).rejects.toThrow(/غير موجود|مش بتاعك/);
     await expect(
       svc.generateAiProductImage(VENDOR, OTHER, { nameAr: 'كفتة' }),

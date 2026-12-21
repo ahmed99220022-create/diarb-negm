@@ -324,14 +324,17 @@ export function describeContentTranslations(
     const arKey = primaryKey.endsWith('Ar') ? primaryKey : `${primaryKey}Ar`;
     if (!(enKey in entity) && !(primaryKey in entity) && !(arKey in entity))
       continue;
-    const ar = scalarText(entity[arKey] ?? entity[primaryKey]).trim();
-    const en = scalarText(entity[enKey]).trim();
+    const arRaw = scalarText(entity[arKey] ?? entity[primaryKey]);
+    const enRaw = scalarText(entity[enKey]);
+    const ar = arRaw.trim();
+    const en = enRaw.trim();
     const oldAr = old ? scalarText(old[arKey] ?? old[primaryKey]).trim() : '';
     const oldEn = old ? scalarText(old[enKey]).trim() : '';
     const sides: Array<{
       field: string;
       sourceField: string;
       source: string;
+      sourceRaw: string;
       sourceLang: TranslationLang;
       targetLang: TranslationLang;
       translated: string;
@@ -342,6 +345,7 @@ export function describeContentTranslations(
         field: enKey,
         sourceField: entity[arKey] != null ? arKey : primaryKey,
         source: ar,
+        sourceRaw: arRaw,
         sourceLang: 'ar',
         targetLang: 'en',
         translated: en,
@@ -352,6 +356,7 @@ export function describeContentTranslations(
         field: arKey,
         sourceField: enKey,
         source: en,
+        sourceRaw: enRaw,
         sourceLang: 'en',
         targetLang: 'ar',
         translated: ar,
@@ -418,7 +423,9 @@ export function describeContentTranslations(
         entityId,
         field: s.field,
         sourceField: s.sourceField,
-        sourceText: s.source,
+        // Coverage TR-P1-5: sourceText is the owner's literal text
+        // (spacing included), not a trimmed copy.
+        sourceText: s.sourceRaw,
         sourceLang: s.sourceLang,
         targetLang: s.targetLang,
         translatedText: s.translated || null,
@@ -458,6 +465,22 @@ export function describeContentTranslations(
         rec = {
           ...rec,
           status: 'stale',
+          sourceVersion: sourceVersionOf(s.oldSource),
+        };
+      } else if (
+        old &&
+        s.source !== s.oldSource &&
+        s.translated &&
+        s.translated === s.oldTranslated &&
+        s.translated === generatedOld &&
+        s.translated !== generatedNow
+      ) {
+        // Coverage TR-P1-1: generated twin left behind by a source
+        // edit is STALE, never completed-as-current (both directions).
+        rec = {
+          ...rec,
+          status: 'stale',
+          manual: false,
           sourceVersion: sourceVersionOf(s.oldSource),
         };
       } else {

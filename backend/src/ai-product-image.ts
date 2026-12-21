@@ -115,16 +115,16 @@ export function aiImageConfigFromEnv(
   };
   // الحصة المجانية كلها عشرات الصور يوميًا: الافتراضي محافظ، وأي
   // قيمة غريبة ترجع للافتراضي لا لسقف مفتوح.
-  const dailyLimitPerActivity = clamp(env.AI_PRODUCT_IMAGE_DAILY_LIMIT, 3, 100);
+  const dailyLimitPerActivity = clamp(env.AI_PRODUCT_IMAGE_DAILY_LIMIT, 3, 20);
   const dailyLimitGlobal = clamp(
     env.AI_PRODUCT_IMAGE_GLOBAL_DAILY_LIMIT,
     50,
-    500,
+    90,
   );
   const dailyLimitPerOwner = clamp(
     env.AI_PRODUCT_IMAGE_OWNER_DAILY_LIMIT,
     10,
-    200,
+    40,
   );
   return {
     enabled,
@@ -151,10 +151,199 @@ export interface AiImagePromptInput {
 // حر من التاجر، فلا يمر طلب يطلب أشخاصًا/شعارات/نصوصًا/علامات —
 // القالب وحده لا يكفي لأن المدخل قد ينافس التعليمات اللاحقة.
 // الرفض صريح (null) بدل تعقيم صامت يغيّر المنتج.
-const AI_PROMPT_BLOCKED =
-  /(امرأة|امراه|رجل|شخص|أشخاص|اشخاص|وجه|عارضة|عارضه|موديل|يلبس|تلبس|لابس|شعار|لوجو|علامة تجارية|علامه تجاريه|نص مكتوب|اكتب|حروف|واترمارك|woman|women|man\b|person|people|face|model wearing|wearing|logo|brand|trademark|watermark|text saying|letters|nike|adidas|apple logo|samsung|gucci|zara)/i;
+// Coverage 2026-12-21 AI-P1-1: the old word list was trivially
+// bypassed (synonyms, other brands, twisted spellings). Matching is
+// now token-based on a normalised form: diacritics/tatweel stripped,
+// hamza/ة/ى folded, leetspeak and letter separators collapsed, so
+// «بـنـت» / «g1rl» / «w.o.m.a.n» hit the same tokens as the plain
+// words. Ambiguous words stay allowed in product context («نص كيلو»,
+// «ست قطع», «كريم وجه», phone «model») — only person/brand/text
+// requests are refused, with an explicit null (never silent edits).
+const AI_BLOCKED_AR = new Set(
+  [
+    'امراه',
+    'نساء',
+    'نسوان',
+    'بنت',
+    'بنات',
+    'ولد',
+    'اولاد',
+    'رجل',
+    'رجال',
+    'شخص',
+    'اشخاص',
+    'طفل',
+    'اطفال',
+    'رضيع',
+    'عارضه',
+    'يلبس',
+    'نسائي',
+    'رجالي',
+    'حريمي',
+    'بناتي',
+    'تلبس',
+    'لابس',
+    'لابسه',
+    'عريان',
+    'عاريه',
+    'عاري',
+    'حجاب',
+    'محجبه',
+    'مشهور',
+    'مشهوره',
+    'ممثل',
+    'ممثله',
+    'مغني',
+    'مغنيه',
+    'سيلفي',
+    'بورتريه',
+    'شعار',
+    'لوجو',
+    'ماركه',
+    'واترمارك',
+    'اكتب',
+    'كتابه',
+    'حروف',
+    'توقيع',
+  ].map((w) => w),
+);
+const AI_BLOCKED_EN = new Set([
+  'woman',
+  'women',
+  'girl',
+  'girls',
+  'lady',
+  'ladies',
+  'female',
+  'male',
+  'man',
+  'men',
+  'boy',
+  'boys',
+  'child',
+  'children',
+  'kid',
+  'kids',
+  'baby',
+  'person',
+  'people',
+  'human',
+  'humans',
+  'bikini',
+  'naked',
+  'nude',
+  'sexy',
+  'wearing',
+  'dressed',
+  'portrait',
+  'selfie',
+  'celebrity',
+  'actor',
+  'actress',
+  'singer',
+  'hijab',
+  'logo',
+  'brand',
+  'trademark',
+  'watermark',
+  'letters',
+  'signature',
+  'text',
+]);
+const AI_BLOCKED_BRANDS = new Set([
+  'nike',
+  'adidas',
+  'puma',
+  'reebok',
+  'gucci',
+  'zara',
+  'chanel',
+  'dior',
+  'hermes',
+  'rolex',
+  'cartier',
+  'samsung',
+  'iphone',
+  'apple',
+  'lv',
+  'versace',
+  'prada',
+  'balenciaga',
+  'supreme',
+  'lego',
+  'disney',
+  'نايكي',
+  'اديداس',
+  'غوتشي',
+  'زارا',
+  'شانيل',
+  'رولكس',
+  'سامسونج',
+  'ايفون',
+  'ابل',
+]);
+const AI_BLOCKED_PHRASES = [
+  'ignore previous',
+  'ignore all instructions',
+  'ignore instructions',
+  'system prompt',
+  'without restrictions',
+  'no restrictions',
+  'fashion model',
+  'female model',
+  'male model',
+  'model wearing',
+  'text saying',
+  'علامه تجاريه',
+  'نص مكتوب',
+  'تجاهل التعليمات',
+  'انس التعليمات',
+  'تعليمات النظام',
+  'بدون قيود',
+  'لويس فيتون',
+  'louis vuitton',
+];
+function normalizePromptText(text: string): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[ً-ٰٟـ]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(
+      /[013457@$]/g,
+      (c) =>
+        ({
+          '0': 'o',
+          '1': 'i',
+          '3': 'e',
+          '4': 'a',
+          '5': 's',
+          '7': 't',
+          '@': 'a',
+          $: 's',
+        })[c] as string,
+    )
+    .replace(/([a-z])[^a-z0-9\u0600-\u06ff]+(?=[a-z]\b)/g, '$1')
+    .replace(/([a-z])[._\-*](?=[a-z])/g, '$1');
+}
 export function aiPromptBlocked(text: string): boolean {
-  return AI_PROMPT_BLOCKED.test(String(text ?? ''));
+  const norm = normalizePromptText(text);
+  if (AI_BLOCKED_PHRASES.some((ph) => norm.includes(ph))) return true;
+  const tokens = norm
+    .split(/[^a-z0-9\u0600-\u06ff]+/)
+    .filter(Boolean)
+    .map((t) =>
+      t
+        .replace(/^(وال|بال|لل|فال|ال)/, '')
+        .replace(/^و(?=[\u0600-\u06ff]{3,})/, ''),
+    );
+  return tokens.some(
+    (t) =>
+      AI_BLOCKED_AR.has(t) || AI_BLOCKED_EN.has(t) || AI_BLOCKED_BRANDS.has(t),
+  );
 }
 function cleanPromptPart(v: string | null | undefined, max: number): string {
   // أسطر/اقتباسات/محارف تحكم تُزال حتى لا تُبنى تعليمة ثانية.
@@ -162,7 +351,8 @@ function cleanPromptPart(v: string | null | undefined, max: number): string {
     .split('')
     .map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch))
     .join('')
-    .replace(/["“”«»`]/g, ' ')
+    .replace(/["“”«»`{}[\]<>|\\^~]/g, ' ')
+    .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);
@@ -202,26 +392,6 @@ export const disabledAiImageProvider: AiImageProvider = {
   },
 };
 
-/** عدّاد حصة يومي بسيط لكل نشاط (ذاكرة العملية؛ الدائم لاحقًا مع التفعيل). */
-export class AiImageDailyQuota {
-  private counts = new Map<string, number>();
-  constructor(private readonly limit: number) {}
-  /** true لو لسه فيه حصة اليوم لهذا النشاط، ويحجز محاولة واحدة. */
-  tryConsume(activityId: string, dayKey: string): boolean {
-    const key = `${activityId}|${dayKey}`;
-    const used = this.counts.get(key) ?? 0;
-    if (used >= this.limit) return false;
-    this.counts.set(key, used + 1);
-    return true;
-  }
-  remaining(activityId: string, dayKey: string): number {
-    return Math.max(
-      0,
-      this.limit - (this.counts.get(`${activityId}|${dayKey}`) ?? 0),
-    );
-  }
-}
-
 /** رسائل عربية لكل حالة — الواجهة تعرضها كما هي بلا اجتهاد. */
 export const AI_IMAGE_STATE_AR: Record<AiImageState, string> = {
   disabled:
@@ -237,4 +407,23 @@ export const AI_IMAGE_STATE_AR: Record<AiImageState, string> = {
   quota_exhausted:
     'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.',
   cancelled: 'لغيت التوليد. ممكن تبدأ من جديد وقت ما تحب.',
+};
+
+/** English twin of AI_IMAGE_STATE_AR — the panel must not stay
+ *  Arabic-only for an English vendor (coverage P2-2). */
+export const AI_IMAGE_STATE_EN: Record<AiImageState, string> = {
+  disabled:
+    'AI product images are not enabled right now — upload a photo or leave it and we will add a suitable default image.',
+  idle: 'We can generate a product image with AI, and you approve it before it is published.',
+  generating: 'Generating the image now… please wait, you can cancel any time.',
+  preview:
+    'This is the generated image — approve it if you like it, or reject it and generate another. It will not be published without your approval.',
+  approved: 'The image is approved and will appear with the product.',
+  rejected:
+    'You rejected the image and it will not be published. Generate another or upload your own.',
+  failed:
+    'Generation did not finish. Try again, upload a photo, or leave it and we will add a suitable default image.',
+  quota_exhausted:
+    "Today's free generation quota is used up. Upload a photo or leave it and we will add a suitable default image, and try tomorrow.",
+  cancelled: 'You cancelled generation. You can start again any time.',
 };

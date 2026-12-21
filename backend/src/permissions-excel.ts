@@ -43,6 +43,9 @@ export interface PermissionImportMember {
    *  reject overlap / >50-window denies exactly like apply does
    *  (team-extra P2-3: preview used to promise what apply 500'd). */
   permissionWindows?: unknown;
+  /** Current resource scopes per code, so a scope-only grant is
+   *  reported as the change it is (coverage EX-P2-7). */
+  resourceScopes?: Record<string, string[]> | null;
 }
 
 export interface PermissionImportRow {
@@ -325,6 +328,13 @@ export function planPermissionsImport(
           'المنع المؤقت لازم بداية ونهاية صحيحة والنهاية بعد البداية (مثال: 2026-12-20T00:00:00+02:00، والتاريخ لوحده بيتحسب منتصف ليل القاهرة).',
         );
       }
+      // Coverage EX-P2-7: a deny window entirely in the past is a
+      // dead no-op, not a change — refuse it like any bad window.
+      if (eMs <= now.getTime()) {
+        fail(
+          'مدة المنع المؤقت خلصت أصلًا (النهاية في الماضي) — اكتب مدة لسه جاية أو احذف الصف.',
+        );
+      }
       // Same caps apply enforces (buildTeamPermissionWindow /
       // mergeTeamPermissionWindow) — checked HERE so preview and
       // apply agree (team-extra P2-3).
@@ -411,8 +421,18 @@ export function planPermissionsImport(
       }
     }
     const has = (member!.permissions ?? []).includes(code);
+    const currentScope = member!.resourceScopes?.[code];
+    const scopeChanges =
+      effect === 'grant' &&
+      resourceScope !== undefined &&
+      JSON.stringify([...resourceScope].sort()) !==
+        JSON.stringify([...(currentScope ?? [])].sort());
     const changes =
-      effect === 'grant' ? !has : effect === 'revoke' ? has : true;
+      effect === 'grant'
+        ? !has || scopeChanges
+        : effect === 'revoke'
+          ? has
+          : true;
     rows.push({
       row,
       memberId,
@@ -426,9 +446,11 @@ export function planPermissionsImport(
       changes,
       noteAr:
         effect === 'grant'
-          ? has
+          ? has && !scopeChanges
             ? 'عنده الصلاحية أصلًا — بلا تغيير'
-            : 'منح جديد'
+            : has
+              ? 'تغيير نطاق الموارد للصلاحية القائمة'
+              : 'منح جديد'
           : effect === 'revoke'
             ? has
               ? 'سحب صلاحية قائمة'

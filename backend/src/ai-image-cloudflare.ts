@@ -6,16 +6,16 @@
 // تجاوزها = 429 بلا فاتورة مفاجئة، ويُعرض كـ quota_exhausted صادقًا.
 import {
   AiImageConfig,
-  AiImageDailyQuota,
   AiImageProvider,
-  AiImageState,
   aiImageConfigFromEnv,
-  aiImagePublishable,
-  buildAiImagePrompt,
-  AiImagePromptInput,
+  aiPromptBlocked,
   disabledAiImageProvider,
 } from './ai-product-image';
-import { sniffImageType, sanitizeImageBytes } from './image-sanitize';
+import {
+  sniffImageType,
+  sanitizeImageBytes,
+  sniffImageDimensions,
+} from './image-sanitize';
 
 /** P2-4: provider response caps. A compromised/misconfigured
  *  provider must not flood memory or the DB: image bytes capped
@@ -64,11 +64,95 @@ async function readCapped(
   const buf = Buffer.from(await res.arrayBuffer());
   return buf.length > maxBytes ? null : buf;
 }
+/**
+ * Coverage AI-P1-1 output screening (local, no extra provider):
+ * before a generated image can become a preview we scan the raw
+ * bytes' embedded text/metadata for person/brand/watermark/text
+ * markers (the same blocked vocabulary as the prompt gate) and
+ * require sane product-photo dimensions/aspect. This cannot see
+ * pixels — there is no free vision moderator wired — so approval
+ * additionally requires the owner's explicit no-people/no-brands
+ * attestation (catalog approve path) and the AI label stays on.
+ */
+function embeddedImageText(bytes: Buffer, mime: string): string {
+  const parts: string[] = [];
+  try {
+    if (mime === 'image/png') {
+      let off = 8;
+      while (off + 12 <= bytes.length) {
+        const len = bytes.readUInt32BE(off);
+        const type = bytes.toString('ascii', off + 4, off + 8);
+        if (['tEXt', 'iTXt', 'zTXt'].includes(type))
+          parts.push(
+            bytes
+              .subarray(off + 8, Math.min(bytes.length, off + 8 + len))
+              .toString('latin1'),
+          );
+        if (type === 'IEND' || len > bytes.length) break;
+        off += 12 + len;
+      }
+    } else if (mime === 'image/jpeg') {
+      let off = 2;
+      while (off + 4 <= bytes.length && bytes[off] === 0xff) {
+        const marker = bytes[off + 1];
+        if (marker === 0xda || marker === 0xd9) break;
+        const len = bytes.readUInt16BE(off + 2);
+        if (marker === 0xfe || (marker >= 0xe0 && marker <= 0xef))
+          parts.push(
+            bytes
+              .subarray(off + 4, Math.min(bytes.length, off + 2 + len))
+              .toString('latin1'),
+          );
+        if (len < 2) break;
+        off += 2 + len;
+      }
+    } else if (mime === 'image/webp') {
+      let off = 12;
+      while (off + 8 <= bytes.length) {
+        const type = bytes.toString('ascii', off, off + 4);
+        const len = bytes.readUInt32LE(off + 4);
+        if (type === 'EXIF' || type === 'XMP ')
+          parts.push(
+            bytes
+              .subarray(off + 8, Math.min(bytes.length, off + 8 + len))
+              .toString('latin1'),
+          );
+        off += 8 + len + (len % 2);
+      }
+    }
+  } catch {
+    /* malformed segments: sanitizer/dimension checks decide */
+  }
+  return parts.join(' ');
+}
+export function screenAiImageOutput(bytes: Buffer): {
+  ok: boolean;
+  reason: string | null;
+} {
+  if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
+    return { ok: false, reason: 'size' };
+  const mime = sniffAiImageType(bytes);
+  if (!mime) return { ok: false, reason: 'type' };
+  const dims = sniffImageDimensions(bytes);
+  if (dims) {
+    const { width, height } = dims;
+    if (width < 128 || height < 128) return { ok: false, reason: 'small' };
+    const aspect = width / height;
+    if (aspect < 0.4 || aspect > 2.5) return { ok: false, reason: 'aspect' };
+  }
+  // Embedded text only (PNG tEXt/iTXt/zTXt, JPEG COM/APPn, WebP
+  // EXIF/XMP chunks) — never the compressed pixel bytes, whose
+  // random printable runs would false-positive.
+  const text = embeddedImageText(bytes, mime);
+  if (text && aiPromptBlocked(text)) return { ok: false, reason: 'metadata' };
+  return { ok: true, reason: null };
+}
 function validatedImageDataUrl(bytes: Buffer): string {
   const mime = sniffImageType(bytes);
-  const clean = mime ? sanitizeImageBytes(bytes) : null;
-  if (!mime || !clean || !clean.length)
+  if (!mime || !screenAiImageOutput(bytes).ok)
     throw new Error('cloudflare-ai-bad-image');
+  const clean = sanitizeImageBytes(bytes);
+  if (!clean || !clean.length) throw new Error('cloudflare-ai-bad-image');
   return `data:${mime};base64,${clean.toString('base64')}`;
 }
 
@@ -88,26 +172,6 @@ export const CLOUDFLARE_AI_MODELS = [
 ] as const;
 /** سقف رد المزوّد (P1-11): صورة منتج لا تحتاج أكثر من 2MB. */
 export const AI_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
-export function aiImageBytesOk(buf: Buffer): string | null {
-  if (!buf.length || buf.length > AI_IMAGE_MAX_BYTES) return null;
-  if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
-  if (
-    buf.length > 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47
-  )
-    return 'image/png';
-  if (
-    buf.length > 12 &&
-    buf.toString('ascii', 0, 4) === 'RIFF' &&
-    buf.toString('ascii', 8, 12) === 'WEBP'
-  )
-    return 'image/webp';
-  return null;
-}
-
 export interface CloudflareAiSettings {
   accountId: string;
   apiToken: string;
@@ -154,7 +218,6 @@ export class AiImageQuotaError extends Error {}
  * magic-byte sniff must agree with the claimed type. The approval
  * upload re-checks (defence in depth), but a giant/SVG preview must
  * never reach the DB or the vendor's screen in the first place. */
-const AI_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export function sniffAiImageType(bytes: Buffer): string | null {
   if (
     bytes.length >= 3 &&
@@ -191,16 +254,6 @@ export function assertAiImageDataUrl(imageUrl: string): string {
     throw new Error('cloudflare-ai-bad-image');
   return `data:${m[1]};base64,${bytes.toString('base64')}`;
 }
-function checkedProviderImage(bytes: Buffer, claimed: string): string {
-  if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
-    throw new Error('cloudflare-ai-bad-image');
-  const sniffed = sniffAiImageType(bytes);
-  if (!sniffed || !(AI_IMAGE_TYPES as readonly string[]).includes(claimed))
-    throw new Error('cloudflare-ai-bad-image');
-  if (sniffed !== claimed) throw new Error('cloudflare-ai-bad-image');
-  return `data:${sniffed};base64,${bytes.toString('base64')}`;
-}
-
 /**
  * مزوّد Cloudflare الحقيقي. يُبنى فقط بإعدادات كاملة؛ بلا إعدادات
  * يرجع المزوّد المعطّل. الصورة ترجع data URL (base64) حتى تُحفظ
@@ -235,6 +288,8 @@ export function createCloudflareAiImageProvider(
         },
         body: JSON.stringify({ prompt }),
         signal,
+        // Coverage AI-P2-1: never follow a provider redirect with
+        // the Authorization header attached.
         redirect: 'error',
       });
       if (res.status === 429) throw new AiImageQuotaError('quota');
@@ -309,68 +364,4 @@ export function resolveAiImageProvider(
     config,
     provider: createCloudflareAiImageProvider(settings, fetchFn),
   };
-}
-
-export interface AiImagePendingResult {
-  state: AiImageState;
-  publishable: boolean;
-  labelAr: string;
-  labelEn: string;
-  imageUrl: string | null;
-  quotaRemaining: number;
-}
-
-/**
- * توليد واحد معلّق للموافقة: يفحص البوابة والحصة قبل أي شبكة،
- * والنتيجة دائمًا preview غير قابلة للنشر حتى يوافق صاحبها صراحة.
- */
-export async function generatePendingAiImage(args: {
-  config: AiImageConfig;
-  provider: AiImageProvider;
-  quota: AiImageDailyQuota;
-  activityId: string;
-  dayKey: string;
-  input: AiImagePromptInput;
-  signal?: AbortSignal;
-}): Promise<AiImagePendingResult> {
-  const base = {
-    publishable: false,
-    labelAr: AI_IMAGE_LABEL_AR,
-    labelEn: AI_IMAGE_LABEL_EN,
-    imageUrl: null,
-    quotaRemaining: args.quota.remaining(args.activityId, args.dayKey),
-  };
-  if (!args.config.enabled || args.provider.name === 'none') {
-    return { ...base, state: 'disabled' };
-  }
-  const prompt = buildAiImagePrompt(args.input);
-  if (!prompt) return { ...base, state: 'failed' };
-  if (!args.quota.tryConsume(args.activityId, args.dayKey)) {
-    return { ...base, state: 'quota_exhausted', quotaRemaining: 0 };
-  }
-  try {
-    const { imageUrl } = await args.provider.generate(
-      prompt,
-      args.signal ?? new AbortController().signal,
-    );
-    return {
-      ...base,
-      state: 'preview',
-      imageUrl,
-      publishable: aiImagePublishable('preview'),
-      quotaRemaining: args.quota.remaining(args.activityId, args.dayKey),
-    };
-  } catch (e) {
-    const state: AiImageState =
-      e instanceof AiImageQuotaError
-        ? 'quota_exhausted'
-        : (e as Error)?.name === 'AbortError'
-          ? 'cancelled'
-          : 'failed';
-    return {
-      ...base,
-      state,
-      quotaRemaining: args.quota.remaining(args.activityId, args.dayKey),
-    };
-  }
 }

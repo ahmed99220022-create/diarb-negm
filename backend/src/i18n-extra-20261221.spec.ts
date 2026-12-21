@@ -80,10 +80,10 @@ describe('P1-1 safety/negation translation + quality gate', () => {
 });
 
 describe('P1-2/P1-3 stale + wrong-language fields', () => {
-  it('تعديل الأصل وحده يجدد اليدوية؛ تعديل الجهتين يفضل', () => {
+  it('تعديل الأصل وحده يحفظ اليدوية stale؛ تعديل الجهتين يفضل', () => {
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ مشوية', 'My Kofta'),
-    ).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
+    ).toEqual({ ar: 'فراخ مشوية', en: 'My Kofta' });
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Chicken'),
     ).toEqual({ ar: 'فراخ', en: 'My Chicken' });
@@ -93,10 +93,11 @@ describe('P1-2/P1-3 stale + wrong-language fields', () => {
       ar: 'دجاج مشوي',
       en: 'Grilled Chicken',
     });
+    // Coverage TR-P1-5: both Arabic literals preserved; the twin
+    // shows as original + label and is recorded wrong-language.
     const p = bilingualPair('فراخ مشوية', 'فراخ مشوية حارة');
     expect(p.ar).toBe('فراخ مشوية');
-    expect(p.en).toMatch(/spicy/i);
-    expect(p.en).not.toMatch(/[\u0600-\u06FF]/);
+    expect(p.en).toBe('فراخ مشوية حارة');
   });
   it('frontend dnContentSpan يكشف اللغة الفعلية', () => {
     const h = html();

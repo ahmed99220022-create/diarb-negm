@@ -1009,7 +1009,19 @@ EN_PHRASES.push(
     .filter(([en]) => en.includes(' '))
     .sort((a, b) => b[0].length - a[0].length),
 );
-export const CONTENT_I18N_DICT_VERSION = '2026-12-21-i18n-extra-1';
+export const CONTENT_I18N_DICT_VERSION = '2026-12-21-coverage-2';
+/** Coverage TR-P2-4: expansion-center translation freeze is real.
+ *  The freeze service flips this cache (and the subscriber refreshes
+ *  it from app_config on every save); while frozen, applyContentI18n
+ *  generates nothing new — originals/manual text stay exactly as
+ *  written and display falls back to original + language label. */
+let translationFrozenCache = false;
+export function setTranslationFrozenCache(frozen: boolean): void {
+  translationFrozenCache = frozen === true;
+}
+export function translationFrozen(): boolean {
+  return translationFrozenCache;
+}
 /** P2-2: حروف تحكم خانات الترجمة الداخلية لا تدخل من المحتوى. */
 export function sanitizeContentText(text?: string | null): string {
   return String(text ?? '').replace(
@@ -1327,6 +1339,11 @@ const SAFETY_AR = new Set(
     'تحذير',
     'جلوتين',
     'مكسرات',
+    'سم',
+    'تسمم',
+    'جرعه',
+    'منتهي',
+    'كحول',
   ].map(normKey),
 );
 function knownArWord(core: string): boolean {
@@ -1387,15 +1404,15 @@ export function assessTranslationQuality(
       while (work.includes(` ${ar} `)) work = work.replace(` ${ar} `, ' ');
     }
     const toks = work
-      .split(/[\s/\\|،,؛;:!?؟()«»"'\-]+/)
+      .split(/[\s/\\|،,؛;:!?؟()«»"'-]+/)
       .map((t) => t.replace(/^[.]+|[.]+$/g, ''))
       .filter((t) => /[\u0621-\u064A\u0671-\u06D3]/.test(t));
     const unknown = toks.filter((t) => !knownArWord(t));
     const safetyUnknown = unknown.some((t) => SAFETY_AR.has(normKey(t)));
     const ratio = toks.length ? unknown.length / toks.length : 0;
-    // ADV5 catalog P1-2: in a safety/dosage context ANY unknown
-    // word makes the translation incomplete — transliterated
-    // «Yslh»/«Sa'at» must never present as complete medical text.
+    // ADV5 catalog P1-2 + Coverage TR-P1-3: safety context ANY
+    // unknown word = incomplete; otherwise translation must
+    // succeed unless mostly-unknown longer text.
     const safetyContext =
       /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
         src,
@@ -1403,9 +1420,7 @@ export function assessTranslationQuality(
     const incomplete =
       safetyUnknown ||
       (safetyContext && unknown.length > 0) ||
-      (unknown.length >= 2 && ratio > 0.3) ||
-      (unknown.length >= 3 && ratio > 0.25) ||
-      (unknown.length >= 4 && ratio > 0.2);
+      (unknown.length >= 3 && ratio > 0.25);
     return done(
       !incomplete,
       unknown,
@@ -1426,9 +1441,27 @@ export function assessTranslationQuality(
     return !EN_TO_AR.has(t.toLowerCase());
   });
   const safetyUnknown = unknown.some((t) =>
-    ['no', 'not', 'never', 'without', 'free', 'allergy', 'pregnancy'].includes(
-      t.toLowerCase(),
-    ),
+    [
+      'no',
+      'not',
+      'never',
+      'without',
+      'free',
+      'allergy',
+      'pregnancy',
+      'pregnant',
+      'children',
+      'infant',
+      'dose',
+      'dosage',
+      'warning',
+      'poison',
+      'expired',
+      'alcohol',
+      'diabetes',
+      'kidney',
+      'liver',
+    ].includes(t.toLowerCase()),
   );
   const ratio = toks.length ? unknown.length / toks.length : 0;
   // ADV5 catalog P1-2: safety/dosage/expiry context + any unknown
@@ -1541,10 +1574,17 @@ export function bilingualPair(
     // P1-3: حقلان مبدّلان (إنجليزي في العربي وعربي في الإنجليزي)
     // يُعاد كلٌّ لحقله بدل تخزينهما كما هما بلا لافتة.
     if (pLang === 'en' && eLang === 'ar') return { ar: enIn, en: primaryIn };
+    // Coverage TR-P1-5: two different texts in the same language —
+    // BOTH literals are preserved in their fields; the wrong-language
+    // twin is shown as original + language label and recorded
+    // failed/wrong-language for the owner, never silently replaced
+    // by a generation from the other value.
+    if (pLang === 'en' && eLang === 'en' && primaryIn !== enIn)
+      return { ar: primaryIn, en: enIn };
+    if (pLang === 'ar' && eLang === 'ar' && primaryIn !== enIn)
+      return { ar: primaryIn, en: enIn };
     if (pLang === 'en' && eLang === 'en')
       return { ar: arabicVersionOf(primaryIn), en: enIn };
-    // عربي مكتوب في حقل الإنجليزي: هو نص صاحب المحتوى، تُولد
-    // ترجمته الإنجليزية منه بدل تخزين عربي في حقل en.
     if (pLang === 'ar' && eLang === 'ar')
       return { ar: primaryIn, en: englishVersionOf(enIn) };
     return { ar: primaryIn, en: enIn };
@@ -1607,20 +1647,29 @@ export function resolveBilingualUpdate(
   }
   if (arProvided && nAr !== oAr) {
     if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
-    // P1-2: تعديل الأصل وحده يجعل أي ترجمة سابقة (يدوية أو
-    // مولدة) قديمة؛ لا تُعرض كحالية. تتجدد من الأصل الجديد،
-    // ولو التجديد غير مكتمل يفضل الحقل فاضيًا (أصل+لافتة).
-    // من يريد صياغة يدوية يعدّل الجهتين في الحفظ نفسه.
-    return { ar: arabicVersionOf(nAr), en: englishVersionOf(nAr) };
+    if (detectContentLang(nAr) === 'en')
+      return { ar: arabicVersionOf(nAr), en: nAr };
+    // Coverage TR-P1-1: a MANUAL English translation is never
+    // erased by editing the Arabic original — it is kept and the
+    // lifecycle marks it stale for the owner to review/retry.
+    // A generated one regenerates from the new original.
+    const enWasManual =
+      !!oEn && detectContentLang(oEn) === 'en' && oEn !== englishVersionOf(oAr);
+    if (enWasManual) return { ar: nAr, en: oEn };
+    return { ar: nAr, en: englishVersionOf(nAr) };
   }
   if (enProvided && nEn !== oEn) {
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
-    // تعديل الإنجليزي يدويًا: العربي اليدوي يفضل، والعربي المولد
-    // (أو الإنجليزي القديم المخزن في الجهة العربية) يتجدد منه.
-    // عربي مخزن فعلًا يفضل عند تعديل الإنجليزي يدويًا؛ التجديد
-    // بس لو العربي فاضي أو إنجليزي قديم.
-    const arWasAuto = !oAr || detectContentLang(oAr) === 'en';
-    return { ar: arWasAuto ? arabicVersionOf(nEn) : oAr, en: nEn };
+    if (detectContentLang(nEn) === 'ar') return { ar: oAr || nEn, en: nEn };
+    // Coverage TR-P1-1 (mirror): Arabic generated from the old
+    // English regenerates from the new English (empty if the new
+    // generation is incomplete — never the old text as current);
+    // a manual/original Arabic is kept and marked stale.
+    // Arabic text is never overwritten by an English edit (it may
+    // be the original); the lifecycle marks it stale when it was
+    // generated from the old English, and owner retry regenerates.
+    const arWasGenerated = !oAr || detectContentLang(oAr) === 'en';
+    return { ar: arWasGenerated ? arabicVersionOf(nEn) : oAr, en: nEn };
   }
   return bilingualPair(nAr, nEn);
 }
@@ -1697,6 +1746,17 @@ export function applyContentI18n(
   entity: Record<string, unknown>,
   old?: Record<string, unknown> | null,
 ): void {
+  if (translationFrozenCache) {
+    // Frozen: sanitise control chars only; never generate, never
+    // overwrite the owner's original or manual translation.
+    for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
+      for (const k of [primaryKey, arabicTwinKey(primaryKey), enKey]) {
+        if (typeof entity[k] === 'string')
+          entity[k] = sanitizeContentText(scalarText(entity[k]));
+      }
+    }
+    return;
+  }
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = arabicTwinKey(primaryKey);
     if (!(enKey in entity) && !(old && enKey in old)) continue;
@@ -1789,6 +1849,22 @@ export function applyContentI18n(
       !old
     ) {
       arOut = arIn;
+    }
+    if (
+      !arOut &&
+      old &&
+      arKey !== primaryKey &&
+      arIn &&
+      enIn &&
+      detectContentLang(enIn) === 'en' &&
+      scalarText(old[arKey]).trim() === arIn &&
+      arIn === arabicVersionOf(scalarText(old[enKey]).trim()) &&
+      enIn !== scalarText(old[enKey]).trim()
+    ) {
+      // Coverage TR-P1-1: regeneration came back empty — clear the
+      // stale generated twin (original + label) instead of leaving
+      // the old Arabic displayed as current.
+      entity[arKey] = null;
     }
     if (
       arOut &&
@@ -1952,7 +2028,15 @@ export function fillContentI18nOnRead<T extends Record<string, unknown>>(
       detectContentLang(arIn) === 'en' &&
       arIn !== enIn
     ) {
-      out[arKey] = arabicVersionOf(enIn) || null;
+      // Coverage TR-P1-4: display policy applies to BOTH directions.
+      if (policy === 'current') {
+        // keep as-is by explicit owner policy
+      } else if (policy === 'hide') {
+        out[arKey] = '';
+        out[`${arKey}TranslationHidden`] = true;
+      } else {
+        out[arKey] = arabicVersionOf(enIn) || null;
+      }
     }
   }
   return out as T;

@@ -203,8 +203,10 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     // P1-1 i18n-extra: النص المفهوم يكتمل؛ الهراء المجهول غالبًا
     // failed صريحة (أصل+لافتة) لا نقل صوتي متنكر في completed.
     const failed = results.filter((r) => r.status === 'failed');
+    // Coverage TR-P1-3: two unknown words are proper names and
+    // transliterate (translation succeeds); mostly-unknown longer
+    // gibberish stays failed with original + label.
     expect(failed.map((r) => r.sourceText)).toEqual([
-      'اسم غريب جدًا زعبوطي فلنكاتي 123',
       'Xyzzy Plugh Brand Qwerty 2025',
     ]);
     for (const r of results.filter((x) => x.status !== 'failed')) {
