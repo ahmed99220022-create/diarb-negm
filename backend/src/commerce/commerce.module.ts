@@ -325,6 +325,7 @@ import {
   isValidPurchaseAmount,
   cashTotalDue,
   canRecordPurchase,
+  purchaseAmountRejection,
 } from '../open-request';
 import {
   orderTransitionAllowed,
@@ -353,6 +354,10 @@ import {
   vendorDirectionsUrl,
   FRESH_LOCATION_MINUTES,
   sortCouriersForVendor,
+  isDeliveryOfferExpired,
+  DELIVERY_OFFER_TTL_MINUTES,
+  effectiveDeliveryFee,
+  cashToCollectForOrders,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
@@ -2802,7 +2807,11 @@ export class CommerceService {
    *  Fix round 14: a NEAR group job also carries every member order
    *  (groupOrderIds / groupOrderNumbers / groupVendorNames) and
    *  isMultiMerchant, so the pool shows ONE job for the whole checkout. */
-  private async enrichDelivery(d: Delivery, revealDeliveryCode = false) {
+  private async enrichDelivery(
+    d: Delivery,
+    revealDeliveryCode = false,
+    maskCustomer = false,
+  ) {
     const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     const o = d.orderId
       ? await this.orders.findOne({ where: { id: d.orderId } })
@@ -2845,9 +2854,11 @@ export class CommerceService {
     // (من طلب استلام قديم أو بذرة قديمة) تُعرض بأجرة طلبها
     // (cashOnDeliveryFee/deliveryFee — 15 داخل المدينة) بدل الصفر،
     // بلا تعديل للصف المخزن (لا هجرة بيانات بلا مراجعة).
-    const storedFee = Number(d.fee ?? 0);
-    const orderFee = o ? Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0) : 0;
-    const displayFee = storedFee > 0 ? storedFee : orderFee;
+    const displayFee = effectiveDeliveryFee(
+      d.fee,
+      o?.cashOnDeliveryFee,
+      o?.deliveryFee,
+    );
     // Finish-line DATA (F17 legacy rows) — why the old fallback still
     // showed 0 on the seven seed tasks: they are PICKUP orders
     // confirmed before the F17 fix, so BOTH the stored fee and the
@@ -2886,6 +2897,19 @@ export class CommerceService {
       d.status === 'accepted' ||
       d.status === 'picked_up' ||
       d.status === 'on_way';
+    // P1-1 (عدائية التوصيل 2026-12-21): مجمّع المهام قبل القبول
+    // يعرض منطقة التسليم والأجرة والكاش بس — لا اسم العميل ولا
+    // عنوانه المفصّل ولا رقمه. أي مندوب معتمد كان يحصد عناوين
+    // وأرقام كل العملاء الحاليين بطلب GET واحد دون قبول أي مهمة.
+    // الإخفاء يسري على صفوف المجمّع للمندوب (maskCustomer من pool)
+    // وينتهي لحظة القبول (صفوفه النشطة عبر myDeliveries كاملة).
+    const maskedArea =
+      [addr?.area, addr?.city].filter(Boolean).join('، ') || o?.place || null;
+    const groupTotal = groupOrders.length
+      ? round2(groupOrders.reduce((sum, g) => sum + Number(g.total ?? 0), 0))
+      : o
+        ? Number(o.total)
+        : null;
     return {
       ...d,
       // بطاقة مهمة المندوب — الجاهزية ونافذة الاستلام + لقطتا وقت
@@ -2920,33 +2944,39 @@ export class CommerceService {
       // shows for the order (items after discount + cash fee).
       isPickup,
       deliveryType: o?.deliveryType ?? null,
-      payableTotal: o ? round2(Number(o.total) + displayFee) : null,
-      deliveryAddress: fullAddress,
+      payableTotal:
+        maskCustomer || groupTotal == null
+          ? null
+          : round2(groupTotal + displayFee),
+      deliveryAddress: maskCustomer ? maskedArea : fullAddress,
       deliveryAddressDetails: addr
         ? {
-            label: addr.label ?? null,
-            street: addr.street ?? null,
-            building: addr.building ?? null,
-            floor: addr.floor ?? null,
-            apartment: addr.apartment ?? null,
+            label: maskCustomer ? null : (addr.label ?? null),
+            street: maskCustomer ? null : (addr.street ?? null),
+            building: maskCustomer ? null : (addr.building ?? null),
+            floor: maskCustomer ? null : (addr.floor ?? null),
+            apartment: maskCustomer ? null : (addr.apartment ?? null),
             area: addr.area ?? null,
             city: addr.city ?? null,
             governorate: addr.governorate ?? null,
-            phone: addr.phone ?? null,
+            phone: maskCustomer ? null : (addr.phone ?? null),
           }
         : null,
-      customerPhone: realPhone(orderUser?.phone) ?? null,
+      customerPhone: maskCustomer
+        ? null
+        : (realPhone(orderUser?.phone) ?? null),
       // R61 — deliveryPhone: the order's explicit recipient number
       // first (covers jobs created before R61, whose stored delivery
       // row predates it), then the job's stored phone, then the
       // chosen address's phone, then the account phone. The legacy
       // placeholder counts as missing at every step (realPhone).
-      deliveryPhone:
-        realPhone(o?.deliveryPhone) ??
-        realPhone(d.deliveryPhone) ??
-        realPhone(addr?.phone) ??
-        realPhone(orderUser?.phone) ??
-        null,
+      deliveryPhone: maskCustomer
+        ? null
+        : (realPhone(o?.deliveryPhone) ??
+          realPhone(d.deliveryPhone) ??
+          realPhone(addr?.phone) ??
+          realPhone(orderUser?.phone) ??
+          null),
       orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
@@ -2960,17 +2990,19 @@ export class CommerceService {
       shopName: o?.shopName ?? null,
       purchaseAmount:
         o?.purchaseAmount != null ? Number(o.purchaseAmount) : null,
-      purchaseReceiptPhotoUrl: o?.purchaseReceiptPhotoUrl ?? null,
+      purchaseReceiptPhotoUrl: maskCustomer
+        ? null
+        : (o?.purchaseReceiptPhotoUrl ?? null),
       cashTotalDue: o?.isOpenRequest
         ? cashTotalDue(
             o.purchaseAmount != null ? Number(o.purchaseAmount) : null,
             displayFee,
           )
         : null,
-      total: o ? Number(o.total) : null,
+      total: maskCustomer ? null : groupTotal,
       paymentMethod: o?.paymentMethod ?? null,
-      customerName: orderUser?.fullName ?? null,
-      customerId: o?.userId ?? null,
+      customerName: maskCustomer ? null : (orderUser?.fullName ?? null),
+      customerId: maskCustomer ? null : (o?.userId ?? null),
       courierName: cu?.fullName ?? d.courierNameSnapshot ?? null,
       // DESIGN216 tracking: affiliation is visible to the customer on
       // his own order (company name or «حر») — same label rule as the
@@ -3005,26 +3037,12 @@ export class CommerceService {
       // Display-audit: courier must know exact cash to collect.
       receiptStatus: o?.receiptStatus ?? null,
       paymentMode: o?.paymentModeSnapshot ?? null,
-      balanceDue: o ? Number(o.balanceDue ?? 0) : null,
+      balanceDue: maskCustomer ? null : o ? Number(o.balanceDue ?? 0) : null,
       balanceMethod: o?.balanceMethod ?? null,
-      cashToCollect: o
-        ? round2(
-            o.isOpenRequest
-              ? cashTotalDue(
-                  o.purchaseAmount != null ? Number(o.purchaseAmount) : null,
-                  displayFee,
-                )
-              : o.paymentStatus === 'paid' &&
-                  o.receiptStatus !== 'pending' &&
-                  o.receiptStatus !== 'rejected'
-                ? displayFee
-                : o.paymentStatus === 'partially_paid' &&
-                    o.balanceMethod === 'cash_on_delivery'
-                  ? Number(o.balanceDue ?? 0) + displayFee
-                  : o.paymentStatus === 'partially_paid'
-                    ? displayFee
-                    : Number(o.total) + displayFee,
-          )
+      // P1-4: كاش مهمة المجموعة = مجموع كل طلباتها + الأجرة مرة
+      // واحدة (كان anchor بس فيحصّل المندوب ناقصًا).
+      cashToCollect: groupOrders.length
+        ? cashToCollectForOrders(groupOrders, displayFee)
         : null,
       // R35 (D5): live-location truth on the delivery row — the vendor
       // sees whether the assigned courier is sharing a live position
@@ -3065,6 +3083,7 @@ export class CommerceService {
       courierLastLocationAt: livePositionVisible
         ? (c?.lastLocationAt ?? null)
         : null,
+      declinedCourierIds: maskCustomer ? [] : (d.declinedCourierIds ?? []),
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
       groupVendorNames: [
@@ -3077,9 +3096,13 @@ export class CommerceService {
       isMultiMerchant: groupOrders.length > 1,
     };
   }
-  private async enrichDeliveries(list: Delivery[], revealDeliveryCode = false) {
+  private async enrichDeliveries(
+    list: Delivery[],
+    revealDeliveryCode = false,
+    maskCustomer = false,
+  ) {
     const rows = await Promise.all(
-      list.map((d) => this.enrichDelivery(d, revealDeliveryCode)),
+      list.map((d) => this.enrichDelivery(d, revealDeliveryCode, maskCustomer)),
     );
     // إثبات التسليم base64 خارج قوائم التوصيل (علم وجود بس).
     return rows.map(
@@ -3554,17 +3577,37 @@ export class CommerceService {
             // or drop a member another joiner just appended. The
             // CAS loser (job picked up in between) falls through
             // and creates its own job instead of boarding.
-            const joined: Array<{ groupOrderIds: string[]; status: string }> =
-              await this.deliveries.query(
-                `UPDATE deliveries
+            // P2-2: انضمام لمهمة مقبولة أصلًا يمدّ وقت الجاهزية
+            // لتجهيز الطلب المنضم (الأكبر من القائم ومن الآن+تجهيز
+            // تاجره) — المندوب قبل شكل مهمة، فلا يُفاجأ بطلب إضافي
+            // جاهزيته عدّت. الأجرة تفضل واحدة (مشوار NEAR واحد).
+            const joinerReadyAt = new Date(
+              Date.now() +
+                Math.max(0, Number(vendor.prepMinutes ?? 30) || 0) * 60000,
+            );
+            // TypeORM: UPDATE..RETURNING يرجع [rows, affected] لا rows.
+            const [joined]: [
+              Array<{
+                groupOrderIds: string[];
+                status: string;
+                courierId: string | null;
+                readyAt: Date | string | null;
+              }>,
+              number,
+            ] = await this.deliveries.query(
+              `UPDATE deliveries
                     SET "groupOrderIds" = CASE
                           WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
                           ELSE "groupOrderIds" || $2::jsonb END,
+                        "readyAt" = CASE
+                          WHEN status = 'accepted'
+                           AND ("readyAt" IS NULL OR "readyAt" < $3::timestamptz)
+                          THEN $3::timestamptz ELSE "readyAt" END,
                         "updatedAt" = now()
                   WHERE id = $1 AND status IN ('pending', 'accepted')
-                  RETURNING "groupOrderIds", status`,
-                [d.id, JSON.stringify([o.id])],
-              );
+                  RETURNING "groupOrderIds", status, "courierId", "readyAt"`,
+              [d.id, JSON.stringify([o.id]), joinerReadyAt.toISOString()],
+            );
             if (!joined.length) {
               missedNearJoin = true;
               continue;
@@ -3583,6 +3626,35 @@ export class CommerceService {
               { id: o.id },
               { cashOnDeliveryFee: 0, deliveryFee: 0 },
             );
+            // P2-2: المندوب اللي قبل المهمة يعرف فورًا إن طلبًا
+            // إضافيًا انضم لمشواره (عدد المحلات/الطلبات اتغيّر بعد
+            // قبوله) — كان الانضمام صامتًا تمامًا.
+            if (joined[0].status === 'accepted' && joined[0].courierId) {
+              try {
+                const courier = await this.couriers.findOne({
+                  where: { id: joined[0].courierId },
+                });
+                if (courier) {
+                  await this.notify(
+                    courier.userId,
+                    'delivery',
+                    'انضم طلب إضافي لمهمتك',
+                    `انضم طلب ${o.orderNumber} من «${vendor.nameAr}» لمهمة التوصيل اللي قبلتها — بقى المشوار ${joined[0].groupOrderIds.length} طلبات من محلات قريبة، ووقت الجاهزية اتمدّ لتجهيزه`,
+                    {
+                      deliveryId: d.id,
+                      orderId: o.id,
+                      merchantName: vendor.nameAr,
+                      vendorId: vendor.id,
+                      senderName: vendor.nameAr,
+                      actionKind: 'delivery_review',
+                    },
+                  );
+                }
+              } catch (e) {
+                /* الإشعار جهد إضافي — الانضمام نفسه تم، بس الفشل يتلوّج */
+                console.error('[group-join-notify] failed', e);
+              }
+            }
             return d;
           }
         }
@@ -5816,7 +5888,10 @@ export class CommerceService {
     // التوصيل محتاج عنوان: عنوان محفوظ أو place مكتوب — بلا عنوان
     // المندوب ميعرفش يوصّل فين (نفس قاعدة createOrder).
     const addrPlace = address?.placeName?.trim() || address?.area || undefined;
-    const effectivePlace = dto.place?.trim() || addrPlace;
+    // P2-9: مكان العنوان المحفوظ يغلب dto.place دائمًا (زي
+    // createOrder) — place أرخص داخل نفس المنطقة كان يمرّ ويُسعّر
+    // الطلب على قرية غير عنوانه الفعلي.
+    let effectivePlace = dto.place?.trim() || addrPlace;
     if (!address && !effectivePlace) {
       throw new BadRequestException(
         'عنوان التوصيل إجباري — اختر عنوانًا من دفتر عناوينك',
@@ -5828,6 +5903,18 @@ export class CommerceService {
       if (zAddr && zPlace && zAddr !== zPlace) {
         throw new BadRequestException('مكان التوصيل مش مطابق للعنوان المختار');
       }
+      if (normalizeArea(dto.place) !== normalizeArea(addrPlace)) {
+        const [feeAddr, feePlace] = await Promise.all([
+          this.deliveryFeeFor(addrPlace),
+          this.deliveryFeeFor(dto.place.trim()),
+        ]);
+        if (feePlace < feeAddr) {
+          throw new BadRequestException(
+            'مكان التوصيل مش مطابق للعنوان المختار',
+          );
+        }
+      }
+      effectivePlace = addrPlace;
     }
     // الأجرة الثابتة حسب المنطقة — نفس مصدر رسوم التوصيل لكل الطلبات.
     const fee = await this.deliveryFeeFor(effectivePlace);
@@ -6021,15 +6108,47 @@ export class CommerceService {
         `ماينفعش تسجّل شراء والتوصيل حالته «${d.status}» والطلب حالته «${o.status}»`,
       );
     }
+    // P2-4: مندوب مرفوض/غير معتمد ما يسجّلش شراء (الموقوف صاحب
+    // المهمة النشطة يكمّلها زي مراحله).
+    if (c.status !== 'approved' && c.status !== 'suspended') {
+      throw new ForbiddenException('حساب التوصيل مش معتمد — تواصل مع الإدارة');
+    }
+    // P2-7: مبلغ كبير بلا إيصال، أو زيادة بعد الاستلام، مرفوضان —
+    // العميل ما يواجهش عند الباب رقمًا ما وافقش عليه بلا دليل.
+    const rejection = purchaseAmountRejection({
+      amount,
+      previousAmount: o.purchaseAmount,
+      deliveryStatus: d.status,
+      hasReceiptPhoto: !!receiptPhotoUrl,
+    });
+    if (rejection) throw new BadRequestException(rejection);
     const wasRecorded = o.purchaseAmount != null;
+    const prevAmount = o.purchaseAmount ?? null;
+    // تحديث جزئي مشروط بالمبلغ السابق — save(o) كاملًا من قراءة
+    // قديمة كان يكتب فوق أي تغيير متزامن على الطلب.
+    const claim = await this.orders.update(
+      {
+        id: o.id,
+        purchaseAmount: prevAmount ?? IsNull(),
+      },
+      {
+        purchaseAmount: amount,
+        purchaseReceiptPhotoUrl: receiptPhotoUrl,
+        purchasedAt: new Date(),
+        subtotal: amount,
+        total: amount,
+      },
+    );
+    if (!claim.affected) {
+      throw new ConflictException(
+        'مبلغ الشراء اتغيّر في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+      );
+    }
     o.purchaseAmount = amount;
     o.purchaseReceiptPhotoUrl = receiptPhotoUrl;
     o.purchasedAt = new Date();
-    // ثمن الحاجة هو total الطلب (كاش عند التسليم — الأجرة برّه total
-    // زي كل الطلبات: payableTotal = total + الأجرة).
     o.subtotal = amount;
     o.total = amount;
-    await this.orders.save(o);
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id,
       status: o.status,
@@ -15075,18 +15194,46 @@ export class CommerceService {
       throw new BadRequestException(
         'تسليم كاش المندوب يتأكد بعد تسليم الطلب بس',
       );
+    // P2-8: منع التعامل الذاتي — المندوب المنفذ نفسه (ولو موظف
+    // تاجر بصلاحية orders.update_status أو صاحب النشاط) ما يصفّرش
+    // ذمة الكاش بتاعته بنفسه؛ مالك المنصة (DB admin) مستثنى.
+    {
+      const dbUser = await this.users.findOne({ where: { id: user.id } });
+      if (dbUser?.role !== 'admin') {
+        const myCourier = await this.couriers.findOne({
+          where: { userId: user.id },
+        });
+        if (myCourier) {
+          const job = await this.findDeliveryForOrder(o);
+          if (job && job.courierId === myCourier.id) {
+            throw new ForbiddenException(
+              'ماينفعش تأكد تسليم كاش مهمة إنت اللي نفذتها — التأكيد من صاحب النشاط أو موظف تاني',
+            );
+          }
+        }
+      }
+    }
     if (!o.courierCashSettledAt) {
-      o.courierCashSettledAt = new Date();
-      await this.orders.save(o);
-      await this.audit.save(
-        this.audit.create({
-          actorId: user.id,
-          action: 'order.courier_cash_settled',
-          resourceType: 'order',
-          resourceId: o.id,
-          details: { orderNumber: o.orderNumber, vendorId: o.vendorId },
-        }),
+      const settledAt = new Date();
+      const claim = await this.orders.update(
+        { id: o.id, courierCashSettledAt: IsNull() },
+        { courierCashSettledAt: settledAt },
       );
+      o.courierCashSettledAt = claim.affected
+        ? settledAt
+        : ((await this.orders.findOne({ where: { id: o.id } }))
+            ?.courierCashSettledAt ?? settledAt);
+      if (claim.affected) {
+        await this.audit.save(
+          this.audit.create({
+            actorId: user.id,
+            action: 'order.courier_cash_settled',
+            resourceType: 'order',
+            resourceId: o.id,
+            details: { orderNumber: o.orderNumber, vendorId: o.vendorId },
+          }),
+        );
+      }
     }
     return {
       orderId: o.id,
@@ -26241,6 +26388,65 @@ export class CommerceService {
   }
 
   // ---------------- DELIVERIES (courier pool) ----------------
+  /** P1-3: تحرير عرض منتهي (pending مسندة عدّت مهلتها) بشرط ذرّي —
+   *  الفائز الوحيد يحرّر ويُشعر المندوب والتاجر؛ الخاسر لا يفعل شيئًا.
+   *  بيرجع true لو العرض اتحرّر فعلًا في النداء ده. */
+  private async releaseExpiredOffer(d: Delivery): Promise<boolean> {
+    if (!isDeliveryOfferExpired(d.status, d.courierId, d.updatedAt))
+      return false;
+    const oldCourierId = d.courierId;
+    const cutoff = new Date(
+      Date.now() - DELIVERY_OFFER_TTL_MINUTES * 60 * 1000,
+    );
+    const claim = await this.deliveries.update(
+      {
+        id: d.id,
+        status: 'pending',
+        courierId: oldCourierId ?? IsNull(),
+        updatedAt: LessThan(cutoff),
+      },
+      { courierId: null },
+    );
+    if (!claim.affected) return false;
+    d.courierId = null;
+    try {
+      const old = oldCourierId
+        ? await this.couriers.findOne({ where: { id: oldCourierId } })
+        : null;
+      const { order: o, groupVendors } = await this.deliveryVendors(d);
+      if (old) {
+        await this.notify(
+          old.userId,
+          'delivery',
+          'انتهى عرض مهمة توصيل',
+          `انتهت مهلة عرض مهمة توصيل الطلب ${o?.orderNumber ?? ''} عليك (${DELIVERY_OFFER_TTL_MINUTES} دقيقة) ورجعت المهمة للمجمّع — تقدر تقبلها من المجمّع لو لسه متاحة`,
+          {
+            deliveryId: d.id,
+            orderId: d.orderId,
+            actionKind: 'delivery_review',
+          },
+        );
+      }
+      for (const gv of groupVendors) {
+        await this.notifyOwnerAndTeam(
+          gv,
+          'deliveries.view',
+          'delivery',
+          'انتهى عرض مهمة توصيل',
+          `انتهت مهلة عرض مهمة توصيل الطلب ${o?.orderNumber ?? ''} على المندوب ورجعت للمجمّع — اسندها لمندوب تاني أو سيبها للمجمّع`,
+          {
+            deliveryId: d.id,
+            orderId: d.orderId,
+            actionKind: 'delivery_review',
+          },
+        );
+      }
+    } catch {
+      /* الإشعار جهد إضافي — التحرير نفسه تم */
+    }
+    return true;
+  }
+
   async pool(user: AuthedUser) {
     // Fix round 10 (D-02): the owner used to 403 here on EVERY boot —
     // pool() demanded an approved Courier record, which the owner
@@ -26248,12 +26454,12 @@ export class CommerceService {
     // a courier's pool, unfiltered); couriers keep the approved-only
     // path below.
     if (user.role === 'admin') {
-      const all = await this.enrichDeliveries(
-        await this.deliveries.find({
-          where: [{ status: 'pending' }],
-          order: { createdAt: 'ASC' },
-        }),
-      );
+      const pending = await this.deliveries.find({
+        where: [{ status: 'pending' }],
+        order: { createdAt: 'ASC' },
+      });
+      for (const d of pending) await this.releaseExpiredOffer(d);
+      const all = await this.enrichDeliveries(pending);
       // Finish-line DATA (F17 legacy rows) — a pickup order needs no
       // courier, so its leftover 0-fee task never belongs in the pool
       // (new pickup orders create no task at all since F17; this
@@ -26280,6 +26486,9 @@ export class CommerceService {
       where: [{ status: 'pending' }],
       order: { createdAt: 'ASC' },
     });
+    // P1-3: العروض المنتهية ترجع للمجمّع قبل الفلترة — مهمة محبوسة
+    // عند مندوب اختفى تظهر متاحة من أول قراءة بعد المهلة.
+    for (const d of list) await this.releaseExpiredOffer(d);
     const mine = list.filter(
       (d) =>
         (!d.courierId || d.courierId === c.id) &&
@@ -26288,7 +26497,10 @@ export class CommerceService {
     // Finish-line DATA (F17 legacy rows) — same pickup exclusion as
     // the owner branch above: a courier is never offered a pickup
     // job, new or legacy.
-    return (await this.enrichDeliveries(mine)).filter((d) => !d.isPickup);
+    // P1-1: قبل القبول منطقة/أجرة/كاش بس — لا اسم/عنوان/رقم العميل.
+    return (await this.enrichDeliveries(mine, false, true)).filter(
+      (d) => !d.isPickup,
+    );
   }
 
   /** Deliveries of the vendor's own orders (for his panel: assign a free
@@ -26532,12 +26744,26 @@ export class CommerceService {
       .filter((c) => !courierProfileIncomplete(c))
       .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id))
       .map((c) => ({
-        ...c,
-        availability: 'available',
+        // P2-1: حقول صريحة بس — لا licenseNo ولا note طلب الانضمام
+        // ولا gpsAckAt ولا affiliationSource تصل للتاجر. lat/lng
+        // داخليان لحساب المسافة هنا ويُحذفان قبل الرد (المسافة
+        // distanceKm تكفي، لا إحداثيات دقيقة لكل تاجر).
+        id: c.id,
+        userId: c.userId,
+        status: c.status,
+        vehicleType: c.vehicleType ?? null,
+        coverageAreas: c.coverageAreas ?? [],
+        ratingAvg: Number(c.ratingAvg ?? 0),
+        lat: c.lat != null ? Number(c.lat) : null,
+        lng: c.lng != null ? Number(c.lng) : null,
+        lastLocationAt: c.lastLocationAt ?? null,
+        createdAt: c.createdAt,
+        availability: 'available' as const,
         hasActiveDelivery: false,
         name: byId[c.userId]?.fullName ?? '',
         phone: byId[c.userId]?.phone ?? null,
         company: c.company ?? null,
+        companyId: c.companyId ?? null,
         affiliationLabel: affiliationLabel(c),
         hasFreshLocation: !!(
           c.lat != null &&
@@ -26547,9 +26773,16 @@ export class CommerceService {
         ),
         hasLocation: c.lat != null && c.lng != null,
       }));
-    return sortCouriersForVendor(
+    const sorted = sortCouriersForVendor(
       vendor ? { lat: vendor.lat ?? null, lng: vendor.lng ?? null } : null,
       rows,
+    );
+    return sorted.map((row) =>
+      Object.fromEntries(
+        Object.entries(row).filter(
+          ([key]) => key !== 'lat' && key !== 'lng' && key !== 'createdAt',
+        ),
+      ),
     );
   }
 
@@ -26721,6 +26954,15 @@ export class CommerceService {
       if (gv.ownerId === user.id || teamVendorIds.includes(gv.id))
         assertActivityNotFrozen(gv);
     }
+    // P1-3: عرض منتهي على المهمة دي (أو عرض منتهي حابس المندوب
+    // المستهدف في مهمة تانية) يتحرّر قبل الإسناد — التاجر يقدر
+    // يبدّل بعد المهلة بدل القفل الأبدي.
+    await this.releaseExpiredOffer(d0);
+    const staleForCourier = await this.deliveries.findOne({
+      where: [{ courierId, status: 'pending' }],
+    });
+    if (staleForCourier && staleForCourier.id !== deliveryId)
+      await this.releaseExpiredOffer(staleForCourier);
     const d = await runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
       this.ds.transaction(async (tx) => {
         // Gap-ops D: order rows first (shared lock with cancel), then
@@ -26990,6 +27232,9 @@ export class CommerceService {
       throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    // P1-3: عرض منتهي (ليّ أو لغيري) يسقط قبل القبول — المهمة
+    // ترجع للمجمّع وأول قبول يكسب، بدل قفلها عند مندوب اختفى.
+    await this.releaseExpiredOffer(d0);
     // Gap-ops D: same serialisation keys as cancelOrder.
     return runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
       this.acceptLocked(deliveryId, user, d0),
@@ -27462,14 +27707,15 @@ export class CommerceService {
       );
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
-    if (d0.status !== 'accepted') {
-      // R3-D113: pending هنا تعارض حالة (409) لا طلب مشوّه — وهي
-      // أيضًا حالة خاسر سباق إعادة إسناد متزامنة (الفائز أعادها
-      // pending معروضة على مندوب جديد)، فيأخذ 409 عربيًا واضحًا
-      // بدل 400. قيد التنفيذ تبقى 400 كما هي.
+    // P1-3: إعادة الإسناد تشمل عرضًا قائمًا لم يُقبل بعد (pending
+    // مسندة) — سحب العرض من مندوب اختفى وتبديله فورًا، بلا انتظار
+    // انتهاء المهلة وبلا حذف المهمة. pending غير مسندة = assign
+    // العادي، فهنا 409. قيد التنفيذ تبقى 400 كما هي.
+    const wasAccepted = d0.status === 'accepted';
+    if (!wasAccepted && !(d0.status === 'pending' && d0.courierId)) {
       if (d0.status === 'pending') {
         throw new ConflictException(
-          'المهمة لم تُقبل بعد أو أُعيد إسنادها بالفعل — حدّث الصفحة وحاول مرة أخرى',
+          'المهمة في المجمّع غير مسندة — اسندها من مسار الإسناد العادي',
         );
       }
       throw new BadRequestException(
@@ -27479,63 +27725,76 @@ export class CommerceService {
     if (d0.courierId === courierId)
       throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
     const oldCourierId = d0.courierId;
-    const result = await this.ds.transaction(async (tx) => {
-      // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
-      // مع قبول/إسناد متزامن على نفس المندوب.
-      const nc = await tx.findOne(Courier, {
-        where: { id: courierId, status: 'approved' },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!nc) throw new BadRequestException('المندوب غير متاح دلوقتي');
-      if (courierProfileIncomplete(nc))
-        throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
-      const row = await tx.findOne(Delivery, {
-        where: { id: deliveryId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
-      // R3-D113: إعادة فحص تحت القفل — إعادة إسناد متزامنة سبقتنا
-      // غيّرت الحالة/المندوب بعد فحص d0 خارج المعاملة؛ الخاسر 409
-      // عربي واضح، لا كتابة صامتة فوق قرار الإدارة الأول.
-      if (row.status !== 'accepted') {
-        throw new ConflictException(
-          'تغيّرت حالة المهمة — أُعيد إسنادها أو تغيّرت بالفعل، حدّث الصفحة وحاول مرة أخرى',
-        );
-      }
-      if (row.courierId === courierId) {
-        throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
-      }
-      if ((row.declinedCourierIds ?? []).includes(courierId))
-        throw new BadRequestException('المندوب رفض مهمة التوصيل دي');
-      const active = await tx.findOne(Delivery, {
-        where: [
-          { courierId: nc.id, status: 'accepted' },
-          { courierId: nc.id, status: 'picked_up' },
-          { courierId: nc.id, status: 'on_way' },
-        ],
-      });
-      if (active) throw new BadRequestException('المندوب غير متاح دلوقتي');
-      if (nc.availability === 'busy' && nc.availabilitySource !== 'manual') {
-        nc.availability = 'available';
-        await tx.save(nc);
-      } else if (nc.availability !== 'available') {
-        throw new BadRequestException('المندوب غير متاح دلوقتي');
-      }
-      const offered = await tx.findOne(Delivery, {
-        where: [{ courierId: nc.id, status: 'pending' }],
-      });
-      if (offered)
-        throw new ConflictException(
-          'هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل',
-        );
-      row.courierId = courierId;
-      row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
-      this.voidDeliveryCodeFields(row);
-      this.clearDeliverySnapshots(row);
-      await tx.save(row);
-      await this.revertOrdersAfterCourierRelease(tx, row, user.id);
-      return row;
-    });
+    // P2-3: نفس قفل/فحص حياة الطلب زي assign/accept — إعادة إسناد
+    // مهمة طلب ملغي كانت تعرضها على مندوب جديد فيُحبس بعرض لا يقدر
+    // يقبله. مفاتيح التسلسل نفسها بتاعة الإلغاء.
+    const result = await runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
+      this.ds.transaction(async (tx) => {
+        this.assertDeliveryOrdersLive(await this.lockDeliveryOrders(tx, d0));
+        // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
+        // مع قبول/إسناد متزامن على نفس المندوب.
+        const nc = await tx.findOne(Courier, {
+          where: { id: courierId, status: 'approved' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!nc) throw new BadRequestException('المندوب غير متاح دلوقتي');
+        if (courierProfileIncomplete(nc))
+          throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
+        const row = await tx.findOne(Delivery, {
+          where: { id: deliveryId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
+        // R3-D113: إعادة فحص تحت القفل — إعادة إسناد متزامنة سبقتنا
+        // غيّرت الحالة/المندوب بعد فحص d0 خارج المعاملة؛ الخاسر 409
+        // عربي واضح، لا كتابة صامتة فوق قرار الإدارة الأول.
+        if (
+          row.status !== 'accepted' &&
+          !(row.status === 'pending' && row.courierId)
+        ) {
+          throw new ConflictException(
+            'تغيّرت حالة المهمة — أُعيد إسنادها أو تغيّرت بالفعل، حدّث الصفحة وحاول مرة أخرى',
+          );
+        }
+        if (row.courierId === courierId) {
+          throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
+        }
+        if ((row.declinedCourierIds ?? []).includes(courierId))
+          throw new BadRequestException('المندوب رفض مهمة التوصيل دي');
+        const active = await tx.findOne(Delivery, {
+          where: [
+            { courierId: nc.id, status: 'accepted' },
+            { courierId: nc.id, status: 'picked_up' },
+            { courierId: nc.id, status: 'on_way' },
+          ],
+        });
+        if (active) throw new BadRequestException('المندوب غير متاح دلوقتي');
+        if (nc.availability === 'busy' && nc.availabilitySource !== 'manual') {
+          nc.availability = 'available';
+          await tx.save(nc);
+        } else if (nc.availability !== 'available') {
+          throw new BadRequestException('المندوب غير متاح دلوقتي');
+        }
+        const offered = await tx.findOne(Delivery, {
+          where: [{ courierId: nc.id, status: 'pending' }],
+        });
+        if (offered)
+          throw new ConflictException(
+            'هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل',
+          );
+        const rowWasAccepted = row.status === 'accepted';
+        row.courierId = courierId;
+        row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
+        this.voidDeliveryCodeFields(row);
+        this.clearDeliverySnapshots(row);
+        await tx.save(row);
+        // عرض لم يُقبل: الطلبات ما اتقلبتش with_courier أصلًا —
+        // الإرجاع للمقبول بس (ومبلغ شراء الطلب المفتوح معاه).
+        if (rowWasAccepted)
+          await this.revertOrdersAfterCourierRelease(tx, row, user.id);
+        return row;
+      }),
+    );
     // AFTER commit: فرّغ القديم، وأشعر الأطراف، وسجّل التدقيق.
     if (oldCourierId) await this.freeCourierIfIdle(oldCourierId);
     const { order: o, groupVendors } = await this.deliveryVendors(result);
@@ -28001,6 +28260,11 @@ export class CommerceService {
     if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
     if (!c || d.courierId !== c.id)
       throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
+    // P2-4: مندوب مرفوض/لسه مش معتمد ما يكمّلش مراحل ولا يحصّل
+    // COD؛ الموقوف أثناء مهمة نشطة ينهيها (وGPS مسموح له فيها).
+    if (c.status !== 'approved' && c.status !== 'suspended') {
+      throw new ForbiddenException('حساب التوصيل مش معتمد — تواصل مع الإدارة');
+    }
     if (!['picked_up', 'on_way', 'delivered'].includes(status)) {
       throw new BadRequestException('حالة توصيل غير صحيحة');
     }

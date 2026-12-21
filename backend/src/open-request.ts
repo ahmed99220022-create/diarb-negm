@@ -103,3 +103,40 @@ export function canRecordPurchase(
   if (orderStatus === 'delivered' || orderStatus === 'cancelled') return false;
   return deliveryStatus === 'accepted' || deliveryStatus === 'picked_up';
 }
+
+/** عتبة مبلغ الشراء اللي فوقها صورة إيصال المحل إجبارية — مبلغ
+ *  كبير بلا دليل كان يواجه العميل عند الباب برقم ما وافقش عليه. */
+export const OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP = 10000;
+
+/** قاعدة تسجيل/تعديل مبلغ الشراء (إصلاح عدائية التوصيل 2026-12-21):
+ *  - مبلغ فوق العتبة لازم صورة إيصال.
+ *  - تعديل مبلغ مسجل أصلًا: الزيادة مسموحة قبل الاستلام بس
+ *    ('accepted') وبصورة إيصال؛ بعد الاستلام ('picked_up') التصحيح
+ *    نزولًا أو تثبيتًا بس — الزيادة بعد ما المندوب استلم ممنوعة.
+ *  بيرجع رسالة الرفض العربية أو null لو مسموح. */
+export function purchaseAmountRejection(args: {
+  amount: number;
+  previousAmount: number | null | undefined;
+  deliveryStatus: string;
+  hasReceiptPhoto: boolean;
+}): string | null {
+  const prev =
+    args.previousAmount != null && Number.isFinite(Number(args.previousAmount))
+      ? Number(args.previousAmount)
+      : null;
+  if (
+    args.amount > OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP &&
+    !args.hasReceiptPhoto
+  ) {
+    return `مبلغ شراء أكبر من ${OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP} جنيه لازم صورة إيصال المحل معاه`;
+  }
+  if (prev != null && args.amount > prev) {
+    if (args.deliveryStatus !== 'accepted') {
+      return 'ماينفعش تزوّد مبلغ الشراء بعد الاستلام — التصحيح بعد الاستلام نزولًا بس، أو تواصل مع الإدارة';
+    }
+    if (!args.hasReceiptPhoto) {
+      return 'زيادة مبلغ شراء مسجل أصلًا لازم صورة إيصال المحل معاها';
+    }
+  }
+  return null;
+}

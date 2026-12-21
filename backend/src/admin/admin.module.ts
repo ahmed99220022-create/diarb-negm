@@ -3487,14 +3487,43 @@ export class AdminService {
     await this.assertOwner(admin, 'couriers.delete');
     const name = (company ?? '').trim();
     if (!name) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const all = await this.ds.getRepository(Courier).find();
-    const mine = all.filter((c) => (c.company ?? '').trim() === name);
     const companyRows = await this.ds.getRepository(DeliveryCompany).find();
     const entity = companyRows.find(
       (c) => c.name.trim().toLowerCase() === name.toLowerCase(),
     );
+    const all = await this.ds.getRepository(Courier).find();
+    // P1-5: المطابقة بالـcompanyId أو الاسم بلا حساسية حالة —
+    // من يحمل companyId بنص مختلف كان يفضل مشيرًا لشركة محذوفة،
+    // وaffiliationSource ما كانش بيتصفّر.
+    const mine = all.filter(
+      (c) =>
+        (entity && c.companyId === entity.id) ||
+        (c.company ?? '').trim().toLowerCase() === name.toLowerCase(),
+    );
     if (!mine.length && !entity)
       throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (entity) {
+      // P1-5: سجل مال مدفوع أو توصيلات بلقطة الشركة أو شروط
+      // اشتراك مستحقة = لا حذف (كان يمحو الدفعات نفسها). الشركة
+      // تتوقف وسجلها يفضل؛ الحذف لهيكل بلا مال بس.
+      const [paymentCount, snapshotCount] = await Promise.all([
+        this.ds
+          .getRepository(DeliveryCompanyPayment)
+          .count({ where: { companyId: entity.id } }),
+        this.ds
+          .getRepository(Delivery)
+          .count({ where: { companyIdSnapshot: entity.id } }),
+      ]);
+      const hasSubscriptionTerms =
+        entity.revenueModel != null &&
+        entity.revenueModel !== 'commission' &&
+        Number(entity.subscriptionAmountMonthly) > 0;
+      if (paymentCount > 0 || snapshotCount > 0 || hasSubscriptionTerms) {
+        throw new ConflictException(
+          'ماينفعش تمسح شركة توصيل عليها مستحقات أو سجل دفعات/توصيلات — سوّي مستحقاتها ووقّفها بدل الحذف عشان سجل المال يفضل',
+        );
+      }
+    }
     const ids = mine.map((c) => c.id);
     await this.ds.transaction(async (tx) => {
       if (ids.length) {
@@ -3502,7 +3531,11 @@ export class AdminService {
           .getRepository(Courier)
           .createQueryBuilder()
           .update()
-          .set({ company: () => 'NULL', companyId: () => 'NULL' })
+          .set({
+            company: () => 'NULL',
+            companyId: () => 'NULL',
+            affiliationSource: () => 'NULL',
+          })
           .where('id IN (:...ids)', { ids })
           .execute();
       }
@@ -3510,9 +3543,7 @@ export class AdminService {
         await tx
           .getRepository(DeliveryCompanyRateHistory)
           .delete({ companyId: entity.id });
-        await tx
-          .getRepository(DeliveryCompanyPayment)
-          .delete({ companyId: entity.id });
+        // الدفعات لا تُحذف أبدًا — الحارس فوق يرفض لو فيه أي دفعة.
         await tx.getRepository(DeliveryCompany).remove(entity);
       }
     });
@@ -3587,17 +3618,35 @@ export class AdminService {
    *  whose zoneId was never stamped match by their placeType-derived
    *  zone instead. */
   private async syncTierFee(row: DeliveryFee): Promise<void> {
+    // P2-10: المزامنة بين صفوف الشريحة بس — صف قرية يحمل zoneId
+    // (اتكتب صريحًا) كان يُعاد تسعيره صامتًا مع كل تعديل شريحة.
+    if (!AdminService.TIER_PLACE_TYPES.includes(row.placeType)) return;
     const zone = row.zoneId ?? zoneIdFromPlaceType(row.placeType);
     if (!zone) return;
     const all = await this.fees.find();
     for (const p of all) {
       if (p.id === row.id) continue;
+      if (!AdminService.TIER_PLACE_TYPES.includes(p.placeType)) continue;
       const pz = p.zoneId ?? zoneIdFromPlaceType(p.placeType);
       if (pz === zone && Number(p.fee) !== Number(row.fee)) {
         p.fee = row.fee;
         await this.fees.save(p);
       }
     }
+  }
+  /** P2-10: zoneId الصريح لازم منطقة معروفة، وصف القرية بلا رابط
+   *  منطقة أصلًا (تسعيره باسمه) — أي قيمة غير كده 400 أو تصفير. */
+  private assertFeeZoneId(
+    zoneId: string | null | undefined,
+    placeType: string | null | undefined,
+  ): string | null | undefined {
+    if (zoneId === undefined) return undefined;
+    if (zoneId === null || zoneId === '') return null;
+    if (!(DELIVERY_ZONE_IDS as readonly string[]).includes(zoneId)) {
+      throw new BadRequestException('منطقة التوصيل غير معروفة');
+    }
+    if (!AdminService.TIER_PLACE_TYPES.includes(placeType ?? '')) return null;
+    return zoneId;
   }
   /** Fix round 14 (note 10): the per-village table is set by PLACE NAME
    *  — creating a row for a village that already has one UPDATES its fee
@@ -3636,7 +3685,12 @@ export class AdminService {
         existing.zoneId = zoneIdFromPlaceType(dto.placeType);
       }
       if (dto.isActive !== undefined) existing.isActive = dto.isActive;
-      if (dto.zoneId !== undefined) existing.zoneId = dto.zoneId;
+      if (dto.zoneId !== undefined)
+        existing.zoneId =
+          this.assertFeeZoneId(
+            dto.zoneId,
+            dto.placeType ?? existing.placeType,
+          ) ?? null;
       if (dto.etaMin !== undefined) existing.etaMin = dto.etaMin;
       const saved = await this.fees.save(existing);
       // Fix round 32 (D5): a tier fee write moves the whole tier.
@@ -3657,6 +3711,7 @@ export class AdminService {
       );
       return saved;
     }
+    this.assertFeeZoneId(dto.zoneId, dto.placeType);
     const row = this.fees.create(dto);
     // أحمد 2026-12-15: يكتب المنطقة بالعربي بس، والإنجليزي يتولّد.
     row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName);
@@ -3708,6 +3763,10 @@ export class AdminService {
     const before = this.feeSnapshot(f);
     const nameChanged =
       dto.placeName !== undefined && dto.placeName !== f.placeName;
+    if (dto.zoneId !== undefined) {
+      dto.zoneId =
+        this.assertFeeZoneId(dto.zoneId, dto.placeType ?? f.placeType) ?? null;
+    }
     Object.assign(f, dto);
     // الإنجليزي يتبع العربي: تعديل صريح يكسب، تغيير العربي بلا
     // إنجليزي يعيد التوليد، ومسح الإنجليزي يعيد توليده — وتعديل

@@ -7,6 +7,8 @@ import {
   cashTotalDue,
   canCancelOpenRequest,
   canRecordPurchase,
+  purchaseAmountRejection,
+  OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP,
 } from './open-request';
 
 describe('«اطلب أي حاجة» — منطق نقي', () => {
@@ -62,5 +64,62 @@ describe('«اطلب أي حاجة» — منطق نقي', () => {
     expect(canRecordPurchase('delivered', 'delivered')).toBe(false);
     expect(canRecordPurchase('accepted', 'cancelled')).toBe(false);
     expect(canRecordPurchase('pending', 'new')).toBe(false);
+  });
+});
+
+// Delivery-extra adversarial fix P2-7 (2026-12-21).
+describe('purchase amount rejection rules', () => {
+  it('large amount needs a receipt photo', () => {
+    expect(
+      purchaseAmountRejection({
+        amount: OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP + 1,
+        previousAmount: null,
+        deliveryStatus: 'accepted',
+        hasReceiptPhoto: false,
+      }),
+    ).toBeTruthy();
+    expect(
+      purchaseAmountRejection({
+        amount: OPEN_REQUEST_RECEIPT_REQUIRED_ABOVE_EGP + 1,
+        previousAmount: null,
+        deliveryStatus: 'accepted',
+        hasReceiptPhoto: true,
+      }),
+    ).toBeNull();
+  });
+
+  it('increase after pickup is refused; decrease is a correction', () => {
+    expect(
+      purchaseAmountRejection({
+        amount: 150,
+        previousAmount: 100,
+        deliveryStatus: 'picked_up',
+        hasReceiptPhoto: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      purchaseAmountRejection({
+        amount: 90,
+        previousAmount: 100,
+        deliveryStatus: 'picked_up',
+        hasReceiptPhoto: false,
+      }),
+    ).toBeNull();
+    expect(
+      purchaseAmountRejection({
+        amount: 150,
+        previousAmount: 100,
+        deliveryStatus: 'accepted',
+        hasReceiptPhoto: false,
+      }),
+    ).toBeTruthy();
+    expect(
+      purchaseAmountRejection({
+        amount: 150,
+        previousAmount: 100,
+        deliveryStatus: 'accepted',
+        hasReceiptPhoto: true,
+      }),
+    ).toBeNull();
   });
 });
