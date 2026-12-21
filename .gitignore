@@ -20,3 +20,7 @@ service-account*.json
 # Python bytecode (supply-adv5 P2-7: committed .pyc removed)
 __pycache__/
 *.pyc
+
+# Jest transform cache (harness fix 2026-12-21: /tmp is a 512M tmpfs on the VM;
+# the default cache there filled it and suites died with ENOSPC at import)
+backend/.jest-cache/

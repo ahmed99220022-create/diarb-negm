@@ -13,11 +13,11 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "lint": "eslint \"{src,test}/**/*.ts\" \"tools/**/*.{js,mjs}\" eslint.config.mjs && cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js \"tools/**/*.mjs\" \"load/**/*.{js,mjs}\" \"perf-evidence/**/*.{mjs,cjs}\" && node tools/lint-frontend-inline.mjs",
-    "test": "TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest",
-    "test:watch": "TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --watch",
-    "test:cov": "TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --coverage",
+    "test": "TZ=Africa/Cairo jest",
+    "test:watch": "TZ=Africa/Cairo jest --watch",
+    "test:cov": "TZ=Africa/Cairo jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --config ./test/jest-e2e.json",
+    "test:e2e": "TZ=Africa/Cairo jest --config ./test/jest-e2e.json",
     "api:inventory": "node tools/route-inventory.mjs",
     "api:openapi": "node tools/route-inventory.mjs --format openapi",
     "api:check": "node tools/route-inventory.mjs --check",
@@ -82,16 +82,31 @@
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$": "<rootDir>/../test/jest-esm-transformer.cjs",
+      "^.+\\.(t|j)s$": [
+        "ts-jest",
+        {
+          "tsconfig": {
+            "module": "commonjs",
+            "moduleResolution": "node",
+            "allowJs": true,
+            "target": "ES2022",
+            "esModuleInterop": true,
+            "resolvePackageJsonExports": false
+          }
+        }
+      ]
     },
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)"
+    ],
+    "resolver": "<rootDir>/../test/jest-resolver.cjs",
+    "cacheDirectory": "<rootDir>/../.jest-cache",
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node",
-    "moduleNameMapper": {
-      "^(\\.{1,2}/.*)\\.js$": "$1"
-    }
+    "testEnvironment": "node"
   },
   "engines": {
     "node": "24.x"

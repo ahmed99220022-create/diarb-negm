@@ -270,7 +270,7 @@ jobs:
             # workerIdleMemoryLimit recycles the worker before the heap
             # accumulates to OOM across 304 suites (proven locally:
             # without it the run aborts at ~270 suites).
-            NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=3072' \
+            NODE_OPTIONS='--max-old-space-size=3072' \
               ./node_modules/.bin/jest --maxWorkers=1 --workerIdleMemoryLimit=512MB 2>&1 | tee /tmp/unit.log
           no_output_timeout: 60m
       - run:
