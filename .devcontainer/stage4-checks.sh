@@ -27,20 +27,35 @@ step() {
 $name exit=$rc duration_s=$((t1-t0))"
   return $rc
 }
+
+push_evidence() {
+  local tag="$1"
+  echo "--- push evidence ($tag) $(date -u +%FT%TZ) ---"
+  cp "$LOG" "$ROOT/codespace-stage4-evidence.log"
+  git -C "$ROOT" config user.name "codespace-stage4-check"
+  git -C "$ROOT" config user.email "codespace-stage4-check@users.noreply.github.com"
+  git -C "$ROOT" checkout -B codespace-stage4-evidence-20261222 >/dev/null 2>&1
+  git -C "$ROOT" add -f codespace-stage4-evidence.log
+  git -C "$ROOT" commit -m "codespace stage4 262b790d evidence $tag" >/dev/null 2>&1
+  git -C "$ROOT" push -f origin HEAD:codespace-stage4-evidence-20261222 2>&1 | tail -n 2
+  echo "evidence push ($tag) exit=${PIPESTATUS[0]}"
+  git -C "$ROOT" checkout codespace-stage4-262b790d-20261222 >/dev/null 2>&1
+}
 # Node 24 is mandatory for this repo (engines 24.x; Node 22 breaks Jest ESM).
 export NVM_DIR="${NVM_DIR:-/usr/local/share/nvm}"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
 step node24-install 600 nvm install 24.24.0
 nvm use 24.24.0
 node -v; npm -v
-step supplychain-secret-scan 600 bash .github/ci/supplychain-check.sh
+step supplychain-secret-scan 300 bash .github/ci/supplychain-check.sh
 cd backend || exit 1
 step npm-ci 900 npm ci --ignore-scripts --no-audit --no-fund
-step npm-rebuild-native 600 npm rebuild bcrypt @parcel/watcher
-step lint 1200 npm run lint
-step tsc-noemit 900 npx tsc --noEmit -p tsconfig.json
-step jest-unit-full 1800 npm test -- --ci
-step backend-build 900 npm run build
+step npm-rebuild-native 300 npm rebuild bcrypt @parcel/watcher
+step lint 600 npm run lint
+step tsc-noemit 600 npx tsc --noEmit -p tsconfig.json
+step jest-unit-full 900 npm test -- --ci
+step backend-build 600 npm run build
+cd "$ROOT" && push_evidence after-unit-build && cd backend
 cd "$ROOT" || exit 1
 # --- e2e partial (targeted stage4 areas; rest NOT RUN by design) ---
 echo "--- E2E PARTIAL setup $(date -u +%FT%TZ) ---"
@@ -71,7 +86,7 @@ export TRANSLATION_DB_HOST=127.0.0.1 TRANSLATION_DB_PORT=55432 TRANSLATION_DB_US
 export CI_LOG_DIR=/tmp/dn-ci-logs
 export ONLY_SUITE="unified-login,fix-refund-loop,reports-money-wallet-verify,platform-backup,receipt-antifraud,translation-lifecycle-integration,security-finish"
 echo "ONLY_SUITE=$ONLY_SUITE (PARTIAL e2e, security-finish forced last by harness; all other e2e suites NOT RUN)"
-step jest-e2e-partial 1500 bash .github/ci/run-e2e.sh 0 1
+step jest-e2e-partial 1200 bash .github/ci/run-e2e.sh 0 1
 echo "--- e2e results tsv ---"
 cat "$CI_LOG_DIR/results-shard0.tsv" 2>/dev/null || echo "no results tsv"
 echo "--- e2e summary ---"
@@ -85,12 +100,6 @@ done
 echo "=== STEP SUMMARY ==="
 printf '%s\n' "$RESULTS"
 echo "=== stage4 codespace evidence end $(date -u +%FT%TZ) ==="
-# Push evidence log to disposable branch (always, pass or fail).
-cp "$LOG" "$ROOT/codespace-stage4-evidence.log"
-git config user.name "codespace-stage4-check"
-git config user.email "codespace-stage4-check@users.noreply.github.com"
-git checkout -b codespace-stage4-evidence-20261222
-git add -f codespace-stage4-evidence.log
-git commit -m "codespace stage4 262b790d evidence log synthetic checks" >/dev/null
-git push origin HEAD:codespace-stage4-evidence-20261222
-echo "evidence push exit=$?"
+# Push final evidence log (always, pass or fail).
+push_evidence final
+echo "=== done $(date -u +%FT%TZ) ==="
