@@ -76,7 +76,10 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
-      - name: Lint (backend + root tools/frontend/sw.js)
+      # npm run lint also eslint-lints the inline <script> blocks of
+      # frontend/index.html (tools/lint-frontend-inline.mjs, ratchet
+      # baseline) — not just a syntax check (adv2 2026-12-21).
+      - name: Lint (backend + root tools/frontend/sw.js + inline index.html JS)
         run: npm run lint
 
   unit:
@@ -106,12 +109,16 @@ jobs:
           {
             echo "### Unit"
             echo '```'
-            grep -E '^(Test Suites|Tests):' /tmp/unit.log || echo "no jest summary found"
+            echo "Log excerpt only — the Unit job result above is the verdict."
+            grep -E '^(Test Suites|Tests):' /tmp/unit.log || { echo "ERROR: no jest summary in unit log — summary integrity failure"; exit 1; }
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Syntax only here; eslint over the same inline blocks runs in the
+  # lint job (it has backend deps installed). Do not read this job
+  # alone as 'frontend linted'.
   frontend:
-    name: Frontend script blocks
+    name: Frontend script blocks (syntax; eslint in lint job)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -226,9 +233,14 @@ jobs:
   # 16 shards = max useful parallelism
   # measured on run 48644989120 (per-shard setup 32-48s; slowest suite
   # recurring-orders 156.6s floors any shard containing it).
+  # ADV2: summary needs EVERY gate job, not just e2e — before, it
+  # could go green while lint/unit/frontend/Python FULL were red,
+  # which read as a green gate. run-summary.sh fails unless every
+  # needed job succeeded (partial e2e mode is still labelled PARTIAL
+  # and is never a full gate).
   summary:
-    name: E2e summary (coverage + totals)
-    needs: [e2e]
+    name: Gate summary (all jobs + e2e coverage)
+    needs: [lint, unit, frontend, e2e, python-full]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -254,6 +266,10 @@ jobs:
       - name: Verify coverage and aggregate results
         env:
           E2E_RESULT: ${{ needs.e2e.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          PYTHON_FULL_RESULT: ${{ needs.python-full.result }}
         run: bash .github/ci/run-summary.sh summary-input 16
 
   # Python FULL runs by default on every gate trigger (push to
@@ -321,8 +337,10 @@ jobs:
           {
             echo "### Python FULL"
             echo '```'
+            echo "Log excerpt only — the Python FULL job result above is the verdict; PASS/FAIL below are log-line counts, not the suite total."
             grep -c '^PASS ' /tmp/python-full.log | sed 's/^/PASS lines: /' || true
             grep -c '^FAIL ' /tmp/python-full.log | sed 's/^/FAIL lines: /' || true
+            grep -E '^[0-9]+/[0-9]+ checks passed$' /tmp/python-full.log || { echo "ERROR: no final checks-passed line in Python FULL log — summary integrity failure"; exit 1; }
             tail -n 5 /tmp/python-full.log || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

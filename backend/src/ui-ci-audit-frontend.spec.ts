@@ -7,9 +7,12 @@
 // 2) dn_api_base_override is fail-closed: only exact allowlisted
 //    origins are accepted (loopback only from a loopback page), at
 //    boot and when public settings try to persist it.
-// 3) CI runs lint by default on both systems, and Python FULL runs by
-//    default on GitHub Actions (separate opt-in job on CircleCI, with
-//    the test-stack rate-limit ceilings and no Cairo-day guard).
+// 3) CI runs lint by default on both systems (incl. eslint over the
+//    inline index.html JS), and Python FULL runs by default on both
+//    (CircleCI opt-in until adv2 2026-12-21), with the test-stack
+//    rate-limit ceilings and no Cairo-day guard. CI pins below are
+//    structural (job blocks, wiring, no failure-swallowing), not
+//    bare text mentions.
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
@@ -97,25 +100,120 @@ describe('dn_api_base_override allowlist (fail-closed)', () => {
   });
 });
 
-describe('CI: lint + Python FULL', () => {
+describe('CI: lint + Python FULL (structural, adv2)', () => {
+  // ADV2: the old pins were bare toContain() over the whole file —
+  // a mention in a comment, a job dropped from the workflow, or a
+  // continue-on-error would all still pass. These assertions parse
+  // the job blocks (comments stripped) and check the actual wiring:
+  // the job exists, runs the command, cannot swallow its failure,
+  // and is referenced by a workflow / needs list.
+  const stripComments = (yaml: string) =>
+    yaml
+      .split('\n')
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n');
+  const gh = stripComments(github);
+  const cc = stripComments(circle);
+
+  function block(yaml: string, key: string, indent: number): string {
+    const lines = yaml.split('\n');
+    const pad = ' '.repeat(indent);
+    const start = lines.findIndex((l) => l === `${pad}${key}:`);
+    expect(start).toBeGreaterThan(-1);
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      const m = lines[i].match(/^( *)(\S.*)$/);
+      if (m && m[1].length <= indent && m[2].trim()) {
+        end = i;
+        break;
+      }
+    }
+    return lines.slice(start, end).join('\n');
+  }
+  const noSwallow = (b: string) => {
+    expect(b).not.toContain('continue-on-error');
+    expect(b).not.toContain('|| true');
+    expect(b).not.toContain('when: on_fail');
+  };
+
   it('both CI systems run lint as a default job that can fail', () => {
-    expect(github).toContain('npm run lint');
-    expect(circle).toContain('npm run lint');
-    expect(circle).toContain('- lint:');
+    const ghLint = block(gh, 'lint', 2);
+    expect(ghLint).toContain('run: npm run lint');
+    noSwallow(ghLint);
+    const ccLint = block(cc, 'lint', 2);
+    expect(ccLint).toContain('npm run lint');
+    noSwallow(ccLint);
+    // The lint job is actually scheduled: heavy-suites lists it with
+    // the gate branch filter, not just defined.
+    const heavy = block(cc, 'heavy-suites', 2);
+    expect(heavy).toContain('- lint:');
+    expect(heavy).toContain('/^ci-verify-.*/');
+    // Inline index.html JS is eslint-linted via the lint script.
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(root, 'backend', 'package.json'), 'utf-8'),
+    ) as { scripts: { lint: string } };
+    expect(pkg.scripts.lint).toContain('tools/lint-frontend-inline.mjs');
+    expect(
+      fs.existsSync(path.join(root, 'tools', 'lint-frontend-inline.mjs')),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(root, 'tools', 'lint-frontend-inline-baseline.json'),
+      ),
+    ).toBe(true);
   });
 
-  it('GitHub Actions runs Python FULL by default (not opt-in)', () => {
-    expect(github).toContain('python-full:');
-    expect(github).not.toContain('inputs.run_python_full');
-    expect(github).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
-    expect(github).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
+  it('GitHub Actions runs Python FULL by default (not opt-in, not conditional)', () => {
+    const py = block(gh, 'python-full', 2);
+    expect(py).not.toMatch(/^ {4}if:/m); // job-level condition only; step-level if: always() is fine
+    expect(py).toContain('python3 test-e2e.py');
+    expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
+    expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
+    noSwallow(py.split('Summary')[0]);
+    expect(gh).not.toContain('inputs.run_python_full');
   });
 
-  it('CircleCI Python FULL is a separate documented opt-in job with test-stack rate limits and no Cairo-day guard', () => {
-    expect(circle).toContain('run-python-full');
-    expect(circle).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
-    expect(circle).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
-    expect(circle).not.toContain('allow-python-full-after-cairo-day-7');
-    expect(circle).not.toContain('Cairo-day guard');
+  it('CircleCI Python FULL is ON by default (adv2) with test-stack rate limits', () => {
+    const param = block(cc, 'run-python-full', 2);
+    expect(param).toContain('default: true');
+    const py = block(cc, 'python-full', 2);
+    expect(py).toContain('python3 test-e2e.py');
+    expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
+    expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
+    expect(cc).not.toContain('allow-python-full-after-cairo-day-7');
+    // The workflow that runs it is gated only by that default-true
+    // parameter and the narrow branch filter.
+    const wf = cc.slice(cc.indexOf('\n  python-full:\n    when:'));
+    expect(wf).toContain('when: << pipeline.parameters.run-python-full >>');
+    expect(wf).toContain('- python-full:');
+  });
+
+  it('gate summary needs every job, so it cannot go green over a red job', () => {
+    const summary = block(gh, 'summary', 2);
+    expect(summary).toContain(
+      'needs: [lint, unit, frontend, e2e, python-full]',
+    );
+    for (const v of [
+      'LINT_RESULT',
+      'UNIT_RESULT',
+      'FRONTEND_RESULT',
+      'PYTHON_FULL_RESULT',
+      'E2E_RESULT',
+    ]) {
+      expect(summary).toContain(v);
+    }
+    const runner = fs.readFileSync(
+      path.join(root, '.github', 'ci', 'run-summary.sh'),
+      'utf-8',
+    );
+    for (const v of [
+      'LINT_RESULT',
+      'UNIT_RESULT',
+      'FRONTEND_RESULT',
+      'PYTHON_FULL_RESULT',
+    ]) {
+      expect(runner).toContain(v);
+    }
+    expect(runner).toContain('summary fails');
   });
 });

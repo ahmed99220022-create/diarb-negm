@@ -1,0 +1,14 @@
+{
+  "note": "Per-rule eslint counts for frontend/index.html inline JS. Ratchet: counts may only shrink. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline",
+  "blocks": 45,
+  "counts": {
+    "no-dupe-keys": 234,
+    "no-empty": 1923,
+    "no-func-assign": 598,
+    "no-redeclare": 33,
+    "no-undef": 23,
+    "no-unreachable": 12,
+    "no-unused-vars": 2698,
+    "no-useless-escape": 206
+  }
+}

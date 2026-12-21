@@ -3327,10 +3327,24 @@ function fetchServerPerms(prefetched){
 var SRV_DOM = {orders:'orders', merchants:'vendors', vendors:'vendors', cats:'categories', categories:'categories', subs:'subscriptions', subscriptions:'subscriptions', ads:'ads', bookings:'bookings', payments:'payments', deliveries:'deliveries', delivery:'deliveries', couriers:'couriers', budget:'budget', expenses:'expenses', coupons:'coupons', marketing:'marketing'};
 /* F14: 'manage' فعل مستقل عند الخادم (الحارس يطابق الأكواد حرفيًا) —
    كان serverCan يعتبر manage اعتمادًا ومسحًا وكتابةً مع بعض. */
-var SRV_ACT = {r:['view'], read:['view'], view:['view'], w:['edit','update','create'], write:['edit','update','create'], edit:['edit','update'], a:['approve'], approve:['approve'], d:['delete'], del:['delete'], 'delete':['delete'], m:['manage'], manage:['manage']};
+/* ADV2: exact action mapping only. The old w=['edit','update',
+   'create'] widening showed edit screens to create-only holders
+   (e.g. vendors.create saw merchant edit UI the server then 403s)
+   and hid nothing the server would allow. UI pairs whose server
+   code is a manage/approve code are listed explicitly in
+   SRV_EXACT; everything else maps 1:1. */
+var SRV_ACT = {r:['view'], read:['view'], view:['view'], w:['edit'], write:['edit'], edit:['edit'], a:['approve'], approve:['approve'], d:['delete'], del:['delete'], 'delete':['delete'], m:['manage'], manage:['manage']};
+var SRV_EXACT = {
+  'cats.w':['categories.manage'], 'cats.d':['categories.manage'],
+  'merchants.w':['vendors.manage'], 'merchants.a':['vendors.approve'],
+  'subs.w':['subscriptions.manage'], 'subs.a':['subscriptions.manage'],
+  'ads.w':['ads.manage'], 'ads.a':['ads.manage']
+};
 function serverCan(domain, action){
   var perms = (S && S.serverPerms) || [];
   if(perms.indexOf('*') > -1) return true;
+  var exact = SRV_EXACT[domain + '.' + action];
+  if(exact){ for(var j = 0; j < exact.length; j++) if(perms.indexOf(exact[j]) > -1) return true; return false; }
   var d = SRV_DOM[domain] || domain;
   var acts = SRV_ACT[action] || [action];
   for(var i = 0; i < acts.length; i++) if(perms.indexOf(d + '.' + acts[i]) > -1) return true;
@@ -4005,8 +4019,22 @@ function dnLang(){ try{ return (document.documentElement.getAttribute('lang')===
    pair here; the i18n engine merges the registry into DICT before
    translating, so every dnPick screen switches in place. */
 window.__dnPickPairs = window.__dnPickPairs || {};
+/* ADV2 (2026-12-21) dictionary-injection closure: dnPick REGISTERS
+   its pair into the global UI dictionary, so it is for developer
+   string LITERALS only. Vendor/customer content (business/product
+   names, descriptions, server labels, amounts) must go through
+   dnPickContent/dnContentSpan, which never register: before, a
+   vendor naming a product with a UI phrase missing from DICT and a
+   spoofed English twin rewrote that UI phrase for every visitor who
+   switched language in place (and the reverse map unconditionally
+   overwrote EN->AR entries). Content spans already swap in place
+   via data-dn-ar/en (dnSwapContent), so registration was redundant
+   there as well as dangerous. */
 function dnPick(ar, en){
   if(ar && en) window.__dnPickPairs[String(ar).trim()] = String(en).trim();
+  return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
+}
+function dnPickContent(ar, en){
   return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
 }
 /* سياسة الباشمهندس أحمد 2026-12-17: الترجمة غايبة/قديمة =>
@@ -4020,7 +4048,7 @@ function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
   var missingEn = arArabic && (!en || en === ar);
   var missingAr = enLatin && !arArabic && !ar;
   var shownAr = ar || en, shownEn = en || ar;
-  var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnPick(shownAr,shownEn))+'</span>';
+  var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnPickContent(shownAr,shownEn))+'</span>';
   if(missingEn) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="" data-dn-en="(Original in Arabic)">'+(dnLang()==='en' ? '(Original in Arabic)' : '')+'</span>';
   else if(missingAr) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="(الأصل بالإنجليزية)" data-dn-en="">'+(dnLang()==='en' ? '' : '(الأصل بالإنجليزية)')+'</span>';
   return html; }
@@ -6494,10 +6522,23 @@ function sortBizNearest(list, fromId){
 /* رابط «الموقع» في جوجل مابس نفسه (بحث/عرض المكان) — روابط Google Maps URLs الرسمية:
    بلا أي مفتاح API وبلا بطاقة، وتفتح تطبيق جوجل مابس على الموبايل أو موقعه في تبويب جديد.
    بالإحداثيات إن سجّلها النشاط، وإلا بحثًا بالاسم + المنطقة + المدينة. */
+/* ADV2: the owner-set maps override is served in public settings to
+   every visitor and becomes the href of every location link, so it
+   is fail-closed like the API-base override: https only, exact host
+   allowlist, no credentials/query/fragment smuggled into the base.
+   Anything else falls back to Google Maps search. Adding a maps
+   provider = adding its exact host here in a reviewed deploy. */
+var DN_MAPS_HOSTS = ['www.google.com','maps.google.com','www.openstreetmap.org','openstreetmap.org','maps.apple.com','www.bing.com'];
 function expansionMapsBase(){
   var m = window.__expansionLinks && window.__expansionLinks.maps;
-  if(m && m.link && !m.frozen && m.link.indexOf('google.com/maps') === -1) return String(m.link).replace(/\/$/,'');
-  return null;
+  if(!m || !m.link || m.frozen) return null;
+  try{
+    var u = new URL(String(m.link));
+    if(u.protocol !== 'https:' || u.username || u.password) return null;
+    if(DN_MAPS_HOSTS.indexOf(u.hostname) === -1) return null;
+    if(u.hostname.indexOf('google.com') !== -1 && u.pathname.indexOf('/maps') === 0) return null;
+    return (u.origin + u.pathname).replace(/\/$/,'');
+  }catch(e){ return null; }
 }
 function locationUrl(b){
   var custom = expansionMapsBase();
@@ -7964,7 +8005,7 @@ function dnPayPlanLineHTML(e){
     || (!mode && dep != null && dep > 0 && dep < total && bal > 0);
   if(isSplit && (dep == null || !(dep > 0))) dep = Math.max(0, total - bal);
   var when = kind==='order' ? dnPick('التسليم/الاستلام','delivery/pickup') : dnPick('الحضور','arrival');
-  var amt = function(n){ return dnPick(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
+  var amt = function(n){ return dnPickContent(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
   var restCash = dnBalanceIsCash(ent);
   var row = function(on, title, detail){
     return '<div class="kv" data-pay-option="'+(on?'chosen':'unavailable')+'" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
@@ -8467,7 +8508,7 @@ function renderVendor(){
     + vendorStaffBarHTML()
     + ((w15MyBiz.length > 1) ? '<div class="field" style="max-width:460px;margin-bottom:6px"><label for="vendor-switch">النشاط المعروض — عندك ' + w15MyBiz.length + ' أنشطة</label>'
     + '<select id="vendor-switch" onchange="w15SwitchVendorBiz(this.value)">'
-    + w15MyBiz.map(function(x){ var _c = catOf(x.cat); return '<option value="'+x.id+'"'+(VENDOR_BIZ===x.id?' selected':'')+'>'+esc(dnPick(x.nameAr || x.name, x.nameEn || x.name))+' — '+esc(_c?dnPick(_c.nameAr || _c.name, _c.nameEn || _c.name):'')+'</option>'; }).join('')
+    + w15MyBiz.map(function(x){ var _c = catOf(x.cat); return '<option value="'+x.id+'"'+(VENDOR_BIZ===x.id?' selected':'')+'>'+esc(dnPickContent(x.nameAr || x.name, x.nameEn || x.name))+' — '+esc(_c?dnPickContent(_c.nameAr || _c.name, _c.nameEn || _c.name):'')+'</option>'; }).join('')
     + '</select></div>' : '');
   /* R18 (إصلاح 7): مدخل إعداد النشاط داخل لوحة صاحب النشاط نفسها — صاحب
      النشاط المعتمد يهبط بعد الدخول على لوحته («إدارة نشاطي») لا على
@@ -9586,7 +9627,7 @@ function vendorStaffBarHTML(){
       /* R4-HEADERS (sheet-17 EN): the whole explanatory note is
          bilingual by construction (dnT + labelEn), not left to the
          dictionary pass — only the business name itself is data. */
-      var _granted = TEAM_PERMS.filter(function(p){ return teamCan(p.key); }).map(function(p){ return dnPick(p.label, p.labelEn || p.label); });
+      var _granted = TEAM_PERMS.filter(function(p){ return teamCan(p.key); }).map(function(p){ return dnPickContent(p.label, p.labelEn || p.label); });
       var _biz = bizOf(VENDOR_BIZ);
       var _temp = _mem ? teamTemporaryBannerText(_mem) : '';
       var _inactive = _mem && teamEffectiveStatus(_mem) !== 'active';
@@ -9595,7 +9636,7 @@ function vendorStaffBarHTML(){
   }catch(e){}
   if(vendorStaff){
     var m = teamMemberOf(vendorStaff.bizId, vendorStaff.memberId);
-    var granted = TEAM_PERMS.filter(function(p){ return teamEffectiveOn(m, p.key); }).map(function(p){ return dnPick(p.label, p.labelEn || p.label); });
+    var granted = TEAM_PERMS.filter(function(p){ return teamEffectiveOn(m, p.key); }).map(function(p){ return dnPickContent(p.label, p.labelEn || p.label); });
     return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>'+dnT('أنت داخل كعضو فريق:', 'You are in as a team member:')+' '+esc(m ? m.name : '')+'</b> — '+dnT('صلاحياتك الفعلية دلوقتي بس:', 'Your actual permissions right now are only:')+' '+(granted.length ? esc(granted.join(dnPick('، ', ', '))) : dnT('لا توجد صلاحيات ممنوحة', 'No permissions granted'))+'.'+esc(m ? teamTemporaryBannerText(m) : '')+dnT(' تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا.', ' The “My team” tab and subscription/payment settings are completely hidden from you.')+' <button class="btn btn-ghost btn-sm" onclick="staffLogout()">'+dnT('خروج والعودة لحساب المالك', 'Sign out and return to the owner account')+'</button></span></div>';
   }
   /* D-5: نموذج دخول عضو الفريق بكلمة مؤقتة محلية اتمسح — الموظف
@@ -13616,7 +13657,7 @@ function submitDirectTransfer(){
     var _mir = null; try{ _mir = w3FindMirror(ctx.refType, ctx.refIds[0]); }catch(e){}
     var _purpose = (ctx.refType==='order' || ctx.refType==='rx') ? 'order' : 'booking';
     apiPost('/card-gateway/checkout', {purpose:_purpose, referenceId:(_mir && _mir.serverId) || ctx.refIds[0], successUrl:location.href, cancelUrl:location.href, idempotencyKey:'card-'+Date.now()+'-'+Math.random().toString(36).slice(2,12)})
-      .then(function(r){ if(r && r.hostedCheckoutUrl) location.href = r.hostedCheckoutUrl; else toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); })
+      .then(function(r){ var _u = r && safeUrl(r.hostedCheckoutUrl); if(_u) location.href = _u; else toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); })
       .catch(function(){ toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); });
     return;
   }
@@ -13708,7 +13749,7 @@ function cardPayAvailable(){ return typeof S !== 'undefined' && S.settings && S.
 function subPayMethods(){ var m = SUB_PAY_METHODS.slice(); if(cardPayAvailable()) m.push({id:'card_gateway', name:'الدفع بالبطاقة', desc:'صفحة دفع البوابة الآمنة — التأكيد على طول'}); return m; }
 function cardCheckoutRedirect(purpose, referenceId, amountMinor){
   return apiPost('/card-gateway/checkout', {purpose:purpose, referenceId:referenceId, amountMinor:amountMinor || undefined, successUrl:location.href, cancelUrl:location.href, idempotencyKey:'card-'+purpose+'-'+referenceId+'-'+Date.now()})
-    .then(function(r){ if(r && r.hostedCheckoutUrl){ location.href = r.hostedCheckoutUrl; return true; } toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); return false; });
+    .then(function(r){ var _u = r && safeUrl(r.hostedCheckoutUrl); if(_u){ location.href = _u; return true; } toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); return false; });
 }
 function subPayMethodLabel(id){ for(var i=0;i<SUB_PAY_METHODS.length;i++) if(SUB_PAY_METHODS[i].id===id) return SUB_PAY_METHODS[i].name; return methodLabel(id); }
 /* undefined = still loading; null = load failed; object = the details. */
@@ -14311,7 +14352,7 @@ function adminRefunds(){
   shown.forEach(function(r){ h += w8RefundRowHTML(r, 'owner'); });
   h += '</div>';
   /* R15 (W6.2): تسوية نشاط. */
-  var vendors = (S.businesses||[]).map(function(b){ return '<option value="'+b.id+'">'+esc(dnPick(b.nameAr || b.name, b.nameEn || b.name))+'</option>'; }).join('');
+  var vendors = (S.businesses||[]).map(function(b){ return '<option value="'+b.id+'">'+esc(dnPickContent(b.nameAr || b.name, b.nameEn || b.name))+'</option>'; }).join('');
   h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 8px">تسوية الاستردادات لنشاط</h3>'
     + '<div class="field"><label for="rf-stl-vendor">اختر النشاط</label><select id="rf-stl-vendor" onchange="w8ShowSettlementForOwner(this.value)"><option value="">— اختر —</option>'+vendors+'</select></div>'
     + '<div id="rf-stl-box"></div></section>';
@@ -14478,7 +14519,7 @@ function adminFinance(){
     + '<p class="small muted" style="margin:0 0 12px">الأرقام تُحسب لوحده من السجل المالي: إجمالي المبيعات المدفوعة لصاحب النشاط، ناقص الاستردادات المعتمدة، ناقص التسويات المدفوعة قبل كده = صافي المستحق. تُنشأ التسوية «قيد المراجعة» وبعدين تُسجَّل «مدفوعة» بتاريخها واسم من قام بها.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="stl-biz">صاحب النشاط</label><select id="stl-biz" onchange="STL.biz=this.value;render()">'
-    + S.businesses.map(function(b){ return '<option value="'+b.id+'"'+(STL.biz===b.id?' selected':'')+'>'+esc(dnPick(b.nameAr || b.name, b.nameEn || b.name))+'</option>'; }).join('')
+    + S.businesses.map(function(b){ return '<option value="'+b.id+'"'+(STL.biz===b.id?' selected':'')+'>'+esc(dnPickContent(b.nameAr || b.name, b.nameEn || b.name))+'</option>'; }).join('')
     + '</select></div>'
     + '<div class="field"><label for="stl-period">الفترة</label><input id="stl-period" placeholder="مثال: نوفمبر 2026" value="الشهر الحالي" /></div>'
     + '<div class="field"><label for="stl-start">من تاريخ (اختياري)</label><input id="stl-start" type="date" /></div>'
@@ -24252,8 +24293,8 @@ function defaultProductImg(p){
   var color = p.color || (c && c.color) || '#4b3ca3';
   /* R3 EN residue: the generated placeholder draws the product name
      into the image — use the English name/category in EN mode. */
-  var name = String((typeof dnPick === 'function' ? dnPick(p.nameAr || p.name, p.nameEn || p.name) : p.name) || dnPick('منتج', 'Product')).slice(0, 42);
-  var sub = (c && (typeof dnPick === 'function' ? dnPick(c.nameAr || c.name, c.nameEn || c.name) : c.name)) || (p.kind === 'service' ? dnPick('خدمة', 'Service') : dnPick('منتج', 'Product'));
+  var name = String((typeof dnPickContent === 'function' ? dnPickContent(p.nameAr || p.name, p.nameEn || p.name) : p.name) || dnPick('منتج', 'Product')).slice(0, 42);
+  var sub = (c && (typeof dnPickContent === 'function' ? dnPickContent(c.nameAr || c.name, c.nameEn || c.name) : c.name)) || (p.kind === 'service' ? dnPick('خدمة', 'Service') : dnPick('منتج', 'Product'));
   var xesc = function(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); };
   var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480">'
     + '<!--diarb-negm-default-product-->'
@@ -27305,7 +27346,7 @@ function prodCard(p, showBiz){
   var imgHtml;
   /* لا منتج بلا صورة: القديم بلا صورة يظهر بالافتراضي المناسب. */
   var _pImg = p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : '');
-  if(_pImg){ imgHtml = '<img loading="lazy" decoding="async" data-no-i18n src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
+  if(_pImg){ imgHtml = '<img loading="lazy" decoding="async" data-no-i18n src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+escJs(p.id)+'\')" />'; }
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
@@ -27475,7 +27516,7 @@ function dnProductTxHTML(p, b){
     return '<div class="form-actions" style="margin-top:0"><button class="btn btn-green" style="flex:1 1 220px" onclick="trackContact(\'biz\',\'' + escJs(b.id) + '\')">' + icon('tel') + ' ' + dnPick('تواصل مع صاحب النشاط — إظهار رقم التواصل', 'Contact the business owner — Show contact number') + '</button>'
       + '<button class="btn btn-soft" style="flex:1 1 140px" onclick="goBiz(\'' + escJs(b.id) + '\')">' + dnPick('صفحة النشاط', 'Business page') + '</button></div>'
       + '<div class="kv" style="margin-top:8px"><span>' + dnPick('النشاط والسعر المعلن', 'Business & listed price') + '</span><b>' + escU(b.name) + ' — <span class="price">' + egp(p.price) + '</span></b></div>'
-      + '<p class="small muted" style="margin:6px 0 0">' + dnPick(noteAr, noteEn) + '</p>';
+      + '<p class="small muted" style="margin:6px 0 0">' + dnPickContent(noteAr, noteEn) + '</p>';
   };
   if(b.cat === 'cars'){
     var kind = (typeof carsKindOf === 'function') ? carsKindOf(b) : 'used';
@@ -32740,7 +32781,7 @@ function dnPayPlanCardHTML(biz, total, whenAr, depOverride, forceMode){
   var tot = (total==null) ? null : Math.max(0, Number(total)||0);
   var mode = forceMode || (biz && biz.paymentMode) || null;
   var when = whenAr || dnPick('التسليم/الاستلام','delivery/pickup');
-  var amt = function(n){ return (n==null) ? '…' : dnPick(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
+  var amt = function(n){ return (n==null) ? '…' : dnPickContent(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
   var row = function(on, title, detail){
     return '<div class="kv" data-pay-option="'+(on?'chosen':'unavailable')+'" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
   };
@@ -51812,7 +51853,7 @@ function w14ReportsFilterHTML(){
     var on = '';
     try{ if(typeof W4 !== 'undefined' && W4 && W4.users && W4.users[b.ownerId]) on = W4.users[b.ownerId].fullName || ''; }catch(e){}
     if(!on){ try{ on = (typeof w4BizOwnerName === 'function') ? (w4BizOwnerName(b) || '') : ''; }catch(e){} }
-    return '<option value="' + b.id + '"' + (f.vendorId === b.id ? ' selected' : '') + '>' + esc(dnPick(b.nameAr || b.name, b.nameEn || b.name)) + (on ? ' — ' + esc(on) : '') + '</option>';
+    return '<option value="' + b.id + '"' + (f.vendorId === b.id ? ' selected' : '') + '>' + esc(dnPickContent(b.nameAr || b.name, b.nameEn || b.name)) + (on ? ' — ' + esc(on) : '') + '</option>';
   }).join('');
   return '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">تصفية التقرير</h3>'
     + '<div class="form-grid">'
@@ -55145,7 +55186,7 @@ function dnRtConnect(){
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
       if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
-      if(res.status === 503){ /* global SSE ceiling shed: honour Retry-After (jittered server-side), never retry in 2s */
+      if(res.status === 503){ /* SSE ceiling shed: honour Retry-After (jittered server-side), never retry in 2s */
         var ra = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
         __dnRt.shedWait = (isFinite(ra) && ra > 0 ? Math.min(ra, 300) : 30) * 1000;
         throw new Error('sse shed 503');
@@ -66329,7 +66370,7 @@ function mergePickPairs(){
   var ks = Object.keys(reg);
   if(ks.length === pickMergedCount) return;
   pickMergedCount = ks.length;
-  for(var i=0;i<ks.length;i++){ if(!Object.prototype.hasOwnProperty.call(DICT, ks[i])) DICT[ks[i]] = reg[ks[i]]; }
+  for(var i=0;i<ks.length;i++){ if(/[\u0600-\u06FF]/.test(ks[i]) && !/[\u0600-\u06FF]/.test(reg[ks[i]]) && !Object.prototype.hasOwnProperty.call(DICT, ks[i])) DICT[ks[i]] = reg[ks[i]]; }
   pickPhraseRes = ks.filter(function(k){return k.length>=4 && (/\s/.test(k) || /[:：«»()\/]/.test(k));})
     .sort(function(a,b){return b.length-a.length;})
     .map(function(k){
@@ -66562,10 +66603,37 @@ function restoreAll(){
      Reverse-map whole-node UI strings only (data-no-i18n skipped,
      user content untouched). */
   mergePickPairs();
+  /* ADV2: 427 English values have >1 Arabic source in DICT; the old
+     first-wins build made EN->AR depend on dictionary order
+     ('Employee' came back as the feminine form). Choose the
+     canonical generic form deterministically: explicit preferred
+     overrides for common UI words, else shortest with penalties for
+     feminine/possessive/shadda-decorated variants. Registered
+     dnPick pairs never overwrite a DICT reverse entry. */
+  var REV_PREFERRED = {'Employee':'الموظف','Employees':'الموظفون','Business owner':'صاحب النشاط',
+    'Merchant':'التاجر','Customer':'العميل','Customers':'العملاء','User':'المستخدم',
+    'Sign in':'تسجيل الدخول','Notifications':'الإشعارات','Products':'المنتجات',
+    'Business':'النشاط','Ads':'الإعلانات','Report':'تقرير','Pay now':'ادفع الآن',
+    'Courier':'مندوب التوصيل','Doctor':'طبيب','Guest':'زائر','Cancelled':'ملغي',
+    'Delivered':'تم التسليم','Add':'إضافة','Choose':'اختيار','Activate':'تفعيل',
+    'Disable':'تعطيل','All':'الكل'};
+  function revScore(ar){
+    var score = ar.length;
+    if(/ة$/.test(ar)) score += 50;
+    if(/ك$/.test(ar)) score += 20;
+    if(ar.indexOf('ّ') !== -1) score += 10;
+    return score;
+  }
   var rev = {};
-  for(var k in DICT){ if(DICT[k] && !(DICT[k] in rev)) rev[DICT[k]] = k; }
+  for(var k in DICT){
+    if(!DICT[k]) continue;
+    if(!(DICT[k] in rev) || revScore(k) < revScore(rev[DICT[k]])) rev[DICT[k]] = k;
+  }
+  for(var pref in REV_PREFERRED){
+    if(DICT[REV_PREFERRED[pref]] === pref) rev[pref] = REV_PREFERRED[pref];
+  }
   var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
-  for(var rk in reg){ rev[reg[rk]] = rk; }
+  for(var rk in reg){ if(!(reg[rk] in rev)) rev[reg[rk]] = rk; }
   /* EN->AR composites (fixF): a screen first rendered in English
      (dnPick/msT) has no captured Arabic original, and its composite
      lines («Orders (3)», «Area: 120 m² • Advertiser: …», counted
@@ -66769,9 +66837,16 @@ window.confirm = function(msg){ return nativeConfirm.call(window, lang==='en' ? 
 var nativePrompt = window.prompt;
 window.prompt = function(msg, def){
   if(lang !== 'en') return nativePrompt.call(window, msg, def);
-  return nativePrompt.call(window,
-    translateString(String(msg==null?'':msg)),
-    (typeof def === 'string' && AR.test(def)) ? translateString(def) : def);
+  var shownDef = (typeof def === 'string' && AR.test(def)) ? translateString(def) : def;
+  var answer = nativePrompt.call(window,
+    translateString(String(msg==null?'':msg)), shownDef);
+  /* ADV2: accepting the pre-filled default must return the ORIGINAL
+     (canonical Arabic) value, not its English display twin — callers
+     persist the answer (reasons, names, confirm words), and the
+     translated default was being saved as data. An answer the user
+     actually edited is returned untouched. */
+  if(answer !== null && shownDef !== def && answer === shownDef) return def;
+  return answer;
 };
 function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn').format(v); }catch(e){ return String(v); } }
 function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{style:'currency',currency:'EGP'}).format(v); }catch(e){ return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
