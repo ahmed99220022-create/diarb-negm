@@ -79,6 +79,6 @@ describe('cart/checkout refresh hash', () => {
   });
   it('openCart sets hash and closeModal clears it', () => {
     expect(HTML).toContain('window.__dnCartOpen = true');
-    expect(HTML).toContain('window.__dnCartOpen=false');
+    expect(HTML).toContain('window.__dnCartOpen = false'); // U-04: close also consumes the sheet history entry
   });
 });

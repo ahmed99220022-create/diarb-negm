@@ -25,11 +25,43 @@
  * skipWaiting + clients.claim the new worker takes over on the next
  * navigation, even with the app open. Safe here: this worker only shows
  * notifications, it caches nothing. */
+/* U-20: الصفحة الوحيدة المخزّنة هي offline.html الثابتة بلا أي بيانات
+   (لا أسعار ولا حالات ولا كود تطبيق) — فتح التطبيق المثبّت دون اتصال
+   يعرض شاشة «لا اتصال» من التطبيق بدل صفحة خطأ المتصفح. */
+var DN_OFFLINE_CACHE = 'dn-offline-v1';
 self.addEventListener('install', function (event) {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    caches
+      .open(DN_OFFLINE_CACHE)
+      .then(function (cache) {
+        return cache.add(new URL('offline.html', self.registration.scope).href);
+      })
+      .catch(function () {})
+      .then(function () {
+        return self.skipWaiting();
+      }),
+  );
 });
 self.addEventListener('activate', function (event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then(function (keys) {
+        return Promise.all(
+          keys
+            .filter(function (k) {
+              return k.indexOf('dn-offline-') === 0 && k !== DN_OFFLINE_CACHE;
+            })
+            .map(function (k) {
+              return caches.delete(k);
+            }),
+        );
+      })
+      .catch(function () {})
+      .then(function () {
+        return self.clients.claim();
+      }),
+  );
 });
 
 /* Team16 R1 — fetch handler شبكي صرف (بلا أي كاش): غيابه كان يمنع
@@ -46,6 +78,24 @@ self.addEventListener('fetch', function (event) {
   } catch {
     return;
   }
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request).catch(function () {
+        return caches
+          .match(new URL('offline.html', self.registration.scope).href)
+          .then(function (cached) {
+            return (
+              cached ||
+              new Response('لا يوجد اتصال بالإنترنت — No connection', {
+                status: 503,
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+              })
+            );
+          });
+      }),
+    );
+    return;
+  }
   event.respondWith(fetch(event.request));
 });
 
@@ -59,20 +109,34 @@ self.addEventListener('push', function (event) {
         if (parsed.body) data.body = String(parsed.body).slice(0, 200);
         if (parsed.url) data.url = String(parsed.url).slice(0, 500);
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
+        /* U-20: لغة الإشعار من الـpayload نفسه — مش عربي RTL دايمًا. */
+        if (parsed.lang === 'en' || parsed.lang === 'ar')
+          data.lang = parsed.lang;
+        if (parsed.titleEn) data.titleEn = String(parsed.titleEn).slice(0, 100);
+        if (parsed.bodyEn) data.bodyEn = String(parsed.bodyEn).slice(0, 200);
       }
     }
   } catch {
     /* malformed payload: show the default title */
   }
+  var lang =
+    data.lang ||
+    (/[\u0600-\u06FF]/.test(data.title + ' ' + data.body) ? 'ar' : 'en');
+  if (lang === 'en' && data.titleEn) data.title = data.titleEn;
+  if (lang === 'en' && data.bodyEn) data.body = data.bodyEn;
   var options = {
-    body: data.body || 'عندك تحديث جديد في ديرب نجم.',
+    body:
+      data.body ||
+      (lang === 'en'
+        ? 'You have a new update in Diarb Negm.'
+        : 'عندك تحديث جديد في ديرب نجم.'),
     // R4-D431: real icons generated from the embedded logo; they ship
     // next to index.html/sw.js via tools/stamp-version.sh (relative to
     // the worker scope, so /diarb-negm/ subpath stays correct).
     icon: new URL('icon-192.png', self.registration.scope).href,
     badge: new URL('favicon.png', self.registration.scope).href,
-    dir: 'rtl',
-    lang: 'ar',
+    dir: lang === 'en' ? 'ltr' : 'rtl',
+    lang: lang,
     // R62 — per-event tag: a single shared tag ('diarb-negm') made every
     // notification replace the previous one, so 3 test pushes showed as
     // one. The backend sends a tag per order/event (order-<id>); when no
