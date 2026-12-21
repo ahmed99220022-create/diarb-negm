@@ -129,6 +129,14 @@ export function validateAbsenceWindow(
     throw new Error('حدد بداية ونهاية الغياب الطارئ بتاريخ ووقت صحيحين');
   }
   if (endsAt <= startsAt) throw new Error('نهاية الغياب لازم تكون بعد بدايته');
+  // P1-5: a wholly-past window would retroactively hit confirmed
+  // bookings that already happened and hand out full-refund choices
+  // after consumption. An absence that STARTED earlier today but
+  // still runs is fine.
+  if (endsAt.getTime() <= now.getTime())
+    throw new Error('فترة الغياب دي خلصت خلاص — حدد فترة لسه جاية أو شغالة');
+  if (startsAt.getTime() - now.getTime() > 366 * 86400000)
+    throw new Error('بداية الغياب أقصاها سنة من دلوقتي');
   if (endsAt.getTime() - startsAt.getTime() > 366 * 86400000) {
     throw new Error('فترة الغياب الواحدة أقصاها سنة');
   }

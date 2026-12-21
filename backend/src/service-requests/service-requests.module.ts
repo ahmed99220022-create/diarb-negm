@@ -180,7 +180,26 @@ export class ServiceRequestsService {
   /** R35 (S11-D-05 / S4-D-13) — service requests had ZERO notify calls.
    *  The owner (all active admins) and every type-matching vendor
    *  owner are now notified on creation. */
+  /** P2-12: a notification failure after the transition committed
+   *  must never 500 the request. */
   private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    try {
+      await this.notifyInner(userId, type, titleAr, bodyAr, data);
+    } catch (e) {
+      console.error(
+        '[service-requests] notification failed (swallowed):',
+        e instanceof Error ? e.message : 'unknown',
+      );
+    }
+  }
+
+  private async notifyInner(
     userId: string,
     type: string,
     titleAr: string,
@@ -328,11 +347,22 @@ export class ServiceRequestsService {
     const catIds = new Set(cats.map((c) => c.id));
     let vendors = await this.vendors.find({ where: { status: 'approved' } });
     vendors = vendors.filter(
-      (v) => catIds.has(v.categoryId) && (!vendorId || v.id === vendorId),
+      (v) =>
+        catIds.has(v.categoryId) &&
+        (!vendorId || v.id === vendorId) &&
+        !isActivityFrozen(v),
     );
     if (!vendors.length) return [];
     const vById = new Map(vendors.map((v) => [v.id, v]));
-    const products = await this.products.find({ where: { kind: 'service' } });
+    // Only these vendors' AVAILABLE service products (was: every
+    // service product on the platform, incl. unavailable ones).
+    const products = await this.products.find({
+      where: {
+        kind: 'service',
+        isAvailable: true,
+        vendorId: In(vendors.map((v) => v.id)),
+      },
+    });
     const needle = type.trim();
     const out: Array<{
       name: string;
@@ -427,7 +457,11 @@ export class ServiceRequestsService {
       where: [...new Set(vendors.map((v) => v.ownerId))].map((id) => ({ id })),
     });
     const _qOwnerById = new Map(_qOwners.map((u) => [u.id, u]));
-    const _qCats = await this.categories.find();
+    const _qCats = await this.categories.find({
+      where: [...new Set(vendors.map((v) => v.categoryId))].map((id) => ({
+        id,
+      })),
+    });
     const _qSlugById = new Map(_qCats.map((c) => [c.id, c.slug]));
     return rows.map((q) => {
       const _qv = vById.get(q.vendorId);
@@ -448,12 +482,64 @@ export class ServiceRequestsService {
         note: q.note ?? null,
         status: q.status,
         createdAt: q.createdAt,
+        // P2-10: quotes expire after 7 days (choose-quote enforces).
+        expiresAt: new Date(
+          new Date(q.createdAt).getTime() + 7 * 86400000,
+        ).toISOString(),
+        expired: Date.now() > new Date(q.createdAt).getTime() + 7 * 86400000,
       };
     });
   }
   private async presentMany(rows: ServiceRequest[]) {
+    // P2-9: batch the per-row lookups — customers preloaded,
+    // offers cached per type+vendor (was: full offers scan per row).
+    const customers = rows.length
+      ? await this.users.find({
+          where: [...new Set(rows.map((r) => r.userId))].map((id) => ({
+            id,
+          })),
+        })
+      : [];
+    const custById = new Map(customers.map((u) => [u.id, u]));
+    const offersCache = new Map<
+      string,
+      Awaited<ReturnType<typeof this.offersFor>>
+    >();
     const out: Array<Record<string, unknown>> = [];
-    for (const r of rows) out.push(await this.present(r));
+    for (const r of rows) {
+      const key = `${r.type}|${r.vendorId ?? ''}`;
+      if (!offersCache.has(key))
+        offersCache.set(key, await this.offersFor(r.type, r.vendorId ?? null));
+      const customer = custById.get(r.userId) ?? null;
+      let providerTitle: string | null = null;
+      if (r.vendorId) {
+        const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+        if (v) {
+          const [owner, cat] = await Promise.all([
+            this.users.findOne({ where: { id: v.ownerId } }),
+            this.categories.findOne({ where: { id: v.categoryId } }),
+          ]);
+          providerTitle = vendorTitleFor(
+            cat?.slug ?? null,
+            normalizeGender(owner?.gender),
+          );
+        }
+      }
+      out.push({
+        ...r,
+        no: r.requestNumber,
+        customerName: customer?.fullName ?? null,
+        customerTitle: customer
+          ? titledCustomerName(
+              normalizeGender(customer.gender),
+              customer.fullName,
+            )
+          : null,
+        providerTitle,
+        offers: offersCache.get(key),
+        quotes: await this.presentQuotes(r.id),
+      });
+    }
     return out;
   }
 
@@ -517,6 +603,49 @@ export class ServiceRequestsService {
       if (isActivityFrozen(target))
         throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     }
+    // P2-9: dedupe an identical open request (double-tap / retry)
+    // and cap open + hourly creations per customer.
+    {
+      const dup = await this.requests.findOne({
+        where: {
+          userId: user.id,
+          type: dto.type,
+          area: dto.area.trim(),
+          date: dto.date,
+          timeHour: dto.timeHour,
+          status: 'open',
+          ...(target ? { vendorId: target.id } : {}),
+        },
+        order: { createdAt: 'DESC' },
+      });
+      if (
+        dup &&
+        Date.now() - new Date(dup.createdAt).getTime() < 10 * 60000 &&
+        (target ? dup.vendorId === target.id : !dup.vendorId)
+      ) {
+        return this.present(dup);
+      }
+      const openCount = await this.requests.count({
+        where: { userId: user.id, status: 'open' },
+      });
+      if (openCount >= 20) {
+        throw new BadRequestException(
+          'عندك طلبات خدمة مفتوحة كتير — اقفل أو ألغي منها الأول',
+        );
+      }
+      const recent = await this.requests
+        .createQueryBuilder('sr')
+        .where('sr.userId = :uid', { uid: user.id })
+        .andWhere('sr.createdAt > :since', {
+          since: new Date(Date.now() - 3600000),
+        })
+        .getCount();
+      if (recent >= 10) {
+        throw new BadRequestException(
+          'أنشأت طلبات كتير في آخر ساعة — استنى شوية وحاول تاني',
+        );
+      }
+    }
     // The request number is random (collision-safe via the unique
     // index + one retry); the frontend keys its local mirror on `no`.
     let saved: ServiceRequest | null = null;
@@ -579,9 +708,13 @@ export class ServiceRequestsService {
       });
       if (cats.length) {
         const catIds = new Set(cats.map((c) => c.id));
-        const vs = (
-          await this.vendors.find({ where: { status: 'approved' } })
-        ).filter((v) => catIds.has(v.categoryId));
+        // P1-13: a TARGETED request notifies only its activity —
+        // competitors never learn the customer's name/area/type.
+        const vs = target
+          ? [target]
+          : (await this.vendors.find({ where: { status: 'approved' } })).filter(
+              (v) => catIds.has(v.categoryId),
+            );
         if (vs.length) {
           const serviceProducts = await this.products.find({
             where: { kind: 'service' },
@@ -625,6 +758,7 @@ export class ServiceRequestsService {
     const rows = await this.requests.find({
       where: { userId: user.id },
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     return this.presentMany(rows);
   }
@@ -666,6 +800,7 @@ export class ServiceRequestsService {
         ...(scopeVendorId ? { vendorId: scopeVendorId } : {}),
       },
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     return this.presentMany(rows);
   }
@@ -696,6 +831,7 @@ export class ServiceRequestsService {
         { status: In(['accepted', 'assigned', 'confirmed']) },
       ],
       order: { createdAt: 'DESC' },
+      take: 500,
     });
     const rows = open.filter(
       (r) =>
@@ -707,7 +843,7 @@ export class ServiceRequestsService {
         // and only mine: another activity's pinned job never shows.
         (r.status !== 'open' && !!r.vendorId && myIds.has(r.vendorId)),
     );
-    return this.presentMany(rows);
+    return this.presentMany(rows.slice(0, 200));
   }
 
   /** R35 (D-46): a matching vendor submits a price quote on one open
@@ -759,10 +895,13 @@ export class ServiceRequestsService {
       throw new BadRequestException(
         'منتج عرض السعر لازم يكون من منتجات خدماتك',
       );
+    if (String(r.date).slice(0, 10) < cairoDayStr(new Date())!) {
+      throw new BadRequestException('تاريخ الطلب فات — ماينفعش عرض سعر عليه');
+    }
     const product = await this.products.findOne({
       where: { id: dto.productId },
     });
-    if (!product || product.kind !== 'service') {
+    if (!product || product.kind !== 'service' || !product.isAvailable) {
       throw new BadRequestException(
         'منتج عرض السعر لازم يكون من منتجات خدماتك',
       );
@@ -780,10 +919,15 @@ export class ServiceRequestsService {
       }
     }
     // تجميد النشاط: عرض سعر كتابة جانب تاجر — قراءة فقط وقت التجميد.
-    if (db.role !== 'admin') {
+    // P2-10: even an admin-submitted quote needs an approved,
+    // unfrozen activity behind it.
+    {
       const quoteVendor = await this.vendors.findOne({
         where: { id: product.vendorId },
       });
+      if (!quoteVendor || quoteVendor.status !== 'approved') {
+        throw new BadRequestException('النشاط لازم يكون معتمدًا');
+      }
       assertActivityNotFrozen(quoteVendor);
     }
     if (!(dto.price > 0))
@@ -1028,19 +1172,133 @@ export class ServiceRequestsService {
     // on his request (and the vendor notification below then
     // resolved that booking's vendor). A booking may only be
     // attached by its own customer.
-    if (dto.bookingId) {
-      if (!UUID_RE.test(dto.bookingId))
+    // P1-14: the request<->booking link is validated as a whole:
+    // vendor may not set it, it may not change once set, the
+    // booking must be the customer's, live, for a service product,
+    // of the pinned activity (or it pins it), and unique per
+    // request.
+    if (dto.bookingId && !isOwner && !isMine) {
+      throw new ForbiddenException('ربط الحجز بالطلب للعميل أو مالك المنصة بس');
+    }
+    if (dto.bookingId && r.bookingId && r.bookingId !== dto.bookingId) {
+      throw new BadRequestException(
+        'الطلب مربوط بحجز تاني خلاص — ماينفعش تغيير الربط',
+      );
+    }
+    let linkedBooking: {
+      userId: string;
+      vendorId: string | null;
+      productId: string | null;
+      status: string;
+      paymentStatus: string;
+      date: string;
+    } | null = null;
+    const effectiveBookingId = dto.bookingId || r.bookingId || null;
+    if (effectiveBookingId) {
+      if (!UUID_RE.test(effectiveBookingId))
         throw new BadRequestException('معرّف الحجز غير صحيح');
-      const bkRows = await this.ds.query<Array<{ userId: string }>>(
-        'SELECT "userId" FROM bookings WHERE id = $1',
-        [dto.bookingId],
+      const bkRows = await this.ds.query<
+        Array<{
+          userId: string;
+          vendorId: string | null;
+          productId: string | null;
+          status: string;
+          paymentStatus: string;
+          date: string;
+        }>
+      >(
+        'SELECT "userId", "vendorId", "productId", status, "paymentStatus", date::text AS date FROM bookings WHERE id = $1',
+        [effectiveBookingId],
       );
       if (!bkRows?.length)
         throw new BadRequestException('الحجز المرتبط غير موجود');
-      if (bkRows[0].userId !== r.userId) {
+      linkedBooking = bkRows[0];
+      if (linkedBooking.userId !== r.userId) {
         throw new ForbiddenException(
           'الحجز المرتبط لازم يكون حجز صاحب الطلب نفسه',
         );
+      }
+      if (dto.bookingId) {
+        if (
+          !['confirmed', 'awaiting_payment_confirmation'].includes(
+            linkedBooking.status,
+          )
+        ) {
+          throw new BadRequestException(
+            'الحجز المرتبط لازم يكون نشطًا (مؤكد أو مستني تأكيد الدفع)',
+          );
+        }
+        if (r.vendorId && linkedBooking.vendorId !== r.vendorId) {
+          throw new BadRequestException(
+            'الحجز المرتبط مش تابع للنشاط المثبّت على الطلب',
+          );
+        }
+        if (linkedBooking.productId) {
+          const prod = await this.products.findOne({
+            where: { id: linkedBooking.productId },
+          });
+          if (!prod || prod.kind !== 'service') {
+            throw new BadRequestException('الحجز المرتبط لازم يكون حجز خدمة');
+          }
+        }
+        const other = await this.requests.findOne({
+          where: { bookingId: dto.bookingId },
+        });
+        if (other && other.id !== r.id) {
+          throw new BadRequestException('الحجز ده مربوط بطلب خدمة تاني خلاص');
+        }
+        if (!r.vendorId && linkedBooking.vendorId)
+          pinVendorId = linkedBooking.vendorId;
+      }
+    }
+    // Confirming needs a real booking behind it — confirming an
+    // open broadcast with no booking withdrew every quote and
+    // stranded the customer with no job and no offers.
+    if (dto.status === 'confirmed' && !effectiveBookingId) {
+      throw new BadRequestException(
+        'تأكيد الطلب لازم يكون باختيار عرض وإنشاء حجز — مفيش تأكيد من غير حجز',
+      );
+    }
+    // Cancelling a request whose booking is live must go through
+    // the booking (it owns the refund); the booking cancel then
+    // flips this request to cancelled.
+    if (
+      dto.status === 'cancelled' &&
+      linkedBooking &&
+      ['confirmed', 'awaiting_payment_confirmation'].includes(
+        linkedBooking.status,
+      )
+    ) {
+      throw new BadRequestException(
+        'الطلب مربوط بحجز نشط — ألغِ الحجز المرتبط الأول (الاسترداد بيتم من هناك) وهيتلغي الطلب معاه',
+      );
+    }
+    // Done only once the job day arrived and its booking is not
+    // still awaiting payment (cash pending_cod after the job is
+    // fine — paid on site).
+    if (dto.status === 'done') {
+      const today = cairoDayStr(new Date())!;
+      if (String(r.date).slice(0, 10) > today) {
+        throw new BadRequestException(
+          'ماينفعش تعليم الطلب منجز قبل يوم التنفيذ',
+        );
+      }
+      if (linkedBooking) {
+        if (String(linkedBooking.date).slice(0, 10) > today) {
+          throw new BadRequestException(
+            'ماينفعش تعليم الطلب منجز قبل يوم الحجز المرتبط',
+          );
+        }
+        if (linkedBooking.status === 'awaiting_payment_confirmation') {
+          throw new BadRequestException(
+            'الحجز المرتبط لسه مستني تأكيد الدفع — ماينفعش تعليم الطلب منجز',
+          );
+        }
+        if (['cancelled', 'no_show'].includes(linkedBooking.status)) {
+          throw new BadRequestException(
+            'الحجز المرتبط ملغي/عدم حضور — الطلب يتلغي مش يتعلم منجز',
+          );
+        }
       }
     }
     // Workflows rerun (2026-12-14): plain save(r) let two
