@@ -1200,16 +1200,20 @@ export function validateProductImport(
       const parsed = parseArNumber(stockRaw);
       if (
         parsed !== null &&
-        Number.isInteger(parsed) &&
         parsed >= 0 &&
-        parsed <= MAX_QUANTITY
+        parsed <= MAX_QUANTITY &&
+        Math.abs(parsed * 1000 - Math.round(parsed * 1000)) < 1e-6
       )
         stock = parsed;
     } else {
       const parsed = parseArNumber(stockRaw);
-      if (parsed === null || !Number.isInteger(parsed))
+      // Food-extra F-14: fractional stock for kilo/liter (0.5).
+      if (
+        parsed === null ||
+        Math.abs(parsed * 1000 - Math.round(parsed * 1000)) >= 1e-6
+      )
         errs.push(
-          `الكمية «${short(stockRaw)}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`,
+          `الكمية «${short(stockRaw)}» لازم تكون رقمًا (كسور الكيلو/اللتر مسموحة، مثال 0.5).`,
         );
       else if (parsed < 0) errs.push('الكمية بالمخزون مينفعش تكون بالسالب.');
       else if (parsed > MAX_QUANTITY)

@@ -1142,7 +1142,38 @@ export class Product {
    *  بنفسه تُصفّر العلم في مسار الكتابة. */
   @Column({ type: 'boolean', default: false }) imageAiGenerated!: boolean;
   @Column({ default: 'piece' }) unit!: string;
-  @Column({ default: 0 }) stock!: number;
+  /** Food-extra F-14: fractional stock for kilo/liter (half kilo of
+   *  cheese) — numeric(12,3) with a number transformer so every
+   *  existing `stock += qty` read stays numeric, never string concat. */
+  @Column({
+    type: 'decimal',
+    precision: 12,
+    scale: 3,
+    default: 0,
+    transformer: {
+      to: (v: number) => v,
+      from: (v: string | number | null) => (v == null ? v : Number(v)),
+    },
+  })
+  stock!: number;
+  /** Food-extra F-15: menu section inside the vendor's own menu
+   *  (مشويات/مشروبات/حلويات) + explicit display order. Null section =
+   *  ungrouped; sortOrder 0 = legacy createdAt order within section. */
+  @Column({ type: 'varchar', nullable: true }) menuSection?: string | null;
+  @Column({ type: 'int', default: 0 }) sortOrder!: number;
+  /** Food-extra F-15: per-size prices [{size, price}] — «صغير/كبير»
+   *  no longer share one price. Null = sizes (if any) at base price. */
+  @Column({ type: 'jsonb', nullable: true }) sizePrices?:
+    { size: string; price: number }[] | null;
+  /** Food-extra F-15: vendor-defined extras for THIS product
+   *  [{code, nameAr, price}]. Null = platform catalogue fallback
+   *  (restaurants only); [] = no extras offered on this item. */
+  @Column({ type: 'jsonb', nullable: true }) extras?:
+    { code: string; nameAr: string; price: number }[] | null;
+  /** Food-extra F-14: grocery expiry + batch. An expired product
+   *  (expiryDate before today, Cairo) cannot be ordered/booked. */
+  @Column({ type: 'date', nullable: true }) expiryDate?: string | null;
+  @Column({ type: 'varchar', nullable: true }) batchCode?: string | null;
   /** نوع الكمية (أحمد 2026-12-10): 'limited' مخزون حقيقي ينقص مع
    *  الطلب ويقف عند الصفر (صيدلية)؛ 'open' بلا حد — stock محفوظ
    *  لكنه لا ينقص ولا يحجب (مطعم). الافتراضي 'limited' يحفظ سلوك
@@ -1507,7 +1538,17 @@ export class OrderItem {
   @Column() nameSnapshot!: string;
   @Column({ type: 'varchar', nullable: true }) nameSnapshotEn?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
-  @Column() quantity!: number;
+  /** Food-extra F-14: fractional quantity for kilo/liter items. */
+  @Column({
+    type: 'decimal',
+    precision: 12,
+    scale: 3,
+    transformer: {
+      to: (v: number) => v,
+      from: (v: string | number | null) => (v == null ? v : Number(v)),
+    },
+  })
+  quantity!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
   /** R35 fix (S1-D3) — chosen size for sized (fashion) products;
    *  null when the product has no sizes. Swapped by the exchange flow. */
@@ -1618,6 +1659,13 @@ export class BookableResource {
   @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?:
     number | null;
   @Column({ type: 'int', nullable: true }) maxBookingsPerHour?: number | null;
+  /** Food-extra F-04/F-17: persons this table seats (null = no seat
+   *  cap configured; guests then capped at 30 by the DTO). Distinct
+   *  from the concurrent-bookings capacity above. */
+  @Column({ type: 'int', nullable: true }) seats?: number | null;
+  /** Food-extra F-08: vendor-set max booking length in hours
+   *  (null = platform default per type; table default 4). */
+  @Column({ type: 'int', nullable: true }) maxBookingHours?: number | null;
   @Column() nameAr!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   pricePerUnit!: number; /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
@@ -1752,6 +1800,9 @@ export class Booking {
   @Column({ type: 'varchar', nullable: true }) vendorId?: string | null;
   /** Customer note (service bookings: address / problem description). */
   @Column({ nullable: true }) notes?: string;
+  /** Food-extra F-04: party size for table bookings (the UI always
+   *  asked; the server never stored it). Null = legacy/non-table. */
+  @Column({ type: 'int', nullable: true }) guests?: number | null;
   /** Fix round 8 — optional product driving the price (per-service
    *  home-services pricing): when set, the product must belong to the
    *  resource's vendor and the booking price/deposit come from it. */

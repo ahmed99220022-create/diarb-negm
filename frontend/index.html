@@ -3471,7 +3471,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       desc: p.description || '', descAr: p.descriptionAr || p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#4b3ca3', icon: seedCat.icon || 'box', orders: 0,
       img: p.imageUrl || '', imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : [])
+      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : []), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
     };
   });
   /* موارد الحجز: field ← ملاعب (S.fields)، outings ← أماكن ألعاب
@@ -6322,7 +6322,7 @@ function navHash(){
   }catch(e){ return '#home'; }
 }
 function dnScreenTabs(kind){
-  if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
+  if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','tables','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
   if(kind === 'admin') return ['dash','wallet','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','servers','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
   if(kind === 'mine') return ['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx','loyalty','addresses','baskets','apps','ads','tickets','newticket','help','join','profile','settings'];
   return [];
@@ -6879,14 +6879,31 @@ var FOOD_EXTRAS = [
   {code:'extra_bread', name:'خبز بلدي إضافي', price:5},
   {code:'soft_drink', name:'مشروب غازي', price:20}
 ];
-function dnExtraCodes(names){
+function dnProductExtras(p){
+  /* Food-extra F-15: vendor extras for this item; [] = none offered,
+     null/undefined = platform catalogue fallback. */
+  if(p && Array.isArray(p.extras))
+    return p.extras.map(function(x){ return {code:x.code, name:x.nameAr, price:Number(x.price)||0}; });
+  return FOOD_EXTRAS;
+}
+function dnExtraCodes(names, pid){
+  var cat = FOOD_EXTRAS;
+  try{ var pp = pid ? prodOf(pid) : null; if(pp) cat = dnProductExtras(pp); }catch(_e){ void _e; }
   return (names||[]).map(function(n){
-    var f = null; FOOD_EXTRAS.forEach(function(x){ if(x.name===n) f=x; });
+    var f = null; cat.forEach(function(x){ if(x.name===n) f=x; });
+    if(!f) FOOD_EXTRAS.forEach(function(x){ if(x.name===n) f=x; });
     return f ? f.code : String(n);
   });
 }
+function dnSizePrice(p, size){
+  if(p && size && Array.isArray(p.sizePrices)){
+    for(var i=0;i<p.sizePrices.length;i++)
+      if(p.sizePrices[i].size===size) return Number(p.sizePrices[i].price);
+  }
+  return p ? p.price : 0;
+}
 var custPid = null, custQty = 1;
-function lineUnit(c){ var p = prodOf(c.pid); return (p? p.price:0) + (c.extrasTotal||0); }
+function lineUnit(c){ var p = prodOf(c.pid); return dnSizePrice(p, c.size) + (c.extrasTotal||0); }
 /* إضافة منتج إلى السلة: يتحقق من الحظر والمخزون وتفعيل النشاط، وبعدين يضيف الكمية أو يزيدها. */
 function addToCart(pid, extras, extrasTotal, note, size){
   var _pp = prodOf(pid);
@@ -6991,7 +7008,7 @@ function openCustomize(pid){
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+escU(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+escU(bizOf(p.biz).name)+' — السعر الأساسي '+egp(p.price)+'</p>'
     + '<div class="field"><label>الإضافات (اختياري)</label>'
-    + FOOD_EXTRAS.map(function(x, i){
+    + dnProductExtras(p).map(function(x, i){
         return '<label class="extra-row"><input type="checkbox" id="cx-'+i+'" onchange="custRecalc()" /><span style="flex:1">'+esc(x.name)+'</span><b>+ '+egp(x.price)+'</b></label>';
       }).join('')
     + '</div>'
@@ -7003,7 +7020,7 @@ function openCustomize(pid){
 }
 function custSelectedExtras(){
   var names = [], total = 0;
-  FOOD_EXTRAS.forEach(function(x, i){ var el = document.getElementById('cx-'+i); if(el && el.checked){ names.push(x.name); total += x.price; } });
+  dnProductExtras(prodOf(custPid)).forEach(function(x, i){ var el = document.getElementById('cx-'+i); if(el && el.checked){ names.push(x.name); total += x.price; } });
   return {names:names, total:total};
 }
 function custRecalc(){
@@ -7703,31 +7720,73 @@ function cancelBooking(id){
 }
 
 /* ================= Phase 3: restaurant table booking ================= */
+function dnTableHoursOptions(wh, dep){
+  /* Food-extra F-16: hours from the table/vendor working hours
+     (overnight included), not a fixed 12:00-22:00. */
+  var from = 12, to = 23;
+  if(wh && wh.from && wh.to){
+    from = parseInt(String(wh.from).split(':')[0],10);
+    to = parseInt(String(wh.to).split(':')[0],10);
+    if(isNaN(from)) from = 12;
+    if(isNaN(to)) to = 23;
+  }
+  var hours = [];
+  if(from < to){ for(var h1=from; h1<to; h1++) hours.push(h1); }
+  else { for(var h2=from; h2<24; h2++) hours.push(h2); for(var h3=0; h3<to; h3++) hours.push(h3); }
+  if(!hours.length) hours = [12,13,14,15,16,17,18,19,20,21,22];
+  return hours.map(function(hr){
+    return '<option value="'+hr+'">'+fmtHour(hr)+(dep!=null ? ' — عربون '+egp(dep) : '')+'</option>';
+  }).join('');
+}
+function dnTableResChanged(bizId){
+  var sel = document.getElementById('tb-resource');
+  var res = null;
+  (window.__w3tableResList||[]).forEach(function(r){ if(sel && r.id===sel.value) res = r; });
+  window.__w3tableResourceId = res ? res.id : null;
+  window.__w3tableDeposit = res && res.depositAmount!=null ? Number(res.depositAmount) : null;
+  var b = bizOf(bizId);
+  var wh = (res && res.workingHours) || (b && b.workingHours) || null;
+  var timeSel = document.getElementById('tb-time');
+  if(timeSel) timeSel.innerHTML = dnTableHoursOptions(wh, window.__w3tableDeposit);
+  var g = document.getElementById('tb-guests');
+  if(g && res && res.seats) g.max = Math.min(30, Number(res.seats));
+  var depEl = document.getElementById('tb-dep-line');
+  if(depEl) depEl.innerHTML = window.__w3tableDeposit!=null ? 'عربون الطاولة المختارة: <b class="price">'+egp(window.__w3tableDeposit)+'</b>' : '';
+}
 function openTableBooking(bizId){
   var b = bizOf(bizId);
-  var dep = S.settings.tableDeposit;
-  var times = '';
-  for(var hr=12; hr<=22; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  window.__w3tableResourceId = null;
+  window.__w3tableDeposit = null;
+  window.__w3tableResList = [];
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز طاولة — '+esc(b.name)+'</h3>'
-    + '<p class="muted small" style="margin-top:0">اختار اليوم والوقت وعدد الأشخاص، وبعدين راجع شاشة العربون قبل التأكيد.</p>'
+    + '<p class="muted small" style="margin-top:0">اختار الطاولة واليوم والوقت وعدد الأشخاص، وبعدين راجع شاشة العربون قبل التأكيد.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="tb-date">اليوم</label><input id="tb-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
-    + '<div class="field"><label for="tb-time">الوقت</label><select id="tb-time">'+times+'</select></div>'
+    + '<div class="field"><label for="tb-resource">الطاولة</label><select id="tb-resource" onchange="dnTableResChanged(\''+escJs(bizId)+'\')"><option value="">جارٍ تحميل الطاولات…</option></select></div>'
+    + '<div class="field"><label for="tb-date">اليوم</label><input id="tb-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(90)+'" value="'+dateISO(0)+'" /></div>'
+    + '<div class="field"><label for="tb-time">الوقت</label><select id="tb-time">'+dnTableHoursOptions(b.workingHours, null)+'</select></div>'
     + '<div class="field"><label for="tb-guests">عدد الأشخاص</label><input id="tb-guests" type="number" min="1" max="30" value="4" /></div>'
     + '</div>'
+    + '<div id="tb-dep-line" class="small" style="margin-top:6px"></div>'
     + '<div id="tb-closed-msg"></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="tableDepositScreen(\''+escJs(bizId)+'\')">متابعة إلى شاشة العربون</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
   openModal(h);
-  /* R8/B4-e: خانات الوقت تحمل عربون مورد الطاولة من الخادم متى عُرف — بلا «0 ج.م» أبدًا */
   try{
-    if(window.__API_BOOT && typeof w3ResourceFor==='function'){
-      w3ResourceFor(bizId, 'table').then(function(res){
-        var dep = (res && res.depositAmount != null) ? Number(res.depositAmount) : null;
-        if(dep == null){ var tr = (S.tablesRes||[]).filter(function(x){ return x.biz===bizId && x.deposit != null; })[0]; if(tr) dep = Number(tr.deposit); }
-        var sel = document.getElementById('tb-time'); if(!sel || dep == null) return;
-        var cur = sel.value, o = '';
-        for(var hr=12; hr<=22; hr++) o += '<option value="'+hr+'"'+(String(hr)===String(cur)?' selected':'')+'>'+fmtHour(hr)+' — عربون '+egp(dep)+'</option>';
-        sel.innerHTML = o;
+    if(window.__API_BOOT && typeof w3ResourcesFor==='function'){
+      w3ResourcesFor(bizId, 'table').then(function(rows){
+        var act = (rows||[]).filter(function(r){ return r.isActive!==false; });
+        window.__w3tableResList = act;
+        var sel = document.getElementById('tb-resource'); if(!sel) return;
+        if(!act.length){
+          sel.innerHTML = '<option value="">لا توجد طاولات متاحة للحجز دلوقتي</option>';
+          var msg = document.getElementById('tb-closed-msg');
+          if(msg) msg.innerHTML = '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>المطعم ده لسه ما فعّلش حجز الطاولات — تقدر تطلب أكلك عادي من القائمة.</span></div>';
+          return;
+        }
+        sel.innerHTML = act.map(function(r){
+          var label = (r.nameAr||'طاولة') + (r.seats ? ' — '+r.seats+' أشخاص' : '') + (r.depositAmount!=null ? ' — عربون '+egp(Number(r.depositAmount)) : '');
+          return '<option value="'+esc(r.id)+'">'+esc(label)+'</option>';
+        }).join('');
+        dnTableResChanged(bizId);
       }).catch(function(){});
     }
   }catch(e){}
@@ -7746,12 +7805,12 @@ function tableDepositScreen(bizId){
     var _tbAv = (_tbRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_tbRes.id, date) : null;
     if(_tbAv && _tbAv.vendorClosed){ toast(w6ClosedMsg(_tbAv), true); return; }
   }catch(e){}
-  var dep = S.settings.tableDeposit;
+  var dep = (window.__w3tableDeposit!=null ? window.__w3tableDeposit : S.settings.tableDeposit);
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>عربون حجز الطاولة</h3>'
     + '<div class="kv"><span>المطعم</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+fmtHour(time)+' — '+guests+' أشخاص</b></div>'
     + '<div class="kv"><span>قيمة العربون المطلوب</span><b class="price" style="font-size:1.15rem">'+egp(dep)+'</b></div>'
-    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها مالك المنصة من إعدادات المنصة وتنعكس هنا على طول. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني بس (لا كاش).</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها صاحب المطعم لطاولته وتنعكس هنا على طول. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني بس (لا كاش).</span></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmTableBooking(\''+escJs(bizId)+'\',\''+escJs(date)+'\','+time+','+guests+')">تأكيد والدفع المباشر لصاحب النشاط — عربون '+egp(dep)+'</button><button class="btn btn-ghost" onclick="openTableBooking(\''+escJs(bizId)+'\')">رجوع</button></div>';
   openModal(h);
 }
@@ -9481,13 +9540,13 @@ function renderVendor(){
   var myBkCount = (isField || isOutings || isRentalCat) ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
-  var _vtTitle = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'المدفوعات والتسويات',doctor:'مواعيدي وحجوزات المرضى',reports:'تقاريري',hours:'مواعيد العمل والإجازات',sub:'الاشتراك الشهري',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',paydetails:'بيانات الدفع',ads:'الإعلانات المدفوعة'}[vendorTab] || '';
+  var _vtTitle = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'المدفوعات والتسويات',tables:'طاولاتي وحجز الطاولات',doctor:'مواعيدي وحجوزات المرضى',reports:'تقاريري',hours:'مواعيد العمل والإجازات',sub:'الاشتراك الشهري',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',paydetails:'بيانات الدفع',ads:'الإعلانات المدفوعة'}[vendorTab] || '';
   /* b19: موظف الإيصالات بس (تأكيد بلا عرض مدفوعات) شاشته اسمها
      الإيصالات ومحتواها الإيصالات المعلّقة — لا «مدفوعات وتسويات». */
   var _empReceiptsOnly = false;
   try{ _empReceiptsOnly = _isEmpPanel && typeof teamCan === 'function' && teamCan('confirmReceipts') && !teamCan('viewPayments'); }catch(e){}
   if(vendorTab === 'payments' && _empReceiptsOnly) _vtTitle = 'إيصالات بانتظار تأكيدي';
-  var _vtTitleEn = {products:'Products',orders:'Orders',bookings:'Bookings',payments:'Payments & settlements',doctor:'My appointments & patients',reports:'My reports',hours:'Working hours & holidays',sub:'Monthly subscription',team:'My team',customers:'My customers & reviews',offers:'Offers & coupons',paydetails:'Payment details',ads:'Paid ads'}[vendorTab] || '';
+  var _vtTitleEn = {products:'Products',orders:'Orders',bookings:'Bookings',payments:'Payments & settlements',tables:'My tables',doctor:'My appointments & patients',reports:'My reports',hours:'Working hours & holidays',sub:'Monthly subscription',team:'My team',customers:'My customers & reviews',offers:'Offers & coupons',paydetails:'Payment details',ads:'Paid ads'}[vendorTab] || '';
   if(vendorTab === 'payments' && _empReceiptsOnly) _vtTitleEn = 'Receipts awaiting my confirmation';
   var h = '<div class="panel-head dn-vp-head"><h1>' + dnT(_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي', _isEmpPanel ? 'My tasks at the business' : 'Manage my business') + (_vtTitle ? ' — ' + dnT(_vtTitle, _vtTitleEn) : '') + '</h1></div>'
     + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>' + dnT('محتاج إجراء دلوقتي:', 'Needs action now:') + '</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + dnT(' طلب جديد', ' new orders') : dnT('مهامك اللي ليك صلاحية فيها بس', 'only the tasks you have permission for')) + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? dnT(' — والحجوزات في تبويبها', ' — and bookings are in their tab') : '') + dnT('. اللي مالكش صلاحية فيه مش ظاهر أصلًا.', '. Anything you have no permission for is not shown at all.') + '</section>' : '')
@@ -9538,6 +9597,7 @@ function renderVendor(){
     + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'"'+(vendorTab==='bookings'?' aria-current="true"':'')+' data-focus-key="vendor-bookings" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'"'+(vendorTab==='payments'?' aria-current="true"':'')+' data-focus-key="vendor-payments" onclick="vendorTab=\'payments\';render()">' + (_empReceiptsOnly ? 'إيصالات بانتظار تأكيدي' : 'مدفوعات نشاطي والتسويات') + '</button>' : '')
     + (((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'"'+(vendorTab==='field'?' aria-current="true"':'')+' data-focus-key="vendor-field" onclick="vendorTab=\'field\';render()">'+(isRentalCat ? 'سياراتي للتأجير وأسعارها' : ((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب'))+'</button>' : '')
     + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'"'+(vendorTab==='hall'?' aria-current="true"':'')+' data-focus-key="vendor-hall" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
+    + ((b.cat==='food' && vendorVis('tables')) ? '<button class="tab-btn'+(vendorTab==='tables'?' active':'')+'"'+(vendorTab==='tables'?' aria-current="true"':'')+' data-focus-key="vendor-tables" onclick="vendorTab=\'tables\';dnLoadVendorTables();render()">طاولاتي</button>' : '')
     + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'"'+(vendorTab==='doctor'?' aria-current="true"':'')+' data-focus-key="vendor-doctor" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'"'+(vendorTab==='rx'?' aria-current="true"':'')+' data-focus-key="vendor-rx" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'"'+(vendorTab==='jobs'?' aria-current="true"':'')+' data-focus-key="vendor-jobs" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
@@ -9562,6 +9622,7 @@ function renderVendor(){
   if(vendorVis('sub')) _vtAllowed.push('sub');
   if((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) _vtAllowed.push('field');
   if((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) _vtAllowed.push('hall');
+  if(b.cat==='food' && vendorVis('tables')) _vtAllowed.push('tables');
   if(b.cat==='doctors' && vendorVis('doctor')) _vtAllowed.push('doctor');
   if(b.cat==='pharmacy' && vendorVis('rx')) _vtAllowed.push('rx');
   if((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) _vtAllowed.push('jobs');
@@ -9620,6 +9681,7 @@ function renderVendor(){
   else if(vendorTab==='customers') h += vendorCustomersTab(b, myOrders);
   else if(vendorTab==='offers') h += vendorOffersTab(b);
   else if(vendorTab==='hall' && (b.cat==='events' || b.cat==='estate')) h += vendorHallSettings(b);
+  else if(vendorTab==='tables' && b.cat==='food') h += vendorTablesTab(b);
   else if(vendorTab==='field' && (isField || isOutings || isOutingsCat || isRentalCat)) h += vendorFieldSettings(b);
   else if(vendorTab==='sub') h += vendorSub(b, sub);
   else h += '<div class="notice notice-gold">'+icon('info')+'<span><b>لا توجد تبويبات ظاهرة في لوحتك دلوقتي.</b> أخفى مالك المنصة كل تبويبات لوحة صاحب النشاط من شاشة «الأدوار والصلاحيات» — تواصل مع الإدارة لإظهار ما تحتاجه.</span></div>';
@@ -9634,7 +9696,7 @@ function renderVendor(){
         reports:'viewPayments'};
       /* hours مش هنا: السكرتير بصلاحية إعادة جدولة/إدارة موارد
          يفتح المواعيد والغياب الطارئ، وبتتفلتر بالصلاحية تحت */
-      var _ownerOnlyTabs = ['sub','paydetails','ads','jobs','field','hall','customers','offers'];
+      var _ownerOnlyTabs = ['sub','paydetails','ads','jobs','field','hall','tables','customers','offers'];
       if(!(typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ))) _ownerOnlyTabs.push('team');
       _ownerOnlyTabs.forEach(function(t){
         h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
@@ -11205,6 +11267,100 @@ function setTableStatus(id, st){
   saveState(); render();
   toast(st==='attended' ? 'تم تأكيد حضور المستخدم — يُخصم العربون '+egp(tb.deposit)+' من فاتورته.' : 'تم إلغاء حجز الطاولة '+tb.no+' من لوحة المطعم.');
 }
+/* Food-extra F-05: restaurant owner manages table resources
+   (create/edit/deactivate) — a real new restaurant had no screen. */
+var DN_VENDOR_TABLES = null;
+function dnLoadVendorTables(){
+  if(typeof VENDOR_BIZ==='undefined' || !VENDOR_BIZ) return;
+  apiGet('/resources?vendorId='+encodeURIComponent(VENDOR_BIZ)+'&type=table').then(function(rows){
+    DN_VENDOR_TABLES = Array.isArray(rows) ? rows : [];
+    if(typeof vendorTab!=='undefined' && vendorTab==='tables') render();
+  }).catch(function(){ DN_VENDOR_TABLES = []; });
+}
+function vendorTablesTab(b){
+  void b;
+  var rows = DN_VENDOR_TABLES;
+  var h = '<section class="card form-card"><h2 style="margin-top:0">طاولاتي — حجز الطاولات</h2>'
+    + '<p class="muted" style="margin-top:0">فعّل حجز الطاولات بإضافة طاولة: اسمها وعدد الكراسي والعربون وساعات الحجز. العميل هيشوف الطاولات المفعّلة بس ويختار منها.</p>';
+  if(rows === null){ h += '<p class="muted">جارٍ تحميل طاولاتك…</p>'; dnLoadVendorTables(); }
+  else if(!rows.length) h += '<div class="notice notice-gold">'+icon('info')+'<span>لسه مفيش طاولات — أضف أول طاولة من النموذج تحت عشان يظهر زر «احجز طاولة» للعملاء.</span></div>';
+  else {
+    h += rows.map(function(r){
+      var wh = r.workingHours || {};
+      return '<div class="kv"><span><b>'+esc(r.nameAr||'طاولة')+'</b>'+(r.seats ? ' — '+r.seats+' كرسي' : '')+' — عربون '+egp(Number(r.depositAmount||0))+(wh.from ? ' — '+esc(wh.from)+' إلى '+esc(wh.to||'') : '')+(r.isActive===false ? ' — <b>معطّلة</b>' : ' — مفعّلة')+'</span>'
+        + '<span><button class="btn btn-soft btn-sm" onclick="dnEditTable(\''+escJs(r.id)+'\')">تعديل</button> '
+        + '<button class="btn btn-ghost btn-sm" onclick="dnToggleTable(\''+escJs(r.id)+'\','+(r.isActive===false ? 'true' : 'false')+')">'+(r.isActive===false ? 'تفعيل' : 'تعطيل')+'</button></span></div>';
+    }).join('');
+  }
+  h += '<h3 id="dn-table-form-title">إضافة طاولة</h3>'
+    + '<input type="hidden" id="dn-tb-id" value="" />'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="dn-tb-name">اسم الطاولة</label><input id="dn-tb-name" placeholder="مثال: طاولة عائلية" /></div>'
+    + '<div class="field"><label for="dn-tb-seats">عدد الكراسي</label><input id="dn-tb-seats" type="number" min="1" max="30" value="4" /></div>'
+    + '<div class="field"><label for="dn-tb-deposit">العربون (ج.م)</label><input id="dn-tb-deposit" type="number" min="0" step="1" value="'+(S.settings && S.settings.tableDeposit ? S.settings.tableDeposit : 100)+'" /></div>'
+    + '<div class="field"><label for="dn-tb-maxh">أقصى مدة حجز (ساعات)</label><input id="dn-tb-maxh" type="number" min="1" max="12" value="4" /></div>'
+    + '<div class="field"><label for="dn-tb-from">الحجز من الساعة</label><input id="dn-tb-from" type="time" value="12:00" /></div>'
+    + '<div class="field"><label for="dn-tb-to">إلى الساعة (ممكن بعد نص الليل)</label><input id="dn-tb-to" type="time" value="23:00" /></div>'
+    + '<div class="field"><label for="dn-tb-caphour">أقصى حجوزات في الساعة</label><input id="dn-tb-caphour" type="number" min="1" max="100" value="1" /></div>'
+    + '</div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="dnSaveTable()">حفظ الطاولة</button>'
+    + '<button class="btn btn-ghost" onclick="dnResetTableForm()">طاولة جديدة</button></div>'
+    + '</section>';
+  return h;
+}
+function dnResetTableForm(){
+  ['dn-tb-id','dn-tb-name'].forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  var t=document.getElementById('dn-table-form-title'); if(t) t.textContent='إضافة طاولة';
+}
+function dnEditTable(id){
+  var r = null; (DN_VENDOR_TABLES||[]).forEach(function(x){ if(x.id===id) r=x; });
+  if(!r) return;
+  var set = function(elId, v){ var el=document.getElementById(elId); if(el) el.value = (v==null?'':v); };
+  set('dn-tb-id', r.id); set('dn-tb-name', r.nameAr||'');
+  set('dn-tb-seats', r.seats||4); set('dn-tb-deposit', Number(r.depositAmount||0));
+  set('dn-tb-maxh', r.maxBookingHours||4);
+  set('dn-tb-from', (r.workingHours&&r.workingHours.from)||'12:00');
+  set('dn-tb-to', (r.workingHours&&r.workingHours.to)||'23:00');
+  set('dn-tb-caphour', r.maxBookingsPerHour||1);
+  var t=document.getElementById('dn-table-form-title'); if(t) t.textContent='تعديل طاولة: '+(r.nameAr||'');
+}
+function dnToggleTable(id, activate){
+  apiPatch('/resources/'+encodeURIComponent(id), {isActive: !!activate}).then(function(){
+    toast(activate ? 'اتفعّلت الطاولة — العملاء يقدروا يحجزوها دلوقتي.' : 'اتعطّلت الطاولة — مش هتظهر للعملاء.');
+    DN_VENDOR_TABLES = null; dnLoadVendorTables(); render();
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نعدّل الطاولة.', true); });
+}
+function dnSaveTable(){
+  var b = bizOf(VENDOR_BIZ); if(!b) return;
+  var val = function(id){ var el=document.getElementById(id); return el ? el.value : ''; };
+  var name = val('dn-tb-name').trim();
+  if(!name){ toast('اكتب اسم الطاولة الأول.', true); return; }
+  var body = {
+    nameAr: name,
+    seats: parseInt(val('dn-tb-seats'),10) || null,
+    depositAmount: Number(val('dn-tb-deposit')) || 0,
+    maxBookingHours: parseInt(val('dn-tb-maxh'),10) || null,
+    maxBookingsPerHour: parseInt(val('dn-tb-caphour'),10) || 1,
+    workingHours: {from: val('dn-tb-from') || '12:00', to: val('dn-tb-to') || '23:00', slotMinutes: 60},
+    isActive: true
+  };
+  var id = val('dn-tb-id');
+  var done = function(){
+    toast('اتحفظت الطاولة — زر «احجز طاولة» ظاهر للعملاء دلوقتي.');
+    DN_VENDOR_TABLES = null; dnLoadVendorTables(); render();
+  };
+  if(id){
+    apiPatch('/resources/'+encodeURIComponent(id), body).then(done)
+      .catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ الطاولة.', true); });
+  } else {
+    body.categoryId = (S.catUuid && S.catUuid[b.cat]) || '';
+    body.type = 'table';
+    body.pricePerUnit = 0;
+    apiPost('/resources/vendor/'+encodeURIComponent(VENDOR_BIZ), body).then(done)
+      .catch(function(e){ toast((e&&e.message)||'ماقدرناش نضيف الطاولة.', true); });
+  }
+}
+window.dnSaveTable = dnSaveTable; window.dnEditTable = dnEditTable; window.dnToggleTable = dnToggleTable; window.dnResetTableForm = dnResetTableForm; window.dnTableResChanged = dnTableResChanged;
 function vendorFieldSettings(b){
   /* تأجير السيارات (أحمد 2026-12-09): تبويب «سياراتي للتأجير» —
      إنشاء عربية للإيجار أو تعديل سعر اليوم ومواعيدها. */
@@ -11953,7 +12109,7 @@ function vendorProducts(b){
     + '<div class="form-grid">'
     + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+esc(ep?(ep.oldPrice||''):(_pfDraft?_pfDraft.old||'':''))+'" placeholder="بدون خصم" /></div>'
     + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية</label><select id="pf-quantity-type" aria-required="true" onchange="pfQtyTypeToggle()"><option value="limited"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
-    + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح</label><input id="pf-stock" type="number" min="0" step="1" inputmode="numeric" value="'+esc(ep?ep.stock:(_pfDraft&&_pfDraft.stock!==''&&_pfDraft.stock!=null?_pfDraft.stock:'10'))+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
+    + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح (كسور الكيلو/اللتر مسموحة)</label><input id="pf-stock" type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.stock:(_pfDraft&&_pfDraft.stock!==''&&_pfDraft.stock!=null?_pfDraft.stock:'10'))+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
     + '<div class="field"><label for="pf-kind">نوع العنصر</label><select id="pf-kind" onchange="pfKindToggle()" aria-required="true"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:''))||'piece')==='piece'?' selected':'')+'>قطعة</option><option value="kilo"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='kilo'?' selected':'')+'>كيلو</option><option value="liter"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='liter'?' selected':'')+'>لتر</option><option value="pack"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='pack'?' selected':'')+'>عبوة</option></select></div>'
     + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:'#4b3ca3'))+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
@@ -11961,6 +12117,14 @@ function vendorProducts(b){
     + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد لوحده وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
     + '<div class="field"><label for="pf-desc-en">الوصف بالإنجليزية (اختياري — يتولد لوحده)</label><input id="pf-desc-en" dir="ltr" value="'+esc(ep?(ep.descEn||''):'')+'" placeholder="Auto-translated if left empty" /></div></div>'
     + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : (_pfDraft?_pfDraft.sizes||'':''))+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
+    + '<div class="form-grid" style="margin-top:12px">'
+    + '<div class="field"><label for="pf-menu-section">قسم القائمة (اختياري — مثال: مشويات)</label><input id="pf-menu-section" value="'+esc(ep?(ep.menuSection||''):'')+'" placeholder="مشويات / مشروبات / حلويات" /></div>'
+    + '<div class="field"><label for="pf-sort-order">ترتيب العرض (الأصغر الأول)</label><input id="pf-sort-order" type="number" min="0" step="1" value="'+esc(ep?(ep.sortOrder||0):0)+'" /></div>'
+    + '<div class="field"><label for="pf-size-prices">أحجام بأسعارها (اختياري)</label><input id="pf-size-prices" value="'+esc(ep && ep.sizePrices ? ep.sizePrices.map(function(x){ return x.size+'='+x.price; }).join('، ') : '')+'" placeholder="صغير=80، وسط=120، كبير=160" /></div>'
+    + '<div class="field"><label for="pf-extras">إضافات هذا المنتج (اختياري)</label><input id="pf-extras" value="'+esc(ep && ep.extras ? ep.extras.map(function(x){ return x.nameAr+'='+x.price; }).join('، ') : '')+'" placeholder="جبنة=15، صوص=10 — سيبه فاضي للإضافات الافتراضية" /></div>'
+    + '<div class="field"><label for="pf-expiry">تاريخ الصلاحية (اختياري)</label><input id="pf-expiry" type="date" value="'+esc(ep && ep.expiryDate ? String(ep.expiryDate).slice(0,10) : '')+'" /></div>'
+    + '<div class="field"><label for="pf-batch">رقم التشغيلة (اختياري)</label><input id="pf-batch" value="'+esc(ep?(ep.batchCode||''):'')+'" placeholder="B-2026-12" /></div>'
+    + '</div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
@@ -12558,7 +12722,7 @@ function renderAdmin(){
 function adminSettings(){
   var s = S.settings;
   var h = '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">إعدادات المنصة <span class="demo-badge">تنعكس على طول عند المستخدم</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">أي تعديل هنا يظهر على طول في واجهات المستخدم: قيمة عربون حجز الطاولات في شاشة حجز المطاعم. أما رسوم التوصيل لكل منطقة فتُدار من تبويب «التوصيل ومسؤولو التوصيل والمناطق».</p>'
+    + '<p class="small muted" style="margin:0 0 12px">أي تعديل هنا يظهر على طول في واجهات المستخدم: قيمة عربون الطاولة افتراضية للطاولات الجديدة بس (كل مطعم يحدد عربون طاولاته من تبويب «طاولاتي»). أما رسوم التوصيل لكل منطقة فتُدار من تبويب «التوصيل ومسؤولو التوصيل والمناطق».</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="set-deposit">عربون حجز طاولة المطعم الافتراضي (ج.م)</label><input id="set-deposit" type="number" min="0" step="5" value="'+s.tableDeposit+'" /></div>'
     + '<div class="field"><label style="display:flex;gap:8px;align-items:flex-start"><input id="set-news" type="checkbox" style="margin-top:4px" '+(s.newsVisible?'checked':'')+' /><span>إظهار قسم «الأخبار والفعاليات المحلية» للمستخدمين — مخفي افتراضيًا، ويتحكم فيه مالك المنصة بس (النشر يبقى للإدارة بس وبمصدر إلزامي).</span></label></div>'
@@ -28637,7 +28801,7 @@ function unitLabel(u){
   return '';}
 function prodCard(p, showBiz){
   var b = bizOf(p.biz);
-  var sizeOpts = (b && b.cat==='fashion') ? w8SizeOptions(p) : null;
+  var sizeOpts = ((b && b.cat==='fashion') || (p.sizes && p.sizes.length) || (p.sizePrices && p.sizePrices.length)) ? w8SizeOptions(p) : null;
   var imgHtml;
   /* لا منتج بلا صورة: القديم بلا صورة يظهر بالافتراضي المناسب. */
   var _pImg = p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : '');
@@ -28680,7 +28844,7 @@ function prodCard(p, showBiz){
     + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
     + (p.imgAi ? '<span class="pill pill-new">صورة مولّدة بالذكاء الاصطناعي</span>' : '')
     + '<p>'+dnContentSpan(p.descAr != null ? p.descAr : p.desc, p.descEn)+'</p>'
-    + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+esc(p.id)+'">المقاس</label><select id="size-'+esc(p.id)+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+esc(s)+'">'+esc(s)+'</option>'; }).join('')+'</select></div>' : '')
+    + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+esc(p.id)+'">المقاس / الحجم</label><select id="size-'+esc(p.id)+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ var _sp = (p.sizePrices||[]).filter(function(x){ return x.size===s; })[0]; return '<option value="'+esc(s)+'">'+esc(s)+(_sp ? ' — '+egp(Number(_sp.price)) : '')+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="prod-foot"><span class="price">'+egp(p.price)+'</span>'+(unitLabel(p.unit)?' <span class="small muted">/ '+unitLabel(p.unit)+'</span>':'')
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
@@ -32734,7 +32898,7 @@ function srvProductToLocal(p){
     quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
     color: (ex && ex.color) || (seedCat ? seedCat.color : '#4b3ca3'), icon: (seedCat ? seedCat.icon : 'box'), orders: (ex && ex.orders) || 0,
     img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : []))
+    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : [])), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
   };
 }
 function upsertBizFromServer(v){
@@ -33401,6 +33565,26 @@ function parseSizesList(raw){
   String(raw || '').split(/[،,]/).forEach(function(x){ var v = x.trim(); if(v && !seen[v]){ seen[v]=1; out.push(v); } });
   return out;
 }
+function dnParseSizePricesText(text){
+  if(!text) return null;
+  var out = [];
+  String(text).split(/[،,]/).forEach(function(seg){
+    var m = seg.split('='); if(m.length!==2) return;
+    var size = m[0].trim(), price = parseFloat(m[1]);
+    if(size && price>0) out.push({size:size, price:price});
+  });
+  return out.length ? out : null;
+}
+function dnParseExtrasText(text){
+  if(!text) return null;
+  var out = [];
+  String(text).split(/[،,]/).forEach(function(seg, i){
+    var m = seg.split('='); if(m.length!==2) return;
+    var name = m[0].trim(), price = parseFloat(m[1]);
+    if(name && price>=0) out.push({code:'extra_'+(i+1), nameAr:name, price:price});
+  });
+  return out.length ? out : null;
+}
 saveProduct = function(ev){
   ev.preventDefault();
   /* GAP-UI: create وحدها تحفظ إضافة، وupdate وحدها تحفظ تعديلًا. */
@@ -33411,7 +33595,7 @@ saveProduct = function(ev){
   var price = parseFloat(document.getElementById('pf-price').value);
   var oldRaw = document.getElementById('pf-old').value;
   var oldPrice = oldRaw === '' ? null : parseFloat(oldRaw);
-  var stock = parseInt(document.getElementById('pf-stock').value, 10);
+  var stock = parseFloat(document.getElementById('pf-stock').value);
   var img = (typeof imgVal === 'function') ? imgVal('pf', (editingProd && prodOf(editingProd)) ? prodOf(editingProd).img : '') : '';
   var color = document.getElementById('pf-color').value;
   var desc = document.getElementById('pf-desc').value.trim();
@@ -33462,6 +33646,16 @@ saveProduct = function(ev){
   resolvePhotoValue(img, 'product', 'pf').then(function(uploadedUrl){
   img = uploadedUrl || '';
   var payload = {nameAr: name, description: desc, nameEn: ((document.getElementById('pf-name-en')||{}).value||'').trim() || null, descriptionEn: ((document.getElementById('pf-desc-en')||{}).value||'').trim() || null, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, quantityType: quantityType, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
+  /* Food-extra F-14/F-15: menu section/order, size prices, vendor
+     extras, expiry/batch. Empty extras text = platform catalogue. */
+  var _pfVal = function(id){ return ((document.getElementById(id)||{}).value||'').trim(); };
+  payload.menuSection = _pfVal('pf-menu-section') || null;
+  payload.sortOrder = parseInt(_pfVal('pf-sort-order'),10) || 0;
+  payload.sizePrices = dnParseSizePricesText(_pfVal('pf-size-prices'));
+  if(payload.sizePrices && !sizesArr.length) payload.sizes = payload.sizePrices.map(function(x){ return x.size; });
+  payload.extras = dnParseExtrasText(_pfVal('pf-extras'));
+  payload.expiryDate = _pfVal('pf-expiry') || null;
+  payload.batchCode = _pfVal('pf-batch') || null;
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;  if(editingProd){
     var pid = editingProd;
     apiPatch('/products/' + pid, payload).then(function(){
@@ -34375,17 +34569,32 @@ function w3IndexResources(){
   W3.resourcesById = {};
   (W3.resources||[]).forEach(function(r){ W3.resourcesById[r.id]=r; });
 }
-function w3ResourceFor(vendorId, type){
-  var found = null;
-  (W3.resources||[]).forEach(function(r){ if(r.vendorId===vendorId && r.type===type) found = r; });
-  if(found) return Promise.resolve(found);
+function w3SortResources(list){
+  return (list||[]).slice().sort(function(a,b){
+    var ca = String(a.createdAt||''), cb = String(b.createdAt||'');
+    if(ca !== cb) return ca < cb ? -1 : 1;
+    return String(a.id) < String(b.id) ? -1 : 1;
+  });
+}
+function w3ResourcesFor(vendorId, type){
   return apiGet('/resources?vendorId='+encodeURIComponent(vendorId)+'&type='+encodeURIComponent(type)).then(function(list){
-    if(Array.isArray(list) && list.length){
-      W3.resources = W3.resources.concat(list.filter(function(r){ return !W3.resourcesById[r.id]; }));
+    var rows = w3SortResources(Array.isArray(list) ? list : []);
+    if(rows.length){
+      W3.resources = (W3.resources||[]).concat(rows.filter(function(r){ return !W3.resourcesById[r.id]; }));
       w3IndexResources();
-      return list[0];
     }
-    return null;
+    return rows;
+  });
+}
+function w3ResourceFor(vendorId, type){
+  /* Food-extra F-17: deterministic FIRST active resource (createdAt,
+     id) — the same one cached or from the API; the old code took the
+     last in memory but list[0] from the API. */
+  var cached = w3SortResources((W3.resources||[]).filter(function(r){ return r.vendorId===vendorId && r.type===type && r.isActive!==false; }));
+  if(cached.length) return Promise.resolve(cached[0]);
+  return w3ResourcesFor(vendorId, type).then(function(rows){
+    var act = rows.filter(function(r){ return r.isActive!==false; });
+    return act.length ? act[0] : null;
   });
 }
 function w3OrderItemsText(o){
@@ -34714,7 +34923,7 @@ function w3MirrorBooking(b){
   if(r.type==='table'){
     var tb = {id:'srvt-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-      date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
+      date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:(b.guests!=null ? b.guests : '—'), deposit:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
       paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       /* R35 fix (D-77) — the server stores the terminal state as
          'completed'; a table booking completed by the vendor reads
@@ -36068,7 +36277,7 @@ function w3SubmitCheckout(){
            server-side, swappable by the exchange flow), not only in
            the free-text notes. */
         return {productId:g.p.id, quantity:g.c.qty, size: g.c.size || undefined,
-          extras: (g.c.extras && g.c.extras.length) ? dnExtraCodes(g.c.extras) : undefined,
+          extras: (g.c.extras && g.c.extras.length) ? dnExtraCodes(g.c.extras, g.p.id) : undefined,
           extrasTotal: (g.c.extras && g.c.extras.length) ? (g.c.extrasTotal||0) : undefined};
       });
       var notesParts = [];
@@ -37069,7 +37278,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
         var _whF = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(av.vendorWorkingHours.from) : null;
         var _whT = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(av.vendorWorkingHours.to) : null;
         var _stM = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(startTime) : null;
-        if(_whF != null && _whT != null && _stM != null && (_stM < _whF || _stM >= _whT)){
+        if(_whF != null && _whT != null && _stM != null && !((_whF < _whT) ? (_stM >= _whF && _stM < _whT) : (_stM >= _whF || _stM < _whT))){
           toast('الوقت ده خارج ساعات عمل المحل — اختر وقتًا ضمن ساعات العمل.', true);
           if(onDone) onDone();
           return;
@@ -37184,6 +37393,7 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
   var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
   var _body = {resourceId:resourceId, date:date, startTime:startTime, hoursCount:hoursCount, paymentMethod:method};
   if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
+  if(mirrorKind==='table' && window.__w3tableGuests!=null) _body.guests = window.__w3tableGuests;
   dnCreatePost('/bookings', _body).then(function(b){
     var mirror = w3MirrorBooking(b);
     if(mirror){
@@ -37257,8 +37467,8 @@ confirmTableBooking = function(bizId, date, time, guests){
   if(guardCustomerAction('حجز الطاولة')) return;
   var b = bizOf(bizId); if(!b) return;
   var startTime = String(time).padStart(2,'0')+':00';
-  w3BookResource(b, 'table', date, startTime, 1, 'table', null);
   window.__w3tableGuests = guests;
+  w3BookResource(b, 'table', date, startTime, 1, 'table', null, window.__w3tableResourceId ? {resourceId: window.__w3tableResourceId} : null);
 };
 var __w3orig_confirmMedAppt = confirmMedAppt;
 confirmMedAppt = function(docId){
@@ -49147,6 +49357,7 @@ if(__w7orig_w3SubmitBooking){
     var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
     var _body = {resourceId: resourceId, date: date, startTime: startTime, hoursCount: hoursCount, paymentMethod: method};
     if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
+  if(mirrorKind==='table' && window.__w3tableGuests!=null) _body.guests = window.__w3tableGuests;
     dnCreatePost('/bookings', _body).then(function(b){
       /* N4: إبطال خانات التوافر لهذا المورد وهذا التاريخ بس بعد نجاح إنشاء
          الحجز — مخزن الأسعار الدائم (W3.priceCache) لا يُمس */
@@ -50560,6 +50771,12 @@ if(__w9orig_renderBizPage){
         var _dep = null;
         for(var _i=0; _i<_tb.length; _i++){ if(_tb[_i] && _tb[_i].biz === (typeof view!=='undefined' && view ? view.biz : null) && _tb[_i].deposit != null){ _dep = _tb[_i].deposit; break; } }
         h = h.replace(/احجز طاولة — عربون [^<]+/, 'احجز طاولة — عربون ' + (_dep != null ? egp(_dep) : '…'));
+        /* Food-extra F-05: no active table resource known for this
+           restaurant -> no dead-end booking button. */
+        var _hasTable = _tb.some(function(x){ return x && x.biz === (typeof view!=='undefined' && view ? view.biz : null); });
+        if(_tb.length && !_hasTable){
+          h = h.replace(/<button class="btn btn-gold" onclick="openTableBooking\('[^']*'\)">[\s\S]*?<\/button>/, '<button class="btn btn-gold" disabled title="المطعم لسه ما فعّلش حجز الطاولات">حجز الطاولات غير مفعّل عند المطعم ده</button>');
+        }
       }catch(e){}
     }catch(e){}
     return h;
@@ -65145,7 +65362,7 @@ var DICT = {
 'ماينفعش تنقل الطلب لـ«مع مسؤول التوصيل» قبل ما مسؤول توصيل فعلي يقبل المهمة — المهمة الآن في مجمّع فريق التوصيل، أو اختر مسؤول توصيل متاح من القائمة وانتظر قبوله أونلاين.':'You cannot move the order to «With delivery person» before an actual delivery person accepts the task — the task is now in the delivery team pool, or choose an available delivery person from the list and wait for them to accept online.',
 'يجب أن يبقى الموقع (GPS) شغّالًا معك طوال فترة عملك، عشان لما ييجي طلب أونلاين يبان عند صاحب النشاط مين أقرب واحد ليه — وستؤكد هذا التنبيه بنفسك عند إكمال بيانات التوصيل.':'Location (GPS) must stay on throughout your work, so that when an online order comes in, the business owner can see who is closest to them — and you will confirm this notice yourself when completing your delivery details.',
 'مجمّع مهام موحّد من كل الأقسام (مطاعم، صيدليات، متاجر، سوبر ماركت): المهام غير المسندة تظهر لكل المتاحين، وأول من يقبل يأخذها — ولا تقدر تقبل مهمة جديدة أثناء مهمة نشطة.':'A unified task pool from all sections (restaurants, pharmacies, shops, supermarkets): unassigned tasks appear to everyone available, and the first to accept takes it — you cannot accept a new task during an active task.',
-'أي تعديل هنا يظهر على طول في واجهات المستخدم: قيمة عربون حجز الطاولات في شاشة حجز المطاعم. أما رسوم التوصيل لكل منطقة فتُدار من تبويب «التوصيل ومسؤولو التوصيل والمناطق».':'Any edit here appears immediately in the user interfaces: the table-booking deposit value on the restaurant booking screen. As for delivery fees per area, they are managed from the «Delivery, couriers & areas» tab.',
+'أي تعديل هنا يظهر على طول في واجهات المستخدم: قيمة عربون الطاولة افتراضية للطاولات الجديدة بس (كل مطعم يحدد عربون طاولاته من تبويب «طاولاتي»). أما رسوم التوصيل لكل منطقة فتُدار من تبويب «التوصيل ومسؤولو التوصيل والمناطق».':'Any edit here appears immediately in the user interfaces: the table-booking deposit value on the restaurant booking screen. As for delivery fees per area, they are managed from the «Delivery, couriers & areas» tab.',
 'كل إعلان جديد يمر بمراجعة الإدارة قبل النشر لحماية المستخدمين من الإعلانات الوهمية. تابع حالة إعلانك (قيد المراجعة / منشور / مرفوض مع السبب) من صفحة القسم أو «إعلاناتي».':'Every new ad goes through administration review before publishing to protect users from fake ads. Track your ad status (under review / published / rejected with the reason) from the section page or «My ads».',
 'العميل بيحجز العربية ليوم كامل ويدفع بطرق الدفع بتاعتك (من تبويب «بيانات الدفع الخاصة بي») — كامل أو جزئي حسب سياسة نشاطك، وبإيصال S4. سعر اليوم ومواعيد الاستلام أدناه.':'The customer books the car for a full day and pays using your payment methods (from the «My payment details» tab) — in full or in part according to your business policy, with an S4 receipt. The daily price and pickup times are below.',
 'إنشاء الكوبونات وتعديلها بيد مالك المنصة بس. هنا تشوف الكوبونات المفعّلة دلوقتي اللي تسري على نشاطك أو على المنصة كلها، والخصم بيتحسب ويتأكد على الخادم عند إتمام الطلب.':'Creating and editing coupons is for the platform owner only. Here you see the currently active coupons that apply to your business or the whole platform, and the discount is calculated and verified on the server at checkout.',

@@ -182,10 +182,20 @@ export function vendorClosedStatus(
     reopensAt: null,
     messageAr: null,
   };
-  const { date, weekday, minutes } = cairoParts(now);
+  const { date, minutes } = cairoParts(now);
   const wh = v.workingHours ?? null;
   const openMin = wh ? hhmmToMinutes(wh.from) : null;
   const closeMin = wh ? hhmmToMinutes(wh.to) : null;
+  // Food-extra F-16: small hours inside an overnight window belong
+  // to yesterday's working day / vacation range.
+  const effDate =
+    openMin !== null &&
+    closeMin !== null &&
+    openMin > closeMin &&
+    minutes < closeMin
+      ? addDays(date, -1)
+      : date;
+  const weekday = new Date(`${effDate}T12:00:00Z`).getUTCDay();
 
   const closed = (
     reason: VendorClosedReason,
@@ -204,7 +214,7 @@ export function vendorClosedStatus(
   };
 
   // 1 — إجازة (نطاق شامل الطرفين).
-  if (isOnVacation(v, date)) {
+  if (isOnVacation(v, effDate)) {
     const reason = v.closedReason?.trim() ? ` (${v.closedReason.trim()})` : '';
     const reopen = nextOpenAt(v, addDays(v.closedUntil!, 1));
     // formatCairoAr بيبدأ بـ «يوم …» — هنا بناخد نص التاريخ بس.
@@ -223,6 +233,18 @@ export function vendorClosedStatus(
   }
   // 3 — برّه ساعات العمل.
   if (wh && openMin !== null && closeMin !== null) {
+    // Food-extra F-16: overnight window (from > to, e.g. 12:00-01:00):
+    // open from `from` through midnight until `to`. The small-hours
+    // part belongs to YESTERDAY's working day/vacation, already
+    // checked above against today — recheck yesterday for it.
+    if (openMin > closeMin) {
+      if (minutes >= openMin || minutes < closeMin) return open;
+      return closed(
+        'outside_hours',
+        cairoDateTime(date, wh.from),
+        ` — يفتح اليوم الساعة ${wh.from}`,
+      );
+    }
     if (minutes < openMin) {
       return closed(
         'outside_hours',
@@ -295,9 +317,12 @@ export function validateVendorClosedInput(b: {
         throw new Error('ساعات العمل يجب أن تكون {from: "HH:MM", to: "HH:MM"}');
       const from = typeof wh.from === 'string' ? wh.from.trim() : '';
       const to = typeof wh.to === 'string' ? wh.to.trim() : '';
-      if (!HHMM_RE.test(from) || !HHMM_RE.test(to) || !(from < to)) {
+      // Food-extra F-16: overnight hours are real (cafe 12:00-01:00):
+      // from > to means "closes after midnight", only from == to is
+      // meaningless.
+      if (!HHMM_RE.test(from) || !HHMM_RE.test(to) || from === to) {
         throw new Error(
-          'ساعات العمل يجب أن تكون بصيغة HH:MM وأن تكون ساعة البدء قبل ساعة الإغلاق',
+          'ساعات العمل يجب أن تكون بصيغة HH:MM وساعة البدء مختلفة عن ساعة الإغلاق (الإغلاق بعد منتصف الليل مسموح، مثال: من 12:00 إلى 01:00)',
         );
       }
       out.workingHours = { from, to };
@@ -420,26 +445,29 @@ export function vendorSlotAvailable(
     return { ok: false, reasonAr: 'وقت البداية غير صحيح — لازم HH:MM' };
   const end =
     endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
-  const day = vendorClosedOnDate(v, dateStr);
+  const sMin0 = hhmmToMinutes(startTime);
+  // Food-extra F-08: UNWRAPPED duration — 23:00 + 2h ends 01:00 and
+  // the old wrapped compare (60 > close) let it slip past closing.
+  let durationMin = hhmmToMinutes(end) - sMin0;
+  if (durationMin <= 0) durationMin += 1440;
+  const wh0 = v.workingHours ?? null;
+  // Food-extra F-16: a small-hours start inside an overnight window
+  // belongs to the previous working day.
+  const overnight = !!wh0 && hhmmToMinutes(wh0.from) > hhmmToMinutes(wh0.to);
+  const effectiveDate =
+    overnight && sMin0 < hhmmToMinutes(wh0.to) ? addDays(dateStr, -1) : dateStr;
+  const day = vendorClosedOnDate(v, effectiveDate);
   if (day.closed) return { ok: false, reasonAr: day.reasonAr };
-  const sMin = hhmmToMinutes(startTime);
-  // Unwrap a past-midnight end (22:00+3h ends "01:00" = 1500, not 60):
-  // the wrapped comparison used to pass a 23:00 close (adv-extra P1-6).
+  const sMin = sMin0;
   let eMin = hhmmToMinutes(end);
   if (eMin <= sMin) eMin += 1440;
   if (eMin > 1440) {
-    // The tail lands on the next day: that day must not be a
-    // vacation / non-working day either.
-    const next = vendorClosedOnDate(v, addDays(dateStr, 1));
+    const next = vendorClosedOnDate(v, addDays(effectiveDate, 1));
     if (next.closed) return { ok: false, reasonAr: next.reasonAr };
   }
-  const wh = v.workingHours ?? null;
+  const wh = wh0;
   if (wh) {
-    const fromMin = hhmmToMinutes(wh.from);
-    let toMin = hhmmToMinutes(wh.to);
-    // Overnight hours (18:00–02:00): close is next-day.
-    if (toMin <= fromMin) toMin += 1440;
-    if (sMin < fromMin || eMin > toMin) {
+    if (!slotWithinWorkingHours(wh, sMin0, durationMin)) {
       return {
         ok: false,
         reasonAr: `خارج مواعيد عمل المحل (${wh.from}–${wh.to})`,
@@ -449,9 +477,26 @@ export function vendorSlotAvailable(
   return { ok: true, reasonAr: null };
 }
 
-/** نهاية HH:MM زائد دقائق (لفّة بعد منتصف الليل مسموحة هنا لأن
- *  المقارنة فوق رقمية على نفس اليوم — موعد يعبر منتصف الليل بيترفض
- *  أصلًا في مسارات الحجز قبل الوصول هنا). */
+/** Food-extra F-08/F-16: is [startMin, startMin+durationMin) inside
+ *  the working window? Overnight windows (from > to) wrap past
+ *  midnight; the slot end is compared UNWRAPPED, so 23:00+2h against
+ *  a 23:59 close is refused instead of wrapping to 01:00 and passing. */
+export function slotWithinWorkingHours(
+  wh: { from: string; to: string },
+  startMin: number,
+  durationMin: number,
+): boolean {
+  if (!HHMM_RE.test(wh.from) || !HHMM_RE.test(wh.to)) return false;
+  const fromMin = hhmmToMinutes(wh.from);
+  const toMin = hhmmToMinutes(wh.to);
+  if (fromMin === toMin) return false;
+  const windowLen = toMin > fromMin ? toMin - fromMin : toMin + 1440 - fromMin;
+  const offset = (startMin - fromMin + 1440) % 1440;
+  return offset + durationMin <= windowLen;
+}
+
+/** نهاية HH:MM زائد دقائق (اللفّة هنا للعرض/الحساب بس — المقارنات
+ *  في vendorSlotAvailable رقمية غير ملفوفة). */
 function addMinutes(t: string, mins: number): string {
   const total = hhmmToMinutes(t) + mins;
   const hh = Math.floor(total / 60) % 24;
