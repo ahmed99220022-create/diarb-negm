@@ -832,7 +832,7 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     expect(left.length).toBe(1); // k2 survived
   });
 
-  it('P1-7 same intent edited offline replaces the pending entry', async () => {
+  it('O1 same intent edited offline keeps BOTH entries (first may have landed)', async () => {
     const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
     await ctx.dnOfflineQueueEnqueue('/orders', {
       idempotencyKey: 'k1',
@@ -844,10 +844,10 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
       vendorId: 'v1',
       items: [{ productId: 'p1', quantity: 3 }],
     } as never);
-    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    expect(ctx.dnOfflineQueuePending().length).toBe(2);
     await ctx.dnOfflineQueueSync(true);
-    expect(ctx.__calls.length).toBe(1);
-    expect(ctx.__calls[0].body.idempotencyKey).toBe('k2');
+    expect(ctx.__calls.length).toBe(2);
+    expect(ctx.__calls.map((c: { body: { idempotencyKey: string } }) => c.body.idempotencyKey)).toEqual(['k1', 'k2']);
   });
 
   it('P1-7 entry older than 24h is held until re-confirmed', async () => {

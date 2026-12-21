@@ -503,7 +503,7 @@ export class RecurringService {
     };
     try {
       // (1) إنهاء المسودات المعلقة التي انتهت مهلتها (12 ساعة).
-      const pending = await this.drafts.find({ where: { status: 'pending' } });
+      const pending = await this.drafts.find({ where: { status: 'pending' }, order: { expiresAt: 'ASC' }, take: 500 });
       for (const d of pending) {
         if (isDraftExpired(d.expiresAt, now)) {
           // Gap ops F: claim pending -> expired atomically. The
@@ -528,6 +528,7 @@ export class RecurringService {
         .where('s.status = :st', { st: 'active' })
         .andWhere('s.nextRunAt <= :now', { now })
         .orderBy('s.nextRunAt', 'ASC')
+        .take(500)
         .getMany();
       for (const sub of due) {
         try {
@@ -677,6 +678,12 @@ export class RecurringService {
     // draft-save failure after the claim skips this week — the
     // same advance-on-skip rule every other path here follows.)
     const scheduledFor = sub.nextRunAt;
+    // C3: a draft already generated for this exact scheduled run
+    // (crash/retry) must not duplicate.
+    const sameRun = await this.drafts.findOne({
+      where: { recurringOrderId: sub.id, scheduledFor },
+    }).catch(() => null);
+    if (sameRun) { await advance(); return; }
     if (!(await advance({ lastDraftAt: now }))) return;
     sub.lastDraftAt = now;
     const draft = await this.drafts.save(

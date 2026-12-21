@@ -607,7 +607,45 @@ export async function healCategories(
   return { healed: created.length > 0, created };
 }
 
+export const SEED_COMPLETED_KEY = 'seed_completed_v1';
+/** Coverage-seed S4: seed is atomic (one transaction — a failure
+ *  rolls every row back, so a retry on empty users resumes cleanly)
+ *  and completion is marked; a non-empty DB without the marker is
+ *  reported as partial/foreign explicitly, never silently treated
+ *  as seeded. Everything seed creates is flagged isDemo (owner
+ *  account excepted: it is the real platform owner). */
 export async function seed(ds: DataSource) {
+  const cfg = ds.getRepository(AppConfig);
+  const marker = await cfg.findOne({ where: { key: SEED_COMPLETED_KEY } }).catch(() => null);
+  const userCount = await ds.getRepository(User).count();
+  if (userCount > 0) {
+    return { seeded: false, reason: marker ? 'users already exist (seed completed)' : 'users already exist without seed-completion marker (partial or foreign data — not re-seeding)' };
+  }
+  const demoTables = ['vendors','products','bookable_resources','orders','bookings','news_items','ad_campaigns','jobs'] as const;
+  const beforeIds = new Map<string, string[]>();
+  for (const t of demoTables) {
+    const rows = await ds.query<{ id: string }[]>(`SELECT id FROM "${t}"`).catch(() => []);
+    beforeIds.set(t, rows.map((r) => r.id));
+  }
+  return ds.transaction(async (tx) => {
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtext('dn-seed'))`);
+    const result = await seedInner(tx as unknown as DataSource);
+    if ((result as { seeded?: boolean }).seeded) {
+      // Flag ONLY rows this seed created (snapshot diff); any
+      // pre-existing row keeps isDemo=false. Platform-owner user
+      // stays unflagged (real account).
+      for (const t of demoTables) {
+        const before = beforeIds.get(t) ?? [];
+        if (before.length) await tx.query(`UPDATE "${t}" SET "isDemo" = true WHERE id <> ALL($1::uuid[])`, [before]);
+        else await tx.query(`UPDATE "${t}" SET "isDemo" = true`);
+      }
+      await tx.query(`UPDATE users SET "isDemo" = true WHERE email IS DISTINCT FROM 'ahmed99220022@gmail.com'`);
+      await tx.getRepository(AppConfig).save(tx.getRepository(AppConfig).create({ key: SEED_COMPLETED_KEY, value: { at: new Date().toISOString() }, description: 'Seed completion marker (coverage-seed S4)' }));
+    }
+    return result;
+  });
+}
+async function seedInner(ds: DataSource) {
   const users = ds.getRepository(User);
   if (await users.count())
     return { seeded: false, reason: 'users already exist' };
@@ -659,6 +697,9 @@ export async function seed(ds: DataSource) {
       owner: crypto.randomBytes(12).toString('base64url'),
       default: crypto.randomBytes(12).toString('base64url'),
     };
+  }
+  if ((ownerPassword && ownerPassword.length < 12) || (defaultPassword && defaultPassword.length < 12)) {
+    throw new Error('Seed passwords must be at least 12 characters (OWNER_PASSWORD / SEED_DEFAULT_PASSWORD)');
   }
   const ownerPw = ownerPassword ?? generatedPasswords!.owner;
   const seedPw = defaultPassword ?? generatedPasswords!.default;
@@ -2560,7 +2601,13 @@ export async function seed(ds: DataSource) {
     // dev, env vars unset) — main.ts logs [seed] once at boot, so the
     // generated passwords are visible in the boot log and nowhere else.
     // Never present when the env vars are set (never log a secret).
-    ...(generatedPasswords ? { generatedPasswords } : {}),
+    // Coverage-seed S3: generated passwords are NEVER returned/logged
+    // by default; explicit local opt-in only.
+    ...(generatedPasswords
+      ? process.env.SEED_LOG_GENERATED_PASSWORDS === 'true' && isLocalDevEnv()
+        ? { generatedPasswords }
+        : { generatedPasswordsRedacted: true }
+      : {}),
   };
 }
 
@@ -2588,7 +2635,17 @@ export async function applyOwnerPassword(ds: DataSource) {
   // stays set, it remains the source of truth at boot, so an in-app
   // change is overridden on next boot; remove/rotate the env var
   // after using it. A short env password is refused in production.
+  // Coverage-seed S3: remember the fingerprint of the env value we
+  // last applied. Same env value = no-op even if the owner changed
+  // the password in-app (that change must survive restarts); only a
+  // CHANGED env value is a rotation.
+  const cfg = ds.getRepository(AppConfig);
+  const fp = crypto.createHash('sha256').update(pw).digest('hex');
+  const fpRow = await cfg.findOne({ where: { key: 'owner_password_env_fingerprint' } }).catch(() => null);
+  const storedFp = (fpRow?.value as { fp?: string } | null)?.fp;
+  if (storedFp === fp) return { applied: false, reason: 'OWNER_PASSWORD env unchanged since last apply (in-app change preserved)' };
   if (await bcrypt.compare(pw, owner.passwordHash)) {
+    await cfg.save(cfg.create({ ...(fpRow ? { id: fpRow.id } : {}), key: 'owner_password_env_fingerprint', value: { fp }, description: 'Last applied OWNER_PASSWORD fingerprint (hash only)' }));
     return { applied: false, reason: 'OWNER_PASSWORD unchanged' };
   }
   if (isProductionLike() && pw.length < 12) {
@@ -2601,6 +2658,7 @@ export async function applyOwnerPassword(ds: DataSource) {
   owner.mustChangePassword = false;
   owner.tokenVersion = (owner.tokenVersion ?? 0) + 1;
   await users.save(owner);
+  await cfg.save(cfg.create({ ...(fpRow ? { id: fpRow.id } : {}), key: 'owner_password_env_fingerprint', value: { fp }, description: 'Last applied OWNER_PASSWORD fingerprint (hash only)' }));
   return { applied: true, ownerId: owner.id };
 }
 

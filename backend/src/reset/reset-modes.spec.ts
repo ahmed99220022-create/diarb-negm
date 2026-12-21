@@ -8,7 +8,7 @@ const ADMIN = {
   id: 'u-admin',
   role: 'admin',
   phone: '01000000000',
-  email: null,
+  email: 'ahmed99220022@gmail.com', // platform owner (R5: factory spares owner alone)
   fullName: 'المالك',
 };
 const COURIER = {

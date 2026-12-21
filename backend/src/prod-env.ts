@@ -412,6 +412,13 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // naming the variable. SCHEDULER_ENABLED=false itself stays legal
   // (API-only replica) — /health reports scheduler state and the
   // backup watchdog alerts if no replica runs it.
+  // Coverage-seed S1: demo seed must never run in production — a
+  // fresh/restored empty production DB would receive approved demo
+  // vendors with payment destinations. SEED=true refuses boot.
+  const seedParsed = parseOpsBool(env.SEED);
+  if (seedParsed.state === 'value' && seedParsed.value) {
+    problems.push('SEED=true is forbidden in production (demo seed creates approved demo vendors) — set SEED=false');
+  }
   for (const k of OPS_BOOL_ENV_VARS) {
     if (parseOpsBool(env[k]).state === 'invalid') {
       problems.push(

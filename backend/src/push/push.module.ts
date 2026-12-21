@@ -45,6 +45,7 @@ import {
   Put,
   Logger,
   MessageEvent,
+  Headers,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { assessTranslationQuality, translateArToEn } from '../content-i18n';
@@ -76,6 +77,7 @@ import {
 } from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { effectiveAccountStatus } from '../grant-duration';
+import { isPlatformOwnerIdentity } from '../platform-owner';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 import {
   RealtimeCapacityError,
@@ -634,6 +636,11 @@ export class RealtimeService {
   private droppedTotal = 0;
   private lastSlowLogAt = 0;
   private slowSinceLog = 0;
+  // Coverage-seed E3: per-user replay ring (last 128 signals) so a
+  // reconnect with Last-Event-ID recovers missed signals on this
+  // replica; cross-replica still needs Redis bus (documented).
+  private replaySeq = new Map<string, number>();
+  private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
 
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
     this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
@@ -769,6 +776,7 @@ export class RealtimeService {
         select: {
           id: true,
           status: true,
+          statusExpiresAt: true,
           tokenVersion: true,
           mustChangePassword: true,
           role: true,
@@ -837,7 +845,7 @@ export class RealtimeService {
       // gone / non-active / forced password change => all streams;
       // tokenVersion moved => only streams bound to a stale one;
       // session revoked/expired => only streams bound to that sid.
-      if (!u || u.status !== 'active' || u.mustChangePassword) {
+      if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' || u.mustChangePassword) {
         invalid.set(b.userId, 'all');
         continue;
       }
@@ -885,7 +893,7 @@ export class RealtimeService {
         const osess = ib.impSid ? sessById.get(ib.impSid) : undefined;
         const live =
           !!owner &&
-          owner.status === 'active' &&
+          effectiveAccountStatus(owner.status, owner.statusExpiresAt) === 'active' &&
           owner.role === 'admin' &&
           ib.impTv !== null &&
           (owner.tokenVersion ?? 0) === ib.impTv &&
@@ -1086,7 +1094,7 @@ export class RealtimeService {
     }
   }
 
-  private deliverLocal(userId: string, event: RealtimeEvent): number {
+  private deliverLocal(userId: string, event: RealtimeEvent, seq?: number): number {
     if (
       event.kind === REALTIME_REVOKE_KIND ||
       event.kind === REALTIME_REVOKE_SESSION_KIND
@@ -1094,7 +1102,7 @@ export class RealtimeService {
       return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
-    const msg: MessageEvent = { type: 'dn', data: event };
+    const msg: MessageEvent = { type: 'dn', data: event, ...(seq ? { id: String(seq) } : {}) } as MessageEvent;
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -1108,7 +1116,24 @@ export class RealtimeService {
   }
 
   emit(userId: string, event: RealtimeEvent): number {
-    const n = this.deliverLocal(userId, event);
+    // Coverage-seed E2: signal-only channel carries no record ids —
+    // strip id suffixes from tags (order-<uuid> -> order).
+    const cleanTag = event.tag
+      ? String(event.tag).replace(/[-:][0-9a-f]{8}-[0-9a-f-]{27,}.*$/i, '').replace(/[-:]\d{4,}.*$/, '').slice(0, 64)
+      : null;
+    event = { ...event, tag: cleanTag };
+    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    const seq = (this.replaySeq.get(userId) ?? 0) + 1;
+    this.replaySeq.set(userId, seq);
+    const ring = this.replayRing.get(userId) ?? [];
+    ring.push({ seq, event });
+    while (ring.length > 128) ring.shift();
+    this.replayRing.set(userId, ring);
+    if (this.replayRing.size > 5000) {
+      const first = this.replayRing.keys().next().value as string;
+      this.replayRing.delete(first); this.replaySeq.delete(first);
+    }
+    const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be
     // connected to another replica. Origin echo is dropped in the
     // bus, so local delivery above is never duplicated.
@@ -1262,6 +1287,7 @@ export class RealtimeService {
       expiresAtMs?: number | null;
       sink?: { writableLength?: number } | null;
       admissionClass?: RealtimeAdmissionClass;
+      lastEventId?: number | null;
     } = {},
   ): Observable<MessageEvent> {
     let set = this.streams.get(userId);
@@ -1369,6 +1395,16 @@ export class RealtimeService {
     // Heartbeat goes through the same bounded queue (coalesced as
     // 'ping') so a stalled socket cannot accumulate pings either;
     // the flush timer/grace close bounds it like any signal.
+    // Replay missed signals (E3) before live heartbeat starts.
+    if (opts.lastEventId) {
+      const missed = (this.replayRing.get(userId) ?? []).filter((i) => i.seq > (opts.lastEventId ?? 0));
+      // Defer until the caller subscribes (Subject has no replay).
+      const t = setTimeout(() => {
+        for (const item of missed)
+          this.enqueue(entry, `replay|${item.seq}`, { type: 'dn', data: item.event, id: String(item.seq) } as MessageEvent);
+      }, 0);
+      (t as { unref?: () => void }).unref?.();
+    }
     const heartbeatSub = interval(25000).subscribe(() => {
       this.enqueue(entry, 'ping', { type: 'ping', data: { at: Date.now() } });
     });
@@ -1785,14 +1821,16 @@ export class PushService {
       // Instant SSE signal now; the web-push fan-out rides the
       // queue (retry + concurrency cap). Callers get a queued ack
       // instead of per-endpoint results — only in queue mode.
-      try {
-        this.realtime?.emit(userId, {
-          kind: 'notification',
-          tag: payload.tag ?? null,
-          at: Date.now(),
-        });
-      } catch {
-        /* */
+      if (await this.accountPushAllowed(userId, opts.allowInactive)) {
+        try {
+          this.realtime?.emit(userId, {
+            kind: 'notification',
+            tag: payload.tag ?? null,
+            at: Date.now(),
+          });
+        } catch {
+          /* */
+        }
       }
       const idempotencyKey = payload.tag
         ? `push:${userId}:${payload.tag}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`
@@ -1881,8 +1919,12 @@ export class PushService {
     failed: number;
     results: PushSendResult[];
   }> {
-    // إشارة لحظية للتبويب المفتوح قبل أي فحص VAPID — تشتغل حتى لو
-    // إشعارات الويب مش مهيأة، وبلا أي نص/بيانات حساسة.
+    // Coverage-seed E2: account gate FIRST — a suspended/deleted
+    // account gets no SSE signal either (allowInactive security
+    // alerts still pass). Muted push still gets the in-app signal.
+    if (!(await this.accountPushAllowed(userId, opts.allowInactive))) {
+      return { subscriptions: 0, sent: 0, failed: 0, results: [] };
+    }
     if (!opts.skipRealtime) {
       try {
         this.realtime?.emit(userId, {
@@ -1893,13 +1935,6 @@ export class PushService {
       } catch {
         /* */
       }
-    }
-    // P1-3/P2-8 gate BEFORE VAPID/subscription work: suspended or
-    // deleted accounts and users who muted push get no lock-screen
-    // push (the SSE signal above and the bell row are unaffected).
-    // Account-security alerts pass allowInactive explicitly.
-    if (!(await this.accountPushAllowed(userId, opts.allowInactive))) {
-      return { subscriptions: 0, sent: 0, failed: 0, results: [] };
     }
     if (!opts.allowInactive) {
       const prefs = await this.getPreferences(userId);
@@ -2038,19 +2073,21 @@ export class PushController {
   constructor(
     private push: PushService,
     private realtime: RealtimeService,
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
   /** قناة التحديث اللحظي (SSE) للمستخدم الحالي — إشارات صغيرة بس. */
   @UseGuards(JwtAuthGuard)
   @Sse('events')
-  events(
+  async events(
     @CurrentUser() user: AuthedUser,
     @Res({ passthrough: true })
     res: {
       setHeader?: (k: string, v: string) => void;
       writableLength?: number;
     },
-  ): Observable<MessageEvent> {
+    @Headers('last-event-id') lastEventId?: string,
+  ): Promise<Observable<MessageEvent>> {
     // Bind the stream to the tokenVersion AND auth session (sid)
     // the guard just verified: global revoke moves the version,
     // per-device revoke kills the sid row, suspend flips status —
@@ -2059,14 +2096,12 @@ export class PushController {
     // so a revoked token/session can never resubscribe.
     try {
       return this.realtime.stream(user.id, {
-        admissionClass:
-          user.role === 'admin'
-            ? 'owner'
-            : user.role === 'vendor'
-              ? 'vendor'
-              : user.role === 'courier'
-                ? 'courier'
-                : 'customer',
+        // Coverage-seed E2: admission class from DB row, not JWT
+        // claim — owner quota only for the Platform Owner; a
+        // vendor-scoped employee counts as vendor, other admins
+        // as customer-class (no owner bulkhead ride-along).
+        admissionClass: await this.admissionClassFor(user),
+        lastEventId: Number(lastEventId) || null,
         // Fix E: res is the backpressure sink — its writableLength
         // bounds bytes buffered for a client that stops reading.
         sink: res ?? null,
@@ -2096,6 +2131,19 @@ export class PushController {
       }
       throw e;
     }
+  }
+
+  private async admissionClassFor(user: AuthedUser): Promise<RealtimeAdmissionClass> {
+    try {
+      const db = this.ds ? await this.ds.getRepository(User).findOne({ where: { id: user.id }, select: { id: true, role: true, email: true, scopeVendorId: true } }) : null;
+      if (db) {
+        if (isPlatformOwnerIdentity(db)) return 'owner';
+        if (db.role === 'vendor' || db.scopeVendorId) return 'vendor';
+        if (db.role === 'courier') return 'courier';
+        return 'customer';
+      }
+    } catch { /* fall through to claim-based */ }
+    return user.role === 'vendor' ? 'vendor' : user.role === 'courier' ? 'courier' : 'customer';
   }
 
   /** Public: the frontend needs the public key to subscribe, and the

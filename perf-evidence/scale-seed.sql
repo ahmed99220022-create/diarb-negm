@@ -1,6 +1,15 @@
 -- Representative staging scale (local throwaway only): ~600 approved
 -- vendors cloned from seed rows, 10 products + 20 paid orders each,
 -- 2000 customers. Idempotent-ish: guarded by marker name prefix.
+-- Coverage-seed guard: refuse to run against a database that does
+-- not look like throwaway/test/perf/staging, unless explicitly
+-- opted in for this session: SET app.allow_scale_seed = 'yes';
+DO $$ BEGIN
+  IF current_database() !~* '(test|perf|staging|throwaway|local)'
+     AND COALESCE(current_setting('app.allow_scale_seed', true), '') <> 'yes' THEN
+    RAISE EXCEPTION 'scale-seed refused: database % does not look throwaway; SET app.allow_scale_seed=''yes'' to override', current_database();
+  END IF;
+END $$;
 INSERT INTO vendors ("ownerId","nameAr","categoryId",status,city,area,phone,"commissionPercent","revenueModel","createdAt","updatedAt")
 SELECT v."ownerId", 'نشاط قياس '||g||'-'||v."nameAr", v."categoryId",'approved',v.city,v.area,v.phone,10,'commission',
        now() - (g||' days')::interval, now()

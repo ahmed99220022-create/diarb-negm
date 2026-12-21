@@ -30,6 +30,7 @@ import {
   BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
+import { seedHealEnabled } from '../env-bool';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import {
@@ -236,6 +237,7 @@ export class CouponsService {
    *  now (main.ts); the public list never writes. */
   // بذرة DIARB10 مرة واحدة بس لكل قاعدة (علامة دائمة) — حذفها أو تغيير كودها نهائي وميرجعش لوحده.
   async healCouponsSeed() {
+    if (!seedHealEnabled()) return { seeded:false, reason:'SEED off' };
     const marker = await this.config.findOne({
       where: { key: 'coupons_seed_diarb10_v1' },
     });

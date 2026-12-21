@@ -99,6 +99,15 @@ export const DEMO_PHONE_PREFIX = '015';
 export const DEMO_PHONE_FIRST = 1;
 export const DEMO_PHONE_LAST = 99;
 /** هاتف الديمو رقم n (1–99): 01500000001 … 01500000099. */
+/** Coverage-seed S5/R1: reserved demo phone range check — real
+ *  registration must never enter it, so a phone in range can only
+ *  be a demo-seed row (and even then deletion needs isDemo). */
+export function isDemoPhone(phone?: string | null): boolean {
+  const p=(phone??'').replace(/\D/g,'');
+  const local=p.startsWith('20')&&p.length===12?'0'+p.slice(2):p;
+  if(!/^015000000\d\d$/.test(local)) return false;
+  const n=Number(local.slice(-2)); return n>=DEMO_PHONE_FIRST&&n<=DEMO_PHONE_LAST;
+}
 export function demoPhone(n: number): string {
   return `${DEMO_PHONE_PREFIX}${String(n).padStart(8, '0')}`;
 }

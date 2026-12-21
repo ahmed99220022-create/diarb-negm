@@ -22,6 +22,7 @@ import {
   Inject,
   Res,
 } from '@nestjs/common';
+import { seedHealEnabled } from '../env-bool';
 import { redactLogString } from '../observability';
 import {
   prepareNotification,
@@ -2291,6 +2292,7 @@ export class PeopleService {
         kind: dto.kind,
         periodStart: period?.first ?? null,
       },
+      admin.id,
     );
     if (priorDcp && priorDcp.details?.companyId === companyId) {
       const pid =
@@ -5418,6 +5420,7 @@ export class PeopleService {
    *  (main.ts) and lazily on every subscribers/dues read, next to the
    *  orphan-subscription heal. */
   async cleanTrialUserNames() {
+    if (!seedHealEnabled()) return { renamed: 0, skippedSeedOff: true };
     const dirty = await this.users
       .createQueryBuilder('u')
       .where('u."fullName" LIKE :like', { like: '%تجريبي%' })
@@ -6171,6 +6174,7 @@ export class PeopleService {
     action: string,
     key?: string | null,
     expect?: Record<string, unknown>,
+    actorId?: string | null,
   ) {
     const k = String(key ?? '').trim();
     if (!k) return null;
@@ -6192,6 +6196,16 @@ export class PeopleService {
         if (field === 'periodsCount') {
           return Array.isArray(d.periods) && d.periods.length === Number(want);
         }
+        if (field === 'periods') {
+          // Coverage-seed O3: period IDENTITY, not just count.
+          if (!Array.isArray(d.periods)) return false;
+          const got = [...d.periods].map(String).sort();
+          const exp = [...(want as unknown[])].map(String).sort();
+          return got.length === exp.length && got.every((x, i) => x === exp[i]);
+        }
+        if (field === 'resourceId') {
+          return String(row.resourceId ?? '') === String(want ?? '');
+        }
         if (field === 'monthsCount') {
           // Legacy audits (pre Phase4 money2) carry no monthsCount:
           // absent = cannot disprove same intent, replay as before.
@@ -6203,7 +6217,17 @@ export class PeopleService {
         return scalarString(d[field]) === scalarString(want);
       });
     };
-    return rows.find(matches) ?? null;
+    const scoped = actorId ? rows.filter((r) => r.actorId === actorId) : rows;
+    const found = scoped.find(matches);
+    if (found) return found;
+    // Coverage-seed O3: key exists but content/actor differs — a
+    // reused key for a different intent must 409, never silently
+    // execute a second money op or replay the wrong one.
+    if (rows.length)
+      throw new ConflictException(
+        'نفس مفتاح عدم التكرار بمحتوى مختلف — ابدأ عملية جديدة بمفتاح جديد',
+      );
+    return null;
   }
 
   /** One-time reconstruction of payments made BEFORE the ledger table
@@ -10315,7 +10339,7 @@ export class PeopleService {
         vendorId: s.vendorId,
         method,
         ...(opts.periods?.length
-          ? { periodsCount: new Set(opts.periods).size }
+          ? { periods: [...new Set(opts.periods)] }
           : {}),
         // Phase4 money2: a reused key for a DIFFERENT months/amount
         // intent must not silently replay (OFF-13/14 scope) — the
@@ -10325,6 +10349,7 @@ export class PeopleService {
           : {}),
         ...(opts.amount !== undefined ? { amount: Number(opts.amount) } : {}),
       },
+      admin.id,
     );
     if (priorCash && priorCash.details?.vendorId === s.vendorId) {
       return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
@@ -10856,7 +10881,10 @@ export class PeopleService {
       {
         vendorId: s.vendorId,
         method,
+        resourceId: s.id,
+        receiptNumber: dto?.receiptNumber ?? null,
       },
+      admin.id,
     );
     if (priorRec && priorRec.details?.vendorId === s.vendorId) return s;
     // Money-adversarial-3 P2-3 / adv4 P2-4: the idempotency key
@@ -11003,6 +11031,7 @@ export class PeopleService {
         amount,
         method,
       },
+      admin.id,
     );
     if (priorComm && priorComm.details?.vendorId === vendorId) {
       return {
@@ -14942,9 +14971,23 @@ export class PeopleService {
    *  vendor with his ledger summary + latest raw subscription row
    *  (the summary alone carries no graceUntil). */
   async schedulerSnapshot() {
-    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
-    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
-    const subs = await this.subs.find({ order: { createdAt: 'ASC' } });
+    // C1: chunked vendor/summary loading (500 at a time) instead of
+    // one unbounded load of every vendor + subscription.
+    const vendors: Vendor[] = [];
+    for (let skip = 0; ; skip += 500) {
+      const page = await this.vendors.find({ order: { createdAt: 'ASC' }, take: 500, skip });
+      vendors.push(...page);
+      if (page.length < 500) break;
+    }
+    const rows: Awaited<ReturnType<typeof this.subscriptionSummariesBatch>> = [];
+    for (let i = 0; i < vendors.length; i += 500)
+      rows.push(...(await this.subscriptionSummariesBatch(vendors.slice(i, i + 500), null, null)));
+    const subs: Subscription[] = [];
+    for (let skip = 0; ; skip += 500) {
+      const page = await this.subs.find({ order: { createdAt: 'ASC' }, take: 500, skip });
+      subs.push(...page);
+      if (page.length < 500) break;
+    }
     const latestSub = new Map<string, Subscription>();
     for (const s of subs) latestSub.set(s.vendorId, s);
     return vendors.map((v, i) => ({

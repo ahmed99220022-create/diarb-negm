@@ -104,3 +104,9 @@ export function opsBool(
   }
   return parsed.state === 'value' ? parsed.value : fallback;
 }
+
+/** Coverage-seed S1/S2: demo seed + boot heals run ONLY on explicit
+ *  SEED=true (default off; production boot refuses SEED=true). */
+export function seedHealEnabled(env: Record<string,string|undefined> = process.env): boolean {
+  try { return opsBool(env, 'SEED', false); } catch { return false; }
+}

@@ -21,6 +21,7 @@ import {
   BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
+import { seedHealEnabled } from '../env-bool';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -516,6 +517,7 @@ export class JobsService {
    *  Vendor lookup is by nameAr (live ids are UUIDs, not biz ids). */
   // بذرة الإصلاح: تأكد من وجود وظائف تجريبية دون تكرارها إن وُجدت.
   async healJobsSeed() {
+    if (!seedHealEnabled()) return { seeded:false, reason:'SEED off' };
     // Classifieds-extra P2-5: قفل استشاري يمنع زرعًا مزدوجًا من
     // أول طلبين متزامنين على جدول فارغ، وإعادة عدّ داخل القفل.
     if (typeof this.ds?.transaction === 'function') {

@@ -5190,13 +5190,21 @@ export class OpsService {
         where: { idempotencyKey: dto.idempotencyKey },
       });
       if (prior) {
-        if (
-          prior.createdById &&
-          prior.createdById !== user.id &&
-          user.role !== 'admin'
-        )
+        // Coverage-seed O3: actor-scoped (admin included) + content
+        // fingerprint — same key with different content is a 409,
+        // never a silent return of someone else's/different ad.
+        if (prior.createdById && prior.createdById !== user.id)
           throw new ForbiddenException(
             'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+          );
+        const sameContent =
+          (prior.titleAr ?? null) === (dto.titleAr ?? null) &&
+          (dto.vendorId === undefined || (prior.vendorId ?? null) === dto.vendorId) &&
+          (dto.price === undefined || Number(prior.price) === Number(dto.price)) &&
+          (dto.itemPrice === undefined || Number(prior.itemPrice ?? 0) === Number(dto.itemPrice));
+        if (!sameContent)
+          throw new ConflictException(
+            'نفس مفتاح عدم التكرار بمحتوى إعلان مختلف — ابدأ عملية جديدة',
           );
         return prior;
       }
