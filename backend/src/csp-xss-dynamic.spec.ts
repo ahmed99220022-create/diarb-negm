@@ -105,17 +105,15 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     // stamp-version.sh strips them from the published meta (pinned
     // in ui-adv6-fix-20261221.spec.ts). No https:/wss: wide opening:
     // every fetch/XHR in the file goes to the API origin, same-origin
-    // version.json, or the pinned jsDelivr OCR packages.
+    // version.json (OCR is self-hosted same-origin since
+    // capacity-debt; no jsDelivr fetch remains).
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
     const headerPolicy = (headerLine as string)
       .split('Content-Security-Policy:')[1]
       .trim();
-    const pinned = [
-      "'self'",
-      'https://diarb-negm-production.up.railway.app',
-    ];
+    const pinned = ["'self'", 'https://diarb-negm-production.up.railway.app'];
     // Mirror (production): exactly the pinned set — no https:/wss:
     // wildcard, no loopback.
     expect(directives(headerPolicy).get('connect-src')).toEqual(pinned);

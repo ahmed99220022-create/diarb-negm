@@ -174,9 +174,9 @@ describe('migration chain completeness', () => {
     // (2026-12-21), rls-deny-all-tables.sql too (convergent sweep):
     // the only two duplicates.
     expect(runAll.filter((f) => f === 'platform-backup.sql')).toHaveLength(2);
-    expect(
-      runAll.filter((f) => f === 'rls-deny-all-tables.sql'),
-    ).toHaveLength(2);
+    expect(runAll.filter((f) => f === 'rls-deny-all-tables.sql')).toHaveLength(
+      2,
+    );
     const runAllUnique = [...new Set(runAll)];
     expect([...runAllUnique].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAllUnique);

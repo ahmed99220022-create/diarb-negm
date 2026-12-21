@@ -98,9 +98,18 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
  *  (preserved). A backup that DOES carry the table replaces it
  *  like normal app data — booking_waitlist is deliberately not
  *  in RESTORE_PRESERVE_TABLES/EXCLUDED_TABLES (sec-backup adv6:
- *  normal app data in backups). */
+ *  normal app data in backups).
+ *  Semantic-stage3 P1-2 (2026-12-21): job_application_attempts
+ *  (classifieds-admin adv5 attempt ledger, pruned after 48h) is
+ *  the same shape — a backup predating it must not be rejected,
+ *  and preserving the CURRENT rows keeps the 20/day attempt cap
+ *  from being reset by restoring an older backup. No FKs, so
+ *  preserved rows cannot block the restore; rows naming users/
+ *  jobs absent from the restored state are inert (cap counting
+ *  only) and age out within 48h. */
 export const RESTORE_OPTIONAL_TABLES: readonly string[] = [
   'booking_waitlist',
+  'job_application_attempts',
 ];
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'auth_sessions',
@@ -1585,6 +1594,12 @@ export class OwnerRestoreService {
               'النسخة دي أقدم من جدول قائمة الانتظار (booking_waitlist) فمش موجود فيها — صفوف قائمة الانتظار الحالية هتفضل زي ما هي ومش هتتمسح بالاستعادة دي.',
             ]
           : []),
+        ...(!replace.some((t) => t.name === 'job_application_attempts') &&
+        current.has('job_application_attempts')
+          ? [
+              'النسخة دي أقدم من جدول سجل محاولات التقديم على الوظائف (job_application_attempts) فمش موجود فيها — سجل المحاولات الحالي هيفضل زي ما هو ومش هيتمسح بالاستعادة دي، عشان حد التقديم اليومي ما يتصفرش.',
+            ]
+          : []),
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
@@ -1622,6 +1637,12 @@ export class OwnerRestoreService {
         current.has('booking_waitlist')
           ? [
               'This backup predates the booking waitlist table, so it does not carry it — current booking_waitlist rows are preserved untouched by this restore.',
+            ]
+          : []),
+        ...(!replace.some((t) => t.name === 'job_application_attempts') &&
+        current.has('job_application_attempts')
+          ? [
+              'This backup predates the job application attempt ledger, so it does not carry it — current job_application_attempts rows are preserved untouched by this restore, so the daily application cap is not reset.',
             ]
           : []),
         'The audit log and the backups themselves are never wiped.',

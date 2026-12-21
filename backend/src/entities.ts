@@ -5341,13 +5341,32 @@ export class ContentTranslation {
 @Entity('booking_waitlist')
 @Index(['vendorId', 'date', 'status'])
 @Index(['userId', 'status'])
-// adv6-sec P2-3 belt: one waiting row per user+vendor+slot.
-// Partial (status='waiting') — created by the sec-backup-adv6
-// migration; declared here so synchronize-built DBs match.
-@Index('UQ_booking_waitlist_waiting_slot', ['userId', 'vendorId', 'date', 'startTime'], {
-  unique: true,
-  where: `"status" = 'waiting'`,
-})
+// adv6-sec P2-3 belt, widened by semantic-stage3 P1-1
+// (2026-12-21): one waiting row per user+vendor+slot+resource+
+// product+duration — the SAME duplicate definition joinBooking-
+// Waitlist uses (ADV6 P2-22), so waiting on two doctors of one
+// clinic at the same hour stays legal. Partial
+// (status='waiting'); the sec-backup-adv6 migration creates it
+// NULLS NOT DISTINCT (TypeORM cannot express that, so a
+// synchronize-built index lets NULL-resource twins through and
+// the per-user advisory lock + dup check carry those); declared
+// here so synchronize-built DBs match on columns/unique/where.
+@Index(
+  'UQ_booking_waitlist_waiting_slot',
+  [
+    'userId',
+    'vendorId',
+    'date',
+    'startTime',
+    'resourceId',
+    'productId',
+    'durationMinutes',
+  ],
+  {
+    unique: true,
+    where: `"status" = 'waiting'`,
+  },
+)
 export class BookingWaitlist {
   @PrimaryGeneratedColumn('uuid') id!: string;
   // adv6-backup P2-10: explicit length 255 everywhere so the
