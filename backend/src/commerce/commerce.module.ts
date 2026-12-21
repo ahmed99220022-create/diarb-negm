@@ -20804,9 +20804,6 @@ export class CommerceService {
     }
     // adv5 P2-13: booked slots were public for ANY vendor (suspended/
     // pending/frozen/government/news/disabled section) and any date.
-    const cat = v.categoryId
-      ? await this.categories.findOne({ where: { id: v.categoryId } })
-      : null;
     if (
       v.status !== 'approved' ||
       isActivityFrozen(v) ||
