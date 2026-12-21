@@ -6107,10 +6107,17 @@ try{
         var added = records[i].addedNodes || [];
         for(var j = 0; j < added.length; j++){
           var n = added[j];
-          if(n && n.nodeType === 1 && ((n.matches && n.matches('input,select,textarea')) || (n.querySelector && n.querySelector('input,select,textarea')))){
+          /* Adv8-frontend P2-2: a subtree carrying only duplicate
+             non-field ids (e.g. a status note) must also queue the
+             dedupe pass — field-only triggering left it to chance. */
+          if(n && n.nodeType === 1 && ((n.matches && n.matches('input,select,textarea,[id]')) || (n.querySelector && n.querySelector('input,select,textarea,[id]')))){
             if(!__dnPassObsQueued){
               __dnPassObsQueued = true;
-              setTimeout(function(){ __dnPassObsQueued = false; dnEnhancePasswordFields(document); dnEnhanceInputs(document); }, 0);
+              /* microtask, not setTimeout(0): names/ids are fixed
+                 before paint and before any focus task reads them. */
+              var __dnRunEnhance = function(){ __dnPassObsQueued = false; dnEnhancePasswordFields(document); dnEnhanceInputs(document); };
+              if(typeof queueMicrotask === 'function') queueMicrotask(__dnRunEnhance);
+              else setTimeout(__dnRunEnhance, 0);
             }
             return;
           }
@@ -6118,6 +6125,11 @@ try{
       }
     }).observe(document.documentElement, {childList:true, subtree:true});
   }
+  /* Adv8-frontend P2-2: static header/shell fields parsed before
+     this script never pass through the observer — name them once
+     the DOM is complete instead of relying on a later mutation. */
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ dnEnhancePasswordFields(document); dnEnhanceInputs(document); });
+  else { dnEnhancePasswordFields(document); dnEnhanceInputs(document); }
 }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 /* U-14: تعطيل زر الإرسال أثناء الطلب + «جاري…» (نقرة مزدوجة على شبكة
    بطيئة كانت تبعت طلبين). بيرجع دالة استعادة، أو null لو الزر مشغول. */
@@ -6392,6 +6404,9 @@ function openModal(html, opts){
   var ov = document.querySelector('#modalZone .overlay');
   if(ov) ov.scrollTop = preserve ? prevScroll : 0;
   try{ dnEnhancePasswordFields(mz0); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+  /* Adv8-frontend P2-2: name fields + dedupe ids synchronously,
+     before focus moves into the sheet (was observer/setTimeout). */
+  try{ if(typeof dnEnhanceInputs === 'function') dnEnhanceInputs(mz0); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   try{
     if(!(preserve && dnModalRestoreFocus(activeDesc))){
       var bk = document.querySelector('#modalZone .sheet-back') || document.querySelector('#modalZone .sheet-lang');
@@ -14123,7 +14138,7 @@ function adminDash(){
      تقرير كانت البطاقات تقرأ 0/0 من مرآة محلية فارغة وبعدين «…» بلا رقم،
      والآن الرقم الحقيقي من الخادم (أو null فيُحجب الكارت أدناه). النقطة
      بلا @RequirePermissions عمدًا وتُعيد null لما لا يحق له رؤيته. */
-  if(typeof w4IsOwner === 'function' && !w4IsOwner() && typeof w19HasReportsPerm === 'function' && !w19HasReportsPerm() && typeof W4 !== 'undefined' && W4 && (W4.dashCounters === undefined || (W4._dashCountersErr && (!W4._dashCountersAt || Date.now() - W4._dashCountersAt > 15000))) && !W4._dashCountersSyncing && typeof apiGet === 'function'){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner() && typeof w19HasReportsPerm === 'function' && !w19HasReportsPerm() && (typeof hasAnyCode !== 'function' || hasAnyCode(['orders.view','bookings.view'])) && typeof W4 !== 'undefined' && W4 && (W4.dashCounters === undefined || (W4._dashCountersErr && (!W4._dashCountersAt || Date.now() - W4._dashCountersAt > 15000))) && !W4._dashCountersSyncing && typeof apiGet === 'function'){
     W4._dashCountersSyncing = true; W4._dashCountersAt = Date.now();
     apiGet('/admin/reports/dashboard-counters').then(function(c){ W4.dashCounters = {orders: (c && c.orders != null) ? Number(c.orders) : null, ordersCancelled: (c && c.ordersCancelled != null) ? Number(c.ordersCancelled) : null, bookings: (c && c.bookings != null) ? Number(c.bookings) : null}; W4._dashCountersErr = false; W4._dashCountersSyncing = false; try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }).catch(function(){ W4._dashCountersErr = true; W4._dashCountersSyncing = false; try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } });
   }
@@ -14195,11 +14210,17 @@ function adminDash(){
   var _dashUsers = hasCode('admin.reports') || hasCode('admin.users');
   var _dashBiz = hasCode('vendors.view') || hasCode('vendors.approve') || hasCode('vendors.manage');
   var _dashSubs = hasCode('subscriptions.view') || hasCode('subscriptions.manage');
+  /* Adv8-frontend P2-1: orders/bookings cards only for holders of
+     their own view code (or reports/owner via hasCode) — an
+     employee whose sole tab is e.g. tasks no longer sees the card
+     shells with «…» while counters load. */
+  var _dashOrders = hasCode('orders.view') || hasCode('admin.reports');
+  var _dashBookings = hasCode('bookings.view') || hasCode('admin.reports');
   var h = '<div class="grid stat-grid">'
     + (_dashUsers ? statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : dnDashFmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة') : '')
     + (_dashBiz ? statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' نشط دلوقتي' : 'جاري تحميل الأنشطة من المنصة…')) : '')
-    + (dashOrdersHidden ? '' : statCard('box','الطلبات', (dashOrders === '…' ? '…' : dnDashFmt(dashOrders)), ordersSub))
-    + (dashBookingsHidden ? '' : statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : dnDashFmt(dashBookings)), bookingsSub))
+    + ((dashOrdersHidden || !_dashOrders) ? '' : statCard('box','الطلبات', (dashOrders === '…' ? '…' : dnDashFmt(dashOrders)), ordersSub))
+    + ((dashBookingsHidden || !_dashBookings) ? '' : statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : dnDashFmt(dashBookings)), bookingsSub))
     + (_dashSubs ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? dnDashEgp(W11.dues.totalPaidInPeriod) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? dnDashEgp(W6.subsData.totals.totalPaidInRange) : ((typeof W11 !== 'undefined' && W11 && !W11.dues && !W11.duesLoading && (W11._duesFailCount || 0) > 0) ? null : '…')), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? (dnDashEgp(W11.dues.totalOwed) || 'غير متاح') : ((typeof W11 !== 'undefined' && W11 && !W11.dues && !W11.duesLoading && (W11._duesFailCount || 0) > 0) ? 'غير متاح' : '…'))) : '')
     + (_dashSubs ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقت') : '')
     + '</div>';
@@ -14255,7 +14276,10 @@ function adminDash(){
     }
     h += '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w16LoadDashViewings();render()">تحديث طلبات المعاينة</button></div>';
   }
-  if(actingAs===null){ h += '<div class="sec-head"><h2>أحدث العمليات المسجلة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">'
+  /* Adv8-frontend P2-1: session log section is owner/admin.audit
+     only — actingAs===null alone also matched a directly-logged-in
+     or token-restored employee session. */
+  if((typeof hasCode === 'function' && hasCode('admin.audit'))){ h += '<div class="sec-head"><h2>أحدث العمليات المسجلة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">'
      + S.logs.slice(0,6).map(function(l){ return '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+isolateLtr(esc(l.text))+'</span></div>'; }).join('')
      + '</div></section>'; }
   return h;
@@ -18679,6 +18703,11 @@ if(__w45orig_render){
     __dnRenderPage = __dnPage;
     var __dnSaved = (typeof dnCaptureRenderFocus === 'function') ? dnCaptureRenderFocus(__dnApp) : null;
     var r = __w45orig_render.apply(null, arguments);
+    /* Adv8-frontend P2-2: accessible names + duplicate-id dedupe
+       synchronously after every paint of #app, not only via the
+       MutationObserver fallback — a failed/delayed observer no
+       longer leaves rendered fields unnamed. */
+    try{ if(typeof dnEnhanceInputs === 'function') dnEnhanceInputs(__dnApp || document); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     try{ if(typeof w45RestoreQueries === 'function') w45RestoreQueries(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     try{ if(typeof dnRestoreRenderFocus === 'function') dnRestoreRenderFocus(__dnApp, __dnSaved, __dnPageChanged); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     return r;
@@ -23810,18 +23839,25 @@ var ASST_VOICE = {
   supported: (typeof window !== 'undefined') && !!((window.SpeechRecognition) || (window.webkitSpeechRecognition))
 };
 function asstMicBtnHtml(){
-  if(!ASST_VOICE.supported) return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" disabled>🎤 '+(asstEn()?'Speak':'تحدث')+'</button>';
-  if(ASST_VOICE.listening) return '<button type="button" class="btn asst-mic listening" id="asst-mic" onclick="asstToggleMic()">🎤 '+(asstEn()?'Stop':'إيقاف')+'</button>';
-  return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">🎤 '+(asstEn()?'Speak':'تحدث')+'</button>';
+  /* Adv8-frontend P2-2: one literal id definition (branches were
+     mutually exclusive, but the repeated id invited real dupes). */
+  var cls = 'btn asst-mic' + (ASST_VOICE.listening ? ' listening' : ' btn-soft');
+  var attrs = ASST_VOICE.supported ? ' onclick="asstToggleMic()"' : ' disabled';
+  var label = ASST_VOICE.listening ? (asstEn()?'Stop':'إيقاف') : (asstEn()?'Speak':'تحدث');
+  return '<button type="button" class="'+cls+'" id="asst-mic"'+attrs+'>🎤 '+label+'</button>';
 }
 function asstSpkBtnHtml(){
   return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="'+(asstEn()?'Turn reply voice on or off':'تشغيل أو كتم نطق ردود المساعد صوتيًا')+'">'+(ASST_VOICE.speak?'🔊':'🔇')+' '+(asstEn()?'Reply voice':'صوت الرد')+'</button>';
 }
 function asstVoiceNoteHtml(){
-  if(ASST_VOICE.listening) return '<div class="asst-voice-note live" id="asst-voice-note">🎙️ ' + (asstEn() ? 'Listening… speak now, tap Stop to cancel.' : 'أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.') + '</div>';
-  if(!ASST_VOICE.supported) return '<div class="asst-voice-note" id="asst-voice-note">' + (asstEn() ? 'Voice chat is not available in this browser — try Chrome. The text assistant works as usual.' : 'المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم. المساعد بالكتابة يعمل كالمعتاد.') + '</div>';
-  if(ASST_VOICE.note) return '<div class="asst-voice-note'+(ASST_VOICE.noteErr?' err':'')+'" id="asst-voice-note">'+escU(ASST_VOICE.note)+'</div>';
-  return '<div class="asst-voice-note" id="asst-voice-note">'+(asstEn()?'Voice recognition runs in your browser (in Chrome your voice may go to the browser/Google service) — it is not sent to the platform server. Recognised text appears for review before sending.':'التعرف على الصوت بيتم في متصفحك (في كروم صوتك ممكن يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. النص اللي هيتسمع هيظهر لك تراجعه قبل الإرسال.')+'</div>';
+  /* Adv8-frontend P2-2: exactly one literal id + a polite live
+     region so listening/error state changes reach screen readers. */
+  var cls = 'asst-voice-note', body;
+  if(ASST_VOICE.listening){ cls += ' live'; body = '🎙️ ' + (asstEn() ? 'Listening… speak now, tap Stop to cancel.' : 'أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.'); }
+  else if(!ASST_VOICE.supported) body = (asstEn() ? 'Voice chat is not available in this browser — try Chrome. The text assistant works as usual.' : 'المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم. المساعد بالكتابة يعمل كالمعتاد.');
+  else if(ASST_VOICE.note){ if(ASST_VOICE.noteErr) cls += ' err'; body = escU(ASST_VOICE.note); }
+  else body = (asstEn()?'Voice recognition runs in your browser (in Chrome your voice may go to the browser/Google service) — it is not sent to the platform server. Recognised text appears for review before sending.':'التعرف على الصوت بيتم في متصفحك (في كروم صوتك ممكن يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. النص اللي هيتسمع هيظهر لك تراجعه قبل الإرسال.');
+  return '<div class="'+cls+'" id="asst-voice-note" role="status" aria-live="polite">'+body+'</div>';
 }
 /* تحديث أزرار الصوت وسطر الحالة في مكانها دون إعادة بناء الشاشة */
 function asstVoiceUi(){
@@ -24556,6 +24592,23 @@ function w18HasReportsPerm(){
 }
 function adminTabVisible(tab){
   var d = ADMIN_TAB_DOMAINS[tab];
+  /* Adv8-frontend P2-1: 'dash' was domain null = visible to
+     everyone, so a zero-permission platform employee saw the
+     panel skeleton + panel search + card shells and the
+     «no sections» branch was dead. Dash is now the landing tab
+     only for the real owner or an employee holding at least one
+     other visible section; zero-permission sees no dash at all. */
+  if(tab === 'dash'){
+    try{
+      var __empSess = (typeof EMP_SESSION !== 'undefined' && EMP_SESSION);
+      if(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !__empSess) return true;
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+    var __tabs = Object.keys(ADMIN_TAB_DOMAINS).concat(['empcomm','backup']); /* ownerops joins ADMIN_TAB_DOMAINS at runtime */
+    for(var __i = 0; __i < __tabs.length; __i++){
+      if(__tabs[__i] !== 'dash' && adminTabVisible(__tabs[__i])) return true;
+    }
+    return false;
+  }
   /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — التبويب
      يظهر لمن يحمل employee_commissions.view أو manage (المالك دائمًا)؛
      الخادم نفسه يفرض سكوب الموظف على القراءة. */
@@ -24569,8 +24622,8 @@ function adminTabVisible(tab){
      يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
   if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
   if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */
-  if(d === undefined) return !!(typeof S !== 'undefined' && S && S.isOwner);
-  if(d === null) return true;
+  if(d === undefined){ try{ return !!(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)); }catch(e){ return false; } } /* Adv8 P2-1: unknown tab never leaks to an act-as/employee session */
+  if(d === null) return false; /* Adv8 P2-1 fail-closed: dash handled above; no tab is public by a null domain */
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
      rule as w7Impersonating(): a deliberate act-as session (actingAs /
      EMP_SESSION) is not the owner, but an owner session is never
@@ -30835,7 +30888,10 @@ function renderAdmin(){
     return '<div class="panel-head"><h1>لوحة تحكم المنصة</h1></div><div class="empty">جاري تحميل صلاحيات جلستك من المنصة… لحظات وتظهر لك أقسام اللوحة المسموحة لك بس.</div>';
   }
   if(typeof wBackupProbe === 'function') wBackupProbe();
-  if(!adminTab || !adminTabVisible(adminTab)) adminTab = 'dash';
+  /* Adv8-frontend P2-1: no unconditional 'dash' fallback — the
+     first actually-visible tab is chosen after adminOpts is built
+     below, and zero visible tabs returns before any skeleton or
+     panel search is rendered. */
   /* D-12: إعادة إطلاق المزامنات العالقة عند رسم أي تبويب (العمليات/الدعم/الاشتراكات…) */
   try{ if(typeof w4KickStaleSyncs === 'function') w4KickStaleSyncs(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   /* أقسام اللوحة مجمّعة في قائمة منسدلة واحدة بسهم بدل صف طويل من الأزرار يملأ الصفحة:
@@ -30849,13 +30905,17 @@ function renderAdmin(){
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['broadcast','إعلان عام — إشعار للكل'],['sessionpolicy','سياسة الجلسات'],['ownerprofile','حسابي — ملف المالك'],['hosting','الاستضافة والرصيد'],['servers','سيرفرات التحكم في التطبيق'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
+  var __visibleTabs = [];
   adminGroups.forEach(function(gr){
     var inner = '';
-    gr.tabs.forEach(function(t){ if(adminTabVisible(t[0])) inner += '<option value="'+t[0]+'"'+(adminTab===t[0]?' selected':'')+'>'+t[1]+'</option>'; });
+    gr.tabs.forEach(function(t){ if(adminTabVisible(t[0])){ __visibleTabs.push(t[0]); inner += '<option value="'+t[0]+'"'+(adminTab===t[0]?' selected':'')+'>'+t[1]+'</option>'; } });
     if(inner) adminOpts += '<optgroup label="'+gr.g+'">'+inner+'</optgroup>';
   });
-  /* موظف بجلسة خادم ولا قسم واحد متاح لصلاحياته: لا لوحة مالك إطلاقًا */
-  if(S.meEmployee && !adminOpts){
+  if(!__visibleTabs.length || __visibleTabs.indexOf(adminTab) === -1) adminTab = __visibleTabs[0] || 'dash';
+  /* موظف (أي صورة جلسة: meEmployee/actingAs/EMP_SESSION) ولا قسم
+     واحد متاح: رسالة بس — بلا هيكل لوحة وبلا بحث لوحة (Adv8 P2-1).
+     adminOpts فارغة تعني صفر تبويب مرئي بما فيه dash نفسه. */
+  if(!adminOpts){
     return '<div class="panel-head"><h1>لوحة تحكم المنصة</h1></div>' + actAsBarHTML() + '<div class="empty">لا توجد أقسام متاحة لصلاحياتك الحالية — الأقسام تظهر هنا حسب الصلاحيات الممنوحة لك من مالك المنصة على المنصة بس.</div>';
   }
   var isEmpSession = !!S.meEmployee || !!actingAs;
