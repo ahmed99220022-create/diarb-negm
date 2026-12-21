@@ -14,26 +14,33 @@ if ! command -v psql >/dev/null 2>&1; then
   # Switch the mirror first so a future VM replacement does not stall here.
   if grep -q "cogentco\|azure.archive.ubuntu.com" /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; then
     sudo -n cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources.bak 2>/dev/null || true
-    sudo -n sed -i 's|URIs: .*|URIs: http://ubuntu.mirror.constant.com|' /etc/apt/sources.list.d/ubuntu.sources
+    sudo -n sed -i 's|URIs: .*|URIs: https://ubuntu.mirror.constant.com|' /etc/apt/sources.list.d/ubuntu.sources
   fi
   # 2026-11-30 (R18): archive.ubuntu.com is unusable through the egress
-  # proxy now — plain http stalls forever (0 bytes in 13 min) and https
-  # fails the TLS handshake inside apt (curl works, apt does not).
-  # ubuntu.mirror.constant.com over http fetched 35.9 MB in 35s. Force it.
-  sudo -n sed -i 's|https\?://archive.ubuntu.com/ubuntu|http://ubuntu.mirror.constant.com|' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+  # proxy. ubuntu.mirror.constant.com fetched fast. Supplychain P2-4:
+  # https only — never downgrade apt sources to plain http (a hostile
+  # mirror could withhold/serve stale signed metadata). If https to
+  # this mirror fails on a future VM, pick another https mirror; do
+  # not fall back to http.
+  sudo -n sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://ubuntu.mirror.constant.com|' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
   sudo -n apt-get update -qq
   DEBIAN_FRONTEND=noninteractive sudo -n apt-get install -y -qq postgresql postgresql-contrib
 fi
 sudo -n pg_ctlcluster 16 main start || true
 sleep 1
+# Local-dev DB password from env; default is the documented dev-only
+# value the backend's local defaults expect (prod boot refuses it).
+# Override with DB_PASSWORD=... for anything beyond this VM.
+DB_PASSWORD="${DB_PASSWORD:-diarbnegm_dev}"
 sudo -n -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='diarbnegm'" | grep -q 1 || \
-  sudo -n -u postgres psql -c "CREATE USER diarbnegm WITH PASSWORD 'diarbnegm_dev' CREATEDB;"
+  sudo -n -u postgres psql -v pw="$DB_PASSWORD" -c "CREATE USER diarbnegm WITH PASSWORD :'pw' CREATEDB;"
 sudo -n -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='diarbnegm'" | grep -q 1 || \
   sudo -n -u postgres psql -c "CREATE DATABASE diarbnegm OWNER diarbnegm;"
 
 if [ ! -d node_modules ]; then
-  echo "[setup] npm install ..."
-  npm install
+  echo "[setup] npm ci (lockfile-exact; install scripts off + allowlist rebuild) ..."
+  npm ci --ignore-scripts
+  npm rebuild bcrypt @parcel/watcher
 fi
 echo "[setup] Building ..."
 npm run build

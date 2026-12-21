@@ -6,7 +6,10 @@
 # + no-referrer. The app is one inline-script file, so script/style
 # keep 'unsafe-inline' (a nonce/hash CSP needs a build step);
 # everything else is locked down — no objects, no foreign framing,
-# scripts only from self + the OCR CDN. Images and API connects stay
+# scripts only from self + the two pinned OCR packages on jsDelivr
+# (path-scoped, supplychain P2-6); localhost connect is NOT allowed
+# here (production mirror only — the meta CSP keeps it for local dev,
+# and on the mirror both policies intersect). Images/API connects stay
 # https:-wide (vendor photos live on Supabase / Unsplash / Wikimedia;
 # the API host changes with the provider). microphone=(self) +
 # camera=(self): voice search/assistant and receipt capture need
@@ -21,12 +24,9 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: geolocation=(self), camera=(self), microphone=(self), payment=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
-# Capacity P2-8: index.html is one 5.8MB file (~1.6MB gzip). It must
-# never serve stale code, so max-age=0 + must-revalidate keeps the
-# ETag/304 revalidation path (repeat visits transfer headers only
-# when unchanged) instead of a full re-download; splitting the file
-# needs a build step and is NOT done here.
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/ https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss:; worker-src 'self' blob: https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/ https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+# Capacity P2-8: index.html is one huge file; never serve stale
+# code — max-age=0 + must-revalidate keeps ETag/304 revalidation.
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
 /sw.js

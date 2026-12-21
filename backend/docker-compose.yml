@@ -1,12 +1,18 @@
+# LOCAL DEVELOPMENT ONLY — never run this file on a public/shared
+# host. Ports bind to 127.0.0.1 only, and secrets must come from your
+# shell/.env (no known default passwords — supplychain P1-5):
+#   POSTGRES_PASSWORD=... JWT_SECRET=... docker compose up --build
+# SEED / DB_SYNCHRONIZE default OFF; enable explicitly for a throwaway
+# local database only (SEED=true DB_SYNCHRONIZE=true).
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: diarbnegm
-      POSTGRES_PASSWORD: diarbnegm_dev
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in your shell or backend/.env}
       POSTGRES_DB: diarbnegm
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
   api:
@@ -16,13 +22,13 @@ services:
       DB_HOST: db
       DB_PORT: 5432
       DB_USER: diarbnegm
-      DB_PASSWORD: diarbnegm_dev
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in your shell or backend/.env}
       DB_NAME: diarbnegm
-      SEED: 'true'
-      JWT_SECRET: change-me-to-a-long-random-secret
-      DB_SYNCHRONIZE: 'true'
+      SEED: '${SEED:-false}'
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in your shell or backend/.env}
+      DB_SYNCHRONIZE: '${DB_SYNCHRONIZE:-false}'
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
     depends_on:
       - db
 

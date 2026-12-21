@@ -1,4 +1,18 @@
 node_modules/
 dist/
-.env
 mail-outbox/
+# Secrets — never commit (supplychain P2-7). Examples stay tracked.
+.env
+.env.*
+!.env.example
+!**/.env.example
+!**/.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.enc
+credentials*.json
+service-account*.json

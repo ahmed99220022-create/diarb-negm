@@ -61,7 +61,7 @@ parameters:
 executors:
   node:
     docker:
-      - image: cimg/node:24
+      - image: cimg/node:24.24.0@sha256:e7374b23330ae94886184728a14a43c56cd1759754e0cc20db88b3fa04db07db
         environment:
           &fake-env # Fake CI-only values. Never put real credentials here.
           OWNER_PASSWORD: ci-fake-owner-password
@@ -82,12 +82,12 @@ executors:
     resource_class: medium
   node-postgres:
     docker:
-      - image: cimg/node:24
+      - image: cimg/node:24.24.0@sha256:e7374b23330ae94886184728a14a43c56cd1759754e0cc20db88b3fa04db07db
         environment: *fake-env
       # Secondary container: reachable from the primary at 127.0.0.1:5432
       # (CircleCI docker executor shares one network namespace), which is
       # exactly what .github/ci/stack.sh and run-e2e.sh expect.
-      - image: postgres:16
+      - image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
         environment:
           POSTGRES_USER: diarbnegm
           POSTGRES_PASSWORD: ci-fake-pg-password
@@ -100,14 +100,14 @@ executors:
   # guard refuses 5432, so reusing the main instance is not an option.
   node-postgres-translation:
     docker:
-      - image: cimg/node:24
+      - image: cimg/node:24.24.0@sha256:e7374b23330ae94886184728a14a43c56cd1759754e0cc20db88b3fa04db07db
         environment: *fake-env
-      - image: postgres:16
+      - image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
         environment:
           POSTGRES_USER: diarbnegm
           POSTGRES_PASSWORD: ci-fake-pg-password
           POSTGRES_DB: postgres
-      - image: postgres:16
+      - image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
         command: postgres -c port=55432
         environment:
           POSTGRES_USER: diarbnegm
@@ -164,16 +164,17 @@ commands:
     steps:
       - restore_cache:
           keys:
-            - npm-v1-{{ checksum "backend/package-lock.json" }}
+            - npm-v2-{{ .Branch }}-{{ checksum "backend/package-lock.json" }}
       - run:
           name: Install + build backend
           command: |
             cd backend
-            npm ci
+            npm ci --ignore-scripts
+            npm rebuild bcrypt @parcel/watcher
             npm run build
           no_output_timeout: 30m
       - save_cache:
-          key: npm-v1-{{ checksum "backend/package-lock.json" }}
+          key: npm-v2-{{ .Branch }}-{{ checksum "backend/package-lock.json" }}
           paths:
             - ~/.npm
 
@@ -183,7 +184,10 @@ commands:
           name: Generate throwaway VAPID keys
           command: |
             cd backend
-            node -e "const k=require('web-push').generateVAPIDKeys();console.log('export VAPID_PUBLIC_KEY='+k.publicKey);console.log('export VAPID_PRIVATE_KEY='+k.privateKey)" >> "$BASH_ENV"
+            umask 077
+            node -e "const k=require('web-push').generateVAPIDKeys();console.log('export VAPID_PUBLIC_KEY='+k.publicKey);console.log('export VAPID_PRIVATE_KEY='+k.privateKey)" > "$HOME/.vapid-env"
+            chmod 600 "$HOME/.vapid-env"
+            echo '. "$HOME/.vapid-env"' >> "$BASH_ENV"
 
   wait-postgres:
     steps:
@@ -222,15 +226,15 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - npm-v1-{{ checksum "backend/package-lock.json" }}
+            - npm-v2-{{ .Branch }}-{{ checksum "backend/package-lock.json" }}
       - run:
           name: Install backend dependencies (lint only, no build)
           command: |
             cd backend
-            npm ci
+            npm ci --ignore-scripts
           no_output_timeout: 30m
       - save_cache:
-          key: npm-v1-{{ checksum "backend/package-lock.json" }}
+          key: npm-v2-{{ .Branch }}-{{ checksum "backend/package-lock.json" }}
           paths:
             - ~/.npm
       - run:
@@ -386,9 +390,42 @@ jobs:
           destination: python-full-log
           when: always
 
+  supplychain:
+    executor: node
+    steps:
+      - checkout
+      - run:
+          name: Pin + secret scan (actions SHA, image digests, leaked keys)
+          command: bash .github/ci/supplychain-check.sh
+      - run:
+          name: npm audit — production deps (hard gate, high+)
+          command: |
+            cd backend
+            npm audit --package-lock-only --omit=dev --audit-level=high
+      - run:
+          name: npm audit — all deps incl. dev (report only)
+          command: |
+            cd backend
+            npm audit --package-lock-only --audit-level=high || echo "dev-inclusive audit findings above (non-blocking; prod gate already passed)"
+      - run:
+          name: Generate SBOM (CycloneDX, from lockfile)
+          command: |
+            cd backend
+            npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json
+            ls -l /tmp/diarb-negm-sbom.cdx.json
+      - store_artifacts:
+          path: /tmp/diarb-negm-sbom.cdx.json
+          destination: sbom-cyclonedx
+
 workflows:
   heavy-suites:
     jobs:
+      - supplychain:
+          filters:
+            branches:
+              only:
+                - main
+                - /^ci-verify-.*/
       - lint:
           filters:
             branches:
