@@ -206,6 +206,20 @@ function commerceSvc(booking: Row, liveRows: Row[] = []) {
       Promise.resolve({ id: VID, ownerId: VOWNER, nameAr: 'ملعب' }),
   };
   svc.receipts = { update: jest.fn(() => Promise.resolve({ affected: 1 })) };
+  // Bookings-extra P2-3: receipt confirmation now claims under the
+  // advisory slot lock inside a transaction — mock ds accordingly.
+  const bookingSnapshot = { ...booking };
+  svc.ds = {
+    transaction: (fn: TxFn) =>
+      fn({
+        query: () => Promise.resolve([]),
+        findOne: () => Promise.resolve({ ...bookingSnapshot }),
+        update: (_e: EntityArg, where: Row, patch: Row) =>
+          (svc.bookings.update as MockFn<{ affected: number }>)(where, patch),
+        getRepository: (e?: EntityArg) =>
+          e?.name === 'BookableResource' ? svc.resources : svc.bookings,
+      }),
+  };
   svc.audit = {
     create: (x: Row) => x,
     save: jest.fn((x: Row) => Promise.resolve(x)),

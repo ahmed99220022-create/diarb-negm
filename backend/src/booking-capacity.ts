@@ -34,24 +34,46 @@ export function isStaleAwaitingBooking(b: {
   createdAt?: Date | string | null;
   receiptStatus?: string | null;
   paymentStatus?: string | null;
+  date?: string | null;
+  startTime?: string | null;
+  receiptSubmittedAt?: Date | string | null;
 }): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
-  // Gap-ops B (2026-12-17): a PENDING receipt means the customer HAS
-  // paid and the vendor may still confirm — the slot must NOT be
-  // freed at 24h (expireStaleAwaitingBookings already excludes such
-  // rows; the capacity/availability checks freeing them let a second
-  // booking take the slot, then the late receipt confirmation
-  // double-booked it). The hold ends when the vendor confirms or
-  // rejects the receipt, not on the 24h clock.
-  if (b.receiptStatus === 'pending' || b.paymentStatus === 'receipt_submitted')
-    return false;
+  const now = Date.now();
+  // Bookings-extra P2-2: the hold also ends at the appointment
+  // itself — a booking made an hour before its slot must not block
+  // that slot for 24h after creation (i.e. past the appointment).
+  if (b.date && b.startTime) {
+    const [y, mo, d] = String(b.date).slice(0, 10).split('-').map(Number);
+    const [h, mi] = String(b.startTime).split(':').map(Number);
+    if ([y, mo, d, h, mi].every(Number.isFinite)) {
+      // Server clock is pinned to Africa/Cairo (main.ts), so local
+      // wall-clock comparison is the appointment comparison.
+      const appt = new Date(y, mo - 1, d, h, mi).getTime();
+      if (appt <= now) return true;
+    }
+  }
+  if (
+    b.receiptStatus === 'pending' ||
+    b.paymentStatus === 'receipt_submitted'
+  ) {
+    // A pending receipt holds the slot while the vendor reviews —
+    // but not forever (P2-2): 7 days after submission the hold
+    // lapses and a late confirmation must re-prove the slot free
+    // under the advisory lock (assertAwaitingBookingSlotStillFree).
+    const sub = b.receiptSubmittedAt ?? b.createdAt;
+    if (!sub) return false;
+    const t = sub instanceof Date ? sub.getTime() : Date.parse(String(sub));
+    if (Number.isNaN(t)) return false;
+    return now - t > 7 * 86400000;
+  }
   if (!b.createdAt) return false;
   const t =
     b.createdAt instanceof Date
       ? b.createdAt.getTime()
       : Date.parse(String(b.createdAt));
   if (Number.isNaN(t)) return false;
-  return Date.now() - t > BOOKING_HOLD_MS;
+  return now - t > BOOKING_HOLD_MS;
 }
 
 // سعة الحجوزات (أحمد 2026-12-09 — 3 تعديلات): «الملاعب فقط هي

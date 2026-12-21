@@ -121,11 +121,14 @@ export function insertImpact(
   const start = toMin(startTime);
   const hourStart = Math.floor(start / 60) * 60;
   const sorted = [...dayBookings]
-    .map((b) => ({
-      start: toMin(b.startTime),
-      end: b.endTime ? toMin(b.endTime) : toMin(b.startTime) + slotMins,
-      startTime: b.startTime,
-    }))
+    .map((b) => {
+      const start = toMin(b.startTime);
+      let end = b.endTime ? toMin(b.endTime) : start + slotMins;
+      // End at/before start crosses midnight (23:00-00:00) — unwrap
+      // so the impact warning does not under-count (P2-6).
+      if (end <= start) end += 1440;
+      return { start, end, startTime: b.startTime };
+    })
     .sort((a, b) => a.start - b.start);
   const patientsInHour = sorted.filter(
     (b) => b.start >= hourStart && b.start < hourStart + 60,
@@ -214,19 +217,29 @@ export function regroupPlan(args: {
     const s = regroupToMin(b.startTime);
     return s >= hourStart && s < hourStart + 60;
   }).length;
-  const assignments = args.patients.map((p, i) => ({
-    bookingId: p.bookingId,
-    fromDate: p.date,
-    fromStartTime: p.startTime,
-    toDate: args.targetDate,
-    toStartTime: regroupToTime(start + i * per),
-    toEndTime: regroupToTime(start + (i + 1) * per),
-    queuePosition: i + 1,
-    likelyWaitMins: i * per,
-  }));
+  const shiftDate = (date: string, days: number) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  };
+  // P1-10: a queue crossing midnight rolls into the NEXT day —
+  // never wraps to 00:xx on the same (past) date.
+  const assignments = args.patients.map((p, i) => {
+    const startAbs = start + i * per;
+    return {
+      bookingId: p.bookingId,
+      fromDate: p.date,
+      fromStartTime: p.startTime,
+      toDate: shiftDate(args.targetDate, Math.floor(startAbs / 1440)),
+      toStartTime: regroupToTime(startAbs),
+      toEndTime: regroupToTime(startAbs + per),
+      queuePosition: i + 1,
+      likelyWaitMins: i * per,
+    };
+  });
   const inHourAfter =
     already +
     assignments.filter((a) => {
+      if (a.toDate !== args.targetDate) return false;
       const s = regroupToMin(a.toStartTime);
       return s >= hourStart && s < hourStart + 60;
     }).length;

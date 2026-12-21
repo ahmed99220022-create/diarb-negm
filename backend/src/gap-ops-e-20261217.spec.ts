@@ -323,8 +323,12 @@ describe('1) extra emergency slot: one patient only', () => {
       query: () => Promise.resolve([]),
       transaction: (fn: TxFn) =>
         fn({
-          findOne: (_e: EntityArg, { where }: Query) =>
-            Promise.resolve(rows.find((r) => r.id === where?.id) ?? null),
+          findOne: (e: EntityArg, { where }: Query) =>
+            Promise.resolve(
+              e?.name === 'BookableResource'
+                ? doctor()
+                : (rows.find((r) => r.id === where?.id) ?? null),
+            ),
           query: () => Promise.resolve([]),
           save: jest.fn((x: Row) => Promise.resolve(x)),
           getRepository: () => ({ find: () => Promise.resolve(rows) }),
@@ -660,6 +664,9 @@ describe('5) past confirmed booking sweep + no-show mark', () => {
     hoursCount: 1,
     status: 'confirmed',
     paymentStatus: 'paid',
+    totalPrice: 100,
+    paidAmount: 100,
+    paidOnlineAmount: 100,
     emergencyRecovery: null,
     pastDueRemindedAt: null,
     pastDueEscalatedAt: null,
