@@ -1103,6 +1103,7 @@ type LiveBookingInterval =
   | (Booking & { startMin: number; endMin: number })
   | {
       id: string;
+      resourceId?: string | null;
       startTime: string;
       endTime: string;
       status: string;

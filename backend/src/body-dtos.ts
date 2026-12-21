@@ -191,6 +191,7 @@ export class ImportOptionsBodyDto {
 
 export class ProductIdsBodyDto {
   @IsOptional() @Allow() productIds?: unknown;
+  @IsOptional() @Allow() batchId?: unknown;
 }
 
 // ---- commerce -------------------------------------------------------

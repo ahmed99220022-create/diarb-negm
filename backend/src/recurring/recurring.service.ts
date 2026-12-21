@@ -59,13 +59,11 @@ import {
   Notification,
   User,
   PaymentMethod,
-  Category,
   Order,
   availablePaymentMethods,
   paymentDetailForMethod,
   DIRECT_PAYMENT_METHODS,
 } from '../entities';
-import { isCategoryActive } from '../category-gates';
 
 /** Coverage1 P2-7/P2-10 bounds. */
 export const MAX_ACTIVE_RECURRING_PER_USER = 50;
