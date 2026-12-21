@@ -192,7 +192,7 @@
          العنوان h1 و#app بيتركّزوا برمجيًا بـtabindex="-1" عند التنقّل
          (dnRestoreRenderFocus/skip-link)، والقاعدة العامة كانت بترسم
          حولهم outline بنفسجي في كل شاشة (CUS-023/026/029). */
-      a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+      a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
 
       /* ---------- Splash ---------- */
       #splash{position:fixed;inset:0;z-index:400;background:radial-gradient(120% 120% at 50% 0%,var(--green-800),var(--green-950) 70%);display:flex;align-items:center;justify-content:center;padding:24px;transition:opacity .5s ease,visibility .5s}
@@ -220,7 +220,7 @@
       .brand-mark{width:44px;height:44px;border-radius:13px;background:linear-gradient(160deg,var(--green-700),var(--green-950));display:flex;align-items:center;justify-content:center;flex:none}
       .brand-mark svg{width:26px;height:26px}
       .brand-txt b{display:block;font-size:1.22rem;font-weight:900;line-height:1.1}
-      .brand-txt span{display:block;font-size:.72rem;color:var(--ink-3);letter-spacing:.18em;direction:ltr;text-align:right;font-weight:700}
+      .brand-txt span{display:block;font-size:.8rem;color:var(--ink-3);letter-spacing:.18em;direction:ltr;text-align:right;font-weight:700}
       .brand-txt span.brand-city{font-size:.86rem;color:var(--ink-2);letter-spacing:0;direction:rtl;font-weight:800}
       .top-actions{margin-inline-start:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
       #langBtn{min-width:44px;min-height:44px;justify-content:center}
@@ -238,7 +238,7 @@
 
       /* ---------- Generic ---------- */
       main{padding:22px 0 70px}
-      .demo-badge{display:inline-flex;align-items:center;gap:4px;background:var(--gold-bg);color:var(--warn);border:1px solid var(--gold-soft);border-radius:999px;font-size:.72rem;font-weight:800;padding:1px 9px;vertical-align:middle;white-space:nowrap}
+      .demo-badge{display:inline-flex;align-items:center;gap:4px;background:var(--gold-bg);color:var(--warn);border:1px solid var(--gold-soft);border-radius:999px;font-size:.8rem;font-weight:800;padding:1px 9px;vertical-align:middle;white-space:nowrap}
       .demo-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--gold)}
       .sec-head{display:flex;align-items:baseline;gap:10px;margin:36px 0 16px;flex-wrap:wrap}
       /* إجراءات سريعة في الرئيسية: شبكة بلاطات منظمة بدل صف أزرار مزدحم */
@@ -288,7 +288,7 @@
       .price{font-weight:900;color:var(--green-800)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .price{color:#8fd3a8}}
       .old-price{color:var(--ink-3);text-decoration:line-through;font-size:.85rem;font-weight:500}
-      .pill{display:inline-block;border-radius:999px;padding:2px 11px;font-size:.8rem;font-weight:800}
+      .pill{display:inline-block;border-radius:999px;padding:2px 11px;font-size:.85rem;font-weight:800}
       .pill-paid{background:var(--ok-bg);color:var(--ok)} .pill-late{background:var(--danger-bg);color:var(--danger)}
       .pill-grace{background:var(--warn-bg);color:var(--warn)} .pill-susp{background:#ece7f5;color:#5b4a8a}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .pill-susp{background:#2c2542;color:#c4b5ec}}
@@ -311,8 +311,8 @@
       /* U-01: والـsheet مفتوح، الـtoast/البانر لازم يظهروا فوقه (كانوا خلف
          طبقة .overlay المعتمة z-260 فخطأ الدخول/الدفع غير مرئي أصلًا).
          من غير sheet يفضلوا في تدفق الصفحة زي ما هم. */
-      body.page-open .toast-zone{position:fixed;z-index:420;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
-      body.page-open #dnInlineBannerZone{position:fixed;z-index:410;inset-inline:16px;top:calc(64px + env(safe-area-inset-top,0px));max-width:620px;margin-inline:auto;padding:0}
+      body.page-open .toast-zone{position:fixed;z-index:520;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
+      body.page-open #dnInlineBannerZone{position:fixed;z-index:515;inset-inline:16px;top:calc(64px + env(safe-area-inset-top,0px));max-width:620px;margin-inline:auto;padding:0}
       .sheet-bar .sheet-lang{margin-inline-start:auto;min-height:44px}
       /* U-05: حوار تأكيد/إدخال داخل التطبيق بدل confirm/prompt الأصلية */
       .dn-ask-overlay{position:fixed;inset:0;z-index:500;background:rgba(20,16,45,.55);display:flex;align-items:center;justify-content:center;padding:16px}
@@ -352,7 +352,7 @@
       .cat-ic svg{width:42px;height:42px}
       .cat-meta{display:block;padding:10px 10px 13px}
       .cat-card b{display:block;font-size:.97rem;font-weight:800;line-height:1.4}
-      .cat-card .cat-meta span{font-size:.8rem;color:var(--ink-3)}
+      .cat-card .cat-meta span{font-size:.85rem;color:var(--ink-3)}
       .cat-hero{display:flex;gap:14px;align-items:center;color:var(--ink);background:linear-gradient(140deg,var(--green-50),var(--surface));border:1px solid var(--line);border-inline-start:6px solid var(--dn-accent,var(--green-700));border-radius:var(--radius);padding:18px;margin-bottom:14px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden}
       .cat-hero::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 88% 8%,rgba(79,70,229,.08),transparent 55%);pointer-events:none}
       .cat-hero h1{margin:0;font-size:1.45rem;color:var(--ink);line-height:1.3}
@@ -384,7 +384,7 @@
       .prod-img{height:104px;display:flex;align-items:center;justify-content:center;color:var(--dn-accent,var(--green-700));position:relative;overflow:hidden;background:linear-gradient(140deg,var(--green-50),var(--surface-2))}
       .prod-img img{width:100%;height:100%;object-fit:cover}
       .prod-img svg{width:44px;height:44px;opacity:.92}
-      .prod-img .off{position:absolute;top:9px;inset-inline-start:9px;background:#b3372c;color:#fff;font-size:.75rem;font-weight:800;border-radius:8px;padding:2px 8px}
+      .prod-img .off{position:absolute;top:9px;inset-inline-start:9px;background:#b3372c;color:#fff;font-size:.85rem;font-weight:800;border-radius:8px;padding:2px 8px}
       .prod-body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:5px;flex:1}
       .prod-body b{font-size:1rem;line-height:1.4}
       .prod-body p{margin:0;font-size:.85rem;color:var(--ink-2);flex:1}
@@ -644,10 +644,10 @@
         .dn-out-book .radio-cards{gap:5px;flex-wrap:nowrap}
         .dn-out-book .radio-card{padding:7px 4px;font-size:.8rem;gap:4px;flex:1 1 0;min-width:0;justify-content:center;white-space:nowrap;position:relative}
         .dn-out-book .radio-card input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
-        .dn-out-book .radio-card:has(input:focus-visible){outline:3px solid var(--gold);outline-offset:2px}
+        .dn-out-book .radio-card:has(input:focus-visible){outline:3px solid var(--green-600);outline-offset:2px}
         .dn-out-book .track-step{padding:4px 2px}
         .dn-out-book .slot{padding:5px 4px;font-size:.84rem;line-height:1.35}
-        .dn-out-book .slot small{font-size:.72rem}
+        .dn-out-book .slot small{font-size:.8rem}
         .dn-out-book .dn-slot-field{margin-top:6px !important}
         .dn-out-book .slot-grid{grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
       }
@@ -659,7 +659,7 @@
       .cmp-table th{color:var(--ink-2);font-size:.84rem;background:var(--surface-2)}
       .cmp-table tr.best td{background:var(--ok-bg);font-weight:800}
       .track-steps{display:flex;gap:5px;flex-wrap:nowrap;margin:8px 0 0;padding:0;list-style:none}
-      .track-step{flex:1 1 0;min-width:0;text-align:center;font-size:clamp(.68rem,2.6vw,.8rem);line-height:1.35;font-weight:800;border-radius:9px;padding:7px 3px;background:var(--surface-2);color:var(--ink-3);overflow-wrap:break-word}
+      .track-step{flex:1 1 0;min-width:0;text-align:center;font-size:clamp(.75rem,2.6vw,.85rem);line-height:1.35;font-weight:800;border-radius:9px;padding:7px 3px;background:var(--surface-2);color:var(--ink-3);overflow-wrap:break-word}
       .dn-track-next{margin-top:8px;font-weight:800}
       .dn-track-money,.dn-track-fresh{margin-top:6px}
       .dn-track-fresh.stale{color:var(--warn);font-weight:800}
@@ -681,7 +681,7 @@
       .chat-msg{max-width:85%;padding:7px 10px;border-radius:12px;font-size:.92rem;line-height:1.5;white-space:pre-wrap;word-break:break-word}
       .chat-msg.mine{align-self:flex-start;background:var(--green-800);color:#fff}
       .chat-msg.theirs{align-self:flex-end;background:var(--surface-2);color:var(--ink)}
-      .chat-meta{font-size:.72rem;opacity:.75;margin-top:2px}
+      .chat-meta{font-size:.82rem;margin-top:2px}
       .chat-input-row{display:flex;gap:6px;margin-top:8px}
       .chat-input{flex:1;min-width:0;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface);font:inherit;color:var(--ink)}
       .extra-row{display:flex;gap:9px;align-items:center;padding:8px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
@@ -5460,6 +5460,40 @@ function taskPill(st){
   var m = {pending:['pill-conf','بانتظار القبول'],accepted:['pill-new','مقبولة'],picked:['pill-prep','تم الاستلام'],onway:['pill-prep','في الطريق'],delivered:['pill-done','تم التسليم'],rejected:['pill-late','مرفوضة']};
   var x = m[st] || ['pill','—']; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
 }
+/* A8-05: مؤقّت toast يقف طول ما المؤشر/التركيز عليه — من يتنقل
+   بلوحة المفاتيح ببطء لا يفقد زر ✕/«تراجع» قبل الوصول إليه. */
+function dnToastTimer(d, ms, onExpire){
+  var remain = ms, started = Date.now(), timer = null, paused = false;
+  function arm(){ started = Date.now(); timer = setTimeout(onExpire, remain); }
+  function pause(){ if(paused) return; paused = true; clearTimeout(timer); remain = Math.max(0, remain - (Date.now() - started)); }
+  function resume(){ if(!paused) return; paused = false; arm(); }
+  d.addEventListener('mouseenter', pause);
+  d.addEventListener('mouseleave', resume);
+  d.addEventListener('focusin', pause);
+  d.addEventListener('focusout', function(ev){ if(!d.contains(ev.relatedTarget)) resume(); });
+  arm();
+  return { clear: function(){ clearTimeout(timer); } };
+}
+/* A8-09: تنقّل بالأسهم/Home/End بين أزرار التبويبات الشقيقة (تبقى
+   أزرار تنقّل بـaria-current، لا tablist ناقص بلا tabpanel). في RTL
+   السهم الأيسر = التالي بصريًا. التركيز فقط، لا تفعيل تلقائي. */
+document.addEventListener('keydown', function(ev){
+  var t = ev.target;
+  if(!t || !t.classList || !t.classList.contains('tab-btn')) return;
+  if(['ArrowLeft','ArrowRight','Home','End'].indexOf(ev.key) < 0) return;
+  var group = (t.closest && t.closest('.tabs')) || t.parentElement;
+  if(!group || !group.querySelectorAll) return;
+  var tabs = Array.prototype.filter.call(group.querySelectorAll('.tab-btn'), function(b){ return !b.disabled && b.offsetParent !== null; });
+  var i = tabs.indexOf(t);
+  if(i < 0 || tabs.length < 2) return;
+  var rtl = (document.documentElement.dir || 'rtl') !== 'ltr';
+  var next;
+  if(ev.key === 'Home') next = 0;
+  else if(ev.key === 'End') next = tabs.length - 1;
+  else { var fwd = rtl ? ev.key === 'ArrowLeft' : ev.key === 'ArrowRight'; next = (i + (fwd ? 1 : -1) + tabs.length) % tabs.length; }
+  ev.preventDefault();
+  tabs[next].focus();
+});
 function toast(msg, err){
   var z = document.getElementById('toastZone'); if(!z) return;
   /* نفس الرسالة ما تتكررش فوق نفسها (بانرات مكررة) */
@@ -5472,8 +5506,8 @@ function toast(msg, err){
   d.innerHTML = icon(err?'x':'check') + '<span>'+isolateLtr(esc(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
-  var timer = setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
-  x.onclick = function(){ clearTimeout(timer); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
+  var timer = dnToastTimer(d, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400, function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
+  x.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(x);
   z.appendChild(d);
 }
@@ -5923,12 +5957,12 @@ function dnToastUndo(msg, undoFn){
   var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status');
   d.innerHTML = icon('check') + '<span>' + esc(msg) + '</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
-  var timer = setTimeout(function(){ try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, 9000);
+  var timer = dnToastTimer(d, 9000, function(){ try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } });
   var u = document.createElement('button'); u.className = 'toast-x';
   u.textContent = (typeof dnIsEn === 'function' && dnIsEn()) ? 'Undo' : 'تراجع';
-  u.onclick = function(){ clearTimeout(timer); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ undoFn(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
+  u.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ undoFn(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
-  x.onclick = function(){ clearTimeout(timer); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
+  x.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(u); d.appendChild(x);
   z.appendChild(d);
 }
@@ -5968,9 +6002,9 @@ function dnAskNow(opts){
           : '<input id="dn-ask-input" type="' + itype + '" dir="' + (opts.password || opts.ltr ? 'ltr' : 'auto') + '"' + ac + im + ' value="' + esc(shownDef) + '" aria-label="' + esc(tr(msg)) + '" />')
         + '</div>';
     }
-    overlay.innerHTML = '<div class="dn-ask-card" role="alertdialog" aria-modal="true" aria-label="' + esc(title) + '">'
-      + '<h3>' + esc(title) + '</h3>'
-      + '<p class="dn-ask-msg">' + esc(tr(msg)) + '</p>'
+    overlay.innerHTML = '<div class="dn-ask-card" role="alertdialog" aria-modal="true" aria-labelledby="dn-ask-title" aria-describedby="dn-ask-msg">'
+      + '<h3 id="dn-ask-title">' + esc(title) + '</h3>'
+      + '<p class="dn-ask-msg" id="dn-ask-msg">' + esc(tr(msg)) + '</p>'
       + inputHtml
       + '<div class="form-actions" style="margin-top:0">'
       + '<button type="button" class="btn ' + (opts.danger ? 'btn-danger' : 'btn-green') + '" data-dn-ask-ok>' + esc(opts.okLabel || (en ? 'Confirm' : 'تأكيد')) + '</button>'
@@ -8999,7 +9033,7 @@ function mineHeadExtras(){
   if(mineTab==='orders' && notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:16px">'
       + notifs.map(function(n){ var _pp = (typeof w4NotifPerson === 'function') ? w4NotifPerson(n) : ''; var _hh = (n.title ? '<b>' + escU(n.title) + '</b>' + (n.body ? ' — ' + escU(n.body) : '') : isolateLtr(esc(n.text))); return '<div class="notif-item">'+icon('bell')+'<span>'+_hh+(_pp ? '<br /><span class="small">' + esc(_pp) + '</span>' : '')+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
-      + '</div>';
+      + '<button class="btn btn-ghost btn-sm" onclick="openNotifications()">فتح مركز الإشعارات</button></div>';
   }
   var cu = currentCustomer();
   if(!cu && S.account && S.account.name) cu = {name:S.account.name, email:S.account.email, status:(S.account.status||'active'), canAds:true, canReview:true};
@@ -11959,7 +11993,7 @@ function vendorOutingsCreateForm(b){
     + '<p class="small muted" style="margin:0 0 12px">لسه ماعندكش مكان ألعاب مسجّل على المنصة. املأ البيانات دي وهيظهر مكانك في قسم «الخروجات والألعاب» ويقدر العملاء يحجزوه بالساعة (حتى 3 ساعات). سياسة الدفع (أونلاين/كاش/تقسيم + العربون) بتتحدد من ملف نشاطك، وبتظهر للعميل قبل ما يأكد الحجز.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="oc-name">اسم المكان</label><input id="oc-name" type="text" maxlength="80" value="صالة ألعاب — '+esc(b.name)+'" /></div>'
-    + '<div class="field"><label for="oc-subtype">نوع المكان</label><select id="oc-subtype" onchange="var t=document.getElementById(\'oc-other\'); if(t) t.style.display = (this.value===\'other\' ? \'block\' : \'none\');"><option value="kids_play">ملاهي أطفال</option><option value="playstation">بلايستيشن</option><option value="bowling">بولينج</option><option value="other">أخرى (نص حر)</option></select><input id="oc-other" type="text" maxlength="40" placeholder="اكتب نوع المكان (حتى 40 حرفًا)" style="display:none;margin-top:8px" /></div>'
+    + '<div class="field"><label for="oc-subtype">نوع المكان</label><select id="oc-subtype" onchange="var t=document.getElementById(\'oc-other\'); if(t) t.style.display = (this.value===\'other\' ? \'block\' : \'none\');"><option value="kids_play">ملاهي أطفال</option><option value="playstation">بلايستيشن</option><option value="bowling">بولينج</option><option value="other">أخرى (نص حر)</option></select><input id="oc-other" type="text" maxlength="40" aria-label="نوع المكان (نص حر)" placeholder="اكتب نوع المكان (حتى 40 حرفًا)" style="display:none;margin-top:8px" /></div>'
     + '<div class="field"><label for="oc-day">سعر الساعة — نهاري (ج.م)</label><input id="oc-day" type="number" min="1" step="5" value="60" /></div>'
     + '<div class="field"><label for="oc-night">سعر الساعة — ليلي (ج.م)</label><input id="oc-night" type="number" min="1" step="5" value="80" /></div>'
     + '<div class="field"><label for="oc-from">ساعة الفتح (24)</label><input id="oc-from" type="number" min="0" max="23" value="12" /></div>'
@@ -12369,7 +12403,7 @@ function pfQuickToggle(){
   var open = m.style.display === 'none';
   m.style.display = open ? '' : 'none';
   var btn = document.getElementById('pf-more-btn');
-  if(btn) btn.textContent = open ? 'إخفاء التفاصيل الإضافية' : 'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)';
+  if(btn){ btn.textContent = open ? 'إخفاء التفاصيل الإضافية' : 'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)'; btn.setAttribute('aria-expanded', open ? 'true' : 'false'); }
   try{ pfKindToggle(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   pfDraftSave();
 }
@@ -12642,7 +12676,7 @@ function vendorProducts(b){
     + '<div class="field" style="grid-column:1/-1"><label>3) صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:(_pfDraft?_pfDraft.img||'':'')) : '')+'</div>'
     + aiImgPanelHTML()
     + '</div>'
-    + (ep ? '' : '<div class="form-actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn btn-soft btn-sm" id="pf-more-btn" onclick="pfQuickToggle()">'+(_pfMoreOpen?'إخفاء التفاصيل الإضافية':'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)')+'</button><span class="small muted" id="pf-draft-status" aria-live="polite"></span></div>')
+    + (ep ? '' : '<div class="form-actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn btn-soft btn-sm" id="pf-more-btn" aria-expanded="'+(_pfMoreOpen?'true':'false')+'" aria-controls="pf-more" onclick="pfQuickToggle()">'+(_pfMoreOpen?'إخفاء التفاصيل الإضافية':'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)')+'</button><span class="small muted" id="pf-draft-status" aria-live="polite"></span></div>')
     + '<div id="pf-more"'+(_pfMoreOpen?'':' style="display:none"')+'>'
     + '<div class="form-grid">'
     + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+esc(ep?(ep.oldPrice||''):(_pfDraft?_pfDraft.old||'':''))+'" placeholder="بدون خصم" /></div>'
@@ -17184,7 +17218,7 @@ function vendorPaymentsTab(b){
   if(notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:14px">'
       + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+isolateLtr(esc(n.text))+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
-      + '</div>';
+      + '<button class="btn btn-ghost btn-sm" onclick="openNotifications()">فتح مركز الإشعارات</button></div>';
   }
   if(canFin){
   /* R35 (sections 23 / D-53) — the REAL accrued commission, from the
@@ -20338,8 +20372,8 @@ function openApply(jobId){
   if(!j) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>التقديم على: '+esc(j.title)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(j.employer)+' — '+escU(j.area)+' — الراتب '+esc(j.salaryText || (j.salary!=null ? egp(j.salary) : '—'))+'</p>'
-    + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" aria-required="true" placeholder="اسم المتقدم" /></div>'
-    + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" autocomplete="name" aria-required="true" placeholder="اسم المتقدم" /></div>'
+    + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" autocomplete="tel" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو Word ‏(.docx) أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.docx,image/jpeg,image/png,image/webp" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدل من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…" maxlength="5000"></textarea></div>'
     + '<p class="small muted">يُرفَع ملف السيرة الذاتية نفسه إلى المنصة ويراه صاحب العمل ويفتحه — مش بنقبل اسم ملف من غير الملف نفسه.</p>'
@@ -24955,14 +24989,14 @@ function openAddressForm(editId){
     + '<div class="form-grid">'
     + '<div class="field"><label for="af-label">العلامة</label><input id="af-label" list="af-label-list" placeholder="البيت" value="'+(a?esc(a.label||'البيت'):'البيت')+'" /><datalist id="af-label-list"><option value="البيت"></option><option value="الشغل"></option><option value="أخرى"></option></datalist></div>'
     + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone" onchange="window.__afZoneManual=true;">'+w3AddressZoneOptionsHTML(a ? (a.placeName || zoneName(a.zone)) : null)+'</select></div>'
-    + '<div class="field"><label for="af-gov">المحافظة</label><input id="af-gov" value="'+esc(a&&a.gov?a.gov:cityGov())+'" /></div>'
-    + '<div class="field"><label for="af-city">المدينة</label><input id="af-city" value="'+esc(a&&a.city?a.city:cityName())+'" /></div>'
-    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" aria-required="true" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var pn=null;try{pn=w3AddressZoneForDistrict(this.value);}catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } if(pn && !window.__afZoneManual){var s=document.getElementById(\'af-zone\'); if(s) s.value=pn;}" /></div>'
-    + '<div class="field"><label for="af-street">الشارع *</label><input id="af-street" aria-required="true" placeholder="مثال: شارع النصر" value="'+(a?esc(a.street||a.text||''):'')+'" /></div>'
+    + '<div class="field"><label for="af-gov">المحافظة</label><input id="af-gov" autocomplete="address-level1" value="'+esc(a&&a.gov?a.gov:cityGov())+'" /></div>'
+    + '<div class="field"><label for="af-city">المدينة</label><input id="af-city" autocomplete="address-level2" value="'+esc(a&&a.city?a.city:cityName())+'" /></div>'
+    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" autocomplete="address-level3" aria-required="true" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var pn=null;try{pn=w3AddressZoneForDistrict(this.value);}catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } if(pn && !window.__afZoneManual){var s=document.getElementById(\'af-zone\'); if(s) s.value=pn;}" /></div>'
+    + '<div class="field"><label for="af-street">الشارع *</label><input id="af-street" autocomplete="street-address" aria-required="true" placeholder="مثال: شارع النصر" value="'+(a?esc(a.street||a.text||''):'')+'" /></div>'
     + '<div class="field"><label for="af-building">رقم العقار</label><input id="af-building" placeholder="مثال: 12" value="'+(a?esc(a.building||''):'')+'" /></div>'
     + '<div class="field"><label for="af-floor">الدور</label><input id="af-floor" placeholder="مثال: 2" value="'+(a?esc(a.floor||''):'')+'" /></div>'
     + '<div class="field"><label for="af-apt">الشقة</label><input id="af-apt" placeholder="مثال: 5" value="'+(a?esc(a.apt||''):'')+'" /></div>'
-    + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
+    + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" autocomplete="tel" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
     + '<div class="field"><label for="af-def"><input type="checkbox" id="af-def"'+((a&&a.isDefault)||(!a&&!(S.addresses||[]).length)?' checked':'')+' /> جعله العنوان الافتراضي</label></div>'
     + '<div class="field"><label>دبوس موقع التوصيل (اختياري)</label><button type="button" class="btn btn-soft btn-sm" onclick="w3CaptureAddressPin()">حدّد موقعي الحالي</button> <span class="small muted" id="af-pin-label">'+(window.__afPin ? 'الدبوس محفوظ — المندوب هيوصلك أسرع وهنبّهك لما يقرب.' : 'لو إنت في مكان التوصيل دلوقتي، حدّد الدبوس عشان ننبّهك لما المندوب يقرب.')+'</span></div>'
     + '</div>'
@@ -32449,8 +32483,8 @@ function renderCourierSetup(){
     + '<p class="muted" style="margin-top:0">أكمل بياناتك مرة واحدة — وبعد حفظها تظهر لك مهام التوصيل في «مهام التوصيل».</p>'
     + '<div class="notice notice-red" style="margin-bottom:14px">'+icon('pin')+'<span><b>تنبيه مهم قبل ما تبدأ:</b> لازم الموقع (GPS) يفضل <b>شغّال معاك طول الوقت</b> وانت شغّال توصيل — عشان لما حد يطلب أونلاين، صاحب النشاط يقدر يشوف مين أقرب واحد ليه ويبعت له الطلب. لو الموقع مقفول مش هتظهر في قائمة الأقرب ومش هتوصلك طلبات.</span></div>'
     + '<section class="card form-card"><div class="form-grid">'
-    + '<div class="field"><label for="cs-name">الاسم بالكامل *</label><input id="cs-name" aria-required="true" value="'+esc(cu.name||'')+'" /></div>'
-    + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="cs-name">الاسم بالكامل *</label><input id="cs-name" autocomplete="name" aria-required="true" value="'+esc(cu.name||'')+'" /></div>'
+    + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" autocomplete="tel" aria-required="true" type="tel" inputmode="tel" dir="ltr" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="cs-vehicle">وسيلة التوصيل *</label><select id="cs-vehicle" aria-required="true"><option value="موتوسيكل">موتوسيكل</option><option value="دراجة">دراجة</option><option value="سيارة">سيارة</option><option value="توكتوك">توكتوك</option><option value="سيرًا على الأقدام">سيرًا على الأقدام</option></select></div>'
     + '<div class="field"><label for="cs-idno">رقم البطاقة (عند الحاجة)</label><input id="cs-idno" dir="ltr" placeholder="اختياري في النموذج" /></div>'
     + '<div class="field"><label for="cs-company">تبع شركة ولا حر؟ *</label><select id="cs-company" aria-required="true">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها، أو «حر» إن كنت تعمل لحسابك.</span></div>'
@@ -37494,7 +37528,7 @@ function openOpenRequest(){
     + '<div class="field"><label for="oa-text">إنت عاوز إيه؟</label><textarea id="oa-text" rows="3" placeholder="مثال: كيلو جبنة قريش وعيش بلدي" maxlength="5000"></textarea></div>'
     + '<div class="field"><label for="oa-shop">منين؟ (اسم المحل أو المكان)</label><input id="oa-shop" type="text" placeholder="مثال: محل أبو أحمد — شارع الجمهورية" /></div>'
     + '<div class="field"><label for="oa-addr">عنوان التوصيل</label><select id="oa-addr">'+addressOptionsHTML()+'</select></div>'
-    + '<div class="field"><label for="oa-phone">تليفون التوصيل (اختياري)</label><input id="oa-phone" type="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="oa-phone">تليفون التوصيل (اختياري)</label><input id="oa-phone" autocomplete="tel" type="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + (fee!=null ? '<p class="small muted">أجرة التوصيل لعنوانك: <b>'+egp(fee)+'</b> — ثابتة حسب المنطقة.</p>' : '')
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitOpenRequest()">ابعت الطلب</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
   );

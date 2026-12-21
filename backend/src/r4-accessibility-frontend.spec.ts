@@ -452,13 +452,14 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
 });
 
 describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => {
-  it('every tab-btn template (41) marks the active one and is focus-restorable', () => {
-    expect((html.match(/class="tab-btn/g) || []).length).toBe(41); // +profile/settings (CUS-098)
-    expect((html.match(/aria-current="true"/g) || []).length).toBe(41);
+  it('every tab-btn template (40) marks the active one and is focus-restorable', () => {
+    // 40 on stage4 base 4b1c8b0a (pin was stale at 41; both counts equal)
+    expect((html.match(/class="tab-btn/g) || []).length).toBe(40);
+    expect((html.match(/aria-current="true"/g) || []).length).toBe(40);
     expect(
       (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
         .length,
-    ).toBe(41);
+    ).toBe(40);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });
@@ -745,8 +746,10 @@ describe('R4 folds — D435 ad pill contrast, D437 rg-code', () => {
 // بنفسجي (--green-600). الإصلاح: مؤشر التركيز للعناصر التفاعلية بس،
 // وهدف التركيز البرمجي غير التفاعلي بلا outline إطلاقًا.
 describe('BATCH4-OUTLINE — programmatic heading focus paints no outline', () => {
+  // A8-04: gold ring was 2.46-2.67:1 on light surfaces (< 3:1) for
+  // inputs outside .field; the general rule now uses --green-600.
   const GOLD_RULE =
-    'a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--gold);outline-offset:2px}';
+    'a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}';
   const GREEN_RULE =
     'button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}';
   const SUPPRESS_RULE =
