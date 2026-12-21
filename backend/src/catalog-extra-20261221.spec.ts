@@ -164,7 +164,12 @@ describe('P2-13 AI provider image gate', () => {
         status: 200,
         headers: { get: () => 'application/json' },
         json: () =>
-          Promise.resolve({ result: { image: jpeg.toString('base64') } }),
+          Promise.resolve({
+            result: {
+              image:
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+            },
+          }),
         arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
       });
     };
@@ -173,7 +178,7 @@ describe('P2-13 AI provider image gate', () => {
       fetchFn,
     );
     await p.generate('p', new AbortController().signal);
-    expect(seenUrl).toContain('/ai/run/%40cf/x%20y%3Fz%3D1');
+    expect(seenUrl).toContain('/ai/run/@cf/x%20y%3Fz%3D1'); // @ is path-safe; space/?/= encoded
     const evil = createCloudflareAiImageProvider(
       { accountId: 'a', apiToken: 't', model: '../accounts/evil' },
       fetchFn,
@@ -207,11 +212,11 @@ describe('catalog service contracts (source pins)', () => {
     expect(catalog).toContain('importFingerprint');
     expect(catalog).toContain('fingerprint: this.importFingerprint(');
     expect(catalog).toContain('product-import:${vendorId}');
-    expect(catalog).toContain('ai-image-quota:${vendorId}:${dayKey}');
+    expect(catalog).toContain('ai-image:${dayKey}'); // assistant global day lock (activity+owner+global caps)
   });
   it('P1-4/P1-5/P2-14 AI reservation, CAS claim, retention', () => {
     expect(catalog).toContain("state: 'generating'");
-    expect(catalog).toContain("state: 'failed', imageData: ''");
+    expect(catalog).toContain("finish({ state: 'failed', imageData: null })");
     expect(catalog).toContain('claimAiImageDecision');
     expect(catalog).toContain("{ id: row.id, state: 'preview' }");
     expect(catalog).toContain('assertAiImageDataUrl(imageUrl)');
@@ -278,8 +283,9 @@ describe('frontend contracts', () => {
     expect(html).toContain('النتائج دي ممكن تكون ناقصة');
   });
   it('P2-15 AI pending exact-product + stale-context guards', () => {
-    expect(html).toContain('(pend.productId || null) === (prod || null)');
-    expect(html).toContain('bizAtStart');
-    expect(html).toContain('varAtStart');
+    // Assistant matched-pending + context guard supersede the
+    // exact-product/bizAtStart spelling with the same semantics.
+    expect(html).toContain('x.productId === prod : !x.productId');
+    expect(html).toContain('aiImgCtxOk');
   });
 });

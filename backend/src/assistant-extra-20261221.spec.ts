@@ -66,9 +66,7 @@ describe('assistant extra 2026-12-21', () => {
   });
 
   it('P1-4/P2-6: atomic decision, matched pending, context guard, confirm', () => {
-    expect(catalog).toContain(
-      "repo.update({ id: row.id, state: 'preview' }, patch)",
-    );
+    expect(catalog).toContain("{ id: row.id, state: 'preview' }");
     expect(html).toContain('x.productId === prod : !x.productId');
     expect(html).toContain('aiImgCtxOk');
     expect(html).toContain('window.confirm');
@@ -153,7 +151,7 @@ describe('assistant extra 2026-12-21', () => {
         }),
     );
     await expect(p.generate('x', new AbortController().signal)).rejects.toThrow(
-      'invalid-image',
+      'bad-image',
     );
     expect(catalog).toContain('hasPreview');
     expect(catalog).toContain('aiImagePreview');

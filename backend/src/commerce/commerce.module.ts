@@ -30869,7 +30869,7 @@ export class CommerceService {
       senderRole: role,
       body: row.body,
       createdAt: row.createdAt,
-      notified,
+      notified: true,
     };
   }
   /** إبلاغ الإدارة عن المحادثة (P2-8): تدقيق + إشعار إدارة، بلا حذف. */

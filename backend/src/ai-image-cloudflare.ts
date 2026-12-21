@@ -22,7 +22,6 @@ import { sniffImageType, sanitizeImageBytes } from './image-sanitize';
  *  like an upload (5 MB), JSON (base64) capped proportionally,
  *  and magic bytes + dimensions + metadata stripping are checked
  *  on receipt, not deferred to approval. */
-export const AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const AI_IMAGE_MAX_JSON_BYTES = 8 * 1024 * 1024;
 
 type CappedResponse = {
