@@ -63,6 +63,12 @@ const src = html
 const counts = new Map();
 const add = (t) => {
   t = t.trim();
+  // Code fragments caught between > and < (comments, JS spanning a
+  // text-node match) are not UI strings — excluding them keeps the
+  // gate about translatable text, not source comments (F-03).
+  if (/\/\*|\*\/|===|!==|function\s|\bvar\s|\breturn\b|';|\.replace\(|indexOf\(|^\s*' :|\[\\s|aria-label=|value=|^\s*=/.test(t))
+    return;
+  if (!/[\u0621-\u064A]/.test(t)) return; // Arabic digits/punctuation only
   if (t && AR.test(t) && !/[{}+]/.test(t))
     counts.set(t, (counts.get(t) || 0) + 1);
 };
@@ -141,3 +147,20 @@ if (top)
     .sort((a, b) => b[0] - a[0])
     .slice(0, top))
     console.log(c, JSON.stringify(s), '->', JSON.stringify(o));
+
+// F-03 gate: --max-untranslated=N fails when partial+untranslated
+// distinct strings exceed N (CI ratchet; target 0). --list prints the
+// remaining strings as JSON for translation work.
+if (process.argv.includes('--list'))
+  console.log(JSON.stringify(untranslated.map(([, str]) => str)));
+const maxArg = process.argv.find((a) => a.startsWith('--max-untranslated='));
+if (maxArg) {
+  const max = Number(maxArg.split('=')[1]);
+  const remaining = partial + none;
+  if (remaining > max) {
+    console.error(
+      `i18n-coverage: ${remaining} partial/untranslated strings > max ${max}`,
+    );
+    process.exit(1);
+  }
+}

@@ -295,6 +295,15 @@ jobs:
       - run:
           name: Service worker syntax
           command: node --check frontend/sw.js
+      - run:
+          # F-04/F-03: registry + i18n gates (the Chrome harness
+          # runner runs on GitHub Actions, whose image ships Chrome;
+          # this executor does not — see docs/screen-registry.md).
+          name: Screen registry + English coverage gates
+          command: |
+            node tools/check-screen-registry.mjs
+            # 49 = documented exclusions only (see i18n-coverage-gaps spec)
+            node tools/i18n-coverage.mjs --max-untranslated=49 --strict-duplicates
 
   e2e:
     parameters:

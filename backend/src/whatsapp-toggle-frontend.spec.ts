@@ -69,6 +69,19 @@ describe('WhatsApp toggle — frontend pins', () => {
     expect(HTML).toContain("apiGet('/admin/whatsapp/status')");
   });
 
+  it('F-01: قسم واتساب قابل للوصول داخل adminSettings (لا return مبكر قبله)', () => {
+    // The section was dead code after an early `return h;` while the
+    // text pins above passed. Reachability, not presence.
+    const start = HTML.indexOf('function adminSettings(){');
+    const seg = HTML.slice(start, HTML.indexOf('function ownerRestoreState', start));
+    expect(seg.indexOf('\n  return h;')).toBeGreaterThan(
+      seg.indexOf('id="wa-btn-enable"'),
+    );
+    expect(seg.indexOf('\n  return h;')).toBeGreaterThan(
+      seg.indexOf('onclick="savePolicies()"'),
+    );
+  });
+
   it('«اكتب الرقم واضغط تفعيل»: زر التفعيل يحفظ الرقم من الحقل الأول', () => {
     expect(HTML).toContain('«اكتب الرقم واضغط تفعيل»');
     expect(HTML).toContain('الرقم من الحقل يتحفظ الأول لو اتغيّر');
