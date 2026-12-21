@@ -23,8 +23,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const src = (rel: string) =>
-  fs.readFileSync(path.join(__dirname, rel), 'utf8');
+const src = (rel: string) => fs.readFileSync(path.join(__dirname, rel), 'utf8');
 const root = path.join(__dirname, '..', '..');
 
 const SRC_FILES = [
@@ -45,7 +44,9 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
     for (const f of SRC_FILES) {
       const bad = src(f)
         .split('\n')
-        .filter((l) => /\w+\.id::text\s*=\s*\w+\."[a-zA-Z]+Id"(?!::text)/.test(l));
+        .filter((l) =>
+          /\w+\.id::text\s*=\s*\w+\."[a-zA-Z]+Id"(?!::text)/.test(l),
+        );
       expect({ file: f, bad }).toEqual({ file: f, bad: [] });
     }
   });
@@ -72,10 +73,10 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
       'ou.id::text = n2."userId"::text',
     );
     expect(src('finance/finance.module.ts')).toContain(
-      "'res.id::text = b.\"resourceId\"::text'",
+      '\'res.id::text = b."resourceId"::text\'',
     );
     expect(src('reviews/reviews.module.ts')).toContain(
-      "'r.id::text = b.\"resourceId\"::text'",
+      '\'r.id::text = b."resourceId"::text\'',
     );
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain(
@@ -97,7 +98,10 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
 });
 
 describe('dnPick/DICT sweep', () => {
-  const html = fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf8');
+  const html = fs.readFileSync(
+    path.join(root, 'frontend', 'index.html'),
+    'utf8',
+  );
   const dm = html.match(/var DICT = (\{[\s\S]*?\n\});/);
   if (!dm) throw new Error('DICT not found');
   const entries: Array<[string, string]> = [];

@@ -5787,7 +5787,8 @@ export class AdminService {
         if (kind === 'booking') sql += ' AND FALSE';
         else {
           params.push(f.courierIds);
-          const orderIdExpr = kind === 'order' ? 'o.id::text' : 'rr."orderId"::text';
+          const orderIdExpr =
+            kind === 'order' ? 'o.id::text' : 'rr."orderId"::text';
           // adv-extra P1-2: a cancelled delivery never attributes —
           // reassignment (cancelled A, delivered B) is B's order,
           // matching finance courierByOrderId.
