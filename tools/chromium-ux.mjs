@@ -262,13 +262,19 @@ async function gotoFresh() {
 }
 async function enter() {
   await waitAny(['ابدأ', 'الأقسام', 'تسجيل الدخول'], 30000);
-  const s = await text();
-  if (s.includes('ابدأ')) {
-    try {
-      await clickText('ابدأ');
-    } catch {
-      /* ignore */
-    }
+  // The splash ابدأ button is disabled («جاري الاتصال بالمنصة…»)
+  // until bootFromApi finishes; clicking it early is a no-op and
+  // the splash then covers every later step (proven 2026-12-21
+  // screens-ux: guest search failed behind the splash under
+  // load). Poll until the splash hides or ابدأ enables, click,
+  // then poll for the hide.
+  const start = Date.now();
+  while (Date.now() - start < 30000) {
+    const state = await ev(
+      `(()=>{const sp=document.getElementById('splash');if(!sp||sp.classList.contains('hide'))return 'hidden';const b=[...sp.querySelectorAll('button')].find(e=>e.getClientRects().length&&(e.innerText||'').trim()==='ابدأ');if(b&&!b.disabled){b.click();return 'clicked';}return 'waiting';})()`,
+    ).catch(() => 'waiting');
+    if (state === 'hidden') break;
+    await sleep(500);
   }
   await sleep(1500);
 }
