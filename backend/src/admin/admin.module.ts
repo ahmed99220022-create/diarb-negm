@@ -416,7 +416,7 @@ export class OptionToggleDto {
  *  الصريحة من شاشة التأكيد، requestId مفتاح عدم التكرار. */
 export class ResetDto {
   @IsIn(['demo', 'factory']) mode!: 'demo' | 'factory';
-  @IsString() @IsNotEmpty() password!: string;
+  @IsString() @IsNotEmpty() @MaxLength(256) password!: string;
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

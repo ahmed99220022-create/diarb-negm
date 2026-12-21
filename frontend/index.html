@@ -19304,7 +19304,7 @@ function openForgotPassword(){
     + '<div class="field"><label for="fp-email">'+msT('البريد الإلكتروني','Email')+' *</label><input id="fp-email" aria-required="true" type="email" dir="ltr" placeholder="name@mail.com" autocomplete="email" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" id="fp-send" onclick="msForgotSend()">'+msT('ابعت كود إعادة التعيين','Send reset code')+'</button><button class="btn btn-ghost" onclick="openLogin()">'+msT('رجوع لتسجيل الدخول','Back to sign in')+'</button></div>'
     + '<div id="fp-step2" style="display:none;margin-top:14px">'
-    + '<p class="small muted">'+msT('لو الإيميل مسجّل عندنا، الكود وصل لبريدك. دخّله هنا مع كلمة المرور الجديدة (6 أحرف على الأقل). بعد الحفظ هتتقفل كل جلساتك على كل الأجهزة وتدخل بكلمة المرور الجديدة.','If the email is registered with us, the code is in your inbox. Enter it here with your new password (at least 6 characters). After saving, all your sessions on every device will be closed and you sign in with the new password.')+'</p>'
+    + '<p class="small muted">'+msT('لو الإيميل مسجّل عندنا، الكود وصل لبريدك. دخّله هنا مع كلمة المرور الجديدة (8 أحرف على الأقل). بعد الحفظ هتتقفل كل جلساتك على كل الأجهزة وتدخل بكلمة المرور الجديدة.','If the email is registered with us, the code is in your inbox. Enter it here with your new password (at least 8 characters). After saving, all your sessions on every device will be closed and you sign in with the new password.')+'</p>'
     + '<div class="field"><label for="fp-code">'+msT('كود إعادة التعيين','Reset code')+' *</label><input id="fp-code" aria-required="true" inputmode="numeric" dir="ltr" maxlength="6" placeholder="123456" autocomplete="one-time-code" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="fp-pass">'+msT('كلمة المرور الجديدة','New password')+' *</label><input id="fp-pass" aria-required="true" type="password" dir="ltr" autocomplete="new-password" /></div>'
     + '<div class="form-actions"><button class="btn btn-green" id="fp-reset" onclick="msForgotReset()">'+msT('حفظ كلمة المرور الجديدة','Save new password')+'</button></div></div>'
@@ -19326,7 +19326,7 @@ function msForgotReset(){
   var code = ((document.getElementById('fp-code')||{}).value || '').trim();
   var pass = ((document.getElementById('fp-pass')||{}).value || '');
   if(!code){ toast(dnPick('دخّل كود إعادة التعيين.','Enter the reset code.'), true); return; }
-  if(pass.length < 6){ toast(dnPick('كلمة المرور الجديدة لازم تكون 6 أحرف على الأقل.','The new password must be at least 6 characters.'), true); return; }
+  if(pass.length < 8){ toast(dnPick('كلمة المرور الجديدة لازم تكون 8 أحرف على الأقل.','The new password must be at least 8 characters.'), true); return; }
   var btn = document.getElementById('fp-reset'); if(btn) btn.disabled = true;
   apiPost('/auth/reset-password', {email: email, code: code, newPassword: pass}).then(function(){
     toast(dnPick('اتغيّرت كلمة المرور — سجّل دخولك بيها دلوقتي.','Password changed — sign in with it now.'));
@@ -26939,7 +26939,7 @@ function openChangePass(forced){
     + '<p class="small muted" style="margin-top:0">حسابك: <b>'+esc(cu ? cu.name : '')+'</b>'+(S.account && S.account.email ? ' — <span dir="ltr">'+esc(S.account.email)+'</span>' : '')+'</p>'
     + (forced ? '<div class="notice notice-gold"><span>كلمة مرورك الحالية مؤقتة — غيّرها الآن لتكمل استخدام المنصة؛ لن تعمل أي خدمة قبل ذلك.</span></div>' : '')
     + '<div class="field"><label for="cp-old">الرقم السري الحالي *</label><input id="cp-old" required aria-describedby="cp-old-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="cp-old-err"></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="cp-new">الرقم السري الجديد *</label><input id="cp-new" required aria-describedby="cp-new-err" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /><div class="field-err" id="cp-new-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cp-new">الرقم السري الجديد *</label><input id="cp-new" required aria-describedby="cp-new-err" type="password" dir="ltr" autocomplete="new-password" placeholder="8 أحرف أو أرقام على الأقل" /><div class="field-err" id="cp-new-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="cp-new2">تأكيد الرقم السري الجديد *</label><input id="cp-new2" required aria-describedby="cp-new2-err" type="password" dir="ltr" autocomplete="new-password" /><div class="field-err" id="cp-new2-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitChangePass()">حفظ الرقم السري الجديد</button>'+(forced ? '' : '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button>')+'</div>');
 }
@@ -26950,7 +26950,7 @@ function submitChangePass(){
   var nw = (document.getElementById('cp-new')||{}).value || '';
   var nw2 = (document.getElementById('cp-new2')||{}).value || '';
   if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
-  if(nw.length<6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
+  if(nw.length<8){ dnFieldError('cp-new','الرقم السري الجديد قصير — 8 أحرف أو أرقام على الأقل.'); return; }
   if(nw!==nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   /* التغيير على الخادم — لا تُحفظ أي كلمة مرور في الواجهة إطلاقًا */
   apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
@@ -27719,7 +27719,7 @@ function regStep1HTML(msg){
     + '<div class="field"><label for="rg-name">الاسم الرباعي *</label><input id="rg-name" required aria-describedby="rg-name-err" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد علي حسن — الاسم الرباعي كامل" autocomplete="name" /><div class="field-err" id="rg-name-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" required aria-describedby="rg-email-err" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /><div class="field-err" id="rg-email-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-phone">رقم الموبايل *</label><input id="rg-phone" required aria-describedby="rg-phone-err" type="tel" inputmode="tel" dir="ltr" value="'+esc(a.phone||'')+'" placeholder="01xxxxxxxxx" autocomplete="tel" /><div class="field-err" id="rg-phone-err"></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" required aria-describedby="rg-pass-err" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /><div class="field-err" id="rg-pass-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" required aria-describedby="rg-pass-err" type="password" dir="ltr" autocomplete="new-password" placeholder="8 أحرف أو أرقام على الأقل" /><div class="field-err" id="rg-pass-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-gender">النوع (اختياري — يظهر لقبك الصحيح: أستاذ/دكتور/التاجر…)</label><select id="rg-gender"><option value="">— بدون تحديد —</option><option value="male">ذكر</option><option value="female">أنثى</option></select></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="sendRegCode()">إرسال كود التفعيل إلى إيميلي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">عندك حساب بالفعل؟ <button class="btn btn-soft btn-sm" onclick="openLogin()">تسجيل الدخول بالإيميل والرقم السري</button></p></div>';
@@ -27736,7 +27736,7 @@ function sendRegCode(){
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ dnFieldError('rg-email','أدخل إيميلًا صحيحًا ليصلك كود التفعيل.'); return; }
   /* R61: رقم الموبايل إلزامي في التسجيل — 11 رقمًا يبدأ بـ 010/011/012/015. */
   if(!isValidEgMobile(phone)){ dnFieldError('rg-phone','اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.'); return; }
-  if(pass.length<6){ dnFieldError('rg-pass','اعمل رقم سري من 6 أحرف أو أرقام على الأقل.'); return; }
+  if(pass.length<8){ dnFieldError('rg-pass','اعمل رقم سري من 8 أحرف أو أرقام على الأقل.'); return; }
   /* التسجيل على الخادم: ينشئ الحساب ويرسل كود التفعيل إلى الإيميل (R35:
      إيميل حقيقي — الخادم لا يعيد الكود أبدًا ولا يظهر على الشاشة) */
   apiPost('/auth/register-email', {fullName:name, email:email, password:pass, phone:phone, gender:(gender || undefined)}).then(function(res){
@@ -43767,7 +43767,7 @@ submitChangePass = function(){
   var nw = (document.getElementById('cp-new') || {}).value || '';
   var nw2 = (document.getElementById('cp-new2') || {}).value || '';
   if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
-  if(nw.length < 6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
+  if(nw.length < 8){ dnFieldError('cp-new','الرقم السري الجديد قصير — 8 أحرف أو أرقام على الأقل.'); return; }
   if(nw !== nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
     addLog('غيّر «' + cu.name + '» رقمه السري من داخل حسابه.');
@@ -57738,7 +57738,7 @@ var DICT = {
 'رُفع الحظر وعاد الإعلان «':'The block was lifted and the ad returned «',
 'فلترة المهام حسب الأولوية':'Filter tasks by priority',
 'ماقدرناش نلاقي هذا الحجز.':'We could not find this booking.',
-'6 أحرف أو أرقام على الأقل':'At least 6 characters or numbers',
+'8 أحرف أو أرقام على الأقل':'At least 8 characters or numbers',
 'ماينفعش الطلب منه دلوقتي.':'You cannot order from him right now.',
 'عندك نشاط معتمد بالفعل في':'You already have an approved business in',
 'ماقدرناش نإنهاء الاشتراك.':'We could not end the subscription.',
@@ -57923,7 +57923,7 @@ var DICT = {
 'ماقدرناش نفتح تأكيد الفحص — حدّث الصفحة وحاول تاني.':'We could not open the check confirmation — refresh the page and try again.',
 'مسح حساب آخر جاري — انتظر اكتماله قبل مسح حساب آخر.':'Another account deletion is in progress — wait for it to finish before deleting another account.',
 'تم التحقق واتعاد المبلغ المكرر إلى محفظتك التجريبية.':'Verified, and the duplicate amount was returned to your demo wallet.',
-'الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.':'The new password is short — at least 6 characters or numbers.',
+'الرقم السري الجديد قصير — 8 أحرف أو أرقام على الأقل.':'The new password is short — at least 8 characters or numbers.',
 ') اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.':') Tap «Refund request» next to it and it will be reviewed in the admin panel.',
 'إعادة التعيين غير متاحة — البيانات محفوظة على المنصة.':'Reset is not available — the data is saved on the platform.',
 'هذه الفترة تم حجزها للتو من مريض آخر — اختر فترة أخرى.':'This slot was just booked by another patient — choose another slot.',
@@ -62343,7 +62343,7 @@ var DICT = {
 'أدخل اسمك الرباعي كاملًا (أربعة أسماء على الأقل) — مثال: أحمد محمد علي حسن.':'Enter your full four-part name (at least four names) — example: Ahmed Mohamed Ali Hassan.',
 'كل اسم من أسمائك الأربعة لازم يكون حروف عربية أو إنجليزية بس — من غير أرقام أو رموز.':'Each of your four names must be Arabic or English letters only — no numbers or symbols.',
 'أدخل إيميلًا صحيحًا ليصلك كود التفعيل.':'Enter a valid email to receive the activation code.',
-'اعمل رقم سري من 6 أحرف أو أرقام على الأقل.':'Create a password of at least 6 characters or numbers.',
+'اعمل رقم سري من 8 أحرف أو أرقام على الأقل.':'Create a password of at least 8 characters or numbers.',
 'تم إرسال كود التفعيل إلى إيميلك — أدخله لتفعيل حسابك.':'The activation code was sent to your email — enter it to activate your account.',
 'أرسلنا لك كودًا منذ لحظات — أدخل الكود الذي وصلك، أو انتظر دقيقة قبل طلب كود جديد.':'We sent you a code moments ago — enter the code you received, or wait a minute before requesting a new code.',
 'ماقدرناش نإنشاء الحساب — حاول مرة أخرى.':'We couldn\'t create the account — try again.',
@@ -63918,7 +63918,7 @@ var DICT = {
 'تحكم المالك الكامل في العروض والأسعار دون مبرمج: أنشئ كوبونات وعدّلها وعطّلها، وعدّل سعر أي منتج أو خدمة وسعر عرضه — كل تعديل ينعكس على طول في واجهة المستخدم والسلة.':'Full owner control over offers and prices without a programmer: create coupons, edit and disable them, and edit any product or service price and its offer price — every change is reflected immediately in the user interface and cart.',
 'يحددها مالك المنصة من إعدادات المنصة وتنعكس هنا على طول. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني بس (لا كاش).':'Set by the platform owner in the platform settings and reflected here immediately. Payment is direct to the business owner by one of the electronic methods: wallet, InstaPay, bank account — the deposit is electronic only (no cash).',
 'الشارة تُمنح بس بعد استيفاء معايير التحقق الموضّحة لكل صاحب نشاط أدناه ومراجعة الإدارة، وتُسحب لوحده فور تسجيل مخالفة مثبَتة. كل منح أو سحب يُسجَّل في سجل العمليات.':'The badge is granted only after meeting the verification criteria shown for each business owner below and management review, and is withdrawn automatically as soon as a proven violation is recorded. Every grant or withdrawal is recorded in the operations log.',
-'لو الإيميل مسجّل عندنا، الكود وصل لبريدك. دخّله هنا مع كلمة المرور الجديدة (6 أحرف على الأقل). بعد الحفظ هتتقفل كل جلساتك على كل الأجهزة وتدخل بكلمة المرور الجديدة.':'If the email is registered with us, the code has arrived in your inbox. Enter it here with the new password (at least 6 characters). After saving, all your sessions on all devices will be closed and you will sign in with the new password.',
+'لو الإيميل مسجّل عندنا، الكود وصل لبريدك. دخّله هنا مع كلمة المرور الجديدة (8 أحرف على الأقل). بعد الحفظ هتتقفل كل جلساتك على كل الأجهزة وتدخل بكلمة المرور الجديدة.':'If the email is registered with us, the code has arrived in your inbox. Enter it here with the new password (at least 8 characters). After saving, all your sessions on all devices will be closed and you will sign in with the new password.',
 'في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات، وجدية التعاقد بتتخصم من الإجمالي. اختر طريقة الدفع التي ستحوّل بها جدية التعاقد على طول لصاحب القاعة.':'At the meeting you will agree with the hall owner on all arrangements and preparations, and the booking deposit is deducted from the total. Choose the payment method you will use to transfer the booking deposit straight to the hall owner.',
 'الشارة تُمنح بس بعد استيفاء معايير التحقق الموضّحة لكل صاحب نشاط أدناه ومراجعة الإدارة، وتُسحب لوحده فور تسجيل مخالفة مثبَتة. كل منح أو سحب يُسجَّل في سجل التدقيق.':'The badge is granted only after meeting the verification criteria shown for each business owner below and admin review, and is withdrawn on its own as soon as a proven violation is recorded. Every grant or withdrawal is recorded in the audit log.',
 'نظام الإيراد: اشتراك شهري و/أو عمولة شراء أونلاين حسب ما تعتمده لكل نشاط (اشتراك بس / عمولة بس / الاتنين)، + الإعلانات المدفوعة الاختيارية — انظر تبويب «العمولات».':'Revenue system: monthly subscription and/or online purchase commission as you approve for each business (subscription only / commission only / both), + optional paid ads — see the “Commissions” tab.',
@@ -64575,7 +64575,7 @@ var DICT = {
 'للساعة. احجز على طول قبل ما حد تاني ياخد الفترة.':'per hour. Book now before someone else takes the slot.',
 'بعدها هنبعتلك تفاصيل الشروط وتضغط «موافق» وتكمل.':'Then we will send you the terms details and you tap “Agree” and continue.',
 '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه.':'” — you can order and book from any other section with the same account.',
-'كلمة المرور الجديدة لازم تكون 6 أحرف على الأقل.':'The new password must be at least 6 characters.',
+'كلمة المرور الجديدة لازم تكون 8 أحرف على الأقل.':'The new password must be at least 8 characters.',
 '— أكمل الدفع لتأكيد الحجز، وإلا قد يُلغى لوحده.':'— Complete payment to confirm the booking, otherwise it may be cancelled on its own.',
 'أكّد بس لو المبلغ وصل فعلًا، أو ارفض بسبب واضح.':'Confirm only if the amount actually arrived, or reject with a clear reason.',
 '» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.':'” permanently from the platform. This action cannot be undone.',

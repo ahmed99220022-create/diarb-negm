@@ -100,7 +100,11 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
-import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
+import {
+  assertPasswordStrength,
+  MAX_PASSWORD_BYTES,
+  MIN_PASSWORD_LENGTH,
+} from '../input-limits';
 import { sharedLimiter, DbSharedLimiter } from '../scale/shared-limiter';
 import { resolveScaleConfig } from '../scale/scale-config';
 import {
@@ -246,7 +250,10 @@ function isFourPartName(name: string): boolean {
  *  whitelist ValidationPipe, and register() forces 'customer'. */
 export class RegisterDto {
   @IsString() @MaxLength(32) phone!: string;
-  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) password!: string;
+  @IsString()
+  @MinLength(MIN_PASSWORD_LENGTH)
+  @MaxLength(MAX_PASSWORD_BYTES)
+  password!: string;
   @IsString() @MaxLength(255) fullName!: string;
   @IsOptional() @IsString() @MaxLength(255) city?: string;
   /** Optional gender at signup (male/female) — recorded as-is, NULL
@@ -255,7 +262,9 @@ export class RegisterDto {
 }
 export class LoginDto {
   @IsString() @MaxLength(32) phone!: string;
-  @IsString() password!: string;
+  // Login-field cap (bcrypt CPU): generous 256 so a legacy password
+  // set before the 72-byte set-cap still signs in.
+  @IsString() @MaxLength(256) password!: string;
 }
 /** Email signup (the app's form: name + email + password, no role choice).
  *  The account is created UNVERIFIED; a 6-digit activation code is issued
@@ -266,14 +275,17 @@ export class LoginDto {
  *  at signup; legacy email-only accounts add it via PATCH /auth/me. */
 export class RegisterEmailDto {
   @IsString() @MaxLength(255) fullName!: string;
-  @IsEmail() email!: string;
-  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) password!: string;
+  @IsEmail() @MaxLength(254) email!: string;
+  @IsString()
+  @MinLength(MIN_PASSWORD_LENGTH)
+  @MaxLength(MAX_PASSWORD_BYTES)
+  password!: string;
   @IsString() @MaxLength(32) phone!: string;
   /** Optional gender at signup — see RegisterDto. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female';
 }
 export class VerifyEmailDto {
-  @IsEmail() email!: string;
+  @IsEmail() @MaxLength(254) email!: string;
   @IsString() @MaxLength(32) code!: string;
   /** Team L (pre-hijack): the password set at (re-)registration.
    *  Required whenever the code carries a pending credential (a
@@ -288,28 +300,34 @@ export class VerifyPhoneDto {
   @IsOptional() @IsString() @MaxLength(MAX_PASSWORD_BYTES) password?: string;
 }
 export class ResendCodeDto {
-  @IsEmail() email!: string;
+  @IsEmail() @MaxLength(254) email!: string;
 }
 /** CUS-014 forgot/reset password (2026-12-16): email code, same OTP
  *  infrastructure as activation (purpose 'password_reset'). */
 export class ForgotPasswordDto {
-  @IsEmail() email!: string;
+  @IsEmail() @MaxLength(254) email!: string;
 }
 export class ResetPasswordDto {
-  @IsEmail() email!: string;
+  @IsEmail() @MaxLength(254) email!: string;
   @IsString() @MaxLength(32) code!: string;
-  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) newPassword!: string;
+  @IsString()
+  @MinLength(MIN_PASSWORD_LENGTH)
+  @MaxLength(MAX_PASSWORD_BYTES)
+  newPassword!: string;
 }
 /** Email login. The identifier may also be the username `admin`, which is
  *  an alias for the owner account (email ahmed99220022@gmail.com, role
  *  admin) — so it is validated as a plain string, not as an email address. */
 export class LoginEmailDto {
   @IsString() @MaxLength(254) email!: string;
-  @IsString() password!: string;
+  @IsString() @MaxLength(256) password!: string;
 }
 export class ChangePasswordDto {
-  @IsString() currentPassword!: string;
-  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) newPassword!: string;
+  @IsString() @MaxLength(256) currentPassword!: string;
+  @IsString()
+  @MinLength(MIN_PASSWORD_LENGTH)
+  @MaxLength(MAX_PASSWORD_BYTES)
+  newPassword!: string;
 }
 /** R35 (F-LocalOnly, D-71): the «بيانات حسابك» save (saveRegProfile)
  *  edited the local customer mirror only. The display name now has a
@@ -350,7 +368,7 @@ export class RefreshDto {
   @IsOptional() @IsString() @MaxLength(512) refreshToken?: string;
 }
 export class StepUpDto {
-  @IsString() password!: string;
+  @IsString() @MaxLength(256) password!: string;
 }
 export class LogoutDto {
   /** true = sign out everywhere (central revoke); default = this device. */
@@ -1880,27 +1898,48 @@ export class AuthService {
     }));
   }
 
-  /** Team L (phone squatting): an UNPROVEN phone claim — account
-   *  neither email- nor phone-verified, plain customer, no active
-   *  employee vouch — never blocks anyone. Detach it so the new
-   *  registrant can claim the number; the squatter keeps his account
-   *  and can add a phone after verifying. A proven holder (verified
-   *  either way, non-customer role, vouched employee) is NEVER
-   *  detached: returns false and the caller keeps the conflict 400.
-   *  Residual (no SMS provider): an attacker who verifies his OWN
-   *  email while claiming a victim phone becomes a proven holder —
-   *  only phone-ownership proof (SMS/WhatsApp code) closes that. */
+  /** Team L (phone squatting) + security review 2026-12-21: an
+   *  UNVERIFIED phone claim never reserves the number against its
+   *  owner. Two tiers:
+   *  - fully unproven holder (neither email- nor phone-verified,
+   *    plain customer, no active employee vouch): detached by any
+   *    new registration claim, as before.
+   *  - soft holder (email-verified but phone NEVER verified): a mere
+   *    registration claim does NOT detach him (that would let anyone
+   *    strip a stranger's number by typing it), but the number is
+   *    not reserved either — a claimant who has himself verified
+   *    (email code verified, phone code verified, or an activated
+   *    account adding the number in updateMe) detaches the soft
+   *    holder and takes the number. So an attacker who verifies his
+   *    OWN email while claiming a victim's phone can no longer block
+   *    the victim: the victim registers, verifies his email, and the
+   *    number moves to him (phoneVerified stays false for both until
+   *    a real SMS/WhatsApp proof exists).
+   *  A phone-VERIFIED holder, a non-customer role, or a vouched
+   *  employee is NEVER detached: returns false, caller keeps 400. */
   private async detachUnprovenPhone(
     phone: string,
     exceptUserId?: string,
+    opts: { claimantVerified?: boolean } = {},
   ): Promise<boolean> {
     const owner = await this.users.findOne({ where: { phone } });
     if (!owner || owner.id === exceptUserId) return true;
-    if (owner.emailVerified || owner.phoneVerified || owner.role !== 'customer')
-      return false;
+    if (owner.phoneVerified || owner.role !== 'customer') return false;
     if (await this.hasActiveEmployee(owner.id)) return false;
+    if (owner.emailVerified && !opts.claimantVerified) return false;
     owner.phone = null;
     await this.users.save(owner);
+    return true;
+  }
+
+  /** True when the number is held only softly (see above): a new
+   *  registration may proceed WITHOUT storing the number yet; it
+   *  binds at email verification via the pending credential. */
+  private async phoneSoftHeld(phone: string, exceptUserId?: string) {
+    const owner = await this.users.findOne({ where: { phone } });
+    if (!owner || owner.id === exceptUserId) return false;
+    if (owner.phoneVerified || owner.role !== 'customer') return false;
+    if (await this.hasActiveEmployee(owner.id)) return false;
     return true;
   }
 
@@ -1938,7 +1977,11 @@ export class AuthService {
     if (otp.pendingFullName) u.fullName = otp.pendingFullName;
     if (otp.pendingGender) u.gender = otp.pendingGender as User['gender'];
     if (otp.pendingPhone && otp.pendingPhone !== u.phone) {
-      if (await this.detachUnprovenPhone(otp.pendingPhone, u.id)) {
+      if (
+        await this.detachUnprovenPhone(otp.pendingPhone, u.id, {
+          claimantVerified: true,
+        })
+      ) {
         u.phone = otp.pendingPhone;
       }
     }
@@ -1972,7 +2015,7 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     await assertOwnerOptionEnabled(this.appConfig, 'registration_new');
-    assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
+    assertPasswordStrength(dto.password); // set only: min/common + 72-byte cap
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
@@ -2400,7 +2443,7 @@ export class AuthService {
 
   async registerEmail(dto: RegisterEmailDto) {
     await assertOwnerOptionEnabled(this.appConfig, 'registration_new');
-    assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
+    assertPasswordStrength(dto.password); // set only: min/common + 72-byte cap
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
@@ -2445,7 +2488,10 @@ export class AuthService {
       // ride the fresh code as pending and bind only when the code is
       // verified together with that same password (verifyEmail). The
       // supplied phone must still not belong to a PROVEN holder.
-      if (!(await this.detachUnprovenPhone(phone, existing.id))) {
+      if (
+        !(await this.detachUnprovenPhone(phone, existing.id)) &&
+        !(await this.phoneSoftHeld(phone, existing.id))
+      ) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       const pending = await this.pendingOf({
@@ -2468,12 +2514,19 @@ export class AuthService {
       };
     }
     // Team L (phone squatting): an unproven squatter is detached, a
-    // proven holder keeps the conflict.
-    if (!(await this.detachUnprovenPhone(phone))) {
+    // proven holder keeps the conflict. A SOFT holder (email-verified,
+    // phone unverified) does not block registration either: the new
+    // account is created phone-less and the number rides the
+    // activation code as pending, binding only when THIS claimant
+    // verifies his email (applyPendingCredential detaches the soft
+    // holder then). Until verification the soft holder keeps the
+    // number, so a bare claim strips nobody.
+    const softHeld = !(await this.detachUnprovenPhone(phone));
+    if (softHeld && !(await this.phoneSoftHeld(phone))) {
       throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
     }
     const u = this.users.create({
-      phone,
+      phone: softHeld ? null : phone,
       email,
       passwordHash: await bcrypt.hash(dto.password, 10),
       fullName: dto.fullName,
@@ -2507,7 +2560,19 @@ export class AuthService {
       }
       throw e;
     }
-    const code = await this.issueEmailCode(email, 'activation', dto.fullName);
+    const code = await this.issueEmailCode(
+      email,
+      'activation',
+      dto.fullName,
+      softHeld
+        ? await this.pendingOf({
+            password: dto.password,
+            fullName: dto.fullName,
+            phone,
+            gender: dto.gender,
+          })
+        : undefined,
+    );
     return { ...code, id: u.id, email: u.email, fullName: u.fullName };
   }
 
@@ -2537,7 +2602,7 @@ export class AuthService {
   async forgotPassword(email: string) {
     const em = email.trim().toLowerCase();
     const u = await this.users.findOne({ where: { email: em } });
-    if (u && u.status !== 'banned') {
+    if (u && effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active') {
       try {
         await this.issueEmailCode(u.email!, 'password_reset', u.fullName);
       } catch (e) {
@@ -2560,7 +2625,7 @@ export class AuthService {
    *  must kill the thief's sessions too. No token is returned:
    *  the user signs in fresh with the new password. */
   async resetPassword(email: string, code: string, newPassword: string) {
-    assertPasswordByteCap(newPassword);
+    assertPasswordStrength(newPassword);
     const em = email.trim().toLowerCase();
     const otp = await this.otps.findOne({
       where: { email: em, purpose: 'password_reset' },
@@ -2580,6 +2645,13 @@ export class AuthService {
       throw new BadRequestException(
         'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
       );
+    // Security review 2026-12-21: a suspended/banned account must not
+    // reset its way back in — refuse BEFORE claiming the code or
+    // touching the password (the guard would reject the token anyway,
+    // but the credential must not change under a disabled account).
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     const claimed = await this.otps.update(
       { id: otp.id, usedAt: IsNull() },
       { usedAt: new Date() },
@@ -2640,6 +2712,11 @@ export class AuthService {
     // Team L (pre-hijack): bind credential to code holder BEFORE the
     // code is claimed — a mismatch activates nothing.
     await this.assertVerifyPassword(u, otp, password);
+    // Security review 2026-12-21: never activate / mint a token for a
+    // suspended/banned account; refuse before claiming the code.
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
     // the same code: only the first UPDATE (usedAt IS NULL) wins.
     const claimed = await this.otps.update(
@@ -2711,7 +2788,7 @@ export class AuthService {
     sid?: string | null,
     ctx?: RequestContext,
   ) {
-    assertPasswordByteCap(dto.newPassword); // R4-D463: set only — currentPassword stays uncapped
+    assertPasswordStrength(dto.newPassword); // set only — currentPassword not strength-checked
     // Security finish-line (2026-12-07): the current-password guess
     // here had NO attempt limit — with a stolen token for a
     // mustChangePassword account, the old 4-digit temp password could
@@ -3179,12 +3256,6 @@ export class AuthService {
       // bare `u.phone` check lived above this one and blocked the
       // legacy placeholder add — removed in Round 3: the realPhone()
       // guard below is the one that implements this rule.)
-      // Team L (phone squatting): the caller is an activated account
-      // (guard); an unproven squatter holding the number is detached
-      // instead of blocking him forever. Proven holders still block.
-      if (!(await this.detachUnprovenPhone(phone, u.id))) {
-        throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
-      }
       // F32 (profile-change rule — Ahmed 2026-12-07 18:14): changing
       // the phone of an account that already HAS a real one needs
       // management approval — the customer/vendor contacts management
@@ -3196,6 +3267,19 @@ export class AuthService {
         throw new ForbiddenException(
           'تغيير رقم الهاتف يحتاج موافقة الإدارة — تواصل مع الإدارة على واتساب 01091463109 واطلب تغيير رقمك',
         );
+      }
+      // Team L (phone squatting): the caller is an activated account
+      // (guard), so he is a verified claimant — an unproven OR soft
+      // (email-verified, phone-unverified) holder is detached instead
+      // of blocking the number's owner forever. Phone-verified /
+      // non-customer / vouched holders still block. Runs AFTER the
+      // change-forbidden check so a refused change detaches nobody.
+      if (
+        !(await this.detachUnprovenPhone(phone, u.id, {
+          claimantVerified: true,
+        }))
+      ) {
+        throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
       }
       u.phone = phone;
     }
@@ -3367,6 +3451,9 @@ export class AuthService {
     if (!u)
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     await this.assertVerifyPassword(u, otp, password);
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
     const claimed = await this.otps.update(
       { id: otp.id, usedAt: IsNull() },
@@ -3390,13 +3477,62 @@ export class AuthService {
    *  (register() is the only other issuer, and it 400s on a known
    *  phone). Mirrors resendEmailCode. */
   async resendPhoneCode(phone: string) {
-    // نفس منع التعداد بتاع الإيميل: رد عام واحد، والإصدار الفعلي
-    // للحساب الموجود غير الموثّق بس.
-    const u = await this.users.findOne({ where: { phone } });
+    // Security review 2026-12-21 (enumeration): the response must be
+    // IDENTICAL whether the number is unknown, already verified, or
+    // an unactivated account — same shape, same status. Before, a
+    // real unactivated number could 429 (cooldown/budget) or return
+    // the dev note while an unknown number always answered the plain
+    // generic body, so anyone could probe which mobiles have
+    // unactivated accounts. Now: a per-number flood cap runs for
+    // EVERY number (429 shape identical for all), the code is issued
+    // only for a real unactivated account, cooldown/budget refusals
+    // are swallowed into the same generic body, and the dev code is
+    // never returned from resend (register's dev-only return is the
+    // test path; production never returns codes either way).
+    const normalized = normalizeEgyptianPhone(phone);
+    await this.assertPhoneFloodCap(normalized);
+    const u = await this.users.findOne({ where: { phone: normalized } });
     if (u && !u.phoneVerified && !u.emailVerified) {
-      return this.issuePhoneCode(phone, 'activation');
+      try {
+        await this.issuePhoneCode(normalized, 'activation');
+      } catch (e) {
+        if ((e as { status?: number })?.status !== 429) throw e;
+      }
     }
-    return { phone, purpose: 'activation', devOnly: false, codeSent: false };
+    return {
+      phone: normalized,
+      purpose: 'activation',
+      devOnly: false,
+      codeSent: false,
+    };
+  }
+
+  /** Phone twin of assertInboxFloodCap: same 5/hour + 1-minute
+   *  recency budget, keyed by the number itself, applied whether or
+   *  not an account exists so the 429 cannot enumerate accounts. */
+  private async assertPhoneFloodCap(phone: string) {
+    const hourly = await this.limiter.reserve(
+      `phone-hour:${phone}`,
+      5,
+      60 * 60 * 1000,
+    );
+    if (!hourly) {
+      throw new HttpException(
+        'طلبت أكواد كتير — حاول مرة أخرى بعد ساعة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const recent = await this.limiter.claimOnce(
+      `phone-recent:${phone}`,
+      AuthService.RESEND_COOLDOWN_MS,
+    );
+    if (!recent) {
+      await this.limiter.release(`phone-hour:${phone}`);
+      throw new HttpException(
+        'انتظر دقيقة قبل طلب كود جديد',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 }
 

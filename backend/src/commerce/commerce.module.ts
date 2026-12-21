@@ -268,6 +268,7 @@ import {
   UploadsModule,
   UploadsService,
   extractStoragePath,
+  isSafeImageDataUrl,
 } from '../uploads/uploads.module';
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
@@ -5073,11 +5074,13 @@ export class CommerceService {
     ) {
       if (!isRx)
         throw new BadRequestException('صورة الروشتة لطلبات الروشتة بس');
-      if (
-        typeof dto.rxImageDataUrl !== 'string' ||
-        !dto.rxImageDataUrl.startsWith('data:image/')
-      ) {
-        throw new BadRequestException('صورة الروشتة لازم تكون صورة صحيحة');
+      // Security review 2026-12-21: SVG (script-bearing) and any
+      // non-JPEG/PNG/WebP or type-mismatched bytes are refused —
+      // the old prefix check accepted data:image/svg+xml verbatim.
+      if (!isSafeImageDataUrl(dto.rxImageDataUrl)) {
+        throw new BadRequestException(
+          'صورة الروشتة لازم تكون صورة JPEG أو PNG أو WebP صحيحة',
+        );
       }
       if (dto.rxImageDataUrl.length > 1000000) {
         throw new BadRequestException(
@@ -16745,11 +16748,26 @@ export class CommerceService {
     ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    const requests = await this.refunds.find({
+    let requests = await this.refunds.find({
       where: { vendorId },
       order: { createdAt: 'DESC' },
     });
-    const entries = await this.ledger.find({ where: { vendorId } });
+    let entries = await this.ledger.find({ where: { vendorId } });
+    // Clinic scope completion (security review 2026-12-21): list/get
+    // refunds were narrowed for a named-doctor refunds.view team
+    // grant, but this settlement aggregate returned the WHOLE
+    // activity's refund items/totals/wallet-owed to that secretary.
+    // Narrow requests to in-scope booking refunds (order refunds
+    // excluded, same as narrowRefundsByScope) and ledger entries to
+    // those requests, so every total below is scope-true.
+    const narrowScopes = await this.teamScopeNarrows(user, v, 'refunds.view');
+    if (narrowScopes) {
+      requests = await this.narrowRefundsByScope(user, requests);
+      const keepIds = new Set(requests.map((r) => r.id));
+      entries = entries.filter(
+        (e) => e.refundRequestId && keepIds.has(e.refundRequestId),
+      );
+    }
     const remainingById = new Map<string, number>();
     for (const r of requests) {
       const remP = entries

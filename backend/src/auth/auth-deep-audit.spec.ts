@@ -231,7 +231,7 @@ describe('HIGH phone squatting', () => {
     expect(squatter?.phone ?? null).toBeNull();
   });
 
-  it('a VERIFIED account phone is never detached by a new registration', async () => {
+  it('a phone-VERIFIED account phone is never detached by a new registration', async () => {
     const verified: Row = {
       id: 'u-verified',
       email: 'owner@example.test',
@@ -240,7 +240,7 @@ describe('HIGH phone squatting', () => {
       role: 'customer',
       status: 'active',
       emailVerified: true,
-      phoneVerified: false,
+      phoneVerified: true,
       passwordHash: await bcrypt.hash('OwnerPass2026!', 4),
       tokenVersion: 0,
     };
@@ -414,10 +414,18 @@ describe('Medium: dead OTP endpoint, OTP budget, owner env rotation, offline log
       usedAt: new Date(),
       createdAt: new Date(Date.now() - (i + 2) * 120000),
     }));
-    const { svc } = makeSvc([u], old);
-    await expect(svc.resendPhoneCode(VICTIM.phone)).rejects.toThrow(
-      /كتير|كثير|429|انتظر/,
-    );
+    const { svc, otpsRepo } = makeSvc([u], old);
+    // Enumeration fix (2026-12-21): budget refusal is swallowed into
+    // the uniform generic body — but NO new code is issued.
+    const before = otpsRepo.rows.length;
+    const r = await svc.resendPhoneCode(VICTIM.phone);
+    expect(r).toEqual({
+      phone: VICTIM.phone,
+      purpose: 'activation',
+      devOnly: false,
+      codeSent: false,
+    });
+    expect(otpsRepo.rows.length).toBe(before);
   });
 
   it('owner env password: unchanged env is a no-op; changed env rotates AND revokes sessions', async () => {

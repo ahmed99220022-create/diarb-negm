@@ -71,6 +71,14 @@ import { IsIn } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
+import { Vendor, VendorTeamMember } from '../entities';
+import {
+  effectivePermissions,
+  teamMembershipActive,
+  teamRowGrants,
+} from '../rbac';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { readResponseBodyCapped } from '../ssrf-guard';
@@ -153,6 +161,27 @@ export function sniffImageType(buf: Buffer): string | null {
   )
     return 'image/webp';
   return null;
+}
+
+/** Security review 2026-12-21: an inline image data URL (the Rx
+ *  prescription photo rides orders.rxImageDataUrl) must be a real
+ *  JPEG/PNG/WebP by MAGIC BYTES matching the declared type. SVG is
+ *  rejected outright (script-bearing XML stored and later rendered
+ *  to the pharmacist), as are GIF/HTML/anything else and a declared
+ *  type that does not match the bytes. */
+export function isSafeImageDataUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+    value.trim(),
+  );
+  if (!m) return false;
+  let head: Buffer;
+  try {
+    head = Buffer.from(m[2].slice(0, 64), 'base64');
+  } catch {
+    return false;
+  }
+  return sniffImageType(head) === m[1];
 }
 
 /** Audit-api-edge M3 — أبعاد الصورة من الترويسة (بلا فك ترميز):
@@ -733,7 +762,80 @@ export class UploadsService {
 
   constructor(
     @Optional() @Inject(STORAGE_FETCH_TOKEN) private fetchFn?: StorageFetchFn,
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
+
+  /** Security review 2026-12-21: photo kind is bound to the caller's
+   *  role/purpose — any authenticated account could previously mint
+   *  any kind (e.g. a plain customer uploading 'document'/'product'
+   *  objects into the buckets). Rules (admin: all):
+   *  - receipt: any authenticated account (payment proof is a
+   *    customer/vendor/courier purpose alike).
+   *  - ad: ads.create (customer classifieds + vendor campaigns).
+   *  - vendor: vendors.create (onboarding uploads the activity
+   *    image BEFORE the vendor row exists) or an activity owner /
+   *    team member with vendors.update_own.
+   *  - product: products.create/update, an activity owner, or a
+   *    team member granted products.create/update.
+   *  - document: vendors.update_own / badges.manage, an activity
+   *    owner, or a team member granted vendors.update_own.
+   *  No DataSource (unit fakes) or no actor (internal callers) keeps
+   *  the legacy behaviour; the HTTP controller always passes both. */
+  async assertKindAllowed(
+    actor: { id: string; role?: string } | undefined,
+    kind: PhotoKind,
+  ): Promise<void> {
+    if (!actor || !this.ds?.getRepository) return;
+    if (kind === 'receipt') return;
+    const deny = () => {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'photo-kind-forbidden',
+        message:
+          'نوع الصورة ده مش متاح لحسابك — ارفعها من المكان المخصص لها في التطبيق',
+      });
+    };
+    const eff = await effectivePermissions(this.ds, actor as AuthedUser);
+    const perms = eff.permissions;
+    if (perms.includes('*')) return;
+    const has = (...codes: string[]) => codes.some((c) => perms.includes(c));
+    if (kind === 'ad') {
+      if (!has('ads.create', 'ads.manage')) deny();
+      return;
+    }
+    if (
+      kind === 'vendor' &&
+      has('vendors.create', 'vendors.update_own', 'vendors.manage')
+    )
+      return;
+    if (kind === 'product' && has('products.create', 'products.update')) return;
+    if (
+      kind === 'document' &&
+      has('vendors.update_own', 'vendors.manage', 'badges.manage')
+    )
+      return;
+    // Activity owner / team-member paths (role column is customer for
+    // most merchants and all team members).
+    const owned = await this.ds
+      .getRepository(Vendor)
+      .findOne({ where: { ownerId: actor.id } });
+    if (owned) return;
+    const teamRows = await this.ds
+      .getRepository(VendorTeamMember)
+      .find({ where: { userId: actor.id } });
+    const teamCodes =
+      kind === 'product'
+        ? ['products.create', 'products.update']
+        : ['vendors.update_own'];
+    if (
+      teamRows.some(
+        (r) =>
+          teamMembershipActive(r) && teamCodes.some((c) => teamRowGrants(r, c)),
+      )
+    )
+      return;
+    deny();
+  }
 
   configured(): boolean {
     return storageConfig() !== null;
@@ -1026,7 +1128,10 @@ export class UploadsService {
     userId: string,
     file: UploadedPhotoFile,
     kind: PhotoKind,
-    opts: { rateAlreadyCounted?: boolean } = {},
+    opts: {
+      rateAlreadyCounted?: boolean;
+      actor?: { id: string; role?: string };
+    } = {},
   ) {
     // التحقق من النوع والمحتوى قبل فحص التهيئة: ملف متنكّر يُرفض
     // 400 دايمًا، حتى لو التخزين مش مهيأ.
@@ -1077,6 +1182,7 @@ export class UploadsService {
         message: 'الصورة مش مقروءة أو أبعادها كبيرة أوي — جرّب صورة تانية',
       });
     }
+    await this.assertKindAllowed(opts.actor, kind);
     if (!opts.rateAlreadyCounted) await this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
@@ -1454,6 +1560,7 @@ export class UploadsController {
     }
     return this.uploads.uploadPhoto(user.id, file, dto.kind, {
       rateAlreadyCounted: true,
+      actor: user,
     });
   }
 

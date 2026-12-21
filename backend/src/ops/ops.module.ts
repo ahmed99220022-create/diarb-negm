@@ -227,7 +227,7 @@ import {
 import {
   assertMoneyCap,
   assertNumericCap,
-  assertPasswordByteCap,
+  assertPasswordStrength,
   isRealDateStr,
 } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
@@ -930,6 +930,26 @@ export class OpsService {
     if (eff.scopeVendorId) return false;
     return eff.permissions.includes('*') || eff.permissions.includes(perm);
   }
+
+  /** Security review 2026-12-21 (badge conflict of interest): a
+   *  delegated badges.manage holder must never decide his OWN
+   *  activity's badge — review its documents, verify its phone,
+   *  grant/revoke its badge, or record violations on it. "Own" =
+   *  activity owner OR active team member of that activity. The
+   *  platform admin (DB role, via assertNotSelfDealing) is exempt,
+   *  matching every other self-dealing rule in the app. */
+  private async assertBadgeNotSelf(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId)) return; // callers 404 on bad ids
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) return;
+    const teamRow =
+      v.ownerId === user.id
+        ? null
+        : await this.team?.findOne({ where: { vendorId, userId: user.id } });
+    if (v.ownerId === user.id || teamRowEffectiveActive(teamRow)) {
+      await assertNotSelfDealing(this.ds, user, user.id);
+    }
+  }
   private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId))
@@ -1153,6 +1173,7 @@ export class OpsService {
     if (!UUID_RE.test(docId)) throw new NotFoundException('المستند غير موجود');
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('المستند غير موجود');
+    await this.assertBadgeNotSelf(vendorId, user);
     const d = await this.docs.findOne({ where: { id: docId, vendorId } });
     if (!d) throw new NotFoundException('المستند غير موجود');
     // Gap ops G: re-decision guard. A decided document never flips:
@@ -1228,6 +1249,7 @@ export class OpsService {
     return d;
   }
   async verifyPhone(vendorId: string, user: AuthedUser) {
+    await this.assertBadgeNotSelf(vendorId, user);
     const v = await this.verificationFor(vendorId);
     // Gap ops G: already verified = idempotent no-op (no repeat
     // bell/audit); the claim is CAS so concurrent verifies notify
@@ -1256,6 +1278,7 @@ export class OpsService {
    *  subscription or an ad — any payment flag in the request is rejected
    *  outright, and the grant requires the verification criteria. */
   async grantBadge(vendorId: string, user: AuthedUser, dto: GrantBadgeDto) {
+    await this.assertBadgeNotSelf(vendorId, user);
     if (dto.subscriptionPaid || dto.adPaid || dto.paidForBadge) {
       throw new BadRequestException({
         error: 'BADGE_NOT_FOR_PAYMENT',
@@ -1330,6 +1353,7 @@ export class OpsService {
     return v;
   }
   async revokeBadge(vendorId: string, user: AuthedUser, reason?: string) {
+    await this.assertBadgeNotSelf(vendorId, user);
     const v = await this.verificationFor(vendorId);
     // Gap ops G: no badge to revoke (unverified/docs_pending) =
     // idempotent no-op, never a repeat «اتشالت» bell. A real revoke
@@ -1369,6 +1393,7 @@ export class OpsService {
     return v;
   }
   async addViolation(vendorId: string, user: AuthedUser, dto: ViolationDto) {
+    await this.assertBadgeNotSelf(vendorId, user);
     const viol = await this.violations.save(
       this.violations.create({
         vendorId,
@@ -5735,12 +5760,22 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    if (!requester) return publicAd(a);
+    // Security review 2026-12-21: an UNPUBLISHED ad (pending /
+    // rejected / stopped / banned — anything not approved) must not
+    // be readable by UUID guessing. Only its creator, the owning
+    // vendor, or the platform admin may read it; everyone else
+    // (guest included) gets the same 404 as a nonexistent ad.
+    const published = a.status === 'approved';
+    if (!requester) {
+      if (!published) throw new NotFoundException('الإعلان غير موجود');
+      return publicAd(a);
+    }
     const me = await this.users.findOne({ where: { id: requester.id } });
     if (me?.role === 'admin') return a;
     if (a.createdById && a.createdById === requester.id) return a;
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     if (v && v.ownerId === requester.id) return a;
+    if (!published) throw new NotFoundException('الإعلان غير موجود');
     // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
     // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
     return publicAd(a, true);
@@ -7155,11 +7190,9 @@ export class OpsService {
     user: AuthedUser,
     newPassword: string,
   ) {
-    if (!newPassword || newPassword.length < 6)
-      throw new BadRequestException(
-        'كلمة المرور الجديدة لازم تكون 6 حروف على الأقل',
-      );
-    assertPasswordByteCap(newPassword); // R4-D463: bcrypt 72-byte cap (set only)
+    // Set-only strength policy (min/common + 72-byte cap), same as
+    // self-service set points; existing passwords are untouched.
+    assertPasswordStrength(newPassword);
     // Security finish-line (2026-12-07): owner-only, like
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.
