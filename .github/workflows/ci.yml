@@ -4,9 +4,10 @@ name: CI heavy suites
 # so local machines are not the bottleneck. Triggers (supplychain
 # 2026-12-21): pull requests to main and pushes to main run the LIGHT
 # gate only (lint + unit + frontend + supplychain: audit/secret-scan/
-# SBOM/pin-check) so Dependabot PRs get checks before merge; the heavy
-# jobs (e2e shards, Python FULL, summary) stay on manual dispatch and
-# pushes to ci-github-actions / ci-verify-* (see the job-level if:).
+# SBOM/pin-check); the heavy jobs (e2e shards, Python FULL, summary)
+# run on manual dispatch, pushes to ci-github-actions / ci-verify-*,
+# AND Dependabot PRs (supply-adv5 P1-2: a dependency bump must pass
+# e2e + Python FULL before merge, not after it lands on main).
 # Every gate run
 # includes lint (fails on any eslint error) and Python FULL as its own
 # parallel job (test-stack rate-limit ceilings, see that job) — both
@@ -115,7 +116,7 @@ jobs:
       - name: Unit tests
         run: >-
           NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
-          npx jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
+          ./node_modules/.bin/jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
       - name: Summary
         if: always()
         run: |
@@ -152,6 +153,11 @@ jobs:
         run: python3 .github/ci/check-frontend-blocks.py frontend/index.html
       - name: Service worker syntax
         run: node --check frontend/sw.js
+      # Capacity-adv5 P1-3: the 6.15MB single file may not grow
+      # silently (published file is minified at stamp time; the
+      # split into fingerprinted assets is a documented limit).
+      - name: Frontend size budget
+        run: bash .github/ci/frontend-size-check.sh
 
   # Supply-chain gate (2026-12-21): runs on EVERY trigger incl. PRs to
   # main (Dependabot) and pushes to main — the light gate that must be
@@ -174,13 +180,26 @@ jobs:
       - name: npm audit — production deps (hard gate, high+)
         working-directory: backend
         run: npm audit --package-lock-only --omit=dev --audit-level=high
+      # Supply-adv5 P2-1: moderate prod findings were invisible
+      # behind --audit-level=high; report them (non-blocking until
+      # the current moderate set is triaged — flipping this to a
+      # hard gate is a reviewed decision, not a silent red CI).
+      - name: npm audit — production deps moderate+ (report only)
+        working-directory: backend
+        continue-on-error: true
+        run: npm audit --package-lock-only --omit=dev --audit-level=moderate
       - name: npm audit — all deps incl. dev (report only)
         working-directory: backend
         continue-on-error: true
         run: npm audit --package-lock-only --audit-level=high
-      - name: Generate SBOM (CycloneDX, from lockfile)
+      - name: Generate SBOM (CycloneDX, lockfile + frontend runtime)
         working-directory: backend
-        run: npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json && ls -l /tmp/diarb-negm-sbom.cdx.json
+        run: |
+          npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json
+          # Supply-adv5 P2-6: npm sbom cannot see the vendored
+          # tesseract OCR or Google Fonts the browser runs.
+          node ../.github/ci/sbom-merge.mjs /tmp/diarb-negm-sbom.cdx.json
+          ls -l /tmp/diarb-negm-sbom.cdx.json
       - name: Upload SBOM
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -203,9 +222,47 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           exit-code: '1'
+      # Supply-adv5 P2-3 (capacity-debt): the hf-space image was
+      # digest-pinned but never scanned; MEDIUM + unfixed findings
+      # and a repo filesystem scan were invisible. Hard gate stays
+      # fixable HIGH/CRITICAL on both images; the rest is reported
+      # (non-blocking) instead of silent. Staging compose images
+      # (postgres/redis/pgbouncer) remain unscanned here — they are
+      # digest-pinned and not built by us; documented limit.
+      - name: Build hf-space image for scan
+        run: docker build -t diarb-negm-hf:ci hf-space
+      - name: Trivy hf-space image scan (HIGH/CRITICAL, fixable only)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: diarb-negm-hf:ci
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: os,library
+          exit-code: '1'
+      - name: Trivy MEDIUM + unfixed report (non-blocking)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        continue-on-error: true
+        with:
+          image-ref: diarb-negm-backend:ci
+          format: table
+          severity: MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          vuln-type: os,library
+          exit-code: '0'
+      - name: Trivy filesystem scan (vuln+secret+misconfig, report only)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        continue-on-error: true
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          severity: HIGH,CRITICAL
+          scanners: vuln,secret,misconfig
+          exit-code: '0'
 
   e2e:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Jest e2e shard ${{ matrix.shard }}/16
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -259,7 +316,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
-        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-16)
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends postgresql-client-16); psql --version
       - name: Install + build backend
         working-directory: backend
         run: |
@@ -326,7 +383,7 @@ jobs:
   summary:
     name: Gate summary (all jobs + e2e coverage)
     needs: [lint, unit, frontend, e2e, python-full, supplychain]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -370,7 +427,7 @@ jobs:
   # ON by default since adv2 (run-python-full defaults true) — cite
   # which system a number came from.
   python-full:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Python FULL (test-e2e.py)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -398,7 +455,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
-        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-16)
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends postgresql-client-16); psql --version
       - name: Install + build backend
         working-directory: backend
         run: |

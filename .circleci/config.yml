@@ -132,13 +132,22 @@ commands:
             for b in << parameters.check >>; do
               command -v "$b" >/dev/null 2>&1 || missing=1
             done
+            # Supply-adv5 P2-4: package names are interpolated into
+            # the shell below — refuse anything that is not a plain
+            # apt package token, so a future call site passing an
+            # external value cannot become command injection.
+            for pkg in << parameters.packages >>; do
+              case "$pkg" in
+                *[!a-z0-9+.-]*|'') echo "ensure-tools: refusing non-package token: $pkg" >&2; exit 1 ;;
+              esac
+            done
             if [ "$missing" = "1" ]; then
               if command -v sudo >/dev/null 2>&1; then
                 sudo apt-get update -qq
-                sudo apt-get install -y -qq << parameters.packages >>
+                sudo apt-get install -y -qq --no-install-recommends << parameters.packages >>
               else
                 apt-get update -qq
-                apt-get install -y -qq << parameters.packages >>
+                apt-get install -y -qq --no-install-recommends << parameters.packages >>
               fi
             fi
             for b in << parameters.check >>; do command -v "$b"; done
@@ -262,7 +271,7 @@ jobs:
             # accumulates to OOM across 304 suites (proven locally:
             # without it the run aborts at ~270 suites).
             NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=3072' \
-              npx jest --maxWorkers=1 --workerIdleMemoryLimit=512MB 2>&1 | tee /tmp/unit.log
+              ./node_modules/.bin/jest --maxWorkers=1 --workerIdleMemoryLimit=512MB 2>&1 | tee /tmp/unit.log
           no_output_timeout: 60m
       - run:
           name: Unit log excerpt (job result is the verdict)
@@ -412,6 +421,7 @@ jobs:
           command: |
             cd backend
             npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json
+            node ../.github/ci/sbom-merge.mjs /tmp/diarb-negm-sbom.cdx.json
             ls -l /tmp/diarb-negm-sbom.cdx.json
       - store_artifacts:
           path: /tmp/diarb-negm-sbom.cdx.json

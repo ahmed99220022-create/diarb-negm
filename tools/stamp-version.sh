@@ -39,6 +39,10 @@
 #     node + terser from backend/node_modules (`cd backend && npm ci` once);
 #     preflight fails BEFORE writing anything if either is missing.
 #     DN_MINIFY=0 publishes the stamped file unminified (escape hatch).
+#   - copies frontend/vendor/ (self-hosted tesseract OCR, supply-adv5
+#     P1-1) verbatim and verifies its SHA256SUMS before publishing —
+#     index.html references it same-origin, so publishing without it
+#     would break receipt OCR (manual entry would remain).
 #   - writes provenance.json into the gh-pages worktree: source commit
 #     (full SHA), build stamp, timestamp and sha256 of every published
 #     file, so what is live can be tied back to an exact commit
@@ -70,6 +74,12 @@ for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.we
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
+# Self-hosted OCR assets must exist and match their pinned hashes
+# BEFORE anything is written (capacity-debt).
+for sums in "$MAIN"/frontend/vendor/*/SHA256SUMS; do
+  [ -f "$sums" ] || { echo "missing vendored OCR SHA256SUMS under $MAIN/frontend/vendor — refusing to publish" >&2; exit 1; }
+  (cd "$(dirname "$sums")" && sha256sum -c --quiet SHA256SUMS) || { echo "vendored OCR hash mismatch: $sums — refusing to publish" >&2; exit 1; }
+done
 # تصغير الواجهة عند النشر: فحص مسبق قبل كتابة أي شيء — لو node أو terser
 # غير موجودين يقف النشر برسالة واضحة بدل نشر ملف ناقص؛ DN_MINIFY=0
 # ينشر النسخة المختومة من غير تصغير كحل احتياطي.
@@ -142,6 +152,14 @@ cp "$MAIN/frontend/manifest-en.webmanifest" "$PAGES/manifest-en.webmanifest"
 for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   cp "$MAIN/frontend/$asset" "$PAGES/$asset"
 done
+# Self-hosted OCR vendor tree (versioned path; _headers caches it
+# immutable on the mirror). Replace wholesale so a removed version
+# never lingers next to the new index.html.
+rm -rf "$PAGES/vendor"
+cp -R "$MAIN/frontend/vendor" "$PAGES/vendor"
+for sums in "$PAGES"/vendor/*/SHA256SUMS; do
+  (cd "$(dirname "$sums")" && sha256sum -c --quiet SHA256SUMS) || { echo "published vendored OCR hash mismatch: $sums — do not publish" >&2; exit 1; }
+done
 cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html differ — do not publish" >&2; exit 1; }
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $STAMPED_COUNT"
@@ -158,6 +176,7 @@ for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.pn
   [ -s "$PAGES/$asset" ] || { echo "icon $asset missing from publish dir after copy" >&2; exit 1; }
   echo "icon copied: $asset $(wc -c < "$PAGES/$asset" | tr -d ' ') bytes"
 done
+echo "vendor OCR copied: $(find "$PAGES/vendor" -type f | wc -l | tr -d ' ') files, $(du -sb "$PAGES/vendor" | cut -f1) bytes"
 echo "version.json: $(cat "$PAGES/version.json" | tr -d '\n ')"
 # Provenance manifest (see header): full source SHA + sha256 per file.
 FULL_SHA="$(git -C "$MAIN" rev-parse HEAD)"

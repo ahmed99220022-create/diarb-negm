@@ -14,3 +14,14 @@ coverage
 *.pem
 *.key
 .git
+# Supply-adv5 P2-9: mirror .gitignore credential exclusions so a
+# local credential file can never enter the build context/layers.
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+id_rsa*
+id_ed25519*
+*.enc
+__pycache__
+*.pyc

@@ -173,6 +173,7 @@ FILES=(
   # Capacity extra: pg_trgm search + notification-ref indexes
   # (CONCURRENTLY; no new table).
   capacity-extra-indexes.sql
+  capacity-adv5-search-indexes.sql
   # Catalog-extra AI-image states (generating/failed reservation rows;
   # no new table, RLS re-asserted in-file) before the deny-all sweep.
   catalog-extra-ai-image-states.sql

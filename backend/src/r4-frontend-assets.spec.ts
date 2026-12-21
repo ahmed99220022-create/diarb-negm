@@ -181,11 +181,16 @@ describe('R4-D428 dynamic URL scheme allowlist', () => {
 });
 
 describe('R4-D429 tesseract pinned', () => {
-  it('script, worker and core are pinned to a full version, no floating @5', () => {
+  it('script, worker and core are self-hosted at a full version, no CDN', () => {
+    // Capacity-debt: vendored under frontend/vendor/tesseract-5.1.1/
+    // (hash-pinned), OEM pinned to LSTM_ONLY so only the vendored
+    // LSTM cores + best_int language data are ever requested.
     expect(HTML).not.toContain('tesseract.js@5/');
-    expect(HTML).toContain('tesseract.js@5.1.1/dist/tesseract.min.js');
-    expect(HTML).toContain('tesseract.js@5.1.1/dist/worker.min.js');
-    expect(HTML).toContain('tesseract.js-core@5.1.1');
+    expect(HTML).toContain('vendor/tesseract-5.1.1/');
+    expect(HTML).toContain("w3TessBase() + 'tesseract.min.js'");
+    expect(HTML).toContain("workerPath: w3TessBase() + 'worker.min.js'");
+    expect(HTML).toContain("T.createWorker('ara+eng', 1, {");
+    expect(HTML).not.toContain('cdn.jsdelivr.net');
   });
   it('manual fallback copy remains', () => {
     expect(HTML).toContain('اكتب رقم الإيصال يدوي');

@@ -35,7 +35,7 @@
          in _headers for the Cloudflare mirror. script/style keep
          'unsafe-inline' (one inline-script file; nonce/hash needs a
          build step) — everything else locked down. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/ https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob: https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/ https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
@@ -35391,53 +35391,45 @@ function w3ValidReceiptNo(v){
 }
 var DN_RECEIPT_HINT = 'رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا.';
 /* ================= S4 — OCR لصورة الإيصال (tesseract.js، مجاني، بلا مفتاح) =================
-   عند رفع صورة الإيصال تُقرأ في المتصفح نفسه (tesseract.js من CDN،
-   يُحمَّل كسولًا عند أول صورة — لا CDN في الصفحة أصلًا قبل هذا) ويُملأ
-   R4-D429: الإصدار مثبّت بالكامل 5.1.1 (كان @5 العائم) للسكربت
-   والـ worker والـ core WASM. بيانات اللغة ara+eng تأتي من حزم
-   ‎@tesseract.js-data/<lang>‎ المنفصلة لكل لغة، وlangPath الواحد لا
-   يخدم لغتين من مجلدين مختلفين، فتُترك على افتراضي المكتبة المثبّتة.
-   SRI: بصمتا sha384 للسكريبت والـ worker حُسبتا من بايتات 5.1.1
-   نفسها وتطابقتا بين مصدرين مستقلين (jsDelivr وunpkg، 2026-12-13)؛
-   السكربت يُحمَّل بـ integrity والـ worker يُجلب بـ fetch integrity
-   ثم يُشغَّل من Blob — أي عبث في CDN يوقف OCR ويبقى الإدخال اليدوي.
-   ملفات core WASM وبيانات اللغة ما زالت من CDN المثبّت بلا SRI لأن
-   المكتبة لا تعرض تحققًا لها (قيد موثق، لا ادعاء عكسه).
-   حقل رقم الإيصال لوحده بأفضل تطابق — والحقل يبقى قابلًا للتعديل،
-   ولو لم يجد OCR رقم يُترك فارغ للإدخال اليدوي. الـ OCR راحة بس:
-   قاعدتا الأمان (تفرّد الرقم + بصمة الصورة) تُفرضان في الخادم ولا
-   تعتمدان على الـ OCR أبدًا. النص المقروء + اسم/رقم المستلم يُرسَلان
-   مع الإيصال ليقارن الخادم اسم المستلم بالاسم المسجّل عند التاجر. */
+   عند رفع صورة الإيصال تُقرأ في المتصفح نفسه، ويُملأ حقل رقم
+   الإيصال لوحده بأفضل تطابق — والحقل يبقى قابلًا للتعديل، ولو لم
+   يجد OCR رقم يُترك فارغ للإدخال اليدوي. الـ OCR راحة بس: قاعدتا
+   الأمان (تفرّد الرقم + بصمة الصورة) تُفرضان في الخادم ولا
+   تعتمدان على الـ OCR أبدًا. النص المقروء + اسم/رقم المستلم
+   يُرسَلان مع الإيصال ليقارن الخادم اسم المستلم بالاسم المسجّل
+   عند التاجر.
+   Capacity-debt (supply-adv5 P1-1 closed): tesseract 5.1.1 is
+   SELF-HOSTED under vendor/tesseract-5.1.1/ (main script, worker,
+   LSTM core WASM x2, ara+eng traineddata) — no CDN code runs in
+   the worker that receives the receipt photo, and CSP no longer
+   allows jsDelivr at all. Bytes were cross-verified identical
+   from two independent sources and are pinned by SHA256SUMS in
+   that directory, checked by supplychain-check.sh; the main
+   script additionally loads with its sha384 SRI. OEM is pinned
+   to LSTM_ONLY (1) so the worker only ever requests the two
+   vendored core files and the 4.0.0_best_int language data.
+   Assets load lazily on the first receipt photo and are cached
+   immutable (versioned path) — zero cost on ordinary visits. */
 var W3_OCR = {text: null, ref: null, payeeName: null, payeeNumber: null};
 var __w3TessLoading = null;
 var W3_TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
-var W3_TESS_WORKER_SRI = 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7';
+function w3TessBase(){
+  var b = window.__dnAppBase || './';
+  return new URL(b + 'vendor/tesseract-5.1.1/', location.href).href;
+}
 function w3LoadTesseract(){
   if(window.Tesseract) return Promise.resolve(window.Tesseract);
   if(__w3TessLoading) return __w3TessLoading;
   __w3TessLoading = new Promise(function(resolve, reject){
     var s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    s.src = w3TessBase() + 'tesseract.min.js';
     s.integrity = W3_TESS_SRI;
-    s.crossOrigin = 'anonymous';
     s.referrerPolicy = 'no-referrer';
     s.onload = function(){ resolve(window.Tesseract || null); };
     s.onerror = function(){ __w3TessLoading = null; reject(new Error('ماقدرناش نحمّل مكتبة قراءة الإيصالات')); };
     document.head.appendChild(s);
   });
   return __w3TessLoading;
-}
-var __w3TessWorkerUrl = null;
-function w3TesseractWorkerUrl(){
-  if(__w3TessWorkerUrl) return __w3TessWorkerUrl;
-  __w3TessWorkerUrl = fetch('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js', {
-    integrity: W3_TESS_WORKER_SRI, credentials: 'omit', referrerPolicy: 'no-referrer'
-  }).then(function(r){
-    if(!r.ok) throw new Error('worker fetch ' + r.status);
-    return r.blob();
-  }).then(function(b){ return URL.createObjectURL(b); })
-  .catch(function(e){ __w3TessWorkerUrl = null; throw e; });
-  return __w3TessWorkerUrl;
 }
 /* S4 — نفس تطبيع الخادم (normalizeReceiptRef): مسافات/شرطات/نقط تُمسح،
    أرقام عربية ← غربية، وأحرف كبيرة — «123 456» و«123-456» رقم واحد. */
@@ -35496,13 +35488,13 @@ function w3OcrReceiptPhoto(file){
   if(!file) return;
   var note = document.getElementById('w3-ocr-note');
   if(note) note.textContent = 'جاري قراءة رقم الإيصال من الصورة…';
-  Promise.all([w3LoadTesseract(), w3TesseractWorkerUrl()]).then(function(pair){
-    var T = pair[0];
+  w3LoadTesseract().then(function(T){
     if(!T) throw new Error('no tesseract');
-    return T.createWorker('ara+eng', undefined, {
-      workerPath: pair[1],
+    return T.createWorker('ara+eng', 1, {
+      workerPath: w3TessBase() + 'worker.min.js',
       workerBlobURL: false,
-      corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1'
+      corePath: w3TessBase().replace(/\/$/, ''),
+      langPath: w3TessBase() + 'lang'
     }).then(function(worker){
       return worker.recognize(file).then(function(res){
         return worker.terminate().then(function(){ return res; }, function(){ return res; });

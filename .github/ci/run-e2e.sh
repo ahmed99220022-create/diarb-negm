@@ -299,7 +299,7 @@ for s in $SUITES; do
   TRANSLATION_LIFECYCLE_TEST_DB_URL="$trans_lifecycle_url" \
   TRANSLATION_R2_TEST_DB_URL="$trans_r2_url" \
   NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
-    npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
+    ./node_modules/.bin/jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1
   code=$?
   if [ "$s" = "app" ]; then

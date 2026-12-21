@@ -142,6 +142,7 @@ FILES=(
   reviews-extra-20261221.sql
   team-extra-20261221.sql
   capacity-extra-indexes.sql
+  capacity-adv5-search-indexes.sql
   catalog-extra-ai-image-states.sql
   wallet-extra-coupons-points-booking.sql
   assistant-extra-20261221.sql
