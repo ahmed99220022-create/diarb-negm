@@ -8120,9 +8120,11 @@ function dnTableResChanged(bizId){
   var timeSel = document.getElementById('tb-time');
   if(timeSel) timeSel.innerHTML = dnTableHoursOptions(wh, window.__w3tableDeposit);
   var g = document.getElementById('tb-guests');
-  if(g && res && res.seats) g.max = Math.min(30, Number(res.seats));
+  /* ADV7 P2-F2: the cap IS the chosen table's seats (server: up to
+     100), shown before the deposit screen — never a fixed 30. */
+  if(g && res && res.seats) g.max = Math.min(100, Number(res.seats));
   var depEl = document.getElementById('tb-dep-line');
-  if(depEl) depEl.innerHTML = window.__w3tableDeposit!=null ? 'عربون الطاولة المختارة: <b class="price">'+egp(window.__w3tableDeposit)+'</b>' : '';
+  if(depEl) depEl.innerHTML = (window.__w3tableDeposit!=null ? 'عربون الطاولة المختارة: <b class="price">'+egp(window.__w3tableDeposit)+'</b>' : '') + (res && res.seats ? ' — سعة الطاولة '+Number(res.seats)+' أشخاص' : '');
 }
 function openTableBooking(bizId){
   var b = bizOf(bizId);
@@ -8135,7 +8137,7 @@ function openTableBooking(bizId){
     + '<div class="field"><label for="tb-resource">الطاولة</label><select id="tb-resource" onchange="dnTableResChanged(\''+escJs(bizId)+'\')"><option value="">جارٍ تحميل الطاولات…</option></select></div>'
     + '<div class="field"><label for="tb-date">اليوم</label><input id="tb-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(90)+'" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="tb-time">الوقت</label><select id="tb-time">'+dnTableHoursOptions(b.workingHours, null)+'</select></div>'
-    + '<div class="field"><label for="tb-guests">عدد الأشخاص</label><input id="tb-guests" type="number" min="1" max="30" value="4" /></div>'
+    + '<div class="field"><label for="tb-guests">عدد الأشخاص</label><input id="tb-guests" type="number" min="1" max="100" value="4" /></div>'
     + '</div>'
     + '<div id="tb-dep-line" class="small" style="margin-top:6px"></div>'
     + '<div id="tb-closed-msg"></div>'
@@ -38075,7 +38077,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
             ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+escJs(res.id)+'\',\''+escJs(date)+'\',\''+escJs(startTime)+'\','+hoursCount+',\''+escJs(mirrorKind)+'\',\''+escJs(biz.id)+'\')">'+_confirmLabel+'</button>'
             : '<button class="btn btn-green" disabled>لا توجد طريقة دفع متاحة</button>')
           + '<button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
-        window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est};
+        window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est, guests:(extra && extra.guests!=null ? extra.guests : null)};
         openModal(h);
       });
     }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نتحقق من التوافر.', true); });
@@ -38088,11 +38090,12 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
   var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
   var _body = {resourceId:resourceId, date:date, startTime:startTime, hoursCount:hoursCount, paymentMethod:method};
   if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
-  if(mirrorKind==='table' && window.__w3tableGuests!=null) _body.guests = window.__w3tableGuests;
+  var _tblGuests = (mirrorKind==='table' && ctx.guests!=null && ctx.res && ctx.res.id===resourceId && ctx.date===date && ctx.startTime===startTime) ? ctx.guests : null;
+  if(_tblGuests!=null) _body.guests = _tblGuests;
   dnCreatePost('/bookings', _body).then(function(b){
     var mirror = w3MirrorBooking(b);
     if(mirror){
-      if(mirrorKind==='table' && window.__w3tableGuests!=null) mirror.guests = window.__w3tableGuests;
+      if(_tblGuests!=null) mirror.guests = _tblGuests;
       if(mirrorKind==='med' && window.__w3medPatient) mirror.patient = window.__w3medPatient;
       if(mirrorKind==='med' && _visit){ mirror.visitReason = _visit.visitReason; mirror.patient = _visit.patientName || mirror.patient; if(_visit.followupIndex!=null) mirror.followupIndex = _visit.followupIndex; }
       if(mirrorKind==='med' && b){ if(b.visitReason) mirror.visitReason = b.visitReason; if(b.patientName) mirror.patient = b.patientName; if(b.followupIndex!=null) mirror.followupIndex = b.followupIndex; if(b.followupUsed!=null) mirror.followupUsed = b.followupUsed; if(b.followupAllowed!=null) mirror.followupAllowed = b.followupAllowed; }
@@ -38162,8 +38165,9 @@ confirmTableBooking = function(bizId, date, time, guests){
   if(guardCustomerAction('حجز الطاولة')) return;
   var b = bizOf(bizId); if(!b) return;
   var startTime = String(time).padStart(2,'0')+':00';
-  window.__w3tableGuests = guests;
-  w3BookResource(b, 'table', date, startTime, 1, 'table', null, window.__w3tableResourceId ? {resourceId: window.__w3tableResourceId} : null);
+  /* ADV7 P2-F2: guests are bound to THIS booking's context. */
+  window.__w3tableGuests = null;
+  w3BookResource(b, 'table', date, startTime, 1, 'table', null, {resourceId: window.__w3tableResourceId || undefined, guests: guests});
 };
 var __w3orig_confirmMedAppt = confirmMedAppt;
 confirmMedAppt = function(docId){
@@ -50087,14 +50091,15 @@ if(__w7orig_w3SubmitBooking){
     var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
     var _body = {resourceId: resourceId, date: date, startTime: startTime, hoursCount: hoursCount, paymentMethod: method};
     if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
-  if(mirrorKind==='table' && window.__w3tableGuests!=null) _body.guests = window.__w3tableGuests;
+  var _tblGuests = (mirrorKind==='table' && ctx.guests!=null && ctx.res && ctx.res.id===resourceId && ctx.date===date && ctx.startTime===startTime) ? ctx.guests : null;
+    if(_tblGuests!=null) _body.guests = _tblGuests;
     dnCreatePost('/bookings', _body).then(function(b){
       /* N4: إبطال خانات التوافر لهذا المورد وهذا التاريخ بس بعد نجاح إنشاء
          الحجز — مخزن الأسعار الدائم (W3.priceCache) لا يُمس */
       try{ if(typeof W3 !== 'undefined' && W3 && W3.availCache && typeof w6AvailKey === 'function') delete W3.availCache[w6AvailKey(resourceId, date)]; }catch(e){}
       var mirror = (typeof w3MirrorBooking === 'function') ? w3MirrorBooking(b) : null;
       if(mirror){
-        if(mirrorKind === 'table' && window.__w3tableGuests != null) mirror.guests = window.__w3tableGuests;
+        if(_tblGuests != null) mirror.guests = _tblGuests;
         if(mirrorKind === 'med' && window.__w3medPatient) mirror.patient = window.__w3medPatient;
         if(mirrorKind === 'med' && _visit){ mirror.visitReason = _visit.visitReason; mirror.patient = _visit.patientName || mirror.patient; if(_visit.followupIndex!=null) mirror.followupIndex = _visit.followupIndex; }
         if(mirrorKind === 'med' && b){ if(b.visitReason) mirror.visitReason = b.visitReason; if(b.patientName) mirror.patient = b.patientName; if(b.followupIndex!=null) mirror.followupIndex = b.followupIndex; if(b.followupUsed!=null) mirror.followupUsed = b.followupUsed; if(b.followupAllowed!=null) mirror.followupAllowed = b.followupAllowed; }
@@ -51449,6 +51454,9 @@ if(__w9orig_tableDepositScreen){
     var time = timeEl ? parseInt(timeEl.value, 10) : NaN;
     var guests = guestsEl ? parseInt(guestsEl.value, 10) : NaN;
     if(!date || isNaN(time) || isNaN(guests) || guests < 1){ toast('أكمل بيانات الحجز (اليوم وعدد الأشخاص).', true); return; }
+    /* ADV7 P2-F2: seat cap enforced before the deposit screen. */
+    var _selRes = null; (window.__w3tableResList||[]).forEach(function(r){ if(r.id===window.__w3tableResourceId) _selRes = r; });
+    if(_selRes && _selRes.seats && guests > Number(_selRes.seats)){ toast('عدد الأشخاص أكبر من سعة الطاولة ('+Number(_selRes.seats)+' أشخاص) — قلّل العدد أو اختر طاولة أكبر.', true); return; }
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة — ' + esc(b.name) + '</h3><div class="empty">جاري قراءة سعر الحجز من المنصة…</div>');
     if(typeof w3ResourceFor !== 'function'){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة</h3><div class="empty">ماقدرناش نقرا سعر الحجز من المنصة — أعد المحاولة بعد لحظات.</div>');

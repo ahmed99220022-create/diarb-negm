@@ -1276,7 +1276,11 @@ export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
   ];
   return {
     consultationPrice: Number(r.pricePerUnit),
-    workingDays: r.workingDays ?? null,
+    // ADV7 P2-B3: a stored [] is «every day», never «never».
+    workingDays:
+      Array.isArray(r.workingDays) && r.workingDays.length
+        ? r.workingDays
+        : null,
     daysOff: r.daysOff ?? [],
     followUpCount,
     followUpPrices,
@@ -1568,7 +1572,10 @@ function validateDoctorSettings(
           'أيام العمل لازم تكون أرقام أيام الأسبوع من 0 (الأحد) لـ6 (السبت)',
         );
       }
-      out.workingDays = [...new Set(merged.workingDays)];
+      // ADV7 P2-B3: [] means «every day» (same as null) — one
+      // semantics for every resource type, normalised at write.
+      const _wd = [...new Set(merged.workingDays)];
+      out.workingDays = _wd.length ? _wd : null;
     } else out.workingDays = null;
   }
   if (merged.daysOff !== undefined) {
@@ -5625,6 +5632,15 @@ export class CommerceService {
         'نفس مفتاح عدم التكرار بمحتوى حجز مختلف — أعد المحاولة من التطبيق',
       );
     }
+    // ADV7 P1-E1: a CANCELLED original (incl. a rolled-back package
+    // session) is never replayed as success — the client would
+    // believe a cancelled course/booking is live. 409: mint a new
+    // intent/key for a genuinely new booking.
+    if (b.status === 'cancelled') {
+      throw new ConflictException(
+        'الحجز الأصلي المرتبط بمفتاح عدم التكرار ده اتلغى — ابدأ حجزًا جديدًا من التطبيق',
+      );
+    }
     return b;
   }
   /** ADV5 P2-2: full content match for a resource-booking replay —
@@ -6401,11 +6417,19 @@ export class CommerceService {
           // an ambiguous label on the order line.
           const itemSizeCheck =
             typeof it.size === 'string' ? it.size.trim() : '';
-          const productSizes = Array.isArray(
-            (p as Product & { sizes?: string[] }).sizes,
-          )
-            ? (p as Product & { sizes?: string[] }).sizes!
-            : [];
+          // ADV7 P2-F1: ONE measure — the union effectiveSizePrice
+          // uses. A legacy diverged row (priced size missing from
+          // `sizes`) is orderable by its priced size, not dead.
+          const productSizes = [
+            ...new Set([
+              ...(Array.isArray((p as Product & { sizes?: string[] }).sizes)
+                ? (p as Product & { sizes?: string[] }).sizes!
+                : []),
+              ...(Array.isArray(p.sizePrices)
+                ? p.sizePrices.map((x) => x.size)
+                : []),
+            ]),
+          ];
           if (productSizes.length && !itemSizeCheck) {
             throw new BadRequestException(
               `اختار مقاس/حجم «${p.nameAr}» الأول (${productSizes.join('، ')})`,
@@ -20466,7 +20490,7 @@ export class CommerceService {
     const cat = v.categoryId
       ? await this.categories.findOne({ where: { id: v.categoryId } })
       : null;
-    return resourcePubliclyVisible(v.status, cat);
+    return resourcePubliclyVisible(v.status, cat, r.type, v.carsKind);
   }
   async listResources(
     vendorId?: string,
@@ -20515,16 +20539,34 @@ export class CommerceService {
       .skip(skip);
     if (vendorId) qb.andWhere('r."vendorId" = :vendorId', { vendorId });
     if (type) qb.andWhere('r.type = :type', { type });
+    // ADV7 P1-N2: the public branch mirrors resourceVisibleTo —
+    // government/news (directory) and type↔category mismatches
+    // never list publicly (owner/team rows still ride along).
+    const _publicBranch =
+      'r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false AND c.slug NOT IN (:...dirSlugs) AND ((c.slug = :carsSlug AND r.type = :rentalType AND v."carsKind" = :rentalKind) OR ' +
+      Object.entries(RESOURCE_TYPES_BY_CATEGORY)
+        .filter(([slug]) => slug !== 'cars')
+        .flatMap(([slug, types]) =>
+          types.map(
+            (t) => `(c.slug = '${slug}' AND r.type = '${t}')`,
+          ),
+        )
+        .join(' OR ') +
+      ')';
+    const _publicParams = {
+      approved: 'approved',
+      dirSlugs: ['government', 'news'],
+      carsSlug: 'cars',
+      rentalType: 'rental',
+      rentalKind: 'rental',
+    };
     if (ownVendorIds.size) {
       qb.andWhere(
-        '(r."vendorId" IN (:...ownIds) OR (r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false))',
-        { ownIds: [...ownVendorIds], approved: 'approved' },
+        `(r."vendorId" IN (:...ownIds) OR (${_publicBranch}))`,
+        { ownIds: [...ownVendorIds], ..._publicParams },
       );
     } else {
-      qb.andWhere(
-        'r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false',
-        { approved: 'approved' },
-      );
+      qb.andWhere(_publicBranch, _publicParams);
     }
     const rows = await qb.getMany();
     return rows.map((r) => presentResource(r));
@@ -20905,6 +20947,50 @@ export class CommerceService {
     for (let h = 0; h < 24; h++) {
       hourFull[String(h).padStart(2, '0')] = salonHourFull(h);
     }
+    // ADV7 P2-B2: slot-grid truth beside the hourly view — a salon
+    // chair on a 30-minute grid gets slotFull/priceBySlot/
+    // bookedSlotTimes at :00 AND :30 (capacity + pool, same model
+    // creation enforces), so a UI never derives :30 from hourFull.
+    const _slotMins =
+      r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60);
+    const _slotFullAt = (startMin: number): boolean =>
+      !capacityAllows(
+        liveBooked,
+        startMin,
+        startMin + _slotMins,
+        cap.half,
+        cap.hour,
+      ) ||
+      (salonPoolLive !== null &&
+        salonPoolCap !== null &&
+        !capacityAllows(
+          salonPoolLive,
+          startMin,
+          startMin + _slotMins,
+          salonPoolCap.half,
+          salonPoolCap.hour,
+        ));
+    const slotFull: Record<string, boolean> = {};
+    const priceBySlot: Record<string, number> = {};
+    const bookedSlotTimes: string[] = [];
+    for (let m = 0; m + _slotMins <= 24 * 60; m += _slotMins) {
+      const key = hhmmOf(m);
+      const full = !_bookable || _slotFullAt(m);
+      slotFull[key] = full;
+      if (full) bookedSlotTimes.push(key);
+      priceBySlot[key] =
+        r.type === 'hall'
+          ? hallPriceFor(
+              hallMatrix ?? hallFallbackPricing(r),
+              date,
+              timeOfDayFor(key, r.nightFromHour),
+            ).price
+          : r.type === 'table'
+            ? Number(r.depositAmount)
+            : r.type === 'salon'
+              ? salonTotalPrice(this.unitPriceFor(r, key), _slotMins, _slotMins)
+              : this.unitPriceFor(r, key);
+    }
     return {
       resourceId,
       date,
@@ -20926,6 +21012,9 @@ export class CommerceService {
       maxBookingsPerHalfHour: cap.half,
       maxBookingsPerHour: cap.hour,
       hourFull,
+      slotFull,
+      priceBySlot,
+      bookedSlotTimes,
       // Fix round 6, I3 — tells the widget whether a night rate is
       // CONFIGURED at all: null nightPricePerUnit means "no night rate",
       // not "prices failed to load" (doctor/table resources have none
@@ -21007,7 +21096,7 @@ export class CommerceService {
       dayOff: (doctorSettings?.daysOff ?? r.daysOff ?? []).includes(date),
       workingDay: (() => {
         const wd = doctorSettings?.workingDays ?? r.workingDays ?? null;
-        return wd === null || wd.includes(weekdayOf(date));
+        return wd === null || !wd.length || wd.includes(weekdayOf(date));
       })(),
       // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
       // إغلاق التاجر نفسه في اليوم ده + ساعات عمله (الواجهة بتقفل كل
@@ -21138,15 +21227,22 @@ export class CommerceService {
     }
     // العربون مايتجاوزش أرخص سعر فعلي (موسمي أو أساسي) — فحص خادم.
     if (dto.depositAmount != null && dto.dayPrice && dto.nightPrice) {
+      // ADV7 P2-N5: a legacy zero seasonal cell is ignored by
+      // hallPriceFor — it must not make the cheapest cell 0 here.
+      const cell = (
+        seasonal: number | null | undefined,
+        base: number,
+      ): number =>
+        seasonal != null && Number(seasonal) > 0 ? Number(seasonal) : base;
       const cells = [
-        dto.winterDayPrice ?? dto.dayPrice,
-        dto.winterNightPrice ?? dto.nightPrice,
-        dto.springDayPrice ?? dto.dayPrice,
-        dto.springNightPrice ?? dto.nightPrice,
-        dto.summerDayPrice ?? dto.dayPrice,
-        dto.summerNightPrice ?? dto.nightPrice,
-        dto.autumnDayPrice ?? dto.dayPrice,
-        dto.autumnNightPrice ?? dto.nightPrice,
+        cell(dto.winterDayPrice, dto.dayPrice),
+        cell(dto.winterNightPrice, dto.nightPrice),
+        cell(dto.springDayPrice, dto.dayPrice),
+        cell(dto.springNightPrice, dto.nightPrice),
+        cell(dto.summerDayPrice, dto.dayPrice),
+        cell(dto.summerNightPrice, dto.nightPrice),
+        cell(dto.autumnDayPrice, dto.dayPrice),
+        cell(dto.autumnNightPrice, dto.nightPrice),
       ];
       if (dto.depositAmount > Math.min(...cells)) {
         throw new BadRequestException(
@@ -21189,8 +21285,15 @@ export class CommerceService {
     // explicit null clears a seasonal cell); day/night required only
     // when no matrix exists yet.
     const saved = await this.ds.transaction(async (tx) => {
+      // ADV7 P2-N5: serialise per hall — two concurrent FIRST
+      // matrices can no longer insert two HallPricing rows for one
+      // resource (resourceId carries no unique constraint).
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `hall-pricing:${resourceId}`,
+      ]);
       const existing = await tx.findOne(HallPricing, {
         where: { resourceId },
+        lock: { mode: 'pessimistic_write' },
       });
       if (!existing && (dto.dayPrice == null || dto.nightPrice == null)) {
         throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
@@ -21228,16 +21331,24 @@ export class CommerceService {
         const effectiveDeposit =
           dto.depositAmount ?? Number(resRow?.depositAmount ?? 0);
         if (effectiveDeposit > 0) {
+          // ADV7 P2-N5: same zero-cell rule as hallPriceFor.
+          const cell = (
+            seasonal: number | null | undefined,
+            base: number,
+          ): number =>
+            seasonal != null && Number(seasonal) > 0
+              ? Number(seasonal)
+              : Number(base);
           const cells = [
-            row.winterDayPrice ?? row.dayPrice,
-            row.winterNightPrice ?? row.nightPrice,
-            row.springDayPrice ?? row.dayPrice,
-            row.springNightPrice ?? row.nightPrice,
-            row.summerDayPrice ?? row.dayPrice,
-            row.summerNightPrice ?? row.nightPrice,
-            row.autumnDayPrice ?? row.dayPrice,
-            row.autumnNightPrice ?? row.nightPrice,
-          ].map(Number);
+            cell(row.winterDayPrice, row.dayPrice),
+            cell(row.winterNightPrice, row.nightPrice),
+            cell(row.springDayPrice, row.dayPrice),
+            cell(row.springNightPrice, row.nightPrice),
+            cell(row.summerDayPrice, row.dayPrice),
+            cell(row.summerNightPrice, row.nightPrice),
+            cell(row.autumnDayPrice, row.dayPrice),
+            cell(row.autumnNightPrice, row.nightPrice),
+          ];
           if (effectiveDeposit > Math.min(...cells)) {
             throw new BadRequestException(
               'العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة — قلّل العربون الأول أو ارفع السعر',
@@ -21792,6 +21903,31 @@ export class CommerceService {
           'موعد مقابلة صاحب القاعة بيتحجز بعد حجز القاعة نفسه — احجز القاعة الأول',
         );
       }
+      // ADV7 P2-N6: never during the party itself — a meeting that
+      // overlaps any live hall booking on that date (the owner's
+      // hall is occupied) is refused; same-day before the event
+      // stays allowed.
+      {
+        const sameDay = await this.bookings.find({
+          where: {
+            vendorId: v.id,
+            resourceId: resource.id,
+            date: dto.date,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        });
+        const clash = sameDay
+          .filter((b) => !isStaleAwaitingBooking(b))
+          .some((b) => {
+            const iv = bookingInterval(b, 0);
+            return intervalsOverlap(startMin, endMin, iv.startMin, iv.endMin);
+          });
+        if (clash) {
+          throw new BadRequestException(
+            'المقابلة ماينفعش تكون وقت الحفلة المحجوزة نفسها — اختر وقتًا قبلها أو يومًا تاني',
+          );
+        }
+      }
     }
     try {
       const created = await this.ds.transaction(async (tx) => {
@@ -21829,15 +21965,26 @@ export class CommerceService {
         const ttlCutoff = new Date(
           Date.now() - VIEWING_PENDING_TTL_HOURS * 3600 * 1000,
         );
+        // ADV7 P2-N6: the TTL sweep is scoped to THIS user (never a
+        // platform-wide write inside every create) and lands as
+        // 'expired', matching the lazy sweep above.
         await tx.update(
           ViewingRequest,
-          { status: 'pending', createdAt: LessThan(ttlCutoff) },
-          { status: 'cancelled' },
+          {
+            userId: user.id,
+            status: 'pending',
+            createdAt: LessThan(ttlCutoff),
+          },
+          { status: 'expired' },
         );
         await tx.update(
           ViewingRequest,
-          { status: 'pending', date: LessThan(cairoTodayStr()) },
-          { status: 'cancelled' },
+          {
+            userId: user.id,
+            status: 'pending',
+            date: LessThan(cairoTodayStr()),
+          },
+          { status: 'expired' },
         );
         const myPending = await tx.count(ViewingRequest, {
           where: { userId: user.id, status: 'pending' },
@@ -25380,7 +25527,11 @@ export class CommerceService {
         cairoNowMinutes(),
       );
       if (leadErr) throw new BadRequestException(leadErr);
-      if (!startOnHourGrid(startTime)) {
+      // ADV7 P1-B1: a salon chair books on its slot grid (default
+      // 30 min, enforced below) — the whole-hour gate made every
+      // :30 chair slot impossible from the resource door while the
+      // service door allowed it. Other types keep the hour gate.
+      if (r.type !== 'salon' && !startOnHourGrid(startTime)) {
         throw new BadRequestException(
           'مواعيد الحجز بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
         );
@@ -25669,9 +25820,17 @@ export class CommerceService {
     }
     // Food-extra F-04: party size vs table seats.
     let guests: number | null = null;
-    if (r.type === 'table' && dto.guests !== undefined) {
-      guests = dto.guests;
+    if (r.type === 'table') {
+      // ADV7 P2-F2: party size is REQUIRED server-side for a table
+      // (the UI asking is not the gate — an API booking without it
+      // used to pass with guests=null).
       const seatCap = r.seats ?? 30;
+      if (dto.guests === undefined || dto.guests === null) {
+        throw new BadRequestException(
+          `عدد الأشخاص إجباري لحجز الطاولة — من 1 لحد ${seatCap} (سعة الطاولة)`,
+        );
+      }
+      guests = dto.guests;
       if (!Number.isInteger(guests) || guests < 1 || guests > seatCap) {
         throw new BadRequestException(
           `عدد الأشخاص لازم يكون من 1 لحد ${seatCap} (سعة الطاولة)`,
@@ -25711,6 +25870,7 @@ export class CommerceService {
       }
       if (
         r.workingDays != null &&
+        r.workingDays.length &&
         !r.workingDays.includes(weekdayOf(dto.date))
       ) {
         throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
@@ -25797,8 +25957,12 @@ export class CommerceService {
       r.type !== 'rental' &&
       !bookingStartAligned(
         startTime,
-        r.type === 'doctor' ? slotMins : wh ? wh.slotMinutes : 30,
-        r.type === 'doctor' ? wh?.from : null,
+        r.type === 'doctor' || r.type === 'salon'
+          ? slotMins
+          : wh
+            ? wh.slotMinutes
+            : 30,
+        r.type === 'doctor' || r.type === 'salon' ? (wh?.from ?? null) : null,
       )
     ) {
       throw new BadRequestException(
@@ -26711,6 +26875,36 @@ export class CommerceService {
       if (!Number.isInteger(sessions) || sessions > 12) {
         throw new BadRequestException('عدد جلسات الكورس من 1 لـ12 جلسة');
       }
+      // ADV7 P2-E2: a package never rides a service request / quote
+      // (session 2 would collide with the request's own date+hour,
+      // or silently price later sessions at catalog). Refuse the
+      // combination up front, before any session exists.
+      if (dto.quoteId || dto.serviceRequestId) {
+        throw new BadRequestException(
+          'باقة الجلسات ماينفعش تتركب على طلب خدمة أو عرض سعر — احجز الباقة مباشرة أو اختر العرض لجلسة واحدة',
+        );
+      }
+      // ADV7 P2-E3: packages are education lessons only — the
+      // relaxed package caps were designed for courses, not a
+      // 12-session salon/maintenance monopoly bypass.
+      if (dto.resourceId) {
+        throw new BadRequestException(
+          'باقة الجلسات لدروس التعليم بس — احجز كل موعد صالون لوحده',
+        );
+      }
+      {
+        if (!UUID_RE.test(dto.vendorId))
+          throw new NotFoundException('النشاط غير موجود');
+        const pkgVendor = await this.vendors.findOne({
+          where: { id: dto.vendorId },
+        });
+        if (!pkgVendor) throw new NotFoundException('النشاط غير موجود');
+        if (!(await this.isLessonBooking(pkgVendor))) {
+          throw new BadRequestException(
+            'باقة الجلسات لدروس التعليم بس — احجز كل موعد لوحده',
+          );
+        }
+      }
       const interval = dto.sessionIntervalDays ?? 7;
       if (!Number.isInteger(interval) || interval < 1 || interval > 30) {
         throw new BadRequestException('الفاصل بين الجلسات من يوم لـ30 يوم');
@@ -27298,6 +27492,7 @@ export class CommerceService {
       }
       if (
         chosenSalon.workingDays != null &&
+        chosenSalon.workingDays.length &&
         !chosenSalon.workingDays.includes(weekdayOf(dto.date))
       ) {
         throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
@@ -29704,7 +29899,28 @@ export class CommerceService {
       );
       if (leadErr)
         throw new BadRequestException(`حجز ${b.bookingNumber}: ${leadErr}`);
-      if (!startOnHourGrid(newStart)) {
+      // ADV7 P1-B1 (reschedule twin): a salon booking moves on the
+      // chair's slot grid (service-door salon bookings without a
+      // chair keep their 15-minute grid), never whole-hour only.
+      const _isSalonMove =
+        r?.type === 'salon' || b.resourceType === 'salon';
+      if (_isSalonMove) {
+        const _wh = r ? workingHoursWindow(r) : null;
+        const _grid = r
+          ? (r.workingHours?.slotMinutes ?? 30)
+          : 15;
+        if (
+          !startAlignedToGrid(
+            minutesOf(newStart),
+            _grid,
+            _wh ? minutesOf(_wh.from) : 0,
+          )
+        ) {
+          throw new BadRequestException(
+            `حجز ${b.bookingNumber}: بداية الموعد لازم تكون على شبكة ${_grid} دقيقة من بداية الدوام`,
+          );
+        }
+      } else if (!startOnHourGrid(newStart)) {
         throw new BadRequestException(
           `حجز ${b.bookingNumber}: المواعيد بتبدأ على الساعة الكاملة`,
         );
@@ -29744,7 +29960,11 @@ export class CommerceService {
     if (r?.type === 'salon') {
       if ((r.daysOff ?? []).includes(newDate))
         throw new BadRequestException('الكرسي/الحلاق ده إجازة في اليوم ده');
-      if (r.workingDays != null && !r.workingDays.includes(weekdayOf(newDate)))
+      if (
+        r.workingDays != null &&
+        r.workingDays.length &&
+        !r.workingDays.includes(weekdayOf(newDate))
+      )
         throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
     }
     const newEnd = addMinutes(newStart, durationMins);
