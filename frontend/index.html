@@ -8686,8 +8686,12 @@ function renderEstateInquiryPage(){
   if(l.mine){
     return h + '<div class="empty" style="margin-top:12px">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div></section>' + details;
   }
-  h += '<h2 style="margin:10px 0 6px;font-size:1.05rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
-    + (signedIn ? '' : '<p class="small" style="margin:0 0 6px">' + dnPick('سجّل دخولك عشان الاستفسار يوصل للمعلن — كلامك هنا محفوظ.', 'Sign in so your inquiry reaches the advertiser — your text here is kept.') + '</p>')
+  /* screens-ux2: guest EN sign-in action measured bottom=870/844
+     (r5-estate guest-en cus043) — tighter heading/note so the
+     action stays in the first mobile viewport; full explanation
+     remains in the notice below the buttons. */
+  h += '<h2 style="margin:8px 0 4px;font-size:1.05rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
+    + (signedIn ? '' : '<p class="small" style="margin:0 0 4px">' + dnPick('سجّل دخولك للإرسال — كلامك محفوظ.', 'Sign in to send — your text is kept.') + '</p>')
     + '<div class="field"><label for="estate-inquiry-msg">' + dnPick('استفسارك', 'Your inquiry') + ' *</label>'
     + '<textarea id="estate-inquiry-msg" aria-required="true" rows="2" maxlength="1000" placeholder="'
     + dnPick('مثال: هل العقار لسه متاح؟ وإمتى ممكن أعاينه؟ وهل السعر قابل للتفاوض؟', 'Example: Is the property still available? When can I view it? Is the price negotiable?')
