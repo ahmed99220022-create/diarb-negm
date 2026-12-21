@@ -303,6 +303,13 @@
       .search-box:focus-within{outline:3px solid var(--green-600);outline-offset:2px}
       .hero .search-box:focus-within{outline:3px solid var(--gold);outline-offset:2px}
       .search-box input{flex:1;border:0;outline:0;padding:8px 10px;font-size:1rem;color:#14231b;background:transparent;min-width:0}
+      /* screens-ux2 P2-5: the rule above (later, equal specificity)
+         suppressed input:focus-visible, so a keyboard Tab into
+         search measured outline:none on the focused element; only
+         the container ring showed. Restore a visible ring on the
+         input itself for keyboard focus. */
+      .search-box input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+      .field input:focus-visible,.field select:focus-visible,.field textarea:focus-visible{outline:3px solid var(--green-600);outline-offset:1px}
       .search-box button{border:0;background:var(--green-800);color:#fff;border-radius:10px;padding:8px 20px;font-weight:800}
 .search-box button.search-mic{background:var(--surface);color:var(--ink);border:1.5px solid var(--line);padding:8px 12px;font-weight:700;white-space:nowrap}
 .search-box button.search-mic.listening{background:#b3261e;border-color:#b3261e;color:#fff}
@@ -1485,13 +1492,21 @@ function cityGov(){ return citySettings().governorate; }
 /* يطبّق اسم المدينة وشعارها على العنوان وشاشة البداية والترويسة والتذييل (خارج #app). */
 function applyCitySettings(){
   var c = citySettings();
-  document.title = (typeof dnLang==='function'&&dnLang()==='en') ? ('Diarb Negm Service Platform - ' + (c.nameEn || c.nameAr)) : ('المنصة الخدمية - ' + c.nameAr);
-  var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = 'المنصة الخدمية<span class="splash-city">مدينة ' + esc(c.nameAr) + '</span>';
-  var ss = document.querySelector('.splash-slogan'); if(ss) ss.textContent = c.slogan;
-  var ssub = document.querySelector('.splash-sub'); if(ssub) ssub.textContent = 'المنصة الخدمية الشاملة لـ' + c.coverage + ' — محافظة ' + c.governorate;
-  var bt = document.querySelector('.brand-txt b'); if(bt) bt.textContent = 'المنصة الخدمية';
-  var bc = document.querySelector('.brand-txt .brand-city'); if(bc) bc.textContent = 'مدينة ' + c.nameAr;
-  var ft = document.querySelector('footer b'); if(ft) ft.innerHTML = 'المنصة الخدمية<br />مدينة ' + esc(c.nameAr) + ' | ' + esc(c.nameEn);
+  /* screens-ux2 P2-4: this used to rewrite the splash in Arabic
+     unconditionally, and the generated sub-line
+     ('المنصة الخدمية الشاملة لـ… — محافظة …') is not the static
+     HTML sentence DICT knows, so EN showed a mixed sentence
+     ('Diarb Negm Services الشاملة لـ… — Governorate …'). Write the
+     chrome in the active language; the generated Arabic sub-line
+     is also in DICT for in-place AR->EN switches. */
+  var en = (typeof dnLang==='function' && dnLang()==='en');
+  document.title = en ? ('Diarb Negm Service Platform - ' + (c.nameEn || c.nameAr)) : ('المنصة الخدمية - ' + c.nameAr);
+  var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = en ? ('Diarb Negm Services<span class="splash-city">' + esc(c.nameEn || c.nameAr) + ' City</span>') : ('المنصة الخدمية<span class="splash-city">مدينة ' + esc(c.nameAr) + '</span>');
+  var ss = document.querySelector('.splash-slogan'); if(ss) ss.textContent = en ? ((c.nameEn || c.nameAr) + '.. everything you need in one place.') : c.slogan;
+  var ssub = document.querySelector('.splash-sub'); if(ssub) ssub.textContent = en ? 'The comprehensive service platform for Diarb Negm and its affiliated villages — Sharqia Governorate' : ('المنصة الخدمية الشاملة لـ' + c.coverage + ' — محافظة ' + c.governorate);
+  var bt = document.querySelector('.brand-txt b'); if(bt) bt.textContent = en ? 'Diarb Negm Services' : 'المنصة الخدمية';
+  var bc = document.querySelector('.brand-txt .brand-city'); if(bc) bc.textContent = en ? ((c.nameEn || c.nameAr) + ' City') : ('مدينة ' + c.nameAr);
+  var ft = document.querySelector('footer b'); if(ft) ft.innerHTML = en ? ('Diarb Negm Services<br />' + esc(c.nameEn || c.nameAr) + ' City | ' + esc(c.nameEn || c.nameAr)) : ('المنصة الخدمية<br />مدينة ' + esc(c.nameAr) + ' | ' + esc(c.nameEn));
 }
 function defaultState(){
   var st = {
@@ -5577,7 +5592,12 @@ function dnHideStaleBanner(){
       if(show && !b){
         b = document.createElement('div'); b.id = 'dnOfflineBanner';
         b.setAttribute('role','status'); b.setAttribute('aria-live','polite');
-        b.style.cssText = 'position:static;margin-top:12px;border-radius:13px;background:#7a4a3a;color:#fff;padding:11px 15px;font-weight:700;font-size:.95rem;box-shadow:var(--shadow-sm)';
+        /* screens-ux2 P2-3: fixed overlay instead of in-flow — the
+           static banner pushed booking content below the first
+           screen on mobile (r5 en slot top=987/844 offline). It has
+           no controls, so pointer-events:none keeps every button
+           under it tappable; bottom offset clears the mobile dock. */
+        b.style.cssText = 'position:fixed;z-index:390;inset-inline:16px;bottom:calc(88px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;pointer-events:none;border-radius:13px;background:#7a4a3a;color:#fff;padding:11px 15px;font-weight:700;font-size:.95rem;box-shadow:var(--shadow-sm)';
         b.textContent = 'انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة، وسلتك وبياناتك محفوظة. هنكمل لوحدنا أول ما الاتصال يرجع.';
         (document.getElementById('dnInlineBannerZone') || document.body).appendChild(b);
       }
@@ -9625,7 +9645,10 @@ function renderMineOrders(){
   var myTb = S.tableBookings.filter(function(t){ return t.mine; });
   var h = '<p class="muted" style="margin-top:0">كل طلباتك وحجوزاتك، مع حالة الدفع وتتبع الطلب كما يحدّثه صاحب النشاط ومسؤول التوصيل. طلب أو حجز مدفوع ماينفعش تدفع تمنه تاني.</p>';
   h += dnPayChecklistHTML(myOrders.filter(function(o){ return o.status!=='cancelled' && o.status!=='rejected'; }).map(function(o){ var b4 = bizOf(o.biz); return dnChecklistItem(o, (b4?b4.name:'')+' — '+(o.no||''), o.total); }));
-  h += mineUnifiedHTML();
+  /* screens-ux 2026-12-21: mineUnifiedHTML is declared in a later
+     script block; a fast boot/restore render between blocks
+     crashed حسابي (ReferenceError, proven in chromium-ux). */
+  h += (typeof mineUnifiedHTML === 'function') ? mineUnifiedHTML() : '';
   h += '<div class="sec-head"><h2>طلباتي</h2><span class="line"></span><p>'+myOrders.length+' طلب</p></div>';
   if(!myOrders.length) h += emptyState('مفيش طلبات بعد — ضيف منتجات من أي مطعم أو متجر وكمّل الطلب من السلة.','تصفح الأنشطة واطلب دلوقتي','goHome()');
   else{
@@ -19813,18 +19836,48 @@ function dnDocHeroDate(docId, val){
   DOC = {id:docId, date:val, time:null, reason:(DOC.reason||'new'), patientName:(DOC.patientName||'')};
   render();
 }
+/* screens-ux2 P2-2: first day (today..+14, the hero date range)
+   with at least one bookable slot for this doctor, mirroring
+   docSlotsHTML availability (on, not day-off, not vendor-closed,
+   not past, not outside working hours, not booked). */
+function dnDocDayHasAvail(d, date){
+  if(!d || !d.slots || !d.slots.length) return false;
+  if(typeof isDoctorDayOff==='function' && isDoctorDayOff(d, date)) return false;
+  var av = (typeof w6ClosedEntry==='function') ? w6ClosedEntry(d.id, date) : null;
+  if(av && av.vendorClosed) return false;
+  return d.slots.some(function(s){
+    var from = (s.from!==undefined ? s.from : s.h);
+    var to = (s.to!==undefined ? s.to : ((from!==undefined && from!==null && !isNaN(Number(from))) ? from+1 : undefined));
+    if(!s.on) return false;
+    if(date===cairoToday(0) && bookingDateTime(date, from) <= new Date()) return false;
+    if(typeof w6SlotOutsideWH==='function' && w6SlotOutsideWH(av, from, to)) return false;
+    if(typeof medConflict==='function' && medConflict(d.id, date, from, to)) return false;
+    return true;
+  });
+}
+function dnDocFirstAvailDate(d){
+  for(var i=0;i<=14;i++){ var dt = cairoToday(i); if(dnDocDayHasAvail(d, dt)) return dt; }
+  return null;
+}
 function dnDoctorsTxHeroHTML(){
   var docs = (S.doctors||[]);
   if(!docs.length) return '';
   var cur = docs.filter(function(d){ return d.id===DOC.id; })[0] || docs[0];
-  var date = (DOC.id===cur.id && DOC.date) ? DOC.date : cairoToday(0);
+  /* Evening P2-2: with no explicit date chosen, opening on today
+     showed only past slots until the user changed the date by
+     hand. Open on the first day that actually has a slot; an
+     explicit DOC date (hero/directory pick) is never overridden. */
+  var explicitDate = (DOC.id===cur.id && DOC.date) ? DOC.date : null;
+  var date = explicitDate || dnDocFirstAvailDate(cur) || cairoToday(0);
+  var autoAdvanced = !explicitDate && date !== cairoToday(0);
   var b = bizOf(cur.biz);
   var body = '<div class="form-grid">'
     + '<div class="field"><label for="doc-tx-doctor">'+dnPick('الطبيب','Doctor')+'</label><select id="doc-tx-doctor" onchange="dnDocHeroPick(this.value)">'
     + docs.map(function(d){ return '<option value="'+esc(d.id)+'"'+(d.id===cur.id?' selected':'')+'>'+esc(d.name)+' — '+esc(d.spec||'')+'</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="doc-tx-date">'+dnPick('يوم الحجز','Appointment day')+'</label><input id="doc-tx-date" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+esc(date)+'" onchange="dnDocHeroDate(\''+escJs(cur.id)+'\', this.value)" /></div></div>'
     + '<div class="kv" style="margin-top:8px"><span>'+dnPick('العيادة وسعر الكشف','Clinic & consultation fee')+'</span><b>'+esc(b?b.name:'')+' — <span class="price">'+((cur.fee!=null && Number(cur.fee)>0) ? egp(cur.fee) : '…')+'</span></b></div>'
-    + '<div class="field" style="margin-top:8px"><label>'+dnPick('المواعيد المتاحة — اختر فترة لبدء الحجز','Available times — pick a slot to start booking')+'</label><div id="doc-tx-slots">'+docSlotsHTMLFor(cur)+'</div></div>'
+    + (autoAdvanced ? '<p class="small muted" style="margin:8px 0 0">'+dnPick('مواعيد النهاردة خلصت أو مفيش متاح — عرضنا أول يوم فيه مواعيد متاحة، وتقدر تغيّر اليوم من فوق.','No slots are left today — showing the first day with available times; you can change the day above.')+'</p>' : '')
+    + '<div class="field" style="margin-top:8px"><label>'+dnPick('المواعيد المتاحة — اختر فترة لبدء الحجز','Available times — pick a slot to start booking')+'</label><div id="doc-tx-slots">'+(function(){ var keep = DOC; DOC = {id:cur.id, date:date, time:(DOC.id===cur.id ? DOC.time : null), reason:(DOC.reason||'new'), patientName:(DOC.patientName||'')}; var out = docSlotsHTML(cur); DOC = keep; return out; })()+'</div></div>'
     + '<p class="small muted" style="margin:6px 0 0">'+dnPick('بعد اختيار الفترة: اكتب اسم المريض وسبب الزيارة، وادفع الكشف كاملًا أونلاين لصاحب النشاط، ويتأكد الحجز عند تأكيد استلام الدفع. الدليل الكامل تحت لو عايز تقارن.','After picking a slot: enter the patient name and visit reason, pay the full fee online to the provider, and the booking confirms once payment receipt is confirmed. The full directory is below if you want to compare.')+'</p>';
   return dnTxHeroHTML('doctors', dnPick('احجز موعد طبيب — ابدأ الحجز','Book a doctor appointment — start booking'),
     [dnPick('الطبيب والموعد','Doctor & slot'), dnPick('بيانات المريض','Patient details'), dnPick('الدفع والتأكيد','Payment & confirmation')],
@@ -44421,7 +44474,8 @@ mineRefundLine = function(e){
 renderMineOrders = function(){
   if(W4.myOrdersLoaded){
     var h = '<p class="muted" style="margin-top:0">كل طلباتك وحجوزاتك من المنصة — طلب أو حجز مدفوع ماينفعش تدفع تمنه تاني.</p>';
-    h += mineUnifiedHTML();
+    /* screens-ux 2026-12-21: see guard note in renderMineOrders. */
+    h += (typeof mineUnifiedHTML === 'function') ? mineUnifiedHTML() : '';
     return h;
   }
   if(W4.myOrdersLoading){
@@ -57879,7 +57933,7 @@ var DICT = {
 "الشروط: الخصم على سعر المنتج نفسه، ورسوم التوصيل (إن وجدت) بتتحسب لوحدها وتظهر قبل تأكيد الطلب.":"Terms: the discount is on the product price itself, and delivery fees (if any) are calculated separately and shown before order confirmation.",
 "الشروط: كوبون واحد في الطلب، والخصم على إجمالي منتجات النشاط بس (مش على رسوم التوصيل)، وبيتأكد على المنصة وقت تأكيد الطلب — اكتب الكود في السلة قبل التأكيد.":"Terms: one coupon per order, the discount is on the business's product total only (not delivery fees), and it is verified on the platform at order confirmation — enter the code in the cart before confirming.",
 "سجّل حسابك وفعّله الأول عشان يتبعت استفسارك للمعلن — وبعد الدخول اضغط «ابعت الاستفسار» بنفسك، مش هيتبعت لوحده.":"Register and activate your account first so your inquiry can be sent to the advertiser — after signing in, tap “Send inquiry” yourself; it will not be sent on its own.",
-"دي شاشة استفسار بس: الاتفاق والدفع على طول بينك وبين المعلن — مفيش حجز ولا دفع ولا عمولة على الصفقة عبر المنصة، والمنصة مش طرف في الاتفاق. اتأكد من الأوراق والمعاينة بنفسك قبل أي دفع.":"This is an inquiry screen only: the agreement and payment are directly between you and the advertiser — there is no booking, payment or commission on the deal through the platform, and the platform is not a party to the agreement. Check the papers and inspect it yourself before any payment.",
+"دي شاشة استفسار بس: الاتفاق والدفع على طول بينك وبين المعلن — مفيش حجز ولا دفع ولا عمولة على الصفقة عبر المنصة، والمنصة مش طرف في الاتفاق. اتأكد من الأوراق والمعاينة بنفسك قبل أي دفع.":"This is an inquiry screen only: agreement and payment are directly between you and the advertiser — there is no booking, payment, or deal commission through the platform, and the platform is not a party to the deal. Check the paperwork and view the property yourself before paying anything.",
 "أفضّل يرد عليّا إزاي؟":"How should they reply?",
 "اتصال بـ":"Call",
 "اسم فئة المصروف":"Expense category name",
@@ -61964,6 +62018,7 @@ var DICT = {
 'مسح ملف الباحث':'Delete seeker profile',
 'رسوم التوصيل (ج.م)':'Delivery fee (EGP)',
 'المنصة الخدمية الشاملة لمدينة ديرب نجم والقرى التابعة لها — محافظة الشرقية':'The comprehensive service platform for the city of Diarb Negm and its villages — Sharqia Governorate',
+'المنصة الخدمية الشاملة لديرب نجم والقرى التابعة — محافظة الشرقية':'The comprehensive service platform for Diarb Negm and its affiliated villages — Sharqia Governorate',
 'مسح البيانات والبدء من جديد':'Clear data and start over',
 'إغلاق الجلسة دي':'Close this session',
 'إغلاق كل الأجهزة التانية':'Close all other devices',
@@ -68758,7 +68813,7 @@ var DICT = {
 'تأكيد وإرسال طلب الخدمة':'Confirm and send the service request',
 'تراجع — ما تلغيش':'Go back — do not cancel',
 'تصفح إعلانات العقارات':'Browse property listings',
-'تفاصيل العقار وشروط التعامل':'Property details and dealing terms',
+'تفاصيل العقار وشروط التعامل':'Property details & deal terms',
 'تقدر تشوف نشاطك زي العميل، بس الطلب والحجز منه بنفس حسابك مقفولين. اطلب من أي نشاط تاني.':'You can view your business as a customer, but ordering and booking from it with your own account are blocked. Order from any other business.',
 'تقدر تعمل اشتراك أسبوعي جديد من سلتك في أي وقت.':'You can create a new weekly subscription from your cart at any time.',
 'تم إرسال استفسارك للمعلن.':'Your inquiry was sent to the advertiser.',

@@ -20252,7 +20252,13 @@ export class CommerceService {
       .createQueryBuilder('r')
       .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
       .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
-      .orderBy('r."createdAt"', 'ASC')
+      // Property name, not r."createdAt": joins + take/skip make
+      // TypeORM emit a distinctAlias subquery and the quoted form
+      // 500s (column distinctAlias.r_"createdAt" does not exist).
+      // abdaa000 fixed this; a later merge (education-resources)
+      // reintroduced the quoted form while keeping the ::text
+      // casts — screens-ux2 2026-12-21 restores it.
+      .orderBy('r.createdAt', 'ASC')
       .addOrderBy('r.id', 'ASC')
       .take(take)
       .skip(skip);
