@@ -6689,7 +6689,6 @@ export class OpsService {
       const rows = await this.ads.find({
         where: { status: 'approved' },
         order: { createdAt: 'DESC' },
-        take: Math.min(2000, pg.skip + pg.take + 500),
       } as never);
       return this.finishActiveAds(rows, {
         sectionId,
@@ -6702,40 +6701,56 @@ export class OpsService {
         toDay,
       });
     }
-    const qb = this.ads
-      .createQueryBuilder('a')
-      .where('a.status = :st', { st: 'approved' })
-      .andWhere('a."startsAt" <= :today', { today })
-      .andWhere('a."endsAt" >= :today', { today });
-    if (sectionId)
-      qb.andWhere(
-        '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
-        { sectionId },
-      );
-    if (type) qb.andWhere('a."adType" = :type', { type });
-    if (zone)
-      qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+    // ADV7 P2-12: no silent 10000 cap. Fetch stable-ordered SQL
+    // batches and apply the serving gates per batch until the
+    // requested page (skip+take serving rows) is filled or the
+    // approved set is exhausted — deep pages and dense serving
+    // filtering can no longer return a silently short page.
+    const makeQb = () => {
+      const qb = this.ads
+        .createQueryBuilder('a')
+        .where('a.status = :st', { st: 'approved' })
+        .andWhere('a."startsAt" <= :today', { today })
+        .andWhere('a."endsAt" >= :today', { today });
+      if (sectionId)
+        qb.andWhere(
+          '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
+          { sectionId },
+        );
+      if (type) qb.andWhere('a."adType" = :type', { type });
+      if (zone)
+        qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+          zone,
+        });
+      if (area && area !== 'الكل')
+        qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+          area,
+        });
+      return qb
+        .orderBy('a."createdAt"', 'DESC')
+        .addOrderBy('a.id', 'DESC');
+    };
+    const need = pg.skip + pg.take;
+    const servingRows: unknown[] = [];
+    const BATCH = 1000;
+    for (let offset = 0; servingRows.length < need; offset += BATCH) {
+      const batch = await makeQb().skip(offset).take(BATCH).getMany();
+      if (!batch.length) break;
+      const finished = (await this.finishActiveAds(batch, {
+        sectionId,
         zone,
-      });
-    if (area && area !== 'الكل')
-      qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+        type,
         area,
-      });
-    const all = await qb
-      .orderBy('a."createdAt"', 'DESC')
-      .addOrderBy('a.id', 'DESC')
-      .take(Math.min(10000, pg.skip + pg.take + 2000))
-      .getMany();
-    return this.finishActiveAds(all, {
-      sectionId,
-      zone,
-      type,
-      area,
-      requester,
-      pg,
-      today,
-      toDay,
-    });
+        requester,
+        pg,
+        today,
+        toDay,
+        rawServing: true,
+      })) as unknown[];
+      servingRows.push(...finished);
+      if (batch.length < BATCH) break;
+    }
+    return servingRows.slice(pg.skip, pg.skip + pg.take);
   }
 
   private async finishActiveAds(
@@ -6747,11 +6762,12 @@ export class OpsService {
       area?: string;
       requester?: AuthedUser;
       pg: { take: number; skip: number };
+      rawServing?: boolean;
       today: string;
       toDay: (v: unknown) => string | null;
     },
   ) {
-    const { sectionId, zone, type, area, requester, pg, today, toDay } = ctx;
+    const { sectionId, zone, type, area, requester, pg, today, toDay, rawServing } = ctx;
     const all = allIn.filter(
       (a) =>
         a.status === 'approved' &&
@@ -6850,7 +6866,7 @@ export class OpsService {
       }
       return true;
     };
-    return paginateArray(
+    const mapped = 
       all
         .filter(serving)
         .filter(
@@ -6874,9 +6890,8 @@ export class OpsService {
             { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
             { imageUrl: 'hasImage' },
           );
-        }),
-      pg,
-    );
+        });
+    return rawServing ? mapped : paginateArray(mapped, pg);
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in

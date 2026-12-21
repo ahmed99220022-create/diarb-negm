@@ -168,6 +168,8 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # ADV7 (2026-12-21): bookings extraProductIds + payment reminder stamp.
+  bookings-adv7-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
