@@ -553,7 +553,11 @@ export class ResetService {
         couriers: ids(plan.deletedCourierIds),
         resources: ids(plan.deletedResourceIds),
         walletLedger: ids(plan.deletedWalletIds),
-        extra: Object.fromEntries(plan.extraDeleted.map((e) => [e.family, ids(e.ids)])),
+        // Older plan shapes may lack extraDeleted (execute path
+        // already guards with ?? []); preview must not crash on it.
+        extra: Object.fromEntries(
+          (plan.extraDeleted ?? []).map((e) => [e.family, ids(e.ids)]),
+        ),
       },
       sparedUserIds: plan.sparedUsers.map((u) => u.id).sort(),
       sparedVendorIds: plan.sparedVendors.map((v) => v.id).sort(),

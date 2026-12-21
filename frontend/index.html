@@ -41,10 +41,20 @@
          entries exist ONLY so the local gate/dev stack keeps working
          from source; tools/stamp-version.sh strips them from the
          published file and refuses to publish if they survive. No
-         iframe exists in the app, so frame-src is 'none'. img/media
-         stay https:-wide (vendors paste arbitrary https image URLs,
-         validated server-side). -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+         iframe exists in the app, so frame-src is 'none'.
+         Adv7-sec P2-4 narrowing (2026-12-21): media-src dropped
+         https: (no <video>/<audio>/external media exists in the
+         app; blob:/data: keep local previews), font-src dropped
+         data: (fonts are Google-hosted only, no @font-face), and
+         manifest-src is pinned 'self'. RESIDUAL BOUND, honestly
+         open: script/style 'unsafe-inline' (one inline file +
+         ~1,600 inline onclick handlers — removing it needs a
+         nonce/hash build step) and img-src https: (vendors paste
+         arbitrary https image URLs, validated server-side;
+         narrowing needs a fixed image-host/domain decision).
+         GitHub Pages also sends no frame-ancestors/HSTS — that
+         half is tied to the custom-domain move, not local code. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
