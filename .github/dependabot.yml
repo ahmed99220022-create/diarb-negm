@@ -4,10 +4,13 @@
 # the SHA), and Docker / docker-compose images are covered (they are
 # digest-pinned; Dependabot bumps tag+digest). CircleCI executor
 # images (.circleci/config.yml) have no Dependabot ecosystem — bump
-# those digests manually. Every PR gets the CI light gate
-# (lint/unit/frontend/supplychain) plus, for Dependabot PRs, the
-# heavy e2e + Python FULL jobs (supply-adv5 P1-2, ci.yml job if:);
-# merging is always a human decision — nothing auto-merges.
+# those digests manually. Every PR to main (Dependabot included)
+# and every push to main gets the FULL CI gate — light jobs plus
+# heavy e2e + Python FULL (coverage-infra P1-8 superseded the
+# supply-adv5 P1-2 dependabot-only job conditions; the heavy jobs
+# are unconditional). The hf-space docker entry is gone with the
+# hf-space legacy (coverage-infra). Merging is always a human
+# decision — nothing auto-merges.
 # cooldown (supply-adv5 P2-5): a freshly published (possibly
 # compromised) release waits 7 days before it is proposed.
 version: 2

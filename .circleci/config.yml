@@ -420,6 +420,8 @@ jobs:
           command: |
             cd backend
             npm audit --package-lock-only --omit=dev --audit-level=high
+      # REVIEW-BY 2027-01-22 (owner: platform owner; adv8 P1-4):
+      # dev-inclusive audit report-only, mirrors GitHub ledger.
       - run:
           name: npm audit — all deps incl. dev (report only)
           command: |
@@ -430,11 +432,16 @@ jobs:
           command: |
             cd backend
             npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json
+            # Adv8 P2-6: production-only SBOM alongside the full one.
+            npm sbom --package-lock-only --omit=dev --sbom-format cyclonedx > /tmp/diarb-negm-sbom-prod.cdx.json
             node ../.github/ci/sbom-merge.mjs /tmp/diarb-negm-sbom.cdx.json
-            ls -l /tmp/diarb-negm-sbom.cdx.json
+            ls -l /tmp/diarb-negm-sbom.cdx.json /tmp/diarb-negm-sbom-prod.cdx.json
       - store_artifacts:
           path: /tmp/diarb-negm-sbom.cdx.json
           destination: sbom-cyclonedx
+      - store_artifacts:
+          path: /tmp/diarb-negm-sbom-prod.cdx.json
+          destination: sbom-cyclonedx-prod
 
   # Coverage-infra P2-8/P2-6: aggregator so the CircleCI workflow
   # has one honest gate result (Python FULL is its own workflow
@@ -446,7 +453,19 @@ jobs:
     steps:
       - run:
           name: Gate summary (all heavy-suites jobs succeeded)
-          command: echo "summary OK - lint/unit/frontend/supplychain/e2e shards all succeeded (requires enforced by workflow)"
+          # Adv8 P1-3: label partial runs PARTIAL (only-e2e-suite set
+          # or Python FULL disabled) exactly like GitHub CI, and say
+          # out loud that Python FULL is a separate workflow this
+          # summary cannot require — green here alone is NOT a full
+          # gate claim.
+          environment:
+            ONLY_E2E_SUITE: << pipeline.parameters.only-e2e-suite >>
+            RUN_PYTHON_FULL: << pipeline.parameters.run-python-full >>
+          command: |
+            if [ -n "$ONLY_E2E_SUITE" ] || [ "$RUN_PYTHON_FULL" != "true" ]; then
+              echo "PARTIAL RUN (only-e2e-suite='$ONLY_E2E_SUITE' run-python-full=$RUN_PYTHON_FULL) — تشغيل جزئي، ليس بوابة كاملة"
+            fi
+            echo "summary OK - lint/unit/frontend/supplychain/e2e shards all succeeded (requires enforced by workflow); Python FULL is a SEPARATE workflow and must be green separately"
 
 workflows:
   heavy-suites:
