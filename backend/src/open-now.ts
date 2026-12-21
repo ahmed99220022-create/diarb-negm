@@ -422,12 +422,23 @@ export function vendorSlotAvailable(
     endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
   const day = vendorClosedOnDate(v, dateStr);
   if (day.closed) return { ok: false, reasonAr: day.reasonAr };
+  const sMin = hhmmToMinutes(startTime);
+  // Unwrap a past-midnight end (22:00+3h ends "01:00" = 1500, not 60):
+  // the wrapped comparison used to pass a 23:00 close (adv-extra P1-6).
+  let eMin = hhmmToMinutes(end);
+  if (eMin <= sMin) eMin += 1440;
+  if (eMin > 1440) {
+    // The tail lands on the next day: that day must not be a
+    // vacation / non-working day either.
+    const next = vendorClosedOnDate(v, addDays(dateStr, 1));
+    if (next.closed) return { ok: false, reasonAr: next.reasonAr };
+  }
   const wh = v.workingHours ?? null;
   if (wh) {
     const fromMin = hhmmToMinutes(wh.from);
-    const toMin = hhmmToMinutes(wh.to);
-    const sMin = hhmmToMinutes(startTime);
-    const eMin = hhmmToMinutes(end);
+    let toMin = hhmmToMinutes(wh.to);
+    // Overnight hours (18:00–02:00): close is next-day.
+    if (toMin <= fromMin) toMin += 1440;
     if (sMin < fromMin || eMin > toMin) {
       return {
         ok: false,

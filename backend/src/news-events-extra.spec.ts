@@ -65,16 +65,19 @@ describe('P2-7 resource type bound to section', () => {
   });
   it('service booking checks kind/availability/self', () => {
     expect(commerce).toContain("product.kind !== 'service'");
-    expect(commerce).toContain('الخدمة دي مش متاحة دلوقتي');
+    expect(commerce).toContain('المنتج/الكورس ده مش متاح للحجز دلوقتي');
   });
 });
 
 describe('P0-1 productId cannot reprice hall/doctor/rental/table', () => {
-  it('productId allowed only field/outings + availability', () => {
+  it('productId allowed only field/outings/lesson + availability', () => {
+    // Stage2 merge: education lesson course product is the price when
+    // the resource has no tariff; with a tariff the price-match gate
+    // below still blocks repricing. Hall/doctor/rental/table stay out.
     expect(commerce).toContain(
-      "if (r.type !== 'field' && r.type !== 'outings')",
+      "if (!['field', 'outings', 'lesson'].includes(r.type))",
     );
-    expect(commerce).toContain('المنتج ده مش متاح دلوقتي');
+    expect(commerce).toContain('المنتج/الكورس ده مش متاح للحجز دلوقتي');
   });
 });
 

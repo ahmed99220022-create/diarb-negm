@@ -1798,6 +1798,11 @@ export class Booking {
    *  وللحجوزات القديمة (ترجع للقيم الحية). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   vendorDepositAmount?: number | null;
+  /** لقطة سياسة استرداد عربون القاعة وقت الحجز (adv-extra P1-9):
+   *  تعديل التاجر لنص السياسة بعد الحجز لا يغيّر استرداد حجز قائم.
+   *  NULL = حجز قديم/غير قاعة (يرجع لنص المورد الحي). */
+  @Column({ type: 'text', nullable: true })
+  depositRefundPolicySnapshot?: string | null;
   /** طريقة تحصيل الباقي فعلًا (لما يتحصّل): 'cash_on_delivery' أو
    *  'online'. NULL لحد ما الباقي يتحصّل. التقارير بتقسم المدفوع
    *  بيها (paidOnline / paidCash). */

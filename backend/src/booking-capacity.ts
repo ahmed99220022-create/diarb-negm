@@ -29,17 +29,21 @@ export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
  *  Vendor.paymentMode في entities.ts). الوضع الافتراضي لتاجر لسه
  *  محددش: كله أونلاين. stagedReceiptExpectation وstageConfirmedReceipt
  *  بيقروا الوضع من التاجر (أو من لقطة الحجز)، مش من نوع المورد. */
-export function isStaleAwaitingBooking(b: {
-  status: string;
-  createdAt?: Date | string | null;
-  receiptStatus?: string | null;
-  paymentStatus?: string | null;
-  date?: string | null;
-  startTime?: string | null;
-  receiptSubmittedAt?: Date | string | null;
-}): boolean {
+export const PENDING_RECEIPT_HOLD_MS = 72 * 3600 * 1000;
+export function isStaleAwaitingBooking(
+  b: {
+    status: string;
+    createdAt?: Date | string | null;
+    receiptStatus?: string | null;
+    paymentStatus?: string | null;
+    date?: string | null;
+    startTime?: string | null;
+    receiptSubmittedAt?: Date | string | null;
+  },
+  nowMs: number = Date.now(),
+): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
-  const now = Date.now();
+  const now = nowMs;
   // Bookings-extra P2-2: the hold also ends at the appointment
   // itself — a booking made an hour before its slot must not block
   // that slot for 24h after creation (i.e. past the appointment).
@@ -47,33 +51,42 @@ export function isStaleAwaitingBooking(b: {
     const [y, mo, d] = String(b.date).slice(0, 10).split('-').map(Number);
     const [h, mi] = String(b.startTime).split(':').map(Number);
     if ([y, mo, d, h, mi].every(Number.isFinite)) {
-      // Server clock is pinned to Africa/Cairo (main.ts), so local
-      // wall-clock comparison is the appointment comparison.
       const appt = new Date(y, mo - 1, d, h, mi).getTime();
       if (appt <= now) return true;
     }
   }
+  const createdT = b.createdAt
+    ? b.createdAt instanceof Date
+      ? b.createdAt.getTime()
+      : Date.parse(String(b.createdAt))
+    : NaN;
   if (
     b.receiptStatus === 'pending' ||
     b.paymentStatus === 'receipt_submitted'
   ) {
-    // A pending receipt holds the slot while the vendor reviews —
-    // but not forever (P2-2): 7 days after submission the hold
-    // lapses and a late confirmation must re-prove the slot free
-    // under the advisory lock (assertAwaitingBookingSlotStillFree).
+    // Strictest union: 72h from creation (education P1-8) AND 7 days
+    // from receipt submission (bookings-extra P2-2) — whichever lapses
+    // first frees the slot; late confirmation re-proves it free.
+    if (!Number.isNaN(createdT) && now - createdT > PENDING_RECEIPT_HOLD_MS)
+      return true;
     const sub = b.receiptSubmittedAt ?? b.createdAt;
     if (!sub) return false;
     const t = sub instanceof Date ? sub.getTime() : Date.parse(String(sub));
     if (Number.isNaN(t)) return false;
     return now - t > 7 * 86400000;
   }
-  if (!b.createdAt) return false;
-  const t =
-    b.createdAt instanceof Date
-      ? b.createdAt.getTime()
-      : Date.parse(String(b.createdAt));
-  if (Number.isNaN(t)) return false;
-  return now - t > BOOKING_HOLD_MS;
+  if (!b.createdAt || Number.isNaN(createdT)) return false;
+  const t = createdT;
+  // Hold deadline: 24h, but never past (appointment start - 1h) when
+  // that is sooner; at least 30min of hold always.
+  let deadline = t + BOOKING_HOLD_MS;
+  if (b.date && b.startTime) {
+    const appt = Date.parse(`${String(b.date).slice(0, 10)}T${b.startTime}:00`);
+    if (!Number.isNaN(appt)) {
+      deadline = Math.min(deadline, Math.max(t + 30 * 60000, appt - 3600000));
+    }
+  }
+  return nowMs > deadline;
 }
 
 // سعة الحجوزات (أحمد 2026-12-09 — 3 تعديلات): «الملاعب فقط هي
@@ -88,9 +101,12 @@ export function resourceCapacity(r: BookableResource): {
   // «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت»). التأجير:
   // عربية واحدة في اليوم (1/1) — الحجز بيوم كامل مش بالساعة.
   if (r.type === 'field' || r.type === 'rental') return { half: 1, hour: 1 };
-  const half = r.maxBookingsPerHalfHour ?? 1;
-  const hour = r.maxBookingsPerHour ?? 1;
-  return { half: Math.max(1, half), hour: Math.max(1, hour) };
+  const half = Math.max(1, r.maxBookingsPerHalfHour ?? 1);
+  // Contradictory pair (half > hour): effective hour is raised to
+  // half — every half-hour booking counts in its hour, so the
+  // smaller hour cap silently negated the owner's half setting.
+  const hour = Math.max(1, r.maxBookingsPerHour ?? 1, half);
+  return { half, hour };
 }
 
 /** فحص السعة (أحمد 2026-12-09): الحجز الجديد مسموح لو في كل

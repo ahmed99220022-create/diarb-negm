@@ -218,7 +218,19 @@ import {
   assertMoneyPositive,
 } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
-import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
+import { parsePagination, slimHeavyFields } from '../pagination';
+import {
+  allowedResourceTypesAr,
+  bookingHorizonError,
+  bookingLeadError,
+  disabledSlotOverlaps,
+  MAX_AWAITING_BOOKINGS_PER_USER,
+  maxHoursForType,
+  moneyHasValidScale,
+  normalizeDisabledSlots,
+  resourceTypeAllowedInCategory,
+  startOnHourGrid,
+} from '../education-resources';
 import {
   PermissionsGuard,
   RequirePermissions,
@@ -1310,22 +1322,32 @@ function validateDoctorSettings(
   } else if (merged.followUpPrices !== undefined) {
     merged.followUpPrices = coerceFollowUpPrices(merged.followUpPrices);
   }
+  // adv-extra P1-3: schedule fields (workingDays/daysOff/workingHours/
+  // disabledSlots) belong to EVERY resource — a teacher/field owner
+  // needs a day off on the resource itself. Only follow-up pricing
+  // stays doctor-only.
+  const nestedRec2 =
+    raw.doctorSettings && typeof raw.doctorSettings === 'object'
+      ? (raw.doctorSettings as Record<string, unknown>)
+      : null;
+  const nestedFollowUp =
+    !!nestedRec2 &&
+    [
+      'followUpCount',
+      'followupCount',
+      'followUpPrices',
+      'followupPrices',
+      'consultationPrice',
+    ].some((k) => nestedRec2[k] !== undefined);
   const hasAny =
-    merged.workingDays !== undefined ||
-    merged.daysOff !== undefined ||
     merged.followUpCount !== undefined ||
     merged.followUpPrices !== undefined ||
-    (isDoctor && merged.disabledSlots !== undefined) ||
     raw.followupCount !== undefined ||
     raw.followupPrices !== undefined ||
-    // R36 (decision 13): a nested doctorSettings body on a non-doctor
-    // resource is doctor settings too — it must 400 here, not fall
-    // through silently (a nested-only disabledSlots would otherwise
-    // miss the isDoctor-gated check above).
-    raw.doctorSettings !== undefined;
+    nestedFollowUp;
   if (!isDoctor && hasAny) {
     throw new BadRequestException(
-      'إعدادات الطبيب (أيام العمل والإجازات والمتابعات) لموارد الأطباء بس',
+      'إعدادات المتابعات لموارد الأطباء بس — أيام العمل والإجازات والمواعيد متاحة لكل مورد',
     );
   }
   const out: Partial<DoctorSettings> = {};
@@ -1360,30 +1382,49 @@ function validateDoctorSettings(
      60). On update, hours not sent in this request fall back to the
      stored hours — so a legacy doctor without hours cannot be PATCHed
      at all until he sets them (the panel always sends hours). */
-  if (isDoctor) {
+  {
     const whRaw = (merged as Record<string, unknown>).workingHours;
-    const wh = whRaw !== undefined ? whRaw : currentWorkingHours;
-    if (wh == null || typeof wh !== 'object') {
+    const wh =
+      whRaw !== undefined ? whRaw : isDoctor ? currentWorkingHours : undefined;
+    if (isDoctor && (wh == null || typeof wh !== 'object')) {
       throw new BadRequestException(
         'مواعيد عمل الطبيب إجبارية (من/إلى بصيغة HH:MM)',
       );
     }
-    const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
-    const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
-    const slotRaw = (wh as Record<string, unknown>).slotMinutes;
-    if (!whFrom || !whTo || !(whFrom < whTo)) {
-      throw new BadRequestException(
-        'مواعيد العمل لازم تكون من/إلى بصيغة HH:MM والبداية قبل النهاية',
-      );
+    if (wh === null && !isDoctor) {
+      // explicit clear on a non-doctor resource
+      (out as Record<string, unknown>).workingHours = null;
+    } else if (wh !== undefined) {
+      if (typeof wh !== 'object' || Array.isArray(wh)) {
+        throw new BadRequestException(
+          'مواعيد العمل لازم تكون من/إلى بصيغة HH:MM والبداية قبل النهاية',
+        );
+      }
+      const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
+      const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
+      const slotRaw = (wh as Record<string, unknown>).slotMinutes;
+      if (!whFrom || !whTo || !(whFrom < whTo)) {
+        throw new BadRequestException(
+          'مواعيد العمل لازم تكون من/إلى بصيغة HH:MM والبداية قبل النهاية',
+        );
+      }
+      if (
+        slotRaw !== undefined &&
+        slotRaw !== null &&
+        (!Number.isInteger(slotRaw) ||
+          (slotRaw as number) < 5 ||
+          (slotRaw as number) > 240)
+      ) {
+        throw new BadRequestException(
+          'مدة الفترة لازم تكون عددًا صحيحًا بين 5 و240 دقيقة',
+        );
+      }
+      const slotMinutes =
+        typeof slotRaw === 'number' && Number.isFinite(slotRaw)
+          ? Math.round(slotRaw)
+          : 60;
+      out.workingHours = { from: whFrom, to: whTo, slotMinutes };
     }
-    const slotMinutes =
-      typeof slotRaw === 'number' &&
-      Number.isFinite(slotRaw) &&
-      slotRaw >= 5 &&
-      slotRaw <= 240
-        ? Math.round(slotRaw)
-        : 60;
-    out.workingHours = { from: whFrom, to: whTo, slotMinutes };
   }
   // R35 merge: only a doctor's disabledSlots are validated here
   // (hours 0–23). A field's "HH:MM" strings are validated by the
@@ -1835,6 +1876,13 @@ export class CreateServiceBookingDto {
   @IsString() @MaxLength(128) productId!: string;
   @IsString() @MaxLength(64) date!: string; // YYYY-MM-DD
   @IsString() @MaxLength(32) timeSlot!: string; // morning | afternoon | evening | HH:MM
+  /** مدة الجلسة بالساعات (كورس/خدمة): 1–3، الافتراضي 1. السعر
+   *  سعر الجلسة كاملة من المنتج (مش ×ساعات) — المدة للسعة بس. */
+  @IsOptional() @IsInt() @Min(1) @Max(3) hoursCount?: number;
+  /** باقة جلسات كورس: عدد جلسات أسبوعية (1–12) بنفس اليوم/الوقت،
+   *  كل جلسة حجز مستقل بسعره (دفع/استرداد لكل جلسة). */
+  @IsOptional() @IsInt() @Min(1) @Max(12) sessionsCount?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(30) sessionIntervalDays?: number;
   @IsString() @MaxLength(255) paymentMethod!: PaymentMethod;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35 (D-46): choosing a vendor quote — the booking is priced at
@@ -1886,15 +1934,14 @@ export class CreateResourceDto {
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?:
     number | null;
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
-  @IsString() @MaxLength(255) nameAr!: string;
+  @IsString() @IsNotEmpty() @MaxLength(255) nameAr!: string;
   // R4-D461+D462: resource money is never negative (service also
   // enforces price > 0 except table/lesson) and never above the
   // decimal(10,2) ceiling.
   @IsNumber(
-    {},
+    { maxDecimalPlaces: 2 },
     {
-      message:
-        'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ',
+      message: 'سعر المورد لازم يكون بالجنيه وبحد أقصى قرشين (رقمين عشريين)',
     },
   )
   @Min(0, {
@@ -1923,7 +1970,7 @@ export class CreateResourceDto {
   })
   @Max(99999999.99)
   nightPricePerUnit?: number;
-  @IsOptional() @IsNumber() @Max(23) nightFromHour?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(23) nightFromHour?: number;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, {
@@ -1992,10 +2039,9 @@ export class UpdateResourceDto {
   @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
   @IsOptional()
   @IsNumber(
-    {},
+    { maxDecimalPlaces: 2 },
     {
-      message:
-        'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ',
+      message: 'سعر المورد لازم يكون بالجنيه وبحد أقصى قرشين (رقمين عشريين)',
     },
   )
   @Min(0, {
@@ -2020,7 +2066,7 @@ export class UpdateResourceDto {
   })
   @Max(99999999.99)
   nightPricePerUnit?: number | null;
-  @IsOptional() @IsNumber() @Max(23) nightFromHour?: number | null;
+  @IsOptional() @IsInt() @Min(0) @Max(23) nightFromHour?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, {
@@ -2120,40 +2166,48 @@ export class PartialOfferItemDto {
  *  thursdayPremiumPercent defaults to 20 and must stay > 0 — Thursday
  *  costs more than any other day, every week. */
 export class HallPricingDto {
-  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) dayPrice!: number;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) nightPrice!: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  dayPrice?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  nightPrice?: number;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  winterDayPrice?: number;
+  winterDayPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  winterNightPrice?: number;
+  winterNightPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  springDayPrice?: number;
+  springDayPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  springNightPrice?: number;
+  springNightPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  summerDayPrice?: number;
+  summerDayPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  summerNightPrice?: number;
+  summerNightPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  autumnDayPrice?: number;
+  autumnDayPrice?: number | null;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Max(99999999.99)
-  autumnNightPrice?: number;
+  autumnNightPrice?: number | null;
   @IsOptional() @IsNumber() @Max(1000) thursdayPremiumPercent?: number;
   /** P2-4: عربون/ساعة ليل في نفس الطلب الذري (كانا طلبًا ثانيًا). */
   @IsOptional()
@@ -13956,6 +14010,7 @@ export class CommerceService {
   private async bookingRefundComputation(
     b: Booking,
     now?: Date,
+    opts?: { vendorCaused?: boolean },
   ): Promise<RefundComputation> {
     const r = b.resourceId
       ? await this.resources.findOne({ where: { id: b.resourceId } })
@@ -13975,6 +14030,18 @@ export class CommerceService {
         hoursUntilAppointment: hoursUntil(appointmentAt, now),
       };
     }
+    // adv-extra P1-9: vendor/staff-caused cancel = FULL refund of
+    // confirmed-paid money (like vendor order rejection) — customer
+    // time bands apply only when the CUSTOMER cancels.
+    if (opts?.vendorCaused && paidAmount > 0) {
+      return {
+        amount: paidAmount,
+        rule: 'vendor_cancel_full',
+        ruleLabelAr: 'استرداد كامل — الإلغاء من النشاط',
+        deliveryFeeIncluded: false,
+        hoursUntilAppointment: hoursUntil(appointmentAt, now),
+      };
+    }
     if (paidAmount <= 0) {
       return {
         amount: 0,
@@ -13984,12 +14051,15 @@ export class CommerceService {
         hoursUntilAppointment: hoursUntil(appointmentAt, now),
       };
     }
-    const isHall = r?.type === 'hall';
+    // Snapshot type wins over the live resource (deleted/changed
+    // resource must not rewrite the refund rule of a live booking).
+    const snapType = b.resourceType ?? r?.type ?? null;
+    const isHall = snapType === 'hall';
     const depositPaid = isHall ? Number(b.depositPaid ?? 0) : 0;
     return computeBookingRefund(
       {
         paidAmount,
-        resourceType: r?.type ?? (b.productId ? 'service' : null),
+        resourceType: snapType ?? (b.productId ? 'service' : null),
         appointmentAt,
         ...(now ? { now } : {}),
         hallDeposit: isHall
@@ -13998,10 +14068,14 @@ export class CommerceService {
               balancePaid: Math.max(0, round2(paidAmount - depositPaid)),
             }
           : null,
-        ...(r?.type === 'hall' && Number(b.depositPaid) > 0
+        ...(isHall && Number(b.depositPaid) > 0
           ? {
               depositAmount: Number(b.depositPaid),
-              depositBands: parseHallDepositBands(r.depositRefundPolicy),
+              // Policy snapshot from booking time; live text only for
+              // legacy rows without a snapshot.
+              depositBands: parseHallDepositBands(
+                b.depositRefundPolicySnapshot ?? r?.depositRefundPolicy,
+              ),
             }
           : {}),
       },
@@ -14232,6 +14306,7 @@ export class CommerceService {
     const comp = await this.bookingRefundComputation(
       b,
       firstRefund?.createdAt ? new Date(firstRefund.createdAt) : undefined,
+      { vendorCaused: !!opts.autoApprove },
     );
     const refund = await this.createCancelRefund({
       userId: b.userId,
@@ -18592,6 +18667,27 @@ export class CommerceService {
         'نوع المورد ده مش من أنواع قسم نشاطك — اختر النوع الخاص بقسمك',
       );
     }
+    // adv-extra P1-2: known type + category↔type map.
+    if (!resourceTypeAllowedInCategory(vendorSlug, dto.type)) {
+      throw new BadRequestException(
+        `نوع المورد ده مش متاح لقسم نشاطك — المتاح: ${allowedResourceTypesAr(vendorSlug)}`,
+      );
+    }
+    if (typeof dto.nameAr !== 'string' || !dto.nameAr.trim()) {
+      throw new BadRequestException('اسم المورد إجباري');
+    }
+    dto.nameAr = dto.nameAr.trim();
+    if (
+      dto.nightFromHour !== undefined &&
+      dto.nightFromHour !== null &&
+      (!Number.isInteger(dto.nightFromHour) ||
+        dto.nightFromHour < 0 ||
+        dto.nightFromHour > 23)
+    ) {
+      throw new BadRequestException(
+        'ساعة بدء الليلي لازم تكون عددًا صحيحًا من 0 لـ23',
+      );
+    }
     const {
       dayPricePerUnit,
       followupCount: _lcCount,
@@ -18649,6 +18745,32 @@ export class CommerceService {
     assertMoneyCap(pricePerUnit, 'السعر');
     assertMoneyCap(dto.nightPricePerUnit ?? 0, 'سعر الليل');
     assertMoneyCap(dto.depositAmount ?? 0, 'العربون');
+    for (const [val, label] of [
+      [pricePerUnit, 'سعر المورد'],
+      [dto.nightPricePerUnit, 'سعر الليل'],
+      [dto.depositAmount, 'العربون'],
+    ] as const) {
+      if (val !== undefined && val !== null && !moneyHasValidScale(val)) {
+        throw new BadRequestException(
+          `${label} لازم يكون بالجنيه وبحد أقصى قرشين (رقمين عشريين)`,
+        );
+      }
+    }
+    // adv-extra P1-3: disabledSlots normalized at CREATE too (numbers
+    // and "9:00" both become canonical; doctor stores hour numbers).
+    let disabledNorm: Array<string | number> | null | undefined;
+    if (dto.disabledSlots !== undefined) {
+      const norm = normalizeDisabledSlots(dto.disabledSlots);
+      if (!norm.ok) {
+        throw new BadRequestException(
+          'المواعيد المعطّلة لازم تكون ساعات كاملة بصيغة HH:00 (من 00:00 لـ23:00)',
+        );
+      }
+      disabledNorm =
+        dto.type === 'doctor'
+          ? norm.slots.map((x) => Number(x.slice(0, 2)))
+          : norm.slots;
+    }
     if (dto.type === 'rental' && !(Number(pricePerUnit) > 0)) {
       throw new BadRequestException('سعر إيجار اليوم إجباري وأكبر من صفر');
     }
@@ -18687,8 +18809,25 @@ export class CommerceService {
         maxBookingsPerHalfHour: capHalf,
         maxBookingsPerHour: capHour,
         ...doctor,
+        ...(disabledNorm !== undefined ? { disabledSlots: disabledNorm } : {}),
       }),
     );
+    await this.audit
+      .save(
+        this.audit.create({
+          actorId: user.id,
+          action: 'resource.created',
+          resourceType: 'resource',
+          resourceId: saved.id,
+          resourceName: saved.nameAr,
+          details: {
+            vendorId,
+            type: saved.type,
+            pricePerUnit: Number(saved.pricePerUnit),
+          },
+        }),
+      )
+      .catch(() => undefined);
     return presentResource(saved);
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
@@ -18792,6 +18931,34 @@ export class CommerceService {
     // booking is the merchant's choice — review §6.2, no change).
     // Only fields actually being written are checked: an unrelated
     // PATCH on a legacy 0-price row is not rejected.
+    if (dto.nameAr !== undefined) {
+      if (typeof dto.nameAr !== 'string' || !dto.nameAr.trim())
+        throw new BadRequestException('اسم المورد إجباري');
+      dto.nameAr = dto.nameAr.trim();
+    }
+    if (
+      dto.nightFromHour !== undefined &&
+      dto.nightFromHour !== null &&
+      (!Number.isInteger(dto.nightFromHour) ||
+        dto.nightFromHour < 0 ||
+        dto.nightFromHour > 23)
+    ) {
+      throw new BadRequestException(
+        'ساعة بدء الليلي لازم تكون عددًا صحيحًا من 0 لـ23',
+      );
+    }
+    for (const [val, label] of [
+      [dto.pricePerUnit, 'سعر المورد'],
+      [dto.dayPricePerUnit, 'سعر المورد'],
+      [dto.nightPricePerUnit, 'سعر الليل'],
+      [dto.depositAmount, 'العربون'],
+    ] as const) {
+      if (val !== undefined && val !== null && !moneyHasValidScale(val)) {
+        throw new BadRequestException(
+          `${label} لازم يكون بالجنيه وبحد أقصى قرشين (رقمين عشريين)`,
+        );
+      }
+    }
     const zeroPriceOk = r.type === 'table' || r.type === 'lesson';
     const assertResourcePrice = (value: unknown) => {
       if (zeroPriceOk) assertMoneyNotNegative(value, 'سعر المورد');
@@ -18865,27 +19032,19 @@ export class CommerceService {
     // (D6, toggleDocSlot/saveDoctorHours) and validateDoctorSettings
     // below validates those — normalising them as HH:MM would 400
     // every doctor slot toggle.
-    if (
-      r.type !== 'doctor' &&
-      (rest as Partial<CreateResourceDto>).disabledSlots !== undefined
-    ) {
-      const raw = (rest as Partial<CreateResourceDto>).disabledSlots;
-      if (!Array.isArray(raw))
+    if ((rest as Partial<CreateResourceDto>).disabledSlots !== undefined) {
+      const norm = normalizeDisabledSlots(
+        (rest as Partial<CreateResourceDto>).disabledSlots,
+      );
+      if (!norm.ok) {
         throw new BadRequestException(
-          'المواعيد المعطّلة لازم تكون قائمة أوقات بصيغة HH:MM',
+          'المواعيد المعطّلة لازم تكون ساعات كاملة بصيغة HH:00 (من 00:00 لـ23:00)',
         );
-      const norm: string[] = [];
-      for (const x of raw) {
-        const n = normalizeHHMM(x);
-        if (!n)
-          throw new BadRequestException(
-            `الموعد المعطّل ${JSON.stringify(x)} مش وقت صحيح بصيغة HH:MM`,
-          );
-        if (!norm.includes(n)) norm.push(n);
       }
-      if (norm.length > 24)
-        throw new BadRequestException('المواعيد المعطّلة أقصاها 24 ساعة');
-      (rest as Partial<CreateResourceDto>).disabledSlots = norm;
+      (rest as Partial<CreateResourceDto>).disabledSlots =
+        r.type === 'doctor'
+          ? norm.slots.map((x) => Number(x.slice(0, 2)))
+          : norm.slots;
     }
     // Fix round 14 — doctor profile fields on the doctor's own resource
     // (or the owner's): validated + normalized against the STORED
@@ -18954,8 +19113,35 @@ export class CommerceService {
       r.followUpPrices,
       r.workingHours,
     );
+    // validateDoctorSettings also parses disabledSlots for doctors —
+    // the unified normalization above wins (same canonical hours).
+    if ((rest as Partial<CreateResourceDto>).disabledSlots !== undefined) {
+      delete (doctor as Record<string, unknown>).disabledSlots;
+    }
+    const priceBefore = Number(r.pricePerUnit);
     Object.assign(r, rest, doctor);
-    return presentResource(await this.resources.save(r));
+    const savedRes = await this.resources.save(r);
+    await this.audit
+      .save(
+        this.audit.create({
+          actorId: user.id,
+          action: 'resource.updated',
+          resourceType: 'resource',
+          resourceId: savedRes.id,
+          resourceName: savedRes.nameAr,
+          details: {
+            vendorId: savedRes.vendorId,
+            type: savedRes.type,
+            priceBefore,
+            priceAfter: Number(savedRes.pricePerUnit),
+            fields: Object.keys(dto).filter(
+              (k) => (dto as Record<string, unknown>)[k] !== undefined,
+            ),
+          },
+        }),
+      )
+      .catch(() => undefined);
+    return presentResource(savedRes);
   }
   /** بوابات الأقسام/الاعتماد: المورد يظهر للعامة بس ونشاطه معتمد
    *  وقسمه مفعّل — موارد الأنشطة غير المعتمدة كانت بتتسرب من
@@ -18969,6 +19155,14 @@ export class CommerceService {
     if (!v) return false;
     if (requester && (requester.id === v.ownerId || requester.role === 'admin'))
       return true;
+    if (requester) {
+      const member = await this.ds
+        .getRepository(VendorTeamMember)
+        .findOne({ where: { vendorId: v.id, userId: requester.id } });
+      if (teamMembershipActive(member)) return true;
+    }
+    // adv-extra P1-7: inactive resources are not public.
+    if (r.isActive === false) return false;
     const cat = v.categoryId
       ? await this.categories.findOne({ where: { id: v.categoryId } })
       : null;
@@ -18980,42 +19174,59 @@ export class CommerceService {
     requester?: AuthedUser,
     page?: { limit?: unknown; offset?: unknown; page?: unknown },
   ) {
-    // Fix round 8 — deterministic order (createdAt ASC): the E2E suite
-    // takes resources[0] by type and the doctor[0] MUST be the kids
-    // clinic (150 / 09:00–17:00, created first). Without an order the
-    // DB may return any doctor resource first.
-    // Fix round 15 (R-07) — presented (both follow-up casings).
-    const rows = await this.resources.find({
-      where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) },
-      order: { createdAt: 'ASC' },
-    });
-    if (!rows.length) return [];
-    // Visibility in bulk: vendor + category maps, no N+1.
-    const vids = [...new Set(rows.map((r) => r.vendorId))];
-    const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
-    const vendorById = new Map(vs.map((v) => [v.id, v]));
-    const catIds = [...new Set(vs.map((v) => v.categoryId).filter(Boolean))];
-    const cats = catIds.length
-      ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
-      : [];
-    const catById = new Map(cats.map((c) => [c.id, c]));
-    const visible = rows.filter((r) => {
-      const v = vendorById.get(r.vendorId);
-      if (!v) return false;
-      if (
-        requester &&
-        (requester.id === v.ownerId || requester.role === 'admin')
-      )
-        return true;
-      return resourcePubliclyVisible(
-        v.status,
-        catById.get(v.categoryId) ?? null,
+    // adv-extra P1-16: visibility + pagination in the DB query, not
+    // load-all-then-filter in memory. Public rows: active resource +
+    // approved vendor + active category. Owner/admin/team rows of
+    // their own vendors ride along (incl. inactive/unapproved).
+    const { take, skip } = parsePagination(page);
+    const ownVendorIds = new Set<string>();
+    if (requester?.role === 'admin') {
+      const rows = await this.resources.find({
+        where: {
+          ...(vendorId ? { vendorId } : {}),
+          ...(type ? { type } : {}),
+        },
+        order: { createdAt: 'ASC' },
+        take,
+        skip,
+      });
+      return rows.map((r) => presentResource(r));
+    }
+    if (requester) {
+      const owned = await this.vendors.find({
+        where: { ownerId: requester.id },
+        select: { id: true },
+      });
+      for (const v of owned) ownVendorIds.add(v.id);
+      const memberships = await this.ds
+        .getRepository(VendorTeamMember)
+        .find({ where: { userId: requester.id } });
+      for (const m of memberships) {
+        if (teamMembershipActive(m)) ownVendorIds.add(m.vendorId);
+      }
+    }
+    const qb = this.resources
+      .createQueryBuilder('r')
+      .leftJoin(Vendor, 'v', 'v.id = r."vendorId"')
+      .leftJoin(Category, 'c', 'c.id = v."categoryId"')
+      .orderBy('r."createdAt"', 'ASC')
+      .take(take)
+      .skip(skip);
+    if (vendorId) qb.andWhere('r."vendorId" = :vendorId', { vendorId });
+    if (type) qb.andWhere('r.type = :type', { type });
+    if (ownVendorIds.size) {
+      qb.andWhere(
+        '(r."vendorId" IN (:...ownIds) OR (r."isActive" = true AND v.status = :approved AND c.id IS NOT NULL AND c."isActive" <> false))',
+        { ownIds: [...ownVendorIds], approved: 'approved' },
       );
-    });
-    // ترقيم صفحات بعد مرشح الظهور (الافتراضي 100، سقف 500).
-    return paginateArray(visible, parsePagination(page)).map((r) =>
-      presentResource(r),
-    );
+    } else {
+      qb.andWhere(
+        'r."isActive" = true AND v.status = :approved AND c.id IS NOT NULL AND c."isActive" <> false',
+        { approved: 'approved' },
+      );
+    }
+    const rows = await qb.getMany();
+    return rows.map((r) => presentResource(r));
   }
   /** Ungated read for INTERNAL flows (createBooking re-checks vendor
    *  status/category itself and must keep its precise Arabic errors;
@@ -19201,6 +19412,32 @@ export class CommerceService {
         status: In(['confirmed', 'awaiting_payment_confirmation']),
       },
     });
+    // adv-extra P0-2: one teacher pool — service-lesson bookings
+    // (resourceId NULL) occupy the lesson resource's availability too.
+    if (r.type === 'lesson') {
+      const svcRows = await this.bookings.find({
+        where: [
+          {
+            vendorId: r.vendorId,
+            resourceId: IsNull(),
+            resourceType: 'lesson',
+            date,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+          {
+            vendorId: r.vendorId,
+            resourceId: IsNull(),
+            resourceType: 'lesson',
+            date: shiftDateStr(date, -1),
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        ],
+      });
+      for (const b of svcRows) {
+        if (String(b.date).slice(0, 10) === date) booked.push(b);
+        else bookedPrev.push(b);
+      }
+    }
     // F1 — ONE price source: every price below comes from the resource's
     // pricePerUnit (day) / nightPricePerUnit (night) / nightFromHour, the
     // same values createBooking() charges from. priceByHour spells the
@@ -19308,8 +19545,28 @@ export class CommerceService {
           return Array.from({ length: 24 }, (_, h) => hhmmOf(h * 60));
         }
         const out: string[] = [];
+        const todayStr = cairoTodayStr();
+        const nowMin = cairoNowMinutes();
+        // adv-extra P1-7: hall period rule — one live booking closes
+        // its whole day/night period in availability, as in create.
+        const hallPeriodsTaken = new Set<string>();
+        if (r.type === 'hall') {
+          for (const b of liveToday) {
+            if (isStaleAwaitingBooking(b)) continue;
+            hallPeriodsTaken.add(
+              Number(String(b.startTime).split(':')[0]) >=
+                (r.nightFromHour ?? 18)
+                ? 'night'
+                : 'day',
+            );
+          }
+        }
         for (let h = 0; h < 24; h++) {
+          const period = h >= (r.nightFromHour ?? 18) ? 'night' : 'day';
           if (
+            date < todayStr ||
+            (date === todayStr && (h + 1) * 60 <= nowMin) ||
+            hallPeriodsTaken.has(period) ||
             !capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour)
           )
             out.push(hhmmOf(h * 60));
@@ -19323,13 +19580,13 @@ export class CommerceService {
          greys them out and createBooking rejects them. */
       disabledStartTimes: [
         ...new Set([
-          // R35 merge: the column holds numbers (doctor hours) or
-          // "HH:MM" strings (field hours) — normalize to "HH:MM".
-          ...(r.disabledSlots ?? []).map((x) =>
-            typeof x === 'number'
-              ? `${String(x).padStart(2, '0')}:00`
-              : String(x),
-          ),
+          ...(normalizeDisabledSlots(r.disabledSlots ?? []).ok
+            ? (
+                normalizeDisabledSlots(r.disabledSlots ?? []) as {
+                  slots: string[];
+                }
+              ).slots
+            : []),
           ...(r.type === 'doctor' && doctorSettings
             ? doctorSettings.disabledSlots.map(
                 (hh) => `${String(hh).padStart(2, '0')}:00`,
@@ -19341,22 +19598,23 @@ export class CommerceService {
       // this long (hours) before the hold releases.
       paymentHoldHours: 24,
       doctorSettings,
-      dayOff: doctorSettings ? doctorSettings.daysOff.includes(date) : false,
-      workingDay: doctorSettings
-        ? doctorSettings.workingDays === null ||
-          doctorSettings.workingDays.includes(weekdayOf(date))
-        : true,
+      dayOff: (doctorSettings?.daysOff ?? r.daysOff ?? []).includes(date),
+      workingDay: (() => {
+        const wd = doctorSettings?.workingDays ?? r.workingDays ?? null;
+        return wd === null || wd.includes(weekdayOf(date));
+      })(),
       // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
       // إغلاق التاجر نفسه في اليوم ده + ساعات عمله (الواجهة بتقفل كل
       // الأوقات لما vendorClosed=true).
       vendorClosed: _vendorDayClosed.closed,
       vendorClosedMessageAr: _vendorDayClosed.reasonAr,
       vendorWorkingHours: _availVendor?.workingHours ?? null,
-      // P1-2: absence reason/actor are internal (presentResource
-      // strips them) — this public endpoint must not leak them.
+      // adv-extra P1-7 privacy: reason/createdBy/createdAt never public.
       resourceAbsenceWindows: normalizeAbsenceWindows(r.absenceWindows).map(
         (w) => ({ id: w.id, startsAt: w.startsAt, endsAt: w.endsAt }),
       ),
+      resourceActive: r.isActive !== false,
+      datePast: date < cairoTodayStr(),
       resourceClosed: !!absenceOverlapsBooking(
         r.absenceWindows,
         date,
@@ -19442,18 +19700,23 @@ export class CommerceService {
       dto.autumnNightPrice,
     ];
     for (const n of nums) {
-      // P2-4: سعر صفر (أساسي أو خلية موسمية) كان بيحجز القاعة
-      // بإجمالي صفر مؤكد تلقائيًا — كل سعر مكتوب لازم > 0.
-      if (n != null && (!Number.isFinite(n) || n <= 0)) {
+      // adv-extra P2: a zero hall price is a free hall — every set
+      // price must be > 0 with at most 2 decimals.
+      if (
+        n != null &&
+        (!Number.isFinite(n) || n <= 0 || !moneyHasValidScale(n))
+      ) {
         throw new BadRequestException(
-          'أسعار القاعة لازم تكون أكبر من صفر — الخلية الفاضية بتاخد السعر الأساسي',
+          'أسعار القاعة لازم تكون أكبر من صفر وبحد أقصى قرشين',
         );
       }
       if (n != null) assertMoneyCap(n, 'سعر القاعة'); // R4-D462
     }
     if (
       dto.depositAmount != null &&
-      (!Number.isFinite(dto.depositAmount) || dto.depositAmount <= 0)
+      (!Number.isFinite(dto.depositAmount) ||
+        dto.depositAmount <= 0 ||
+        !moneyHasValidScale(dto.depositAmount))
     ) {
       throw new BadRequestException('عربون القاعة لازم يكون أكبر من صفر');
     }
@@ -19485,9 +19748,6 @@ export class CommerceService {
         );
       }
     }
-    if (dto.dayPrice == null || dto.nightPrice == null) {
-      throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
-    }
     // Thursday costs MORE than any other day, every week — the premium
     // must stay positive; the default (20%) applies when unset.
     if (
@@ -19518,24 +19778,56 @@ export class CommerceService {
     // تجميد النشاط: أسعار القاعة تغيير سعر — ممنوع وقت التجميد.
     assertActivityNotFrozen(hallVendor);
     this.validateHallPricingDto(dto);
-    // P2-4: المصفوفة + العربون/ساعة الليل في معاملة واحدة — فشل
-    // أي جزء يرجّع الكل (كانا طلبين متتاليين من الواجهة).
+    // P2-4 + adv-extra P2: matrix + deposit/night hour in ONE
+    // transaction, PATCH-merge semantics (omitted keeps stored,
+    // explicit null clears a seasonal cell); day/night required only
+    // when no matrix exists yet.
     const saved = await this.ds.transaction(async (tx) => {
       const existing = await tx.findOne(HallPricing, {
         where: { resourceId },
       });
+      if (!existing && (dto.dayPrice == null || dto.nightPrice == null)) {
+        throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
+      }
       const row = existing ?? tx.create(HallPricing, { resourceId });
-      row.dayPrice = dto.dayPrice;
-      row.nightPrice = dto.nightPrice;
-      row.winterDayPrice = dto.winterDayPrice ?? null;
-      row.winterNightPrice = dto.winterNightPrice ?? null;
-      row.springDayPrice = dto.springDayPrice ?? null;
-      row.springNightPrice = dto.springNightPrice ?? null;
-      row.summerDayPrice = dto.summerDayPrice ?? null;
-      row.summerNightPrice = dto.summerNightPrice ?? null;
-      row.autumnDayPrice = dto.autumnDayPrice ?? null;
-      row.autumnNightPrice = dto.autumnNightPrice ?? null;
-      row.thursdayPremiumPercent = dto.thursdayPremiumPercent ?? 20;
+      if (dto.dayPrice != null) row.dayPrice = dto.dayPrice;
+      if (dto.nightPrice != null) row.nightPrice = dto.nightPrice;
+      if (dto.winterDayPrice !== undefined)
+        row.winterDayPrice = dto.winterDayPrice;
+      if (dto.winterNightPrice !== undefined)
+        row.winterNightPrice = dto.winterNightPrice;
+      if (dto.springDayPrice !== undefined)
+        row.springDayPrice = dto.springDayPrice;
+      if (dto.springNightPrice !== undefined)
+        row.springNightPrice = dto.springNightPrice;
+      if (dto.summerDayPrice !== undefined)
+        row.summerDayPrice = dto.summerDayPrice;
+      if (dto.summerNightPrice !== undefined)
+        row.summerNightPrice = dto.summerNightPrice;
+      if (dto.autumnDayPrice !== undefined)
+        row.autumnDayPrice = dto.autumnDayPrice;
+      if (dto.autumnNightPrice !== undefined)
+        row.autumnNightPrice = dto.autumnNightPrice;
+      if (dto.thursdayPremiumPercent != null)
+        row.thursdayPremiumPercent = dto.thursdayPremiumPercent;
+      else if (!existing) row.thursdayPremiumPercent = 20;
+      if (dto.depositAmount != null) {
+        const cells = [
+          row.winterDayPrice ?? row.dayPrice,
+          row.winterNightPrice ?? row.nightPrice,
+          row.springDayPrice ?? row.dayPrice,
+          row.springNightPrice ?? row.nightPrice,
+          row.summerDayPrice ?? row.dayPrice,
+          row.summerNightPrice ?? row.nightPrice,
+          row.autumnDayPrice ?? row.dayPrice,
+          row.autumnNightPrice ?? row.nightPrice,
+        ].map(Number);
+        if (dto.depositAmount > Math.min(...cells)) {
+          throw new BadRequestException(
+            'العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة',
+          );
+        }
+      }
       const savedRow = await tx.save(row);
       if (dto.depositAmount != null || dto.nightFromHour != null) {
         const res = await tx.findOne(BookableResource, {
@@ -19753,6 +20045,13 @@ export class CommerceService {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // adv-extra P2: suspended/unapproved vendor or disabled category
+    // exposes no viewing slots publicly.
+    const cat = v.categoryId
+      ? await this.categories.findOne({ where: { id: v.categoryId } })
+      : null;
+    if (!resourcePubliclyVisible(v.status, cat))
+      throw new NotFoundException('النشاط غير موجود');
     if (!isRealDateStr(date)) {
       throw new BadRequestException(
         'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
@@ -19861,7 +20160,7 @@ export class CommerceService {
     // معلّق/واقف على الشروط أو تجربة منتهية لا يستقبل معاينة.
     await this.assertVendorActivatedForBooking(v.id);
     // P1-3: قسم معطّل = لا معاينة/مقابلة، ولا حجز ذات.
-    await assertVendorCategoryActive(v, this.categories);
+    const vwCat = await assertVendorCategoryActive(v, this.categories);
     if (user.role !== 'admin' && v.ownerId === user.id) {
       throw new ForbiddenException(
         'ده نشاطك — ماينفعش تحجز معاينة/مقابلة عند نفسك',
@@ -19878,6 +20177,19 @@ export class CommerceService {
       if (!resource || resource.vendorId !== v.id) {
         throw new BadRequestException('المورد غير موجود عند النشاط ده');
       }
+      if (resource.isActive === false) {
+        throw new BadRequestException('المورد ده مش نشط دلوقتي');
+      }
+    }
+    // Meeting appointments are a hall/events flow, not every vendor.
+    if (
+      (dto.purpose ?? 'viewing') === 'meeting' &&
+      vwCat.slug !== 'events' &&
+      resource?.type !== 'hall'
+    ) {
+      throw new BadRequestException(
+        'مواعيد المقابلة لقاعات المناسبات بس — استخدم طلب معاينة',
+      );
     }
     if (!isRealDateStr(dto.date)) {
       throw new BadRequestException(
@@ -20037,12 +20349,8 @@ export class CommerceService {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `viewing:${v.id}:${dto.date}`,
         ]);
-        // P1-3: قفل استشاري لنفس النشاط+اليوم (سباق بدايتين
-        // مختلفتين متداخلتين كان بيعدّي)، وانتهاء المعلقة القديمة،
-        // وسقف معلقة للمستخدم — كله جوه المعاملة.
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `viewing:${v.id}:${dto.date}`,
-        ]);
+        // P1-3: انتهاء المعلقة القديمة وسقف معلقة للمستخدم — جوه
+        // نفس المعاملة بعد قفل النشاط+اليوم أعلاه.
         const ttlCutoff = new Date(
           Date.now() - VIEWING_PENDING_TTL_HOURS * 3600 * 1000,
         );
@@ -20514,16 +20822,29 @@ export class CommerceService {
           _vrSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل',
         );
       try {
-        // Classifieds-extra P1-5: القفل الاستشاري على (النشاط،
-        // اليوم الجديد) والحفظ داخل نفس المعاملة — كان الفحص في
-        // معاملة تُغلق والحفظ خارجها فالسباق يمر.
         const savedInTx = await this.ds.transaction(async (tx) => {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `viewing-row:${vr.id}`,
           ]);
-          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-            `viewing:${v.id}:${newDate}`,
-          ]);
+          // adv-extra P1-11: lock both dates + re-read under row lock.
+          for (const d of [vr.date, newDate].sort()) {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `viewing:${v.id}:${d}`,
+            ]);
+          }
+          const freshVr = await tx.findOne(ViewingRequest, {
+            where: { id: vr.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !freshVr ||
+            freshVr.status !== vr.status ||
+            (freshVr.status !== 'pending' && freshVr.status !== 'confirmed')
+          ) {
+            throw new ConflictException(
+              'طلب المعاينة اتغيّرت حالته — مفيش إعادة جدولة لطلب ملغي أو مرفوض',
+            );
+          }
           const existing = await tx.find(ViewingRequest, {
             where: [
               { vendorId: v.id, date: newDate, status: 'pending' },
@@ -20543,19 +20864,27 @@ export class CommerceService {
               );
             }
           }
-          const fresh = await tx.findOne(ViewingRequest, {
-            where: { id: vr.id },
-          });
-          if (!fresh || fresh.status !== vr.status) {
+          const claim = await tx.update(
+            ViewingRequest,
+            {
+              id: vr.id,
+              status: freshVr.status,
+              date: freshVr.date,
+              startTime: freshVr.startTime,
+            },
+            {
+              date: newDate,
+              startTime: newStart,
+              endTime: newEnd,
+              ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
+            },
+          );
+          if (!claim.affected) {
             throw new ConflictException(
-              'حالة طلب المعاينة اتغيرت في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+              'طلب المعاينة اتغيّر أثناء النقل — حدّث الصفحة وحاول مرة أخرى',
             );
           }
-          fresh.date = newDate;
-          fresh.startTime = newStart;
-          fresh.endTime = newEnd;
-          if (dto.notes !== undefined) fresh.notes = dto.notes;
-          return tx.save(fresh);
+          return (await tx.findOne(ViewingRequest, { where: { id: vr.id } }))!;
         });
         vr.date = savedInTx.date;
         vr.startTime = savedInTx.startTime;
@@ -20572,12 +20901,22 @@ export class CommerceService {
         }
         throw e;
       }
-    } else {
-      // ملاحظات فقط: حفظ بلا قفل موعد (لا تغيير في الحجز).
-      if (dto.notes !== undefined) vr.notes = dto.notes;
-      await this.viewingRequests.save(vr);
     }
-    const saved = vr;
+    // Notes-only: conditional update below (no stale-entity save).
+    // Notes-only move (no date/time change): conditional update too.
+    if (!dateChanged && !timeChanged) {
+      const claim = await this.viewingRequests.update(
+        { id: vr.id, status: vr.status },
+        { ...(dto.notes !== undefined ? { notes: dto.notes } : {}) },
+      );
+      if (!claim.affected) {
+        throw new ConflictException(
+          'طلب المعاينة اتغيّرت حالته — حدّث الصفحة وحاول مرة أخرى',
+        );
+      }
+    }
+    const saved =
+      (await this.viewingRequests.findOne({ where: { id: vr.id } })) ?? vr;
     const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
     await this.notify(
       vr.userId,
@@ -20842,10 +21181,18 @@ export class CommerceService {
         r.absenceWindows = remaining;
         const saved = await tx.save(r);
         const live = await tx.find(Booking, {
-          where: {
-            resourceId: id,
-            status: In(['confirmed', 'awaiting_payment_confirmation']),
-          },
+          where: [
+            {
+              resourceId: id,
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+            {
+              vendorId: v.id,
+              resourceId: IsNull(),
+              resourceType: 'lesson',
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          ],
         });
         const resolved: Booking[] = [];
         for (const b of live) {
@@ -21005,6 +21352,22 @@ export class CommerceService {
         },
         order: { date: 'ASC', startTime: 'ASC' },
       });
+      if (saved.type === 'lesson') {
+        const svcLive = await tx.find(Booking, {
+          where: {
+            vendorId: v.id,
+            resourceId: IsNull(),
+            resourceType: 'lesson',
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+          order: { date: 'ASC', startTime: 'ASC' },
+        });
+        const seenLive = new Set(live.map((b) => b.id));
+        for (const b of svcLive) if (!seenLive.has(b.id)) live.push(b);
+        live.sort((a, b) =>
+          `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`),
+        );
+      }
       const affectedRows = live.filter(
         (b) =>
           appointmentFuture(b) &&
@@ -21034,8 +21397,13 @@ export class CommerceService {
             durationMins: durationOf(saved, b),
           })),
         absence: merged,
-        workingFrom: wh?.from ?? v.workingHours?.from ?? '09:00',
-        workingTo: wh?.to ?? v.workingHours?.to ?? '17:00',
+        workingFrom:
+          wh?.from ??
+          v.workingHours?.from ??
+          (affectedRows.length
+            ? `${String(Math.min(...affectedRows.map((b) => Number(String(b.startTime).slice(0, 2))))).padStart(2, '0')}:00`
+            : '09:00'),
+        workingTo: wh?.to ?? v.workingHours?.to ?? '23:00',
         slotMinutes: slotMins,
         workingDays: ds?.workingDays ?? v.workingDays ?? null,
         daysOff: ds?.daysOff ?? [],
@@ -21196,11 +21564,17 @@ export class CommerceService {
     );
     for (const b of newlyAffected) {
       const state = txResult.recoveryByBooking.get(b.id)!;
+      const subLabel =
+        saved.type === 'doctor'
+          ? 'دكتور بديل'
+          : saved.type === 'lesson'
+            ? 'مدرّس بديل'
+            : 'بديل';
       const optsAr = [
         state.substitutes.length
-          ? `دكتور بديل في نفس المعاد (${state.substitutes.map((x) => x.resourceNameAr).join('، ')})`
+          ? `${subLabel} في نفس المعاد (${state.substitutes.map((x) => x.resourceNameAr).join('، ')})`
           : '',
-        state.extraSlots.length ? 'موعد إضافي فتحه الدكتور' : '',
+        state.extraSlots.length ? 'موعد إضافي فتحه النشاط' : '',
         'أولوية أول موعد يتلغي',
         state.earliest
           ? `أقرب موعد فاضي ${state.earliest.date} الساعة ${state.earliest.startTime}`
@@ -22811,53 +23185,74 @@ export class CommerceService {
   }
 
   async deleteResource(user: AuthedUser, id: string) {
-    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('المورد غير موجود');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin'))
       throw new ForbiddenException('المورد ده مش بتاعك');
-    // تجميد النشاط: حذف مورد كتابة جانب تاجر — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(v, user.role === 'admin');
-    // P2-8: only LIVE FUTURE bookings block; history (completed/
-    // no_show/cancelled/past) must not make a resource undeletable
-    // forever. With history the resource is DEACTIVATED (history
-    // and reports keep their anchor); hard delete only when no
-    // booking ever referenced it. Row lock pairs with create's
-    // read lock so no orphan booking lands mid-delete.
-    const outcome = await this.ds.transaction(async (tx) => {
-      const fresh = await tx.findOne(BookableResource, {
-        where: { id },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!fresh) return 'gone' as const;
-      const rows = await tx.find(Booking, { where: { resourceId: id } });
-      const liveFuture = rows.some(
-        (b) =>
-          (b.status === 'confirmed' ||
-            b.status === 'awaiting_payment_confirmation') &&
-          !isStaleAwaitingBooking(b) &&
-          !bookingPastError(
-            String(b.date).slice(0, 10),
-            b.startTime,
-            cairoTodayStr(),
-            cairoNowMinutes(),
-          ),
-      );
-      if (liveFuture) {
-        throw new ConflictException(
-          'المورد ده لسه عنده حجوزات قادمة نشطة — ألغِها الأول',
+    // P2-8 + adv-extra P1-12: only LIVE FUTURE bookings block;
+    // history deactivates (anchor kept), no-history hard-deletes with
+    // dependents cleaned in the same tx; pending/confirmed viewing
+    // requesters are cancelled + notified either way.
+    const { outcome, cancelledViewings } = await this.ds.transaction(
+      async (tx) => {
+        const fresh = await tx.findOne(BookableResource, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!fresh)
+          return { outcome: 'gone' as const, cancelledViewings: [] };
+        const rows = await tx.find(Booking, { where: { resourceId: id } });
+        const liveFuture = rows.some(
+          (b) =>
+            (b.status === 'confirmed' ||
+              b.status === 'awaiting_payment_confirmation') &&
+            !isStaleAwaitingBooking(b) &&
+            !bookingPastError(
+              String(b.date).slice(0, 10),
+              b.startTime,
+              cairoTodayStr(),
+              cairoNowMinutes(),
+            ),
         );
-      }
-      if (rows.length > 0) {
-        fresh.isActive = false;
-        await tx.save(fresh);
-        return 'deactivated' as const;
-      }
-      await tx.remove(fresh);
-      return 'deleted' as const;
-    });
+        if (liveFuture) {
+          throw new ConflictException(
+            'المورد ده لسه عنده حجوزات قادمة نشطة — ألغِها الأول',
+          );
+        }
+        const viewings = await tx.find(ViewingRequest, {
+          where: { resourceId: id },
+        });
+        const toNotify = viewings.filter(
+          (x) => x.status === 'pending' || x.status === 'confirmed',
+        );
+        if (rows.length > 0) {
+          fresh.isActive = false;
+          await tx.save(fresh);
+          for (const x of toNotify)
+            await tx.delete(ViewingRequest, { id: x.id });
+          return {
+            outcome: 'deactivated' as const,
+            cancelledViewings: toNotify,
+          };
+        }
+        await tx.delete(ViewingRequest, { resourceId: id });
+        await tx.delete(HallPricing, { resourceId: id });
+        await tx.remove(fresh);
+        return { outcome: 'deleted' as const, cancelledViewings: toNotify };
+      },
+    );
+    for (const vr of cancelledViewings) {
+      await this.notify(
+        vr.userId,
+        'viewing',
+        'تم إلغاء طلب المعاينة',
+        `اتحذف المورد اللي طلبت معاينته في نشاط «${v.nameAr}» — طلب المعاينة بتاريخ ${vr.date} الساعة ${vr.startTime} اتلغى.`,
+        { vendorId: v.id },
+      ).catch(() => undefined);
+    }
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: user.id } });
     await this.audit.save(
@@ -22972,7 +23367,10 @@ export class CommerceService {
       // rendered even the phone. The phone rides separately in
       // customerPhone above; the UI renders «العنوان: … — هاتف: …»
       // exactly like the order card (live check 6).
-      customerAddress: contact.customerAddress,
+      // adv-extra P2 privacy: a resource booking (field/hall/lesson/
+      // table) never needs the customer's home address; only a
+      // service booking (home visit) carries it.
+      customerAddress: b.resourceId ? null : contact.customerAddress,
       cashOnDeliveryFee: 0,
       walletCreditApplied: round2(Number(b.walletCreditApplied ?? 0)),
       onlinePayableTotal: Number(b.totalPrice),
@@ -23293,7 +23691,10 @@ export class CommerceService {
           b.resourceId === dto.resourceId &&
           String(b.date).slice(0, 10) === dto.date &&
           normalizeHHMM(dto.startTime) === b.startTime &&
-          (b.productId ?? null) === (dto.productId ?? null),
+          (b.productId ?? null) === (dto.productId ?? null) &&
+          Number(b.hoursCount || 1) ===
+            (dto.hoursCount ?? Number(b.hoursCount || 1)) &&
+          b.paymentMethod === dto.paymentMethod,
       );
       if (priorBk) return this.presentPriorBooking(priorBk);
     }
@@ -23327,6 +23728,33 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (pastErr) throw new BadRequestException(pastErr);
+    const horizonErr = bookingHorizonError(dto.date, cairoTodayStr());
+    if (horizonErr) throw new BadRequestException(horizonErr);
+    if (r.type !== 'doctor') {
+      const leadErr = bookingLeadError(
+        dto.date,
+        startTime,
+        cairoTodayStr(),
+        cairoNowMinutes(),
+      );
+      if (leadErr) throw new BadRequestException(leadErr);
+      if (!startOnHourGrid(startTime)) {
+        throw new BadRequestException(
+          'مواعيد الحجز بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+        );
+      }
+    }
+    {
+      const myAwaiting = await this.bookings.find({
+        where: { userId: user.id, status: 'awaiting_payment_confirmation' },
+      });
+      const liveHolds = myAwaiting.filter((x) => !isStaleAwaitingBooking(x));
+      if (liveHolds.length >= MAX_AWAITING_BOOKINGS_PER_USER) {
+        throw new ConflictException(
+          `عندك ${liveHolds.length} حجوزات مستنية الدفع — ادفع أو ألغِ واحد منها قبل ما تحجز تاني`,
+        );
+      }
+    }
     await assertCreationMethod(this.config, dto.paymentMethod);
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -23483,7 +23911,7 @@ export class CommerceService {
       // للملاعب/الخروجات (مطابقة سعر تحت) وخدمات بلا مورد سعرها
       // المنتج. قاعة/طبيب/تأجير/طاولة/درس: تعريفتهم من المورد/
       // المصفوفة، وإرفاق منتج رخيص كان بيحجز الفترة بسعره.
-      if (r.type !== 'field' && r.type !== 'outings') {
+      if (!['field', 'outings', 'lesson'].includes(r.type)) {
         throw new BadRequestException(
           'حجز المورد ده سعره من تعريفة المورد نفسه — ماينفعش إرفاق منتج بسعر مختلف',
         );
@@ -23496,10 +23924,19 @@ export class CommerceService {
       if (!product || product.vendorId !== r.vendorId) {
         throw new BadRequestException('المنتج غير موجود عند النشاط ده');
       }
-      // P1-11: a hidden/stopped product cannot be booked by id.
       if (!product.isAvailable) {
-        throw new BadRequestException('المنتج ده مش متاح دلوقتي');
+        throw new BadRequestException('المنتج/الكورس ده مش متاح للحجز دلوقتي');
       }
+    }
+    if (
+      r.type === 'lesson' &&
+      !product &&
+      !(Number(r.pricePerUnit) > 0) &&
+      !(Number(r.depositAmount) > 0)
+    ) {
+      throw new BadRequestException(
+        'اختر الكورس/الدرس اللي عاوز تحجزه الأول — سعر الدرس من الكورس',
+      );
     }
 
     // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
@@ -23534,11 +23971,9 @@ export class CommerceService {
       throw new BadRequestException(
         'عدد الساعات كبير أوي — الحد الأقصى 24 ساعة',
       ); // R4-D462
-    if ((r.type === 'field' || r.type === 'outings') && hours > 3) {
+    if (hours > maxHoursForType(r.type)) {
       throw new BadRequestException(
-        r.type === 'outings'
-          ? 'حجوزات أماكن الخروجات أقصاها 3 ساعات'
-          : 'حجوزات الملاعب أقصاها 3 ساعات',
+        `حجوزات النوع ده أقصاها ${maxHoursForType(r.type)} ساعات`,
       );
     }
     const wh = workingHoursWindow(r);
@@ -23636,18 +24071,35 @@ export class CommerceService {
         'وقت البدء لازم يكون على مواعيد الحجز المتاحة (بداية الفترة) — اختر وقتًا من المواعيد المعروضة',
       );
     }
+    if (r.type !== 'doctor') {
+      if ((r.daysOff ?? []).includes(dto.date)) {
+        throw new BadRequestException(
+          'المورد ده إجازة في التاريخ ده — اختر يوم تاني',
+        );
+      }
+      if (
+        r.workingDays != null &&
+        r.workingDays.length &&
+        !r.workingDays.includes(weekdayOf(dto.date))
+      ) {
+        throw new BadRequestException(
+          `المورد ده مش بيشتغل يوم ${WEEKDAY_AR[weekdayOf(dto.date)]} — اختر يوم تاني`,
+        );
+      }
+    }
     // R35 fix (Fields D4) — hours the owner closed (disabledSlots on
     // the resource) cannot be booked, via API or UI. Every requested
     // hour is checked, not just the start.
-    if (r.disabledSlots?.length) {
-      const nHours = r.type === 'doctor' ? 1 : hours;
-      for (let k = 0; k < nHours; k++) {
-        if (r.disabledSlots.includes(addMinutes(dto.startTime, k * 60))) {
-          throw new BadRequestException(
-            'الموعد ده مقفول من النشاط — اختر وقت تاني',
-          );
-        }
-      }
+    if (
+      disabledSlotOverlaps(
+        r.disabledSlots,
+        minutesOf(dto.startTime),
+        minutesOf(dto.startTime) + durationMins,
+      )
+    ) {
+      throw new BadRequestException(
+        'الموعد ده مقفول من النشاط — اختر وقت تاني',
+      );
     }
     // Fix round 14 — doctor bookings (Ahmed notes 19/20/37): days off
     // and non-working weekdays are rejected server-side; the patient's
@@ -23713,7 +24165,7 @@ export class CommerceService {
     // pricing overrides it in-transaction below); a hall sums the
     // matrix price per hour (day/night per hour, same as hall-price).
     const hallMatrix =
-      !product && r.type === 'hall'
+      r.type === 'hall'
         ? await this.hallPricing.findOne({ where: { resourceId: r.id } })
         : null;
     const hourPrice = (hh: string): number => {
@@ -23737,18 +24189,29 @@ export class CommerceService {
     // day hours, a night product books night hours, and a straddling
     // booking (17:00 2h = 350) cannot ride on any single product.
     // أماكن الألعاب (2026-12-09): نفس فحص مطابقة المنتج — حجز بالساعة.
-    if (product && (r.type === 'field' || r.type === 'outings')) {
+    if (
+      product &&
+      (r.type === 'field' ||
+        r.type === 'outings' ||
+        (r.type === 'lesson' && Number(r.pricePerUnit) > 0))
+    ) {
       let perHourSum = 0;
       for (let k = 0; k < hours; k++)
         perHourSum += this.unitPriceFor(r, addMinutes(dto.startTime, k * 60));
       if (round2(Number(product.price) * hours) !== round2(perHourSum)) {
         throw new BadRequestException(
-          'سعر ساعة الملعب مش مطابق لتعريفة النهاري/الليلي للساعات المطلوبة',
+          'سعر المنتج مش مطابق لتعريفة المورد للساعات المطلوبة',
         );
       }
     }
     let totalPrice: number;
     if (r.type === 'table') {
+      totalPrice = Number(r.depositAmount);
+    } else if (
+      r.type === 'lesson' &&
+      !product &&
+      !(Number(r.pricePerUnit) > 0)
+    ) {
       totalPrice = Number(r.depositAmount);
     } else if (r.type === 'doctor') {
       totalPrice = unitPrice;
@@ -23832,6 +24295,95 @@ export class CommerceService {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `booking:${r.id}:${d}`,
           ]);
+          if (r.type === 'lesson') {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `lesson:${r.vendorId}:${d}`,
+            ]);
+          }
+        }
+        // adv-extra P1-15: lock + revalidate resource/vendor/product
+        // inside the tx — a price/deactivation edit racing the create
+        // is seen, never booked at stale terms.
+        const freshR = await tx.findOne(BookableResource, {
+          where: { id: r.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!freshR || freshR.isActive === false) {
+          throw new ConflictException(
+            'المورد ده مش متاح دلوقتي — حدّث الصفحة وحاول مرة أخرى',
+          );
+        }
+        const termsChanged =
+          Number(freshR.pricePerUnit) !== Number(r.pricePerUnit) ||
+          Number(freshR.nightPricePerUnit ?? 0) !==
+            Number(r.nightPricePerUnit ?? 0) ||
+          Number(freshR.depositAmount ?? 0) !== Number(r.depositAmount ?? 0) ||
+          (freshR.nightFromHour ?? null) !== (r.nightFromHour ?? null) ||
+          JSON.stringify(freshR.disabledSlots ?? []) !==
+            JSON.stringify(r.disabledSlots ?? []) ||
+          JSON.stringify(freshR.workingHours ?? null) !==
+            JSON.stringify(r.workingHours ?? null) ||
+          JSON.stringify(freshR.absenceWindows ?? []) !==
+            JSON.stringify(r.absenceWindows ?? []);
+        if (termsChanged) {
+          throw new ConflictException(
+            'اتغيّرت بيانات/سعر المورد أثناء الحجز — راجع السعر والمواعيد وحاول مرة أخرى',
+          );
+        }
+        const freshVendor = await tx.findOne(Vendor, {
+          where: { id: vendor.id },
+        });
+        if (
+          !freshVendor ||
+          freshVendor.status !== 'approved' ||
+          isActivityFrozen(freshVendor) ||
+          vendorPaymentMode(freshVendor) !== bkMode
+        ) {
+          throw new ConflictException(
+            'اتغيّرت حالة/سياسة دفع النشاط أثناء الحجز — حدّث الصفحة وحاول مرة أخرى',
+          );
+        }
+        if (product) {
+          const freshP = await tx.findOne(Product, {
+            where: { id: product.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !freshP ||
+            freshP.isAvailable === false ||
+            Number(freshP.price) !== Number(product.price)
+          ) {
+            throw new ConflictException(
+              'اتغيّر سعر/توفر المنتج أثناء الحجز — راجع وحاول مرة أخرى',
+            );
+          }
+          // Seat cap from product stock when the merchant set it
+          // (limited + stock>0 = seats per slot; legacy 0 = uncapped).
+          if (freshP.quantityType === 'limited' && Number(freshP.stock) > 0) {
+            const seatRows = await tx.find(Booking, {
+              where: {
+                productId: freshP.id,
+                date: dto.date,
+                status: In(['confirmed', 'awaiting_payment_confirmation']),
+              },
+            });
+            const sMin0 = minutesOf(dto.startTime);
+            const taken = seatRows.filter(
+              (x) =>
+                !isStaleAwaitingBooking(x) &&
+                (() => {
+                  const iv = bookingInterval(x, 0);
+                  return (
+                    iv.startMin < sMin0 + durationMins && sMin0 < iv.endMin
+                  );
+                })(),
+            ).length;
+            if (taken >= Number(freshP.stock)) {
+              throw new ConflictException(
+                'مقاعد الكورس/الخدمة دي اكتملت في الموعد ده — اختر موعد تاني',
+              );
+            }
+          }
         }
         // P2-8: shared read-lock on the resource row + active
         // re-check, so a concurrent delete/deactivate cannot leave
@@ -23851,6 +24403,20 @@ export class CommerceService {
             status: In(['confirmed', 'awaiting_payment_confirmation']),
           },
         });
+        // adv-extra P0-2: direct lesson booking sees service-lesson
+        // bookings of the same vendor (one teacher pool).
+        if (r.type === 'lesson') {
+          const svcLive = await tx.find(Booking, {
+            where: {
+              vendorId: r.vendorId,
+              resourceId: IsNull(),
+              resourceType: 'lesson',
+              date: dto.date,
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          live.push(...svcLive);
+        }
         let liveShifted: LiveBookingInterval[] = [
           ...live.map((b) => ({ ...b, ...bookingInterval(b, 0) })),
         ];
@@ -23865,6 +24431,20 @@ export class CommerceService {
           liveShifted.push(
             ...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })),
           );
+          if (r.type === 'lesson') {
+            const svcRows = await tx.find(Booking, {
+              where: {
+                vendorId: r.vendorId,
+                resourceId: IsNull(),
+                resourceType: 'lesson',
+                date: shiftDateStr(dto.date, off),
+                status: In(['confirmed', 'awaiting_payment_confirmation']),
+              },
+            });
+            liveShifted.push(
+              ...svcRows.map((b) => ({ ...b, ...bookingInterval(b, off) })),
+            );
+          }
         }
         // Gap-ops E: an unexpired waitlist priority offer reserves
         // its seat — a public booking cannot take it in the window.
@@ -24040,6 +24620,8 @@ export class CommerceService {
           // وإلا تعديل التاجر لعربون المورد بعد الحجز يغيّر
           // المستحق على حجز قائم (staged/presenter/finance كانوا
           // يقرؤوا r.depositAmount الحي). قديم بلا لقطة يرجع للحي.
+          depositRefundPolicySnapshot:
+            r.type === 'hall' ? (r.depositRefundPolicy ?? null) : null,
           vendorDepositAmount:
             r.type === 'hall' || r.type === 'table'
               ? cappedDepositAmount(r.depositAmount ?? 0, totalPrice)
@@ -24187,7 +24769,10 @@ export class CommerceService {
             b.resourceId === dto.resourceId &&
             String(b.date).slice(0, 10) === dto.date &&
             normalizeHHMM(dto.startTime) === b.startTime &&
-            (b.productId ?? null) === (dto.productId ?? null),
+            (b.productId ?? null) === (dto.productId ?? null) &&
+            Number(b.hoursCount || 1) ===
+              (dto.hoursCount ?? Number(b.hoursCount || 1)) &&
+            b.paymentMethod === dto.paymentMethod,
         ).catch(() => null);
         if (winner) return this.presentPriorBooking(winner);
       }
@@ -24228,7 +24813,66 @@ export class CommerceService {
     return cat?.slug === 'education';
   }
 
-  async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
+  async createServiceBooking(
+    user: AuthedUser,
+    dto: CreateServiceBookingDto,
+    internal?: { sessionIndex?: number },
+  ) {
+    // Course package: N weekly sessions in one request. Each session
+    // is its own booking (own payment/refund bands); if a later
+    // session fails, earlier ones from THIS request are cancelled.
+    const sessions = dto.sessionsCount ?? 1;
+    if (!internal?.sessionIndex && sessions > 1) {
+      if (!Number.isInteger(sessions) || sessions > 12) {
+        throw new BadRequestException('عدد جلسات الكورس من 1 لـ12 جلسة');
+      }
+      const interval = dto.sessionIntervalDays ?? 7;
+      if (!Number.isInteger(interval) || interval < 1 || interval > 30) {
+        throw new BadRequestException('الفاصل بين الجلسات من يوم لـ30 يوم');
+      }
+      const createdSessions: Array<Record<string, unknown>> = [];
+      try {
+        for (let i = 0; i < sessions; i++) {
+          const one = await this.createServiceBooking(
+            user,
+            {
+              ...dto,
+              sessionsCount: 1,
+              date: shiftDateStr(dto.date, i * interval),
+              quoteId: i === 0 ? dto.quoteId : undefined,
+              idempotencyKey: dto.idempotencyKey
+                ? `${dto.idempotencyKey.slice(0, 120)}:s${i}`
+                : undefined,
+            },
+            { sessionIndex: i },
+          );
+          createdSessions.push(one);
+        }
+      } catch (e) {
+        for (const one of createdSessions) {
+          if (typeof one.id === 'string') {
+            await this.cancelBooking(
+              one.id,
+              user,
+              'إلغاء باقة جلسات لم تكتمل',
+            ).catch(() => undefined);
+          }
+        }
+        throw e;
+      }
+      return {
+        ...createdSessions[0],
+        sessionsCount: sessions,
+        sessions: createdSessions.map((x) => ({
+          id: x.id,
+          bookingNumber: x.bookingNumber,
+          date: x.date,
+          startTime: x.startTime,
+          totalPrice: x.totalPrice,
+          status: x.status,
+        })),
+      };
+    }
     // Offline replay FIRST (same rule as createBooking): a landed
     // original already spent its quote — re-validating would 400.
     const svcIdemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
@@ -24241,7 +24885,11 @@ export class CommerceService {
           b.vendorId === dto.vendorId &&
           b.productId === dto.productId &&
           String(b.date).slice(0, 10) === dto.date &&
-          b.startTime === slotStart,
+          b.startTime === slotStart &&
+          b.paymentMethod === dto.paymentMethod &&
+          Number(b.hoursCount || 1) ===
+            (dto.hoursCount ?? Number(b.hoursCount || 1)) &&
+          (b.notes ?? null) === (dto.notes ?? null),
       );
       if (priorSvc) {
         return {
@@ -24266,7 +24914,7 @@ export class CommerceService {
     // createBooking) — fake confirmations/reviews/reports.
     if (user.role !== 'admin' && vendor.ownerId === user.id) {
       throw new ForbiddenException(
-        'ده نشاطك — ماينفعش تحجز خدمة من نشاطك بنفس حسابك.',
+        'ده نشاطك — ماينفعش تحجز من نشاطك بنفس حسابك. احجز من أي نشاط تاني، أو افتح إدارة نشاطك.',
       );
     }
     if (vendor.status === 'suspended')
@@ -24317,21 +24965,18 @@ export class CommerceService {
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('المنتج غير موجود عند النشاط ده');
     }
-    // P1-11: only an available SERVICE product is bookable here —
-    // a hidden product or a plain good cannot bypass stock/orders.
-    if (product.kind !== 'service' || !product.isAvailable) {
-      throw new BadRequestException('الخدمة دي مش متاحة دلوقتي');
-    }
-    await this.assertUserBookingCaps(user.id);
-    // P2-7: حجز خدمة لخدمة متاحة بس، ومش لنشاطك بنفسك.
-    if (user.role !== 'admin' && vendor.ownerId === user.id) {
-      throw new ForbiddenException(
-        'ده نشاطك — ماينفعش تحجز خدمة نشاطك بنفس حسابك',
-      );
-    }
     if (product.kind !== 'service') {
       throw new BadRequestException(
         'المنتج ده مش خدمة قابلة للحجز — اختر خدمة من خدمات النشاط',
+      );
+    }
+    if (!product.isAvailable) {
+      throw new BadRequestException('المنتج/الكورس ده مش متاح للحجز دلوقتي');
+    }
+    await this.assertUserBookingCaps(user.id);
+    if (user.role !== 'admin' && vendor.ownerId === user.id) {
+      throw new ForbiddenException(
+        'ده نشاطك — ماينفعش تحجز خدمة نشاطك بنفس حسابك',
       );
     }
     // R35 (D-46): choosing a vendor quote — validate the quote and
@@ -24428,6 +25073,30 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (svcPastErr) throw new BadRequestException(svcPastErr);
+    const svcHorizonErr = bookingHorizonError(dto.date, cairoTodayStr());
+    if (svcHorizonErr) throw new BadRequestException(svcHorizonErr);
+    const svcLeadErr = bookingLeadError(
+      dto.date,
+      startTime,
+      cairoTodayStr(),
+      cairoNowMinutes(),
+    );
+    if (svcLeadErr) throw new BadRequestException(svcLeadErr);
+    if (!internal?.sessionIndex) {
+      const myAwaiting = await this.bookings.find({
+        where: { userId: user.id, status: 'awaiting_payment_confirmation' },
+      });
+      const liveHolds = myAwaiting.filter((x) => !isStaleAwaitingBooking(x));
+      if (liveHolds.length >= MAX_AWAITING_BOOKINGS_PER_USER) {
+        throw new ConflictException(
+          `عندك ${liveHolds.length} حجوزات مستنية الدفع — ادفع أو ألغِ واحد منها قبل ما تحجز تاني`,
+        );
+      }
+    }
+    const svcHours = dto.hoursCount ?? 1;
+    if (!Number.isInteger(svcHours) || svcHours < 1 || svcHours > 3) {
+      throw new BadRequestException('مدة الجلسة لازم تكون من ساعة لـ3 ساعات');
+    }
     if (!bookingStartAligned(startTime, 30)) {
       throw new BadRequestException(
         'وقت البدء لازم يكون على بداية ساعة أو نص ساعة — اختر وقتًا من المواعيد المعروضة',
@@ -24478,7 +25147,7 @@ export class CommerceService {
         'النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية',
       );
     }
-    const endTime = addMinutes(startTime, 60);
+    const endTime = addMinutes(startTime, svcHours * 60);
     // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
     // موعد الخدمة/الدرس لازم يبقى جوه دوام التاجر وبرّه أي إجازة
     // (تاجر مظبطش دوام/إجازات خالص بيعدّي زي قبل كده).
@@ -24499,19 +25168,59 @@ export class CommerceService {
     // no-conflict behaviour — a service vendor takes several jobs a
     // day. A teacher cannot be double-booked for the same hour.
     const isLesson = await this.isLessonBooking(vendor);
-    if (isLesson) {
-      const lessonRes = await this.resources.findOne({
-        where: { vendorId: vendor.id, type: 'lesson' },
-      });
-      if (lessonRes?.workingHours) {
+    if (isLesson && !startOnHourGrid(startTime)) {
+      throw new BadRequestException(
+        'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+      );
+    }
+    const lessonResourcesAll = isLesson
+      ? await this.resources.find({
+          where: { vendorId: vendor.id, type: 'lesson' },
+          order: { createdAt: 'ASC' },
+        })
+      : [];
+    const lessonResources = lessonResourcesAll.filter(
+      (x) => x.isActive !== false,
+    );
+    if (isLesson && lessonResourcesAll.length && !lessonResources.length) {
+      throw new BadRequestException(
+        'الدروس مش متاحة للحجز دلوقتي عند النشاط ده',
+      );
+    }
+    if (isLesson && lessonResources.length) {
+      const dur = svcHours * 60;
+      const anyOpen = lessonResources.some((lr) => {
+        if (absenceOverlapsBooking(lr.absenceWindows, dto.date, startTime, dur))
+          return false;
+        if ((lr.daysOff ?? []).includes(dto.date)) return false;
         if (
-          startTime < lessonRes.workingHours.from ||
-          endTime > lessonRes.workingHours.to
-        ) {
-          throw new BadRequestException(
-            `خارج مواعيد الدرس (${lessonRes.workingHours.from}–${lessonRes.workingHours.to})`,
-          );
-        }
+          lr.workingDays != null &&
+          lr.workingDays.length &&
+          !lr.workingDays.includes(weekdayOf(dto.date))
+        )
+          return false;
+        const wh = workingHoursWindow(lr);
+        if (lr.workingHours && !wh) return false;
+        if (
+          wh &&
+          (minutesOf(startTime) < minutesOf(wh.from) ||
+            minutesOf(startTime) + dur > minutesOf(wh.to))
+        )
+          return false;
+        if (
+          disabledSlotOverlaps(
+            lr.disabledSlots,
+            minutesOf(startTime),
+            minutesOf(startTime) + dur,
+          )
+        )
+          return false;
+        return true;
+      });
+      if (!anyOpen) {
+        throw new BadRequestException(
+          'الموعد ده مش متاح عند المدرّس (خارج المواعيد أو إجازة/ظرف طارئ) — اختر وقت تاني',
+        );
       }
     }
     // قرار منتج 3 — لقطة شروط عمولة التاجر وقت إنشاء حجز الخدمة
@@ -24546,7 +25255,7 @@ export class CommerceService {
       date: dto.date,
       startTime,
       endTime,
-      hoursCount: 1,
+      hoursCount: svcHours,
       totalPrice: quotedPrice ?? Number(product.price),
       depositPaid: 0,
       // سياسة الدفع (لقطة — نفس createBooking): حجوزات الخدمة بلا
@@ -24583,13 +25292,17 @@ export class CommerceService {
     // أحمد 2026-12-09 (3 تعديلات): قفل المعلم الصلب بقى فحص سعة —
     // المعلم (كمورّد دروس) يقدر يحدد عدد الحجوزات لكل نص ساعة
     // ولكل ساعة (مثال: درس جماعي)؛ الافتراضي 1 زي قبل.
-    const lessonResForCap = isLesson
-      ? await this.resources.findOne({
-          where: { vendorId: vendor.id, type: 'lesson' },
-        })
-      : null;
-    const lessonCap = lessonResForCap
-      ? resourceCapacity(lessonResForCap)
+    const lessonCap = lessonResources.length
+      ? {
+          half: lessonResources.reduce(
+            (a, x) => a + resourceCapacity(x).half,
+            0,
+          ),
+          hour: lessonResources.reduce(
+            (a, x) => a + resourceCapacity(x).hour,
+            0,
+          ),
+        }
       : { half: 1, hour: 1 };
     let created: Booking;
     try {
@@ -24621,6 +25334,46 @@ export class CommerceService {
             },
           });
           live.push(...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })));
+        }
+        if (isLesson && lessonResources.length) {
+          const directRows: Booking[] = [];
+          for (const off of [-1, 0, 1]) {
+            directRows.push(
+              ...(await tx.find(Booking, {
+                where: {
+                  resourceId: In(lessonResources.map((x) => x.id)),
+                  date: shiftDateStr(dto.date, off),
+                  status: In(['confirmed', 'awaiting_payment_confirmation']),
+                },
+              })),
+            );
+          }
+          const seenIds = new Set(live.map((x) => x.id));
+          for (const b of directRows) {
+            if (seenIds.has(b.id)) continue;
+            const off =
+              String(b.date).slice(0, 10) === dto.date
+                ? 0
+                : String(b.date).slice(0, 10) < dto.date
+                  ? -1
+                  : 1;
+            live.push({ ...b, ...bookingInterval(b, off) });
+          }
+        }
+        // Seat cap from product stock (limited + stock>0).
+        if (product.quantityType === 'limited' && Number(product.stock) > 0) {
+          const seatTaken = live.filter(
+            (x) =>
+              x.productId === product.id &&
+              !isStaleAwaitingBooking(x) &&
+              x.startMin < minutesOf(startTime) + svcHours * 60 &&
+              minutesOf(startTime) < x.endMin,
+          ).length;
+          if (seatTaken >= Number(product.stock)) {
+            throw new ConflictException(
+              'مقاعد الكورس/الخدمة دي اكتملت في الموعد ده — اختر موعد تاني',
+            );
+          }
         }
         const sMin = minutesOf(startTime);
         const eMinRaw = minutesOf(endTime);
@@ -24754,7 +25507,11 @@ export class CommerceService {
             b.vendorId === vendor.id &&
             b.productId === product.id &&
             String(b.date).slice(0, 10) === dto.date &&
-            b.startTime === startTime,
+            b.startTime === startTime &&
+            b.paymentMethod === dto.paymentMethod &&
+            Number(b.hoursCount || 1) ===
+              (dto.hoursCount ?? Number(b.hoursCount || 1)) &&
+            (b.notes ?? null) === (dto.notes ?? null),
         ).catch(() => null);
         if (winner) {
           return {
@@ -24881,33 +25638,45 @@ export class CommerceService {
       ...(prodIds.length ? [{ productId: In(prodIds) }] : []),
       { userId: user.id },
     ];
-    const rows = await this.bookings.find({
-      where,
-      order: { createdAt: 'DESC' },
-      take,
-      skip,
-    });
+    // adv-extra P1-16: scope filter BEFORE pagination — scan in
+    // batches until the requested page is full (bounded scan).
     const visible: Booking[] = [];
-    for (const b of rows) {
-      if (b.userId === user.id) {
+    const batchSize = Math.max(take, 100);
+    let scanned = 0;
+    const MAX_SCAN = 5000;
+    while (visible.length < skip + take && scanned < MAX_SCAN) {
+      const rows = await this.bookings.find({
+        where,
+        order: { createdAt: 'DESC' },
+        take: batchSize,
+        skip: scanned,
+      });
+      if (!rows.length) break;
+      scanned += rows.length;
+      for (const b of rows) {
+        if (b.userId === user.id) {
+          visible.push(b);
+          continue;
+        }
+        const bVendorId =
+          b.vendorId ??
+          res.find((r) => r.id === b.resourceId)?.vendorId ??
+          null;
+        if (
+          bVendorId &&
+          (await this.teamScopeDeniesResource(
+            user.id,
+            bVendorId,
+            'bookings.view',
+            b.resourceId,
+          ))
+        )
+          continue;
         visible.push(b);
-        continue;
       }
-      const bVendorId =
-        b.vendorId ?? res.find((r) => r.id === b.resourceId)?.vendorId ?? null;
-      if (
-        bVendorId &&
-        (await this.teamScopeDeniesResource(
-          user.id,
-          bVendorId,
-          'bookings.view',
-          b.resourceId,
-        ))
-      )
-        continue;
-      visible.push(b);
+      if (rows.length < batchSize) break;
     }
-    return this.presentBookings(visible);
+    return this.presentBookings(visible.slice(skip, skip + take));
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -25205,6 +25974,10 @@ export class CommerceService {
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('الحجز غير موجود');
     if (user.role === 'admin') return this.presentBookingLoaded(b);
+    // adv-extra P2 consistency: unscoped staff who may list all
+    // bookings may also read one.
+    if (await this.unscopedStaffMayReadAll(user, 'bookings.view'))
+      return this.presentBookingLoaded(b);
     // Fix round 10 — roles are NOT exclusive: the booking's owner may
     // read his own booking whatever his current role is (a customer
     // promoted to vendor must not lose his own bookings — same as
@@ -25590,7 +26363,14 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(b);
     if (!vendorId)
       throw new BadRequestException('الحجز ده ملوش نشاط يعيد جدولته');
-    await this.assertRescheduleScope(user, vendorId, b.resourceId);
+    if (body.reason !== undefined && typeof body.reason !== 'string') {
+      throw new BadRequestException('سبب إعادة الجدولة لازم يكون نصًا');
+    }
+    // adv-extra P1-13: the customer may reschedule his OWN booking
+    // (same slot rules; vendor notified below).
+    if (user.id !== b.userId) {
+      await this.assertRescheduleScope(user, vendorId, b.resourceId);
+    }
     if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
       throw new BadRequestException(
         'إعادة الجدولة لحجز نشط بس (مؤكد أو مستني الدفع)',
@@ -25661,7 +26441,11 @@ export class CommerceService {
       startTime: prepared.oldStart,
       hoursCount: b.hoursCount,
     });
-    return this.presentBookingLoaded(updated);
+    return {
+      ...(await this.presentBookingLoaded(updated)),
+      reschedulePriceNoteAr:
+        'السعر ثابت زي ما اتحجز أصلًا — النقل مش بيغيّر الإجمالي ولا العربون',
+    };
   }
 
   /** نقل جماعي لنفس التاجر في طلب واحد — كل النقلات بتنجح مع بعض
@@ -25681,6 +26465,9 @@ export class CommerceService {
       }>;
     },
   ) {
+    if (body.reason !== undefined && typeof body.reason !== 'string') {
+      throw new BadRequestException('سبب إعادة الجدولة لازم يكون نصًا');
+    }
     const vendorId = body.vendorId;
     if (!vendorId || !UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
@@ -25779,6 +26566,21 @@ export class CommerceService {
           lock: { mode: 'pessimistic_write' },
         });
       }
+      // adv-extra P1-13 swap: park every booking on a far temp date
+      // first (same tx; rollback restores), so swapping two slots in
+      // one batch cannot clash with each other's old positions.
+      const parked = new Map<string, { date: string; startTime: string }>();
+      let parkIdx = 0;
+      for (const p of prepared) {
+        const tempStart = hhmmOf(parkIdx * 30);
+        parkIdx++;
+        await tx.update(
+          Booking,
+          { id: p.b.id },
+          { date: '2099-12-31', startTime: tempStart, endTime: tempStart },
+        );
+        parked.set(p.b.id, { date: '2099-12-31', startTime: tempStart });
+      }
       const out: Booking[] = [];
       for (const p of sorted) {
         out.push(
@@ -25793,7 +26595,10 @@ export class CommerceService {
             p.newEnd,
             p.durationMins,
             p.isLesson,
-            { oldDate: p.oldDate, oldStart: p.oldStart },
+            {
+              oldDate: parked.get(p.b.id)!.date,
+              oldStart: parked.get(p.b.id)!.startTime,
+            },
             batchIds,
           ),
         );
@@ -25876,12 +26681,43 @@ export class CommerceService {
         `حجز ${b.bookingNumber}: ${reschedPastErr}`,
       );
     }
+    const reschedHorizonErr = bookingHorizonError(newDate, cairoTodayStr());
+    if (reschedHorizonErr)
+      throw new BadRequestException(
+        `حجز ${b.bookingNumber}: ${reschedHorizonErr}`,
+      );
     const vendor =
       vendorPre ?? (await this.vendors.findOne({ where: { id: vendorId } }));
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    if (vendor.status !== 'approved' || isActivityFrozen(vendor)) {
+      throw new BadRequestException(
+        `حجز ${b.bookingNumber}: النشاط مش متاح لإعادة الجدولة دلوقتي`,
+      );
+    }
+    await assertVendorCategoryActive(vendor, this.categories);
     const r = b.resourceId
       ? await this.resources.findOne({ where: { id: b.resourceId } })
       : null;
+    if (r && r.isActive === false) {
+      throw new BadRequestException(
+        `حجز ${b.bookingNumber}: المورد ده مش نشط دلوقتي`,
+      );
+    }
+    if (r?.type !== 'doctor') {
+      const leadErr = bookingLeadError(
+        newDate,
+        newStart,
+        cairoTodayStr(),
+        cairoNowMinutes(),
+      );
+      if (leadErr)
+        throw new BadRequestException(`حجز ${b.bookingNumber}: ${leadErr}`);
+      if (!startOnHourGrid(newStart)) {
+        throw new BadRequestException(
+          `حجز ${b.bookingNumber}: المواعيد بتبدأ على الساعة الكاملة`,
+        );
+      }
+    }
     // مدة الحجز زي ما هي (ساعات الحجز × 60 للموارد، slotMinutes
     // للطبيب، 60 دقيقة للخدمة).
     // P2-4: the booking's OWN duration (end-start) travels with it
@@ -25895,7 +26731,7 @@ export class CommerceService {
         ? r.type === 'doctor'
           ? (workingHoursWindow(r)?.slotMinutes ?? 60)
           : (b.hoursCount || 1) * 60
-        : 60;
+        : (b.hoursCount || 1) * 60;
     })();
     const newEnd = addMinutes(newStart, durationMins);
     const slotOk = vendorSlotAvailable(vendor, newDate, newStart, newEnd);
@@ -25910,9 +26746,12 @@ export class CommerceService {
     // moving a lesson onto an occupied slot).
     const isLesson = !r && (await this.isLessonBooking(vendor));
     const lessonRes = isLesson
-      ? await this.resources.findOne({
-          where: { vendorId: vendor.id, type: 'lesson' },
-        })
+      ? ((
+          await this.resources.find({
+            where: { vendorId: vendor.id, type: 'lesson' },
+            order: { createdAt: 'ASC' },
+          })
+        ).find((x) => x.isActive !== false) ?? null)
       : null;
     return {
       b,
@@ -26069,6 +26908,31 @@ export class CommerceService {
             `خارج مواعيد العمل (${wh.from}–${wh.to})`,
           );
         }
+        if (!wh && r.workingHours) {
+          throw new BadRequestException(
+            'مواعيد عمل المورد ده مش متظبطة — النشاط لازم يراجع مواعيده',
+          );
+        }
+        if ((r.daysOff ?? []).includes(newDate))
+          throw new BadRequestException('المورد ده إجازة في التاريخ ده');
+        if (
+          r.workingDays != null &&
+          r.workingDays.length &&
+          !r.workingDays.includes(weekdayOf(newDate))
+        ) {
+          throw new BadRequestException(
+            `المورد ده مش بيشتغل يوم ${WEEKDAY_AR[weekdayOf(newDate)]}`,
+          );
+        }
+        // Whole-interval disabled check (not start-only).
+        if (
+          disabledSlotOverlaps(
+            r.disabledSlots,
+            minutesOf(newStart),
+            minutesOf(newStart) + durationMins,
+          )
+        )
+          throw new BadRequestException('الموعد ده معطّل للنشاط ده');
         const _ds = (r.disabledSlots ?? []).map((x) =>
           typeof x === 'number'
             ? `${String(x).padStart(2, '0')}:00`
@@ -26078,6 +26942,9 @@ export class CommerceService {
           if (_ds.includes(addMinutes(newStart, k * 60)))
             throw new BadRequestException('الموعد ده معطّل للنشاط ده');
         }
+      }
+      if (r.isActive === false) {
+        throw new BadRequestException('المورد ده مش نشط دلوقتي');
       }
       // نفس قواعد الإنشاء بالظبط تحت القفل (تدقيق الحجوزات
       // الأخير): القاعة فترة واحدة (بلا عدّ البايت)، التأجير
@@ -26120,6 +26987,33 @@ export class CommerceService {
             .filter((x) => x.id !== b.id)
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
+      }
+      if (r.type === 'lesson') {
+        for (const off of [-1, 0, 1]) {
+          const svcRows = await tx.find(Booking, {
+            where: {
+              vendorId: r.vendorId,
+              resourceId: IsNull(),
+              resourceType: 'lesson',
+              date: shiftDateStr(newDate, off),
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          liveShifted.push(
+            ...svcRows
+              .filter((x) => x.id !== b.id)
+              .map((x) => ({ ...x, ...bookingInterval(x, off) })),
+          );
+        }
+        for (const d of [
+          shiftDateStr(newDate, -1),
+          newDate,
+          shiftDateStr(newDate, 1),
+        ]) {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `lesson:${r.vendorId}:${d}`,
+          ]);
+        }
       }
       // Gap-ops E: a reschedule cannot land on a seat held by an
       // unexpired waitlist priority offer.
@@ -26166,16 +27060,53 @@ export class CommerceService {
         }
       }
     } else if (isLesson || lessonRes) {
-      // حجز خدمة تعليمي (درس): فحص ساعات الدرس + تعارض الساعة.
-      // بلا مورد درس: السعة الافتراضية 1 زي الإنشاء بالظبط
-      // (تدقيق التزامن 2026-12-15 — كان الفحص يتخطى كله).
-      if (lessonRes?.workingHours) {
-        if (
-          newStart < lessonRes.workingHours.from ||
-          newEnd > lessonRes.workingHours.to
-        ) {
+      const lessonAll = await tx.find(BookableResource, {
+        where: { vendorId: vendor.id, type: 'lesson' },
+        order: { createdAt: 'ASC' },
+      });
+      const lessonActive = lessonAll.filter((x) => x.isActive !== false);
+      if (lessonAll.length && !lessonActive.length) {
+        throw new BadRequestException('الدروس مش متاحة دلوقتي عند النشاط ده');
+      }
+      if (lessonActive.length) {
+        const anyOpen = lessonActive.some((lr) => {
+          if (
+            absenceOverlapsBooking(
+              lr.absenceWindows,
+              newDate,
+              newStart,
+              durationMins,
+            )
+          )
+            return false;
+          if ((lr.daysOff ?? []).includes(newDate)) return false;
+          if (
+            lr.workingDays != null &&
+            lr.workingDays.length &&
+            !lr.workingDays.includes(weekdayOf(newDate))
+          )
+            return false;
+          const wh = workingHoursWindow(lr);
+          if (lr.workingHours && !wh) return false;
+          if (
+            wh &&
+            (minutesOf(newStart) < minutesOf(wh.from) ||
+              minutesOf(newStart) + durationMins > minutesOf(wh.to))
+          )
+            return false;
+          if (
+            disabledSlotOverlaps(
+              lr.disabledSlots,
+              minutesOf(newStart),
+              minutesOf(newStart) + durationMins,
+            )
+          )
+            return false;
+          return true;
+        });
+        if (!anyOpen) {
           throw new BadRequestException(
-            `خارج مواعيد الدرس (${lessonRes.workingHours.from}–${lessonRes.workingHours.to})`,
+            'الموعد الجديد مش متاح عند المدرّس (خارج المواعيد أو إجازة/ظرف طارئ)',
           );
         }
       }
@@ -26194,7 +27125,6 @@ export class CommerceService {
         const rows = await tx.find(Booking, {
           where: {
             vendorId: vendor.id,
-            resourceId: IsNull(),
             date: shiftDateStr(newDate, off),
             status: In(['confirmed', 'awaiting_payment_confirmation']),
           },
@@ -26206,11 +27136,18 @@ export class CommerceService {
         );
       }
       const startMin = minutesOf(newStart);
-      const endMin = startMin + 60;
-      // سعة الدرس من إعداد المعلم (نفس createServiceBooking) —
-      // كان النقل بمنع صلب 1 حتى لو السعة أكبر.
-      const cap = lessonRes
-        ? resourceCapacity(lessonRes)
+      const endMin = startMin + durationMins;
+      const cap = lessonActive.length
+        ? {
+            half: lessonActive.reduce(
+              (a, x) => a + resourceCapacity(x).half,
+              0,
+            ),
+            hour: lessonActive.reduce(
+              (a, x) => a + resourceCapacity(x).hour,
+              0,
+            ),
+          }
         : { half: 1, hour: 1 };
       if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
         throw new ConflictException(
@@ -26281,14 +27218,15 @@ export class CommerceService {
     reason?: string,
   ) {
     const label = p.r?.nameAr ?? 'الحجز';
-    const reasonText = reason?.trim()
-      ? ` بسبب ${reason.trim().slice(0, 500)}`
+    const safeReason = typeof reason === 'string' ? reason : '';
+    const reasonText = safeReason.trim()
+      ? ` بسبب ${safeReason.trim().slice(0, 500)}`
       : '';
     await this.notify(
       p.b.userId,
       'booking',
       'تم تغيير موعد حجزك',
-      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}»${reasonText} من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}. لو الموعد الجديد مش مناسبك تواصل مع «${p.vendor.nameAr}» أو اطلب إلغاء واسترداد حسب سياسة الحجز.`,
+      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}»${reasonText} من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}. السعر ثابت زي ما اتحجز أصلًا. لو الموعد الجديد مش مناسبك تواصل مع «${p.vendor.nameAr}» أو اطلب إلغاء واسترداد حسب سياسة الحجز.`,
       {
         bookingId: p.b.id,
         merchantName: p.vendor.nameAr,
@@ -26958,9 +27896,17 @@ export class CommerceService {
     return this.presentBookingLoaded(b);
   }
 
-  async cancelBooking(bookingId: string, user: AuthedUser, reason?: string) {
+  async cancelBooking(bookingId: string, user: AuthedUser, reason?: unknown) {
+    if (reason !== undefined && reason !== null && typeof reason !== 'string') {
+      throw new BadRequestException('سبب الإلغاء لازم يكون نصًا');
+    }
     return runReceiptSerialized([`booking:${bookingId}`], (contended) =>
-      this.cancelBookingLocked(contended, bookingId, user, reason),
+      this.cancelBookingLocked(
+        contended,
+        bookingId,
+        user,
+        typeof reason === 'string' ? reason : undefined,
+      ),
     );
   }
   private async cancelBookingLocked(
@@ -27024,24 +27970,27 @@ export class CommerceService {
         'الحجز اكتمل خلاص — حالته نهائية وماينفعش يتلغي، أي استرداد من مسار الاستردادات بمراجعة المالك',
       );
     }
-    // P1-3: a confirmed booking whose appointment has started is a
-    // consumed sale — cancelling it erases it from reports. It
-    // must be completed / no-show instead (refund via the refund
-    // path with owner review). Emergency-open bookings keep the
-    // vendor-caused full-refund cancel; unpaid awaiting may cancel.
-    if (
-      b.status === 'confirmed' &&
-      !isRecoveryOpen(b.emergencyRecovery) &&
-      bookingPastError(
+    // P1-3 + adv-extra P1-14: confirmed + appointment started =
+    // consumed sale, never cancelled away. Emergency-open bookings
+    // keep the vendor-caused full-refund cancel; awaiting may cancel.
+    if (b.status === 'confirmed' && !isRecoveryOpen(b.emergencyRecovery)) {
+      const startAt = cairoAppointmentInstant(
         String(b.date).slice(0, 10),
         b.startTime,
-        cairoTodayStr(),
-        cairoNowMinutes(),
-      )
-    ) {
-      throw new BadRequestException(
-        'موعد الحجز بدأ أو فات خلاص — ماينفعش يتلغي، علّمه مكتمل أو عدم حضور، وأي استرداد من مسار الاستردادات بمراجعة المالك',
       );
+      if (
+        bookingPastError(
+          String(b.date).slice(0, 10),
+          b.startTime,
+          cairoTodayStr(),
+          cairoNowMinutes(),
+        ) ||
+        (!Number.isNaN(startAt.getTime()) && startAt.getTime() <= Date.now())
+      ) {
+        throw new BadRequestException(
+          'موعد الحجز بدأ أو فات خلاص — ماينفعش يتلغي، علّمه مكتمل أو عدم حضور، وأي استرداد من مسار الاستردادات بمراجعة المالك',
+        );
+      }
     }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
@@ -27063,7 +28012,9 @@ export class CommerceService {
     // and ALWAYS create a refund request for a paid booking: cancelling
     // a paid booking can never silently drop the money. The response
     // carries the refund (amount + rule + request).
-    const comp = await this.bookingRefundComputation(b);
+    const comp = await this.bookingRefundComputation(b, undefined, {
+      vendorCaused: isStaffCancel,
+    });
     const bookingStatusBefore = b.status;
     b.status = 'cancelled';
     let refundRequest = null as RefundRequest | null;
@@ -27283,6 +28234,28 @@ export class CommerceService {
     if (b.status !== 'confirmed') {
       throw new BadRequestException(
         `التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`,
+      );
+    }
+    // adv-extra P0-3: completing a FUTURE booking freed its slot for
+    // resale. Completion only once the appointment has started.
+    {
+      const startAt = cairoAppointmentInstant(
+        String(b.date).slice(0, 10),
+        b.startTime,
+      );
+      if (Number.isNaN(startAt.getTime()) || startAt.getTime() > Date.now()) {
+        throw new BadRequestException(
+          'موعد الحجز لسه مبدأش — الإكمال بعد بداية الموعد بس',
+        );
+      }
+    }
+    if (
+      b.paymentStatus === 'pending_cod' &&
+      Number(b.totalPrice) > 0 &&
+      Number(b.paidAmount ?? 0) < Number(b.totalPrice) - 0.005
+    ) {
+      throw new BadRequestException(
+        'الحجز ده كاش ولسه ما اتحصّلش — أكّد استلام الكاش الأول قبل الإكمال',
       );
     }
     // R1-team15 — انتقال شرطي ذرّي: الحفظ الكامل لصف قُرئ قبل

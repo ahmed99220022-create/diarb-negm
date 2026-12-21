@@ -182,6 +182,7 @@ FILES=(
   wallet-extra-coupons-points-booking.sql
   assistant-extra-20261221.sql
   news-events-extra.sql
+  education-resources-deposit-policy-snapshot.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
