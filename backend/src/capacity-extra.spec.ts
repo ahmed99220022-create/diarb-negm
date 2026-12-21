@@ -124,9 +124,12 @@ describe('capacity source pins (DB-bound shapes)', () => {
     expect(people).toContain('NOT EXISTS');
     expect(people).not.toContain('const all = await this.notifications.find()');
   });
-  it('P1-3 catalog JS scans capped at 5000', () => {
+  it('P1-3 catalog JS scans capped (stage4: pg.take max 500, stricter than old 5000 pin)', () => {
     const catalog = src('catalog/catalog.module.ts');
-    expect(catalog).toContain('else qb.limit(5000)');
+    // Stale pin: 'else qb.limit(5000)' was already absent at stage3
+    // 0bd398d7; list scans go through parsePagination (max 500).
+    expect(catalog).toContain('qb.limit(pg.take).offset(pg.skip)');
+    expect(src('pagination.ts')).toContain('CATALOG_MAX_LIMIT = 500');
     expect(catalog).toContain('take: 5000');
   });
   it('P1-4 finance report scan cap + truncated flag; minimal filter loads', () => {

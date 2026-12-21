@@ -112,7 +112,9 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
     const cat = read('catalog/catalog.module.ts');
     expect(cat).toContain('nameEn');
     expect(cat).toContain('ILIKE :n');
-    expect(cat).toContain('COALESCE(v."descriptionAr"');
+    // Stage4: stale pin (absent already at 0bd398d7) — vendor
+    // descriptionAr search is Arabic-folded translate(...) ILIKE.
+    expect(cat).toContain('translate(v."descriptionAr"');
     expect(cat).toContain('nameEn: p.nameEn ?? null');
     expect(cat).toContain('pharmacyNameEn');
     const jobs = read('jobs/jobs.module.ts');
@@ -137,7 +139,9 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
       path.join(__dirname, '..', '..', 'frontend/sw.js'),
       'utf8',
     );
-    expect(sw).toContain("data.lang === 'en' ? 'ltr' : 'rtl'");
+    // Stage4: stale pin — sw derives `lang` from data.lang with
+    // script-detection fallback, then dir from that lang.
+    expect(sw).toContain("dir: lang === 'en' ? 'ltr' : 'rtl'");
     expect(html()).toContain("apiPatch('/auth/me', {preferredLang: lang})");
   });
 });
