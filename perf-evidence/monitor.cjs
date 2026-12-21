@@ -33,6 +33,11 @@ if (out) {
     };
     eld.reset();
     try {
+      // Rotation (coverage-infra P2-10): cap the log at ~10MB,
+      // keeping one previous generation.
+      try {
+        if (fs.statSync(out).size > 10 * 1024 * 1024) fs.renameSync(out, out + '.1');
+      } catch { /* first write */ }
       fs.appendFileSync(out, JSON.stringify(rec) + '\n');
     } catch {
       /* ignore */
@@ -45,7 +50,9 @@ if (out) {
   // heap-after-GC separates live retention (leak) from uncollected
   // garbage / V8 working set.
   process.on('SIGWINCH', () => {
-    if (global.gc) {
+    // GC forcing is opt-in (coverage-infra P2-10): a stray SIGWINCH
+    // (terminal resize) must not stall a process that loaded this.
+    if (process.env.PERF_MONITOR_GC === '1' && global.gc) {
       global.gc();
       global.gc();
     }

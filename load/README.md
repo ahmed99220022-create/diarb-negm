@@ -24,8 +24,13 @@ BASE_URL=https://staging.example STAGE=10000 CUSTOMER_TOKEN=... VENDOR_TOKEN=...
 # STAGE=50000 / 100000 need distributed generators (below).
 ```
 
-The suite refuses known production hosts unless
-`ALLOW_PROD_LOAD=I_UNDERSTAND` (approved window only).
+Target guard (allowlist, coverage-infra P1-1): only loopback
+targets run by default. ANY non-loopback host needs the double
+confirmation `ALLOW_NONLOOPBACK_LOAD=I_UNDERSTAND` +
+`ALLOW_LOAD_HOST=<exact hostname>`; production hosts (Railway/
+Pages/Render/HF/custom suffixes) additionally need
+`ALLOW_PROD_LOAD=I_UNDERSTAND` (approved window only). The same
+guard covers `load/smoke.mjs`, k6 and `perf-evidence/load.mjs`.
 Tokens come from pre-seeded staging accounts — never real users.
 
 ## Model

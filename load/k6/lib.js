@@ -1,7 +1,10 @@
 // Shared helpers for the Diarb Negm load suite.
-// SAFETY: BASE_URL is mandatory and known production hosts are
-// refused unless ALLOW_PROD_LOAD=I_UNDERSTAND is set explicitly
-// (a deliberate, approved production load window only).
+// SAFETY (coverage-infra P1-1): allowlist, not denylist. Only
+// loopback targets run by default. ANY non-loopback host (Render,
+// custom domain, HF Space, alias/IP — known or future) needs the
+// double confirmation ALLOW_NONLOOPBACK_LOAD=I_UNDERSTAND plus
+// ALLOW_LOAD_HOST=<exact hostname>; a known/suffixed production
+// host additionally needs ALLOW_PROD_LOAD=I_UNDERSTAND.
 import http from 'k6/http';
 import { check } from 'k6';
 
@@ -10,7 +13,13 @@ const PROD_HOSTS = [
   'diarb-negm-production.up.railway.app',
   'ahmed99220022-create.github.io',
   'diarb-negm.pages.dev',
+  'diarb-negm.onrender.com',
 ];
+const PROD_SUFFIXES = ['.up.railway.app', '.pages.dev', '.onrender.com', '.hf.space'];
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+function isProdHost(host) {
+  return PROD_HOSTS.includes(host) || PROD_SUFFIXES.some((s) => host.endsWith(s));
+}
 
 export function guardBaseUrl() {
   if (!BASE)
@@ -33,9 +42,20 @@ export function guardBaseUrl() {
   if (u.username || u.password)
     throw new Error('BASE_URL must not carry credentials');
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
-  if (PROD_HOSTS.includes(host) && __ENV.ALLOW_PROD_LOAD !== 'I_UNDERSTAND') {
+  if (LOOPBACK_HOSTS.includes(host)) return;
+  if (__ENV.ALLOW_LOAD_HOST !== host) {
     throw new Error(
-      `Refusing to load-test production host ${host}. Use staging, or set ALLOW_PROD_LOAD=I_UNDERSTAND for an approved window.`,
+      `Refusing non-loopback load target ${host}: set ALLOW_LOAD_HOST=${host} (exact host) plus the confirmation below for an approved staging window.`,
+    );
+  }
+  if (isProdHost(host)) {
+    if (__ENV.ALLOW_PROD_LOAD !== 'I_UNDERSTAND')
+      throw new Error(
+        `Refusing to load-test production host ${host}. Use staging, or set ALLOW_PROD_LOAD=I_UNDERSTAND + ALLOW_LOAD_HOST=${host} for an approved window.`,
+      );
+  } else if (__ENV.ALLOW_NONLOOPBACK_LOAD !== 'I_UNDERSTAND') {
+    throw new Error(
+      `Refusing non-loopback load target ${host}: set ALLOW_NONLOOPBACK_LOAD=I_UNDERSTAND + ALLOW_LOAD_HOST=${host} for an approved staging window.`,
     );
   }
 }

@@ -18,6 +18,10 @@ variable "environment" {
 variable "region" {
   type    = string
   default = "CHANGE_ME_REGION" # e.g. eu-central-1 / fra1 — near Egypt users
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.region)) || var.region == "CHANGE_ME_REGION"
+    error_message = "region must be a lowercase provider region id"
+  }
 }
 
 variable "stage_concurrent_users" {
@@ -32,17 +36,28 @@ variable "stage_concurrent_users" {
 variable "api_image" {
   type    = string
   default = "CHANGE_ME_REGISTRY/diarb-negm-api:CHANGE_ME_TAG"
+  validation {
+    # Digest-pinned only (mutable tags refused), placeholder allowed
+    # for the offline template.
+    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.api_image)) || strcontains(var.api_image, "CHANGE_ME")
+    error_message = "api_image must be digest-pinned (name@sha256:<64 hex>), never a mutable tag"
+  }
 }
 
 variable "domain" {
   type    = string
   default = "CHANGE_ME_DOMAIN"
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain)) || var.domain == "CHANGE_ME_DOMAIN"
+    error_message = "domain must be a lowercase FQDN"
+  }
 }
 
 # Secret VALUES never go in tfvars. These are names/ARNs of
 # entries in the cloud secret manager, injected at runtime.
 variable "secret_refs" {
-  type = map(string)
+  type      = map(string)
+  sensitive = true
   default = {
     database_url            = "CHANGE_ME_SECRET_REF"
     scheduler_lock_db_url   = "CHANGE_ME_SECRET_REF"

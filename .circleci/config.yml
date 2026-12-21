@@ -135,10 +135,10 @@ commands:
             if [ "$missing" = "1" ]; then
               if command -v sudo >/dev/null 2>&1; then
                 sudo apt-get update -qq
-                sudo apt-get install -y -qq << parameters.packages >>
+                sudo apt-get install -y -qq --no-install-recommends << parameters.packages >>
               else
                 apt-get update -qq
-                apt-get install -y -qq << parameters.packages >>
+                apt-get install -y -qq --no-install-recommends << parameters.packages >>
               fi
             fi
             for b in << parameters.check >>; do command -v "$b"; done
@@ -317,7 +317,7 @@ jobs:
       - require-shared-harness
       - ensure-tools:
           check: 'python3 curl psql'
-          packages: 'python3 curl tzdata postgresql-client'
+          packages: 'python3 curl tzdata postgresql-client-16'
       - wait-postgres
       - wait-translation-postgres
       - install-backend
@@ -363,7 +363,7 @@ jobs:
       - require-shared-harness
       - ensure-tools:
           check: 'python3 curl psql'
-          packages: 'python3 curl tzdata postgresql-client'
+          packages: 'python3 curl tzdata postgresql-client-16'
       - wait-postgres
       - install-backend
       - generate-vapid
@@ -417,6 +417,18 @@ jobs:
           path: /tmp/diarb-negm-sbom.cdx.json
           destination: sbom-cyclonedx
 
+  # Coverage-infra P2-8/P2-6: aggregator so the CircleCI workflow
+  # has one honest gate result (Python FULL is its own workflow
+  # below; GitHub CI remains authoritative for Trivy/CodeQL).
+  summary:
+    docker:
+      - image: cimg/node:24.24.0@sha256:e7374b23330ae94886184728a14a43c56cd1759754e0cc20db88b3fa04db07db
+    resource_class: medium
+    steps:
+      - run:
+          name: Gate summary (all heavy-suites jobs succeeded)
+          command: echo "summary OK - lint/unit/frontend/supplychain/e2e shards all succeeded (requires enforced by workflow)"
+
 workflows:
   heavy-suites:
     jobs:
@@ -451,6 +463,13 @@ workflows:
           matrix:
             parameters:
               shard: [0, 1, 2, 3]
+          filters:
+            branches:
+              only:
+                - main
+                - /^ci-verify-.*/
+      - summary:
+          requires: [supplychain, lint, unit, frontend, e2e-shard-0, e2e-shard-1, e2e-shard-2, e2e-shard-3]
           filters:
             branches:
               only:

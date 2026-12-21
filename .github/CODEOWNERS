@@ -9,3 +9,10 @@
 /backend/package-lock.json @ahmed99220022-create
 /render.yaml @ahmed99220022-create
 /infra/ @ahmed99220022-create
+# Coverage-infra P2-7: every executable/tooling surface, not only
+# infra — a load/seed/restore tool change is as sensitive as CI.
+/tools/ @ahmed99220022-create
+/load/ @ahmed99220022-create
+/perf-evidence/ @ahmed99220022-create
+/backend/tools/ @ahmed99220022-create
+/frontend/ @ahmed99220022-create

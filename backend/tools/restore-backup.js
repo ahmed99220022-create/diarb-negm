@@ -415,6 +415,25 @@ function manifestProblems(doc) {
     if (!seen.has(name))
       problems.push(`rows present for table ${name} absent from manifest`);
   }
+  // Coverage-infra P2-11: manifest-carried SQL (functions/triggers/
+  // constraints/defaults) is executed on restore, so refuse known
+  // host-escape / exfiltration constructs outright — a legitimate
+  // app backup never contains them.
+  const DANGEROUS =
+    /\b(COPY\b[^;]*\bPROGRAM\b|dblink|pg_read_file|pg_read_binary_file|pg_ls_dir|lo_export|lo_import|ALTER\s+SYSTEM|CREATE\s+EXTENSION|pg_stat_file|COPY\b[^;]*\b(TO|FROM)\s+')/i;
+  const objs = (doc.manifest && doc.manifest.schema_objects) || {};
+  const sqlFields = [];
+  for (const fn of objs.functions || []) sqlFields.push(['function ' + fn.name, fn.definition || fn.body || '']);
+  for (const tr of objs.triggers || []) sqlFields.push(['trigger ' + tr.name, tr.definition || '']);
+  for (const d of objs.domains || []) sqlFields.push(['domain ' + d.name, d.default || '']);
+  for (const t of tables) {
+    for (const c of t.constraints || []) sqlFields.push(['constraint ' + (c.name || ''), c.definition || '']);
+    for (const col of t.columns || []) sqlFields.push(['column default ' + t.name + '.' + col.name, col.default || '']);
+  }
+  for (const [where, sql] of sqlFields) {
+    if (sql && DANGEROUS.test(String(sql)))
+      problems.push(`${where}: dangerous SQL construct refused (host-escape/exfiltration pattern)`);
+  }
   return problems;
 }
 
@@ -435,9 +454,15 @@ async function main() {
   const gz = fs.readFileSync(file);
   const sha = nodeCrypto.createHash('sha256').update(gz).digest('hex');
   console.log(`file sha256=${sha} size=${gz.length}`);
+  if (!expectedSha && !process.argv.includes('--allow-unverified-sha')) {
+    console.error(
+      'REFUSING: --sha256 <recorded fingerprint> is required (coverage-infra P2-11). Pass the fingerprint from the backup record, or --allow-unverified-sha as an explicit operator decision.',
+    );
+    process.exit(2);
+  }
   if (!expectedSha) {
     console.warn(
-      'تحذير: لا --sha256 — فحص سلامة الملف ضد البصمة المحفوظة متخطّى؛ مرّر البصمة من سجل النسخة كلما أمكن.',
+      'تحذير صريح: استعادة بدون --sha256 بقرار --allow-unverified-sha من المشغّل.',
     );
   }
   if (expectedSha && expectedSha !== sha) {
@@ -580,6 +605,16 @@ async function main() {
     ).rows.map((r) => r.rolname);
     const uncreatableRoles = new Set();
     for (const role of missingPolicyRoles(doc, existingRoles)) {
+      // Coverage-infra P2-11: only plain, non-privileged role names
+      // may be created cluster-wide from a manifest.
+      if (
+        !/^[a-z_][a-z0-9_]{0,62}$/.test(role) ||
+        ['postgres', 'supabase_admin', 'supabase_auth_admin', 'supabase_storage_admin', 'service_role', 'authenticator', 'pg_signal_backend'].includes(role)
+      ) {
+        uncreatableRoles.add(role);
+        console.warn(`policy role ${role} refused: not a plain non-privileged role name`);
+        continue;
+      }
       try {
         await client.query(
           `CREATE ROLE ${quoteIdent(role)} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`,

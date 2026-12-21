@@ -16,6 +16,7 @@
 // for --ping; staging rehearsal goes through the runbook.
 import { readFileSync } from 'node:fs';
 import net from 'node:net';
+import { randomBytes } from 'node:crypto';
 
 const SUB_FLAGS = [
   'SCALE_CACHE_ENABLED',
@@ -140,14 +141,23 @@ function report(label, { problems, effective, target }) {
 // does, that is a staging target — use the runbook, not this flag.
 function pingLoopback(target) {
   return new Promise((resolve) => {
-    const key = `dn:rehearsal:health:${process.pid}`;
+    // Coverage-infra P2-15: honour the DB index in the URL (SELECT
+    // first — previously wrote/deleted in db0 regardless) and use
+    // an unpredictable key, not the guessable PID.
+    if (!/^\d+$/.test(String(target.db)) || +target.db > 15) {
+      resolve({ ok: false, detail: 'invalid redis db index' });
+      return;
+    }
+    const key = `dn:rehearsal:health:${randomBytes(8).toString('hex')}`;
     const value = `probe-${Date.now()}`;
     const cmds = [
       ['PING'],
+      ...(String(target.db) !== '0' ? [['SELECT', String(target.db)]] : []),
       ['SET', key, value, 'PX', '10000'],
       ['GET', key],
       ['DEL', key],
     ];
+    const getStep = cmds.findIndex((c) => c[0] === 'GET');
     const encode = (args) =>
       `*${args.length}\r\n` +
       args.map((a) => `$${Buffer.byteLength(a)}\r\n${a}\r\n`).join('');
@@ -173,7 +183,7 @@ function pingLoopback(target) {
           if (buf.length < end + 2 + len + 2) return;
           const val = buf.slice(end + 2, end + 2 + len);
           buf = buf.slice(end + 2 + len + 2);
-          if (step === 2 && val !== value)
+          if (step === getStep && val !== value)
             return done(false, 'SET/GET roundtrip mismatch');
         } else {
           buf = buf.slice(end + 2);

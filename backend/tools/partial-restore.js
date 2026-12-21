@@ -47,6 +47,7 @@ const {
   denormalize,
   canonicalRow,
   parsePgTextArray,
+  restoreConnectionConfig,
 } = require('./restore-backup');
 
 function quoteIdent(name) {
@@ -212,6 +213,10 @@ async function main() {
   const dryRun = argv.includes('--dry-run');
   const allowPlaintext = argv.includes('--allow-plaintext');
   const expectedSha = opt('--sha256');
+  if (!expectedSha && !dryRun && !argv.includes('--allow-unverified-sha')) {
+    console.error('REFUSING: --sha256 <recorded fingerprint> is required for a writing partial restore (or --allow-unverified-sha explicitly)');
+    process.exit(2);
+  }
   const url =
     process.env.PARTIAL_RESTORE_DATABASE_URL ||
     process.env.RESTORE_DATABASE_URL;
@@ -242,7 +247,7 @@ async function main() {
   }
   if (!expectedSha) {
     console.warn(
-      'warning: no --sha256 — file integrity vs the recorded fingerprint not checked',
+      'warning: no --sha256 — file integrity vs the recorded fingerprint not checked (dry-run or --allow-unverified-sha only)',
     );
   }
   let unwrapped;
@@ -304,7 +309,27 @@ async function main() {
     return;
   }
 
-  const client = new Client({ connectionString: url });
+  // Coverage-infra P2-11: same TLS policy as full restore (remote
+  // target without TLS refused) + explicit target confirmation —
+  // the operator must name the database they are writing staging
+  // schema into.
+  let connCfg;
+  try {
+    connCfg = restoreConnectionConfig(url, {
+      allowInsecureRemote: argv.includes('--allow-insecure-remote'),
+    });
+  } catch (e) {
+    console.error(`PARTIAL RESTORE TARGET REFUSED — ${e.message}`);
+    process.exit(1);
+  }
+  const targetDb = (() => { try { return new URL(url).pathname.replace(/^\//, ''); } catch { return ''; } })();
+  if (opt('--confirm-target') !== targetDb) {
+    console.error(
+      `REFUSING: pass --confirm-target=${targetDb} to confirm the target database (staging schema ${schema} will be created there)`,
+    );
+    process.exit(2);
+  }
+  const client = new Client(connCfg);
   await client.connect();
   try {
     const exists = await client.query(

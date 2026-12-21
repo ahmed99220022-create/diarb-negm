@@ -20,6 +20,25 @@ STORAGE_PORT="${FAKE_STORAGE_PORT:-3865}"
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USER="${DB_USER:-diarbnegm}"
+# SAFETY (coverage-infra P1-4): this script DROPs databases. It must
+# never run against a non-loopback host or a database whose name is
+# not a CI throwaway, whatever the inherited environment says — a
+# local run with a production DB_HOST/PGPASSWORD in env would
+# otherwise drop a live database.
+case "$DB_HOST" in
+  127.0.0.1|localhost|::1) ;;
+  *) echo "stack.sh REFUSING non-loopback DB_HOST=$DB_HOST (DROP DATABASE guard)" >&2; exit 2 ;;
+esac
+case "$DB_PORT" in ''|*[!0-9]*) echo "stack.sh bad DB_PORT: $DB_PORT" >&2; exit 2 ;; esac
+case "$DB_USER" in ''|*[!A-Za-z0-9_-]*) echo "stack.sh bad DB_USER: $DB_USER" >&2; exit 2 ;; esac
+guard_db_name() {
+  case "$1" in
+    diarbnegm_ci|diarbnegm_ci_*[!A-Za-z0-9_]*|diarbnegm_ci_)
+      echo "stack.sh REFUSING database name '$1' (must match ^diarbnegm_ci(_[a-z0-9_]+)?$)" >&2; exit 2 ;;
+    diarbnegm_ci_*) ;;
+    *) echo "stack.sh REFUSING database name '$1' (must match ^diarbnegm_ci(_[a-z0-9_]+)?$)" >&2; exit 2 ;;
+  esac
+}
 export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
 PSQL="psql -h $DB_HOST -p $DB_PORT -U $DB_USER -v ON_ERROR_STOP=1"
 
@@ -47,18 +66,19 @@ start-storage)
   fi
   ;;
 fresh)
-  DB="$2"
+  DB="${2:-}"; guard_db_name "$DB"
   "$0" stop-backend
-  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB" || exit 1
+  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS \"$DB\" WITH (FORCE)" -c "CREATE DATABASE \"$DB\"" || exit 1
   $PSQL -d "$DB" -q -c "CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS \$\$ SELECT gen_random_uuid() \$\$ LANGUAGE sql;" || exit 1
   "$0" start-backend "$DB"
   ;;
 dropdb)
+  guard_db_name "${2:-}"
   "$0" stop-backend
-  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS $2 WITH (FORCE)"
+  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS \"$2\" WITH (FORCE)"
   ;;
 start-backend)
-  DB="$2"
+  DB="${2:-}"; guard_db_name "$DB"
   cd "$BACKEND_DIR" || exit 1
   PORT="$API_PORT" DB_HOST="$DB_HOST" DB_PORT="$DB_PORT" DB_USER="$DB_USER" \
   DB_PASSWORD="$PGPASSWORD" DB_NAME="$DB" DB_SYNCHRONIZE=true \

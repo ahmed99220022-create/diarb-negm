@@ -430,6 +430,19 @@ if (isMain) {
       : format === 'openapi'
         ? JSON.stringify(toOpenApi(routes), null, 2)
         : toMarkdown(routes);
-  if (out) writeFileSync(out, text + '\n');
+  if (out) {
+    // Coverage-infra P2-15: --out confined to repo or /tmp, docs ext.
+    const { resolve, sep } = await import('node:path').catch(() => ({}));
+    const dest = resolve ? resolve(out) : out;
+    const repoRoot = resolve ? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..') : '';
+    if (
+      !/\.(md|json)$/.test(dest) ||
+      !(dest.startsWith(repoRoot + sep) || dest.startsWith('/tmp/'))
+    ) {
+      console.error('--out must be a .md/.json path inside the repo or /tmp');
+      process.exit(2);
+    }
+    writeFileSync(dest, text + '\n');
+  }
   else console.log(text);
 }

@@ -16,7 +16,13 @@ const PROD_HOSTS = [
   'diarb-negm-production.up.railway.app',
   'ahmed99220022-create.github.io',
   'diarb-negm.pages.dev',
+  'diarb-negm.onrender.com',
 ];
+const PROD_SUFFIXES = ['.up.railway.app', '.pages.dev', '.onrender.com', '.hf.space'];
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+function isProdHost(host) {
+  return PROD_HOSTS.includes(host) || PROD_SUFFIXES.some((s) => host.endsWith(s));
+}
 if (!BASE) {
   console.error('BASE_URL is required (staging/local URL)');
   process.exit(2);
@@ -37,12 +43,27 @@ if (u.username || u.password) {
   process.exit(2);
 }
 const host = u.hostname.toLowerCase().replace(/\.$/, '');
-if (
-  PROD_HOSTS.includes(host) &&
-  process.env.ALLOW_PROD_LOAD !== 'I_UNDERSTAND'
-) {
-  console.error(`Refusing to load-test production host ${host}.`);
-  process.exit(2);
+if (!LOOPBACK_HOSTS.includes(host)) {
+  // Allowlist (coverage-infra P1-1): any non-loopback host needs a
+  // double confirmation naming the exact host; production hosts
+  // (incl. Render/HF/custom suffixes) need the prod confirmation.
+  if (process.env.ALLOW_LOAD_HOST !== host) {
+    console.error(
+      `Refusing non-loopback load target ${host}: set ALLOW_LOAD_HOST=${host} plus ALLOW_NONLOOPBACK_LOAD=I_UNDERSTAND (staging) or ALLOW_PROD_LOAD=I_UNDERSTAND (production).`,
+    );
+    process.exit(2);
+  }
+  if (isProdHost(host) && process.env.ALLOW_PROD_LOAD !== 'I_UNDERSTAND') {
+    console.error(`Refusing to load-test production host ${host}.`);
+    process.exit(2);
+  }
+  if (
+    !isProdHost(host) &&
+    process.env.ALLOW_NONLOOPBACK_LOAD !== 'I_UNDERSTAND'
+  ) {
+    console.error(`Refusing non-loopback load target ${host}.`);
+    process.exit(2);
+  }
 }
 const REQUESTS = Math.max(
   1,

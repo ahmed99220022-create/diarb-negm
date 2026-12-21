@@ -29,7 +29,9 @@ services:
     branch: main
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
-    healthCheckPath: /health
+    # Readiness (DB ping), not liveness (coverage-infra P2-3): a
+    # deploy whose database is dead must not look healthy.
+    healthCheckPath: /health/ready
     # Supplychain P1-7: no auto-deploy race — a push to main must pass
     # the CI light gate (lint/unit/frontend/supplychain) + CircleCI
     # heavy gate first; deploy manually from the Render dashboard (or
@@ -84,8 +86,15 @@ services:
       # safe values first; secrets stay sync:false (dashboard only).
       - key: DB_SYNCHRONIZE
         value: 'false'
+      # OFF on the Render fallback while Railway is live
+      # (coverage-infra P2-3): do not rely solely on the leader lock
+      # across two live hosts. Flip to 'true' only at cutover, after
+      # the old host's scheduler is stopped. Migrations likewise are
+      # a deliberate manual gated step BEFORE deploy (run-all.sh +
+      # schema-drift, see docs) — no preDeploy auto-migration here,
+      # the image carries no psql/migration runner by design.
       - key: SCHEDULER_ENABLED
-        value: 'true'
+        value: 'false'
       # Backup automation + metrics stay OFF until their separate
       # owner-approved activations (docs/backup-automation.md,
       # docs/observability-phase6.md). WhatsApp likewise: leave
