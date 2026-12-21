@@ -103,6 +103,7 @@ export const RESOURCE_TYPES = [
   'lesson',
   'outings',
   'rental',
+  'salon',
 ] as const;
 
 /** Which resource types each KNOWN section may create/book. A known
@@ -117,6 +118,8 @@ const RESOURCE_TYPES_BY_SLUG: Record<string, readonly string[]> = {
   events: ['hall'],
   outings: ['outings'],
   cars: ['rental'],
+  'home-services': ['salon'],
+  shops: ['salon'],
 };
 const KNOWN_NO_RESOURCE_SLUGS = [
   'fashion',
@@ -125,9 +128,7 @@ const KNOWN_NO_RESOURCE_SLUGS = [
   'supermarkets',
   'real-estate',
   'jobs',
-  'home-services',
   'transport',
-  'shops',
   'government',
   'classifieds',
   'news',

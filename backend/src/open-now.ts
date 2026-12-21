@@ -213,6 +213,23 @@ export function vendorClosedStatus(
     };
   };
 
+  // دوام عابر منتصف الليل (16:00–01:00): بعد منتصف الليل وقبل
+  // الإغلاق المحل مفتوح لو أمس كان يوم عمل ومش إجازة (P1-9).
+  if (
+    wh &&
+    openMin !== null &&
+    closeMin !== null &&
+    closeMin <= openMin &&
+    minutes < closeMin
+  ) {
+    const yesterday = addDays(date, -1);
+    const yWeekday = new Date(`${yesterday}T12:00:00Z`).getUTCDay();
+    if (
+      !isOnVacation(v, yesterday) &&
+      (!v.workingDays?.length || v.workingDays.includes(yWeekday))
+    )
+      return open;
+  }
   // 1 — إجازة (نطاق شامل الطرفين).
   if (isOnVacation(v, effDate)) {
     const reason = v.closedReason?.trim() ? ` (${v.closedReason.trim()})` : '';

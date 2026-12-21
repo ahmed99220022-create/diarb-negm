@@ -185,6 +185,10 @@ FILES=(
   education-resources-deposit-policy-snapshot.sql
   services-extra-20261221.sql
   food-extra-20261221.sql
+  # Beauty/salon bookings: service duration/deposit, booking
+  # duration/reminder stamp, general waitlist (own RLS in-file),
+  # before the deny-all sweep so the sweep covers it too.
+  beauty-salon-booking.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

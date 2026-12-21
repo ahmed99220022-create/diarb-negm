@@ -149,6 +149,7 @@ FILES=(
   education-resources-deposit-policy-snapshot.sql
   services-extra-20261221.sql
   food-extra-20261221.sql
+  beauty-salon-booking.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

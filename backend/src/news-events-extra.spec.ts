@@ -59,25 +59,28 @@ describe('P2-7 resource type bound to section', () => {
     expect(resourceTypeAllowedInSlug('events', 'doctor')).toBe(false);
     expect(resourceTypeAllowedInSlug('restaurants', 'hall')).toBe(false);
     expect(resourceTypeAllowedInSlug('shops', 'table')).toBe(false);
+    expect(resourceTypeAllowedInSlug('shops', 'salon')).toBe(true);
+    expect(resourceTypeAllowedInSlug('home-services', 'salon')).toBe(true);
     expect(resourceTypeAllowedInSlug('cars', 'rental')).toBe(true);
     expect(resourceTypeAllowedInSlug('events', 'bogus')).toBe(false);
     expect(resourceTypeAllowedInSlug('owner-added', 'hall')).toBe(true);
   });
   it('service booking checks kind/availability/self', () => {
     expect(commerce).toContain("product.kind !== 'service'");
-    expect(commerce).toContain('المنتج/الكورس ده مش متاح للحجز دلوقتي');
+    expect(commerce).toContain('الخدمة دي مش متاحة للحجز دلوقتي');
   });
 });
 
 describe('P0-1 productId cannot reprice hall/doctor/rental/table', () => {
-  it('productId allowed only field/outings/lesson + availability', () => {
+  it('productId allowed only field/outings/lesson/salon + availability', () => {
     // Stage2 merge: education lesson course product is the price when
     // the resource has no tariff; with a tariff the price-match gate
-    // below still blocks repricing. Hall/doctor/rental/table stay out.
+    // below still blocks repricing. Beauty salon service product must
+    // match the salon tariff. Hall/doctor/rental/table stay out.
     expect(commerce).toContain(
-      "if (!['field', 'outings', 'lesson'].includes(r.type))",
+      "if (!['field', 'outings', 'salon', 'lesson'].includes(r.type))",
     );
-    expect(commerce).toContain('المنتج/الكورس ده مش متاح للحجز دلوقتي');
+    expect(commerce).toContain('الخدمة دي مش متاحة للحجز دلوقتي');
   });
 });
 

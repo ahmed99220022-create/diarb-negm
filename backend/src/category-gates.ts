@@ -79,6 +79,7 @@ export const RESOURCE_TYPES = [
   'lesson',
   'outings',
   'rental',
+  'salon',
 ] as const;
 export const RESOURCE_TYPES_BY_CATEGORY: Record<string, readonly string[]> = {
   sports: ['field'],
@@ -88,6 +89,8 @@ export const RESOURCE_TYPES_BY_CATEGORY: Record<string, readonly string[]> = {
   education: ['lesson'],
   outings: ['outings'],
   cars: ['rental'],
+  'home-services': ['salon'],
+  shops: ['salon'],
 };
 export function resourceTypeAllowedInCategory(
   slug: string | null | undefined,

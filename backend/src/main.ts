@@ -1526,6 +1526,14 @@ async function bootstrap() {
       // Gap-ops E: expired waitlist priority offers escalate to the
       // next waitlisted patient (2h offer window, 15-min sweep).
       // Concurrent-safe: per-booking locked claim.
+      // تذكير قبل الموعد 24 ساعة (P2-1) + إنهاء انتظار فائت:
+      // ختم CAS مرة واحدة، كل 15 دقيقة على نفس المجدول.
+      sched.registerIntervalTask(
+        'remind-upcoming-bookings',
+        () => commerce.remindUpcomingBookings(),
+        15 * 60 * 1000,
+        { exclusive: false },
+      );
       sched.registerIntervalTask(
         'escalate-waitlist-offers',
         () => commerce.escalateExpiredWaitlistOffers(),

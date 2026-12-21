@@ -87,6 +87,7 @@ import {
   OrderMessage,
   BookableResource,
   Booking,
+  BookingWaitlist,
   Delivery,
   Courier,
   DeliveryCompany,
@@ -357,6 +358,23 @@ import {
   bookingInterval,
   shiftDateStr,
 } from '../booking-capacity';
+import {
+  isResourceType,
+  resourceTypeAllowedInCategory as resourceTypeAllowedInCategorySalon,
+  SALON_BOOKING_HORIZON_DAYS,
+  RESOURCE_BOOKING_HORIZON_DAYS,
+  MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR,
+  NO_SHOW_CASH_BLOCK_COUNT,
+  NO_SHOW_WINDOW_DAYS,
+  bookingBeyondHorizon,
+  coerceServiceDurationMinutes,
+  startAlignedToGrid,
+  intervalInsideWorkingWindow,
+  serviceBookingCapacity,
+  salonTotalPrice,
+  bookingCompletableAt,
+  customerMayReschedule,
+} from '../salon-booking';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -1037,7 +1055,7 @@ export function normalizeHHMM(v: unknown): string | null {
  *  defaults to 60 when absent or out of range. */
 function workingHoursWindow(
   r: BookableResource,
-): { from: string; to: string; slotMinutes: number } | null {
+): { from: string; to: string; slotMinutes: number; toMin: number } | null {
   const wh = r.workingHours;
   if (!wh || typeof wh !== 'object') return null;
   const from = normalizeHHMM(wh.from);
@@ -1047,6 +1065,8 @@ function workingHoursWindow(
   // outright (assertResourceWorkingHours) instead of silently
   // dropping the check.
   if (!from || !to || from === to) return null;
+  const toMin =
+    minutesOf(to) <= minutesOf(from) ? minutesOf(to) + 1440 : minutesOf(to);
   const slotMinutes =
     typeof wh.slotMinutes === 'number' &&
     Number.isFinite(wh.slotMinutes) &&
@@ -1054,7 +1074,7 @@ function workingHoursWindow(
     wh.slotMinutes <= 240
       ? Math.round(wh.slotMinutes)
       : 60;
-  return { from, to, slotMinutes };
+  return { from, to, slotMinutes, toMin };
 }
 
 /** Food-extra F-16: a supplied resource working-hours window must be
@@ -1328,7 +1348,7 @@ function validateDoctorSettings(
     followupCount?: unknown;
     followupPrices?: unknown;
   },
-  isDoctor: boolean,
+  resourceType: string,
   /** The resource's stored followUpCount (update path) — a
    *  prices-only PATCH must not silently shrink it. */
   currentCount?: number | null,
@@ -1344,6 +1364,10 @@ function validateDoctorSettings(
     slotMinutes: number;
   } | null,
 ): Partial<DoctorSettings> {
+  const isDoctor = resourceType === 'doctor';
+  // صالون (P1-3): أيام عمل/إجازات لكل حلاق/كرسي زي الطبيب، بلا
+  // متابعات طبية — التنكّر كطبيب لم يعد الطريق الوحيد.
+  const isSalon = resourceType === 'salon';
   // Fix round 15 (R-07) — accept BOTH casings on write. The UI sends
   // `followupCount` / `followupPrices` (lowercase u); the backend
   // stores `followUpCount` / `followUpPrices`. A lowercase-only body
@@ -1436,6 +1460,15 @@ function validateDoctorSettings(
       'إعدادات المتابعات لموارد الأطباء بس — أيام العمل والإجازات والمواعيد متاحة لكل مورد',
     );
   }
+  if (
+    isSalon &&
+    (merged.followUpCount !== undefined ||
+      merged.followUpPrices !== undefined ||
+      raw.followupCount !== undefined ||
+      raw.followupPrices !== undefined)
+  ) {
+    throw new BadRequestException('المتابعات الطبية لموارد الأطباء بس');
+  }
   const out: Partial<DoctorSettings> = {};
   if (merged.workingDays !== undefined) {
     if (merged.workingDays !== null) {
@@ -1489,9 +1522,9 @@ function validateDoctorSettings(
       const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
       const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
       const slotRaw = (wh as Record<string, unknown>).slotMinutes;
-      if (!whFrom || !whTo || !(whFrom < whTo)) {
+      if (!whFrom || !whTo || whFrom === whTo) {
         throw new BadRequestException(
-          'مواعيد العمل لازم تكون من/إلى بصيغة HH:MM والبداية قبل النهاية',
+          'مواعيد العمل لازم تكون من/إلى بصيغة HH:MM ومختلفة (إغلاق بعد منتصف الليل مسموح)',
         );
       }
       if (
@@ -1946,7 +1979,11 @@ export class CreateBookingDto {
   /** Food-extra F-04: party size (table bookings) — stored server-side
    *  and capped by the resource's seats when configured. */
   @IsOptional() @IsInt() @Min(1) @Max(30) guests?: number;
+  /** صالون (2026-12-21): مدة الموعد بالدقائق 15–480 بخطوات 15
+   *  (قص 30/باقة 180)؛ غيابها = فترة المورد. ملاحظات/اسم ضيف. */
+  @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+  @IsOptional() @IsString() @MaxLength(255) guestName?: string;
   /** Sections audit (offline): same idempotency contract as orders —
    *  one key per booking intent; an offline-queued replay (or a
    *  retry after a lost response) returns the ORIGINAL booking
@@ -1987,6 +2024,17 @@ export class CreateServiceBookingDto {
    *  transaction as the booking (was: booking, then a separate
    *  PATCH whose error was swallowed; two chooses = two bookings). */
   @IsOptional() @IsString() @MaxLength(128) serviceRequestId?: string;
+  /** خدمات إضافية في نفس الموعد (قص+صبغة، P1-2): أسعارها ومددها
+   *  تُجمع على الخدمة الأساسية. اختيار كرسي/حلاق بعينه = resourceId
+   *  لمورد salon عند نفس النشاط. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  productIds?: string[];
+  @IsOptional() @IsString() @MaxLength(128) resourceId?: string;
+  @IsOptional() @IsString() @MaxLength(255) guestName?: string;
   /** Sections audit (offline): same contract as CreateBookingDto. */
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
   @IsOptional() @IsBoolean() useWalletCredit?: boolean;
@@ -2017,12 +2065,20 @@ export class SubmitReceiptDto {
 export class RejectReceiptDto {
   @IsOptional() @IsString() @MaxLength(2000) reason?: string;
 }
+export class JoinBookingWaitlistDto {
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsOptional() @IsString() @MaxLength(128) resourceId?: string;
+  @IsOptional() @IsString() @MaxLength(128) productId?: string;
+  @IsString() @MaxLength(64) date!: string;
+  @IsString() @MaxLength(16) startTime!: string;
+  @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
+}
 export class CreateResourceDto {
   @IsString() @MaxLength(128) categoryId!: string;
   /** Food-extra F-06: closed type list (section fit checked in the
    *  service via resourceTypeAllowedInCategory). */
   @IsIn([...RESOURCE_TYPES])
-  type!: string; // field | table | doctor | hall | lesson | outings | rental
+  type!: string; // field | table | doctor | hall | lesson | outings | rental | salon
   /** Food-extra F-04: table seats (persons). */
   @IsOptional() @IsInt() @Min(1) @Max(100) seats?: number | null;
   /** Food-extra F-08: vendor max booking length (hours). */
@@ -12237,14 +12293,21 @@ export class CommerceService {
       'الفترة دي اتحجزت خلاص لحجز تاني — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل';
     const { startMin, endMin } = bookingInterval(b, 0);
     if (!b.resourceId) {
-      // Service booking: only lessons carry a capacity rule.
-      if (!vendor || !(await this.isLessonBooking(vendor))) return;
-      const lessonRes = await resourcesRepo.findOne({
-        where: { vendorId: vendor.id, type: 'lesson' },
+      // حجز خدمة: سعة عامة (P0-1) — درس/صالون/مخزون خدمة.
+      if (!vendor) return;
+      const lessonRes = (await this.isLessonBooking(vendor))
+        ? await resourcesRepo.findOne({
+            where: { vendorId: vendor.id, type: 'lesson' },
+          })
+        : null;
+      const salonRes = await resourcesRepo.find({
+        where: { vendorId: vendor.id, type: 'salon', isActive: true },
       });
       const cap = lessonRes
         ? resourceCapacity(lessonRes)
-        : { half: 1, hour: 1 };
+        : serviceBookingCapacity({
+            salonCaps: salonRes.map((x) => resourceCapacity(x)),
+          });
       const live: Array<Booking & { startMin: number; endMin: number }> = [];
       for (const off of [-1, 0, 1]) {
         const rows = await bookingsRepo.find({
@@ -14237,22 +14300,37 @@ export class CommerceService {
     // resource must not rewrite the refund rule of a live booking).
     const snapType = b.resourceType ?? r?.type ?? null;
     const isHall = snapType === 'hall';
+    const isSalon = snapType === 'salon';
     const depositPaid = isHall ? Number(b.depositPaid ?? 0) : 0;
+    // عربون صالون بسياسة مكتوبة (P2-4): نطاقات العربون من
+    // depositRefundPolicy زي القاعة، والباقي قاعدة 24 ساعة.
+    const salonDeposit =
+      isSalon && r?.depositRefundPolicy
+        ? Math.min(
+            paidAmount,
+            Number(b.vendorDepositAmount ?? r.depositAmount ?? 0),
+          )
+        : 0;
     return computeBookingRefund(
       {
         paidAmount,
         resourceType: snapType ?? (b.productId ? 'service' : null),
         appointmentAt,
         ...(now ? { now } : {}),
-        hallDeposit: isHall
+        vendorCaused: !!opts?.vendorCaused,
+        hallDeposit:
+          isHall || salonDeposit > 0
+            ? {
+                depositPaid: isHall ? depositPaid : salonDeposit,
+                balancePaid: Math.max(
+                  0,
+                  round2(paidAmount - (isHall ? depositPaid : salonDeposit)),
+                ),
+              }
+            : null,
+        ...((isHall && Number(b.depositPaid) > 0) || salonDeposit > 0
           ? {
-              depositPaid,
-              balancePaid: Math.max(0, round2(paidAmount - depositPaid)),
-            }
-          : null,
-        ...(isHall && Number(b.depositPaid) > 0
-          ? {
-              depositAmount: Number(b.depositPaid),
+              depositAmount: isHall ? Number(b.depositPaid) : salonDeposit,
               // Policy snapshot from booking time; live text only for
               // legacy rows without a snapshot.
               depositBands: parseHallDepositBands(
@@ -18813,6 +18891,13 @@ export class CommerceService {
     // بوابات الأقسام: لا مورد قابل للحجز جديد في قسم معطّل.
     const vendorSlug = (await assertVendorCategoryActive(v, this.categories))
       .slug;
+    // قائمة بيضاء للأنواع مربوطة بالقسم (P0-3): لا نص حر ولا انتحال
+    // طبيب/ملعب/طاولة/درس من قسم تاني؛ الصالون نوعه الصريح salon.
+    if (!isResourceType(dto.type)) {
+      throw new BadRequestException(
+        'نوع المورد غير معروف — الأنواع المتاحة: ملعب، طاولة، طبيب، قاعة، درس، خروجات، تأجير سيارات، صالون',
+      );
+    }
     // All section<->type maps intersect (bookings/news/education/
     // food category-gates); owner-added unknown slugs keep the news
     // allowance (any known type) instead of food's empty default.
@@ -18835,6 +18920,12 @@ export class CommerceService {
     } else if (isNoPaymentCategorySlug(vendorSlug)) {
       throw new BadRequestException(
         'هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط',
+      );
+    } else if (
+      !resourceTypeAllowedInCategorySalon(dto.type, vendorSlug, v.carsKind)
+    ) {
+      throw new BadRequestException(
+        'نوع المورد ده مش متاح في قسم نشاطك — كل نوع مربوط بقسمه (الصالون/الحلاقة في الخدمات المنزلية أو المحلات)',
       );
     }
     if (
@@ -18909,7 +19000,7 @@ export class CommerceService {
     // مورد outings بس — مفتاح معروف أو نص حر؛ غيرها 400.
     const doctor = validateDoctorSettings(
       dto,
-      dto.type === 'doctor',
+      dto.type,
       null,
       null,
       null,
@@ -19324,7 +19415,7 @@ export class CommerceService {
     }
     const doctor = validateDoctorSettings(
       dto,
-      r.type === 'doctor',
+      r.type,
       r.followUpCount,
       r.followUpPrices,
       r.workingHours,
@@ -19737,13 +19828,17 @@ export class CommerceService {
         r.workingHours?.slotMinutes ?? 60,
       ),
     );
-    const bookedCountsByHour: Record<string, number> = {};
+    // خصوصية/بصمة نشاط (P2-5): لا عدد إشغال دقيق بالساعة للزائر —
+    // ممتلئة/متاحة بس (bookedStartTimes تحت تحمل نفس المعنى).
+    const hourFull: Record<string, boolean> = {};
     for (let h = 0; h < 24; h++) {
-      let n = 0;
-      for (const b of liveBooked) {
-        if (b.startMin < (h + 1) * 60 && h * 60 < b.endMin) n++;
-      }
-      bookedCountsByHour[String(h).padStart(2, '0')] = n;
+      hourFull[String(h).padStart(2, '0')] = !capacityAllows(
+        liveBooked,
+        h * 60,
+        h * 60 + 60,
+        cap.half,
+        cap.hour,
+      );
     }
     return {
       resourceId,
@@ -19764,7 +19859,7 @@ export class CommerceService {
       // سعة الحجوزات الفعالة (أحمد 2026-12-09): الملاعب 1/1 دايمًا.
       maxBookingsPerHalfHour: cap.half,
       maxBookingsPerHour: cap.hour,
-      bookedCountsByHour,
+      hourFull,
       // Fix round 6, I3 — tells the widget whether a night rate is
       // CONFIGURED at all: null nightPricePerUnit means "no night rate",
       // not "prices failed to load" (doctor/table resources have none
@@ -21819,7 +21914,11 @@ export class CommerceService {
         state.substitutes.length
           ? `${subLabel} في نفس المعاد (${state.substitutes.map((x) => x.resourceNameAr).join('، ')})`
           : '',
-        state.extraSlots.length ? 'موعد إضافي فتحه النشاط' : '',
+        state.extraSlots.length
+          ? saved.type === 'doctor'
+            ? 'موعد إضافي فتحه الدكتور'
+            : 'موعد إضافي فتحه النشاط'
+          : '',
         'أولوية أول موعد يتلغي',
         state.earliest
           ? `أقرب موعد فاضي ${state.earliest.date} الساعة ${state.earliest.startTime}`
@@ -23123,7 +23222,7 @@ export class CommerceService {
       .catch(() => undefined); // move already committed — never fail the choice on audit/notify (partial failure)
     const choiceAr =
       choice === 'substitute'
-        ? `دكتور بديل «${offered.resourceNameAr}» في نفس المعاد`
+        ? `بديل «${offered.resourceNameAr}» في نفس المعاد`
         : choice === 'extra'
           ? 'الموعد الإضافي'
           : choice === 'waitlist_offer'
@@ -23467,6 +23566,12 @@ export class CommerceService {
             'المورد ده لسه عنده حجوزات قادمة نشطة — ألغِها الأول',
           );
         }
+        // Beauty P2-3: legacy booking rows keep their vendor snapshot
+        // even if the resource is later hard-deleted/deactivated.
+        await tx.query(
+          'UPDATE bookings SET "vendorId" = $1 WHERE "resourceId" = $2 AND "vendorId" IS NULL',
+          [fresh.vendorId, id],
+        );
         const viewings = await tx.find(ViewingRequest, {
           where: { resourceId: id },
         });
@@ -23551,10 +23656,21 @@ export class CommerceService {
       merchantTitle?: string | null;
     } | null,
     vendor?: Vendor | null,
+    opts?: { includeCustomerAddress?: boolean },
   ) {
-    const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
+    const slotMinutes =
+      r?.workingHours?.slotMinutes ?? (r?.type === 'salon' ? 30 : 60);
+    const intervalMins =
+      b.startTime && b.endTime
+        ? (() => {
+            const iv = bookingInterval(b, 0);
+            return iv.endMin - iv.startMin;
+          })()
+        : null;
     const durationMinutes =
-      r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+      b.durationMinutes ??
+      intervalMins ??
+      (r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60);
     // Fix round 6, I3 — HEAL: rows written before endTime was always
     // computed (or written by any path that skipped it) carry a null or
     // blank endTime, and the list rendered «—». Derive it from startTime +
@@ -23612,10 +23728,13 @@ export class CommerceService {
       // rendered even the phone. The phone rides separately in
       // customerPhone above; the UI renders «العنوان: … — هاتف: …»
       // exactly like the order card (live check 6).
-      // adv-extra P2 privacy: a resource booking (field/hall/lesson/
-      // table) never needs the customer's home address; only a
-      // service booking (home visit) carries it.
-      customerAddress: b.resourceId ? null : contact.customerAddress,
+      // Privacy (strictest union): address only for a home-visit
+      // service booking explicitly flagged by the caller, never for
+      // a resource (salon/table/field/lesson) booking.
+      customerAddress:
+        opts?.includeCustomerAddress && !b.resourceId
+          ? contact.customerAddress
+          : null,
       cashOnDeliveryFee: 0,
       walletCreditApplied: round2(Number(b.walletCreditApplied ?? 0)),
       onlinePayableTotal: Number(b.totalPrice),
@@ -23754,6 +23873,15 @@ export class CommerceService {
       ? await this.vendors.find({ where: bvIds.map((id) => ({ id })) })
       : [];
     const bvById = new Map(bvs.map((v) => [v.id, v]));
+    const catIds = [
+      ...new Set(bvs.map((v) => v.categoryId).filter(Boolean)),
+    ];
+    const slugByCatId = new Map(
+      (catIds.length
+        ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
+        : []
+      ).map((c) => [c.id, c.slug]),
+    );
     return list.map((b) => {
       const _cu = byUid.get(b.userId);
       const _vid = b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '';
@@ -23775,6 +23903,12 @@ export class CommerceService {
             merchantTitle: _mt.get(_vid) ?? null,
           },
           bvById.get(_vid) ?? null,
+          {
+            includeCustomerAddress:
+              !b.resourceId &&
+              slugByCatId.get(bvById.get(_vid)?.categoryId ?? '') ===
+                'home-services',
+          },
         ),
         { receiptPhotoUrl: 'hasReceiptPhoto' },
       );
@@ -23831,6 +23965,14 @@ export class CommerceService {
           merchantTitle: _mt.get(b.vendorId ?? r?.vendorId ?? '') ?? null,
         },
         bVendor ?? null,
+        {
+          includeCustomerAddress:
+            !b.resourceId &&
+            !!bVendor?.categoryId &&
+            (await this.categories.findOne({
+              where: { id: bVendor.categoryId },
+            }))?.slug === 'home-services',
+        },
       ),
       // Part-B (بند 3): receipt warning flags for the detail dialog.
       ...(await this.receiptWarningFlags('booking', b.id)),
@@ -23920,6 +24062,46 @@ export class CommerceService {
       throw new BadRequestException(
         'عندك حجوزات كتير مستنية الدفع (10) — ادفع أو ألغِ واحدًا قبل ما تحجز جديد',
       );
+    }
+  }
+
+  /** حدود احتكار المواعيد (P0-5): أقصى حجوزات حية مستقبلية للعميل
+   *  عند نفس النشاط، وعدم حضور متكرر يوقف الحجز الكاش عنده. */
+  private async assertCustomerBookingLimits(
+    userId: string,
+    vendorId: string,
+    isCash: boolean,
+  ): Promise<void> {
+    const today = cairoTodayStr();
+    const live = await this.bookings.find({
+      where: {
+        userId,
+        vendorId,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    const futureLive = live.filter(
+      (b) =>
+        String(b.date).slice(0, 10) >= today && !isStaleAwaitingBooking(b),
+    );
+    if (futureLive.length >= MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR) {
+      throw new BadRequestException(
+        `عندك ${MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR} حجوزات قادمة عند النشاط ده — كمّل أو ألغِ حجزًا قبل ما تحجز تاني`,
+      );
+    }
+    if (isCash) {
+      const since = shiftDateStr(today, -NO_SHOW_WINDOW_DAYS);
+      const noShows = await this.bookings.find({
+        where: { userId, vendorId, status: 'no_show' },
+      });
+      const recent = noShows.filter(
+        (b) => String(b.date).slice(0, 10) >= since,
+      );
+      if (recent.length >= NO_SHOW_CASH_BLOCK_COUNT) {
+        throw new BadRequestException(
+          'الحجز الكاش عند النشاط ده موقوف مؤقتًا بسبب عدم حضور متكرر — تواصل مع النشاط أو الإدارة',
+        );
+      }
     }
   }
 
@@ -24062,6 +24244,33 @@ export class CommerceService {
         'المورد ده مش من أنواع قسم النشاط — الحجز غير متاح له',
       );
     }
+    // نوع مربوط بقسمه حتى على صف قديم متنكّر (P0-3): مورد doctor عند
+    // تاجر خدمات لا يحجز بمنطق طبي بعد اليوم.
+    if (!resourceTypeAllowedInCategorySalon(r.type, _bkCat.slug, vendor.carsKind)) {
+      throw new BadRequestException(
+        'نوع المورد ده مش متاح في قسم النشاط — تواصل مع النشاط أو الإدارة',
+      );
+    }
+    if (
+      bookingBeyondHorizon(
+        dto.date,
+        cairoTodayStr(),
+        r.type === 'salon'
+          ? SALON_BOOKING_HORIZON_DAYS
+          : RESOURCE_BOOKING_HORIZON_DAYS,
+      )
+    ) {
+      throw new BadRequestException(
+        r.type === 'salon'
+          ? `حجز الصالون متاح لحد ${SALON_BOOKING_HORIZON_DAYS} يوم قدام بس`
+          : `الحجز متاح لحد ${RESOURCE_BOOKING_HORIZON_DAYS} يوم قدام بس`,
+      );
+    }
+    await this.assertCustomerBookingLimits(
+      user.id,
+      vendor.id,
+      dto.paymentMethod === 'cash_on_delivery',
+    );
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
     // online payment (online_full / split_*). A vendor whose policy is
@@ -24169,8 +24378,16 @@ export class CommerceService {
       if (!product || product.vendorId !== r.vendorId) {
         throw new BadRequestException('المنتج غير موجود عند النشاط ده');
       }
-      if (!product.isAvailable) {
-        throw new BadRequestException('المنتج/الكورس ده مش متاح للحجز دلوقتي');
+      // منتج مرفق لا يسرق السعر (P0-2): خدمة متاحة بس، ولا إرفاق
+      // أصلًا لطبيب/قاعة/طاولة/تأجير (تسعيرهم من المورد/المصفوفة/
+      // العربون) — شامبو رخيص لا يصبح سعر موعد.
+      if (!['field', 'outings', 'salon', 'lesson'].includes(r.type)) {
+        throw new BadRequestException(
+          'الحجز ده سعره من المورد نفسه — لا يُرفق به منتج',
+        );
+      }
+      if (product.kind !== 'service' || !product.isAvailable) {
+        throw new BadRequestException('الخدمة دي مش متاحة للحجز دلوقتي');
       }
       assertProductNotExpired(product, cairoTodayStr());
     }
@@ -24248,8 +24465,46 @@ export class CommerceService {
     const slotMins =
       r.type === 'doctor'
         ? (wh?.slotMinutes ?? 60)
-        : (r.workingHours?.slotMinutes ?? 60);
-    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
+        : (r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60));
+    // صالون: مدة حقيقية بالدقائق (P1-2) ومحاذاة شبكة (P1-8).
+    let salonDurationMins: number | null = null;
+    if (r.type === 'salon') {
+      salonDurationMins = coerceServiceDurationMinutes(
+        dto.durationMinutes,
+        slotMins,
+      );
+      if (salonDurationMins === null) {
+        throw new BadRequestException(
+          'مدة موعد الصالون لازم تكون من 15 لـ480 دقيقة وبخطوات 15 دقيقة',
+        );
+      }
+      if (
+        !startAlignedToGrid(
+          minutesOf(startTime),
+          slotMins,
+          wh ? minutesOf(wh.from) : 0,
+        )
+      ) {
+        throw new BadRequestException(
+          `بداية الموعد لازم تكون على شبكة ${slotMins} دقيقة من بداية الدوام`,
+        );
+      }
+      if ((r.daysOff ?? []).includes(dto.date)) {
+        throw new BadRequestException('الكرسي/الحلاق ده إجازة في اليوم ده');
+      }
+      if (
+        r.workingDays != null &&
+        !r.workingDays.includes(weekdayOf(dto.date))
+      ) {
+        throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
+      }
+    }
+    const durationMins =
+      r.type === 'doctor'
+        ? slotMins
+        : r.type === 'salon'
+          ? (salonDurationMins as number)
+          : hours * 60;
     const endTime = addMinutes(startTime, durationMins);
     // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
     // الموعد لازم يبقى جوه دوام التاجر وبرّه أي إجازة: التاجر اللي
@@ -24451,6 +24706,18 @@ export class CommerceService {
     // day hours, a night product books night hours, and a straddling
     // booking (17:00 2h = 350) cannot ride on any single product.
     // أماكن الألعاب (2026-12-09): نفس فحص مطابقة المنتج — حجز بالساعة.
+    if (product && r.type === 'salon') {
+      const tariff = salonTotalPrice(
+        this.unitPriceFor(r, dto.startTime),
+        durationMins,
+        slotMins,
+      );
+      if (round2(Number(product.price)) !== round2(tariff)) {
+        throw new BadRequestException(
+          'سعر الخدمة المرفقة مش مطابق لتعريفة الصالون لمدة الموعد',
+        );
+      }
+    }
     if (
       product &&
       (r.type === 'field' ||
@@ -24467,7 +24734,11 @@ export class CommerceService {
       }
     }
     let totalPrice: number;
-    if (r.type === 'table') {
+    if (r.type === 'salon') {
+      totalPrice = product
+        ? round2(Number(product.price))
+        : salonTotalPrice(unitPrice, durationMins, slotMins);
+    } else if (r.type === 'table') {
       totalPrice = Number(r.depositAmount);
     } else if (
       r.type === 'lesson' &&
@@ -24717,6 +24988,40 @@ export class CommerceService {
             tx,
           ),
         );
+        // سعة متقاطعة (P1-1): حجز خدمة بلا مورد عند نفس الصالون،
+        // وحجوزات موارد تانية لنفس الموظف المرتبط، يشغلوا نفس
+        // الكرسي/الحلاق — لا بيع مزدوج من بابين.
+        if (r.type === 'salon' || r.assignedUserId) {
+          const sameStaffIds = r.assignedUserId
+            ? (
+                await tx.find(BookableResource, {
+                  where: {
+                    vendorId: r.vendorId,
+                    assignedUserId: r.assignedUserId,
+                  },
+                })
+              )
+                .map((x) => x.id)
+                .filter((id) => id !== r.id)
+            : [];
+          for (const off of [-1, 0, 1]) {
+            const rows = await tx.find(Booking, {
+              where: {
+                vendorId: r.vendorId,
+                date: shiftDateStr(dto.date, off),
+                status: In(['confirmed', 'awaiting_payment_confirmation']),
+              },
+            });
+            for (const b of rows) {
+              if (b.resourceId === r.id) continue;
+              const occupies =
+                (r.type === 'salon' && !b.resourceId) ||
+                (!!b.resourceId && sameStaffIds.includes(b.resourceId));
+              if (occupies)
+                liveShifted.push({ ...b, ...bookingInterval(b, off) });
+            }
+          }
+        }
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
@@ -24859,7 +25164,16 @@ export class CommerceService {
           date: dto.date,
           startTime: startTime,
           endTime,
-          hoursCount: hours,
+          hoursCount:
+            r.type === 'salon' ? Math.ceil(durationMins / 60) : hours,
+          durationMinutes: durationMins,
+          notes:
+            [
+              dto.guestName ? `الضيف: ${dto.guestName}` : null,
+              dto.notes?.trim() ? dto.notes.trim() : null,
+            ]
+              .filter(Boolean)
+              .join(' — ') || undefined,
           totalPrice,
           // Food-extra F-01: depositPaid means PAID. It used to be
           // stamped with the full deposit at creation, so an unpaid
@@ -24867,7 +25181,6 @@ export class CommerceService {
           // only grows via confirmed receipt / cash confirmation.
           depositPaid: 0,
           guests,
-          notes: dto.notes?.trim() ? dto.notes.trim() : undefined,
           // سياسة الدفع (لقطة من التاجر وقت الإنشاء): الوضع + طريقة
           // تحصيل الباقي + مبلغ العربون (للتقسيم في الأنواع اللي ملهاش
           // عربون من نوعها — القاعة من المورد، والطاولة إجماليها هو
@@ -24888,7 +25201,7 @@ export class CommerceService {
           depositRefundPolicySnapshot:
             r.type === 'hall' ? (r.depositRefundPolicy ?? null) : null,
           vendorDepositAmount:
-            r.type === 'hall' || r.type === 'table'
+            r.type === 'hall' || r.type === 'table' || r.type === 'salon'
               ? cappedDepositAmount(r.depositAmount ?? 0, totalPrice)
               : isSplitPaymentMode(bkMode)
                 ? cappedDepositAmount(vendor.depositAmount ?? 0, totalPrice) ||
@@ -25258,6 +25571,46 @@ export class CommerceService {
       }
     }
     await this.assertUserBookingCaps(user.id);
+    // خدمات إضافية في نفس الموعد (قص+صبغة) + كرسي/حلاق بعينه.
+    const extraProducts: Product[] = [];
+    for (const pid of [...new Set(dto.productIds ?? [])]) {
+      if (pid === product.id) continue;
+      if (!UUID_RE.test(pid))
+        throw new BadRequestException('المنتج غير موجود عند النشاط ده');
+      const ep = await this.products.findOne({ where: { id: pid } });
+      if (
+        !ep ||
+        ep.vendorId !== vendor.id ||
+        ep.kind !== 'service' ||
+        !ep.isAvailable
+      ) {
+        throw new BadRequestException('خدمة إضافية مش متاحة للحجز دلوقتي');
+      }
+      extraProducts.push(ep);
+    }
+    if (dto.quoteId && extraProducts.length) {
+      throw new BadRequestException(
+        'عرض السعر لخدمة واحدة — احجز الخدمات الإضافية في موعد منفصل',
+      );
+    }
+    let chosenSalon: BookableResource | null = null;
+    if (dto.resourceId) {
+      if (!UUID_RE.test(dto.resourceId))
+        throw new NotFoundException('الكرسي/الحلاق غير موجود');
+      chosenSalon = await this.resources.findOne({
+        where: { id: dto.resourceId },
+      });
+      if (
+        !chosenSalon ||
+        chosenSalon.vendorId !== vendor.id ||
+        chosenSalon.type !== 'salon' ||
+        !chosenSalon.isActive
+      ) {
+        throw new BadRequestException(
+          'اختيار الكرسي/الحلاق لموارد صالون نشطة عند نفس النشاط بس',
+        );
+      }
+    }
     // R35 (D-46): choosing a vendor quote — validate the quote and
     // price the booking at the QUOTED price, not the catalog price.
     // The request must still be quotable and belong to the chooser.
@@ -25418,6 +25771,18 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (svcPastErr) throw new BadRequestException(svcPastErr);
+    if (
+      bookingBeyondHorizon(dto.date, cairoTodayStr(), SALON_BOOKING_HORIZON_DAYS)
+    ) {
+      throw new BadRequestException(
+        `حجز الخدمة متاح لحد ${SALON_BOOKING_HORIZON_DAYS} يوم قدام بس`,
+      );
+    }
+    await this.assertCustomerBookingLimits(
+      user.id,
+      vendor.id,
+      dto.paymentMethod === 'cash_on_delivery',
+    );
     const svcHorizonErr = bookingHorizonError(dto.date, cairoTodayStr());
     if (svcHorizonErr) throw new BadRequestException(svcHorizonErr);
     const svcLeadErr = bookingLeadError(
@@ -25442,7 +25807,7 @@ export class CommerceService {
     if (!Number.isInteger(svcHours) || svcHours < 1 || svcHours > 3) {
       throw new BadRequestException('مدة الجلسة لازم تكون من ساعة لـ3 ساعات');
     }
-    if (!bookingStartAligned(startTime, 30)) {
+    if (!bookingStartAligned(startTime, chosenSalon ? 15 : 30)) {
       throw new BadRequestException(
         'وقت البدء لازم يكون على بداية ساعة أو نص ساعة — اختر وقتًا من المواعيد المعروضة',
       );
@@ -25453,7 +25818,10 @@ export class CommerceService {
     // Workflows audit (2026-12-14): zero-total must follow the price
     // actually charged — a chosen quote (>0) on a free catalog
     // service previously bypassed the vendor payment-detail check.
-    const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;
+    const zeroTotalService =
+      (quotedPrice ?? Number(product.price)) +
+        extraProducts.reduce((sum, pr) => sum + Number(pr.price), 0) ===
+      0;
     const isCashService = dto.paymentMethod === 'cash_on_delivery';
     const detail =
       zeroTotalService || isCashService || dto.paymentMethod === 'card_gateway'
@@ -25492,7 +25860,27 @@ export class CommerceService {
         'النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية',
       );
     }
-    const endTime = addMinutes(startTime, svcHours * 60);
+    // مدة حقيقية (beauty P1-2 + education): الدرس بمدة جلسته
+    // (svcHours)، وغيره بمجموع مدد الخدمات (قص 30/باقة 180) —
+    // العميل لا يصغّرها. الافتراضي 60 للخدمات القديمة.
+    const svcDurationMins = (await this.isLessonBooking(vendor))
+      ? svcHours * 60
+      : [product, ...extraProducts].reduce(
+          (sum, pr) =>
+            sum +
+            (coerceServiceDurationMinutes(pr.serviceDurationMinutes, 60) ?? 60),
+          0,
+        );
+    if (svcDurationMins > 480) {
+      throw new BadRequestException(
+        'مجموع مدد الخدمات في الموعد الواحد أقصاه 8 ساعات',
+      );
+    }
+    const svcTotalPrice = round2(
+      (quotedPrice ?? Number(product.price)) +
+        extraProducts.reduce((sum, pr) => sum + Number(pr.price), 0),
+    );
+    const endTime = addMinutes(startTime, svcDurationMins);
     // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
     // موعد الخدمة/الدرس لازم يبقى جوه دوام التاجر وبرّه أي إجازة
     // (تاجر مظبطش دوام/إجازات خالص بيعدّي زي قبل كده).
@@ -25513,6 +25901,31 @@ export class CommerceService {
     // no-conflict behaviour — a service vendor takes several jobs a
     // day. A teacher cannot be double-booked for the same hour.
     const isLesson = await this.isLessonBooking(vendor);
+    if (chosenSalon) {
+      if ((chosenSalon.daysOff ?? []).includes(dto.date)) {
+        throw new BadRequestException('الكرسي/الحلاق ده إجازة في اليوم ده');
+      }
+      if (
+        chosenSalon.workingDays != null &&
+        !chosenSalon.workingDays.includes(weekdayOf(dto.date))
+      ) {
+        throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
+      }
+      const cwh = workingHoursWindow(chosenSalon);
+      if (
+        cwh &&
+        !intervalInsideWorkingWindow(
+          minutesOf(startTime),
+          svcDurationMins,
+          minutesOf(cwh.from),
+          minutesOf(cwh.to),
+        )
+      ) {
+        throw new BadRequestException(
+          `خارج مواعيد عمل الصالون (${cwh.from}–${cwh.to})`,
+        );
+      }
+    }
     if (isLesson && !startOnHourGrid(startTime)) {
       throw new BadRequestException(
         'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
@@ -25594,14 +26007,15 @@ export class CommerceService {
     const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id,
-      resourceId: null,
+      resourceId: chosenSalon?.id ?? null,
       vendorId: vendor.id,
       productId: product.id,
       date: dto.date,
       startTime,
       endTime,
-      hoursCount: svcHours,
-      totalPrice: quotedPrice ?? Number(product.price),
+      hoursCount: Math.ceil(svcDurationMins / 60),
+      durationMinutes: svcDurationMins,
+      totalPrice: svcTotalPrice,
       depositPaid: 0,
       // سياسة الدفع (لقطة — نفس createBooking): حجوزات الخدمة بلا
       // مورد، فعربون التاجر يسري عليها في التقسيم.
@@ -25611,8 +26025,9 @@ export class CommerceService {
       balanceMethod: balanceMethodForMode(svcMode),
       vendorDepositAmount: isSplitPaymentMode(svcMode)
         ? cappedDepositAmount(
-            vendor.depositAmount ?? 0,
-            quotedPrice ?? Number(product.price),
+            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4).
+            product.depositAmount ?? vendor.depositAmount ?? 0,
+            svcTotalPrice,
           ) || null
         : null,
       status:
@@ -25632,23 +26047,40 @@ export class CommerceService {
         details: vendor.paymentDetails ?? {},
         enabled: vendor.enabledPaymentMethods ?? null,
       },
-      notes: dto.notes,
+      notes:
+        [dto.guestName ? `الضيف: ${dto.guestName}` : null, dto.notes]
+          .filter(Boolean)
+          .join(' — ') || undefined,
     };
     // أحمد 2026-12-09 (3 تعديلات): قفل المعلم الصلب بقى فحص سعة —
     // المعلم (كمورّد دروس) يقدر يحدد عدد الحجوزات لكل نص ساعة
     // ولكل ساعة (مثال: درس جماعي)؛ الافتراضي 1 زي قبل.
-    const lessonCap = lessonResources.length
-      ? {
-          half: lessonResources.reduce(
-            (a, x) => a + resourceCapacity(x).half,
-            0,
-          ),
-          hour: lessonResources.reduce(
-            (a, x) => a + resourceCapacity(x).hour,
-            0,
-          ),
-        }
-      : { half: 1, hour: 1 };
+    const salonResources = chosenSalon
+      ? [chosenSalon]
+      : await this.resources.find({
+          where: { vendorId: vendor.id, type: 'salon', isActive: true },
+        });
+    // سعة عامة (beauty P0-1 + education): كرسي مختار بسعته، أو
+    // مجموع موارد الدرس، أو مجموع كراسي الصالون/مخزون الخدمة.
+    const lessonCap = chosenSalon
+      ? resourceCapacity(chosenSalon)
+      : isLesson
+        ? lessonResources.length
+          ? {
+              half: lessonResources.reduce(
+                (a, x) => a + resourceCapacity(x).half,
+                0,
+              ),
+              hour: lessonResources.reduce(
+                (a, x) => a + resourceCapacity(x).hour,
+                0,
+              ),
+            }
+          : { half: 1, hour: 1 }
+        : serviceBookingCapacity({
+            salonCaps: salonResources.map((r) => resourceCapacity(r)),
+            productStock: product.stock,
+          });
     let created: Booking;
     try {
       // Workflows rerun (2026-12-14): a chosen quote also rides the
@@ -25668,6 +26100,13 @@ export class CommerceService {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `lesson:${vendor.id}:${d}`,
           ]);
+          // نفس قفل حجز المورد لكراسي الصالون عشان البابين ما
+          // يبيعوش نفس الساعة (beauty P1-1).
+          for (const sr of salonResources) {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `booking:${sr.id}:${d}`,
+            ]);
+          }
         }
         const live: Array<Booking & { startMin: number; endMin: number }> = [];
         for (const off of [-1, 0, 1]) {
@@ -25711,7 +26150,7 @@ export class CommerceService {
             (x) =>
               x.productId === product.id &&
               !isStaleAwaitingBooking(x) &&
-              x.startMin < minutesOf(startTime) + svcHours * 60 &&
+              x.startMin < minutesOf(startTime) + svcDurationMins &&
               minutesOf(startTime) < x.endMin,
           ).length;
           if (seatTaken >= Number(product.stock)) {
@@ -25723,22 +26162,34 @@ export class CommerceService {
         const sMin = minutesOf(startTime);
         const eMinRaw = minutesOf(endTime);
         const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
-        // Capacity is a LESSON rule only — a keyed non-lesson
-        // service booking rides this transaction solely so the
-        // booking + idempotency record commit atomically.
+        // Capacity: general service capacity (beauty P0-1) with the
+        // lesson pool summed (education). A chosen chair only counts
+        // bookings on that chair or unassigned service bookings.
+        const capLive = chosenSalon
+          ? live.filter((b) => !b.resourceId || b.resourceId === chosenSalon.id)
+          : live;
         if (
-          isLesson &&
-          !capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)
+          !capacityAllows(capLive, sMin, eMin, lessonCap.half, lessonCap.hour)
         ) {
           throw new ConflictException(
-            lessonCap.half === 1 && lessonCap.hour === 1
-              ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
+            isLesson
+              ? lessonCap.half === 1 && lessonCap.hour === 1
+                ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
+                : {
+                    statusCode: 409,
+                    message:
+                      'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                    error: 'Conflict',
+                    reason: 'lesson_capacity_reached',
+                    maxBookingsPerHalfHour: lessonCap.half,
+                    maxBookingsPerHour: lessonCap.hour,
+                  }
               : {
                   statusCode: 409,
                   message:
-                    'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                    'الموعد ده مكتمل عند النشاط — اختر وقتًا آخر أو انضم لقائمة الانتظار',
                   error: 'Conflict',
-                  reason: 'lesson_capacity_reached',
+                  reason: 'service_capacity_reached',
                   maxBookingsPerHalfHour: lessonCap.half,
                   maxBookingsPerHour: lessonCap.hour,
                 },
@@ -25830,7 +26281,15 @@ export class CommerceService {
         }
         const b = tx.create(
           Booking,
-          isLesson ? { ...row, resourceType: 'lesson' } : row,
+          {
+            ...row,
+            resourceType: chosenSalon
+              ? 'salon'
+              : isLesson
+                ? 'lesson'
+                : ((row as { resourceType?: string | null }).resourceType ??
+                  null),
+          },
         );
         await tx.save(b);
         if (quote && quoteRequest) {
@@ -25966,12 +26425,209 @@ export class CommerceService {
     // atomically inside the booking transaction above (workflows
     // rerun 2026-12-14); nothing left to save here.
     return {
-      ...this.presentBooking(created, null, product),
-      unitPrice: quotedPrice ?? Number(product.price),
+      ...this.presentBooking(created, chosenSalon, product),
+      unitPrice: svcTotalPrice,
       vendorName: vendor.nameAr,
       timeSlot: dto.timeSlot,
       quoteId: quote?.id ?? null,
     };
+  }
+
+  /** قائمة انتظار عامة (P2-2): موعد ممتلئ يقبل انتظارًا؛ عند إلغاء
+   *  حجز مطابق يُشعَر أول منتظر (لا حجز تلقائي ولا مال). */
+  async joinBookingWaitlist(user: AuthedUser, dto: JoinBookingWaitlistDto) {
+    if (!UUID_RE.test(dto.vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
+    if (!vendor || vendor.status !== 'approved')
+      throw new NotFoundException('النشاط غير موجود');
+    if (user.role !== 'admin' && vendor.ownerId === user.id)
+      throw new ForbiddenException('ده نشاطك — لا انتظار على مواعيدك');
+    if (!isRealDateStr(dto.date))
+      throw new BadRequestException('تاريخ الانتظار لازم يكون YYYY-MM-DD');
+    const startTime = normalizeHHMM(dto.startTime);
+    if (!startTime)
+      throw new BadRequestException('وقت البدء لازم يكون بصيغة HH:MM');
+    const pastErr = bookingPastError(
+      dto.date,
+      startTime,
+      cairoTodayStr(),
+      cairoNowMinutes(),
+    );
+    if (pastErr) throw new BadRequestException(pastErr);
+    if (
+      bookingBeyondHorizon(dto.date, cairoTodayStr(), SALON_BOOKING_HORIZON_DAYS)
+    )
+      throw new BadRequestException(
+        `الانتظار متاح لحد ${SALON_BOOKING_HORIZON_DAYS} يوم قدام بس`,
+      );
+    const duration = coerceServiceDurationMinutes(dto.durationMinutes, 60);
+    if (duration === null)
+      throw new BadRequestException('مدة الانتظار من 15 لـ480 بخطوات 15');
+    if (dto.resourceId) {
+      const r = UUID_RE.test(dto.resourceId)
+        ? await this.resources.findOne({ where: { id: dto.resourceId } })
+        : null;
+      if (!r || r.vendorId !== vendor.id)
+        throw new BadRequestException('المورد مش تابع للنشاط ده');
+    }
+    if (dto.productId) {
+      const pr = UUID_RE.test(dto.productId)
+        ? await this.products.findOne({ where: { id: dto.productId } })
+        : null;
+      if (!pr || pr.vendorId !== vendor.id)
+        throw new BadRequestException('المنتج مش تابع للنشاط ده');
+    }
+    const repo = this.ds.getRepository(BookingWaitlist);
+    const mine = await repo.find({
+      where: { userId: user.id, status: 'waiting' },
+    });
+    if (mine.length >= 10)
+      throw new BadRequestException('عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا');
+    const dup = mine.find(
+      (w) =>
+        w.vendorId === vendor.id &&
+        String(w.date).slice(0, 10) === dto.date &&
+        w.startTime === startTime,
+    );
+    if (dup) return dup;
+    return repo.save(
+      repo.create({
+        userId: user.id,
+        vendorId: vendor.id,
+        resourceId: dto.resourceId ?? null,
+        productId: dto.productId ?? null,
+        date: dto.date,
+        startTime,
+        durationMinutes: duration,
+        status: 'waiting',
+      }),
+    );
+  }
+  async listMyBookingWaitlist(user: AuthedUser) {
+    return this.ds
+      .getRepository(BookingWaitlist)
+      .find({
+        where: { userId: user.id },
+        order: { createdAt: 'DESC' },
+        take: 50,
+      });
+  }
+  async cancelBookingWaitlist(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('الانتظار غير موجود');
+    const repo = this.ds.getRepository(BookingWaitlist);
+    const w = await repo.findOne({ where: { id } });
+    if (!w || (w.userId !== user.id && user.role !== 'admin'))
+      throw new NotFoundException('الانتظار غير موجود');
+    if (w.status === 'waiting') {
+      w.status = 'cancelled';
+      await repo.save(w);
+    }
+    return w;
+  }
+  /** عند تحرّر موعد: أول منتظر مطابق يُشعَر مرة واحدة (CAS). */
+  private async offerFreedSlotToGeneralWaitlist(b: Booking): Promise<void> {
+    const vendorId = await this.vendorIdForBooking(b);
+    if (!vendorId) return;
+    const repo = this.ds.getRepository(BookingWaitlist);
+    const waiting = await repo.find({
+      where: {
+        vendorId,
+        date: String(b.date).slice(0, 10),
+        status: 'waiting',
+      },
+      order: { createdAt: 'ASC' },
+    });
+    const match = waiting.find(
+      (w) =>
+        w.userId !== b.userId &&
+        (!w.resourceId || w.resourceId === b.resourceId) &&
+        (!w.productId || w.productId === b.productId) &&
+        Math.abs(minutesOf(w.startTime) - minutesOf(b.startTime)) <
+          Math.max(w.durationMinutes, b.durationMinutes ?? 60),
+    );
+    if (!match) return;
+    const claim = await repo.update(
+      { id: match.id, status: 'waiting' },
+      { status: 'notified', notifiedAt: new Date() },
+    );
+    if (!claim.affected) return;
+    await this.notify(
+      match.userId,
+      'booking',
+      'اتحرّر موعد كنت منتظره',
+      `اتحرّر موعد يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} عند النشاط اللي كنت منتظر عنده — احجز بسرعة قبل ما يتملي تاني.`,
+      { vendorId, actionKind: 'booking_waitlist_freed' },
+    ).catch(() => undefined);
+  }
+
+  /** تذكير قبل الموعد (P2-1): قبل 24 ساعة (نافذة [الآن، +24h])،
+   *  مرة واحدة بختم CAS، للعميل والتاجر. يركب على مجدول الفواصل
+   *  في main.ts كل 15 دقيقة. الانتظارات الفائتة تنتهي هنا كمان. */
+  async remindUpcomingBookings(now: Date = new Date()): Promise<{
+    reminded: number;
+    waitlistExpired: number;
+  }> {
+    const today = cairoTodayStr();
+    const rows = await this.bookings.find({
+      where: {
+        status: 'confirmed',
+        date: In([today, shiftDateStr(today, 1)]),
+        reminderSentAt: IsNull(),
+      },
+    });
+    let reminded = 0;
+    for (const b of rows) {
+      const startAt = cairoAppointmentInstant(
+        String(b.date).slice(0, 10),
+        b.startTime,
+      );
+      const ms = startAt.getTime() - now.getTime();
+      if (!(ms > 0 && ms <= 24 * 3600000)) continue;
+      const claim = await this.bookings.update(
+        { id: b.id, status: 'confirmed', reminderSentAt: IsNull() },
+        { reminderSentAt: now },
+      );
+      if (!claim.affected) continue;
+      reminded++;
+      const vendorId = await this.vendorIdForBooking(b);
+      const v = vendorId
+        ? await this.vendors.findOne({ where: { id: vendorId } })
+        : null;
+      await this.notify(
+        b.userId,
+        'booking',
+        'تذكير بموعدك',
+        `موعدك ${b.bookingNumber} عند «${v?.nameAr ?? 'النشاط'}» يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} — لو مش هتقدر تيجي ألغِ أو أعد الجدولة من حجوزاتك.`,
+        { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
+      ).catch(() => undefined);
+      if (v) {
+        await this.notify(
+          v.ownerId,
+          'booking',
+          'موعد قادم خلال 24 ساعة',
+          `الحجز ${b.bookingNumber} يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} قرب.`,
+          { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
+        ).catch(() => undefined);
+      }
+    }
+    const repo = this.ds.getRepository(BookingWaitlist);
+    const stale = await repo.find({ where: { status: 'waiting' } });
+    let waitlistExpired = 0;
+    for (const w of stale) {
+      const at = cairoAppointmentInstant(
+        String(w.date).slice(0, 10),
+        w.startTime,
+      );
+      if (at.getTime() < now.getTime()) {
+        const c = await repo.update(
+          { id: w.id, status: 'waiting' },
+          { status: 'expired' },
+        );
+        if (c.affected) waitlistExpired++;
+      }
+    }
+    return { reminded, waitlistExpired };
   }
 
   async listBookings(
@@ -26749,9 +27405,24 @@ export class CommerceService {
     if (body.reason !== undefined && typeof body.reason !== 'string') {
       throw new BadRequestException('سبب إعادة الجدولة لازم يكون نصًا');
     }
-    // adv-extra P1-13: the customer may reschedule his OWN booking
-    // (same slot rules; vendor notified below).
-    if (user.id !== b.userId) {
+    // العميل يعيد جدولة حجزه بنفسه (beauty P1-4) قبل الموعد بـ4
+    // ساعات على الأقل؛ صاحب النشاط/الموظف على النطاق القديم.
+    const vendorRow = await this.vendors.findOne({
+      where: { id: vendorId },
+    });
+    const isOwnCustomer =
+      b.userId === user.id && vendorRow?.ownerId !== user.id;
+    if (isOwnCustomer) {
+      const startAt = cairoAppointmentInstant(
+        String(b.date).slice(0, 10),
+        b.startTime,
+      );
+      if (!customerMayReschedule(startAt.getTime(), Date.now())) {
+        throw new BadRequestException(
+          'إعادة الجدولة بنفسك قبل الموعد بـ4 ساعات على الأقل — بعد كده تواصل مع النشاط',
+        );
+      }
+    } else if (user.id !== b.userId) {
       await this.assertRescheduleScope(user, vendorId, b.resourceId);
     }
     if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
@@ -27110,12 +27781,31 @@ export class CommerceService {
       const iv = bookingInterval(b, 0);
       const own = iv.endMin - iv.startMin;
       if (own > 0 && own <= 24 * 60) return own;
-      return r
+      return b.durationMinutes ?? (r
         ? r.type === 'doctor'
           ? (workingHoursWindow(r)?.slotMinutes ?? 60)
           : (b.hoursCount || 1) * 60
-        : (b.hoursCount || 1) * 60;
+        : (b.hoursCount || 1) * 60);
     })();
+    if (
+      bookingBeyondHorizon(
+        newDate,
+        cairoTodayStr(),
+        !r || r.type === 'salon'
+          ? SALON_BOOKING_HORIZON_DAYS
+          : RESOURCE_BOOKING_HORIZON_DAYS,
+      )
+    ) {
+      throw new BadRequestException(
+        `حجز ${b.bookingNumber}: الموعد الجديد أبعد من أفق الحجز المسموح`,
+      );
+    }
+    if (r?.type === 'salon') {
+      if ((r.daysOff ?? []).includes(newDate))
+        throw new BadRequestException('الكرسي/الحلاق ده إجازة في اليوم ده');
+      if (r.workingDays != null && !r.workingDays.includes(weekdayOf(newDate)))
+        throw new BadRequestException('الكرسي/الحلاق ده مش بيشتغل اليوم ده');
+    }
     const newEnd = addMinutes(newStart, durationMins);
     const slotOk = vendorSlotAvailable(vendor, newDate, newStart, newEnd);
     if (!slotOk.ok)
@@ -27166,7 +27856,7 @@ export class CommerceService {
     newStart: string,
     newEnd: string,
     durationMins: number,
-    isLesson = false,
+    _isLesson = false,
     preview?: { oldDate: string; oldStart: string },
     excludeIds?: Set<string>,
   ): Promise<Booking> {
@@ -27384,6 +28074,23 @@ export class CommerceService {
               .map((x) => ({ ...x, ...bookingInterval(x, off) })),
           );
         }
+      }
+      if (r.type === 'salon') {
+        for (const off of [-1, 0, 1]) {
+          const rows = await tx.find(Booking, {
+            where: {
+              vendorId: r.vendorId,
+              resourceId: IsNull(),
+              date: shiftDateStr(newDate, off),
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          liveShifted.push(
+            ...rows
+              .filter((x) => x.id !== b.id)
+              .map((x) => ({ ...x, ...bookingInterval(x, off) })),
+          );
+        }
         for (const d of [
           shiftDateStr(newDate, -1),
           newDate,
@@ -27391,6 +28098,11 @@ export class CommerceService {
         ]) {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `lesson:${r.vendorId}:${d}`,
+          ]);
+        }
+        if (r.type === 'salon') {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `booking:${r.id}:${shiftDateStr(newDate, 0)}`,
           ]);
         }
       }
@@ -27438,7 +28150,7 @@ export class CommerceService {
           });
         }
       }
-    } else if (isLesson || lessonRes) {
+    } else if (_isLesson || lessonRes || b.resourceType === 'salon') {
       const lessonAll = await tx.find(BookableResource, {
         where: { vendorId: vendor.id, type: 'lesson' },
         order: { createdAt: 'ASC' },
@@ -27576,6 +28288,7 @@ export class CommerceService {
     b.date = newDate;
     b.startTime = newStart;
     b.endTime = newEnd;
+    b.reminderSentAt = null;
     return tx.save(b);
   }
 
@@ -28587,6 +29300,7 @@ export class CommerceService {
     // emergency-affected patient before the public pool.
     try {
       await this.offerFreedSlotToWaitlist(b);
+      await this.offerFreedSlotToGeneralWaitlist(b);
     } catch {
       /* never fail the cancel */
     }
@@ -28698,13 +29412,31 @@ export class CommerceService {
         'الحجز ده كاش ولسه ما اتحصّلش — أكّد استلام الكاش الأول قبل الإكمال',
       );
     }
+    // إكمال حجز بباقي كاش = إقرار تحصيل (beauty P1-5): المال يدخل
+    // المدفوع كاش فعلًا، لا مبيعة منجزة بلا دفع في التقارير.
+    const cashDue = Math.max(
+      0,
+      round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
+    );
+    const collectCash =
+      cashDue > 0 && b.balanceMethod === 'cash_on_delivery';
     // R1-team15 — انتقال شرطي ذرّي: الحفظ الكامل لصف قُرئ قبل
     // إلغاء متزامن كان يكتب فوق الإلغاء (مكتمل + استرداد معًا).
     // فائز واحد فقط يدقّق ويُشعر؛ إكمال متزامن ثانٍ يرجع كما هو
     // (idempotent)، وإلغاء سبق = 400 بالحالة الحالية.
     const claim = await this.bookings.update(
       { id: b.id, status: 'confirmed' },
-      { status: 'completed' },
+      collectCash
+        ? {
+            status: 'completed',
+            paymentStatus: 'paid',
+            paidAmount: Number(b.totalPrice),
+            paidCashAmount: round2(Number(b.paidCashAmount ?? 0) + cashDue),
+            balancePaidMethod: 'cash_on_delivery',
+            balancePaidAt: new Date(),
+            paidAt: b.paidAt ?? new Date(),
+          }
+        : { status: 'completed' },
     );
     if (!claim.affected) {
       const now = await this.bookings.findOne({ where: { id: b.id } });
@@ -28714,6 +29446,11 @@ export class CommerceService {
       );
     }
     b.status = 'completed';
+    if (collectCash) {
+      b.paymentStatus = 'paid';
+      b.paidAmount = Number(b.totalPrice);
+      b.paidCashAmount = round2(Number(b.paidCashAmount ?? 0) + cashDue);
+    }
     await this.ds
       ?.query(
         `UPDATE service_requests SET status = 'done'
@@ -33237,6 +33974,25 @@ export class BookingsController {
   /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
    *  قايمة المواعيد المتأثرة بإغلاق طارئ في فترة [from, to].
    *  Static route قبل :id (نفس قاعدة mine — W20-B2). */
+  @RequirePermissions('bookings.create')
+  @Post('waitlist')
+  joinWaitlist(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: JoinBookingWaitlistDto,
+  ) {
+    return this.svc.joinBookingWaitlist(u, dto);
+  }
+  @RequirePermissions('bookings.view')
+  @Get('waitlist/mine')
+  myWaitlist(@CurrentUser() u: AuthedUser) {
+    return this.svc.listMyBookingWaitlist(u);
+  }
+  @RequirePermissions('bookings.create')
+  @Post('waitlist/:id/cancel')
+  cancelWaitlist(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.cancelBookingWaitlist(u, id);
+  }
   @RequirePermissions('bookings.view')
   @Get('affected')
   affected(

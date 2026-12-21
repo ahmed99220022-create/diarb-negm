@@ -18401,7 +18401,7 @@ function w8ConfirmServiceBooking(){
   var o = window.__w8svc; if(!o) return;
   var method = w3PickedMethod('w8svc-method');
   if(!method){ toast('اختار طريقة الدفع الأول.', true); return; }
-  var slot = String(o.timeHour).padStart(2,'0')+':00';
+  var slot = o.timeSlot || (String(o.timeHour).padStart(2,'0')+':00');
   /* R35 (D-46): choosing a vendor quote — quoteId prices the booking
      at the quoted price and confirms the request server-side. */
   dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined, quoteId:o.quoteId||undefined, serviceRequestId:o.serviceRequestId||undefined}).then(function(bk){    closeModal();
@@ -18431,7 +18431,19 @@ function w8ConfirmServiceBooking(){
         + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     }
     toast('تم إنشاء الحجز'+(bk && (bk.bookingNumber||bk.code) ? ' '+(bk.bookingNumber||bk.code) : '')+' — أكمل الدفع المباشر لصاحب النشاط من «حجوزاتي».');
-  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نإنشاء الحجز.', true); });
+  }).catch(function(e){
+    var msg = (e&&e.message)||'ماقدرناش نإنشاء الحجز.';
+    if(/مكتمل|محجوز/.test(msg)){
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الموعد مكتمل</h3><p>'+esc(msg)+'</p><div class="form-actions"><button class="btn btn-green" onclick="w8JoinWaitlist()">انضم لقائمة الانتظار</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    } else toast(msg, true);
+  });
+}
+function w8JoinWaitlist(){
+  var o = window.__w8svc; if(!o) return;
+  var slot = o.timeSlot || (String(o.timeHour).padStart(2,'0')+':00');
+  dnCreatePost('/bookings/waitlist', {vendorId:o.vendorId, productId:o.productId, date:o.date, startTime:slot}).then(function(){
+    closeModal(); toast('انضميت لقائمة الانتظار — هنبلغك أول ما يتحرّر موعد.');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نضيفك لقائمة الانتظار.', true); });
 }
 /* R35-HALLS (S5-D5): حجز خدمة مناسبات من بطاقة الخدمة — يقرأ التاريخ
    والوقت من منتقي قسم الخدمات وبعدين يفتح تدفق حجز الخدمة الكنسي. */
@@ -19539,9 +19551,9 @@ function confirmEduBooking(pid){
   var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
   var dateEl = document.getElementById('edu-date'), timeEl = document.getElementById('edu-time');
   var date = dateEl ? dateEl.value : '';
-  var time = timeEl ? parseInt(timeEl.value,10) : NaN;
-  if(!p || !date){ toast('اختر اليوم الأول.', true); return; }
-  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:time, note:''});
+  var time = timeEl ? timeEl.value : '';
+  if(!p || !date || !time){ toast('اختر اليوم والوقت الأول.', true); return; }
+  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:parseInt(time,10), timeSlot:time, note:''});
 }
 /* R35 (D-27): نافذة حجز خدمة عامة (صيانة موبايلات وغيرها) — نفس
    شكل openEduBooking: يوم + ساعة وبعدين مسار حجز الخدمة المدفوع مقدّم. */
@@ -19549,10 +19561,12 @@ function openSvcBooking(pid){
   var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
   if(!p) return;
   var b = bizOf(p.biz);
-  var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  /* صالون/مواعيد: نصف ساعة من 8:00 ل23:30 (دوام مسائي/ليلي لا
+     يُرفض من الواجهة)، والخادم يفرض دوام النشاط الفعلي. */
+  var times = ''; for(var mins=8*60; mins<=23*60+30; mins+=30){ var hh=String(Math.floor(mins/60)).padStart(2,'0'), mm=String(mins%60).padStart(2,'0'); times += '<option value="'+hh+':'+mm+'">'+hh+':'+mm+'</option>'; }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — '+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
-    + '<div class="form-grid"><div class="field"><label for="svc-date">اليوم</label><input id="svc-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
+    + '<div class="form-grid"><div class="field"><label for="svc-date">اليوم</label><input id="svc-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(90)+'" value="'+dateISO(1)+'" /></div>'
     + '<div class="field"><label for="svc-time">الوقت</label><select id="svc-time">'+times+'</select></div></div>'
     + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مقدّم</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع: كاش، محفظة، إنستا باي، حساب بنكي، وهيتأكد الحجز أول ما يتأكد صاحب النشاط من استلام الدفع.</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="confirmSvcBooking(\''+escJs(p.id)+'\')">متابعة لتأكيد الحجز والدفع</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -21646,9 +21660,36 @@ function w3CancelSvcRequestGo(serverId){
     toast('اتلغى طلب الخدمة.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي الطلب.', true); });
 }
+function salonChairFormHTML(b){
+  if(b.cat!=='homesvc' && b.cat!=='shops') return '';
+  var chairs = [];
+  try{ chairs = (W3.resources||[]).filter(function(r){ return r.vendorId===b.id && r.type==='salon'; }); }catch(e){}
+  var h = '<section class="card form-card" style="margin-bottom:12px"><h3 style="margin:0 0 6px">كراسي/حلاقين الصالون</h3>'
+    + '<p class="small muted" style="margin-top:0">كل كرسي/حلاق مورد صالون بسعته وأيام عمله — العميل يختاره أو يحجز خدمة بسعة الكراسي كلها، ومفيش حجز مزدوج لنفس الموعد.</p>'
+    + (chairs.length ? '<p class="small">'+chairs.map(function(r){ return '<span class="pill pill-new" style="margin:2px">'+esc(r.nameAr)+'</span>'; }).join('')+'</p>' : '')
+    + '<div class="form-grid"><div class="field"><label for="salon-name">اسم الكرسي/الحلاق</label><input id="salon-name" placeholder="كرسي 1 — أحمد الحلاق" /></div>'
+    + '<div class="field"><label for="salon-price">سعر الفترة (30 دقيقة) ج.م</label><input id="salon-price" type="number" min="1" placeholder="50" /></div>'
+    + '<div class="field"><label for="salon-from">من</label><input id="salon-from" type="time" value="10:00" /></div>'
+    + '<div class="field"><label for="salon-to">إلى (بعد منتصف الليل مسموح)</label><input id="salon-to" type="time" value="22:00" /></div></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="addSalonChair(\''+escJs(b.id)+'\')">إضافة كرسي صالون</button></div></section>';
+  return h;
+}
+function addSalonChair(bizId){
+  var b = bizOf(bizId); if(!b) return;
+  var name = ((document.getElementById('salon-name')||{}).value||'').trim();
+  var price = parseFloat(((document.getElementById('salon-price')||{}).value||''));
+  var from = ((document.getElementById('salon-from')||{}).value||'');
+  var to = ((document.getElementById('salon-to')||{}).value||'');
+  if(!name || !(price>0) || !from || !to || from===to){ toast('أدخل الاسم وسعر فترة صحيح ودوامًا مختلف البداية عن النهاية.', true); return; }
+  var categoryId = (S.catUuid && S.catUuid[b.cat]) || b.cat || '';
+  apiPost('/resources/vendor/'+b.id, {categoryId: categoryId, type:'salon', nameAr: name, pricePerUnit: price, workingHours: {from: from, to: to, slotMinutes: 30}, workingDays: null, daysOff: []}).then(function(r){
+    try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.resources) W3.resources = []; W3.resources.push(r); } }catch(e){}
+    render(); toast('تمت إضافة كرسي الصالون «'+name+'» — يقبل الحجوزات دلوقتي.');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نضيف الكرسي.', true); });
+}
 function vendorSvcTab(b){
   var list = S.svcBookings.filter(function(x){ return x.biz===b.id; });
-  var h = '<p class="muted" style="margin-top:0">حجوزات الخدمات الواردة لنشاطك (تحاليل وأشعة، حصص ودورات، صيانة، مناسبات، خدمات منزلية) كما حجزها المستخدمين من واجهة المستخدم.</p>';
+  var h = salonChairFormHTML(b) + '<p class="muted" style="margin-top:0">حجوزات الخدمات الواردة لنشاطك (تحاليل وأشعة، حصص ودورات، صيانة، مناسبات، خدمات منزلية) كما حجزها المستخدمين من واجهة المستخدم.</p>';
   if(!list.length) return h + emptyState('لا توجد حجوزات خدمات واردة بعد — هتظهر هنا فور حجز مستخدم لخدمة من نشاطك.','عرض طلبات نشاطي','vendorTab=\'orders\';render()');
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(sv){
@@ -61470,6 +61511,22 @@ var DICT = {
 'رفض صاحب النشاط للطلب:':'Business owner rejecting the order:',
 'لا يوجد ملف طبيب مرتبط بهذا النشاط بعد — أضف ملف الطبيب من هنا ليستقبل الحجوزات.':'No doctor profile is linked to this business yet — add the doctor\'s profile here so they can receive bookings.',
 'إضافة طبيب جديد':'Add a new doctor',
+'الموعد مكتمل':'Slot full',
+'انضم لقائمة الانتظار':'Join the waitlist',
+'انضميت لقائمة الانتظار — هنبلغك أول ما يتحرّر موعد.':'You joined the waitlist — we will notify you as soon as a slot frees up.',
+'ماقدرناش نضيفك لقائمة الانتظار.':'Could not add you to the waitlist.',
+'اختر اليوم والوقت الأول.':'Choose the day and time first.',
+'كراسي/حلاقين الصالون':'Salon chairs / barbers',
+'كل كرسي/حلاق مورد صالون بسعته وأيام عمله — العميل يختاره أو يحجز خدمة بسعة الكراسي كلها، ومفيش حجز مزدوج لنفس الموعد.':'Each chair/barber is a salon resource with its own capacity and working days — customers pick one or book a service against total chair capacity, with no double-booking.',
+'اسم الكرسي/الحلاق':'Chair / barber name',
+'كرسي 1 — أحمد الحلاق':'Chair 1 — Ahmed the barber',
+'سعر الفترة (30 دقيقة) ج.م':'Price per slot (30 min) EGP',
+'إلى (بعد منتصف الليل مسموح)':'To (after midnight allowed)',
+'إضافة كرسي صالون':'Add salon chair',
+'أدخل الاسم وسعر فترة صحيح ودوامًا مختلف البداية عن النهاية.':'Enter a name, a valid slot price, and hours whose start differs from the end.',
+'تمت إضافة كرسي الصالون «':'Salon chair «',
+'» — يقبل الحجوزات دلوقتي.':'» added — it now accepts bookings.',
+'ماقدرناش نضيف الكرسي.':'Could not add the chair.',
 'الإعادة 1 (ج.م)':'Follow-up 1 (EGP)',
 'الإعادة 2 (ج.م)':'Follow-up 2 (EGP)',
 'إضافة الطبيب على المنصة':'Add the doctor to the platform',

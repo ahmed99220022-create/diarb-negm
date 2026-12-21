@@ -377,10 +377,12 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
       categoryId: UUID,
       carsKind: null,
     };
+    // نوع المورد مربوط بقسمه (P0-3): ملعب في رياضة، وطاولة في مطاعم.
+    let slug = 'sports';
     const s = svc<CommerceService>(CommerceService, {
       vendors: { findOne: () => Promise.resolve(vendor) },
       categories: {
-        findOne: () => Promise.resolve({ id: UUID, slug: 'sports' }),
+        findOne: () => Promise.resolve({ id: UUID, slug }),
       },
       people: { assertFirstSubscriptionPaid: () => Promise.resolve(undefined) },
       resources: {
@@ -413,6 +415,7 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
     } as never);
     expect(ok.vendorId).toBe(UUID);
     // table: price 0 + deposit is the established model
+    slug = 'restaurants';
     const table = await s.createResource(UUID, adminUser, {
       categoryId: UUID,
       type: 'table',

@@ -102,6 +102,7 @@ export const RESOURCE_TYPES = [
   'lesson',
   'outings',
   'rental',
+  'salon',
 ] as const;
 
 /** Which resource types a category may create. A restaurant cannot
@@ -131,8 +132,11 @@ export function resourceTypeAllowedForCategory(
       return type === 'lesson';
     case 'cars':
       return type === 'rental';
+    case 'home-services':
+    case 'shops':
+      return type === 'salon';
     default:
-      return type !== 'doctor' && type !== 'rental';
+      return type !== 'doctor' && type !== 'rental' && type !== 'salon';
   }
 }
 

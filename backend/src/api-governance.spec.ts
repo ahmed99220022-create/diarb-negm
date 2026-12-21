@@ -60,9 +60,9 @@ interface Route {
 // phone-claim object/finalize, notify-extra GET/PUT push/preferences,
 // uploads photo delete/sweep + classifieds edit (all guarded).
 // Stage2 merge (2026-12-21): 577 -> 580 news-events-extra, +2
-// services-extra quote withdraw/edit = 582 routes.
+// services-extra quote withdraw/edit = 582, +3 beauty waitlist = 585.
 const SURFACE_SHA256 =
-  '7f58747421a198dc99519e8bb53d5e898b49d4be5ff3b847ff477aaf1f2c41cf';
+  'faaf58ef27a1cbb6288e53eb03aacb11534ab0e0640001c1eb4d518bea2c6494';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes

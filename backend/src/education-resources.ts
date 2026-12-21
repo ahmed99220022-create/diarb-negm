@@ -11,6 +11,7 @@ export const RESOURCE_TYPES = [
   'lesson',
   'outings',
   'rental',
+  'salon',
 ] as const;
 export type ResourceType = (typeof RESOURCE_TYPES)[number];
 
@@ -25,8 +26,8 @@ const TYPES_BY_SLUG: Record<string, ResourceType[]> = {
   events: ['hall', 'table'],
   outings: ['outings', 'table'],
   cars: ['rental'],
-  'home-services': ['table'],
-  shops: ['table'],
+  'home-services': ['table', 'salon'],
+  shops: ['table', 'salon'],
   transport: ['table'],
   fashion: [],
   mobiles: [],
@@ -63,6 +64,7 @@ export function allowedResourceTypesAr(
     lesson: 'درس',
     outings: 'مكان خروجات',
     rental: 'تأجير سيارة',
+    salon: 'صالون',
   };
   const allowed = slug ? TYPES_BY_SLUG[slug] : undefined;
   if (!allowed) return 'ملعب/طاولة/قاعة/درس/مكان خروجات';
