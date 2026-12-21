@@ -90,9 +90,9 @@ describe('P2-4 push deep link', () => {
       './#notif/order/abc-123',
     );
     expect(safePushUrl('/#notif/booking/x1')).toBe('./#notif/booking/x1');
-    expect(safePushUrl('./#notif/order/../../etc')).toBe('/');
-    expect(safePushUrl('https://evil.example/#notif/order/x')).toBe('/');
-    expect(safePushUrl('//evil.example/x')).toBe('/');
+    expect(safePushUrl('./#notif/order/../../etc')).toBe('./'); // PWA P1-5: home is './', never '/'
+    expect(safePushUrl('https://evil.example/#notif/order/x')).toBe('./');
+    expect(safePushUrl('//evil.example/x')).toBe('./');
     expect(safePushUrl('/orders')).toBe('/orders');
   });
 });
@@ -453,8 +453,8 @@ describe('P2-2/P2-8 orphan sweep is bounded SQL + throttled', () => {
     expect(first.skipped).toBe(false);
     expect(queries).toHaveLength(4); // retention off by default
     for (const q of queries) {
-      expect(q).toContain("jsonb_typeof(n.data->$1) = 'string'");
-      expect(q).toContain('LIMIT 500');
+      expect(q).toContain("jsonb_typeof(n2.data->$1) = 'string'"); // capacity P1-2 alias
+      expect(q).toContain('LIMIT 5000'); // capacity P1-2 bounded batch
       expect(q).toContain('NOT EXISTS');
     }
     const second = await svc.cleanupOrphanNotifications({

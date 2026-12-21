@@ -435,7 +435,7 @@ describe('gap: إشعارات — حالات الإرسال', () => {
       tag: 'order-2',
     });
     const payload = JSON.parse(bodies[0]) as { url: string; title: string };
-    expect(payload.url).toBe('/');
+    expect(payload.url).toBe('./'); // PWA P1-5 home
     expect(payload.title.length).toBeLessThanOrEqual(100);
     // No lone surrogate at the cut point.
     const last = payload.title.charCodeAt(payload.title.length - 1);
