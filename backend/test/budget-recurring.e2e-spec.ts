@@ -588,7 +588,12 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     });
     expect([200, 201]).toContain(overdue.status);
     overdueRuleId = overdue.body.id;
-    const soonDay = todayDay + 3 <= 28 ? todayDay + 3 : 28;
+    const lastDay = new Date(
+      Number(month.slice(0, 4)),
+      Number(month.slice(5, 7)),
+      0,
+    ).getDate();
+    const soonDay = Math.min(todayDay + 3, lastDay);
     const soon = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
       label: `راتب قريب ${TAG}`,
@@ -597,7 +602,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     });
     expect([200, 201]).toContain(soon.status);
     soonRuleId = soon.body.id;
-    const farDay = todayDay + 10 <= 28 ? todayDay + 10 : 28;
+    const farDay = Math.min(todayDay + 10, lastDay);
     const far = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
       label: `راتب بعيد ${TAG}`,
@@ -622,8 +627,10 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect(sn).toBeTruthy();
     expect(sn.status).toBe('due-soon');
     expect(sn.daysLeft).toBe(soonDay - todayDay);
-    // البعيدة (10 أيام) لا تظهر؛ والمولَّدة (الإيجار) لا تظهر.
-    expect(byRule.has(farRuleId)).toBe(false);
+    // البعيدة لا تظهر ما دامت خارج نافذة 7 أيام (آخر الشهر قد يقصّرها)؛
+    // والمولَّدة (الإيجار) لا تظهر.
+    if (farDay - todayDay > 7) expect(byRule.has(farRuleId)).toBe(false);
+    else expect(byRule.get(farRuleId)?.status).toBe('due-soon');
     expect(byRule.has(rentRuleId)).toBe(false);
     // القراءة فقط ترى التذكيرات أيضًا.
     expect(
