@@ -2820,6 +2820,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         area: scalarQueryParam(opts.area, 'المنطقة'),
         category: scalarQueryParam(opts.category, 'القسم'),
       };
+    }
     const pgErr = paginationQueryError(opts);
     if (pgErr) throw new BadRequestException(pgErr);
     // Dynamic-API P2-11: ?category=outings alias of categoryId,
