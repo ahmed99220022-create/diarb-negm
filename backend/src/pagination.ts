@@ -94,7 +94,11 @@ export function slimHeavyFields<T extends Record<string, unknown>>(
   for (const [field, flag] of Object.entries(fields)) {
     const v = out[field];
     out[flag] = out[flag] === true || (typeof v === 'string' && v.length > 0);
-    if (isHeavyDataUrl(v)) out[field] = null;
+    // Depths P2-2: mapped fields are PRIVATE images (receipt/proof/
+    // rx). An https URL is just as openable as a data URL, so it
+    // must not ride the list/single read either — flag only, the
+    // image itself comes from the guarded private-image endpoint.
+    if (typeof v === 'string' && v.length > 0) out[field] = null;
   }
   return out as T & Record<string, unknown>;
 }
@@ -109,14 +113,23 @@ const DEFAULT_PRODUCT_IMAGE_MARKER = 'diarb-negm-default-product';
  */
 export function slimProductForList<T extends { imageUrl?: string | null }>(
   row: T,
-): T & { imageIsDefault: boolean } {
+): T & { imageIsDefault: boolean; hasImage: boolean } {
   const img = row.imageUrl;
   const isDefault =
     typeof img === 'string' &&
     img.startsWith('data:image/svg+xml') &&
     img.includes(DEFAULT_PRODUCT_IMAGE_MARKER);
-  if (isDefault || isHeavyDataUrl(img)) {
-    return { ...row, imageUrl: null, imageIsDefault: true };
+  if (isDefault) {
+    return { ...row, imageUrl: null, imageIsDefault: true, hasImage: false };
   }
-  return { ...row, imageIsDefault: false };
+  if (isHeavyDataUrl(img)) {
+    // Depths P2-4: a heavy REAL owner photo is not the default —
+    // say so (hasImage) instead of claiming imageIsDefault.
+    return { ...row, imageUrl: null, imageIsDefault: false, hasImage: true };
+  }
+  return {
+    ...row,
+    imageIsDefault: false,
+    hasImage: typeof img === 'string' && img.length > 0,
+  };
 }

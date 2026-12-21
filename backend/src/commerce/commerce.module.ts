@@ -250,6 +250,14 @@ import {
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, slimHeavyFields } from '../pagination';
 import {
+  pickFields,
+  ORDER_FIELDS,
+  BOOKING_FIELDS,
+  REFUND_FIELDS,
+  RESOURCE_PUBLIC_FIELDS,
+  type PresenterViewer,
+} from '../presenter-allowlist';
+import {
   allowedResourceTypesAr,
   bookingHorizonError,
   bookingLeadError,
@@ -1320,13 +1328,12 @@ export type PresentedResource = BookableResource & {
   doctorSettings: DoctorSettingsResolved | null;
 };
 export function presentResource(r: BookableResource): PresentedResource {
-  const base = {
-    ...(r as unknown as Record<string, unknown>),
-  } as unknown as PresentedResource;
-  // Employee assignment is internal; absence reason/actor are internal.
-  delete (base as unknown as Record<string, unknown>).assignedUserId;
-  // Emergency extra slots are offered only to affected patients.
-  delete (base as unknown as Record<string, unknown>).emergencyExtraSlots;
+  // Depths P2-3: explicit allowlist — assignedUserId,
+  // emergencyExtraSlots and any future column never ride by spread.
+  const base = pickFields(
+    r as unknown as Record<string, unknown>,
+    RESOURCE_PUBLIC_FIELDS,
+  ) as unknown as PresentedResource;
   base.absenceWindows = normalizeAbsenceWindows(r.absenceWindows).map((w) => ({
     id: w.id,
     startsAt: w.startsAt,
@@ -5082,6 +5089,7 @@ export class CommerceService {
     } | null,
     vendor?: Vendor | null,
     cancelledByName?: string | null,
+    viewer: PresenterViewer = 'customer',
   ) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number(o.walletCreditApplied ?? 0);
@@ -5093,17 +5101,15 @@ export class CommerceService {
     // the same complete address, phone included.
     const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
-      ...o,
-      // R3-D503: بصمة محتوى idempotency داخلية — لا تخرج في أي قراءة.
-      idempotencyFingerprint: undefined,
-      // ADV5 P2-5: the idempotency key is an internal replay token —
-      // never rides a general order read (list or single).
-      idempotencyKey: undefined,
-      // Orders-extra P2-12: the prescription image never rides a
-      // general order read (single or list) — only the existence
-      // flag; the image itself is fetched via private-image under
-      // its narrower guard.
-      rxImageDataUrl: undefined,
+      // Depths P1-1: per-viewer allowlist, never `...o`. Commission
+      // snapshots / cancelledBy / internal stamps reach only the
+      // viewers listed in presenter-allowlist.ts; a new column leaks
+      // to nobody until listed. idempotencyKey/Fingerprint and
+      // rxImageDataUrl are in no list (hasRxImage flag only; the
+      // image itself is fetched via private-image).
+      ...pickFields(o, ORDER_FIELDS[viewer]),
+      id: o.id,
+      orderNumber: o.orderNumber,
       hasRxImage: !!o.rxImageDataUrl,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
@@ -5209,10 +5215,20 @@ export class CommerceService {
         (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod)
           ? null
           : 'cash_on_delivery'),
+      // Depths P2-1: legacy cash order (no snapshot, non-direct
+      // method) owes NOTHING online — amountDueOnline must agree
+      // with amountDueNow=0 above, never total-walletCredit.
       amountDueOnline: round2(
-        (o.paymentModeSnapshot
-          ? Number(o.amountDueNow ?? 0)
-          : Number(o.total)) - walletCredit,
+        Math.max(
+          0,
+          (o.paymentModeSnapshot
+            ? Number(o.amountDueNow ?? 0)
+            : DIRECT_PAYMENT_METHODS.includes(
+                  o.paymentMethod as PaymentMethod,
+                )
+              ? Number(o.total)
+              : 0) - walletCredit,
+        ),
       ),
       cashOnDeliveryMessageAr:
         fee > 0 ? `ادفع للمندوب ${fee} جنيه عند الاستلام` : null,
@@ -5319,7 +5335,12 @@ export class CommerceService {
    *  list, so the merchant's order list carries every customer's name
    *  + phone without an N+1. R35 (D-56/D3): one address query too, so
    *  every order also carries its full chosen address. */
-  private async presentOrders(list: Order[]) {
+  private async presentOrders(
+    list: Order[],
+    viewer:
+      | PresenterViewer
+      | ((o: Order) => PresenterViewer) = 'customer',
+  ) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
     const users = await this.users.find({ where: uids.map((id) => ({ id })) });
@@ -5377,6 +5398,7 @@ export class CommerceService {
           },
           vById.get(o.vendorId ?? '') ?? null,
           o.cancelledBy ? (cById.get(o.cancelledBy) ?? null) : null,
+          typeof viewer === 'function' ? viewer(o) : viewer,
         ),
         {
           rxImageDataUrl: 'hasRxImage',
@@ -5386,7 +5408,10 @@ export class CommerceService {
       );
     });
   }
-  private async presentOrderLoaded(o: Order) {
+  private async presentOrderLoaded(
+    o: Order,
+    viewer: PresenterViewer = 'customer',
+  ) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
     const address = o.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
@@ -5415,6 +5440,7 @@ export class CommerceService {
           },
           vendor ?? null,
           await this.cancelledByLabel(o.cancelledBy),
+          viewer,
         ),
         // Part-B (بند 3): receipt warning flags for the detail dialog.
         ...(await this.receiptWarningFlags('order', o.id)),
@@ -7189,15 +7215,16 @@ export class CommerceService {
     // AND his scopeVendorId is the order's vendor (see
     // employeeMayReadVendor). The customer / vendor-owner checks are
     // role-column free (roles are non-exclusive).
-    if (!user) return this.presentOrderLoaded(o); // internal call — trusted
-    if (user.role === 'admin') return this.presentOrderLoaded(o);
-    if (o.userId === user.id) return this.presentOrderLoaded(o);
+    if (!user) return this.presentOrderLoaded(o, 'owner'); // internal
+    if (user.role === 'admin') return this.presentOrderLoaded(o, 'owner');
+    if (o.userId === user.id) return this.presentOrderLoaded(o, 'customer');
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o);
+    if (v && v.ownerId === user.id)
+      return this.presentOrderLoaded(o, 'vendor');
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
-      return this.presentOrderLoaded(o);
+      return this.presentOrderLoaded(o, 'vendor');
     }
     throw new ForbiddenException('الطلب ده مش بتاعك');
   }
@@ -7232,7 +7259,7 @@ export class CommerceService {
         take,
         skip,
       });
-      return this.presentOrders(all);
+      return this.presentOrders(all, 'owner');
     }
     // F16: موظف منصة بلا نطاق يحمل orders.view يقرأ طلبات المنصة كلها
     // (انظر unscopedStaffMayReadAll) — وإلا بقي تبويب «الطلبات
@@ -7244,7 +7271,7 @@ export class CommerceService {
         take,
         skip,
       });
-      return this.presentOrders(all);
+      return this.presentOrders(all, 'owner');
     }
     // R35 — role-column free: a courier-role user who owns a business
     // sees that business's orders (and a scoped employee sees his
@@ -7262,7 +7289,11 @@ export class CommerceService {
       take,
       skip,
     });
-    return this.presentOrders(rows);
+    return this.presentOrders(rows, (o) =>
+      o.userId === user.id && !ids.includes(o.vendorId ?? '')
+        ? 'customer'
+        : 'vendor',
+    );
   }
 
   /** Fix round 10 (W20-B2) — GET /orders/mine: the caller's OWN
@@ -15468,7 +15499,10 @@ export class CommerceService {
   /** Present one refund request with the names + numbers every screen
    *  needs (customer, business, order/booking code) and the money
    *  still owed on it. */
-  private async presentRefund(r: RefundRequest) {
+  private async presentRefund(
+    r: RefundRequest,
+    viewer: PresenterViewer = 'customer',
+  ) {
     const [v, u, o, b] = await Promise.all([
       this.vendors.findOne({ where: { id: r.vendorId } }),
       this.users.findOne({ where: { id: r.userId } }),
@@ -15499,7 +15533,10 @@ export class CommerceService {
       ? await this.partialOffers.findOne({ where: { id: r.partialOfferId } })
       : null;
     return {
-      ...r,
+      // Depths P1-1: per-viewer allowlist (proofImageSha/reviewedBy/
+      // originalReference are owner-only; see presenter-allowlist).
+      ...pickFields(r, REFUND_FIELDS[viewer]),
+      id: r.id,
       amount: Number(r.amount),
       originalTotal: r.originalTotal != null ? Number(r.originalTotal) : null,
       payoutState: this.payoutStateOf(r),
@@ -15533,10 +15570,22 @@ export class CommerceService {
       remainingBalance: remaining,
     };
   }
-  private async presentRefunds(list: RefundRequest[]) {
+  private async presentRefunds(
+    list: RefundRequest[],
+    viewer:
+      | PresenterViewer
+      | ((r: RefundRequest) => PresenterViewer) = 'customer',
+  ) {
     // إثبات التحويل/الكاش base64 خارج قوائم الاسترداد (علم وجود
     // بس) — القراءة المفردة presentRefund تبقى كاملة للمخوّل.
-    const rows = await Promise.all(list.map((r) => this.presentRefund(r)));
+    const rows = await Promise.all(
+      list.map((r) =>
+        this.presentRefund(
+          r,
+          typeof viewer === 'function' ? viewer(r) : viewer,
+        ),
+      ),
+    );
     return rows.map(
       (r) =>
         slimHeavyFields(r as unknown as Record<string, unknown>, {
@@ -16587,7 +16636,7 @@ export class CommerceService {
       where: { userId: user.id },
       order: { createdAt: 'DESC' },
     });
-    return this.presentRefunds(list);
+    return this.presentRefunds(list, 'customer');
   }
 
   /** All refund requests (owner) or the business's own (business
@@ -16642,7 +16691,7 @@ export class CommerceService {
         take: pg.take,
         skip: pg.skip,
       });
-      return this.presentRefunds(virtualFilter(list));
+      return this.presentRefunds(virtualFilter(list), 'owner');
     }
     // R35 — role-column free + scoped: a vendor reads his businesses'
     // refunds; a scoped employee reads his scope vendor's.
@@ -16662,7 +16711,7 @@ export class CommerceService {
         take: pg.take,
         skip: pg.skip,
       });
-      return this.presentRefunds(virtualFilter(list));
+      return this.presentRefunds(virtualFilter(list), 'owner');
     }
     const ids = await this.readableVendorIds(user, 'refunds.view');
     if (!ids.length)
@@ -16682,7 +16731,7 @@ export class CommerceService {
     // Clinic scope: refunds.view scoped to named doctors narrows
     // booking refunds to those doctors; order refunds excluded.
     const narrowed = await this.narrowRefundsByScope(user, list);
-    return this.presentRefunds(virtualFilter(narrowed));
+    return this.presentRefunds(virtualFilter(narrowed), 'vendor');
   }
 
   async getRefund(id: string, user: AuthedUser) {
@@ -16690,10 +16739,11 @@ export class CommerceService {
       throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
-    if (user.role === 'admin' || r.userId === user.id)
-      return this.presentRefund(r);
+    if (user.role === 'admin') return this.presentRefund(r, 'owner');
+    if (r.userId === user.id) return this.presentRefund(r, 'customer');
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (mine.some((v) => v.id === r.vendorId)) return this.presentRefund(r);
+    if (mine.some((v) => v.id === r.vendorId))
+      return this.presentRefund(r, 'vendor');
     // Clinic scope: a named-doctor refunds.view team grant does not
     // open another doctor's (or an order) refund.
     const refundVendor = await this.vendors.findOne({
@@ -16717,12 +16767,12 @@ export class CommerceService {
             'طلب الاسترداد ده خارج نطاق الأطباء/الموارد المخوّل لك',
           );
         }
-        return this.presentRefund(r);
+        return this.presentRefund(r, 'vendor');
       }
     }
     // R35 — a scoped employee reads his scope vendor's refund requests.
     if (await this.employeeMayReadVendor(user, r.vendorId, 'refunds.view')) {
-      return this.presentRefund(r);
+      return this.presentRefund(r, 'vendor');
     }
     throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
   }
@@ -24548,7 +24598,7 @@ export class CommerceService {
       merchantTitle?: string | null;
     } | null,
     vendor?: Vendor | null,
-    opts?: { includeCustomerAddress?: boolean },
+    opts?: { includeCustomerAddress?: boolean; viewer?: PresenterViewer },
   ) {
     const slotMinutes =
       r?.workingHours?.slotMinutes ?? (r?.type === 'salon' ? 30 : 60);
@@ -24581,7 +24631,12 @@ export class CommerceService {
       customerAddress,
     );
     return {
-      ...b,
+      // Depths P1-1: per-viewer allowlist, never `...b` (commission
+      // snapshots / emergencyRecovery / past-due stamps are
+      // vendor/owner only; visitReason/patientName never courier).
+      ...pickFields(b, BOOKING_FIELDS[opts?.viewer ?? 'customer']),
+      id: b.id,
+      bookingNumber: b.bookingNumber,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail(
@@ -24706,7 +24761,12 @@ export class CommerceService {
       paymentProof: paymentProof(b),
     };
   }
-  private async presentBookings(list: Booking[]) {
+  private async presentBookings(
+    list: Booking[],
+    viewer:
+      | PresenterViewer
+      | ((b: Booking) => PresenterViewer) = 'customer',
+  ) {
     if (!list.length) return [];
     // Fix round 8 — service bookings have resourceId NULL; filter them
     // out of the resource batch (a {id: null} lookup is meaningless).
@@ -24794,6 +24854,7 @@ export class CommerceService {
           },
           bvById.get(_vid) ?? null,
           {
+            viewer: typeof viewer === 'function' ? viewer(b) : viewer,
             includeCustomerAddress:
               !b.resourceId &&
               slugByCatId.get(bvById.get(_vid)?.categoryId ?? '') ===
@@ -24809,7 +24870,10 @@ export class CommerceService {
    *  called presentBooking(b, r) with no product — so a booking created
    *  WITH a productId read back productName: null. Every single read
    *  goes through here. */
-  private async presentBookingLoaded(b: Booking) {
+  private async presentBookingLoaded(
+    b: Booking,
+    viewer: PresenterViewer = 'customer',
+  ) {
     const r = b.resourceId
       ? await this.resources.findOne({ where: { id: b.resourceId } })
       : null;
@@ -24856,6 +24920,7 @@ export class CommerceService {
         },
         bVendor ?? null,
         {
+          viewer,
           includeCustomerAddress:
             !b.resourceId &&
             !!bVendor?.categoryId &&
@@ -28076,6 +28141,7 @@ export class CommerceService {
     if (user.role === 'admin') {
       return this.presentBookings(
         await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }),
+        'owner',
       );
     }
     // F16: موظف منصة بلا نطاق يحمل bookings.view يقرأ حجوزات المنصة
@@ -28083,6 +28149,7 @@ export class CommerceService {
     if (await this.unscopedStaffMayReadAll(user, 'bookings.view')) {
       return this.presentBookings(
         await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }),
+        'owner',
       );
     }
     // R35 — role-column free: a courier-role user who owns a business
@@ -28153,7 +28220,9 @@ export class CommerceService {
       }
       if (rows.length < batchSize) break;
     }
-    return this.presentBookings(visible.slice(skip, skip + take));
+    return this.presentBookings(visible.slice(skip, skip + take), (b) =>
+      b.userId === user.id ? 'customer' : 'vendor',
+    );
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -28450,20 +28519,21 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('الحجز غير موجود');
-    if (user.role === 'admin') return this.presentBookingLoaded(b);
+    if (user.role === 'admin') return this.presentBookingLoaded(b, 'owner');
     // adv-extra P2 consistency: unscoped staff who may list all
     // bookings may also read one.
     if (await this.unscopedStaffMayReadAll(user, 'bookings.view'))
-      return this.presentBookingLoaded(b);
+      return this.presentBookingLoaded(b, 'owner');
     // Fix round 10 — roles are NOT exclusive: the booking's owner may
     // read his own booking whatever his current role is (a customer
     // promoted to vendor must not lose his own bookings — same as
     // getOrder above, which already allowed the owner for every role).
-    if (b.userId === user.id) return this.presentBookingLoaded(b);
+    if (b.userId === user.id) return this.presentBookingLoaded(b, 'customer');
     const vendorId = await this.vendorIdForBooking(b);
     if (vendorId) {
       const mine = await this.vendors.findOne({ where: { id: vendorId } });
-      if (mine && mine.ownerId === user.id) return this.presentBookingLoaded(b);
+      if (mine && mine.ownerId === user.id)
+        return this.presentBookingLoaded(b, 'vendor');
       if (
         (await this.employeeMayReadVendor(user, vendorId, 'bookings.view')) &&
         !(await this.teamScopeDeniesResource(
@@ -28473,7 +28543,7 @@ export class CommerceService {
           b.resourceId,
         ))
       ) {
-        return this.presentBookingLoaded(b);
+        return this.presentBookingLoaded(b, 'vendor');
       }
     }
     throw new ForbiddenException('الحجز ده مش بتاعك');

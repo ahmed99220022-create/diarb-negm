@@ -1111,10 +1111,24 @@ export function transliterateArWord(word: string): string {
 
 export function detectContentLang(text?: string | null): 'ar' | 'en' | 'none' {
   const s = String(text ?? '');
-  const ar = (s.match(/[؀-ۿ]/g) ?? []).length;
-  const en = (s.match(/[A-Za-z]/g) ?? []).length;
-  if (!ar && !en) return 'none';
-  return ar >= en ? 'ar' : 'en';
+  // Depths translation P2-3: word-based, brand-aware. A Latin brand
+  // token (Capitalised/CamelCase/ALL-CAPS, e.g. «Nivea كريم مرطب»)
+  // is not an English sentence — letter-majority misread short
+  // mixed names. Count Arabic words vs ordinary Latin words.
+  const arWords = (s.match(/[\u0621-\u064A\u0671-\u06D3]+/g) ?? []).length;
+  const latinWords = (s.match(/[A-Za-z]+/g) ?? []).filter(
+    (w) =>
+      !/^[A-Z][a-z]+$/.test(w) &&
+      !/^[A-Z]{2,}$/.test(w) &&
+      !/^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(w),
+  ).length;
+  if (!arWords && !latinWords) {
+    // Only brand tokens / digits: no sentence language.
+    return /[A-Za-z]/.test(s) ? 'en' : 'none';
+  }
+  if (arWords && !latinWords) return 'ar';
+  if (latinWords && !arWords) return 'en';
+  return arWords >= latinWords ? 'ar' : 'en';
 }
 
 /** أرقام عربية مشرقية -> غربية (القيمة نفسها، الشكل بس). */
@@ -1417,9 +1431,14 @@ export function assessTranslationQuality(
       /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
         src,
       );
+    // Depths P2-3: one unknown word in a SHORT text is a large
+    // share of it — never pass it off as a complete translation
+    // (original + language label instead).
     const incomplete =
       safetyUnknown ||
       (safetyContext && unknown.length > 0) ||
+      (unknown.length >= 1 && toks.length <= 4) ||
+      (unknown.length >= 2 && ratio > 0.25) ||
       (unknown.length >= 3 && ratio > 0.25);
     return done(
       !incomplete,
@@ -1583,6 +1602,15 @@ export function bilingualPair(
       return { ar: primaryIn, en: enIn };
     if (pLang === 'ar' && eLang === 'ar' && primaryIn !== enIn)
       return { ar: primaryIn, en: enIn };
+    // Depths P2-4: identical twins that look like a brand/name the
+    // owner deliberately set for both sides stay literal on both —
+    // generating a twin would erase that intent. Sentences still
+    // generate their translation.
+    const brandLike =
+      primaryIn === enIn &&
+      (!/\s/.test(primaryIn) ||
+        /^[A-Z][A-Za-z0-9+.-]*(\s+[A-Z][A-Za-z0-9+.-]*)*$/.test(primaryIn));
+    if (brandLike) return { ar: primaryIn, en: enIn };
     if (pLang === 'en' && eLang === 'en')
       return { ar: arabicVersionOf(primaryIn), en: enIn };
     if (pLang === 'ar' && eLang === 'ar')

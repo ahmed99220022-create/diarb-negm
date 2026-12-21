@@ -43,6 +43,11 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
+import {
+  pickFields,
+  SERVICE_REQUEST_PRE_ASSIGN_FIELDS,
+  SERVICE_REQUEST_FULL_FIELDS,
+} from '../presenter-allowlist';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, IsNull } from 'typeorm';
@@ -628,10 +633,21 @@ export class ServiceRequestsService {
               Date.now() > new Date(q.createdAt).getTime() + 7 * 86400000,
           };
         });
-      const rest = { ...r } as Record<string, unknown>;
-      delete rest.idempotencyKey;
+      // Depths P1-2: before assignment a matching vendor gets the
+      // pre-assign allowlist only — no userId, no description (free
+      // text may carry phone/address), no pickup/destination exact
+      // addresses. Full fields only for customer/owner/assigned.
+      const rest = pickFields(
+        r,
+        hideCustomer
+          ? SERVICE_REQUEST_PRE_ASSIGN_FIELDS
+          : SERVICE_REQUEST_FULL_FIELDS,
+      );
       out.push({
         ...rest,
+        ...(hideCustomer
+          ? { description: null, pickup: null, destination: null }
+          : {}),
         no: r.requestNumber,
         customerName: hideCustomer ? null : (customer?.fullName ?? null),
         customerTitle:
