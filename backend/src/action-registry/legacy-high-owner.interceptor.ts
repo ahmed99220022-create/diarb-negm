@@ -91,11 +91,26 @@ export function legacyOwnerOnlyRouteFor(
   );
 }
 
+/** Adv7-sec P2-1: refusal-audit cap, mirroring the registry
+ *  executor's 30 rows/minute/user. Legacy high routes without
+ *  @RequirePermissions are reachable by ANY registered account up
+ *  to this interceptor, so an uncapped audit write per refusal
+ *  let one account flood the append-only audit table at the
+ *  global rate limit (~600 rows/min). */
+export const LEGACY_REFUSAL_AUDIT_CAP_PER_MINUTE = 30;
+
 @Injectable()
 export class LegacyHighOwnerInterceptor implements NestInterceptor {
   /** Refusals whose audit write failed twice — counted + logged,
    *  never silent (same contract as the registry executor). */
   refusalAuditFailures = 0;
+  /** Refusals whose audit row was suppressed by the cap below —
+   *  counted, and flushed into the next written row's details so
+   *  the aggregate evidence is not lost. */
+  refusalAuditSuppressed = 0;
+  private refusalHits = new Map<string, number[]>();
+  private refusalRouteSeen = new Map<string, number>();
+  private refusalSuppressedPending = new Map<string, number>();
 
   constructor(@InjectDataSource() private ds: DataSource) {}
 
@@ -130,6 +145,52 @@ export class LegacyHighOwnerInterceptor implements NestInterceptor {
     route: AdminRouteClassification,
     req: Request,
   ): Promise<void> {
+    // Adv7-sec P2-1: cap refusal-audit rows at 30/minute/actor
+    // (same bound as ActionExecutorService.logRefusal). The
+    // refusal itself always stands; only the row is suppressed,
+    // counted, and its count flushed into the next written row.
+    // Evidence preservation: the FIRST refusal of each distinct
+    // route per actor per minute is always written (bounded by
+    // the 39 inventoried routes), so flooding one route cannot
+    // hide a first probe of a different destructive route.
+    const nowMs = Date.now();
+    const actorKey = user?.id ?? `ip:${req.ip ?? 'unknown'}`;
+    const routeKey = `${actorKey}|${route.method} ${route.path}`;
+    const recent = (this.refusalHits.get(actorKey) ?? []).filter(
+      (t) => nowMs - t < 60_000,
+    );
+    const routeFirst =
+      nowMs - (this.refusalRouteSeen.get(routeKey) ?? 0) >= 60_000;
+    if (recent.length >= LEGACY_REFUSAL_AUDIT_CAP_PER_MINUTE && !routeFirst) {
+      this.refusalAuditSuppressed++;
+      this.refusalSuppressedPending.set(
+        actorKey,
+        (this.refusalSuppressedPending.get(actorKey) ?? 0) + 1,
+      );
+      if (this.refusalAuditSuppressed === 1)
+        console.error(
+          redactLogString(
+            JSON.stringify({
+              event: 'legacy_refusal_audit_suppressed',
+              route: `${route.method} ${route.path}`,
+            }),
+          ),
+        );
+      this.refusalHits.set(actorKey, recent);
+      return;
+    }
+    recent.push(nowMs);
+    this.refusalHits.set(actorKey, recent);
+    this.refusalRouteSeen.set(routeKey, nowMs);
+    if (this.refusalHits.size > 500) {
+      for (const [k, v] of this.refusalHits)
+        if (!v.some((t) => nowMs - t < 60_000)) this.refusalHits.delete(k);
+      for (const [k, t] of this.refusalRouteSeen)
+        if (nowMs - t >= 60_000) this.refusalRouteSeen.delete(k);
+    }
+    const suppressedSinceLastRow =
+      this.refusalSuppressedPending.get(actorKey) ?? 0;
+    this.refusalSuppressedPending.delete(actorKey);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const repo = this.ds.getRepository(AuditLog);
@@ -145,6 +206,9 @@ export class LegacyHighOwnerInterceptor implements NestInterceptor {
               permission: route.permission,
               ownerOnlyInvariant: true,
               ip: req.ip ?? null,
+              ...(suppressedSinceLastRow
+                ? { suppressedRefusalsSinceLastRow: suppressedSinceLastRow }
+                : {}),
             },
           }),
         );
@@ -153,6 +217,12 @@ export class LegacyHighOwnerInterceptor implements NestInterceptor {
         /* retry once, then count + log below */
       }
     }
+    if (suppressedSinceLastRow)
+      this.refusalSuppressedPending.set(
+        actorKey,
+        (this.refusalSuppressedPending.get(actorKey) ?? 0) +
+          suppressedSinceLastRow,
+      );
     this.refusalAuditFailures++;
     console.error(
       redactLogString(

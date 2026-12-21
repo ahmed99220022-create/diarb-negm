@@ -7078,13 +7078,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('المنتج غير موجود');
     return p;
   }
-  async retryProductTranslation(
-    vendorId: string,
-    productId: string,
-    userId: string,
-    isAdmin = false,
-    field?: unknown,
-  ) {
+  /** Adv7-sec P2-2: one frozen gate for BOTH translation writes.
+   *  Retry checked expansionTranslationFrozen, manual edit did
+   *  not — the owner's control-centre freeze could be bypassed
+   *  by hand-editing the same fields. */
+  private async assertTranslationNotFrozen(): Promise<void> {
     const frozen = await expansionTranslationFrozen(
       this.ds.getRepository(AppConfig),
     ).catch(() => false);
@@ -7093,12 +7091,71 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         'الترجمة متجمدة من مركز التحكم دلوقتي — الأصل ظاهر مع توضيح لغته لحد ما تتفك.',
       );
+  }
+  /** Adv7-sec P2-2: persist ONLY the translation fields a write
+   *  changed (patch update + reload), never a full-entity save —
+   *  the old save(p) could resurrect stock/price a concurrent
+   *  order/edit had just moved (same F-09 class updateProduct
+   *  already avoids), and neither write left an audit row. */
+  private async saveTranslationPatch(
+    p: Product,
+    before: Record<string, unknown>,
+    actorId: string,
+    action: string,
+    details: Record<string, unknown>,
+  ): Promise<Product> {
+    const fields = [
+      'nameAr',
+      'nameEn',
+      'description',
+      'descriptionAr',
+      'descriptionEn',
+    ] as const;
+    const patch: Partial<Product> = {};
+    const changed: string[] = [];
+    for (const f of fields) {
+      if ((p[f] ?? null) !== (before[f] ?? null)) {
+        (patch as Record<string, unknown>)[f] = p[f] ?? null;
+        changed.push(f);
+      }
+    }
+    let saved = p;
+    if (changed.length) {
+      await this.products.update({ id: p.id }, patch);
+      saved =
+        (await this.products.findOne({ where: { id: p.id } })) ?? p;
+    }
+    await this.writeAudit(actorId, action, 'product', saved.id, saved.nameAr, {
+      vendorId: saved.vendorId,
+      changedFields: changed,
+      ...details,
+    });
+    return saved;
+  }
+  private translationSnapshot(p: Product): Record<string, unknown> {
+    return {
+      nameAr: p.nameAr,
+      nameEn: p.nameEn ?? null,
+      description: p.description ?? null,
+      descriptionAr: p.descriptionAr ?? null,
+      descriptionEn: p.descriptionEn ?? null,
+    };
+  }
+  async retryProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin = false,
+    field?: unknown,
+  ) {
+    await this.assertTranslationNotFrozen();
     const p = await this.translationProduct(
       vendorId,
       productId,
       userId,
       isAdmin,
     );
+    const before = this.translationSnapshot(p);
     const regen = (side: string) => {
       if (side === 'nameEn')
         p.nameEn = bilingualPair(p.nameAr, null).en || null;
@@ -7123,7 +7180,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         regen('descriptionEn');
       if (!p.descriptionAr && p.descriptionEn) regen('descriptionAr');
     }
-    const saved = await this.products.save(p);
+    const saved = await this.saveTranslationPatch(
+      p,
+      before,
+      userId,
+      'product.translation_retried',
+      { requestedField: typeof field === 'string' && field ? field : null },
+    );
     return this.translationItem(saved, []);
   }
   async editProductTranslation(
@@ -7139,6 +7202,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       userId,
       isAdmin,
     );
+    // Adv7-sec P2-2: manual edit respects the owner freeze too
+    // (checked after authorisation, unlike retry's older order).
+    await this.assertTranslationNotFrozen();
     const field = body?.field;
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (
@@ -7149,11 +7215,35 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     )
       throw new BadRequestException('حقل الترجمة مش معروف.');
     if (!text) throw new BadRequestException('اكتب نص الترجمة الأول.');
-    if (text.length > (field.startsWith('name') ? 255 : 2000))
+    // Adv7-sec P2-2: nameAr/descriptionAr are the product's real
+    // name/description, not a side channel around updateProduct —
+    // same text-length validation (assertProductTextLengths) and
+    // the same PRODUCT_*_MAX ceilings for the English twins.
+    if (field === 'nameAr') this.assertProductTextLengths({ nameAr: text });
+    else if (field === 'descriptionAr')
+      this.assertProductTextLengths({ description: text });
+    else if (
+      text.length >
+      (field === 'nameEn' ? PRODUCT_NAME_MAX : PRODUCT_DESCRIPTION_MAX)
+    )
       throw new BadRequestException('نص الترجمة طويل أوي — اختصره.');
+    const before = this.translationSnapshot(p);
     (p as unknown as Record<string, unknown>)[field] = text;
     if (field === 'descriptionAr' && !p.description) p.description = text;
-    const saved = await this.products.save(p);
+    const saved = await this.saveTranslationPatch(
+      p,
+      before,
+      userId,
+      'product.translation_edited',
+      {
+        field,
+        before:
+          typeof before[field] === 'string'
+            ? (before[field] as string).slice(0, 255)
+            : null,
+        after: text.slice(0, 255),
+      },
+    );
     return this.translationItem(saved, []);
   }
   /** Coverage TR-P2-2: hourly retry of failed/stale/pending and
