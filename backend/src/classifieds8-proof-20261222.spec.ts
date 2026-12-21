@@ -17,9 +17,7 @@ describe('classifieds8-proof P2-9 frontend truncation warning', () => {
   it('apiAttempt captures the header and the unified body flag', () => {
     expect(frontend).toContain("res.headers.get('X-Ads-Scan-Truncated')");
     expect(frontend).toContain('window.__dnAdsScanTruncated');
-    expect(frontend).toMatch(
-      /ads\\\/unified[\s\S]{0,200}data\.scanTruncated/,
-    );
+    expect(frontend).toMatch(/ads\\\/unified[\s\S]{0,200}data\.scanTruncated/);
   });
 
   it('warning is bilingual, in place, and static-text only', () => {
