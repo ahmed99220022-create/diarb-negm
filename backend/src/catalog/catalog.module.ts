@@ -7111,7 +7111,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       'descriptionAr',
       'descriptionEn',
     ] as const;
-    const patch: Partial<Product> = {};
+    const patch: Partial<Pick<Product, (typeof fields)[number]>> = {};
     const changed: string[] = [];
     for (const f of fields) {
       if ((p[f] ?? null) !== (before[f] ?? null)) {
