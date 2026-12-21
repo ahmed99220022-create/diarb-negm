@@ -1370,16 +1370,25 @@ export class CardGatewayService {
         a.paidAt = now;
         a.paymentMethod = 'card_gateway';
         await repo.save(a);
+        // Classifieds-extra P1-4: دفتر الإعلان مرة واحدة فقط
+        // (تسوية مكررة لا تصطدم بالقيد الفريد ولا تضاعف الإيراد)؛
+        // الاعتماد يقبل verified بديلًا عن الإيصال، والاسترداد
+        // يعكس الدفتر بنفس القيمة تحت.
         const pRepo = this.repo(AdPayment);
-        await pRepo.save(
-          pRepo.create({
-            adId: a.id,
-            vendorId: a.vendorId,
-            amount,
-            paidAt: now,
-            source: 'live',
-          }),
-        );
+        const existingLedger = await pRepo.findOne({
+          where: { adId: a.id },
+        });
+        if (!existingLedger) {
+          await pRepo.save(
+            pRepo.create({
+              adId: a.id,
+              vendorId: a.vendorId,
+              amount,
+              paidAt: now,
+              source: 'live',
+            }),
+          );
+        }
       }
       session.settlementStatus = 'settled';
       session.settledAt = now;
@@ -1508,6 +1517,19 @@ export class CardGatewayService {
           a.paidAmount = 0;
         }
         await repo.save(a);
+        // Classifieds-extra P1-4: عكس دفتر الإعلان بنفس قيمة
+        // الاسترداد — كان revenuePaidTotal يبقى مضخَّمًا بالمسترد.
+        const pRepo = this.repo(AdPayment);
+        const ledger = await pRepo.findOne({ where: { adId: a.id } });
+        if (ledger) {
+          const remaining =
+            Math.round((Number(ledger.amount) - amount) * 100) / 100;
+          if (remaining <= 0) await pRepo.remove(ledger);
+          else {
+            ledger.amount = remaining;
+            await pRepo.save(ledger);
+          }
+        }
       }
       if (marker)
         await this.log(session.userId, 'card_gateway.refund_applied', {

@@ -405,10 +405,13 @@ function makeOps(opts: { adStatus?: string; teamRow?: Row | null } = {}) {
   svc.vendors = {
     findOne: jest.fn(({ where }: { where: { id: string } }) =>
       Promise.resolve(
-        where.id === VENDOR ? { id: VENDOR, ownerId: OWNER } : null,
+        where.id === VENDOR
+          ? { id: VENDOR, ownerId: OWNER, status: 'approved' }
+          : null,
       ),
     ),
   };
+  svc.categories = { find: jest.fn(() => Promise.resolve([])) };
   svc.team = {
     findOne: jest.fn(() => Promise.resolve(opts.teamRow ?? null)),
   };
@@ -428,6 +431,9 @@ function makeOps(opts: { adStatus?: string; teamRow?: Row | null } = {}) {
         status: opts.adStatus ?? 'pending',
         titleAr: 'إعلان سري',
         contactPhone: '01000000000',
+        price: 0,
+        startsAt: new Date(Date.now() - 86400000).toISOString().slice(0, 10),
+        endsAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
       }),
     ),
   };

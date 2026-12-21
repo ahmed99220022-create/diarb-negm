@@ -24,7 +24,14 @@ import {
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
+import {
+  Repository,
+  QueryFailedError,
+  ILike,
+  DataSource,
+  In,
+  MoreThanOrEqual,
+} from 'typeorm';
 import { IsString, IsOptional, IsIn, MaxLength } from 'class-validator';
 import {
   Job,
@@ -67,6 +74,12 @@ import {
   shouldSuppressFrozenNotification,
 } from '../commission-freeze';
 import { parsePagination } from '../pagination';
+import {
+  activationPowersOn,
+  normalizePendingTerms,
+} from '../vendor-activation';
+import { dayStr } from '../common';
+import { HttpException } from '@nestjs/common';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -433,6 +446,32 @@ export class JobsService {
     }
   }
 
+  /** Classifieds-extra P1-3: نشاط الوظيفة العام لازم يكون
+   *  معتمَدًا وصلاحياته مفعّلة وغير مجمّد — غير المعتمَد/الموقوف/
+   *  المرفوض لا ينشر ولا يظهر ولا يستقبل تقديمات. */
+  private vendorMayPublishJobs(v: Vendor | null | undefined): boolean {
+    if (!v) return false;
+    return (
+      v.status === 'approved' &&
+      !isActivityFrozen(v) &&
+      activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(new Date())!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      )
+    );
+  }
+  private assertVendorMayPublishJobs(v: Vendor, user: AuthedUser): void {
+    if (user.role === 'admin') return;
+    assertActivityNotFrozen(v);
+    if (!this.vendorMayPublishJobs(v)) {
+      throw new ForbiddenException(
+        'النشاط لسه مش معتمد أو صلاحياته مش مفعّلة — الوظائف بتتنشر بعد اعتماد النشاط وتفعيل صلاحيات التاجر',
+      );
+    }
+  }
   /** Round-8 boot heal: seed the 4 frontend JOBS_SEED jobs when the jobs
    *  table is EMPTY (same pattern as the round-6 orphan cleanup — it
    *  never touches existing rows). Runs on boot and lazily on the first
@@ -440,10 +479,47 @@ export class JobsService {
    *  Vendor lookup is by nameAr (live ids are UUIDs, not biz ids). */
   // بذرة الإصلاح: تأكد من وجود وظائف تجريبية دون تكرارها إن وُجدت.
   async healJobsSeed() {
+    // Classifieds-extra P2-5: قفل استشاري يمنع زرعًا مزدوجًا من
+    // أول طلبين متزامنين على جدول فارغ، وإعادة عدّ داخل القفل.
+    if (typeof this.ds?.transaction === 'function') {
+      return this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          'jobs-seed-heal',
+        ]);
+        const count = await tx.getRepository(Job).count();
+        if (count > 0)
+          return { seeded: false, reason: 'jobs already exist', count };
+        const names = [...new Set(JOBS_R8.map((j) => j.vendorName))];
+        const vendors = await tx
+          .getRepository(Vendor)
+          .find({ where: { nameAr: In(names) } });
+        const byName = new Map(vendors.map((v) => [v.nameAr, v]));
+        let inserted = 0;
+        for (const j of JOBS_R8) {
+          const v = byName.get(j.vendorName);
+          if (!v) continue;
+          await tx.getRepository(Job).save(
+            tx.getRepository(Job).create({
+              vendorId: v.id,
+              title: j.title,
+              companyName: j.companyName,
+              location: j.location,
+              salaryText: j.salaryText,
+              description: j.description,
+              specialization: j.specialization,
+            }),
+          );
+          inserted++;
+        }
+        return { seeded: true, inserted };
+      });
+    }
     const count = await this.jobs.count();
     if (count > 0)
       return { seeded: false, reason: 'jobs already exist', count };
-    const vendors = await this.vendors.find();
+    const vendors = await this.vendors.find({
+      where: { nameAr: In([...new Set(JOBS_R8.map((j) => j.vendorName))]) },
+    });
     const byName = new Map(vendors.map((v) => [v.nameAr, v]));
     let inserted = 0;
     for (const j of JOBS_R8) {
@@ -473,6 +549,9 @@ export class JobsService {
   ) {
     const pg = parsePagination(page);
     await this.healJobsSeed();
+    // Classifieds-extra P1-3/P2-5: مرشحات محدودة ثم فلترة حالة
+    // النشاط مجمّعة، والصفحة بعد الفلترة.
+    const fetchTake = Math.min(1000, pg.skip + pg.take + 500);
     const where: Record<string, unknown> = {};
     if (specialization) where.specialization = specialization;
     let list: Job[];
@@ -490,18 +569,26 @@ export class JobsService {
           { ...where, location: ILike(like) },
         ],
         order: { createdAt: 'DESC' },
-        take: pg.take,
-        skip: pg.skip,
+        take: fetchTake,
+        skip: 0,
       });
     } else {
       list = await this.jobs.find({
         where,
         order: { createdAt: 'DESC' },
-        take: pg.take,
-        skip: pg.skip,
+        take: fetchTake,
+        skip: 0,
       });
     }
-    return list.map(presentJob);
+    const vendorIds = [...new Set(list.map((j) => j.vendorId))];
+    const jobVendors = vendorIds.length
+      ? await this.vendors.find({ where: { id: In(vendorIds) } })
+      : [];
+    const vendorById = new Map(jobVendors.map((v) => [v.id, v]));
+    return list
+      .filter((j) => this.vendorMayPublishJobs(vendorById.get(j.vendorId)))
+      .slice(pg.skip, pg.skip + pg.take)
+      .map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
@@ -521,6 +608,9 @@ export class JobsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الوظيفة غير موجودة');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
+    const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (!this.vendorMayPublishJobs(v))
+      throw new NotFoundException('الوظيفة غير موجودة');
     return presentJob(j);
   }
 
@@ -537,7 +627,7 @@ export class JobsService {
       throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
-    if (v) assertActivityNotFrozen(v, user.role === 'admin');
+    if (v) this.assertVendorMayPublishJobs(v, user);
     if (dto.title !== undefined) j.title = dto.title;
     if (dto.companyName !== undefined) j.companyName = dto.companyName;
     if (dto.location !== undefined) j.location = dto.location;
@@ -617,8 +707,9 @@ export class JobsService {
     if (!(await this.mayActOnJobVendor(user, v))) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    // تجميد/اعتماد/تفعيل: إنشاء وظيفة نشر عام — نشاط غير معتمَد
+    // أو موقوف أو غير مفعَّل ممنوع (P1-3).
+    this.assertVendorMayPublishJobs(v, user);
     const saved = await this.jobs.save(
       this.jobs.create({
         vendorId: v.id,
@@ -655,6 +746,37 @@ export class JobsService {
     const jobVendor = await this.vendors.findOne({ where: { id: j.vendorId } });
     if (isActivityFrozen(jobVendor))
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    if (!this.vendorMayPublishJobs(jobVendor))
+      throw new NotFoundException('الوظيفة غير موجودة');
+    // Classifieds-extra P2-6: حد تقديم عبر الوظائف (20/يوم) وربط
+    // الاسم/الرقم بحساب المتقدم متى توفرا في الحساب — لا انتحال
+    // رقم/اسم الغير أمام صاحب العمل.
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recentApps = await this.apps.count({
+      where: { userId: user.id, createdAt: MoreThanOrEqual(since) },
+    });
+    if (recentApps >= 20) {
+      throw new HttpException(
+        'تقديمات كتير في يوم واحد — حاول مرة أخرى بكرة',
+        429,
+      );
+    }
+    const applicant = await this.users.findOne({ where: { id: user.id } });
+    if (
+      applicant?.phone &&
+      normalizeEgyptianPhone(dto.phone) !==
+        normalizeEgyptianPhone(applicant.phone)
+    ) {
+      throw new BadRequestException(
+        'رقم الموبايل لازم يكون رقم حسابك المسجل — ماينفعش تقدّم برقم حد تاني',
+      );
+    }
+    if (
+      applicant?.fullName &&
+      dto.name.trim().toLowerCase() !== applicant.fullName.trim().toLowerCase()
+    ) {
+      dto.name = applicant.fullName;
+    }
     // F32 api-contract (F6): the application phone goes to the employer —
     // same Egyptian-mobile rule as the seeker profile.
     if (!isEgyptianMobile(dto.phone)) {
@@ -789,10 +911,19 @@ export class JobsService {
 
   // ملفات الباحثين عن عمل (لأصحاب الأنشطة والإدارة). أحمد
   // 2026-12-09 (أرقام للمسجلين بس): رقم الباحث للمسجَّل بس.
-  async listSeekers(specialization?: string, requester?: AuthedUser) {
+  async listSeekers(
+    specialization?: string,
+    requester?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
+    // Classifieds-extra P2-5: تصفح محدود (كان كل الملفات وأرقامها
+    // في طلب واحد).
+    const pg = parsePagination(page);
     const list = await this.seekers.find({
       where: specialization ? { specialization } : {},
       order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
     });
     return list.map((s) => presentSeeker(s, !!requester));
   }
@@ -821,18 +952,67 @@ export class JobsService {
       }
       phone = normalizeEgyptianPhone(dto.phone);
     }
-    const saved = await this.seekers.save(
-      this.seekers.create({
-        userId: user.id,
-        name: dto.name,
-        title,
-        specialization: dto.specialization,
-        experience: dto.experience,
-        phone,
-        area: dto.area,
-        notes: dto.note ?? dto.notes ?? undefined,
-      }),
-    );
+    // Classifieds-extra P2-6: ملف باحث واحد لكل مستخدم (إعادة
+    // الإرسال تحدّث ملفه بدل إغراق القائمة) ورقمه رقم حسابه.
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (phone && me?.phone && phone !== normalizeEgyptianPhone(me.phone)) {
+      throw new BadRequestException(
+        'رقم الموبايل لازم يكون رقم حسابك المسجل — ماينفعش تنشر رقم حد تاني',
+      );
+    }
+    // قفل لكل مستخدم: إرسالان متزامنان لا ينشئان ملفين.
+    const persistSeeker = async (): Promise<{
+      saved: SeekerProfile;
+      isNew: boolean;
+    }> => {
+      const run = async (
+        seekersRepo: Repository<SeekerProfile>,
+      ): Promise<{ saved: SeekerProfile; isNew: boolean }> => {
+        const existingSeeker = await seekersRepo.findOne({
+          where: { userId: user.id },
+          order: { createdAt: 'DESC' },
+        });
+        if (existingSeeker) {
+          existingSeeker.name = me?.fullName ?? dto.name;
+          existingSeeker.title = title;
+          existingSeeker.specialization = dto.specialization;
+          existingSeeker.experience = dto.experience;
+          existingSeeker.phone = phone ?? existingSeeker.phone;
+          existingSeeker.area = dto.area;
+          existingSeeker.notes = dto.note ?? dto.notes ?? existingSeeker.notes;
+          return {
+            saved: await seekersRepo.save(existingSeeker),
+            isNew: false,
+          };
+        }
+        return {
+          saved: await seekersRepo.save(
+            seekersRepo.create({
+              userId: user.id,
+              name: me?.fullName ?? dto.name,
+              title,
+              specialization: dto.specialization,
+              experience: dto.experience,
+              phone,
+              area: dto.area,
+              notes: dto.note ?? dto.notes ?? undefined,
+            }),
+          ),
+          isNew: true,
+        };
+      };
+      if (typeof this.ds?.transaction === 'function') {
+        return this.ds.transaction(async (tx) => {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `seeker-profile:${user.id}`,
+          ]);
+          return run(tx.getRepository(SeekerProfile));
+        });
+      }
+      return run(this.seekers);
+    };
+    const { saved, isNew: seekerIsNew } = await persistSeeker();
+    if (!seekerIsNew) return presentSeeker(saved, true);
     await this.notifyAdmins(
       'job',
       'باحث عن عمل جديد',
@@ -1145,8 +1325,10 @@ export class JobsController {
   seekers(
     @CurrentUser() u: AuthedUser,
     @Query('specialization') specialization?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
-    return this.svc.listSeekers(specialization, u);
+    return this.svc.listSeekers(specialization, u, { limit, offset });
   }
   /** The caller's own applications (job title + company attached). */
   @UseGuards(JwtAuthGuard, PermissionsGuard)

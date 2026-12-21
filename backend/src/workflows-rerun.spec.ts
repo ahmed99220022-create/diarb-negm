@@ -267,7 +267,7 @@ describe('workflows rerun — viewing transition claim', () => {
             userId: CUST,
             vendorId: VID,
             status: 'pending',
-            date: '2026-12-20',
+            date: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
             startTime: '10:00',
           })
           .mockResolvedValue({
@@ -275,7 +275,7 @@ describe('workflows rerun — viewing transition claim', () => {
             userId: CUST,
             vendorId: VID,
             status: 'cancelled',
-            date: '2026-12-20',
+            date: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
             startTime: '10:00',
           }),
         update: jest.fn(() => Promise.resolve({ affected: 0 })),
