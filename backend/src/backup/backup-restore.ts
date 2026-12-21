@@ -252,11 +252,17 @@ export const ACTION_IDEMPOTENCY_COLUMNS: ReadonlyArray<{
 /** Columns safely addable to a pre-existing partial table
  *  (nullable or defaulted); anything else missing/wrong-typed is
  *  an explicit failure, never a silent heal over live claims. */
+// gap-security: values are complete literal DDL statements, so the
+// ALTER below needs no SQL interpolation at all.
 const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
-  result: 'jsonb',
-  created_at: 'timestamptz NOT NULL DEFAULT now()',
-  updated_at: 'timestamptz NOT NULL DEFAULT now()',
-  expires_at: "timestamptz NOT NULL DEFAULT now() + interval '10 minutes'",
+  result:
+    'ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS "result" jsonb',
+  created_at:
+    'ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS "created_at" timestamptz NOT NULL DEFAULT now()',
+  updated_at:
+    'ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS "updated_at" timestamptz NOT NULL DEFAULT now()',
+  expires_at:
+    "ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS \"expires_at\" timestamptz NOT NULL DEFAULT now() + interval '10 minutes'",
 };
 
 /** Create/verify action_idempotency_records (table + columns +
@@ -286,10 +292,7 @@ export async function ensureActionIdempotencyTable(
       ACTION_IDEMPOTENCY_ADDABLE[want.name],
   );
   for (const want of missingAddable) {
-    await ds.query(
-      `ALTER TABLE public.action_idempotency_records
-         ADD COLUMN IF NOT EXISTS ${quoteIdent(want.name)} ${ACTION_IDEMPOTENCY_ADDABLE[want.name]}`,
-    );
+    await ds.query(ACTION_IDEMPOTENCY_ADDABLE[want.name]);
   }
   if (missingAddable.length) columns = await readColumns();
   const problems: string[] = [];
@@ -2111,14 +2114,16 @@ export class OwnerRestoreService {
         const remaining = restoreGateRemainingMs();
         const stmtMs =
           remaining === null ? 30 * 60_000 : Math.max(1, remaining);
+        // gap-security: timeouts are bound parameters via
+        // set_config (is_local=true == SET LOCAL), never
+        // interpolated into the SQL text.
         await runner.query(
-          `SET LOCAL statement_timeout = '${Math.floor(stmtMs)}ms'`,
+          "SELECT set_config('statement_timeout', $1, true)",
+          [`${Math.floor(stmtMs)}ms`],
         );
-        await runner.query(
-          `SET LOCAL lock_timeout = '${Math.floor(
-            Math.min(10_000, stmtMs),
-          )}ms'`,
-        );
+        await runner.query("SELECT set_config('lock_timeout', $1, true)", [
+          `${Math.floor(Math.min(10_000, stmtMs))}ms`,
+        ]);
       };
       await checkpoint();
       const lockTables = [

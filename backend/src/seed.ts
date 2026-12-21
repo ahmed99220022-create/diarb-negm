@@ -619,6 +619,8 @@ export async function healCategories(
 }
 
 export const SEED_COMPLETED_KEY = 'seed_completed_v1';
+// gap-security: table identifiers are quoted, never raw-interpolated.
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 /** Coverage-seed S4: seed is atomic (one transaction — a failure
  *  rolls every row back, so a retry on empty users resumes cleanly)
  *  and completion is marked; a non-empty DB without the marker is
@@ -635,7 +637,7 @@ export async function seed(ds: DataSource) {
   const demoTables = ['vendors','products','bookable_resources','orders','bookings','news_items','ad_campaigns','jobs'] as const;
   const beforeIds = new Map<string, string[]>();
   for (const t of demoTables) {
-    const rows = await ds.query<{ id: string }[]>(`SELECT id FROM "${t}"`).catch(() => []);
+    const rows = await ds.query<{ id: string }[]>(`SELECT id FROM ${quoteIdent(t)}`).catch(() => []);
     beforeIds.set(t, rows.map((r) => r.id));
   }
   return ds.transaction(async (tx) => {
@@ -647,8 +649,8 @@ export async function seed(ds: DataSource) {
       // stays unflagged (real account).
       for (const t of demoTables) {
         const before = beforeIds.get(t) ?? [];
-        if (before.length) await tx.query(`UPDATE "${t}" SET "isDemo" = true WHERE id <> ALL($1::uuid[])`, [before]);
-        else await tx.query(`UPDATE "${t}" SET "isDemo" = true`);
+        if (before.length) await tx.query(`UPDATE ${quoteIdent(t)} SET "isDemo" = true WHERE id <> ALL($1::uuid[])`, [before]);
+        else await tx.query(`UPDATE ${quoteIdent(t)} SET "isDemo" = true`);
       }
       await tx.query(`UPDATE users SET "isDemo" = true WHERE email IS DISTINCT FROM 'ahmed99220022@gmail.com'`);
       await tx.getRepository(AppConfig).save(tx.getRepository(AppConfig).create({ key: SEED_COMPLETED_KEY, value: { at: new Date().toISOString() }, description: 'Seed completion marker (coverage-seed S4)' }));

@@ -29,6 +29,7 @@ import { reportRowsToCsv } from './admin/admin.module';
 import { PeopleService } from './people/people.module';
 import { AuthController } from './auth/auth.module';
 import { sniffImageType } from './uploads/uploads.module';
+import { auditRowsByDetail } from './money-locks';
 
 const ROOT = path.join(__dirname, '..', '..');
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -137,6 +138,34 @@ describe('gap-security 2) no esc() inside single-quoted onclick JS args', () => 
     });
     expect(bad).toEqual([]);
   });
+
+  it('audit detail key is bound as a parameter, never interpolated', async () => {
+    const seen: Array<[string, Record<string, unknown>]> = [];
+    const qb = {
+      where: (sql: string, params: Record<string, unknown>) => {
+        seen.push([sql, params]);
+        return qb;
+      },
+      andWhere: (sql: string, params: Record<string, unknown>) => {
+        seen.push([sql, params]);
+        return qb;
+      },
+      getMany: () => Promise.resolve([]),
+    };
+    const repo = {
+      createQueryBuilder: () => qb,
+      find: () => Promise.resolve([]),
+    };
+    const evil = "marker' OR '1'='1";
+    await auditRowsByDetail(repo as never, 'act', evil, 'v1');
+    expect(seen[1][0]).toBe('a.details ->> :k = :v');
+    expect(seen[1][0]).not.toContain(evil);
+    expect(seen[1][1]).toEqual({ k: evil, v: 'v1' });
+    // 'marker' keeps the literal form the expression index matches.
+    seen.length = 0;
+    await auditRowsByDetail(repo as never, 'act', 'marker', 'v2');
+    expect(seen[1]).toEqual(["a.details ->> 'marker' = :v", { v: 'v2' }]);
+  });
 });
 
 describe('gap-security 3) admin CSV formula injection parity', () => {
@@ -202,15 +231,36 @@ describe('gap-security 6) notification IDOR by direct id', () => {
   const svc = () => {
     const s = Object.create(PeopleService.prototype) as PeopleService;
     const mine = { id: SID, userId: USER_ID, isRead: false };
+    const calls: Array<[string, unknown]> = [];
+    // Faithful repo semantics for the conditional-update/delete
+    // implementation: a row matches ONLY on (id AND userId), so a
+    // foreign id affects 0 rows exactly as Postgres would.
     (s as unknown as Record<string, unknown>).notifications = {
       findOne: ({ where }: { where: { id: string; userId: string } }) =>
         Promise.resolve(
           where.id === mine.id && where.userId === mine.userId ? mine : null,
         ),
-      save: (n: unknown) => Promise.resolve(n),
-      remove: () => Promise.resolve(undefined),
+      update: (where: { id?: string; userId: string }, patch: object) => {
+        calls.push(['update', where]);
+        const hit =
+          where.userId === mine.userId &&
+          (where.id === undefined || where.id === mine.id);
+        if (hit) Object.assign(mine, patch);
+        return Promise.resolve({ affected: hit ? 1 : 0 });
+      },
+      delete: (where: { id?: string; userId: string }) => {
+        calls.push(['delete', where]);
+        const hit =
+          where.userId === mine.userId &&
+          (where.id === undefined || where.id === mine.id);
+        return Promise.resolve({ affected: hit ? 1 : 0 });
+      },
+      count: ({ where }: { where: unknown }) => {
+        calls.push(['count', where]);
+        return Promise.resolve(0);
+      },
     };
-    return s;
+    return Object.assign(s, { __mine: mine, __calls: calls });
   };
 
   it('another user cannot mark-read or delete my notification by id', async () => {
@@ -226,9 +276,33 @@ describe('gap-security 6) notification IDOR by direct id', () => {
   it('non-UUID id is a clean 404, owner still succeeds (regression)', async () => {
     const s = svc();
     await expect(s.markRead(USER_ID, "1' OR '1'='1")).rejects.toThrow();
+    await expect(s.deleteNotification(USER_ID, "1' OR '1'='1")).rejects.toThrow();
+    // Non-UUID ids never reach the repository at all.
+    expect(s.__calls).toEqual([]);
     await expect(s.markRead(USER_ID, SID)).resolves.toMatchObject({
       isRead: true,
     });
+    await expect(s.deleteNotification(USER_ID, SID)).resolves.toEqual({
+      deleted: true,
+    });
+  });
+
+  it('foreign mark-read/delete leave the row untouched; bulk paths stay caller-scoped', async () => {
+    const s = svc();
+    const other = '99999999-9999-4999-8999-999999999999';
+    await expect(s.markRead(other, SID)).rejects.toThrow();
+    await expect(s.deleteNotification(other, SID)).rejects.toThrow();
+    expect(s.__mine.isRead).toBe(false);
+    await s.markAllRead(USER_ID);
+    await s.clearAllNotifications(USER_ID);
+    await s.unreadCount(USER_ID);
+    // Every bulk/count criterion carries the caller's userId and
+    // nothing else that could widen it to another user's rows.
+    expect(s.__calls.slice(-3)).toEqual([
+      ['update', { userId: USER_ID, isRead: false }],
+      ['delete', { userId: USER_ID }],
+      ['count', { userId: USER_ID, isRead: false }],
+    ]);
   });
 });
 
@@ -317,8 +391,15 @@ describe('gap-security 9) no secrets committed; dependabot watches deps', () => 
         /\.(pem|key|p12|pfx)$/.test(f),
     );
     expect(badNames).toEqual([]);
+    // AKIA… is an AWS access-key id only as a STANDALONE token
+    // (delimited by quote/space/=…): the same 20 chars occurring
+    // inside a multi-megabyte base64 wasm blob are random bytes,
+    // not a credential (proven false positive 2026-12-21: vendored
+    // tesseract cores, sha256-pinned in SHA256SUMS, matches sit
+    // >1M chars inside the base64 run). Other shapes keep their
+    // original unanchored form.
     const shapes =
-      /AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[bap]-[A-Za-z0-9-]{10,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
+      /(?<![A-Za-z0-9+/=_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9+/=_-])|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[bap]-[A-Za-z0-9-]{10,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
     // Fixtures that intentionally carry fake shapes for redaction tests.
     const fixtures = new Set([
       'backend/src/log-redaction-sinks.spec.ts',
@@ -337,6 +418,15 @@ describe('gap-security 9) no secrets committed; dependabot watches deps', () => 
       if (shapes.test(fs.readFileSync(full, 'utf8'))) hits.push(f);
     }
     expect(hits).toEqual([]);
+  });
+
+  it('secret shapes still catch a delimited key, ignore blob-embedded bytes', () => {
+    const shapes =
+      /(?<![A-Za-z0-9+/=_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9+/=_-])|ghp_[A-Za-z0-9]{30,}/;
+    const fake = 'AKIA' + 'A'.repeat(16);
+    expect(shapes.test(`key = "${fake}"`)).toBe(true);
+    expect(shapes.test(`ghp_${'a'.repeat(36)}`)).toBe(true);
+    expect(shapes.test(`x${fake}y`)).toBe(false);
   });
 
   it('dependabot covers npm backend + github-actions', () => {
@@ -373,8 +463,27 @@ describe('gap-security 10) raw SQL interpolation allowlist', () => {
           // wallet-ledger where fragments with $n params, fixed
           // table-name lists) — never request data. A NEW fragment
           // name fails here until a human reviews it into this list.
+          // A fragment name is proven safe only when its SOLE
+          // definition in this file is a const template literal
+          // with no interpolation of its own (e.g.
+          // JOB_VENDOR_POWERS_SQL, foldExpr): the interpolated
+          // text is then fixed at authoring time, never input.
+          const constLiteral = (name: string) => {
+            const defs = [
+              ...text.matchAll(
+                new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=`, 'g'),
+              ),
+            ];
+            if (defs.length !== 1) return false;
+            const m = text.match(
+              new RegExp(`\\bconst\\s+${name}\\s*=\\s*` + '`([^`]*)`'),
+            );
+            return !!m && !m[1].includes('${');
+          };
           const safe =
             /^norm\('[\w."]+'\)$/.test(expr) ||
+            /^fold\('[\w."]+'\)$/.test(expr) ||
+            (/^[A-Za-z_$][\w$]*$/.test(expr) && constLiteral(expr)) ||
             /^rangeTail\(/.test(expr) ||
             /^refundJoinSql\('/.test(expr) ||
             /^quoteIdent\(/.test(expr) ||

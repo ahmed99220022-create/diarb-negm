@@ -234,6 +234,8 @@ const UUID_RE =
  *  موبايل مصري صالحة؛ رقم واحد لكل الأنشطة — أرقام الدفع لا يشترط
  *  تفردها). */
 const DEMO_VODAFONE_NUMBER = '01500000100';
+// gap-security: table identifiers are quoted, never raw-interpolated.
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 export interface ResetPlan {
   deletedUserIds: string[];
@@ -2761,7 +2763,7 @@ export class ResetService {
     const demoBefore = new Map<string, Set<string>>();
     const snapshotDemo = async () => {
       for (const t of demoTables) {
-        const rows = await this.ds.query<{ id: string }[]>(`SELECT id FROM "${t}"`).catch(() => []);
+        const rows = await this.ds.query<{ id: string }[]>(`SELECT id FROM ${quoteIdent(t)}`).catch(() => []);
         demoBefore.set(t, new Set(rows.map((r) => r.id)));
       }
     };
@@ -2771,9 +2773,9 @@ export class ResetService {
         if (t === 'users') {
           if (before.length) await this.ds.query(`UPDATE users SET "isDemo"=true WHERE id <> ALL($1::uuid[]) AND id <> $2`, [before, admin.id]).catch(() => undefined);
         } else if (before.length) {
-          await this.ds.query(`UPDATE "${t}" SET "isDemo"=true WHERE id <> ALL($1::uuid[])`, [before]).catch(() => undefined);
+          await this.ds.query(`UPDATE ${quoteIdent(t)} SET "isDemo"=true WHERE id <> ALL($1::uuid[])`, [before]).catch(() => undefined);
         } else {
-          await this.ds.query(`UPDATE "${t}" SET "isDemo"=true`).catch(() => undefined);
+          await this.ds.query(`UPDATE ${quoteIdent(t)} SET "isDemo"=true`).catch(() => undefined);
         }
       }
       await snapshotDemo();
