@@ -223,8 +223,7 @@ import {
 import { computeCompanyBilling } from './delivery-company-math';
 import {
   vendorSubscriptionDueForMonth,
-  vendorCommissionTermsAt,
-  vendorInTrialAt,
+  transactionCommissionTerms,
   owedSubscriptionMonths,
   commissionStatementAmountForPeriod,
   reconcileOpenStatements,
@@ -6332,42 +6331,17 @@ export class PeopleService {
       snapAccrues: boolean | null | undefined,
       at: Date | string | null | undefined,
     ): { rate: number; accrues: boolean } => {
-      if (!eligible) return { rate: 0, accrues: false };
-      const hist = termsHistoryByVendor.get(vid) ?? [];
-      if (at && vendorInTrialAt(hist, at)) return { rate: 0, accrues: false };
-      if (snapAccrues != null) {
-        return { rate: Number(snapRate ?? 0), accrues: !!snapAccrues };
-      }
-      if (snapRate != null) {
-        // لقطة جزئية قديمة (نسبة بلا علم استحقاق): النسبة من
-        // اللقطة، والاستحقاق من شروط وقت المعاملة.
-        const t0 = termsOf(vid);
-        const v0 = vendorById.get(vid);
-        const accrues = at
-          ? vendorCommissionTermsAt(
-              hist,
-              {
-                revenueModel: v0?.revenueModel ?? 'subscription',
-                effectivePercent: t0.rate,
-              },
-              at,
-            ).accrues
-          : t0.accrues;
-        return { rate: Number(snapRate), accrues };
-      }
       const t = termsOf(vid);
       const vRow = vendorById.get(vid);
-      const atTerms = at
-        ? vendorCommissionTermsAt(
-            hist,
-            {
-              revenueModel: vRow?.revenueModel ?? 'subscription',
-              effectivePercent: t.rate,
-            },
-            at,
-          )
-        : { accrues: t.accrues, percent: t.rate };
-      return { rate: atTerms.percent, accrues: atTerms.accrues };
+      return transactionCommissionTerms({
+        eligible,
+        snapshotRate: snapRate,
+        snapshotAccrues: snapAccrues,
+        history: termsHistoryByVendor.get(vid) ?? [],
+        fallbackModel: vRow?.revenueModel ?? 'subscription',
+        fallbackPercent: t.rate,
+        at,
+      });
     };
     for (const o of orderRows) {
       if (!o.vendorId) continue;
@@ -7581,18 +7555,19 @@ export class PeopleService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const model = v.revenueModel ?? 'subscription';
-    const pct = commissionAccrues(model) ? Number(v.commissionPercent ?? 0) : 0;
     const ctx = await this.loadSubscriptionContext([v]);
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     const orders = await this.vendors.manager.getRepository(Order).find({
       where: { vendorId },
       order: { createdAt: 'ASC' },
     });
-    // R2-D101/D102 — تفصيلة كل طلب بنفس orderMoney حرفيًا كما
-    // التجميع أعلاه: العمولة على المحصّل الصافي (مدفوع − استرداد
-    // معتمد، فالجزئي 50 من 200 عمولته على 150) للمباع فقط،
-    // ومقرَّبة عشريًا للقرش (10.05 × 10% = 1.01) — لا نسخة
-    // محلية تتجاهل الاسترداد أو تنحرف بقرش عن المستحق الكلي.
+    // بند 8 (2026-12-21): التفصيلة كانت طلبات فقط بينما accrued
+    // يشمل تأجير السيارات، فلا تجمع لإجماليها؛ والنسبة المعروضة
+    // كانت المخزنة فقط (بلا افتراضي عام/لقطة/سجل/تجربة). الآن:
+    // طلبات + حجوزات تأجير بنفس قاعدة التجميع حرفيًا
+    // (transactionCommissionTerms + orderMoney/bookingMoney)،
+    // والنسبة الفعالة من صف الملخص نفسه، وdetailTotal يجمع
+    // التفصيلة كلها فيطابق accrued.
     const detailCat = v.categoryId
       ? await this.vendors.manager
           .getRepository(Category)
@@ -7609,14 +7584,15 @@ export class PeopleService {
       'settled_customer',
       'disputed',
     ];
-    const refundByOrder = new Map<
+    const refundByKey = new Map<
       string,
       { amount: number; originalTotal: number | null }
     >();
     for (const r of refundReqs) {
-      if (!APPROVED.includes(r.status) || !r.orderId) continue;
-      const prev = refundByOrder.get(r.orderId);
-      refundByOrder.set(r.orderId, {
+      if (!APPROVED.includes(r.status)) continue;
+      const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
+      const prev = refundByKey.get(key);
+      refundByKey.set(key, {
         amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
         originalTotal:
           prev?.originalTotal != null
@@ -7632,10 +7608,32 @@ export class PeopleService {
       v.commissionExplicit,
       ctx.globalCommissionPercent,
     );
+    const history = ctx.termsHistoryByVendor?.get(v.id) ?? [];
+    const termsFor = (
+      eligible: boolean,
+      snapRate: number | null | undefined,
+      snapAccrues: boolean | null | undefined,
+      at: Date | string | null | undefined,
+    ) =>
+      transactionCommissionTerms({
+        eligible,
+        snapshotRate: snapRate,
+        snapshotAccrues: snapAccrues,
+        history,
+        fallbackModel: model,
+        fallbackPercent: effectivePct,
+        at,
+      });
     const orderRows = orders
       .filter((o) => o.status !== 'cancelled')
       .map((o) => {
-        const refundEntry = refundByOrder.get(o.id);
+        const refundEntry = refundByKey.get(`o:${o.id}`);
+        const t = termsFor(
+          orderEligible,
+          o.commissionRateSnapshot,
+          o.commissionAccruesSnapshot,
+          o.createdAt,
+        );
         const m = orderMoney({
           status: o.status,
           paymentMethod: o.paymentMethod ?? null,
@@ -7648,33 +7646,91 @@ export class PeopleService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
-          commissionRate: orderEligible
-            ? o.commissionRateSnapshot != null
-              ? Number(o.commissionRateSnapshot)
-              : effectivePct
-            : 0,
-          commissionAccrues:
-            orderEligible &&
-            (o.commissionAccruesSnapshot != null
-              ? !!o.commissionAccruesSnapshot
-              : commissionAccrues(model)),
+          commissionRate: t.rate,
+          commissionAccrues: t.accrues,
         });
         return {
           orderId: o.id,
           orderNumber: o.orderNumber,
           total: Number(o.total ?? 0),
+          commissionRate: t.rate,
           commission: m.commission,
         };
       });
+    const bookings = await this.vendors.manager.getRepository(Booking).find({
+      where: { vendorId },
+      order: { createdAt: 'ASC' },
+    });
+    const resIds = [
+      ...new Set(
+        bookings
+          .filter((b) => !b.resourceType && b.resourceId)
+          .map((b) => b.resourceId as string),
+      ),
+    ];
+    const resTypeById = new Map<string, string>();
+    if (resIds.length) {
+      const resRows = await this.vendors.manager
+        .getRepository(BookableResource)
+        .find({ where: resIds.map((id) => ({ id })) })
+        .catch(() => [] as BookableResource[]);
+      for (const r of resRows) resTypeById.set(r.id, r.type);
+    }
+    const bookingRows = bookings
+      .filter((b) => b.status !== 'cancelled' && b.status !== 'no_show')
+      .map((b) => {
+        const eligible = bookingCommissionEligible(
+          b.resourceType ??
+            (b.resourceId ? resTypeById.get(b.resourceId) : null),
+        );
+        const t = termsFor(
+          eligible,
+          b.commissionRateSnapshot,
+          b.commissionAccruesSnapshot,
+          b.createdAt,
+        );
+        const m = bookingMoney({
+          status: b.status,
+          paymentStatus: b.paymentStatus,
+          totalPrice: Number(b.totalPrice ?? 0),
+          paidAmount: Number(b.paidAmount ?? 0),
+          approvedRefundAmount: refundByKey.get(`b:${b.id}`)?.amount ?? 0,
+          paymentMethod: b.paymentMethod ?? null,
+          balanceMethod: b.balanceMethod ?? null,
+          paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+          paidCashAmount: Number(b.paidCashAmount ?? 0),
+          commissionRate: t.rate,
+          commissionAccrues: t.accrues,
+        });
+        return {
+          bookingId: b.id,
+          bookingNumber: b.bookingNumber,
+          total: Number(b.totalPrice ?? 0),
+          commissionRate: t.rate,
+          commission: m.commission,
+        };
+      })
+      // غير التأجير عمولته صفر بنيويًا — التفصيلة لما كوّن الإجمالي.
+      .filter((r) => r.commission !== 0);
+    const detailTotal = round2(
+      [...orderRows, ...bookingRows].reduce(
+        (sum, r) => sum + r.commission,
+        0,
+      ),
+    );
     return {
       vendorId: v.id,
       businessName: v.nameAr,
       revenueModel: model,
-      commissionPercent: pct,
+      // النسبة الفعالة من الملخص (افتراضي عام عند غياب ضبط صريح،
+      // صفر لاشتراك-فقط) — لا المخزنة الخام.
+      commissionPercent: row.commissionPercent,
       accrued: row.commissionAccrued,
       paid: row.commissionPaid,
       owed: row.commissionOwed,
       orders: orderRows,
+      bookings: bookingRows,
+      detailTotal,
     };
   }
   /** Unified join requests (fix round 4, G7): vendor requests AND
@@ -11548,8 +11604,8 @@ export class PeopleService {
     vendorId: string,
     submittedBy: string,
     hasValidNumber = false,
-  ): Promise<string | null> {
-    if (!photoUrl) return null;
+  ): Promise<{ hash: string | null; unfetchable: boolean }> {
+    if (!photoUrl) return { hash: null, unfetchable: false };
     if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
       throw new BadRequestException(
         'رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل',
@@ -11583,7 +11639,7 @@ export class PeopleService {
           }),
         )
         .catch(() => undefined);
-      return null;
+      return { hash: null, unfetchable: true };
     }
     if (!bytes) {
       // Finance audit #3: this branch was silent (fetch returns null,
@@ -11612,7 +11668,8 @@ export class PeopleService {
           'صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل',
         );
       }
-      return null;
+      // بند 11: العلم يُحفظ على الصف ويظهر للمراجع.
+      return { hash: null, unfetchable: true };
     }
     const hash = sha256Hex(bytes);
     const liveSame = await this.subReceipts.find({
@@ -11643,7 +11700,19 @@ export class PeopleService {
         message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
       });
     }
-    return hash;
+    // منخفضة: صورة عميل مرفوضة لا تثبت مستحقات لغير صاحبها —
+    // نفس قاعدة الرقم/الصورة في commerce (المرفوض يحرر لصاحبه فقط).
+    if (
+      customerLive.some(
+        (r) => r.status === 'rejected' && r.userId !== submittedBy,
+      )
+    ) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+      });
+    }
+    return { hash, unfetchable: false };
   }
 
   /** Gap ops F (2026-12-17) — already-settled allocation. The
@@ -11933,14 +12002,15 @@ export class PeopleService {
         method,
         user.id,
       );
-    const receiptPhotoHash = receiptPhotoUrl
-      ? await this.checkDuesReceiptPhotoHash(
-          receiptPhotoUrl,
-          vendorId,
-          user.id,
-          !!receiptNumber,
-        )
-      : null;
+    const { hash: receiptPhotoHash, unfetchable: receiptPhotoUnfetchable } =
+      receiptPhotoUrl
+        ? await this.checkDuesReceiptPhotoHash(
+            receiptPhotoUrl,
+            vendorId,
+            user.id,
+            !!receiptNumber,
+          )
+        : { hash: null, unfetchable: false };
     const subRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method,
@@ -11963,6 +12033,7 @@ export class PeopleService {
           receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
           receiptPhotoUrl: receiptPhotoUrl || null,
           receiptPhotoHash,
+          receiptPhotoUnfetchable,
           status: 'pending',
           submittedBy: user.id,
         }),
@@ -11977,7 +12048,7 @@ export class PeopleService {
     await this.notifyAdmins(
       'subscription',
       'إيصال اشتراك جديد بانتظار تأكيدك',
-      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.${receiptPhotoUnfetchable ? ' ⚠️ تنبيه: صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد' : ''}`,
       {
         vendorId,
         merchantName: v.nameAr,
@@ -11985,6 +12056,7 @@ export class PeopleService {
         amount: amountMonthly,
         method,
         receiptNumber: receiptNumber || null,
+        receiptPhotoUnfetchable,
       },
     );
     return { ...saved, vendorName: v.nameAr };
@@ -12090,14 +12162,15 @@ export class PeopleService {
         method,
         user.id,
       );
-    const receiptPhotoHash = receiptPhotoUrl
-      ? await this.checkDuesReceiptPhotoHash(
-          receiptPhotoUrl,
-          vendorId,
-          user.id,
-          !!receiptNumber,
-        )
-      : null;
+    const { hash: receiptPhotoHash, unfetchable: receiptPhotoUnfetchable } =
+      receiptPhotoUrl
+        ? await this.checkDuesReceiptPhotoHash(
+            receiptPhotoUrl,
+            vendorId,
+            user.id,
+            !!receiptNumber,
+          )
+        : { hash: null, unfetchable: false };
     const commRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method,
@@ -12120,6 +12193,7 @@ export class PeopleService {
           receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
           receiptPhotoUrl: receiptPhotoUrl || null,
           receiptPhotoHash,
+          receiptPhotoUnfetchable,
           status: 'pending',
           submittedBy: user.id,
         }),
@@ -12134,7 +12208,7 @@ export class PeopleService {
     await this.notifyAdmins(
       'subscription',
       'إيصال عمولة جديد بانتظار تأكيدك',
-      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.${receiptPhotoUnfetchable ? ' ⚠️ تنبيه: صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد' : ''}`,
       {
         vendorId,
         merchantName: v.nameAr,
@@ -12142,6 +12216,7 @@ export class PeopleService {
         amount,
         method,
         receiptNumber: receiptNumber || null,
+        receiptPhotoUnfetchable,
         kind: 'commission',
       },
     );
@@ -12173,6 +12248,9 @@ export class PeopleService {
       const _ro = userById.get(_rv?.ownerId ?? '');
       return {
         ...r,
+        receiptPhotoWarning: r.receiptPhotoUnfetchable
+          ? 'صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد'
+          : null,
         vendorName: _rv?.nameAr ?? null,
         ownerName: _ro?.fullName ?? null,
         ownerPhone: _ro?.phone ?? null,

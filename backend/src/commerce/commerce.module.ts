@@ -693,6 +693,21 @@ export function bookingConfirmedPaidAmount(b: {
 }
 /** مفتاح قفل محفظة عميل عند نشاط واحد — كل صرف/حجز/تسوية على نفس
  *  المحفظة يتسلسل على نفس القفل الاستشاري داخل المعاملة. */
+/** بند 10: سبب الاسترداد إلزامي — يُفرض خادميًا في كل مسار
+ *  (مباشر طلب/حجز، طلب عميل، رفض) لا DTO فقط، فالمتصل المباشر
+ *  بالخدمة لا يتجاوزه. فراغ/مسافات = 400 عربي قبل أي مال. */
+export function assertRefundReason(
+  reason: string | null | undefined,
+  what = 'الاسترداد',
+): string {
+  const r = (reason ?? '').trim();
+  if (!r)
+    throw new BadRequestException(
+      `اكتب سبب ${what} الأول — السبب إجباري وبيتسجل مع العملية.`,
+    );
+  return r;
+}
+
 export function walletLockKey(userId: string, vendorId: string): string {
   return `wallet:${userId}:${vendorId}`;
 }
@@ -1848,11 +1863,12 @@ export class UpdateResourceDto {
 export class CreateRefundDto {
   @IsOptional() @IsString() @MaxLength(128) orderId?: string;
   @IsOptional() @IsString() @MaxLength(128) bookingId?: string;
-  @IsOptional() @IsString() @MaxLength(2000) reason?: string;
+  // بند 10: سبب الاسترداد إلزامي في كل المسارات (طلب عميل/مباشر/رفض).
+  @IsString() @IsNotEmpty() @MaxLength(2000) reason!: string;
   @IsOptional() @IsBoolean() defective?: boolean;
 }
 export class RejectRefundDto {
-  @IsOptional() @IsString() @MaxLength(2000) reason?: string;
+  @IsString() @IsNotEmpty() @MaxLength(2000) reason!: string;
 }
 export class CashProofDto {
   // R35 (refunds D4) — the photo is REQUIRED: an empty proof used to
@@ -4316,6 +4332,8 @@ export class CommerceService {
       senderMismatchDetail: row?.senderMismatchDetail ?? null,
       payeeMismatch: row?.payeeMismatch ?? false,
       payeeMismatchDetail: row?.payeeMismatchDetail ?? null,
+      // بند 11: تحذير ظاهر للمراجع في التفاصيل.
+      receiptPhotoUnfetchable: row?.receiptPhotoUnfetchable ?? false,
     };
   }
 
@@ -8451,6 +8469,33 @@ export class CommerceService {
     await assertOwnerOrGrantedForVendor(this.ds, user, o.vendorId, [
       'orders.delete',
     ]);
+    // بند 4: حذف طلب يمحو مالًا بلا عكس كان يضيّع حق العميل —
+    // محصّل لم يُسترد كاملًا = 409 (استرد/سوِّ أولًا)، ورصيد
+    // محفظة مطبق على غير مدفوع يُعكس ذريًا قبل الحذف (idempotent
+    // كالإلغاء) فلا يضيع.
+    {
+      const collected = orderMoneyCollected(o)
+        ? orderCollectedAmount(o)
+        : 0;
+      if (collected > 0) {
+        const refundRows = await this.refunds.find({
+          where: { orderId: o.id },
+        });
+        const refunded = approvedRefundCapAmount(refundRows);
+        if (round2(collected - refunded) > 0.005) {
+          throw new ConflictException(
+            'ماينفعش تمسح الطلب ده: فيه مبلغ محصّل لسه ما اتستردش للعميل — اعمل الاسترداد أو سوِّيه الأول وبعدين امسح',
+          );
+        }
+      } else if (
+        Number(o.walletCreditApplied ?? 0) > 0 &&
+        !['paid', 'partially_paid', 'refunded'].includes(o.paymentStatus)
+      ) {
+        // مدفوع/مسترد: طلب الاسترداد غطّى قيمة المحفظة أصلًا —
+        // عكسها هنا يضاعف الرصيد.
+        await this.reverseWalletSpend(o);
+      }
+    }
     const orderNumber = o.orderNumber;
     const vendorId = o.vendorId;
     let courierId: string | null = null;
@@ -8607,6 +8652,7 @@ export class CommerceService {
     reason?: string,
     idempotencyKey?: string,
   ) {
+    reason = assertRefundReason(reason);
     if (idempotencyKey) {
       const prior = await this.idem.findOne({
         where: { kind: 'refund', idempotencyKey },
@@ -9192,8 +9238,8 @@ export class CommerceService {
     photoUrl: string | null,
     customerId: string,
     hasValidNumber = false,
-  ): Promise<string | null> {
-    if (!photoUrl) return null;
+  ): Promise<{ hash: string | null; unfetchable: boolean }> {
+    if (!photoUrl) return { hash: null, unfetchable: false };
     const bytes = await fetchReceiptPhotoBytes(photoUrl);
     if (!bytes) {
       let host = 'unparseable-url';
@@ -9229,7 +9275,9 @@ export class CommerceService {
           'صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل',
         );
       }
-      return null;
+      // بند 11: العلم يرجع للمتصل ليُحفظ على الصف ويظهر للمراجع
+      // في القائمة/التفاصيل/الإشعار — لا تدقيق مالك فقط.
+      return { hash: null, unfetchable: true };
     }
     const hash = sha256Hex(bytes);
     const rows = await this.receipts.find({
@@ -9284,7 +9332,41 @@ export class CommerceService {
         });
       }
     }
-    return hash;
+    return { hash, unfetchable: false };
+  }
+
+  /** إعادة إيصال العربون للباقي (منخفضة): نفس الرقم/الصورة على
+   *  نفس الطلب/الحجز في صف حي (معلّق/مؤكد) ممنوع بالخدمة نفسها،
+   *  لا بالفهرس الفريد وحده — لو غاب الفهرس بهجرة فائتة مرّت
+   *  إعادة الإثبات. المرفوض على نفس السجل حر (إعادة إرسال بعد
+   *  رفض)، والمعلّق المطابق يُعالج idempotent قبل الوصول هنا. */
+  private async assertSameRecordReceiptNotReused(
+    kind: 'order' | 'booking',
+    recordId: string,
+    receiptNumber: string | null | undefined,
+    method: PaymentMethod,
+    photoHash: string | null,
+  ): Promise<void> {
+    const rows = await this.receipts.find({
+      where:
+        kind === 'order' ? { kind, orderId: recordId } : { kind, bookingId: recordId },
+    });
+    const norm = normalizeReceiptRef(receiptNumber);
+    const clash = rows.find(
+      (r) =>
+        r.status !== 'rejected' &&
+        ((!!norm &&
+          paymentMethodsCompatible(method, r.method) &&
+          normalizeReceiptRef(r.receiptNumber) === norm) ||
+          (!!photoHash && r.receiptPhotoHash === photoHash)),
+    );
+    if (clash) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message:
+          'الإيصال ده اتستخدم قبل كده في دفعة سابقة على نفس الطلب/الحجز (العربون مثلًا) — كل دفعة ليها إيصالها الخاص، ابعت إيصال الباقي نفسه',
+      });
+    }
   }
 
   // S4b — payee check (warning only, NEVER a rejection): the OCR
@@ -9698,12 +9780,20 @@ export class CommerceService {
     // S4 — the receipt IMAGE must not already prove another live
     // payment (any method). Fail-open: a NULL hash (photo unfetchable)
     // skips the check, never blocks the customer.
-    const receiptPhotoHash = await this.checkReceiptPhotoHashFree(
+    const { hash: receiptPhotoHash, unfetchable: receiptPhotoUnfetchable } =
+      await this.checkReceiptPhotoHashFree(
+        'order',
+        o.id,
+        input.receiptPhotoUrl,
+        user.id,
+        !!input.receiptNumber,
+      );
+    await this.assertSameRecordReceiptNotReused(
       'order',
       o.id,
-      input.receiptPhotoUrl,
-      user.id,
-      !!input.receiptNumber,
+      input.receiptNumber,
+      input.method,
+      receiptPhotoHash,
     );
     // S4b — payee check (warning only): OCR recipient name/number
     // vs the vendor's registered details for this method.
@@ -9740,6 +9830,7 @@ export class CommerceService {
           receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
           receiptPhotoUrl: input.receiptPhotoUrl ?? null,
           receiptPhotoHash,
+          receiptPhotoUnfetchable,
           crossMethodDuplicate,
           payeeMismatch: payee.mismatch,
           payeeMismatchDetail: payee.detail,
@@ -9779,6 +9870,7 @@ export class CommerceService {
           receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
           receiptPhotoUrl: input.receiptPhotoUrl ?? null,
           receiptPhotoHash,
+          receiptPhotoUnfetchable,
           crossMethodDuplicate,
           payeeMismatch: payee.mismatch,
           payeeMismatchDetail: payee.detail,
@@ -9800,6 +9892,9 @@ export class CommerceService {
       // gets the same alert. A missing registered name (legacy row)
       // is a quiet nudge inside the normal notification, never a
       // false warning.
+      const photoAlert = receiptPhotoUnfetchable
+        ? ' — ⚠️ تنبيه: صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد'
+        : '';
       const payeeAlert = payee.mismatch
         ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
         : '';
@@ -9815,7 +9910,7 @@ export class CommerceService {
         v.ownerId,
         'payment',
         'إيصال دفع جديد لطلب',
-        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${senderAlert}${nameNudge}`,
+        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${senderAlert}${photoAlert}${nameNudge}`,
         // F32 (notifs-matrix): the vendor's receipt notice MUST carry
         // amount + reference + method + customer name + phone in `data`
         // too, not just in the body — the bell / pending queue read data.
@@ -9840,6 +9935,7 @@ export class CommerceService {
           senderMismatch: sender.mismatch,
           senderMismatchDetail: sender.senderName,
           crossMethodDuplicate,
+          receiptPhotoUnfetchable,
           actionKind: 'receipt_review',
         },
       );
@@ -9851,7 +9947,7 @@ export class CommerceService {
         'orders.confirm_payment',
         'payment',
         'إيصال دفع جديد لطلب',
-        `إيصال دفع جديد للطلب ${o.orderNumber} من ${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) بقيمة ${input.amount} جنيه من خلال ${this.paymentMethodAr(input.method)}${input.receiptNumber ? ` — إيصال ${input.receiptNumber}` : ''} في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام${payeeAlert}${senderAlert}${crossMethodDuplicate ? ' — ⚠️ تنبيه: الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال قبل ما تأكد' : ''}`,
+        `إيصال دفع جديد للطلب ${o.orderNumber} من ${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) بقيمة ${input.amount} جنيه من خلال ${this.paymentMethodAr(input.method)}${input.receiptNumber ? ` — إيصال ${input.receiptNumber}` : ''} في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام${payeeAlert}${senderAlert}${photoAlert}${crossMethodDuplicate ? ' — ⚠️ تنبيه: الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال قبل ما تأكد' : ''}`,
         {
           orderId: o.id,
           customerId: user.id,
@@ -9871,6 +9967,7 @@ export class CommerceService {
           senderMismatch: sender.mismatch,
           senderMismatchDetail: sender.senderName,
           crossMethodDuplicate,
+          receiptPhotoUnfetchable,
           actionKind: 'receipt_review',
         },
       );
@@ -9878,7 +9975,7 @@ export class CommerceService {
       await this.notifyAdmins(
         'payment',
         'إيصال دفع جديد لطلب',
-        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${sender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${sender.senderName}» مختلف عن اسم حساب العميل` : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${sender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${sender.senderName}» مختلف عن اسم حساب العميل` : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}${photoAlert}`,
         {
           orderId: o.id,
           customerId: user.id,
@@ -9900,6 +9997,7 @@ export class CommerceService {
           senderMismatch: sender.mismatch,
           senderMismatchDetail: sender.senderName,
           crossMethodDuplicate,
+          receiptPhotoUnfetchable,
           actionKind: 'receipt_review',
         },
         [v.ownerId],
@@ -10272,12 +10370,22 @@ export class CommerceService {
           user.id,
         ));
     }
-    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree(
+    const {
+      hash: bkReceiptPhotoHash,
+      unfetchable: bkReceiptPhotoUnfetchable,
+    } = await this.checkReceiptPhotoHashFree(
       'booking',
       bk.id,
       input.receiptPhotoUrl,
       user.id,
       !!input.receiptNumber,
+    );
+    await this.assertSameRecordReceiptNotReused(
+      'booking',
+      bk.id,
+      input.receiptNumber,
+      input.method,
+      bkReceiptPhotoHash,
     );
     const bkPayee = bkVendor
       ? this.checkReceiptPayee(bkVendor, input.method, input)
@@ -10308,6 +10416,7 @@ export class CommerceService {
           receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
           receiptPhotoUrl: input.receiptPhotoUrl ?? null,
           receiptPhotoHash: bkReceiptPhotoHash,
+          receiptPhotoUnfetchable: bkReceiptPhotoUnfetchable,
           crossMethodDuplicate: bkCrossMethodDuplicate,
           payeeMismatch: bkPayee.mismatch,
           payeeMismatchDetail: bkPayee.detail,
@@ -10348,6 +10457,7 @@ export class CommerceService {
           receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
           receiptPhotoUrl: input.receiptPhotoUrl ?? null,
           receiptPhotoHash: bkReceiptPhotoHash,
+          receiptPhotoUnfetchable: bkReceiptPhotoUnfetchable,
           crossMethodDuplicate: bkCrossMethodDuplicate,
           payeeMismatch: bkPayee.mismatch,
           payeeMismatchDetail: bkPayee.detail,
@@ -10362,6 +10472,9 @@ export class CommerceService {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       if (v) {
         // S4b — payee mismatch: warning only (same rule as orders).
+        const bkPhotoAlert = bkReceiptPhotoUnfetchable
+          ? ' — ⚠️ تنبيه: صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد'
+          : '';
         const bkPayeeAlert = bkPayee.mismatch
           ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
           : '';
@@ -10377,7 +10490,7 @@ export class CommerceService {
           v.ownerId,
           'payment',
           'إيصال دفع جديد لحجز',
-          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkSenderAlert}${bkNameNudge}`,
+          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkSenderAlert}${bkPhotoAlert}${bkNameNudge}`,
           // F32 (notifs-matrix): same payload rule as orders — amount +
           // reference + method + customer name + phone in `data` too.
           {
@@ -10401,6 +10514,7 @@ export class CommerceService {
             senderMismatch: bkSender.mismatch,
             senderMismatchDetail: bkSender.senderName,
             crossMethodDuplicate: bkCrossMethodDuplicate,
+            receiptPhotoUnfetchable: bkReceiptPhotoUnfetchable,
             actionKind: 'receipt_review',
           },
         );
@@ -10411,7 +10525,7 @@ export class CommerceService {
           'bookings.confirm_payment',
           'payment',
           'إيصال دفع جديد لحجز',
-          `إيصال دفع جديد للحجز ${bk.bookingNumber} من ${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) بقيمة ${input.amount} جنيه من خلال ${this.paymentMethodAr(input.method)}${input.receiptNumber ? ` — إيصال ${input.receiptNumber}` : ''} في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkSenderAlert}${bkCrossMethodDuplicate ? ' — ⚠️ تنبيه: الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال قبل ما تأكد' : ''}`,
+          `إيصال دفع جديد للحجز ${bk.bookingNumber} من ${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) بقيمة ${input.amount} جنيه من خلال ${this.paymentMethodAr(input.method)}${input.receiptNumber ? ` — إيصال ${input.receiptNumber}` : ''} في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkSenderAlert}${bkPhotoAlert}${bkCrossMethodDuplicate ? ' — ⚠️ تنبيه: الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال قبل ما تأكد' : ''}`,
           {
             bookingId: bk.id,
             customerId: user.id,
@@ -10431,6 +10545,7 @@ export class CommerceService {
             senderMismatch: bkSender.mismatch,
             senderMismatchDetail: bkSender.senderName,
             crossMethodDuplicate: bkCrossMethodDuplicate,
+            receiptPhotoUnfetchable: bkReceiptPhotoUnfetchable,
             actionKind: 'receipt_review',
           },
         );
@@ -10438,7 +10553,7 @@ export class CommerceService {
         await this.notifyAdmins(
           'payment',
           'إيصال دفع جديد لحجز',
-          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkSender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${bkSender.senderName}» مختلف عن اسم حساب العميل` : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkSender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${bkSender.senderName}» مختلف عن اسم حساب العميل` : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}${bkPhotoAlert}`,
           {
             bookingId: bk.id,
             customerId: user.id,
@@ -10460,6 +10575,7 @@ export class CommerceService {
             senderMismatch: bkSender.mismatch,
             senderMismatchDetail: bkSender.senderName,
             crossMethodDuplicate: bkCrossMethodDuplicate,
+            receiptPhotoUnfetchable: bkReceiptPhotoUnfetchable,
             actionKind: 'receipt_review',
           },
           [v.ownerId],
@@ -11694,6 +11810,7 @@ export class CommerceService {
         // alone; senderMismatchDetail is the OCR-read sender name).
         senderMismatch: r.senderMismatch ?? false,
         senderMismatchDetail: r.senderMismatchDetail ?? null,
+        receiptPhotoUnfetchable: r.receiptPhotoUnfetchable ?? false,
         // S4b — 1-hour vendor reply deadline (Ahmed: «ساعة مش ٢٤»):
         // the deadline is submittedAt + 1h; `receiptEscalated` is
         // true once the hour passed with the receipt still pending
@@ -14220,15 +14337,62 @@ export class CommerceService {
     }
     const vendorNameOf = (vendorId: string, fallback?: string | null) =>
       snapName.get(vendorId) ?? vById.get(vendorId)?.nameAr ?? fallback ?? null;
+    // منخفضة: إجمالي «قابل للصرف» لا يجمع المعلق/المتنازع/المحجوز
+    // — القابل فعلًا (applyWalletCreditTx) معتمد غير محجوز فقط.
+    // المتبقي لكل طلب من دفتره؛ حالته تقرر قابل/محجوز، والمعلّق
+    // قبل الاعتماد لا يدخل الرصيد أصلًا ويظهر منفصلًا.
+    const allRequestsForWallet = await this.refunds.find({
+      where: { userId: user.id },
+    });
+    const statusByRequest = new Map(
+      allRequestsForWallet.map((r) => [r.id, r]),
+    );
+    const remainingByRequestP = new Map<string, bigint>();
+    for (const e of entries) {
+      if (!e.refundRequestId) continue;
+      remainingByRequestP.set(
+        e.refundRequestId,
+        (remainingByRequestP.get(e.refundRequestId) ?? 0n) +
+          toPiasters(e.amount),
+      );
+    }
+    // القابل حرفيًا ما يصرفه applyWalletCreditTx: متبقي طلبات
+    // approved غير محجوزة فقط — كل ما عداه (متنازع/كاش معلّق/
+    // محجوز/يتيم) محجوز في العرض، لا قابل.
+    const spendableByVendor = new Map<string, number>();
+    for (const [rid, piastres] of remainingByRequestP) {
+      if (piastres <= 0n) continue;
+      const r = statusByRequest.get(rid);
+      if (r && r.status === 'approved' && !r.cashHold)
+        spendableByVendor.set(
+          r.vendorId,
+          round2(
+            (spendableByVendor.get(r.vendorId) ?? 0) +
+              fromPiasters(piastres),
+          ),
+        );
+    }
     const perVendor = [...byVendor.entries()]
       .filter(([, b]) => b > 0)
-      .map(([vendorId, balance]) => ({
-        vendorId,
-        vendorName: vendorNameOf(vendorId),
-        balance,
-      }))
+      .map(([vendorId, balance]) => {
+        const spendableBalance = Math.min(
+          balance,
+          round2(spendableByVendor.get(vendorId) ?? 0),
+        );
+        return {
+          vendorId,
+          vendorName: vendorNameOf(vendorId),
+          balance,
+          heldBalance: round2(balance - spendableBalance),
+          spendableBalance,
+        };
+      })
       .sort((a, b) => b.balance - a.balance);
     const totalBalance = round2(perVendor.reduce((s, p) => s + p.balance, 0));
+    const heldBalance = round2(
+      perVendor.reduce((s, p) => s + p.heldBalance, 0),
+    );
+    const spendableBalance = round2(totalBalance - heldBalance);
     const pendingRequests = await this.refunds.find({
       where: [
         { userId: user.id, status: 'pending' },
@@ -14271,6 +14435,13 @@ export class CommerceService {
     return {
       userId: user.id,
       totalBalance,
+      spendableBalance,
+      heldBalance,
+      pendingRequestsTotal: round2(
+        pendingRequests
+          .filter((r) => r.status === 'pending')
+          .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
+      ),
       perVendor,
       entries: entries.map((e) => ({
         ...e,
@@ -14456,6 +14627,7 @@ export class CommerceService {
    *  needs defective=true (replacement, no money).
    *  Duplicate live requests are a 409. */
   async requestRefund(user: AuthedUser, dto: CreateRefundDto) {
+    dto.reason = assertRefundReason(dto.reason, 'طلب الاسترداد');
     if (!dto.orderId && !dto.bookingId) {
       throw new BadRequestException(
         'حدد الطلب أو الحجز اللي عاوز تسترد فلوسه الأول.',
@@ -14768,19 +14940,28 @@ export class CommerceService {
           r.kind === 'order' && parentId
             ? await qr.manager.findOne(Order, { where: { id: parentId } })
             : null;
+        const parentBooking =
+          r.kind === 'booking' && parentId
+            ? await qr.manager.findOne(Booking, { where: { id: parentId } })
+            : null;
+        // سقف الحجز بالمدفوع المؤكد لا لقطة الإجمالي، وصفر مؤكد
+        // سقف صفر يُفرض (كان يُتخطى عند cap=0 فيمر أي مبلغ).
+        const capKnown = !!(parentOrder || parentBooking);
         const cap = parentOrder
           ? orderCollectedAmount(parentOrder)
-          : Math.max(
-              0,
-              ...siblings.map((x) => Number(x.originalTotal ?? 0)),
-              Number(r.originalTotal ?? 0),
-            );
+          : parentBooking
+            ? bookingConfirmedPaidAmount(parentBooking)
+            : Math.max(
+                0,
+                ...siblings.map((x) => Number(x.originalTotal ?? 0)),
+                Number(r.originalTotal ?? 0),
+              );
         const approvedOthers = approvedRefundCapAmount(
           siblings.filter((x) => x.id !== r.id),
         );
         const capAmount = r.partialOfferId ? 0 : Number(r.amount);
         if (
-          cap > 0 &&
+          (capKnown || cap > 0) &&
           round2(approvedOthers + capAmount) > round2(cap) + 0.005
         ) {
           throw new BadRequestException(
@@ -14873,6 +15054,7 @@ export class CommerceService {
   /** Admin rejects a pending refund request (with a reason the
    *  customer sees). */
   async rejectRefund(id: string, admin: AuthedUser, reason?: string) {
+    reason = assertRefundReason(reason, 'رفض الاسترداد');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id))
       throw new NotFoundException('طلب الاسترداد غير موجود');
@@ -25085,6 +25267,7 @@ export class CommerceService {
     reason?: string,
     idempotencyKey?: string,
   ) {
+    reason = assertRefundReason(reason);
     if (idempotencyKey) {
       const prior = await this.idem.findOne({
         where: { kind: 'refund', idempotencyKey },
@@ -25424,6 +25607,22 @@ export class CommerceService {
       'bookings.delete',
       b.resourceId,
     );
+    // بند 4 (توأم الطلب): حجز بمال مؤكد لم يُسترد كاملًا لا يُحذف —
+    // الحذف كان يمحو حق العميل وإثباته بلا استرداد.
+    {
+      const confirmed = bookingConfirmedPaidAmount(b);
+      if (confirmed > 0) {
+        const refundRows = await this.refunds.find({
+          where: { bookingId: b.id },
+        });
+        const refunded = approvedRefundCapAmount(refundRows);
+        if (round2(confirmed - refunded) > 0.005) {
+          throw new ConflictException(
+            'ماينفعش تمسح الحجز ده: فيه مبلغ مدفوع مؤكد لسه ما اتستردش للعميل — اعمل الاسترداد أو سوِّيه الأول وبعدين امسح',
+          );
+        }
+      }
+    }
     await this.bookings.remove(b);
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).

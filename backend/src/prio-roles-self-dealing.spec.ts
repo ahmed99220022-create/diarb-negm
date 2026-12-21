@@ -312,20 +312,20 @@ describe('self-dealing: direct refund (money review 2026-12-21)', () => {
   }
   it('delegated refunds.execute holder cannot refund his OWN order', async () => {
     const { s, tx } = svc(ME, OTHER);
-    await expect(s.refundOrder(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    await expect(s.refundOrder(V, me, undefined, 'سبب اختبار')).rejects.toThrow(/ماينفعش تقرّر/);
     expect(tx).not.toHaveBeenCalled();
   });
   it('... nor an order owed by his OWN activity', async () => {
     const { s, tx } = svc(OTHER, ME);
-    await expect(s.refundOrder(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    await expect(s.refundOrder(V, me, undefined, 'سبب اختبار')).rejects.toThrow(/ماينفعش تقرّر/);
     expect(tx).not.toHaveBeenCalled();
   });
   it('... nor his OWN booking / own-activity booking', async () => {
     const a = svc(ME, OTHER);
-    await expect(a.s.refundBooking(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    await expect(a.s.refundBooking(V, me, undefined, 'سبب اختبار')).rejects.toThrow(/ماينفعش تقرّر/);
     expect(a.tx).not.toHaveBeenCalled();
     const b = svc(OTHER, ME);
-    await expect(b.s.refundBooking(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    await expect(b.s.refundBooking(V, me, undefined, 'سبب اختبار')).rejects.toThrow(/ماينفعش تقرّر/);
     expect(b.tx).not.toHaveBeenCalled();
   });
 });

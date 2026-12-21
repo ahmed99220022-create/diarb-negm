@@ -867,6 +867,37 @@ export function stripPaymentDetailNames(
   return out;
 }
 
+/** إصلاح مال متوسط 2026-12-21 (بند 5): أرقام طرق الدفع المعطّلة
+ *  لا تصل العميل الحي أبدًا — كانت enrichVendor تحذف الأسماء فقط
+ *  وتُبقي أرقام المعطّلة فيحوّل العميل لحساب عطّله التاجر، بينما
+ *  مسار getVendorPaymentMethods كان مصلحًا وحده. دالة واحدة
+ *  للمسارين: تُبقي فقط أرقام الطرق المفعّلة صراحة (enabled=null
+ *  وضع قديم مشتق: الكل مفعّل ضمنًا فلا حذف). المالك/التاجر نفسه
+ *  (namesVisible) يرى الكل للتحرير — الحذف لقراءة العميل فقط. */
+export function filterPaymentDetailsToEnabled(
+  visible: PaymentDetails,
+  enabled: readonly string[] | null | undefined,
+): PaymentDetails {
+  if (!enabled) return visible;
+  const en = new Set(enabled);
+  const wallets: NonNullable<PaymentDetails['wallets']> = {};
+  if (en.has('vodafone_cash') && visible.wallets?.vodafone)
+    wallets.vodafone = visible.wallets.vodafone;
+  if (en.has('etisalat_cash') && visible.wallets?.etisalat)
+    wallets.etisalat = visible.wallets.etisalat;
+  if (en.has('orange_cash') && visible.wallets?.orange)
+    wallets.orange = visible.wallets.orange;
+  const out: PaymentDetails = {};
+  if (Object.keys(wallets).length) out.wallets = wallets;
+  if (en.has('instapay') && visible.instapay) out.instapay = visible.instapay;
+  if (en.has('bank_transfer')) {
+    if (visible.bankAccount) out.bankAccount = visible.bankAccount;
+    if (visible.bankName) out.bankName = visible.bankName;
+    if (visible.bankAccountName) out.bankAccountName = visible.bankAccountName;
+  }
+  return out;
+}
+
 /** D1 — the vendor object carries the APPROVED subscription amount as the
  *  single source of truth: subscriptionAmount = the latest subscription's
  *  plan priceMonthly (what the owner approved, e.g. 500 EGP/mo), plus
@@ -958,7 +989,11 @@ async function enrichVendor(
   // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
   if (full) baseRec.phoneVisible = true;
   if (full && !namesVisible && baseRec.paymentDetails) {
-    baseRec.paymentDetails = stripPaymentDetailNames(baseRec.paymentDetails);
+    // بند 5: أسماء خاصة محذوفة + أرقام الطرق المعطّلة محذوفة معًا.
+    baseRec.paymentDetails = filterPaymentDetailsToEnabled(
+      stripPaymentDetailNames(baseRec.paymentDetails),
+      v.enabledPaymentMethods,
+    );
   }
   // Final-merge follow-up — wrongfulRejectStrikes is an internal trust
   // signal (S4b symmetric flagging): like the registered names above,
@@ -3379,29 +3414,14 @@ export class CatalogService {
     // fields from his copy of the details.
     const namesVisible = await this.seesVendorPrivate(v, requester, fullIds);
     let visible: PaymentDetails = namesVisible ? d : stripPaymentDetailNames(d);
-    if (!namesVisible && v.enabledPaymentMethods) {
-      // Finance audit #9: disabled methods' stored numbers never
-      // leave in the raw paymentDetails object either.
-      const en = new Set(v.enabledPaymentMethods);
-      visible = {
-        ...(en.has('bank_transfer')
-          ? {
-              bankAccount: visible.bankAccount,
-              bankName: visible.bankName,
-              bankAccountName: visible.bankAccountName,
-            }
-          : {}),
-        ...(en.has('instapay') ? { instapay: visible.instapay } : {}),
-        wallets: {
-          ...(en.has('vodafone_cash')
-            ? { vodafone: visible.wallets?.vodafone }
-            : {}),
-          ...(en.has('etisalat_cash')
-            ? { etisalat: visible.wallets?.etisalat }
-            : {}),
-          ...(en.has('orange_cash') ? { orange: visible.wallets?.orange } : {}),
-        },
-      };
+    if (!namesVisible) {
+      // Finance audit #9 + بند 5: disabled methods' stored numbers
+      // never leave in the raw paymentDetails object either — نفس
+      // دالة enrichVendor الموحدة.
+      visible = filterPaymentDetailsToEnabled(
+        visible,
+        v.enabledPaymentMethods,
+      );
     }
     return {
       vendorId: v.id,

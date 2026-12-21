@@ -5116,10 +5116,25 @@ export class AdminService {
     const commissionPctSql = `CASE WHEN v.id IS NULL THEN $7 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END`;
     // تدقيق 2026-12-10: لقطة الطلب/الحجز تغلب النسبة الحالية (نفس
     // finance/report) — تغيير النسبة لا يسري بأثر رجعي.
-    const orderPctSql = `CASE WHEN o."commissionRateSnapshot" IS NOT NULL THEN o."commissionRateSnapshot" ELSE (${commissionPctSql}) END`;
-    const bookingPctSql = `CASE WHEN b."commissionRateSnapshot" IS NOT NULL THEN b."commissionRateSnapshot" ELSE (CASE WHEN v.id IS NULL THEN 0 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END) END`;
-    const orderAccruesSql = `CASE WHEN o."commissionAccruesSnapshot" IS NOT NULL THEN o."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
-    const bookingAccruesSql = `CASE WHEN b."commissionAccruesSnapshot" IS NOT NULL THEN b."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
+    // بند 7 (2026-12-21): سجل الشروط التاريخي كالمستحقات حرفيًا
+    // (transactionCommissionTerms): تجربة مسجلة وقت المعاملة
+    // تصفّر حتى مع لقطة قديمة، وبلا لقطة شروط وقت المعاملة لا
+    // الحالية، ولقطة جزئية (نسبة بلا علم) استحقاقها من وقتها.
+    // th = صف السجل الساري لحظة الإنشاء (vendorTermsRowAtDate:
+    // المغطي الأحدث، أو الأقدم قبل أول سجل، أو لا صف بعد نهاية
+    // آخر صف منتهٍ فالحالية تحكم).
+    const termsJoinSql = (vendorExpr: string, atExpr: string) =>
+      `LEFT JOIN LATERAL (SELECT h.kind, h."revenueModel", h."commissionPercent" FROM vendor_terms_history h WHERE h."vendorId" = ${vendorExpr} AND ((h."validFrom" <= ${atExpr} AND (h."validTo" IS NULL OR h."validTo" > ${atExpr})) OR NOT EXISTS (SELECT 1 FROM vendor_terms_history e WHERE e."vendorId" = ${vendorExpr} AND e."validTo" IS NOT NULL AND e."validTo" <= ${atExpr})) ORDER BY (h."validFrom" <= ${atExpr} AND (h."validTo" IS NULL OR h."validTo" > ${atExpr})) DESC, CASE WHEN h."validFrom" <= ${atExpr} AND (h."validTo" IS NULL OR h."validTo" > ${atExpr}) THEN h."validFrom" END DESC, h."validFrom" ASC LIMIT 1) th ON TRUE`;
+    const orderTermsJoinSql = termsJoinSql('o."vendorId"', 'o."createdAt"');
+    const bookingTermsJoinSql = termsJoinSql(
+      'COALESCE(b."vendorId", r."vendorId")',
+      'b."createdAt"',
+    );
+    const histAccruesSql = `(th.kind IS NOT NULL AND th.kind <> 'trial' AND th."revenueModel" IN ('commission', 'both'))`;
+    const orderPctSql = `CASE WHEN th.kind = 'trial' THEN 0 WHEN o."commissionAccruesSnapshot" IS NOT NULL THEN COALESCE(o."commissionRateSnapshot", 0) WHEN o."commissionRateSnapshot" IS NOT NULL THEN o."commissionRateSnapshot" WHEN th.kind IS NOT NULL THEN (CASE WHEN ${histAccruesSql} THEN COALESCE(th."commissionPercent", 0) ELSE 0 END) ELSE (${commissionPctSql}) END`;
+    const bookingPctSql = `CASE WHEN th.kind = 'trial' THEN 0 WHEN b."commissionAccruesSnapshot" IS NOT NULL THEN COALESCE(b."commissionRateSnapshot", 0) WHEN b."commissionRateSnapshot" IS NOT NULL THEN b."commissionRateSnapshot" WHEN th.kind IS NOT NULL THEN (CASE WHEN ${histAccruesSql} THEN COALESCE(th."commissionPercent", 0) ELSE 0 END) ELSE (CASE WHEN v.id IS NULL THEN 0 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END) END`;
+    const orderAccruesSql = `CASE WHEN th.kind = 'trial' THEN FALSE WHEN o."commissionAccruesSnapshot" IS NOT NULL THEN o."commissionAccruesSnapshot" WHEN th.kind IS NOT NULL THEN ${histAccruesSql} ELSE v."revenueModel" IN ('commission', 'both') END`;
+    const bookingAccruesSql = `CASE WHEN th.kind = 'trial' THEN FALSE WHEN b."commissionAccruesSnapshot" IS NOT NULL THEN b."commissionAccruesSnapshot" WHEN th.kind IS NOT NULL THEN ${histAccruesSql} ELSE v."revenueModel" IN ('commission', 'both') END`;
     // audit-decisions-6 — المحصّل من الطلب (أساس العمولة): المدفوع
     // بإجماليه، وCOD عند التسليم بإجماليه، وغيره صفر — طلب بانتظار
     // الدفع أو بإيصال لسه ما اتأكدش لا عمولة عليه. المسترد صفر
@@ -5336,6 +5351,7 @@ export class AdminService {
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
          LEFT JOIN categories oc ON oc.id::text = v."categoryId"
+         ${orderTermsJoinSql}
          ${refundJoinSql('"orderId" = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdVend}
@@ -5370,6 +5386,7 @@ export class AdminService {
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+         ${bookingTermsJoinSql}
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
