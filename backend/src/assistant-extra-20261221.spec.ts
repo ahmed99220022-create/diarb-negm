@@ -69,7 +69,9 @@ describe('assistant extra 2026-12-21', () => {
     expect(catalog).toContain("{ id: row.id, state: 'preview' }");
     expect(html).toContain('x.productId === prod : !x.productId');
     expect(html).toContain('aiImgCtxOk');
-    expect(html).toContain('window.confirm');
+    // ADV5-UI P1-1: native confirm replaced by in-app dnConfirm
+    expect(html).not.toContain('window.confirm(');
+    expect(html).toContain('await dnConfirm(dnPickContent(');
     expect(catalog).toContain("v.status !== 'approved'");
   });
 

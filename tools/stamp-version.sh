@@ -123,7 +123,13 @@ cp "$MAIN/frontend/offline.html" "$PAGES/offline.html"
 # older tabs then show a non-dismissible update prompt and block
 # mutations until reload. Unset = soft re-notifying prompt only.
 if [ -n "${DN_MIN_BUILD:-}" ]; then
-  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s"\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" > "$PAGES/version.json"
+  # ADV5-UI P2-1: minBuild must be this build or an ancestor of it —
+  # a future/foreign minBuild would force-loop every client (reload
+  # lands on $SHA, never on the misconfigured floor). Refuse publish.
+  if [ "$DN_MIN_BUILD" != "$SHA" ]; then
+    git -C "$MAIN" merge-base --is-ancestor "$DN_MIN_BUILD" HEAD 2>/dev/null || { echo "DN_MIN_BUILD=$DN_MIN_BUILD is not an ancestor of HEAD ($SHA) — refusing to publish a force-loop floor" >&2; exit 1; }
+  fi
+  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s",\n  "allowedBuilds": ["%s", "%s"]\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" "$DN_MIN_BUILD" "$SHA" > "$PAGES/version.json"
 else
   printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
 fi
@@ -164,7 +170,7 @@ FULL_SHA="$(git -C "$MAIN" rev-parse HEAD)"
 {
   printf '{\n  "sourceCommit": "%s",\n  "build": "%s",\n  "builtAt": "%s",\n  "files": {\n' "$FULL_SHA" "$SHA" "$BUILT_AT"
   first=1
-  for f in index.html 404.html privacy.html sw.js manifest.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
+  for f in index.html 404.html privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
     [ -f "$PAGES/$f" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0

@@ -35,11 +35,15 @@
   Cache-Control: no-cache
 /privacy.html
   Cache-Control: no-cache
+/offline.html
+  Cache-Control: no-cache
 /version.json
   Cache-Control: no-store
 /sw.js
   Cache-Control: no-cache
 /manifest.webmanifest
+  Cache-Control: public, max-age=3600, stale-while-revalidate=3600
+/manifest-en.webmanifest
   Cache-Control: public, max-age=3600, stale-while-revalidate=3600
 /*.png
   Cache-Control: public, max-age=86400, stale-while-revalidate=86400
