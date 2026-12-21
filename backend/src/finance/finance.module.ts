@@ -98,6 +98,7 @@ import {
   VendorTermsHistory,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
@@ -1266,6 +1267,7 @@ export class FinanceService {
             paymentModeSnapshot: o.paymentModeSnapshot ?? null,
             amountDueNow: o.amountDueNow ?? null,
             balanceDue: o.balanceDue ?? null,
+            balancePaidAt: o.balancePaidAt ?? null,
           }),
         }));
       const bookingRows = bookings
@@ -1663,6 +1665,7 @@ export class FinanceService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
+          balancePaidAt: o.balancePaidAt ?? null,
           commissionRate: 0,
           commissionAccrues: false,
         });
@@ -1948,6 +1951,7 @@ export class FinanceService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
+          balancePaidAt: o.balancePaidAt ?? null,
           commissionRate: rate,
           commissionAccrues: accrues,
         });
@@ -2214,28 +2218,25 @@ export class FinanceService {
           // period kept the commission. A cancelled order whose
           // money was collected (paid/partially_paid/refunded)
           // reverses too, capped at what was collected.
-          const collectedForReversal =
-            o.paymentStatus === 'paid' ||
-            o.paymentStatus === 'partially_paid' ||
-            o.paymentStatus === 'refunded'
-              ? Math.max(
-                  0,
-                  Math.min(
-                    entry.amount,
-                    entry.originalTotal ?? Number(o.total),
-                  ),
-                )
-              : 0;
+          // Money-adversarial-3 P2-5: reversal base is what was
+          // ACTUALLY collected (deposit only for an unpaid
+          // split_online balance), and COD commission only ever
+          // accrued on delivery — reversing it on a cancelled
+          // COD order invented negative commission.
+          const collectedForReversal = Math.min(
+            entry.amount,
+            orderCollectedAmount(o),
+          );
           const reversal =
-            (isSoldOrderStatus(o.status) || collectedForReversal > 0) &&
+            collectedForReversal > 0 &&
             accrues &&
             (!cod
-              ? isDirectPaymentMethod(o.paymentMethod)
-              : o.status === 'delivered' || collectedForReversal > 0)
-              ? -commissionOf(
-                  Math.min(entry.amount, collectedForReversal || entry.amount),
-                  rate,
-                )
+              ? isDirectPaymentMethod(o.paymentMethod) &&
+                (isSoldOrderStatus(o.status) ||
+                  o.paymentStatus === 'refunded' ||
+                  o.status === 'cancelled')
+              : o.status === 'delivered')
+              ? -commissionOf(collectedForReversal, rate)
               : 0;
           const cu = missUserById.get(o.userId);
           lines.push({
@@ -2337,22 +2338,24 @@ export class FinanceService {
           const cod = isCodPaymentMethod(b.paymentMethod);
           // Same cancelled-after-refund reversal as orders above,
           // capped at the confirmed paid amount.
-          const bookingCollected =
+          const bookingCollected = Math.min(
+            entry.amount,
             Number(b.paidAmount ?? 0) > 0
               ? Number(b.paidAmount)
               : b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
                 ? Number(b.totalPrice)
-                : 0;
+                : 0,
+          );
           const reversal =
-            (isSoldBookingStatus(b.status) || bookingCollected > 0) &&
+            bookingCollected > 0 &&
             bAccrues &&
             (!cod
-              ? isDirectPaymentMethod(b.paymentMethod)
-              : b.status === 'completed' || bookingCollected > 0)
-              ? -commissionOf(
-                  Math.min(entry.amount, bookingCollected || entry.amount),
-                  bRate,
-                )
+              ? isDirectPaymentMethod(b.paymentMethod) &&
+                (isSoldBookingStatus(b.status) ||
+                  b.paymentStatus === 'refunded' ||
+                  b.status === 'cancelled')
+              : b.status === 'completed')
+              ? -commissionOf(bookingCollected, bRate)
               : 0;
           const cu = missUserById.get(b.userId);
           lines.push({
@@ -6403,6 +6406,8 @@ export class FinanceService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           balanceMethod: o.balanceMethod ?? null,
           balanceDue: Number(o.balanceDue ?? 0),
+          balancePaidMethod: o.balancePaidMethod ?? null,
+          courierCashSettledAt: o.courierCashSettledAt ?? null,
           delivery: {
             courierId: d.courierId,
             deliveredAt: d.deliveredAt ?? null,
@@ -6595,6 +6600,7 @@ export class FinanceService {
                     paymentModeSnapshot: o.paymentModeSnapshot ?? null,
                     amountDueNow: o.amountDueNow ?? null,
                     balanceDue: o.balanceDue ?? null,
+                    balancePaidAt: o.balancePaidAt ?? null,
                   }),
                 })),
               ...soldBookingRows

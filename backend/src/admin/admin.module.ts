@@ -5458,7 +5458,7 @@ export class AdminService {
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrd}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o."amountDueNow"), 0)::float AS revenue
+           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(GREATEST(0, o."amountDueNow" - COALESCE(o."walletCreditApplied", 0))), 0)::float AS revenue
            FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
              AND o."paymentStatus" IN ('paid', 'partially_paid')
@@ -5473,7 +5473,8 @@ export class AdminService {
            SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(o."balanceDue"), 0)::float AS revenue
            FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
-             AND (o.status = 'delivered' OR o."balancePaidAt" IS NOT NULL)
+             AND o."paymentStatus" IN ('paid', 'partially_paid')
+             AND ((o."paymentModeSnapshot" = 'split_cash' AND o.status = 'delivered') OR o."balancePaidAt" IS NOT NULL)
              AND o.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(o."balanceDue", 0) > 0
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)

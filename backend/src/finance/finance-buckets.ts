@@ -148,6 +148,10 @@ export interface OrderMoneyInput {
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
   balanceDue?: number | string | null;
+  /** Money-adversarial-3 P1-5: split_online balance actually
+   *  collected online (timestamp of the balance receipt/card
+   *  settle). Delivered alone does not collect it. */
+  balancePaidAt?: Date | string | null;
 }
 
 export interface LineMoney {
@@ -212,7 +216,10 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const supplied = sold ? subtotal : 0;
   const splitBalance =
     split &&
-    o.status !== 'delivered' &&
+    (o.status !== 'delivered' ||
+      (o.paymentModeSnapshot === 'split_online' &&
+        !o.balancePaidAt &&
+        o.paymentStatus !== 'paid')) &&
     (o.paymentStatus === 'paid' ||
       o.paymentStatus === 'partially_paid' ||
       o.paymentStatus === 'refunded')
@@ -238,7 +245,9 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
     ? Math.min(paid, Math.max(0, round2(Number(o.amountDueNow ?? 0))))
     : 0;
   const paidOnline = split
-    ? o.status === 'delivered' && o.paymentModeSnapshot === 'split_online'
+    ? o.status === 'delivered' &&
+      o.paymentModeSnapshot === 'split_online' &&
+      (!!o.balancePaidAt || o.paymentStatus === 'paid')
       ? paid
       : splitDeposit
     : paid > 0 && !cod

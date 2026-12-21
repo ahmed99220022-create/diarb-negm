@@ -70,7 +70,10 @@ import {
   Booking,
   RefundRequest,
   CardGatewayCheckoutSession,
+  CardGatewayRefund,
+  CardGatewayDispute,
 } from '../entities';
+import { lockRefundParent } from '../money-locks';
 import { orderMoney, bookingMoney } from '../finance/finance-buckets';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
@@ -363,11 +366,41 @@ export class SettlementsService {
     periodEnd: string | null,
     excludeSettlementId?: string,
   ): Promise<SettlementCalc> {
+    // Money-adversarial-3 P2-1: the cutoff is the PAYMENT day
+    // (paidAt), not creation — an order created 31 Jan and paid
+    // by card 2 Feb is February money. Sources stay cumulative
+    // to periodEnd (prior/reserved deductions make each payout
+    // incremental); periodStart bounds only the informational
+    // sales/refundsAmt window.
     const within = (at: Date | string | null | undefined) => {
       if (!periodEnd) return true;
       const d = cairoDay(at);
       return !d || d <= periodEnd;
     };
+    const inWindow = (at: Date | string | null | undefined) => {
+      const d = cairoDay(at);
+      if (!d) return true;
+      if (periodStart && d < periodStart) return false;
+      if (periodEnd && d > periodEnd) return false;
+      return true;
+    };
+    const orders = await tx
+      .getRepository(Order)
+      .find({ where: { vendorId: vendor.id } });
+    const bookings = await tx
+      .getRepository(Booking)
+      .find({ where: { vendorId: vendor.id } });
+    // Money-adversarial-3 P0-2/P0-3: shared refund-parent locks
+    // (sorted, inside this tx after the vendor settlement lock)
+    // so a card-refund create / wallet approve / cancel racing
+    // this compute either commits first (and is seen below) or
+    // waits and re-reads after payout. Lock order is global:
+    // settlement -> refund-parent -> card-refund.
+    const parentKeys = [
+      ...orders.map((o) => ['order', o.id] as const),
+      ...bookings.map((b) => ['booking', b.id] as const),
+    ].sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`));
+    for (const [kind, id] of parentKeys) await lockRefundParent(tx, kind, id);
     const refundRows = await tx
       .getRepository(RefundRequest)
       .find({ where: { vendorId: vendor.id } });
@@ -393,47 +426,41 @@ export class SettlementsService {
     }
     const lines: CalcLine[] = [];
     let sales = 0;
-    // Calc v2: only card_gateway money is platform-held. Everything
-    // else was collected by the vendor himself and must never be
-    // paid out again here.
     const heldByKey = new Map<string, number>();
     // Settled card sessions are the ground truth of platform-held
-    // money per source (see platformHeldAmount). Legacy card rows
-    // with no session fall back to the paidOnline cap.
+    // money per source — WHATEVER the order's original payment
+    // method (Money-adversarial-3 P1-3: an InstaPay deposit +
+    // card balance used to strand the card balance forever
+    // because held was gated on paymentMethod='card_gateway').
+    // Legacy card rows with no session fall back to the
+    // paidOnline cap under the card_gateway method gate.
     const settledCardByKey = new Map<string, number>();
-    const orders = await tx
-      .getRepository(Order)
-      .find({ where: { vendorId: vendor.id } });
-    const bookings = await tx
-      .getRepository(Booking)
-      .find({ where: { vendorId: vendor.id } });
+    const sessionKeyById = new Map<string, string>();
+    let cardSessions: CardGatewayCheckoutSession[] = [];
     try {
       const refIds = [...orders.map((o) => o.id), ...bookings.map((b) => b.id)];
-      const cardSessions = refIds.length
+      cardSessions = refIds.length
         ? await tx.getRepository(CardGatewayCheckoutSession).find({
-            where: {
-              settlementStatus: 'settled',
-              referenceId: In(refIds),
-            },
+            where: { referenceId: In(refIds) },
           })
         : [];
       for (const cs of cardSessions) {
         if (cs.purpose !== 'order' && cs.purpose !== 'booking') continue;
         const k = `${cs.purpose === 'order' ? 'o' : 'b'}:${cs.referenceId}`;
-        settledCardByKey.set(
-          k,
-          (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
-        );
+        sessionKeyById.set(cs.id, k);
+        if (cs.settlementStatus === 'settled')
+          settledCardByKey.set(
+            k,
+            (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
+          );
       }
     } catch {
       /* table absent in a legacy fake — paidOnline cap still applies */
+      cardSessions = [];
     }
     for (const o of orders) {
-      if (!within(o.createdAt)) continue;
+      if (!within(o.paidAt ?? o.createdAt)) continue;
       const refundEntry = refundByKey.get(`o:${o.id}`);
-      // commissionRate/Accrues are 0/false here on purpose: paid is
-      // what this line needs; commission owed comes once, canonically,
-      // from PeopleService below — never per-line a second time.
       const m = orderMoney({
         status: o.status,
         paymentMethod: o.paymentMethod ?? null,
@@ -446,20 +473,27 @@ export class SettlementsService {
         paymentModeSnapshot: o.paymentModeSnapshot ?? null,
         amountDueNow: o.amountDueNow ?? null,
         balanceDue: o.balanceDue ?? null,
+        balancePaidAt: o.balancePaidAt ?? null,
         commissionRate: 0,
         commissionAccrues: false,
       });
       if (m.paid > 0) {
-        sales = round2(sales + m.paid);
-        // Cancelled order: platform-held card money belongs back
-        // to the customer, never out to the vendor (the card
-        // refund path returns it; a payout here would strand it).
-        if (o.paymentMethod === 'card_gateway' && o.status !== 'cancelled') {
+        if (inWindow(o.paidAt ?? o.createdAt)) sales = round2(sales + m.paid);
+        // Money-adversarial-3 P1-3 (earned gate): platform-held
+        // money is payable only once the order is DELIVERED —
+        // paying a paid-but-undelivered order, then cancelling +
+        // card-refunding it, paid the same money twice with no
+        // clawback. Cancelled money belongs back to the customer.
+        const settledMinor = settledCardByKey.get(`o:${o.id}`);
+        if (
+          o.status === 'delivered' &&
+          (settledMinor != null || o.paymentMethod === 'card_gateway')
+        ) {
           const held = platformHeldAmount({
             paid: m.paid,
             paidOnline: m.paidOnline,
             walletCreditApplied: Number(o.walletCreditApplied ?? 0),
-            settledCardMinor: settledCardByKey.get(`o:${o.id}`) ?? null,
+            settledCardMinor: settledMinor ?? null,
           });
           if (held > 0) {
             heldByKey.set(`o:${o.id}`, held);
@@ -474,7 +508,7 @@ export class SettlementsService {
       }
     }
     for (const b of bookings) {
-      if (!within(b.createdAt)) continue;
+      if (!within(b.paidAt ?? b.createdAt)) continue;
       const m = bookingMoney({
         status: b.status,
         paymentStatus: b.paymentStatus,
@@ -489,18 +523,17 @@ export class SettlementsService {
         commissionAccrues: false,
       });
       if (m.paid > 0) {
-        sales = round2(sales + m.paid);
-        // Card booking: the tracked online portion is what the
-        // gateway settled to the platform; cash balance is the
-        // vendor's own collection.
+        if (inWindow(b.paidAt ?? b.createdAt)) sales = round2(sales + m.paid);
+        // Earned gate (bookings): completed only — a future
+        // booking's card deposit stays held until it happens.
+        const settledMinor = settledCardByKey.get(`b:${b.id}`);
         const held =
-          b.paymentMethod === 'card_gateway' &&
-          b.status !== 'cancelled' &&
-          b.status !== 'no_show'
+          b.status === 'completed' &&
+          (settledMinor != null || b.paymentMethod === 'card_gateway')
             ? platformHeldAmount({
                 paid: m.paid,
                 paidOnline: m.paidOnline,
-                settledCardMinor: settledCardByKey.get(`b:${b.id}`) ?? null,
+                settledCardMinor: settledMinor ?? null,
               })
             : 0;
         if (held > 0) {
@@ -514,39 +547,68 @@ export class SettlementsService {
         }
       }
     }
+    // Money-adversarial-3 P0-2: ONE aggregated deduction per
+    // source covering (a) card refunds the platform already paid
+    // (settled_customer) WHENEVER they settled — a refund after
+    // periodEnd still reduces this payout and changes the
+    // mark-paid fingerprint; (b) in-flight card refunds
+    // (requested/pending — requested reserves forever, P1-2);
+    // (c) open disputes/chargebacks. Capped at held per source.
+    // Aggregating under one kind/source keeps the fingerprint
+    // stable when pending -> settled for the same amount.
+    const deductByKey = new Map<string, number>();
+    const addDeduction = (key: string, amount: number) => {
+      if (!(amount > 0)) return;
+      deductByKey.set(key, round2((deductByKey.get(key) ?? 0) + amount));
+    };
     let refundsAmt = 0;
-    const refundDeductedByKey = new Map<string, number>();
     for (const r of approved) {
-      if (!within(r.createdAt)) continue;
       const amount = Math.max(0, round2(Number(r.amount ?? 0)));
       if (amount <= 0) continue;
-      refundsAmt = round2(refundsAmt + amount);
-      // Only the platform-held slice of a refund reduces a payout,
-      // capped at what the platform held for that order/booking —
-      // a wallet refund of vendor-collected money is the vendor's
-      // own ledger, never a platform deduction.
-      // Wallet/cash refunds never reduce the payout (vendor's own
-      // debt — deducting here charged him twice); only card
-      // refunds the platform paid out do.
+      if (inWindow(r.createdAt)) refundsAmt = round2(refundsAmt + amount);
       if (!refundReducesPayout(r)) continue;
-      const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
+      addDeduction(
+        r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`,
+        amount,
+      );
+    }
+    try {
+      const sessionIds = cardSessions.map((cs) => cs.id);
+      if (sessionIds.length) {
+        const inFlight = await tx.getRepository(CardGatewayRefund).find({
+          where: {
+            checkoutSessionId: In(sessionIds),
+            status: In(['requested', 'pending']),
+          },
+        });
+        for (const r of inFlight) {
+          const key = sessionKeyById.get(r.checkoutSessionId);
+          if (key) addDeduction(key, round2(Number(r.amountMinor ?? 0) / 100));
+        }
+        const openDisputes = await tx.getRepository(CardGatewayDispute).find({
+          where: { checkoutSessionId: In(sessionIds), status: 'open' },
+        });
+        for (const d of openDisputes) {
+          const key = sessionKeyById.get(d.checkoutSessionId);
+          if (key) addDeduction(key, round2(Number(d.amountMinor ?? 0) / 100));
+        }
+      }
+    } catch {
+      /* tables absent in a legacy fake — settled rows still deduct */
+    }
+    for (const [key, total] of [...deductByKey.entries()].sort()) {
       const held = heldByKey.get(key) ?? 0;
-      const already = refundDeductedByKey.get(key) ?? 0;
-      const deduct = Math.max(0, Math.min(amount, round2(held - already)));
-      if (deduct > 0) {
-        refundDeductedByKey.set(key, round2(already + deduct));
+      const deduct = Math.max(0, Math.min(total, held));
+      if (deduct > 0)
         lines.push({
-          kind: 'refund_platform_held',
-          sourceType: 'refund',
-          sourceId: r.id,
+          kind: 'card_refund_or_reserve',
+          sourceType: key.startsWith('o:') ? 'order' : 'booking',
+          sourceId: key.slice(2),
           amount: -deduct,
         });
-      }
     }
     let commissionAmt = 0;
     if (this.people) {
-      // بند 6: المدفوع حتى نهاية يوم periodEnd والمتراكم حتى شهره،
-      // لا عمر التاجر كله لحظة الإنشاء.
       const summary = await this.people.subscriptionSummary(
         vendor,
         null,
@@ -555,30 +617,31 @@ export class SettlementsService {
       );
       commissionAmt = settlementCommissionOwed(summary, periodEnd);
     }
-    // commissionAmt is informational only in calc v2: it remains
-    // payable through the dues ledger and is never netted into the
-    // payout (netting without crediting that ledger charged the
-    // vendor twice). No settlement line is emitted for it.
+    // commissionAmt is informational only in calc v2 (see header).
     const prior = await tx
       .getRepository(Settlement)
       .find({ where: { vendorId: vendor.id } });
     for (const s of prior) {
       if (excludeSettlementId && s.id === excludeSettlementId) continue;
-      // Money-adversarial-2 P0: sources are cumulative to
-      // periodEnd, so EVERY prior paid/reserved settlement
-      // deducts regardless of its period — a later-period
-      // settlement already paid out this period's money, and
-      // skipping it paid an older period a second time.
       const amount = round2(Number(s.net ?? 0));
       if (amount === 0) continue;
+      const legacy = !s.fingerprint || (s.calcVersion ?? 0) < CALC_VERSION;
       if (s.status === 'paid')
         lines.push({
-          kind: 'prior_paid_settlement',
+          // Money-adversarial-3 P2-2: a legacy v1 PAID settlement
+          // really did move money out, so it still deducts (the
+          // recovery is declared on its own line kind for the
+          // owner, never silent). A legacy v1 REVIEW row can
+          // never be paid (mark-paid refuses it), so it must not
+          // reserve — deleting it used to break v2 fingerprints.
+          kind: legacy
+            ? 'prior_paid_settlement_legacy_v1'
+            : 'prior_paid_settlement',
           sourceType: 'settlement',
           sourceId: s.id,
           amount: -amount,
         });
-      else if (s.status === 'review')
+      else if (s.status === 'review' && !legacy)
         lines.push({
           kind: 'review_reserved',
           sourceType: 'settlement',

@@ -52,7 +52,7 @@ describe('money-adversarial-2 helpers', () => {
     expect(refundReducesPayout({ status: 'settled_cash' })).toBe(false);
   });
 
-  it('in-flight card refunds reserve; stale requested expires', () => {
+  it('in-flight card refunds reserve; stale requested still reserves (adv3 P1-2)', () => {
     const now = Date.now();
     const rows = [
       { status: 'pending', amountMinor: 500, createdAt: new Date(now) },
@@ -65,7 +65,7 @@ describe('money-adversarial-2 helpers', () => {
       { status: 'succeeded', amountMinor: 777, createdAt: new Date(now) },
       { status: 'failed', amountMinor: 111, createdAt: new Date(now) },
     ];
-    expect(reservedCardRefundMinor(rows, now)).toBe(800);
+    expect(reservedCardRefundMinor(rows, now)).toBe(1799);
     expect(isStaleRequestedCardRefund(rows[2], now)).toBe(true);
     expect(isStaleRequestedCardRefund(rows[0], now)).toBe(false);
   });
@@ -106,7 +106,9 @@ describe('money-adversarial-2 helpers', () => {
     expect(src).toContain(
       `o."paymentModeSnapshot" IN ('split_cash', 'split_online')`,
     );
-    expect(src).toContain('SUM(o."amountDueNow")');
+    expect(src).toContain(
+      'o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)',
+    );
     expect(src).toContain('SUM(o."balanceDue")');
   });
 

@@ -187,6 +187,8 @@ describe('RC-F1 settlement server recalculation', () => {
           periodEnd: '2026-11-30',
           net: 300,
           status: 'paid',
+          fingerprint: 'a'.repeat(64),
+          calcVersion: 2,
         },
         {
           id: 'prior-review',
@@ -196,6 +198,8 @@ describe('RC-F1 settlement server recalculation', () => {
           periodEnd: '2026-10-31',
           net: 100,
           status: 'review',
+          fingerprint: 'b'.repeat(64),
+          calcVersion: 2,
         },
       ],
     });

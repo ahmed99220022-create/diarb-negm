@@ -1428,6 +1428,12 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) balancePaidMethod?:
     'cash_on_delivery' | 'online' | null;
   @Column({ type: 'timestamptz', nullable: true }) balancePaidAt?: Date | null;
+  /** Money-adversarial-3 P2-6: when the vendor confirmed the
+   *  courier handed over the cash he collected at the door
+   *  (split_cash balance / COD total). Null = courier still
+   *  holds it (debt in his statement); set = debt cleared. */
+  @Column({ type: 'timestamptz', nullable: true })
+  courierCashSettledAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => OrderItem, (i) => i.order, { cascade: true })

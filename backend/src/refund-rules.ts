@@ -547,6 +547,8 @@ export function orderCollectedAmount(o: {
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
   balanceDue?: number | string | null;
+  balancePaidAt?: Date | string | null;
+  balanceMethod?: string | null;
   total?: number | string | null;
 }): number {
   const total = Math.max(0, round2(Number(o.total ?? 0)));
@@ -556,6 +558,21 @@ export function orderCollectedAmount(o: {
     o.paymentStatus === 'refunded'
   ) {
     if (o.status === 'delivered') {
+      // Money-adversarial-3 P1-5: a delivered split_online order
+      // whose balance was never paid online (no balancePaidAt and
+      // paymentStatus still partially_paid/refunded-of-deposit)
+      // collected the DEPOSIT only — delivery alone does not
+      // collect an online balance (unlike split_cash cash at the
+      // door). Counting it inflated the refund cap, commission
+      // and paidByDay with money nobody paid.
+      const balanceCollected =
+        o.paymentModeSnapshot !== 'split_online' ||
+        !!o.balancePaidAt ||
+        o.paymentStatus === 'paid';
+      if (!balanceCollected) {
+        const dueNow = Math.max(0, round2(Number(o.amountDueNow ?? 0)));
+        return dueNow > 0 ? dueNow : total;
+      }
       // المسلَّم: العربون + الباقي المحصّل عند التسليم (balanceDue
       // بعد خصم القبول الجزئي) — قد يزيد عن الإجمالي الحالي
       // المخفَّض جزئيًا، ولا يقل عنه.
