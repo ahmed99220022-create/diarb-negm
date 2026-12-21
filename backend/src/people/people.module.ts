@@ -3,6 +3,7 @@
 // suspension), notifications.
 import {
   CategoryTiersBodyDto,
+  CleanupOrphansBodyDto,
   CommissionCashPaidBodyDto,
   CourierPermissionsBodyDto,
   DateBodyDto,
@@ -17863,7 +17864,7 @@ export class NotificationsController {
    *  inside the service; the controller guard is notifications.view. */
   @Post('cleanup-orphans') cleanup(
     @CurrentUser() u: AuthedUser,
-    @Body() body?: { force?: boolean; confirm?: string },
+    @Body() body?: CleanupOrphansBodyDto,
   ) {
     // Coverage1 P1-8: force (skip the hourly throttle) needs an
     // explicit confirmation token; a bare POST is throttled.

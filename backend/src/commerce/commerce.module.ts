@@ -16292,15 +16292,26 @@ export class CommerceService {
     // معاملة + قفل المحفظة + منع عكس مكرر: عكسان متزامنان (إلغاء
     // مكرر من مسارين) كانا يرجّعان الرصيد مرتين.
     await this.lockWallet(tx, userId, vendorId);
-    const spends = await tx.find(WalletLedgerEntry, {
+    const allSpends = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'wallet_spend' },
       order: { createdAt: 'ASC' },
     });
-    if (!spends.length) return 0;
+    if (!allSpends.length) return 0;
     const already = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'spend_reversal' },
     });
-    if (already.length) return 0;
+    // Semantic2 P2-1: a legacy reversal carries no link to the
+    // spend it reversed, so which spends it covered is unknown
+    // — stay conservative (all-or-nothing, the pre-link rule).
+    // Linked reversals name their spend exactly: reverse only
+    // the spends not yet reversed (a re-spend after a reversal
+    // can then be reversed too), and the unique partial index
+    // on reversesEntryId makes a double reversal a DB error
+    // even if a future path skips the wallet lock.
+    if (already.some((r) => !r.reversesEntryId)) return 0;
+    const reversedIds = new Set(already.map((r) => r.reversesEntryId));
+    const spends = allSpends.filter((sp) => !reversedIds.has(sp.id));
+    if (!spends.length) return 0;
     // D-3: running balance from the RAW SQL sum (alarms if negative);
     // balanceAfter clamps only for the >= 0 CHECK.
     let running = await this.walletBalancePiasters(userId, vendorId, tx);
@@ -16325,6 +16336,7 @@ export class CommerceService {
           bookingId: input.bookingId ?? undefined,
           requestNumber: r?.requestNumber ?? undefined,
           kind: 'spend_reversal',
+          reversesEntryId: spend.id,
           amount: back,
           balanceAfter: this.balanceAfterOf(running),
           note: input.note ?? 'إعادة رصيد الاسترداد المستخدم',

@@ -21,6 +21,7 @@
 // (bankAccountName) DOES reach the live customer with the bank name +
 // account number — he writes the first two names when transferring.
 import {
+  AiImageApproveBodyDto,
   AiImageBodyDto,
   ConfirmTextBodyDto,
   EmergencyClosureBodyDto,
@@ -2820,6 +2821,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         area: scalarQueryParam(opts.area, 'المنطقة'),
         category: scalarQueryParam(opts.category, 'القسم'),
       };
+    }
     const pgErr = paginationQueryError(opts);
     if (pgErr) throw new BadRequestException(pgErr);
     // Dynamic-API P2-11: ?category=outings alias of categoryId,
@@ -9940,11 +9942,7 @@ export class VendorsController {
     @Param('id') id: string,
     @Param('variantId') variantId: string,
     @CurrentUser() u: AuthedUser,
-    @Body()
-    body?: {
-      confirmNoPeopleOrBrands?: unknown;
-      confirmMatchesProduct?: unknown;
-    },
+    @Body() body?: AiImageApproveBodyDto,
   ) {
     return this.svc.approveAiProductImage(
       id,

@@ -168,6 +168,9 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # Semantic2 (2026-12-21): wallet spend_reversal -> exact spend
+  # link + unique partial index (DB double-reversal net).
+  semantic2-wallet-reversal-link-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

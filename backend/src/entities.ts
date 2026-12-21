@@ -4330,6 +4330,17 @@ export class PartialOffer {
 @Index('IDX_wallet_ledger_booking_reversal', ['bookingId', 'refundRequestId'], {
   where: `"kind" = 'spend_reversal' AND "bookingId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
 })
+// Semantic2 P2-1: DB safety net under the wallet lock — a
+// spend_reversal links to the exact wallet_spend it reverses
+// and that link is unique, so one spend can never be reversed
+// twice even by a future path that forgets the lock, while N
+// legitimate spends on one parent+request still get N
+// reversals. Migration twin:
+// migrations/semantic2-wallet-reversal-link-20261221.sql (58AO).
+@Index('UQ_wallet_ledger_reverses_entry', ['reversesEntryId'], {
+  unique: true,
+  where: `"kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL`,
+})
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -4353,6 +4364,11 @@ export class WalletLedgerEntry {
   /** Wallet-extra P2-4: booking a wallet_spend/reversal belongs to
    *  (orderId stays null for booking spends). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  /** Semantic2 P2-1: on a spend_reversal, the id of the exact
+   *  wallet_spend entry it reverses (unique partial index —
+   *  see above). Null on every other kind and on legacy
+   *  reversals written before the link existed. */
+  @Column({ type: 'uuid', nullable: true }) reversesEntryId?: string | null;
   @Column({ type: 'varchar' }) kind!:
     | 'refund_credit'
     | 'wallet_spend'
