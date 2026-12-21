@@ -214,6 +214,9 @@ function mockDs(opts: {
     id: 'u1',
     status: 'active',
     role: opts.role ?? 'customer',
+    // Platform Owner identity (admin + owner email) — a second
+    // admin's '*' is still kill-switch vetoed (2026-12-21).
+    email: opts.role === 'admin' ? 'ahmed99220022@gmail.com' : 'u1@example.com',
     customRoleId: null,
     scopeVendorId: null,
   };
@@ -336,7 +339,7 @@ describe('option toggles — PermissionsGuard enforcement', () => {
     });
     await expect(runGuard(ds, ['orders.create'], {})).rejects.toThrow(/معطّل/);
   });
-  it('platform owner (*) is exempt from a global kill-switch', async () => {
+  it('platform owner (admin + owner email) is exempt from a global kill-switch', async () => {
     const ds = mockDs({ role: 'admin', toggles: [tg({ enabled: false })] });
     await expect(runGuard(ds, ['products.update'], {})).resolves.toBe(true);
   });

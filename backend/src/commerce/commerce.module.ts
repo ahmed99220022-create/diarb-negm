@@ -14644,7 +14644,7 @@ export class CommerceService {
    *  refund his own purchase or a purchase owed by his own
    *  activity — same guard as approveRefund, before any mutation.
    *  Platform owner exempt inside
-   *  assertNotSelfDealing (DB admin). */
+   *  assertNotSelfDealing (admin + owner email only). */
   private async assertDirectRefundNotSelf(
     user: AuthedUser,
     customerId: string,

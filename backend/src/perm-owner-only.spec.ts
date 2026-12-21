@@ -22,13 +22,17 @@ const html = fs.readFileSync(
 interface FakeUserRow {
   id: string;
   role: string;
+  email: string;
 }
 
-function fakeDs(role: string | null): DataSource {
+function fakeDs(
+  role: string | null,
+  email = 'ahmed99220022@gmail.com',
+): DataSource {
   return {
     getRepository: () => ({
       findOne: (): Promise<FakeUserRow | null> =>
-        Promise.resolve(role ? { id: 'u1', role } : null),
+        Promise.resolve(role ? { id: 'u1', role, email } : null),
     }),
   } as unknown as DataSource;
 }
@@ -64,6 +68,14 @@ describe('perm-owner-only — حرّاس الخادم', () => {
     await expect(
       assertPlatformOwnerOnly(fakeDs('admin'), authed('u1')),
     ).resolves.toBeUndefined();
+    // أدمن تاني (مش بريد المالك) ما يمنحش صلاحيات — مستوى Admin
+    // مش Platform Owner (2026-12-21).
+    await expect(
+      assertPlatformOwnerOnly(
+        fakeDs('admin', 'other-admin@example.com'),
+        authed('u1'),
+      ),
+    ).rejects.toMatchObject({ message: PERM_GRANT_PLATFORM_OWNER_ONLY });
     for (const role of ['customer', 'vendor', 'courier', null]) {
       await expect(
         assertPlatformOwnerOnly(fakeDs(role), authed('u1')),
