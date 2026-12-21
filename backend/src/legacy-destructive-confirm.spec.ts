@@ -9,8 +9,11 @@ import * as path from 'path';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { AuthedUser } from './common';
 import {
+  LEGACY_PREVIEW_TTL_MS,
   assertLegacyPreviewHash,
+  assertLegacyPreviewToken,
   assertLegacyTypedPhrase,
+  issueLegacyPreviewToken,
   legacyPreviewHash,
 } from './legacy-destructive-confirm';
 import { DEFAULT_PLATFORM_OWNER_EMAIL } from './rbac';
@@ -234,7 +237,7 @@ describe('legacy destructive confirm — wiring order pins', () => {
       'assertStepUpFor(this.ds, admin.id',
       'assertLegacyTypedPhrase(confirm?.confirmText)',
       'isProtectedUser(u, admin.id)',
-      'assertLegacyPreviewHash(',
+      'assertLegacyPreviewToken(',
       'inflightUserDeletes.set(id',
     ].map((s) => body.indexOf(s));
     expect(order.every((n) => n >= 0)).toBe(true);
@@ -288,6 +291,62 @@ describe('legacy destructive confirm — wiring order pins', () => {
       expect(body).toContain('previewHash');
       expect(body).toContain('confirmPhrases');
     }
+  });
+
+  it('user-delete token: actor-bound and expiring; tamper/drift/other-actor 409', () => {
+    const t0 = 1_700_000_000_000;
+    const state = { counts: { orders: 2, refunds: 0 }, walletBalance: 0 };
+    const tok = issueLegacyPreviewToken(
+      'legacy.admin.user_delete',
+      { userId: 'u1' },
+      state,
+      'owner-1',
+      t0,
+    );
+    const ok = (actor: string, given: unknown, now: number, st = state) =>
+      assertLegacyPreviewToken(
+        'legacy.admin.user_delete',
+        { userId: 'u1' },
+        st,
+        actor,
+        given,
+        now,
+      );
+    expect(() => ok('owner-1', tok, t0 + 60_000)).not.toThrow();
+    for (const run of [
+      () => ok('delegate-2', tok, t0 + 60_000), // other actor
+      () => ok('owner-1', tok, t0 + LEGACY_PREVIEW_TTL_MS + 1), // expired
+      () => ok('owner-1', tok.replace(/^\d+/, String(t0 + 999_999)), t0), // tampered ts
+      () => ok('owner-1', tok, t0, { ...state, walletBalance: 500 }), // drift
+      () => ok('owner-1', 'deadbeef', t0), // old bare-hash format
+      () => ok('owner-1', undefined, t0),
+    ]) {
+      expect(run).toThrow(ConflictException);
+    }
+  });
+
+  it('user delete: token re-verified under lock, pre-audit before cascade', () => {
+    const i = admin.indexOf('async deleteUser(');
+    const body = admin.slice(i, i + 9000);
+    const order = [
+      'assertDestructiveOwnerOnly(this.ds, admin)',
+      'assertStepUpFor(this.ds, admin.id',
+      'assertLegacyTypedPhrase(confirm?.confirmText)',
+      'assertLegacyPreviewToken(',
+      'tryPlatformDestructiveLock(this.ds)',
+      "'admin.user_delete_started'",
+      'this.ds.transaction(',
+    ].map((x) => body.indexOf(x));
+    expect(order.every((n) => n >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // second token check exists after the lock (not only the fast fail)
+    expect(body.split('assertLegacyPreviewToken(').length - 1).toBe(2);
+    expect(body.indexOf('assertLegacyPreviewToken(', order[4])).toBeGreaterThan(
+      order[4],
+    );
+    expect(body.indexOf('assertLegacyPreviewToken(', order[4])).toBeLessThan(
+      order[5],
+    );
   });
 
   it('inventory: still legacy enabled:false, gaps now closed in wording', () => {

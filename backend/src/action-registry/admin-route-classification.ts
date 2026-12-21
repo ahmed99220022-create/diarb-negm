@@ -1041,7 +1041,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'DELETE /admin/users/:id remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.users or the wildcard refused), with step-up, account protections, a typed phrase, and a fingerprint-bound delete-preview (drift 409). It is disabled in the registry pending migration; this entry does not enable it.',
+      'DELETE /admin/users/:id remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.users or the wildcard refused), with step-up, account protections, a typed phrase, an actor-bound expiring fingerprint-bound delete-preview re-verified under the platform lock (drift/expiry/other-actor 409), and a fail-closed pre-audit (admin.user_delete_started) before any deletion. It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'PATCH',

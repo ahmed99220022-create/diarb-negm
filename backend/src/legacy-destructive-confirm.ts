@@ -8,6 +8,7 @@
 // action + input + live state, and execute recomputes it from live
 // state — any drift rejects 409 PREVIEW_STALE before any effect.
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { timingSafeEqual } from 'crypto';
 import { previewHash } from './action-registry/action-registry';
 
 /** Same word the reset dialog already asks the owner to type. */
@@ -50,4 +51,63 @@ export function assertLegacyPreviewHash(
         'المعاينة دي قديمة أو البيانات اتغيرت بعدها — اعمل معاينة جديدة وراجعها قبل التنفيذ',
     });
   }
+}
+
+/** Bound-preview token for the user hard-delete: the fingerprint
+ *  additionally binds the PREVIEWING actor and the issue time, and
+ *  expires — a preview one actor saw cannot be executed by another,
+ *  and a stale approval cannot be replayed later. Format:
+ *  `<issuedAtMs>.<sha256>`; the hash covers action + input + actor +
+ *  issuedAt + live state, so tampering with the timestamp breaks it. */
+export const LEGACY_PREVIEW_TTL_MS = 10 * 60 * 1000;
+
+export function issueLegacyPreviewToken(
+  actionId: string,
+  input: Record<string, unknown>,
+  state: unknown,
+  actorId: string,
+  now: number = Date.now(),
+): string {
+  const hash = legacyPreviewHash(
+    actionId,
+    { ...input, actorId, issuedAt: now },
+    state,
+  );
+  return `${now}.${hash}`;
+}
+
+export function assertLegacyPreviewToken(
+  actionId: string,
+  input: Record<string, unknown>,
+  state: unknown,
+  actorId: string,
+  given: unknown,
+  now: number = Date.now(),
+): void {
+  const stale = () =>
+    new ConflictException({
+      code: 'PREVIEW_STALE',
+      message:
+        'المعاينة دي قديمة أو البيانات اتغيرت بعدها — اعمل معاينة جديدة وراجعها قبل التنفيذ',
+    });
+  if (typeof given !== 'string') throw stale();
+  const dot = given.indexOf('.');
+  const issuedAt = dot > 0 ? Number(given.slice(0, dot)) : NaN;
+  if (
+    !Number.isInteger(issuedAt) ||
+    issuedAt > now + 60_000 ||
+    now - issuedAt > LEGACY_PREVIEW_TTL_MS
+  ) {
+    throw stale();
+  }
+  const expected = issueLegacyPreviewToken(
+    actionId,
+    input,
+    state,
+    actorId,
+    issuedAt,
+  );
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) throw stale();
 }
