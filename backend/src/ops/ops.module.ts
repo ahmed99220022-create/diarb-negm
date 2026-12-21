@@ -1019,8 +1019,45 @@ export class OpsService {
   }
 
   // ---------------- TRUSTED BADGES (§12) ----------------
-  async getBadge(vendorId: string) {
-    const v = await this.verificationFor(vendorId);
+  async getBadge(vendorId: string, user: AuthedUser) {
+    // Security review 2026-12-21 (high): badges.view is a base
+    // permission for every customer/vendor/courier, so this read must
+    // NOT hand verification documents (national_id / trade_license /
+    // tax_card fileUrls, signed by the uploads interceptor) or the
+    // violation log to any signed-in stranger who knows a vendorId
+    // from the public listings. A stranger sees the public badge
+    // STATUS only; documents/violations/full criteria go to the
+    // activity owner, the platform admin, or a badges.manage holder.
+    // The read also never CREATES a verification row (an arbitrary id
+    // used to mint one): unknown/non-UUID vendor = 404, a vendor with
+    // no row yet reads as a synthetic 'unverified'.
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    const v =
+      (await this.verifs.findOne({ where: { vendorId } })) ??
+      ({
+        vendorId,
+        status: 'unverified',
+        documentsComplete: false,
+        phoneVerified: false,
+        completedOrders: 0,
+        avgRating: null,
+        openComplaints: 0,
+        violationsCount: 0,
+      } as VendorVerification);
+    const privileged =
+      vendor.ownerId === user.id ||
+      user.role === 'admin' ||
+      (await this.hasPerm(user, 'badges.manage'));
+    if (!privileged) {
+      return {
+        verification: { vendorId, status: v.status },
+        documents: [],
+        violations: [],
+      };
+    }
     const docs = await this.docs.find({
       where: { vendorId },
       order: { createdAt: 'DESC' },
@@ -7797,8 +7834,8 @@ export class BadgesController {
   constructor(private svc: OpsService) {}
   @RequirePermissions('badges.view')
   @Get('vendors/:vendorId')
-  get(@Param('vendorId') id: string) {
-    return this.svc.getBadge(id);
+  get(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getBadge(id, u);
   }
   @RequirePermissions('vendors.update_own')
   @Post('vendors/:vendorId/documents')
