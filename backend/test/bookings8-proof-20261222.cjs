@@ -15,7 +15,7 @@ function check(name, cond, detail = '') {
 async function req(method, path, token, payload) {
   httpCount++;
   const res = await fetch(BASE + path, {
-    method,
+    method, signal: AbortSignal.timeout(60000),
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
