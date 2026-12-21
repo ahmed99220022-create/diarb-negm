@@ -838,6 +838,7 @@ export class JobsService {
     const specFilter = scalarQueryParam(specialization, 'التخصص');
     const qFilter = scalarQueryParam(q);
     const pg = parsePagination(page);
+    const today = dayStr(new Date())!;
     // Coverage P1-4: no seed heal / advisory lock on the public
     // read path — boot heals once (marker-guarded).
     // GEO-EXTRA P1-1: public board only — approved employer +

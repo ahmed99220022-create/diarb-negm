@@ -30,7 +30,6 @@ import {
 } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
 import { RecurringService } from './recurring/recurring.service';
-import { FinanceService } from './finance/finance.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -1700,10 +1699,10 @@ async function bootstrap() {
       // recurring / budget) were manual-button only — run them on
       // the same timer every 6h. EXCLUSIVE (default): checks are
       // idempotent by unique alert rows, one runner is enough.
-      const financeSvc = app.get(FinanceService);
+      const financeSvc2 = app.get(FinanceService);
       sched.registerIntervalTask(
         'finance-reminder-checks',
-        () => financeSvc.runScheduledFinanceChecks(),
+        () => financeSvc2.runScheduledFinanceChecks(),
         6 * 60 * 60 * 1000,
       );
       sched.start();
