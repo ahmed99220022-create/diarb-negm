@@ -109,7 +109,7 @@ describe('money-adversarial-2 helpers', () => {
     expect(src).toContain(
       'o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)',
     );
-    expect(src).toContain('SUM(o."balanceDue")');
+    expect(src).toContain('MAX(rr."originalTotal")'); // adv4 P2-11 collected balance
   });
 
   it('manual subscription recording has no calendar-month trap', () => {

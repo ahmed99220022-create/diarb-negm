@@ -325,7 +325,14 @@ function presentSettlement(s: Settlement, lines?: CalcLine[]) {
     // Calc v2 direction is explicit: the platform pays the vendor
     // ONLY platform-held (card) money; vendor-collected sales and
     // commission owed are informational, never netted into net.
-    direction: 'platform_to_vendor',
+    // Adv4 P1-5: a negative-net row is a clawback DEBT the vendor
+    // owes the platform (chargeback after payout), recovered by
+    // offsetting future settlements — never a payable.
+    direction:
+      s.status === 'debt' || s.status === 'debt_settled' || Number(s.net) < 0
+        ? 'vendor_owes_platform'
+        : 'platform_to_vendor',
+    isDebt: s.status === 'debt' || s.status === 'debt_settled',
     commissionDeducted: false,
     createdBy: s.createdBy ?? null,
     paidDate: s.paidDate ?? null,
@@ -384,12 +391,16 @@ export class SettlementsService {
       if (periodEnd && d > periodEnd) return false;
       return true;
     };
-    const orders = await tx
+    // Money-adversarial-4 P2-10: ids first, parent locks, THEN
+    // the full rows — reading orders/bookings before the locks
+    // priced the payout on a pre-lock snapshot (a cancel/refund
+    // committing while we waited was invisible).
+    const orderIds = await tx
       .getRepository(Order)
-      .find({ where: { vendorId: vendor.id } });
-    const bookings = await tx
+      .find({ where: { vendorId: vendor.id }, select: { id: true } });
+    const bookingIds = await tx
       .getRepository(Booking)
-      .find({ where: { vendorId: vendor.id } });
+      .find({ where: { vendorId: vendor.id }, select: { id: true } });
     // Money-adversarial-3 P0-2/P0-3: shared refund-parent locks
     // (sorted, inside this tx after the vendor settlement lock)
     // so a card-refund create / wallet approve / cancel racing
@@ -397,10 +408,16 @@ export class SettlementsService {
     // waits and re-reads after payout. Lock order is global:
     // settlement -> refund-parent -> card-refund.
     const parentKeys = [
-      ...orders.map((o) => ['order', o.id] as const),
-      ...bookings.map((b) => ['booking', b.id] as const),
+      ...orderIds.map((o) => ['order', o.id] as const),
+      ...bookingIds.map((b) => ['booking', b.id] as const),
     ].sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`));
     for (const [kind, id] of parentKeys) await lockRefundParent(tx, kind, id);
+    const orders = await tx
+      .getRepository(Order)
+      .find({ where: { vendorId: vendor.id } });
+    const bookings = await tx
+      .getRepository(Booking)
+      .find({ where: { vendorId: vendor.id } });
     const refundRows = await tx
       .getRepository(RefundRequest)
       .find({ where: { vendorId: vendor.id } });
@@ -424,6 +441,24 @@ export class SettlementsService {
               : null,
       });
     }
+    // Money-adversarial-4 P1-3: a cancelled/no-show source whose
+    // refund is RESOLVED (a refund row exists and none is still
+    // pending/disputed/cash-pending) has an earned retained
+    // part: held minus the settled card-refund deduction below.
+    // The delivered/completed-only gate trapped that retained
+    // money at the platform forever. Unresolved (pending
+    // decision) or no refund row at all stays unearned.
+    const refundResolved = (kind: 'order' | 'booking', id: string) => {
+      const rows = refundRows.filter((r) =>
+        kind === 'order' ? r.orderId === id : r.bookingId === id,
+      );
+      return (
+        rows.length > 0 &&
+        !rows.some((r) =>
+          ['pending', 'disputed', 'cash_pending_admin'].includes(r.status),
+        )
+      );
+    };
     const lines: CalcLine[] = [];
     let sales = 0;
     const heldByKey = new Map<string, number>();
@@ -448,7 +483,14 @@ export class SettlementsService {
         if (cs.purpose !== 'order' && cs.purpose !== 'booking') continue;
         const k = `${cs.purpose === 'order' ? 'o' : 'b'}:${cs.referenceId}`;
         sessionKeyById.set(cs.id, k);
-        if (cs.settlementStatus === 'settled')
+        // Adv4 P2-10: a card balance settled in February is not
+        // January money — held sessions obey the same paidAt
+        // cutoff as their parent (in-flight/dispute deductions
+        // below stay whenever, they only protect).
+        if (
+          cs.settlementStatus === 'settled' &&
+          within(cs.paidAt ?? cs.settledAt ?? cs.createdAt)
+        )
           settledCardByKey.set(
             k,
             (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
@@ -485,8 +527,11 @@ export class SettlementsService {
         // card-refunding it, paid the same money twice with no
         // clawback. Cancelled money belongs back to the customer.
         const settledMinor = settledCardByKey.get(`o:${o.id}`);
+        const orderEarned =
+          o.status === 'delivered' ||
+          (o.status === 'cancelled' && refundResolved('order', o.id));
         if (
-          o.status === 'delivered' &&
+          orderEarned &&
           (settledMinor != null || o.paymentMethod === 'card_gateway')
         ) {
           const held = platformHeldAmount({
@@ -527,8 +572,12 @@ export class SettlementsService {
         // Earned gate (bookings): completed only — a future
         // booking's card deposit stays held until it happens.
         const settledMinor = settledCardByKey.get(`b:${b.id}`);
+        const bookingEarned =
+          b.status === 'completed' ||
+          ((b.status === 'cancelled' || b.status === 'no_show') &&
+            refundResolved('booking', b.id));
         const held =
-          b.status === 'completed' &&
+          bookingEarned &&
           (settledMinor != null || b.paymentMethod === 'card_gateway')
             ? platformHeldAmount({
                 paid: m.paid,
@@ -647,6 +696,18 @@ export class SettlementsService {
           sourceType: 'settlement',
           sourceId: s.id,
           amount: -amount,
+        });
+      else if (s.status === 'debt')
+        // Adv4 P1-5: the cumulative formula already carries the
+        // negative (held - refunds - prior paid), so the debt
+        // row itself must NOT deduct again — it is the visible
+        // record, declared as a zero line so fingerprints change
+        // when a debt opens/closes.
+        lines.push({
+          kind: 'clawback_debt_open',
+          sourceType: 'settlement',
+          sourceId: s.id,
+          amount: 0,
         });
     }
     const net = round2(lines.reduce((a, l) => a + l.amount, 0));
@@ -842,8 +903,40 @@ export class SettlementsService {
         const existing = await tx
           .getRepository(Settlement)
           .find({ where: { vendorId: dto.vendorId } });
+        const calc = await this.computeSettlement(
+          tx,
+          v,
+          periodStart,
+          periodEnd,
+        );
+        if (calc.net === 0)
+          throw new BadRequestException(
+            `مفيش مبلغ محصّل لدى المنصة يتصرف للنشاط ده — الصافي المحسوب ${calc.net} جنيه. مبيعات النشاط بيحصّلها التاجر بنفسه من العميل، والتسوية بتصرف بس اللي المنصة حصّلته فعلًا (بطاقة)، والعمولة المستحقة بتتدفع من مستحقات العمولة لوحدها`,
+          );
+        // Adv4 P1-5: negative net is a clawback DEBT record
+        // (chargeback/refund after payout), not a refusal — the
+        // debt used to be unrecordable and invisible. It is
+        // recovered by offsetting future settlements (the
+        // cumulative formula already carries it) and closes
+        // when a later settlement pays out positive.
+        const isDebt = calc.net < 0;
         for (const s of existing) {
+          if (s.status === 'debt') {
+            // Same open-debt net = same snapshot (the fingerprint
+            // itself shifts once the debt row exists, via the
+            // clawback_debt_open zero line).
+            if (isDebt && Number(s.net) === calc.net)
+              throw new ConflictException(
+                'الدين ده متسجل أصلًا بنفس الأرقام — هيتخصم من تسويات النشاط الجاية لحد ما يتغطى',
+              );
+            continue;
+          }
           if (s.status !== 'review' && s.status !== 'paid') continue;
+          // A debt record may share the paid settlement's period
+          // (that is exactly the chargeback-after-payout case);
+          // a review row still blocks everything (its reserve is
+          // inside the computed net).
+          if (isDebt && s.status === 'paid') continue;
           if (s.period === period) {
             throw new ConflictException(
               s.status === 'paid'
@@ -853,10 +946,6 @@ export class SettlementsService {
           }
           const sStart = dayOf(s.periodStart);
           const sEnd = dayOf(s.periodEnd);
-          // Legacy review row without dates: its overlap with any new
-          // settlement is unknowable, so it blocks creation until it
-          // is paid or deleted (approved RC-F1 rule). Legacy PAID
-          // rows do not block — they are deducted as prior paid.
           if (s.status === 'review' && (!sStart || !sEnd)) {
             throw new ConflictException(
               'في تسوية قديمة قيد المراجعة من غير تواريخ فترة لهذا النشاط — اصرفها أو امسحها الأول قبل ما تعمل تسوية جديدة',
@@ -875,16 +964,6 @@ export class SettlementsService {
             );
           }
         }
-        const calc = await this.computeSettlement(
-          tx,
-          v,
-          periodStart,
-          periodEnd,
-        );
-        if (!(calc.net > 0))
-          throw new BadRequestException(
-            `مفيش مبلغ محصّل لدى المنصة يتصرف للنشاط ده — الصافي المحسوب ${calc.net} جنيه. مبيعات النشاط بيحصّلها التاجر بنفسه من العميل، والتسوية بتصرف بس اللي المنصة حصّلته فعلًا (بطاقة)، والعمولة المستحقة بتتدفع من مستحقات العمولة لوحدها`,
-          );
         const repo = tx.getRepository(Settlement);
         const saved = await repo.save(
           repo.create({
@@ -898,7 +977,7 @@ export class SettlementsService {
             net: calc.net,
             fingerprint: calc.fingerprint,
             calcVersion: CALC_VERSION,
-            status: 'review',
+            status: isDebt ? 'debt' : 'review',
             createdBy: u.id,
           }),
         );
@@ -908,18 +987,25 @@ export class SettlementsService {
             lineRepo.create({ settlementId: saved.id, ...l }),
           ),
         );
-        await this.auditTx(tx, u.id, 'settlement.created', saved.id, period, {
-          vendorId: dto.vendorId,
+        await this.auditTx(
+          tx,
+          u.id,
+          isDebt ? 'settlement.debt_recorded' : 'settlement.created',
+          saved.id,
           period,
-          periodStart,
-          periodEnd,
-          sales: calc.sales,
-          refundsAmt: calc.refundsAmt,
-          commissionAmt: calc.commissionAmt,
-          net: calc.net,
-          fingerprint: calc.fingerprint,
-          calcVersion: CALC_VERSION,
-        });
+          {
+            vendorId: dto.vendorId,
+            period,
+            periodStart,
+            periodEnd,
+            sales: calc.sales,
+            refundsAmt: calc.refundsAmt,
+            commissionAmt: calc.commissionAmt,
+            net: calc.net,
+            fingerprint: calc.fingerprint,
+            calcVersion: CALC_VERSION,
+          },
+        );
         return presentSettlement(saved, calc.lines);
       });
     } catch (e) {
@@ -935,8 +1021,10 @@ export class SettlementsService {
     await this.notifyVendorOwner(
       dto.vendorId,
       u.id,
-      'تسوية جديدة لنشاطك',
-      `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${created.net} جنيه — قيد المراجعة لحد ما تتصرف`,
+      created.isDebt ? 'دين تسوية على نشاطك' : 'تسوية جديدة لنشاطك',
+      created.isDebt
+        ? `اتسجل دين تسوية على نشاطك عن فترة ${period} بمبلغ ${Math.abs(created.net)} جنيه (استرداد/نزاع بعد صرف سابق) — هيتخصم من تسوياتك الجاية لحد ما يتغطى`
+        : `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${created.net} جنيه — قيد المراجعة لحد ما تتصرف`,
       { settlementId: created.id, period, net: created.net },
     );
     return created;
@@ -969,6 +1057,10 @@ export class SettlementsService {
       if (!s) throw new NotFoundException('التسوية غير موجودة');
       if (s.status === 'paid')
         throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+      if (s.status === 'debt' || s.status === 'debt_settled')
+        throw new ConflictException(
+          'دي تسوية دين على النشاط مش مبلغ يتصرف — الدين بيتغطى بخصمه من تسويات النشاط الجاية، وبيتقفل تلقائيًا لما تسوية موجبة تتصرف',
+        );
       if (s.status !== 'review')
         throw new ConflictException(
           'لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة',
@@ -1007,6 +1099,30 @@ export class SettlementsService {
       );
       if ((res.affected ?? 0) !== 1)
         throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+      // Adv4 P1-5: a positive payout means the cumulative net
+      // recovered past every open clawback debt — close them.
+      const openDebts = await repo.find({
+        where: { vendorId: s.vendorId, status: 'debt' },
+      });
+      for (const d of openDebts) {
+        await repo.update(
+          { id: d.id, status: 'debt' },
+          { status: 'debt_settled' },
+        );
+        await this.auditTx(
+          tx,
+          u.id,
+          'settlement.debt_settled',
+          d.id,
+          d.period,
+          {
+            vendorId: s.vendorId,
+            period: d.period,
+            net: Number(d.net),
+            settledBySettlementId: id,
+          },
+        );
+      }
       const after = await repo.findOne({ where: { id } });
       await this.auditTx(tx, u.id, 'settlement.marked_paid', id, s.period, {
         vendorId: s.vendorId,
@@ -1045,6 +1161,11 @@ export class SettlementsService {
       if (s.status === 'paid') {
         throw new ConflictException(
           'ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح',
+        );
+      }
+      if (s.status === 'debt' || s.status === 'debt_settled') {
+        throw new ConflictException(
+          'ماينفعش تمسح تسوية دين: هي سجل مال مستحق للمنصة على النشاط وبيتقفل بتغطيته من تسويات جاية، مش بالحذف',
         );
       }
       const { vendorId, period, status } = s;

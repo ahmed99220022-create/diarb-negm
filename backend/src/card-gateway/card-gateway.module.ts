@@ -66,6 +66,8 @@ import {
   CardGatewayRefund,
   CardGatewayDispute,
   RefundRequest,
+  WalletLedgerEntry,
+  Vendor as VendorEntity,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -94,7 +96,17 @@ import {
 import type { CardGatewayCredentials } from './card-gateway-credentials';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { runReceiptSerialized } from '../receipt-atomicity';
-import { refundParentLockKey } from '../money-locks';
+import {
+  refundParentLockKey,
+  currentMoneyEm,
+  withAdvisoryMoneyLock,
+  auditMarkerExists,
+  auditRowsByDetail,
+  walletLockKey,
+  snapshotAfterMoneyCommit,
+  rollbackAfterMoneyCommit,
+  type AuditLike,
+} from '../money-locks';
 import { fetchPinnedPublicUrl, type DnsLookupFn } from '../ssrf-guard';
 export {
   CARD_GATEWAY_SETTINGS_KEY,
@@ -656,10 +668,11 @@ export class CardGatewayService {
     details: Record<string, unknown> = {},
   ) {
     const actor = actorId
-      ? await this.users.findOne({ where: { id: actorId } })
+      ? await this.repo(User).findOne({ where: { id: actorId } })
       : null;
-    await this.audit.save(
-      this.audit.create({
+    const audit = this.repo(AuditLog);
+    await audit.save(
+      audit.create({
         actorId,
         actorName: actor?.fullName ?? null,
         action,
@@ -953,7 +966,28 @@ export class CardGatewayService {
   }
 
   private repo<T extends object>(entity: EntityTarget<T>): Repository<T> {
+    // Money-adversarial-4 P1-1: inside a money transition every
+    // read/write rides the ONE ambient transaction — the marker,
+    // the effect and the session save commit or roll back
+    // together (a crash can no longer strand refundedMinor
+    // without its applied-marker).
+    const em = currentMoneyEm();
+    if (em) return em.getRepository(entity);
+    // Injected repos keep working for legacy unit fakes whose ds
+    // has no getRepository for these entities.
+    if (entity === CardGatewayCheckoutSession)
+      return this.sessions as Repository<T>;
+    if (entity === CardGatewayWebhookEvent) return this.events as Repository<T>;
+    if (entity === AuditLog) return this.audit as Repository<T>;
+    if (entity === User) return this.users as Repository<T>;
+    if (entity === AppConfig) return this.config as Repository<T>;
     return this.ds.getRepository(entity);
+  }
+  private sessionsRepo(): Repository<CardGatewayCheckoutSession> {
+    return this.repo(CardGatewayCheckoutSession);
+  }
+  private eventsRepo(): Repository<CardGatewayWebhookEvent> {
+    return this.repo(CardGatewayWebhookEvent);
   }
   private minor(egp: unknown): number {
     return Math.round((Number(egp) || 0) * 100);
@@ -974,17 +1008,9 @@ export class CardGatewayService {
     const keys = [
       ...new Set((Array.isArray(key) ? key : [key]).filter(Boolean)),
     ];
-    return runReceiptSerialized(keys, async () => {
-      const ds = this.ds as DataSource & {
-        transaction?: DataSource['transaction'];
-      };
-      if (typeof ds.transaction !== 'function') return fn();
-      return ds.transaction(async (tx) => {
-        for (const k of keys)
-          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [k]);
-        return fn();
-      });
-    });
+    return runReceiptSerialized(keys, () =>
+      withAdvisoryMoneyLock(this.ds, keys, () => fn()),
+    );
   }
 
   /** Money-adversarial-3: shared lock keys for a session's money
@@ -1180,7 +1206,7 @@ export class CardGatewayService {
     // caller's copy was loaded before it and may already be
     // settled/refunded by the racer that held the lock first.
     const session =
-      (await this.sessions.findOne({ where: { id: staleSession.id } })) ??
+      (await this.sessionsRepo().findOne({ where: { id: staleSession.id } })) ??
       staleSession;
     if (session.settlementStatus === 'settled') return;
     // Money-adversarial 2026-12-21: multiple checkout sessions for
@@ -1190,7 +1216,7 @@ export class CardGatewayService {
     // its money is a duplicate charge to refund at the gateway,
     // never a second internal credit.
     const stage = String(session.metadata?.stage ?? '');
-    const siblings = await this.sessions.find({
+    const siblings = await this.sessionsRepo().find({
       where: { purpose: session.purpose, referenceId: session.referenceId },
     });
     const settledSibling = siblings.find(
@@ -1203,7 +1229,7 @@ export class CardGatewayService {
     );
     if (settledSibling) {
       session.settlementStatus = 'exception';
-      await this.sessions.save(session);
+      await this.sessionsRepo().save(session);
       // Money-adversarial-3 P1-7: a duplicate charge is money to
       // return at the gateway — audit it loudly; reconciliation
       // lists it under paidNotSettled until the owner refunds it
@@ -1220,13 +1246,13 @@ export class CardGatewayService {
     // Atomic claim pending -> settling: a concurrent duplicate
     // webhook for THIS session loses here instead of settling twice
     // (the event dedupe row is also claimed before effects now).
-    const claimRepo = this
-      .sessions as Repository<CardGatewayCheckoutSession> & {
-      update?: (
-        criteria: Record<string, unknown>,
-        partial: Record<string, unknown>,
-      ) => Promise<{ affected?: number }>;
-    };
+    const claimRepo =
+      this.sessionsRepo() as Repository<CardGatewayCheckoutSession> & {
+        update?: (
+          criteria: Record<string, unknown>,
+          partial: Record<string, unknown>,
+        ) => Promise<{ affected?: number }>;
+      };
     if (claimRepo.update) {
       const claim = await claimRepo.update(
         { id: session.id, settlementStatus: 'pending' },
@@ -1235,7 +1261,7 @@ export class CardGatewayService {
       if ((claim.affected ?? 0) !== 1) {
         // A 'settling' claim abandoned by a crashed process must
         // not strand the money forever: reclaim it once stale.
-        const fresh = await this.sessions.findOne({
+        const fresh = await this.sessionsRepo().findOne({
           where: { id: session.id },
         });
         const staleAt = fresh?.updatedAt
@@ -1256,7 +1282,20 @@ export class CardGatewayService {
     }
     const amount = this.egp(session.amountMinor);
     const now = new Date();
-    try {
+    // Money-adversarial-4 P1-4: durable settle-applied marker,
+    // written in the SAME transaction as the effect and the
+    // session's settled save. A crash-retry (stale 'settling'
+    // reclaim, or a legacy half-applied row) that finds the
+    // marker skips the effect — booking paidAmount and the
+    // AdPayment row used to credit twice on reclaim.
+    const settleMarker = `card-session:${session.id}:settle`;
+    const alreadyApplied = await auditMarkerExists(
+      this.repo(AuditLog) as never,
+      'card_gateway.settle_applied',
+      settleMarker,
+    ).catch(() => false);
+    const effect = async (): Promise<void> => {
+      if (alreadyApplied) return;
       if (session.purpose === 'order') {
         const repo = this.repo(Order);
         const o = await repo.findOne({ where: { id: session.referenceId } });
@@ -1297,10 +1336,21 @@ export class CardGatewayService {
           b.paymentStatus === 'refunded'
         )
           throw new Error('booking-cancelled-card-exception');
-        b.paidAmount =
-          Math.round((Number(b.paidAmount || 0) + amount) * 100) / 100;
-        b.paidOnlineAmount =
-          Math.round((Number(b.paidOnlineAmount || 0) + amount) * 100) / 100;
+        // Cap at the booking total: a legacy reclaim whose first
+        // credit already landed must not push paidAmount past
+        // what was ever due (refund/commission caps read it).
+        const capTotal = Math.max(
+          Number(b.totalPrice || 0),
+          Number(b.paidAmount || 0),
+        );
+        b.paidAmount = Math.min(
+          capTotal,
+          Math.round((Number(b.paidAmount || 0) + amount) * 100) / 100,
+        );
+        b.paidOnlineAmount = Math.min(
+          capTotal,
+          Math.round((Number(b.paidOnlineAmount || 0) + amount) * 100) / 100,
+        );
         if (session.metadata.stage === 'deposit') b.depositPaid = amount;
         if (session.metadata.stage === 'balance') {
           b.balancePaidMethod = 'online';
@@ -1371,22 +1421,54 @@ export class CardGatewayService {
         a.paymentMethod = 'card_gateway';
         await repo.save(a);
         const pRepo = this.repo(AdPayment);
-        await pRepo.save(
-          pRepo.create({
-            adId: a.id,
-            vendorId: a.vendorId,
-            amount,
-            paidAt: now,
-            source: 'live',
-          }),
-        );
+        // Legacy reclaim heal: an AdPayment row for this ad+amount
+        // already present while the session was still 'settling'
+        // is the first attempt's row — do not insert a second.
+        const priorAdPayments =
+          session.settlementStatus === 'settling'
+            ? await pRepo.find({ where: { adId: a.id } }).catch(() => [])
+            : [];
+        if (
+          !priorAdPayments.some(
+            (x) => Math.abs(Number(x.amount) - amount) < 0.005,
+          )
+        )
+          await pRepo.save(
+            pRepo.create({
+              adId: a.id,
+              vendorId: a.vendorId,
+              amount,
+              paidAt: now,
+              source: 'live',
+            }),
+          );
       }
+      if (!alreadyApplied)
+        await this.log(session.userId, 'card_gateway.settle_applied', {
+          marker: settleMarker,
+          sessionId: session.id,
+          amountMinor: session.amountMinor,
+          purpose: session.purpose,
+          referenceId: session.referenceId,
+        });
+    };
+    const afterSnapshot = snapshotAfterMoneyCommit();
+    try {
+      // Savepoint around the effect: a failing effect rolls back
+      // to here so the exception mark below can still commit in
+      // the outer transaction (a plain catch inside an aborted
+      // Postgres tx would fail every later statement).
+      const em = currentMoneyEm();
+      if (em && typeof em.transaction === 'function')
+        await em.transaction(async () => effect());
+      else await effect();
       session.settlementStatus = 'settled';
       session.settledAt = now;
     } catch {
+      rollbackAfterMoneyCommit(afterSnapshot);
       session.settlementStatus = 'exception';
     }
-    await this.sessions.save(session);
+    await this.sessionsRepo().save(session);
   }
 
   /** Money-adversarial-3 P1-4: durable applied-marker for a
@@ -1405,12 +1487,238 @@ export class CardGatewayService {
         .catch(() => null);
       if (row) return true;
     }
-    const audits = await this.audit
-      .find({ where: { action: 'card_gateway.refund_applied' } })
-      .catch(() => [] as AuditLog[]);
-    return audits.some(
-      (a) => (a.details as { marker?: string } | null)?.marker === marker,
+    return auditMarkerExists(
+      this.repo(AuditLog) as never,
+      'card_gateway.refund_applied',
+      marker,
+    ).catch(() => false);
+  }
+
+  /** Money-adversarial-4 P1-1: minor units whose refund effect
+   *  is DURABLY applied for this session (settled_customer rows
+   *  for order/booking, refund_applied markers otherwise). The
+   *  gap refundedMinor - appliedMinor is money a pre-adv4 crash
+   *  counted on the session but never applied — a retry applies
+   *  exactly that gap instead of capping at 0 (full refund) or
+   *  double-counting refundedMinor (partial). */
+  private async appliedRefundMinor(
+    session: CardGatewayCheckoutSession,
+  ): Promise<number> {
+    if (session.purpose === 'order' || session.purpose === 'booking') {
+      const rows = await this.repo(RefundRequest)
+        .find({
+          where:
+            session.purpose === 'order'
+              ? { orderId: session.referenceId }
+              : { bookingId: session.referenceId },
+        })
+        .catch(() => [] as RefundRequest[]);
+      return rows
+        .filter((r) =>
+          String(r.originalReference ?? '').startsWith(
+            `card-session:${session.id}:event:`,
+          ),
+        )
+        .reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
+    }
+    const markers: AuditLike[] = await auditRowsByDetail(
+      this.repo(AuditLog) as never,
+      'card_gateway.refund_applied',
+      'sessionId',
+      session.id,
+    ).catch(() => []);
+    // Legacy markers (people paths) carry amount in EGP and no
+    // sessionId detail; those sessions heal via the marker check
+    // on the exact event instead of this sum.
+    return markers.reduce((sum: number, a: AuditLike) => {
+      const d = a.details ?? {};
+      const minor =
+        d.amountMinor != null
+          ? Number(d.amountMinor)
+          : Math.round(Number(d.amount ?? 0) * 100);
+      return sum + (Number.isFinite(minor) ? minor : 0);
+    }, 0);
+  }
+
+  /** Split a refund/dispute-lost event amount into the part a
+   *  crashed earlier attempt already counted in refundedMinor
+   *  (apply only, do not re-count) and the fresh part (count +
+   *  apply). Total applied for the event never exceeds amt and
+   *  cumulative refunded never exceeds the session amount. */
+  private async refundEventSplit(
+    session: CardGatewayCheckoutSession,
+    amt: number,
+    eventKey: string,
+  ): Promise<{ applyMinor: number; countMinor: number }> {
+    if (await this.refundEventApplied(session, eventKey))
+      return { applyMinor: 0, countMinor: 0 };
+    const applied = await this.appliedRefundMinor(session);
+    const countedUnapplied = Math.max(
+      0,
+      (session.refundedMinor || 0) - applied,
     );
+    const heal = Math.min(amt, countedUnapplied);
+    const fresh = Math.max(
+      0,
+      Math.min(amt - heal, session.amountMinor - (session.refundedMinor || 0)),
+    );
+    return { applyMinor: heal + fresh, countMinor: fresh };
+  }
+
+  /** Money-adversarial-4 P2-9: a card refund that FAILS after a
+   *  cancel auto-approve had reduced the wallet credit by its
+   *  reserve leaves the customer short. Compensate automatically
+   *  in this same transaction: entitlement (the cancel audit's
+   *  entitlementAmount) minus refund rows already approved/
+   *  settled minus other in-flight card reserves, capped at the
+   *  failed amount, credited to the refunds wallet as an
+   *  approved RefundRequest (idempotent per failed row). No
+   *  entitlement audit (owner-initiated refund, no cancel) = no
+   *  compensation: releasing the reserve is the whole effect. */
+  private async compensateFailedCardRefund(
+    session: CardGatewayCheckoutSession,
+    failed: CardGatewayRefund,
+  ): Promise<void> {
+    if (session.purpose !== 'order' && session.purpose !== 'booking') return;
+    const reference = `card-refund-failed:${failed.id}`;
+    const refundsRepo = this.repo(RefundRequest);
+    const existing = await refundsRepo
+      .findOne({ where: { originalReference: reference } })
+      .catch(() => null);
+    if (existing) return;
+    const parentId = session.referenceId;
+    const audits: AuditLike[] = await auditRowsByDetail(
+      this.repo(AuditLog) as never,
+      'refund.request_created',
+      session.purpose === 'order' ? 'orderId' : 'bookingId',
+      parentId,
+    ).catch(() => []);
+    const entitlement = Math.max(
+      0,
+      ...audits.map((a) =>
+        Number(
+          (a.details ?? {}).entitlementAmount ?? 0,
+        ),
+      ),
+    );
+    if (!(entitlement > 0)) return;
+    const rows = await refundsRepo.find({
+      where:
+        session.purpose === 'order'
+          ? { orderId: parentId }
+          : { bookingId: parentId },
+    });
+    const already = rows
+      .filter((r) =>
+        [
+          'approved',
+          'cash_pending_admin',
+          'settled_cash',
+          'settled_wallet',
+          'settled_customer',
+          'disputed',
+        ].includes(r.status),
+      )
+      .reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+    const sessions = await this.sessionsRepo().find({
+      where: { purpose: session.purpose, referenceId: parentId },
+    });
+    let otherInFlightMinor = 0;
+    for (const cs of sessions) {
+      const inFlight = await this.repo(CardGatewayRefund).find({
+        where: { checkoutSessionId: cs.id },
+      });
+      otherInFlightMinor += inFlight
+        .filter(
+          (r) =>
+            r.id !== failed.id &&
+            (r.status === 'requested' || r.status === 'pending'),
+        )
+        .reduce((sum, r) => sum + Number(r.amountMinor ?? 0), 0);
+    }
+    const shortfall =
+      Math.round(
+        Math.min(
+          entitlement - already - otherInFlightMinor / 100,
+          failed.amountMinor / 100,
+        ) * 100,
+      ) / 100;
+    if (!(shortfall > 0)) return;
+    const parent = await this.repo(
+      session.purpose === 'order' ? Order : Booking,
+    ).findOne({ where: { id: parentId } });
+    const vendorId =
+      (parent as { vendorId?: string | null } | null)?.vendorId ??
+      String(session.metadata?.vendorId ?? '');
+    if (!vendorId) return;
+    const vendor = await this.repo(VendorEntity)
+      .findOne({ where: { id: vendorId } })
+      .catch(() => null);
+    const request = await refundsRepo.save(
+      refundsRepo.create({
+        requestNumber: `RF-CARDFAIL-${failed.id.slice(0, 8)}`,
+        userId: session.userId,
+        vendorId,
+        vendorName: vendor?.nameAr ?? null,
+        kind: session.purpose,
+        orderId: session.purpose === 'order' ? parentId : null,
+        bookingId: session.purpose === 'booking' ? parentId : null,
+        amount: shortfall,
+        deliveryFeeIncluded: false,
+        originalMethod: 'card_gateway',
+        originalReference: reference,
+        rule: 'admin_direct',
+        ruleLabelAr: 'تعويض تلقائي — فشل استرداد البطاقة بعد الإلغاء',
+        reason: 'card_gateway_refund_failed_compensation',
+        status: 'approved',
+        cashHold: false,
+        reviewedAt: new Date(),
+      } as RefundRequest),
+    );
+    // Wallet credit under the shared wallet lock, idempotent per
+    // request (same shape as commerce creditWalletForApproved).
+    const em = currentMoneyEm();
+    if (em && typeof em.query === 'function')
+      await em.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        walletLockKey(session.userId, vendorId),
+      ]);
+    const ledger = this.repo(WalletLedgerEntry);
+    const alreadyCredited = await ledger
+      .findOne({
+        where: { refundRequestId: request.id, kind: 'refund_credit' },
+      })
+      .catch(() => null);
+    if (!alreadyCredited) {
+      const entries = await ledger
+        .find({ where: { userId: session.userId, vendorId } })
+        .catch(() => [] as WalletLedgerEntry[]);
+      const balance =
+        Math.round(
+          entries.reduce((sum, e) => sum + Number(e.amount ?? 0), 0) * 100,
+        ) / 100;
+      await ledger.save(
+        ledger.create({
+          userId: session.userId,
+          vendorId,
+          refundRequestId: request.id,
+          vendorName: vendor?.nameAr ?? null,
+          requestNumber: request.requestNumber,
+          kind: 'refund_credit',
+          amount: shortfall,
+          balanceAfter: Math.max(
+            0,
+            Math.round((balance + shortfall) * 100) / 100,
+          ),
+          note: `تعويض تلقائي عن فشل استرداد بطاقة ${request.requestNumber}`,
+        } as WalletLedgerEntry),
+      );
+    }
+    await this.log(session.userId, 'card_gateway.refund_failed_compensated', {
+      sessionId: session.id,
+      refundRequestId: request.id,
+      amount: shortfall,
+      entitlement,
+    });
   }
 
   private async applyRefundToTransaction(
@@ -1585,23 +1893,40 @@ export class CardGatewayService {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const settings = await this.readSettings();
-    if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
+    // Money-adversarial-4 P2-10: disabling the gateway must not
+    // freeze money already held — refunds of existing paid
+    // sessions keep draining (owner + step-up still required);
+    // only new checkouts hide. No adapter (credentials removed)
+    // still refuses: there is nothing to refund through.
     const adapter = this.adapter(settings);
-    if (!adapter?.createRefund)
-      throw new ServiceUnavailableException('البوابة لا تدعم الاسترداد من هنا');
-    const preSession = await this.sessions.findOne({
+    if (!adapter)
+      throw new ServiceUnavailableException(
+        'بيانات بوابة الدفع مش موجودة — ماينفعش نبدأ استرداد بطاقة',
+      );
+    // Money-adversarial-4 P1-6: Kashier has no documented refund
+    // API in this tree (activation must verify the real one).
+    // Instead of refusing outright — which left manual dashboard
+    // refunds unreserved while settlement/wallet could pay the
+    // same money — a provider without createRefund gets a MANUAL
+    // reserve: the requested row holds every cap from now, the
+    // owner executes the refund in the provider dashboard, and
+    // the signed webhook matches this in-flight row to settle it.
+    const manualReserve = !adapter.createRefund;
+    const preSession = await this.sessionsRepo().findOne({
       where: { id: sessionId },
     });
     const lockKeys = preSession
       ? await this.sessionMoneyLockKeys(preSession)
       : [`card-refund:${sessionId}`];
     const reserved = await this.withMoneyLock(lockKeys, async () => {
-      const session = await this.sessions.findOne({
+      const session = await this.sessionsRepo().findOne({
         where: { id: sessionId },
       });
       if (
         !session ||
-        !['paid', 'partially_refunded'].includes(session.status)
+        // P2-10: a disputed session may still refund its
+        // UNDISPUTED part — disputedMinor is in `taken` below.
+        !['paid', 'partially_refunded', 'disputed'].includes(session.status)
       ) {
         throw new BadRequestException('الجلسة دي مش مدفوعة عشان تسترد');
       }
@@ -1635,9 +1960,12 @@ export class CardGatewayService {
                 'settled_customer',
                 'disputed',
               ].includes(r.status) &&
-              !String(r.originalReference ?? '').startsWith(
-                `card-session:${session.id}:`,
-              ),
+              // P2-2: card-refund rows of a SIBLING session
+              // (deposit refunded, balance session now) are that
+              // session's money, already counted in its own
+              // refundedMinor — counting them here shrank this
+              // session's cap by the sibling's refund.
+              !String(r.originalReference ?? '').startsWith('card-session:'),
           )
           .reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
       }
@@ -1678,8 +2006,20 @@ export class CardGatewayService {
       return reserved.row;
     const { session } = reserved;
     let row = reserved.row;
+    if (manualReserve) {
+      await this.log(user.id, 'card_gateway.refund_manual_reserved', {
+        sessionId,
+        amountMinor: row.amountMinor,
+        provider: adapter.provider,
+      });
+      return Object.assign(row, {
+        manual: true,
+        manualInstructionsAr:
+          'اتحجز مبلغ الاسترداد في المنصة — نفّذ الاسترداد دلوقتي من لوحة تحكم مزود الدفع بنفس المبلغ، وهيتسوى تلقائيًا لما يوصل إشعار المزود. لحد ما يوصل، المبلغ محجوز ومش هيتصرف من أي مسار تاني',
+      });
+    }
     try {
-      const out = await adapter.createRefund({
+      const out = await adapter.createRefund!({
         sessionId,
         providerSessionId: session.providerSessionId ?? '',
         amountMinor: row.amountMinor,
@@ -1710,7 +2050,7 @@ export class CardGatewayService {
   /** مطابقة للمالك: إجماليات + استثناءات تحتاج متابعة. */
   async reconciliation(user: AuthedUser) {
     await this.assertOwner(user);
-    const sessions = await this.sessions.find({
+    const sessions = await this.sessionsRepo().find({
       order: { createdAt: 'DESC' },
       take: 1000,
     });
@@ -1722,7 +2062,7 @@ export class CardGatewayService {
       order: { createdAt: 'DESC' },
       take: 1000,
     });
-    const events = await this.events.find({
+    const events = await this.eventsRepo().find({
       order: { createdAt: 'DESC' },
       take: 1000,
     });
@@ -1747,10 +2087,10 @@ export class CardGatewayService {
     };
     const [sessionCount, refundCount, disputeCount, eventCount] =
       await Promise.all([
-        countOf(this.sessions, sessions.length),
+        countOf(this.sessionsRepo(), sessions.length),
         countOf(this.repo(CardGatewayRefund), refunds.length),
         countOf(this.repo(CardGatewayDispute), disputes.length),
-        countOf(this.events, events.length),
+        countOf(this.eventsRepo(), events.length),
       ]);
     const targeted = async <T>(
       load: () => Promise<T[]>,
@@ -1765,7 +2105,7 @@ export class CardGatewayService {
     };
     const exceptionSessions = await targeted(
       () =>
-        this.sessions.find({
+        this.sessionsRepo().find({
           where: [
             { settlementStatus: 'exception' },
             { settlementStatus: 'pending', status: 'paid' },
@@ -1797,11 +2137,58 @@ export class CardGatewayService {
         }),
       refunds.filter((r) => r.status === 'pending' || r.status === 'requested'),
     );
+    // Money-adversarial-4 P2-10: the targeted exception lists
+    // are themselves capped at 1000 oldest — count each category
+    // truly so >1000 exceptions report truncated instead of the
+    // newest exceptions vanishing silently.
+    const countWhere = async (
+      repo: { count?: (opts?: unknown) => Promise<number> },
+      where: unknown,
+      fallback: number,
+    ) => {
+      try {
+        return typeof repo.count === 'function'
+          ? await repo.count({ where })
+          : fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    const [exceptionSessionCount, openDisputeCount, inFlightRefundCount] =
+      await Promise.all([
+        countWhere(
+          this.sessionsRepo(),
+          [
+            { settlementStatus: 'exception' },
+            { settlementStatus: 'pending', status: 'paid' },
+            { settlementStatus: 'pending', status: 'partially_refunded' },
+            { settlementStatus: 'pending', status: 'refunded' },
+            { settlementStatus: 'pending', status: 'disputed' },
+            { settlementStatus: 'settling' },
+          ],
+          exceptionSessions.length,
+        ),
+        countWhere(
+          this.repo(CardGatewayDispute),
+          { status: 'open' },
+          openDisputes.length,
+        ),
+        countWhere(
+          this.repo(CardGatewayRefund),
+          [{ status: 'pending' }, { status: 'requested' }],
+          inFlightRefunds.length,
+        ),
+      ]);
+    const exceptionsTruncated =
+      exceptionSessionCount > exceptionSessions.length ||
+      openDisputeCount > openDisputes.length ||
+      inFlightRefundCount > inFlightRefunds.length;
     const truncated =
       sessionCount > sessions.length ||
       refundCount > refunds.length ||
       disputeCount > disputes.length ||
-      eventCount > events.length;
+      eventCount > events.length ||
+      exceptionsTruncated;
     return {
       window: {
         limit: 1000,
@@ -1813,6 +2200,12 @@ export class CardGatewayService {
           events: eventCount,
         },
         totalsAreWindowOnly: truncated,
+        exceptionsTruncated,
+        exceptionCounts: {
+          sessions: exceptionSessionCount,
+          openDisputes: openDisputeCount,
+          inFlightRefunds: inFlightRefundCount,
+        },
       },
       totalsMinor: {
         paid: sum(
@@ -1878,7 +2271,9 @@ export class CardGatewayService {
   /** استعلام حالة من البوابة لجلسة واحدة (مطابقة يدوية للمالك). */
   async reconcileOne(user: AuthedUser, sessionId: string) {
     await this.assertOwner(user);
-    const session = await this.sessions.findOne({ where: { id: sessionId } });
+    const session = await this.sessionsRepo().findOne({
+      where: { id: sessionId },
+    });
     if (!session) throw new NotFoundException();
     const adapter = this.adapter(await this.readSettings());
     if (!adapter?.getPaymentStatus || !session.providerSessionId) {
@@ -1908,16 +2303,135 @@ export class CardGatewayService {
    *  concurrent creates both passed the live-sibling check and
    *  minted two payable pages for the same stage. */
   async createCheckout(user: AuthedUser, dto: CreateCardCheckoutDto) {
-    return this.withMoneyLock(
-      `card-settle:${dto.purpose}:${dto.referenceId}`,
-      () => this.createCheckoutLocked(user, dto),
+    // Money-adversarial-4 P2-10: the gateway HTTP call used to
+    // run INSIDE the money lock + DB transaction, holding a pool
+    // connection for the whole HTTP timeout and serialising every
+    // checkout for the transaction behind it. Now: prepare/reserve
+    // under the lock, call the gateway outside it, finalise under
+    // the lock. A crash between reserve and finalise leaves a
+    // 'created' session the same idempotency key heals by
+    // re-calling the gateway with that key (gateway dedupes).
+    const lockKey = `card-settle:${dto.purpose}:${dto.referenceId}`;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const phase = await this.withMoneyLock(lockKey, () =>
+        this.prepareCheckout(user, dto),
+      );
+      if (phase.kind === 'view') return phase.view;
+      if (phase.kind === 'zombie-check') {
+        const verdicts = await Promise.all(
+          phase.zombies.map(async (z) => {
+            let remoteStatus: string | null = null;
+            if (phase.adapter.getPaymentStatus && z.providerSessionId) {
+              const remote = await phase.adapter
+                .getPaymentStatus(z.providerSessionId)
+                .catch(() => null);
+              remoteStatus = remote?.status ?? null;
+            }
+            return { id: z.id, remoteStatus };
+          }),
+        );
+        await this.withMoneyLock(lockKey, async () => {
+          for (const v of verdicts) {
+            const z = await this.sessionsRepo().findOne({
+              where: { id: v.id },
+            });
+            if (!z || !['created', 'pending'].includes(z.status)) continue;
+            if (v.remoteStatus && /paid|succeed|complete/i.test(v.remoteStatus))
+              throw new ConflictException('المعاملة دي اتدفعت بالفعل');
+            if (
+              v.remoteStatus &&
+              /expir|fail|declin|cancel/i.test(v.remoteStatus)
+            ) {
+              z.status = /expir/i.test(v.remoteStatus)
+                ? 'expired'
+                : /cancel/i.test(v.remoteStatus)
+                  ? 'cancelled'
+                  : 'failed';
+              await this.sessionsRepo().save(z);
+              continue;
+            }
+            // Adapter without status, or an unrecognised remote
+            // status: the page is certainly dead once its expiry
+            // plus a 24h grace has passed (a duplicate charge
+            // after that still lands as a reconciliation
+            // exception, never a second credit). Before that,
+            // refuse rather than mint a parallel payable page.
+            const expiry = z.expiresAt ? new Date(z.expiresAt).getTime() : NaN;
+            if (
+              Number.isFinite(expiry) &&
+              Date.now() > expiry + 24 * 3600_000
+            ) {
+              z.status = 'expired';
+              await this.sessionsRepo().save(z);
+              continue;
+            }
+            throw new ConflictException(
+              'في صفحة دفع سابقة لسه مفتوحة للمعاملة دي عند البوابة — كمّلها أو استنى تأكيد انتهائها قبل ما تفتح صفحة جديدة، عشان ما تدفعش مرتين',
+            );
+          }
+        });
+        continue;
+      }
+      // mint: gateway call OUTSIDE the lock/transaction.
+      let result: HostedCheckoutResult;
+      try {
+        result = await phase.adapter.createHostedCheckout(phase.input);
+      } catch {
+        await this.withMoneyLock(lockKey, async () => {
+          const z = await this.sessionsRepo().findOne({
+            where: { id: phase.sessionId },
+          });
+          if (z && z.status === 'created' && !z.hostedCheckoutUrl) {
+            z.status = 'failed';
+            await this.sessionsRepo()
+              .save(z)
+              .catch(() => undefined);
+          }
+        }).catch(() => undefined);
+        throw new ServiceUnavailableException(
+          'ماقدرناش نفتح صفحة الدفع دلوقتي — حاول تاني',
+        );
+      }
+      return this.withMoneyLock(lockKey, async () => {
+        const z = await this.sessionsRepo().findOne({
+          where: { id: phase.sessionId },
+        });
+        if (!z) throw new NotFoundException();
+        if (z.status === 'created' || !z.hostedCheckoutUrl) {
+          z.providerSessionId = result.providerSessionId;
+          z.hostedCheckoutUrl = result.hostedCheckoutUrl;
+          z.status = 'pending';
+          if (result.expiresAt) {
+            const exp = new Date(result.expiresAt);
+            if (!Number.isNaN(exp.getTime())) z.expiresAt = exp;
+          }
+          await this.sessionsRepo().save(z);
+        }
+        return this.sessionView(z);
+      });
+    }
+    throw new ConflictException(
+      'في صفحة دفع سابقة لسه مفتوحة للمعاملة دي عند البوابة — كمّلها أو استنى تأكيد انتهائها قبل ما تفتح صفحة جديدة، عشان ما تدفعش مرتين',
     );
   }
 
-  private async createCheckoutLocked(
+  private async prepareCheckout(
     user: AuthedUser,
     dto: CreateCardCheckoutDto,
-  ) {
+  ): Promise<
+    | { kind: 'view'; view: ReturnType<CardGatewayService['sessionView']> }
+    | {
+        kind: 'zombie-check';
+        adapter: CardGatewayAdapter;
+        zombies: CardGatewayCheckoutSession[];
+      }
+    | {
+        kind: 'mint';
+        adapter: CardGatewayAdapter;
+        sessionId: string;
+        input: HostedCheckoutInput;
+      }
+  > {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
     const adapter = this.adapter(settings);
@@ -1959,80 +2473,69 @@ export class CardGatewayService {
         metadata,
       }),
     );
+    const mintInput = (sessionId: string): HostedCheckoutInput => ({
+      sessionId,
+      userId: user.id,
+      purpose: dto.purpose,
+      referenceId: dto.referenceId,
+      amountMinor,
+      currency,
+      successUrl: dto.successUrl,
+      cancelUrl: dto.cancelUrl,
+      idempotencyKey,
+      metadata,
+    });
 
-    const existing = await this.sessions.findOne({
+    const existing = await this.sessionsRepo().findOne({
       where: { userId: user.id, idempotencyKey },
     });
     if (existing) {
       if (existing.requestHash !== requestHash) {
         throw new ConflictException('مفتاح منع التكرار مستخدم لطلب دفع مختلف');
       }
-      return this.sessionView(existing);
+      // Heal a reserve whose gateway call/finalise was lost.
+      if (existing.status === 'created' && !existing.hostedCheckoutUrl)
+        return {
+          kind: 'mint',
+          adapter,
+          sessionId: existing.id,
+          input: mintInput(existing.id),
+        };
+      return { kind: 'view', view: this.sessionView(existing) };
     }
 
-    // Money-adversarial 2026-12-21: one live hosted session per
-    // transaction+stage. A second create (new idempotency key)
-    // returns the still-open session instead of minting a parallel
-    // payable page; an already-settled sibling refuses outright.
-    {
-      const stage = String(metadata.stage ?? '');
-      const siblings = await this.sessions.find({
-        where: { purpose: dto.purpose, referenceId: dto.referenceId },
-      });
-      const sameStage = siblings.filter(
-        (x) =>
-          x.purpose === dto.purpose &&
-          x.referenceId === dto.referenceId &&
-          String(x.metadata?.stage ?? '') === stage,
-      );
-      if (sameStage.some((x) => x.settlementStatus === 'settled')) {
-        throw new ConflictException('المعاملة دي اتدفعت بالفعل');
-      }
-      const live = sameStage.find(
-        (x) =>
-          ['created', 'pending'].includes(x.status) &&
-          x.amountMinor === amountMinor &&
-          x.hostedCheckoutUrl &&
-          (!x.expiresAt || new Date(x.expiresAt).getTime() > Date.now()),
-      );
-      if (live) return this.sessionView(live);
-      // Money-adversarial-3 P1-7: a sibling page that is live at
-      // the GATEWAY but not reusable here (amount changed after
-      // re-pricing, or local expiry passed) used to mint a second
-      // payable page — the customer could pay both and the second
-      // charge stranded as an exception. Refuse until the gateway
-      // itself confirms the old page is dead (expired/failed/
-      // cancelled); only then mint a replacement.
-      const zombie = sameStage.find(
-        (x) => ['created', 'pending'].includes(x.status) && x.hostedCheckoutUrl,
-      );
-      if (zombie) {
-        let gatewayDead = false;
-        if (adapter.getPaymentStatus && zombie.providerSessionId) {
-          const remote = await adapter
-            .getPaymentStatus(zombie.providerSessionId)
-            .catch(() => null);
-          if (remote && /expir|fail|declin|cancel/i.test(remote.status)) {
-            zombie.status = /expir/i.test(remote.status)
-              ? 'expired'
-              : /cancel/i.test(remote.status)
-                ? 'cancelled'
-                : 'failed';
-            await this.sessions.save(zombie);
-            gatewayDead = true;
-          } else if (remote && /paid|succeed|complete/i.test(remote.status)) {
-            throw new ConflictException('المعاملة دي اتدفعت بالفعل');
-          }
-        }
-        if (!gatewayDead)
-          throw new ConflictException(
-            'في صفحة دفع سابقة لسه مفتوحة للمعاملة دي عند البوابة — كمّلها أو استنى تأكيد انتهائها قبل ما تفتح صفحة جديدة، عشان ما تدفعش مرتين',
-          );
-      }
+    // One live hosted session per transaction+stage.
+    const stage = String(metadata.stage ?? '');
+    const siblings = await this.sessionsRepo().find({
+      where: { purpose: dto.purpose, referenceId: dto.referenceId },
+    });
+    const sameStage = siblings.filter(
+      (x) =>
+        x.purpose === dto.purpose &&
+        x.referenceId === dto.referenceId &&
+        String(x.metadata?.stage ?? '') === stage,
+    );
+    if (sameStage.some((x) => x.settlementStatus === 'settled')) {
+      throw new ConflictException('المعاملة دي اتدفعت بالفعل');
     }
+    const live = sameStage.find(
+      (x) =>
+        ['created', 'pending'].includes(x.status) &&
+        x.amountMinor === amountMinor &&
+        x.hostedCheckoutUrl &&
+        (!x.expiresAt || new Date(x.expiresAt).getTime() > Date.now()),
+    );
+    if (live) return { kind: 'view', view: this.sessionView(live) };
+    // ALL zombie siblings must be confirmed dead at the gateway
+    // (adv3 checked only the first), including a young 'created'
+    // reserve whose gateway call is still in flight elsewhere.
+    const zombies = sameStage.filter((x) =>
+      ['created', 'pending'].includes(x.status),
+    );
+    if (zombies.length) return { kind: 'zombie-check', adapter, zombies };
 
-    let session = await this.sessions.save(
-      this.sessions.create({
+    const session = await this.sessionsRepo().save(
+      this.sessionsRepo().create({
         userId: user.id,
         purpose: dto.purpose,
         referenceId: dto.referenceId,
@@ -2052,42 +2555,18 @@ export class CardGatewayService {
         settlementStatus: 'pending',
       }),
     );
-
-    try {
-      const result = await adapter.createHostedCheckout({
-        sessionId: session.id,
-        userId: user.id,
-        purpose: dto.purpose,
-        referenceId: dto.referenceId,
-        amountMinor,
-        currency,
-        successUrl: dto.successUrl,
-        cancelUrl: dto.cancelUrl,
-        idempotencyKey,
-        metadata,
-      });
-      session.providerSessionId = result.providerSessionId;
-      session.hostedCheckoutUrl = result.hostedCheckoutUrl;
-      session.status = 'pending';
-      if (result.expiresAt) {
-        const exp = new Date(result.expiresAt);
-        if (!Number.isNaN(exp.getTime())) session.expiresAt = exp;
-      }
-      session = await this.sessions.save(session);
-      return this.sessionView(session);
-    } catch {
-      session.status = 'failed';
-      await this.sessions.save(session).catch(() => undefined);
-      throw new ServiceUnavailableException(
-        'ماقدرناش نفتح صفحة الدفع دلوقتي — حاول تاني',
-      );
-    }
+    return {
+      kind: 'mint',
+      adapter,
+      sessionId: session.id,
+      input: mintInput(session.id),
+    };
   }
 
   async getCheckout(user: AuthedUser, id: string) {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
-    const session = await this.sessions.findOne({ where: { id } });
+    const session = await this.sessionsRepo().findOne({ where: { id } });
     if (!session || session.userId !== user.id) throw new NotFoundException();
     return this.sessionView(session);
   }
@@ -2157,7 +2636,12 @@ export class CardGatewayService {
     signature: string | undefined,
   ) {
     const settings = await this.readSettings();
-    if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
+    // Money-adversarial-4 P2-10: disabling the gateway hides new
+    // checkouts but must not freeze money already in flight —
+    // a validly signed webhook for an EXISTING session still
+    // drains (paid/refund/dispute). Unknown sessions while
+    // disabled keep the 404 (checked after parsing below).
+    const gatewayEnabled = this.effectivelyEnabled(settings);
     if (!this.verifySignature(settings, body, rawBody, signature)) {
       throw new ForbiddenException('توقيع webhook غير صالح');
     }
@@ -2260,7 +2744,7 @@ export class CardGatewayService {
       throw new BadRequestException('حدث webhook ناقص');
     }
 
-    const duplicate = await this.events.findOne({
+    const duplicate = await this.eventsRepo().findOne({
       where: { provider, providerEventId },
     });
     if (duplicate) {
@@ -2287,10 +2771,13 @@ export class CardGatewayService {
       );
       if (duplicate.payloadHash && duplicate.payloadHash !== incomingHash)
         return { received: true, duplicate: true };
-      const evRepo = this.events as Repository<CardGatewayWebhookEvent> & {
-        delete?: (c: Record<string, unknown>) => Promise<{ affected?: number }>;
-        rows?: unknown[];
-      };
+      const evRepo =
+        this.eventsRepo() as Repository<CardGatewayWebhookEvent> & {
+          delete?: (
+            c: Record<string, unknown>,
+          ) => Promise<{ affected?: number }>;
+          rows?: unknown[];
+        };
       if (evRepo.delete) {
         const del = await evRepo.delete({
           id: duplicate.id,
@@ -2305,10 +2792,11 @@ export class CardGatewayService {
     }
 
     const session =
-      (await this.sessions.findOne({
+      (await this.sessionsRepo().findOne({
         where: { providerSessionId },
       })) ??
-      (await this.sessions.findOne({ where: { id: providerSessionId } }));
+      (await this.sessionsRepo().findOne({ where: { id: providerSessionId } }));
+    if (!gatewayEnabled && !session) throw new NotFoundException();
     const payloadHash = sha256(
       rawBody ?? Buffer.from(JSON.stringify(body ?? {})),
     );
@@ -2321,8 +2809,8 @@ export class CardGatewayService {
     // ignoredEvents for owner follow-up.
     let claimRow: CardGatewayWebhookEvent;
     try {
-      claimRow = await this.events.save(
-        this.events.create({
+      claimRow = await this.eventsRepo().save(
+        this.eventsRepo().create({
           provider,
           providerEventId,
           eventType,
@@ -2346,7 +2834,7 @@ export class CardGatewayService {
       claimRow.status = status;
       claimRow.reason = reason;
       claimRow.checkoutSessionId = session?.id ?? null;
-      return this.events.save(claimRow);
+      return this.eventsRepo().save(claimRow);
     };
     try {
       return await this.receiveWebhookEffects(
@@ -2362,7 +2850,9 @@ export class CardGatewayService {
       // reprocesses instead of reading 'duplicate' forever.
       claimRow.status = 'ignored';
       claimRow.reason = 'failed-retryable';
-      await this.events.save(claimRow).catch(() => undefined);
+      await this.eventsRepo()
+        .save(claimRow)
+        .catch(() => undefined);
       throw e;
     }
   }
@@ -2412,7 +2902,7 @@ export class CardGatewayService {
       const lockKeys = await this.sessionMoneyLockKeys(session);
       return this.withMoneyLock(lockKeys, async () => {
         const fresh =
-          (await this.sessions.findOne({ where: { id: session.id } })) ??
+          (await this.sessionsRepo().findOne({ where: { id: session.id } })) ??
           session;
         Object.assign(session, fresh);
         if (
@@ -2445,48 +2935,52 @@ export class CardGatewayService {
               ) ?? null;
           }
           if (/succeed|complete|paid/.test(normalized)) {
-            if (row?.status !== 'succeeded') {
-              const applied = await this.refundEventApplied(
+            // Money-adversarial-4 P1-1: marker + effect + session
+            // + refund row commit in this ONE transaction, and a
+            // legacy crash state (refundedMinor counted, marker
+            // missing) heals by applying the counted gap — even
+            // when the row already reads 'succeeded'.
+            const split = await this.refundEventSplit(
+              session,
+              amt,
+              providerEventId,
+            );
+            if (split.applyMinor > 0) {
+              session.refundedMinor =
+                (session.refundedMinor || 0) + split.countMinor;
+              session.status =
+                session.refundedMinor >= session.amountMinor
+                  ? 'refunded'
+                  : 'partially_refunded';
+              await this.applyRefundToTransaction(
                 session,
+                split.applyMinor,
                 providerEventId,
               );
-              const capped = applied
-                ? 0
-                : Math.max(
-                    0,
-                    Math.min(
-                      amt,
-                      session.amountMinor - (session.refundedMinor || 0),
-                    ),
-                  );
-              if (capped > 0) {
-                session.refundedMinor = (session.refundedMinor || 0) + capped;
-                session.status =
-                  session.refundedMinor >= session.amountMinor
-                    ? 'refunded'
-                    : 'partially_refunded';
-                await this.sessions.save(session);
-                await this.applyRefundToTransaction(
-                  session,
-                  capped,
-                  providerEventId,
-                );
-              }
-              if (row) {
-                row.status = 'succeeded';
-                row.succeededAt = new Date();
-                await refunds.save(row);
-              }
-              await this.log(session.userId, 'card_gateway.refund_succeeded', {
-                sessionId: session.id,
-                amountMinor: amt,
-              });
+              await this.sessionsRepo().save(session);
             }
+            if (row && row.status !== 'succeeded') {
+              row.status = 'succeeded';
+              row.succeededAt = new Date();
+              await refunds.save(row);
+            }
+            await this.log(session.userId, 'card_gateway.refund_succeeded', {
+              sessionId: session.id,
+              amountMinor: amt,
+            });
           } else if (/fail|declin/.test(normalized)) {
+            const wasInFlight =
+              row && (row.status === 'requested' || row.status === 'pending');
             if (row && row.status !== 'succeeded') {
               row.status = 'failed';
               await refunds.save(row);
             }
+            // Money-adversarial-4 P2-9: the cancel auto-approve
+            // credited the wallet only ABOVE this card reserve;
+            // its failure must compensate the shortfall
+            // automatically, not strand the customer.
+            if (wasInFlight && row)
+              await this.compensateFailedCardRefund(session, row);
             await this.log(session.userId, 'card_gateway.refund_failed', {
               sessionId: session.id,
               amountMinor: amt,
@@ -2504,19 +2998,35 @@ export class CardGatewayService {
           // appeal must arrive under a NEW dispute id, never
           // silently reverse a settled chargeback in the ledger.
           const disputes = this.repo(CardGatewayDispute);
-          const providerDisputeId = textValue(
-            data.providerDisputeId ?? data.disputeId ?? providerEventId,
+          // Money-adversarial-4 P1-2: Kashier's signed payload
+          // carries no dispute id, and the event id embeds the
+          // STATUS — using it as the dispute identity minted a
+          // new dispute row per status (open stayed open forever,
+          // won-then-lost paid out). Without an explicit signed
+          // dispute id the identity is session+amount: one open
+          // dispute per amount, stable across statuses. A
+          // contradictory terminal event on that identity stays
+          // ignored (fail-safe: an appeal is indistinguishable
+          // from a contradiction without a provider id).
+          const explicitDisputeId = textValue(
+            data.providerDisputeId ?? data.disputeId,
           ).trim();
+          const providerDisputeId =
+            explicitDisputeId || `session:${session.id}:${amt}`;
           let d = await disputes.findOne({
             where: { provider, providerDisputeId },
           });
-          if (!d && data.transactionId) {
-            // Sec-adv4 P2-4 legacy heal: a dispute opened before
-            // this fix carries the old per-status id
-            // (transactionId:STATUS:amount). Adopt that OPEN row
-            // for this session instead of creating a second one
-            // that leaves the first open (and reserved) forever.
-            const txPrefix = `${textValue(data.transactionId).trim()}:`;
+          if (!d) {
+            // Heal pre-adv4 rows keyed by the status-bearing event
+            // id (sec-adv4 P2-4 + money-adv4): adopt the OPEN
+            // dispute for this session+provider whose legacy id
+            // carries this transaction prefix (when present) and
+            // whose amount matches — instead of creating a second
+            // row that leaves the first open (and reserved)
+            // forever.
+            const txPrefix = data.transactionId
+              ? `${textValue(data.transactionId).trim()}:`
+              : null;
             const siblings = await disputes.find({
               where: { checkoutSessionId: session.id, provider },
             });
@@ -2524,8 +3034,18 @@ export class CardGatewayService {
               siblings.find(
                 (x) =>
                   x.status === 'open' &&
-                  String(x.providerDisputeId ?? '').startsWith(txPrefix),
+                  x.amountMinor === amt &&
+                  (!txPrefix ||
+                    String(x.providerDisputeId ?? '').startsWith(txPrefix)),
               ) ?? null;
+            if (
+              d &&
+              !explicitDisputeId &&
+              d.providerDisputeId !== providerDisputeId
+            ) {
+              d.providerDisputeId = providerDisputeId;
+              await disputes.save(d);
+            }
           }
           const wanted = /won/.test(normalized)
             ? 'won'
@@ -2569,35 +3089,34 @@ export class CardGatewayService {
                 decidedAt: null,
               }),
             );
-          if (wanted === 'lost' && d.status === 'open') {
-            d.status = 'lost';
-            d.decidedAt = new Date();
-            const applied = await this.refundEventApplied(
+          if (
+            wanted === 'lost' &&
+            (d.status === 'open' || d.status === 'lost')
+          ) {
+            // Includes the legacy crash state: dispute already
+            // saved 'lost' + refundedMinor counted, marker
+            // missing — the retry applies the counted gap.
+            const split = await this.refundEventSplit(
               session,
+              d.amountMinor,
               providerEventId,
             );
-            const capped = applied
-              ? 0
-              : Math.max(
-                  0,
-                  Math.min(
-                    d.amountMinor,
-                    session.amountMinor - (session.refundedMinor || 0),
-                  ),
-                );
-            session.refundedMinor = (session.refundedMinor || 0) + capped;
+            d.status = 'lost';
+            d.decidedAt = d.decidedAt ?? new Date();
+            session.refundedMinor =
+              (session.refundedMinor || 0) + split.countMinor;
             session.status =
               session.refundedMinor >= session.amountMinor
                 ? 'refunded'
                 : 'partially_refunded';
-            await disputes.save(d);
-            await this.sessions.save(session);
-            if (capped > 0)
+            if (split.applyMinor > 0)
               await this.applyRefundToTransaction(
                 session,
-                capped,
+                split.applyMinor,
                 providerEventId,
               );
+            await disputes.save(d);
+            await this.sessionsRepo().save(session);
           } else if (wanted !== 'open' && d.status === 'open') {
             d.status = wanted;
             d.decidedAt = new Date();
@@ -2622,7 +3141,7 @@ export class CardGatewayService {
                 : session.refundedMinor > 0
                   ? 'partially_refunded'
                   : 'paid';
-          await this.sessions.save(session);
+          await this.sessionsRepo().save(session);
           await this.log(
             session.userId,
             d.status === 'won'
@@ -2659,7 +3178,7 @@ export class CardGatewayService {
     ) {
       session.status = next;
       if (next === 'paid') session.paidAt = new Date();
-      await this.sessions.save(session);
+      await this.sessionsRepo().save(session);
       await this.log(
         session.userId,
         next === 'paid'

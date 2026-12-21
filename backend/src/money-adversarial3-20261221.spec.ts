@@ -1061,12 +1061,14 @@ describe('adv3 P1-4/P2-3 people subscription reversal + manual guard', () => {
     expect(payments.rows.length).toBe(before);
   });
 
-  it('manual recording without a key replays a double-submit within 10 minutes', async () => {
+  it('manual recording without a key conflicts on identical repeat (adv4 P2-4)', async () => {
     const { raw, audit } = peopleSvc();
     audit.rows.push({
       id: 'a1',
       action: 'subscription.paid',
-      details: { vendorId: 'v1', method: 'cash' },
+      resourceId: '11111111-1111-4111-8111-111111111111',
+      actorId: 'owner-1',
+      details: { vendorId: 'v1', method: 'cash', receiptNumber: '' },
       createdAt: new Date(),
     });
     let finalized = 0;
@@ -1091,12 +1093,13 @@ describe('adv3 P1-4/P2-3 people subscription reversal + manual guard', () => {
     };
     const subId = '11111111-1111-4111-8111-111111111111';
     (raw.subs as ReturnType<typeof fakeRepo>).rows[0].id = subId;
-    const out = await people.recordSubscriptionPaymentLocked(
-      subId,
-      { id: 'owner-1' },
-      { method: 'cash' },
-    );
-    expect(out.id).toBe(subId);
+    await expect(
+      people.recordSubscriptionPaymentLocked(
+        subId,
+        { id: 'owner-1' },
+        { method: 'cash' },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
     expect(finalized).toBe(0);
   });
 });

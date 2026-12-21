@@ -223,7 +223,8 @@ import {
   runReceiptSerialized,
   RECEIPT_CONFLICT_AR,
 } from '../receipt-atomicity';
-import { lockRefundParent } from '../money-locks';
+import { lockRefundParent, joinMoneyTx, walletLockKey } from '../money-locks';
+import { courierCashHeldForOrder } from '../people/courier-statement';
 import {
   assertPaymentReferenceFree,
   claimPaymentReference,
@@ -812,9 +813,7 @@ export function assertRefundReason(
   return r;
 }
 
-export function walletLockKey(userId: string, vendorId: string): string {
-  return `wallet:${userId}:${vendorId}`;
-}
+export { walletLockKey };
 /** Phase4 money — وسيلة إثبات دفع الاسترداد: المثبّتة على الأصلية
  *  إن وُجدت (S4)، وإلا اختيار التاجر من وسائل التحويل المباشر فقط
  *  (محفظة/إنستاباي/بنك — الكاش له مسار إثباته الخاص). قبل هذا كان
@@ -2188,8 +2187,8 @@ export class CommerceService {
   private async moneyTx<T>(
     fn: (em: EntityManager | null) => Promise<T>,
   ): Promise<T> {
-    if (typeof this.ds?.transaction !== 'function') return fn(null);
-    return this.ds.transaction(async (tx) => fn(tx));
+    // Adv4 P1-1: join the ambient money transaction when nested.
+    return joinMoneyTx(this.ds, fn);
   }
   private moneyRepo<E extends ObjectLiteral>(
     em: EntityManager | null,
@@ -8381,6 +8380,12 @@ export class CommerceService {
     let refundRequest = null as RefundRequest | null;
     let refundCreated = false;
     await this.ds.transaction(async (tx) => {
+      // Adv4 P2-1: global lock order is refund-parent advisory
+      // BEFORE the parent row lock (approve/direct/card take it
+      // that way). Cancel used to claim the row first and take
+      // the advisory inside createRefundRequestTx — a deadlock
+      // cycle (40P01) against a concurrent approve.
+      await lockRefundParent(tx, 'order', o.id);
       const cancelClaim = await tx.update(
         Order,
         { id: o.id, status: statusBefore },
@@ -15084,22 +15089,62 @@ export class CommerceService {
       throw new BadRequestException(
         'تسليم كاش المندوب يتأكد بعد تسليم الطلب بس',
       );
-    if (!o.courierCashSettledAt) {
-      o.courierCashSettledAt = new Date();
-      await this.orders.save(o);
-      await this.audit.save(
-        this.audit.create({
-          actorId: user.id,
-          action: 'order.courier_cash_settled',
-          resourceType: 'order',
-          resourceId: o.id,
-          details: { orderNumber: o.orderNumber, vendorId: o.vendorId },
-        }),
+    // Money-adversarial-4 P2-8 + security P2-1: only an order
+    // that actually put vendor cash in a courier's hand can be
+    // settled (COD / split_cash balance), the delivery must name
+    // that courier, and the courier himself can NEVER clear his
+    // own debt with a delegated orders.update_status grant (the
+    // platform owner by identity is exempt, as everywhere).
+    const held = courierCashHeldForOrder({
+      ...o,
+      courierCashSettledAt: null,
+    });
+    if (!(held > 0))
+      throw new BadRequestException(
+        'الطلب ده مفيهوش كاش مندوب يتسوّى — التسوية لطلبات الدفع عند الاستلام أو باقي الكاش عند التسليم بس',
       );
+    const delivery = await this.findDeliveryForOrder(o);
+    if (!delivery?.courierId)
+      throw new BadRequestException(
+        'مفيش مندوب مسجل على توصيلة الطلب ده — ماينفعش تأكيد تسليم كاش من غير مندوب',
+      );
+    await assertNotSelfDealing(this.ds, user, delivery.courierId);
+    if (!o.courierCashSettledAt) {
+      // Conditional claim + audit in one transaction: two
+      // concurrent confirmations cannot both write, and the
+      // audit carries the amount that was cleared.
+      await this.ds.transaction(async (tx) => {
+        const claim = await tx
+          .createQueryBuilder()
+          .update(Order)
+          .set({ courierCashSettledAt: new Date() })
+          .where('id = :id AND "courierCashSettledAt" IS NULL', { id: o.id })
+          .execute();
+        if ((claim.affected ?? 0) !== 1) return;
+        await tx.save(
+          AuditLog,
+          tx.create(AuditLog, {
+            actorId: user.id,
+            action: 'order.courier_cash_settled',
+            resourceType: 'order',
+            resourceId: o.id,
+            details: {
+              orderNumber: o.orderNumber,
+              vendorId: o.vendorId,
+              courierId: delivery.courierId,
+              amount: held,
+            },
+          }),
+        );
+      });
+      const fresh = await this.orders.findOne({ where: { id: o.id } });
+      o.courierCashSettledAt = fresh?.courierCashSettledAt ?? new Date();
     }
     return {
       orderId: o.id,
       courierCashSettledAt: o.courierCashSettledAt,
+      amount: held,
+      courierId: delivery.courierId,
     };
   }
 
@@ -15271,9 +15316,46 @@ export class CommerceService {
           (capKnown || cap > 0) &&
           round2(approvedOthers + capAmount) > round2(cap) + 0.005
         ) {
-          throw new BadRequestException(
-            'مجموع الاستردادات هيعدّي المبلغ المدفوع أصلًا — راجع الاستردادات السابقة الأول',
+          // Money-adversarial-4 P2-9: a pending request priced
+          // before a card refund settled (or another refund
+          // landed) used to throw here forever — the request
+          // could never be approved and needed a manual reject.
+          // Approve only the still-unrefunded remainder; if
+          // nothing remains, close it as covered instead of
+          // crediting past the collected cap.
+          const remaining = round2(cap - approvedOthers);
+          if (!(remaining > 0) && !(approvedOthers > 0)) {
+            // Nothing was ever collected/confirmed (cap 0) — the
+            // entitlement may become real when a receipt confirms,
+            // so refuse and keep the request pending, never close it.
+            throw new BadRequestException(
+              'مجموع الاستردادات هيعدّي المبلغ المدفوع أصلًا — راجع الاستردادات السابقة الأول',
+            );
+          }
+          if (!(remaining > 0)) {
+            await qr.manager.update(
+              RefundRequest,
+              { id: r.id },
+              {
+                status: 'rejected',
+                rejectReason:
+                  'المبلغ اتغطى باسترداد سابق (بطاقة أو محفظة) — مفيش باقي يتسترد',
+                reviewedBy: admin.id,
+                reviewedAt: new Date(),
+              },
+            );
+            r.status = 'rejected';
+            r.rejectReason =
+              'المبلغ اتغطى باسترداد سابق (بطاقة أو محفظة) — مفيش باقي يتسترد';
+            await qr.commitTransaction();
+            return this.presentRefund(r);
+          }
+          await qr.manager.update(
+            RefundRequest,
+            { id: r.id },
+            { amount: remaining },
           );
+          r.amount = remaining;
         }
       }
       await this.creditWalletForApproved(r, admin, qr.manager);
@@ -24860,6 +24942,7 @@ export class CommerceService {
     let refundCreated = false;
     // Finance audit #17: claim + refund in one transaction.
     await this.ds.transaction(async (tx) => {
+      await lockRefundParent(tx, 'booking', b.id);
       const cancelClaim = await tx.update(
         Booking,
         { id: b.id, status: bookingStatusBefore },

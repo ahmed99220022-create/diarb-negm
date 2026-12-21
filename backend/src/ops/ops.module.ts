@@ -7707,6 +7707,11 @@ export class OpsService {
                     paymentModeSnapshot: o.paymentModeSnapshot ?? null,
                     amountDueNow: o.amountDueNow ?? null,
                     balanceDue: o.balanceDue ?? null,
+                    // Adv4 P2-7: a delivered split_online order
+                    // whose balance WAS paid online collects the
+                    // balance too — omitting balancePaidAt priced
+                    // employee commission on the deposit only.
+                    balancePaidAt: o.balancePaidAt ?? null,
                   })
                 : Number(o.total),
             })),
