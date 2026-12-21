@@ -45,7 +45,7 @@ import {
 // guard); re-exported here so existing imports keep working.
 export { platformOwnerEmail, DEFAULT_PLATFORM_OWNER_EMAIL } from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { fetchPinnedPublicUrl } from '../ssrf-guard';
+import { fetchPinnedPublicUrl, loopbackEscapeAllowed } from '../ssrf-guard';
 import { isLocalDevEnv } from '../prod-env';
 import { cardGatewayMasterKey } from '../card-gateway/card-gateway-credentials';
 
@@ -1419,7 +1419,11 @@ export class ExpansionCenterService {
         : await fetchPinnedPublicUrl(target, {
             timeoutMs: 8000,
             maxBytes: 64 * 1024,
-            allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+            // Adv5-sec P2-3: loopback-literal target required too.
+            allowLoopback: loopbackEscapeAllowed(
+              target,
+              isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+            ),
           }).then((r) => ({ status: r.status, body: r.body.toString('utf8') }));
       if (def.testKind === 'backend_health') {
         let body: unknown = null;

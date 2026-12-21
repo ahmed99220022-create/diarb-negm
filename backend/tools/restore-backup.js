@@ -163,6 +163,217 @@ function idempotencyTableToCreate(manifestTableNames) {
     : [ACTION_IDEMPOTENCY_TABLE];
 }
 
+/** Adv5-backup P1-3: phone_claims is auth runtime state, excluded
+ *  from backups (EXCLUDED_TABLES) and cleared by in-app restore.
+ *  A pre-exclusion backup still CARRIES its rows: inserting them
+ *  would resurrect a pending claim whose objection deadline
+ *  passed during downtime, and the scheduled sweep would then
+ *  move the number with no objection window after restore. So:
+ *  the table schema is restored (or recreated empty below when
+ *  the manifest lacks it) but its rows are NEVER inserted, and
+ *  verification expects zero rows. DDL mirrors
+ *  migrations/auth-extra-phone-claims.sql + the two FKs from
+ *  ultimate-db-hardening.sql (guarded: users must exist). */
+const RUNTIME_CLEAR_TABLES = [
+  'phone_claims',
+  // Coverage P1-9: session/OTP/lockout hashes from a
+  // pre-exclusion backup are never inserted (see AUTH_RUNTIME_DDL).
+  'auth_sessions',
+  'auth_refresh_tokens',
+  'otp_codes',
+  'logout_nonces',
+  'auth_lockout_counters',
+];
+const PHONE_CLAIMS_DDL = `
+CREATE TABLE IF NOT EXISTS public.phone_claims (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone varchar NOT NULL,
+  "claimantId" uuid NOT NULL,
+  "holderId" uuid NOT NULL,
+  status varchar NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'objected', 'approved', 'cancelled')),
+  "proofType" varchar NOT NULL DEFAULT 'email_verified',
+  "objectionDeadline" timestamptz NOT NULL,
+  "resolvedAt" timestamptz,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  "updatedAt" timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.phone_claims ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.phone_claims FROM PUBLIC;
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_phone_status"
+  ON public.phone_claims (phone, status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_claimant"
+  ON public.phone_claims ("claimantId", status);
+CREATE INDEX IF NOT EXISTS "IDX_phone_claims_holder"
+  ON public.phone_claims ("holderId", status);
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_phone_claims_pending_phone"
+  ON public.phone_claims (phone) WHERE status = 'pending';
+DO $$
+BEGIN
+  IF to_regclass('public.users') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_claimantId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_claimantId"
+        FOREIGN KEY ("claimantId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_dbh_phone_claims_holderId') THEN
+      ALTER TABLE public.phone_claims
+        ADD CONSTRAINT "FK_dbh_phone_claims_holderId"
+        FOREIGN KEY ("holderId") REFERENCES public.users (id)
+        ON DELETE CASCADE;
+    END IF;
+  END IF;
+END $$;
+`;
+function phoneClaimsTableToCreate(manifestTableNames) {
+  return (manifestTableNames || []).includes('phone_claims')
+    ? []
+    : ['phone_claims'];
+}
+
+/** Coverage P1-9 (2026-12-21): session/OTP/lockout tables are
+ *  auth runtime state, excluded from backups (EXCLUDED_TABLES)
+ *  and cleared by in-app restore. A pre-exclusion backup still
+ *  CARRIES their rows (live session/refresh/OTP hashes):
+ *  inserting them would resurrect sessions after restore. So,
+ *  like phone_claims: schema restored/recreated empty, rows
+ *  NEVER inserted, verification expects zero rows. DDL mirrors
+ *  migrations/auth-continuous-sessions.sql,
+ *  offline-logout-nonce-registry.sql, fix-d-session-revocation.sql
+ *  (lockout + auth_sessions.tokenVersion), the fresh-schema
+ *  otp_codes baseline + audit-auth-pending-credential.sql
+ *  pending columns, and the FK_dbh_ FKs from
+ *  ultimate-db-hardening.sql (guarded: users must exist). */
+const AUTH_RUNTIME_TABLES = [
+  'auth_sessions',
+  'auth_refresh_tokens',
+  'otp_codes',
+  'logout_nonces',
+  'auth_lockout_counters',
+];
+const AUTH_RUNTIME_DDL = `
+CREATE TABLE IF NOT EXISTS public.auth_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL,
+  "familyId" uuid NOT NULL,
+  client varchar NOT NULL DEFAULT 'web',
+  "deviceLabel" varchar,
+  "fingerprintHash" varchar,
+  "ipHash" varchar,
+  "authTimeAt" timestamptz,
+  "stepUpRequired" boolean NOT NULL DEFAULT false,
+  "riskReason" varchar,
+  "expiresAt" timestamptz NOT NULL,
+  "lastUsedAt" timestamptz,
+  "revokedAt" timestamptz,
+  "revokeReason" varchar,
+  "tokenVersion" integer,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  "updatedAt" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_user" ON public.auth_sessions ("userId", "revokedAt");
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_family" ON public.auth_sessions ("familyId");
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_expires" ON public.auth_sessions ("expiresAt");
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_revoked" ON public.auth_sessions ("revokedAt");
+ALTER TABLE public.auth_sessions ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS public.auth_refresh_tokens (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "sessionId" uuid NOT NULL,
+  "familyId" uuid NOT NULL,
+  "userId" uuid NOT NULL,
+  "tokenHash" varchar(64) NOT NULL,
+  generation integer NOT NULL DEFAULT 0,
+  "expiresAt" timestamptz NOT NULL,
+  "usedAt" timestamptz,
+  "replacedById" uuid,
+  "graceRedemptions" integer NOT NULL DEFAULT 0,
+  "createdAt" timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IDX_auth_refresh_hash" ON public.auth_refresh_tokens ("tokenHash");
+CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_session" ON public.auth_refresh_tokens ("sessionId", generation);
+CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_user" ON public.auth_refresh_tokens ("userId");
+CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_expires" ON public.auth_refresh_tokens ("expiresAt");
+ALTER TABLE public.auth_refresh_tokens ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS public.otp_codes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone varchar,
+  email varchar,
+  "codeHash" varchar NOT NULL,
+  purpose varchar NOT NULL,
+  "expiresAt" timestamptz NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  "usedAt" timestamptz,
+  "pendingPasswordHash" varchar,
+  "pendingFullName" varchar,
+  "pendingPhone" varchar,
+  "pendingGender" varchar,
+  "createdAt" timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.otp_codes ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS public.logout_nonces (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL,
+  "sessionId" uuid,
+  "nonceHash" varchar(64) NOT NULL,
+  "tokenVersion" integer NOT NULL DEFAULT 0,
+  "revokedAt" timestamptz,
+  "createdAt" timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "IDX_logout_nonces_hash" ON public.logout_nonces ("nonceHash");
+CREATE INDEX IF NOT EXISTS "IDX_logout_nonces_user" ON public.logout_nonces ("userId", "revokedAt");
+CREATE INDEX IF NOT EXISTS "IDX_logout_nonces_session" ON public.logout_nonces ("sessionId", "revokedAt");
+ALTER TABLE public.logout_nonces ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS public.auth_lockout_counters (
+  "keyHash" varchar(64) PRIMARY KEY,
+  "count" integer NOT NULL DEFAULT 0,
+  "windowStart" timestamptz NOT NULL,
+  "windowMs" integer NOT NULL,
+  "updatedAt" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "IDX_auth_lockout_window" ON public.auth_lockout_counters ("windowStart");
+ALTER TABLE public.auth_lockout_counters ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.auth_lockout_counters FROM PUBLIC;
+-- Column-shape convergence for a pre-exclusion backup whose
+-- manifest created these tables with an older shape.
+ALTER TABLE public.auth_sessions ADD COLUMN IF NOT EXISTS "tokenVersion" integer;
+ALTER TABLE public.auth_refresh_tokens ADD COLUMN IF NOT EXISTS "graceRedemptions" integer NOT NULL DEFAULT 0;
+ALTER TABLE public.logout_nonces ADD COLUMN IF NOT EXISTS "sessionId" uuid;
+ALTER TABLE public.otp_codes ADD COLUMN IF NOT EXISTS "pendingPasswordHash" varchar;
+ALTER TABLE public.otp_codes ADD COLUMN IF NOT EXISTS "pendingFullName" varchar;
+ALTER TABLE public.otp_codes ADD COLUMN IF NOT EXISTS "pendingPhone" varchar;
+ALTER TABLE public.otp_codes ADD COLUMN IF NOT EXISTS "pendingGender" varchar;
+DO $$
+BEGIN
+  IF to_regclass('public.users') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_auth_sessions_userId') THEN
+      ALTER TABLE public.auth_sessions ADD CONSTRAINT "FK_dbh_auth_sessions_userId" FOREIGN KEY ("userId") REFERENCES public.users (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_auth_refresh_tokens_sessionId') THEN
+      ALTER TABLE public.auth_refresh_tokens ADD CONSTRAINT "FK_dbh_auth_refresh_tokens_sessionId" FOREIGN KEY ("sessionId") REFERENCES public.auth_sessions (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_auth_refresh_tokens_userId') THEN
+      ALTER TABLE public.auth_refresh_tokens ADD CONSTRAINT "FK_dbh_auth_refresh_tokens_userId" FOREIGN KEY ("userId") REFERENCES public.users (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_auth_refresh_tokens_replacedById') THEN
+      ALTER TABLE public.auth_refresh_tokens ADD CONSTRAINT "FK_dbh_auth_refresh_tokens_replacedById" FOREIGN KEY ("replacedById") REFERENCES public.auth_refresh_tokens (id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_logout_nonces_userId') THEN
+      ALTER TABLE public.logout_nonces ADD CONSTRAINT "FK_dbh_logout_nonces_userId" FOREIGN KEY ("userId") REFERENCES public.users (id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'FK_dbh_logout_nonces_sessionId') THEN
+      ALTER TABLE public.logout_nonces ADD CONSTRAINT "FK_dbh_logout_nonces_sessionId" FOREIGN KEY ("sessionId") REFERENCES public.auth_sessions (id) ON DELETE CASCADE;
+    END IF;
+  END IF;
+END $$;
+`;
+function authRuntimeTablesToCreate(manifestTableNames) {
+  const present = new Set(manifestTableNames || []);
+  return AUTH_RUNTIME_TABLES.filter((name) => !present.has(name));
+}
+
 /** Normalize a manifest field that is a Postgres array in the catalog.
  *  New backups capture `roles::text[]` / labels as text[], which node-pg
  *  returns as a JS array. Backups taken before that cast stored the raw
@@ -701,6 +912,15 @@ async function main() {
     // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
     for (const t of doc.manifest.tables) {
       const rows = doc.tables[t.name] || [];
+      if (RUNTIME_CLEAR_TABLES.includes(t.name)) {
+        // Adv5-backup P1-3: never resurrect runtime auth state.
+        if (rows.length) {
+          console.warn(
+            `تحذير صريح: ${rows.length} صف ${t.name} في النسخة لم يُستعد (حالة تشغيل مصادقة — مطالبة معلقة قديمة لا تُحيى بعد الاستعادة)`,
+          );
+        }
+        continue;
+      }
       const insertCols = t.columns.filter((c) => !c.generated);
       const hasIdentity = insertCols.some((c) => c.identity);
       const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
@@ -881,7 +1101,12 @@ async function main() {
         if (res.rows.length < 1000) break;
       }
       const digest = hash.digest('hex');
-      const ok = count === t.row_count && digest === t.content_sha256;
+      // Adv5-backup P1-3: runtime-clear tables verify EMPTY,
+      // not against the manifest rows that were dropped.
+      const clearTable = RUNTIME_CLEAR_TABLES.includes(t.name);
+      const ok = clearTable
+        ? count === 0
+        : count === t.row_count && digest === t.content_sha256;
       if (!ok) {
         failures++;
         console.error(
@@ -906,6 +1131,51 @@ async function main() {
         console.log(
           `backup-storage tables recreated empty (excluded from backup by design): ${toCreate.join(', ')} — boot needs no manual migration step`,
         );
+      }
+      if (phoneClaimsTableToCreate(manifestNames).length) {
+        await client.query(PHONE_CLAIMS_DDL);
+        console.log(
+          'phone_claims recreated empty (excluded from backup by design) — no claim is resurrected by a restore',
+        );
+      }
+      const pc = await client.query(
+        `SELECT c.relrowsecurity AS rls,
+                (SELECT count(*)::int FROM public.phone_claims) AS rows
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'phone_claims'`,
+      );
+      if (!pc.rows[0] || !pc.rows[0].rls || pc.rows[0].rows !== 0) {
+        failures++;
+        console.error(
+          'MISMATCH phone_claims: table/RLS/empty verification failed after restore',
+        );
+      }
+      const authToCreate = authRuntimeTablesToCreate(manifestNames);
+      // Always run the idempotent DDL: it also converges the
+      // column shape/RLS of tables a pre-exclusion manifest
+      // created with an older shape.
+      await client.query(AUTH_RUNTIME_DDL);
+      if (authToCreate.length) {
+        console.log(
+          `auth runtime tables recreated empty (excluded from backup by design): ${authToCreate.join(', ')} — no session/OTP hash is resurrected by a restore`,
+        );
+      }
+      for (const t of AUTH_RUNTIME_TABLES) {
+        const chk = await client.query(
+          `SELECT c.relrowsecurity AS rls,
+                  (SELECT count(*)::int FROM public.${quoteIdent(t)}) AS rows
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = $1`,
+          [t],
+        );
+        if (!chk.rows[0] || !chk.rows[0].rls || chk.rows[0].rows !== 0) {
+          failures++;
+          console.error(
+            `MISMATCH ${t}: table/RLS/empty verification failed after restore`,
+          );
+        }
       }
       if (idempotencyTableToCreate(manifestNames).length) {
         await client.query(ACTION_IDEMPOTENCY_DDL);
@@ -1038,6 +1308,12 @@ module.exports = {
   ACTION_IDEMPOTENCY_TABLE,
   ACTION_IDEMPOTENCY_DDL,
   idempotencyTableToCreate,
+  RUNTIME_CLEAR_TABLES,
+  PHONE_CLAIMS_DDL,
+  phoneClaimsTableToCreate,
+  AUTH_RUNTIME_TABLES,
+  AUTH_RUNTIME_DDL,
+  authRuntimeTablesToCreate,
   restoreConnectionConfig,
   missingPolicyRoles,
   isDenyOnlyPolicy,

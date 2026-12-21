@@ -35,6 +35,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -50,6 +51,7 @@ import {
   And,
   Between,
   LessThan,
+  MoreThan,
   MoreThanOrEqual,
   LessThanOrEqual,
 } from 'typeorm';
@@ -26478,31 +26480,68 @@ export class CommerceService {
       if (!pr || pr.vendorId !== vendor.id)
         throw new BadRequestException('المنتج مش تابع للنشاط ده');
     }
-    const repo = this.ds.getRepository(BookingWaitlist);
-    const mine = await repo.find({
-      where: { userId: user.id, status: 'waiting' },
-    });
-    if (mine.length >= 10)
-      throw new BadRequestException('عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا');
-    const dup = mine.find(
-      (w) =>
-        w.vendorId === vendor.id &&
-        String(w.date).slice(0, 10) === dto.date &&
-        w.startTime === startTime,
-    );
-    if (dup) return dup;
-    return repo.save(
-      repo.create({
-        userId: user.id,
-        vendorId: vendor.id,
-        resourceId: dto.resourceId ?? null,
-        productId: dto.productId ?? null,
-        date: dto.date,
-        startTime,
-        durationMinutes: duration,
-        status: 'waiting',
-      }),
-    );
+    // adv6-sec P2-3: cap(10)+dup check-then-insert raced under
+    // parallel requests from the same account. Serialize per user
+    // with a transaction advisory lock (same pattern as the other
+    // commerce locks); the partial unique index
+    // UQ_booking_waitlist_waiting_slot is the DB-level belt.
+    try {
+      return await this.ds.transaction(async (tx) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`booking-waitlist:${user.id}`],
+        );
+        const repo = tx.getRepository(BookingWaitlist);
+        const mine = await repo.find({
+          where: { userId: user.id, status: 'waiting' },
+          take: 11,
+        });
+        const dup = mine.find(
+          (w) =>
+            w.vendorId === vendor.id &&
+            String(w.date).slice(0, 10) === dto.date &&
+            w.startTime === startTime,
+        );
+        if (dup) return dup;
+        if (mine.length >= 10)
+          throw new BadRequestException(
+            'عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا',
+          );
+        return repo.save(
+          repo.create({
+            userId: user.id,
+            vendorId: vendor.id,
+            resourceId: dto.resourceId ?? null,
+            productId: dto.productId ?? null,
+            date: dto.date,
+            startTime,
+            durationMinutes: duration,
+            status: 'waiting',
+          }),
+        );
+      });
+    } catch (e) {
+      // Unique-index belt fired (e.g. a writer that skipped the
+      // lock): the slot is already waitlisted — return that row
+      // instead of 500ing the duplicate join.
+      const code = (e as { code?: string; driverError?: { code?: string } })
+        ?.code;
+      const driverCode = (e as { driverError?: { code?: string } })
+        ?.driverError?.code;
+      if (code === '23505' || driverCode === '23505') {
+        const existing = await this.ds.getRepository(BookingWaitlist).findOne({
+          where: {
+            userId: user.id,
+            vendorId: vendor.id,
+            date: dto.date,
+            startTime,
+            status: 'waiting',
+          },
+        });
+        if (existing) return existing;
+      }
+      throw e;
+    }
   }
   async listMyBookingWaitlist(user: AuthedUser) {
     return this.ds
@@ -26537,6 +26576,9 @@ export class CommerceService {
         status: 'waiting',
       },
       order: { createdAt: 'ASC' },
+      // adv6-sec P2-4: bounded — the earliest waiters are the only
+      // ones that can win the freed slot anyway.
+      take: 200,
     });
     const match = waiting.find(
       (w) =>
@@ -26567,67 +26609,140 @@ export class CommerceService {
   async remindUpcomingBookings(now: Date = new Date()): Promise<{
     reminded: number;
     waitlistExpired: number;
+    waitlistOrphansCancelled: number;
+    skippedRestoreGate: boolean;
   }> {
+    // adv6-backup P2-9: never write during an in-app restore — the
+    // scheduler bypassed the HTTP write gate and its writes aborted
+    // the restore via the safety-backup watermark. The next tick
+    // (15 min) picks everything up; CAS stamps keep it once-only.
+    if (restoreWriteGateActive()) {
+      return {
+        reminded: 0,
+        waitlistExpired: 0,
+        waitlistOrphansCancelled: 0,
+        skippedRestoreGate: true,
+      };
+    }
     const today = cairoTodayStr();
-    const rows = await this.bookings.find({
-      where: {
-        status: 'confirmed',
-        date: In([today, shiftDateStr(today, 1)]),
-        reminderSentAt: IsNull(),
-      },
-    });
+    // adv6-sec P2-4: bounded batches (was: every matching row in
+    // one unbounded find, and the WHOLE waiting table every tick).
+    const BATCH = 500;
+    const MAX_SCAN = 10000;
     let reminded = 0;
-    for (const b of rows) {
-      const startAt = cairoAppointmentInstant(
-        String(b.date).slice(0, 10),
-        b.startTime,
-      );
-      const ms = startAt.getTime() - now.getTime();
-      if (!(ms > 0 && ms <= 24 * 3600000)) continue;
-      const claim = await this.bookings.update(
-        { id: b.id, status: 'confirmed', reminderSentAt: IsNull() },
-        { reminderSentAt: now },
-      );
-      if (!claim.affected) continue;
-      reminded++;
-      const vendorId = await this.vendorIdForBooking(b);
-      const v = vendorId
-        ? await this.vendors.findOne({ where: { id: vendorId } })
-        : null;
-      await this.notify(
-        b.userId,
-        'booking',
-        'تذكير بموعدك',
-        `موعدك ${b.bookingNumber} عند «${v?.nameAr ?? 'النشاط'}» يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} — لو مش هتقدر تيجي ألغِ أو أعد الجدولة من حجوزاتك.`,
-        { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
-      ).catch(() => undefined);
-      if (v) {
+    let bookingCursor = '';
+    for (let scanned = 0; scanned < MAX_SCAN; scanned += BATCH) {
+      const rows = await this.bookings.find({
+        where: {
+          status: 'confirmed',
+          date: In([today, shiftDateStr(today, 1)]),
+          reminderSentAt: IsNull(),
+          ...(bookingCursor ? { id: MoreThan(bookingCursor) } : {}),
+        },
+        order: { id: 'ASC' },
+        take: BATCH,
+      });
+      if (!rows.length) break;
+      bookingCursor = rows[rows.length - 1].id;
+      for (const b of rows) {
+        const startAt = cairoAppointmentInstant(
+          String(b.date).slice(0, 10),
+          b.startTime,
+        );
+        const ms = startAt.getTime() - now.getTime();
+        if (!(ms > 0 && ms <= 24 * 3600000)) continue;
+        const claim = await this.bookings.update(
+          { id: b.id, status: 'confirmed', reminderSentAt: IsNull() },
+          { reminderSentAt: now },
+        );
+        if (!claim.affected) continue;
+        reminded++;
+        const vendorId = await this.vendorIdForBooking(b);
+        const v = vendorId
+          ? await this.vendors.findOne({ where: { id: vendorId } })
+          : null;
         await this.notify(
-          v.ownerId,
+          b.userId,
           'booking',
-          'موعد قادم خلال 24 ساعة',
-          `الحجز ${b.bookingNumber} يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} قرب.`,
+          'تذكير بموعدك',
+          `موعدك ${b.bookingNumber} عند «${v?.nameAr ?? 'النشاط'}» يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} — لو مش هتقدر تيجي ألغِ أو أعد الجدولة من حجوزاتك.`,
           { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
         ).catch(() => undefined);
+        if (v) {
+          await this.notify(
+            v.ownerId,
+            'booking',
+            'موعد قادم خلال 24 ساعة',
+            `الحجز ${b.bookingNumber} يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} قرب.`,
+            { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
+          ).catch(() => undefined);
+        }
       }
+      if (rows.length < BATCH) break;
+    }
+    // adv6-backup P2-8: cancel ghost waitlist rows whose user or
+    // vendor no longer exists (deleted after joining, or resurrected
+    // by restoring an old backup) so list/offer never surface a
+    // dead slot. Bounded per tick; failure is logged, never fatal
+    // to the reminder sweep.
+    let waitlistOrphansCancelled = 0;
+    try {
+      const swept = await this.ds.query<Array<{ id: string }>>(
+        `UPDATE booking_waitlist w
+            SET status = 'cancelled', "updatedAt" = now()
+          WHERE w.id IN (
+            SELECT w2.id FROM booking_waitlist w2
+             WHERE w2.status = 'waiting'
+               AND (NOT EXISTS (SELECT 1 FROM users u WHERE u.id::text = w2."userId")
+                 OR NOT EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = w2."vendorId"))
+             LIMIT 500)
+          RETURNING w.id`,
+      );
+      waitlistOrphansCancelled = Array.isArray(swept) ? swept.length : 0;
+    } catch (e) {
+      console.error(
+        '[waitlist-orphan-sweep] failed',
+        redactLogString(String((e as Error)?.message ?? e)),
+      );
     }
     const repo = this.ds.getRepository(BookingWaitlist);
-    const stale = await repo.find({ where: { status: 'waiting' } });
     let waitlistExpired = 0;
-    for (const w of stale) {
-      const at = cairoAppointmentInstant(
-        String(w.date).slice(0, 10),
-        w.startTime,
-      );
-      if (at.getTime() < now.getTime()) {
-        const c = await repo.update(
-          { id: w.id, status: 'waiting' },
-          { status: 'expired' },
+    // Only rows due today or earlier can be past their slot — the
+    // date filter keeps future waitlist rows out of the scan.
+    let waitCursor = '';
+    for (let scanned = 0; scanned < MAX_SCAN; scanned += BATCH) {
+      const stale = await repo.find({
+        where: {
+          status: 'waiting',
+          date: LessThanOrEqual(today),
+          ...(waitCursor ? { id: MoreThan(waitCursor) } : {}),
+        },
+        order: { id: 'ASC' },
+        take: BATCH,
+      });
+      if (!stale.length) break;
+      waitCursor = stale[stale.length - 1].id;
+      for (const w of stale) {
+        const at = cairoAppointmentInstant(
+          String(w.date).slice(0, 10),
+          w.startTime,
         );
-        if (c.affected) waitlistExpired++;
+        if (at.getTime() < now.getTime()) {
+          const c = await repo.update(
+            { id: w.id, status: 'waiting' },
+            { status: 'expired' },
+          );
+          if (c.affected) waitlistExpired++;
+        }
       }
+      if (stale.length < BATCH) break;
     }
-    return { reminded, waitlistExpired };
+    return {
+      reminded,
+      waitlistExpired,
+      waitlistOrphansCancelled,
+      skippedRestoreGate: false,
+    };
   }
 
   async listBookings(

@@ -33,7 +33,14 @@ const LEGACY_ALLOWLIST = new Map<string, string>([
 ]);
 
 function chainFiles(): string[] {
-  const src = readFileSync(join(MIGRATIONS, 'run-all.sh'), 'utf8');
+  // Adv5-backup P2-2: strip comment lines FIRST. The old regex
+  // stopped at the first ')' — which sits inside a chain comment
+  // (money-adv3) — so only 71 of 88 entries were ever checked,
+  // incl. NOT auth-extra-phone-claims.sql (the newest table).
+  const src = readFileSync(join(MIGRATIONS, 'run-all.sh'), 'utf8')
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
   const files: string[] = [];
   for (const block of src.matchAll(/(?:FILES|CONVERGENT)=\(([^)]*)\)/g)) {
     files.push(
@@ -75,6 +82,27 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
     }
     expect(creates).toBeGreaterThan(0);
     expect(violations).toEqual([]);
+  });
+
+  it('chain extraction reaches the tail (adv5-backup P2-2 regression)', () => {
+    const files = chainFiles();
+    // The entries after the old truncation point must be present,
+    // and every .sql named on its own line in run-all.sh must be
+    // extracted (no silent tail loss ever again).
+    for (const tail of [
+      'auth-extra-phone-claims.sql',
+      'action-idempotency.sql',
+      'capacity-extra-indexes.sql',
+      'rls-deny-all-tables.sql',
+    ]) {
+      expect(files).toContain(tail);
+    }
+    const src = readFileSync(join(MIGRATIONS, 'run-all.sh'), 'utf8');
+    const named = [...src.matchAll(/^\s+([A-Za-z0-9_.-]+\.sql)\s*$/gm)].map(
+      (m) => m[1],
+    );
+    for (const name of named) expect(files).toContain(name);
+    expect(files.length).toBeGreaterThanOrEqual(named.length);
   });
 
   it('legacy allowlist tables are covered by taskd-legacy-tables-rls.sql in the chain', () => {

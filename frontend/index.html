@@ -32,10 +32,16 @@
     <!-- CSP/XSS closure 2026-12-18: GitHub Pages (primary) ignores
          frontend/_headers, so the same policy ships as meta here,
          before any script. frame-ancestors is header-only and stays
-         in _headers for the Cloudflare mirror. script/style keep
+         in _headers for the Cloudflare mirror. connect-src is pinned
+         to the real API host + the OCR CDN paths (adv6-sec P2-1);
+         the loopback entries are source-only for the local gate/dev
+         backend — stamp-version.sh strips them from the published
+         copy and refuses to publish if they survive. img/media stay
+         https:-wide by product design (vendors paste arbitrary
+         https image URLs, validated server-side). script/style keep
          'unsafe-inline' (one inline-script file; nonce/hash needs a
          build step) — everything else locked down. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
@@ -13207,9 +13213,9 @@ function adminServersControl(){
       }).join('');
       var __exampleData = /example\.(com|net|org|test)|@example\.|placeholder/i.test([svc.accountEmail||'',svc.currentLink||'',svc.currentProvider||'',draft.provider||'',draft.link||'',draft.accountEmail||''].join(' ')) || /^(\+?2010{9}|010{9})$/.test(String(svc.accountMobile||draft.accountMobile||'').replace(/\s/g,''));
       var exampleBadge = __exampleData ? ' <span class="demo-badge">بيانات مثال — مش بيانات حقيقية</span>' : '';
-      var currentLink = svc.currentLink
-        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+escJs(svc.id)+'\')">نسخ اللينك الشغال</button>'
-        : 'رابط داخلي سري — مش بيظهر';
+      var currentLink = safeUrl(svc.currentLink)
+        ? '<a href="'+safeHref(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+escJs(svc.id)+'\')">نسخ اللينك الشغال</button>'
+        : (svc.currentLink ? '<span dir="ltr">'+esc(svc.currentLink)+'</span>' : 'رابط داخلي سري — مش بيظهر');
       return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
@@ -13221,7 +13227,7 @@ function adminServersControl(){
         + '</div><div class="form-actions" style="margin-top:8px"><button class="btn" onclick="expansionSaveAccount(\''+escJs(svc.id)+'\')">حفظ بيانات الحساب</button></div>'
         + '<div class="small muted" style="margin:10px 0 0">تجهيز بديل جديد (مش بيغير الشغال لحد الاختبار والتفعيل):</div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
-        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(svc.dashboardLink ? ' — <a href="'+esc(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
+        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(safeUrl(svc.dashboardLink) ? ' — <a href="'+safeHref(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
         + ((svc.alternativesAr && svc.alternativesAr.length) ? '<div class="small muted" style="margin:6px 0">بدائل ممكنة: '+svc.alternativesAr.map(function(a){ return esc(a); }).join('، ')+'</div>' : '')
         + (svc.autoApplyAr ? '<div class="small" style="margin:6px 0">بيتضبط لوحده من الخانة: '+esc(svc.autoApplyAr)+'</div>' : '')
         + (svc.externalStepAr ? '<div class="small muted" style="margin:6px 0">خطوة خارجية لازمة (مش تلقائية): '+esc(svc.externalStepAr)+'. تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا.</div>' : '')

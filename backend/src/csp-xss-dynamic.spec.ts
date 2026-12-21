@@ -69,7 +69,7 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     expect(script).toContain("'self'");
   });
 
-  it('meta CSP mirrors the _headers policy except header-only frame-ancestors', () => {
+  it('meta CSP mirrors the _headers policy except frame-ancestors + source-only loopback', () => {
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
@@ -81,38 +81,48 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     const fromMeta = directives(metaCsp());
     for (const [name, values] of fromHeaders) {
       if (name === 'frame-ancestors') continue;
+      if (name === 'connect-src') {
+        // adv6-sec P2-1: meta source keeps loopback for the local
+        // gate/dev backend; stamp-version.sh strips it from the
+        // published copy. Everything else must mirror exactly.
+        expect(fromMeta.get(name)).toEqual([
+          ...values,
+          'http://127.0.0.1:*',
+          'http://localhost:*',
+        ]);
+        continue;
+      }
       expect(fromMeta.get(name)).toEqual(values);
     }
   });
 
-  it('connect-src allows loopback http only, never general http (gate/dev backend)', () => {
-    // The gate/dev environment serves the backend over plain http on
-    // loopback; without these two entries the meta CSP blocks it
-    // (Chromium Arabic 6/15 on the 5acd601e gate first run).
-    // Loopback-only: production (https) is unaffected and no general
-    // http:/ws:/* opening is introduced.
+  it('connect-src is pinned to the API host only — OCR self-hosted (adv6-sec P2-1 + capacity-debt stricter)', () => {
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
     const headerPolicy = (headerLine as string)
       .split('Content-Security-Policy:')[1]
       .trim();
-    for (const policy of [metaCsp(), headerPolicy]) {
-      const connect = directives(policy).get('connect-src') ?? [];
-      expect(connect).toContain("'self'");
-      expect(connect).toContain('https:');
-      expect(connect).toContain('wss:');
-      expect(connect).toContain('http://127.0.0.1:*');
-      expect(connect).toContain('http://localhost:*');
-      expect(connect).not.toContain('http:');
-      expect(connect).not.toContain('ws:');
-      expect(connect).not.toContain('*');
-      for (const src of connect) {
-        if (src.startsWith('http://')) {
-          expect(['http://127.0.0.1:*', 'http://localhost:*']).toContain(src);
-        }
-      }
-    }
+    const pinned = [
+      "'self'",
+      'https://diarb-negm-production.up.railway.app',
+    ];
+    // Mirror (production): exactly the pinned set — no https:/wss:
+    // wildcard, no loopback.
+    expect(directives(headerPolicy).get('connect-src')).toEqual(pinned);
+    // Source meta: pinned + loopback only (stripped at publish).
+    expect(directives(metaCsp()).get('connect-src')).toEqual([
+      ...pinned,
+      'http://127.0.0.1:*',
+      'http://localhost:*',
+    ]);
+    // The publish strip is wired and fail-closed.
+    const stamp = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'tools', 'stamp-version.sh'),
+      'utf-8',
+    );
+    expect(stamp).toContain('CSP_LOOPBACK_LEFT');
+    expect(stamp).toContain('CSP_LOOPBACK_FINAL');
   });
 
   it('referrer meta is no-referrer (Pages serves no Referrer-Policy)', () => {

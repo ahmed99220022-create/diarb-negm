@@ -297,6 +297,9 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
               status_check: true,
             },
           ]);
+        // Adv5-backup P1-3: phone_claims self-heal verification.
+        if (sql.includes('phone_claims') && sql.includes('relrowsecurity'))
+          return Promise.resolve([{ rls: true }]);
         if (
           sql.includes('action_idempotency_records') &&
           sql.includes('pg_attribute')

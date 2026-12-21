@@ -8,10 +8,13 @@
 # everything else is locked down — no objects, no foreign framing,
 # scripts/workers only from self (OCR is self-hosted under
 # vendor/tesseract-5.1.1/, supply-adv5 P1-1 closed); localhost connect is NOT allowed
-# here (production mirror only — the meta CSP keeps it for local dev,
-# and on the mirror both policies intersect). Images/API connects stay
-# https:-wide (vendor photos live on Supabase / Unsplash / Wikimedia;
-# the API host changes with the provider). microphone=(self) +
+# here (production mirror only — the meta CSP keeps it in source for
+# local dev, stamp-version.sh strips it from the published copy, and
+# on the mirror both policies intersect). connect-src is pinned to
+# the real API host (adv6-sec P2-1; migrating the API host means
+# updating this + the meta + DN_API_BASE_ALLOWLIST in one reviewed
+# deploy). Images stay https:-wide by product design (vendors paste
+# arbitrary https image URLs). microphone=(self) +
 # camera=(self): voice search/assistant and receipt capture need
 # them (microphone=() silently broke voice on the mirror).
 # NOTE: GitHub Pages (the primary) serves none of this — platform
@@ -24,7 +27,7 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: geolocation=(self), camera=(self), microphone=(self), payment=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss:; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https://diarb-negm-production.up.railway.app; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
 # Capacity P2-8: index.html is one huge file; never serve stale
 # code — max-age=0 + must-revalidate keeps ETag/304 revalidation.
 /index.html

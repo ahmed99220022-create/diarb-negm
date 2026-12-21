@@ -141,7 +141,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 1 money-adv3 Order.courierCashSettledAt = 248 (unpinned at
     // merge), + 4 auth-extra PhoneClaim objectionDeadline/resolvedAt/
     // createdAt/updatedAt = 252.
-    expect(timestamptz).toBe(252);
+    // + 8 adv6: news_items.eventDate/expiresAt,
+    // bookings.reminderSentAt, booking_waitlist.notifiedAt/
+    // createdAt/updatedAt (stage2) + 2 pre-stage = 260.
+    expect(timestamptz).toBe(260);
     await ds.destroy().catch(() => undefined);
   });
 });

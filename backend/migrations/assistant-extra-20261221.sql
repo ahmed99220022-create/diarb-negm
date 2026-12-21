@@ -9,28 +9,37 @@
 --   * deliveries."courierAssignedAt" — order chat hides pre-assignment
 --     history from a replacement courier.
 --   * order_messages index for paged reads + rate windows.
--- Additive, idempotent, empty-DB safe, deletes nothing.
+-- Additive, idempotent, empty-DB safe (every statement guarded
+-- on table existence, coverage P2-4), deletes nothing.
 -- ============================================================================
-ALTER TABLE public.products
+ALTER TABLE IF EXISTS public.products
   ADD COLUMN IF NOT EXISTS "imageAiGenerated" boolean NOT NULL DEFAULT false;
 
-ALTER TABLE public.ai_product_image_variants
+ALTER TABLE IF EXISTS public.ai_product_image_variants
   ADD COLUMN IF NOT EXISTS "expiresAt" timestamptz;
-ALTER TABLE public.ai_product_image_variants
+ALTER TABLE IF EXISTS public.ai_product_image_variants
   ALTER COLUMN "imageData" DROP NOT NULL;
-ALTER TABLE public.ai_product_image_variants
+ALTER TABLE IF EXISTS public.ai_product_image_variants
   DROP CONSTRAINT IF EXISTS "CHK_ai_image_variant_state";
-ALTER TABLE public.ai_product_image_variants
+ALTER TABLE IF EXISTS public.ai_product_image_variants
   ADD CONSTRAINT "CHK_ai_image_variant_state"
   CHECK (state IN ('generating', 'preview', 'approved', 'rejected', 'failed', 'expired'));
-ALTER TABLE public.ai_product_image_variants ENABLE ROW LEVEL SECURITY;
-CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_day"
-  ON public.ai_product_image_variants ("dayKey");
+ALTER TABLE IF EXISTS public.ai_product_image_variants ENABLE ROW LEVEL SECURITY;
+DO $$ BEGIN
+  IF to_regclass('public.ai_product_image_variants') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_day"
+      ON public.ai_product_image_variants ("dayKey");
+  END IF;
+END $$;
 
-ALTER TABLE public.deliveries
+ALTER TABLE IF EXISTS public.deliveries
   ADD COLUMN IF NOT EXISTS "courierAssignedAt" timestamptz;
 
-CREATE INDEX IF NOT EXISTS "IDX_order_messages_order_created"
-  ON public.order_messages ("orderId", "createdAt");
-CREATE INDEX IF NOT EXISTS "IDX_order_messages_sender_created"
-  ON public.order_messages ("senderId", "createdAt");
+DO $$ BEGIN
+  IF to_regclass('public.order_messages') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS "IDX_order_messages_order_created"
+      ON public.order_messages ("orderId", "createdAt");
+    CREATE INDEX IF NOT EXISTS "IDX_order_messages_sender_created"
+      ON public.order_messages ("senderId", "createdAt");
+  END IF;
+END $$;

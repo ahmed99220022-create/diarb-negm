@@ -123,7 +123,9 @@ describe('2) hosting health-check SSRF guard', () => {
     // Audit-api-edge M2 superseded redirect:'manual' fetch with
     // the pinned SSRF guard (resolve once, connect to the
     // validated IP, redirects returned not followed).
-    expect(src).toContain('fetchPinnedPublicUrl(healthCheckUrl(baseUrl)');
+    expect(src).toContain('const healthUrl = healthCheckUrl(baseUrl);');
+    expect(src).toContain('fetchPinnedPublicUrl(healthUrl, {');
+    expect(src).toContain('loopbackEscapeAllowed(');
   });
 });
 
@@ -280,10 +282,14 @@ describe('7) ad impression/click cap + atomic increment', () => {
       },
     });
     // Audit-api-edge (LOW): cap lowered 60 -> 30/min/IP+ad+field.
-    for (let i = 0; i < 30; i++) await svc.bumpAd(row.id, 'clicks', '1.2.3.4');
-    await expect(svc.bumpAd(row.id, 'clicks', '1.2.3.4')).rejects.toMatchObject(
-      { status: 429 },
-    );
+    // adv6-sec P2-5: distinct UA per bump (distinct viewers behind
+    // one NAT) so the fingerprint dedupe does not collapse them;
+    // the per-IP ceiling is what this test pins.
+    for (let i = 0; i < 30; i++)
+      await svc.bumpAd(row.id, 'clicks', '1.2.3.4', `viewer-${i}`);
+    await expect(
+      svc.bumpAd(row.id, 'clicks', '1.2.3.4', 'viewer-31'),
+    ).rejects.toMatchObject({ status: 429 });
     await expect(
       svc.bumpAd(row.id, 'clicks', '5.6.7.8'),
     ).resolves.toMatchObject({ clicks: 31 });

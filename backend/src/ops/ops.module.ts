@@ -7021,7 +7021,12 @@ export class OpsService {
   // increment atomically in one UPDATE.
   // Phase6 Team C: shared 30/min budget across replicas (flag-gated).
   private limiter?: SharedLimiter;
-  async bumpAd(id: string, field: 'impressions' | 'clicks', ip = 'unknown') {
+  async bumpAd(
+    id: string,
+    field: 'impressions' | 'clicks',
+    ip = 'unknown',
+    userAgent = '',
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
@@ -7031,6 +7036,30 @@ export class OpsService {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
     this.limiter ??= sharedLimiter();
+    // adv6-sec P2-5: fingerprint dedupe — one counted impression
+    // per (IP+UA) per ad per 30 min, one click per 10 min. Repeat
+    // bumps inside the window return the current count WITHOUT
+    // incrementing (silent dedupe, not an error: the frontend
+    // fire-and-forgets these). The 30/min/IP cap below stays as
+    // the ceiling for UA rotation from one address. Residual:
+    // distributed IP+UA rotation can still inflate — counters are
+    // statistics only, no billing reads them.
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${ip}\n${String(userAgent).slice(0, 256)}`)
+      .digest('hex')
+      .slice(0, 24);
+    const dedupeWindowMs =
+      field === 'impressions' ? 30 * 60 * 1000 : 10 * 60 * 1000;
+    if (
+      !(await this.limiter.reserve(
+        `ad-dedupe:${fingerprint}:${id}:${field}`,
+        1,
+        dedupeWindowMs,
+      ))
+    ) {
+      return { id, [field]: a[field], deduped: true };
+    }
     const key = `ad-bump:${ip}:${id}:${field}`;
     if (!(await this.limiter.reserve(key, 30, 60 * 1000))) {
       throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
@@ -9696,15 +9725,25 @@ export class AdsController {
   }
   @Post(':id/impression') impression(
     @Param('id') id: string,
-    @Req() req: { ip?: string },
+    @Req() req: { ip?: string; headers?: Record<string, string | string[] | undefined> },
   ) {
-    return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown');
+    return this.svc.bumpAd(
+      id,
+      'impressions',
+      req?.ip ?? 'unknown',
+      [req?.headers?.['user-agent']].flat().filter(Boolean).join(' '),
+    );
   }
   @Post(':id/click') click(
     @Param('id') id: string,
-    @Req() req: { ip?: string },
+    @Req() req: { ip?: string; headers?: Record<string, string | string[] | undefined> },
   ) {
-    return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown');
+    return this.svc.bumpAd(
+      id,
+      'clicks',
+      req?.ip ?? 'unknown',
+      [req?.headers?.['user-agent']].flat().filter(Boolean).join(' '),
+    );
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('ads.manage')

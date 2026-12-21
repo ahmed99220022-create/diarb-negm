@@ -18,6 +18,12 @@ services:
   api:
     build: .
     environment:
+      # Adv5-backup P2-3: the image bakes NODE_ENV=production,
+      # whose boot gate requires backup env + mail transport —
+      # a plain local `docker compose up` could never boot.
+      # This file is LOCAL DEV ONLY (see header), so pin
+      # development explicitly; production hosts set their own.
+      NODE_ENV: development
       PORT: 3000
       DB_HOST: db
       DB_PORT: 5432

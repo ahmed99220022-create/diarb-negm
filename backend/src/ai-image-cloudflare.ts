@@ -19,7 +19,7 @@ import { sniffImageType, sanitizeImageBytes } from './image-sanitize';
 
 /** P2-4: provider response caps. A compromised/misconfigured
  *  provider must not flood memory or the DB: image bytes capped
- *  like an upload (5 MB), JSON (base64) capped proportionally,
+ *  like an upload (2 MB, AI_IMAGE_MAX_BYTES), JSON capped proportionally,
  *  and magic bytes + dimensions + metadata stripping are checked
  *  on receipt, not deferred to approval. */
 export const AI_IMAGE_MAX_JSON_BYTES = 8 * 1024 * 1024;
@@ -134,6 +134,9 @@ export type AiFetch = (
     headers: Record<string, string>;
     body: string;
     signal: AbortSignal;
+    // Adv5-sec P2-4: fixed-host fetch refuses redirects so the
+    // bearer token/body can never be replayed to another origin.
+    redirect: 'error';
   },
 ) => Promise<{
   ok: boolean;
@@ -232,6 +235,7 @@ export function createCloudflareAiImageProvider(
         },
         body: JSON.stringify({ prompt }),
         signal,
+        redirect: 'error',
       });
       if (res.status === 429) throw new AiImageQuotaError('quota');
       if (!res.ok) throw new Error(`cloudflare-ai-${res.status}`);

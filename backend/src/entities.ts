@@ -686,7 +686,12 @@ export class User {
   /** Phone is the login identity for the phone path. NULL for email-only
    *  accounts (registered by name + email, the app's signup form). */
   @Column({ type: 'varchar', nullable: true }) phone?: string | null;
-  @Column() passwordHash!: string;
+  // Adv5-sec P2-5: select:false — a future `return user` /
+  // relation load must not silently leak the hash. The ONLY
+  // readers (bcrypt.compare sites) load explicitly via
+  // userSelectWithPasswordHash(); save() skips undefined
+  // properties, so entities loaded without it never wipe it.
+  @Column({ select: false }) passwordHash!: string;
   @Column() fullName!: string;
   /** Vendor titles + customer honorifics (Ahmed 2026-12-06): the
    *  recorded gender of this person — 'male' | 'female' | null
@@ -756,7 +761,8 @@ export class User {
    *  logout after the client destroyed its bearer token. Cleared on
    *  logout, overwritten on every sign-in. Migration:
    *  offline-logout-nonce.sql (run before deploying this code). */
-  @Column({ type: 'varchar', nullable: true }) logoutNonceHash?: string | null;
+  @Column({ type: 'varchar', nullable: true, select: false })
+  logoutNonceHash?: string | null;
   /** R35 F-Ads — owner toggle for one user's right to post classified/
    *  estate/car ads (PATCH /admin/users/:id/can-ads). Mirrors
    *  F-Reviews' User.canReview pattern exactly. Default true; the
@@ -809,6 +815,34 @@ export class User {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => Address, (a) => a.user) addresses!: Address[];
   @OneToMany(() => Vendor, (v) => v.owner) vendors!: Vendor[];
+
+  /** Adv5-sec P2-5 (defence in depth beside select:false): even
+   *  an entity explicitly loaded WITH the hash (login paths)
+   *  can never serialise it — JSON.stringify / Nest responses
+   *  strip both secret columns. Spread {...user} bypasses
+   *  toJSON, so handlers still strip manually where they spread. */
+  toJSON(): Record<string, unknown> {
+    const rest = { ...(this as unknown as Record<string, unknown>) };
+    delete rest.passwordHash;
+    delete rest.logoutNonceHash;
+    return rest;
+  }
+}
+
+/** Explicit find-options `select` naming EVERY User column
+ *  (incl. the select:false passwordHash) for the few credential
+ *  checks that compare bcrypt. Derived from entity metadata so
+ *  a new column can never silently drop out of login loads.
+ *  Returns undefined for metadata-less fakes (unit mocks whose
+ *  findOne ignores options) — real repositories always carry
+ *  metadata. */
+export function userSelectWithPasswordHash(
+  metadata: { columns: Array<{ propertyName: string }> } | undefined | null,
+): Record<string, true> | undefined {
+  if (!metadata?.columns?.length) return undefined;
+  const select: Record<string, true> = {};
+  for (const c of metadata.columns) select[c.propertyName] = true;
+  return select;
 }
 
 @Entity('otp_codes')
@@ -1159,7 +1193,8 @@ export class Product {
   /** Food-extra F-15: menu section inside the vendor's own menu
    *  (مشويات/مشروبات/حلويات) + explicit display order. Null section =
    *  ungrouped; sortOrder 0 = legacy createdAt order within section. */
-  @Column({ type: 'varchar', nullable: true }) menuSection?: string | null;
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  menuSection?: string | null;
   @Column({ type: 'int', default: 0 }) sortOrder!: number;
   /** Food-extra F-15: per-size prices [{size, price}] — «صغير/كبير»
    *  no longer share one price. Null = sizes (if any) at base price. */
@@ -1173,7 +1208,8 @@ export class Product {
   /** Food-extra F-14: grocery expiry + batch. An expired product
    *  (expiryDate before today, Cairo) cannot be ordered/booked. */
   @Column({ type: 'date', nullable: true }) expiryDate?: string | null;
-  @Column({ type: 'varchar', nullable: true }) batchCode?: string | null;
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  batchCode?: string | null;
   /** نوع الكمية (أحمد 2026-12-10): 'limited' مخزون حقيقي ينقص مع
    *  الطلب ويقف عند الصفر (صيدلية)؛ 'open' بلا حد — stock محفوظ
    *  لكنه لا ينقص ولا يحجب (مطعم). الافتراضي 'limited' يحفظ سلوك
@@ -5153,16 +5189,28 @@ export class ContentTranslation {
 @Entity('booking_waitlist')
 @Index(['vendorId', 'date', 'status'])
 @Index(['userId', 'status'])
+// adv6-sec P2-3 belt: one waiting row per user+vendor+slot.
+// Partial (status='waiting') — created by the sec-backup-adv6
+// migration; declared here so synchronize-built DBs match.
+@Index('UQ_booking_waitlist_waiting_slot', ['userId', 'vendorId', 'date', 'startTime'], {
+  unique: true,
+  where: `"status" = 'waiting'`,
+})
 export class BookingWaitlist {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column() userId!: string;
-  @Column() vendorId!: string;
-  @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
-  @Column({ type: 'varchar', nullable: true }) productId?: string | null;
+  // adv6-backup P2-10: explicit length 255 everywhere so the
+  // migration-built and synchronize-built schemas produce the
+  // same backup column signature (name:type).
+  @Column({ type: 'varchar', length: 255 }) userId!: string;
+  @Column({ type: 'varchar', length: 255 }) vendorId!: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  resourceId?: string | null;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  productId?: string | null;
   @Column({ type: 'date' }) date!: string;
-  @Column() startTime!: string;
+  @Column({ type: 'varchar', length: 255 }) startTime!: string;
   @Column({ type: 'int', default: 60 }) durationMinutes!: number;
-  @Column({ type: 'varchar', default: 'waiting' }) status!:
+  @Column({ type: 'varchar', length: 255, default: 'waiting' }) status!:
     'waiting' | 'notified' | 'cancelled' | 'expired';
   @Column({ type: 'timestamptz', nullable: true }) notifiedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

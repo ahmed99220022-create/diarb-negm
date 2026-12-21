@@ -515,6 +515,11 @@ export class JwtAuthGuard implements CanActivate {
           ['PATCH', '/auth/me'],
           ['POST', '/auth/step-up'],
           ['POST', '/auth/sessions/revoke-all'],
+          // Adv5-sec P2-1: phone-claim object/finalize rebinds the
+          // employee's login identity — same class as PATCH
+          // /auth/me, never under impersonation (recorded as him).
+          ['POST', '/auth/phone-claim/object'],
+          ['POST', '/auth/phone-claim/finalize'],
           ['POST', '/push/subscriptions'],
           ['DELETE', '/push/subscriptions'],
           ['POST', '/push/test'],

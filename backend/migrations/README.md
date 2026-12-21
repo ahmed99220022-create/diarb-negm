@@ -88,11 +88,11 @@ later file before an earlier one.
 | 58D | `card-gateway-transactions.sql` | Card gateway all-transaction wiring (still OFF/hidden until owner activation): refund + dispute tables, session refunded/disputed/settlement columns, RLS in same file, idempotent, deletes nothing | Card gateway (2026-12-16) |
 | 58E | `emergency-recovery.sql` | **Emergency recovery (Ahmed 2026-12-16):** additive `bookings.emergencyRecovery` jsonb (customer-consent options: substitute/earliest/extra/waitlist/full refund) + `bookable_resources.emergencyExtraSlots` jsonb (voluntary extra/insert-between slots); no new table, RLS re-asserted on touched tables, empty-DB safe, idempotent, deletes nothing | Emergency recovery (2026-12-16) |
 | 58F | `translation-lifecycle.sql` | Content translation lifecycle (Hassan+Sayed 2026-12-17): `content_translations` with explicit pending/completed/failed/stale state, verbatim source, source/target language, source-version fingerprint, attempt time/failure reason, manual-edit flag; RLS in same file, inserted BEFORE the deny-all sweep (59) so the sweep REVOKE + deny policy covers `content_translations` and default-privileges (60) stays last; idempotent, deletes nothing. Display policy when missing/stale is Ahmed's pending decision (configurable, default current) | Translation lifecycle (2026-12-17) |
-| 58G | `gap-ops-d-delivery-snapshots.sql` | **Delivery accept-time snapshots (gap-ops D 2026-12-17):** additive nullable `deliveries.companyIdSnapshot/companyNameSnapshot/courierNameSnapshot` so company billing and delivered history stop following the courier's current affiliation/record; no new table, RLS re-asserted, empty-DB safe, idempotent, deletes nothing |
-| 58H | `gap-ops-e-past-booking-columns.sql` | Gap-ops E (2026-12-17): additive `bookings.pastDueRemindedAt` + `bookings.pastDueEscalatedAt` timestamptz stamps for the past-confirmed sweep (remind vendor 2h, escalate owner 72h, auto-complete 7d CAS; no-show vendor-marked only); no new table, empty-DB safe, idempotent, deletes nothing | Gap-ops E (2026-12-17) |
-| 58I | `gap-ops-f-escalation-stamps.sql` | Gap ops F (2026-12-17): `escalationNotifiedAt` timestamptz on `subscription_payment_receipts` + `ad_campaigns` — the 1-hour dues/ad receipt escalation CAS-claim stamp (pending + stamp IS NULL), same guard as `payment_receipts`; columns only on existing RLS tables, inserted BEFORE the deny-all sweep (59); empty-DB safe, idempotent, deletes nothing | Gap ops F (2026-12-17) |
-| 58J | `gap-ops-g-pending-escalation.sql` | **Gap ops G (2026-12-17):** `support_tickets.idempotencyKey` + unique (createdById, idempotencyKey) for complaint-create dedupe, and `pendingEscalatedAt` claim stamps on vendors/ad_campaigns/support_tickets/vendor_team_invitations/company_tasks for the exactly-once pending-escalation sweep; no new table, empty-DB safe, idempotent, deletes nothing | Gap ops G (2026-12-17) |
-| 58K | `emergency-delegation.sql` | Emergency delegation (R6 2026-12-17): nullable `vendor_team_members."emergencyDelegation"` jsonb (owner-granted, named-resource-scoped, max-72h scheduling-management delegation; read-time semantics in `src/emergency-delegation.ts`, NULL = legacy); no new table, RLS re-asserted on `vendor_team_members` in this file, empty-DB safe, idempotent, deletes nothing | R6 emergency delegation |
+| 58G | `emergency-delegation.sql` | Emergency delegation (R6 2026-12-17): nullable `vendor_team_members."emergencyDelegation"` jsonb (owner-granted, named-resource-scoped, max-72h scheduling-management delegation; read-time semantics in `src/emergency-delegation.ts`, NULL = legacy); no new table, RLS re-asserted on `vendor_team_members` in this file, empty-DB safe, idempotent, deletes nothing | R6 emergency delegation |
+| 58H | `gap-ops-d-delivery-snapshots.sql` | **Delivery accept-time snapshots (gap-ops D 2026-12-17):** additive nullable `deliveries.companyIdSnapshot/companyNameSnapshot/courierNameSnapshot` so company billing and delivered history stop following the courier's current affiliation/record; no new table, RLS re-asserted, empty-DB safe, idempotent, deletes nothing |
+| 58I | `gap-ops-e-past-booking-columns.sql` | Gap-ops E (2026-12-17): additive `bookings.pastDueRemindedAt` + `bookings.pastDueEscalatedAt` timestamptz stamps for the past-confirmed sweep (remind vendor 2h, escalate owner 72h, auto-complete 7d CAS; no-show vendor-marked only); no new table, empty-DB safe, idempotent, deletes nothing | Gap-ops E (2026-12-17) |
+| 58J | `gap-ops-f-escalation-stamps.sql` | Gap ops F (2026-12-17): `escalationNotifiedAt` timestamptz on `subscription_payment_receipts` + `ad_campaigns` — the 1-hour dues/ad receipt escalation CAS-claim stamp (pending + stamp IS NULL), same guard as `payment_receipts`; columns only on existing RLS tables, inserted BEFORE the deny-all sweep (59); empty-DB safe, idempotent, deletes nothing | Gap ops F (2026-12-17) |
+| 58K | `gap-ops-g-pending-escalation.sql` | **Gap ops G (2026-12-17):** `support_tickets.idempotencyKey` + unique (createdById, idempotencyKey) for complaint-create dedupe, and `pendingEscalatedAt` claim stamps on vendors/ad_campaigns/support_tickets/vendor_team_invitations/company_tasks for the exactly-once pending-escalation sweep; no new table, empty-DB safe, idempotent, deletes nothing | Gap ops G (2026-12-17) |
 | 58L | `rc-f1-settlement-recalc.sql` | **RC-F1 server-recomputed settlements (2026-12-18):** nullable `settlements.periodStart/periodEnd/commissionAmt/fingerprint/calcVersion` (no backfill — legacy client-snapshot rows stay valid as-is) + `settlement_lines` signed provenance lines (Σ amount = net), RLS enabled in this same file, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe, deletes nothing | RC-F1 settlement recalc (2026-12-18) |
 | 58M | `money-adv3-courier-cash-settled.sql` | `orders.courierCashSettledAt` timestamptz (money-adv3 P2-6: courier cash settlement stamp); column only on existing RLS table, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe, deletes nothing | Money adv3 (2026-12-21) |
 | 58N | `money-medium-receipt-photo-unfetchable.sql` | `receiptPhotoUnfetchable` boolean NOT NULL DEFAULT false on `payment_receipts` + `subscription_payment_receipts` (money-medium item 11: unfetchable receipt photo flagged on the row for the reviewer); columns only on existing RLS tables, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe, deletes nothing. Was an orphan file stopping run-all (adv4 P1-1) | Money medium (2026-12-21) |
@@ -102,8 +102,9 @@ later file before an earlier one.
 | 58R | `i18n-extra-columns.sql` | I18n-extra twin columns (2026-12-21): ~27 EN/AR twin columns on 13 tables for quality-gated translation with original+label fallback; RLS re-asserted in-file; idempotent | I18n-extra (2026-12-21) |
 | 58S | `reviews-extra-20261221.sql` | Reviews-extra adversarial fixes (2026-12-21): `support_tickets.disputeKind/disputeRefId` financial-dispute marker (legacy backfill from `refund_requests.disputeTicketId` + dispute audit rows; ordinary payment tickets stay NULL) + dispute index; courier-review dedupe (newest kept) + partial unique `(userId, orderId)`; no new table, RLS re-asserted on both tables, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe | Reviews-extra P1-1/P1-2/P2-3 |
 | 58T | `team-extra-20261221.sql` | Team-extra adversarial cleanup (2026-12-21): strips delegation-planted codes/scopes from `vendor_team_members` rows carrying an emergency-delegation record (the record itself is now the <=72h grant, read-time), deletes orphan employee-scope + vendor-scope-enabled sensitive `option_toggles`, cancels pending team invitations past the 14-day accept window, and creates a unique `lower(email)` index on `users` when no duplicates exist (NOTICE + skip otherwise, never merges accounts); no new table, RLS re-asserted, before the deny-all sweep (59); idempotent, empty-DB safe | Team extra (2026-12-21) |
-| 58U | `capacity-extra-indexes.sql` | Capacity-extra indexes (2026-12-21): `pg_trgm` extension + `audit_log.actorName/resourceName` + ~25 `CREATE INDEX CONCURRENTLY` (runner runs the file unwrapped); no new table; idempotent | Capacity-extra (2026-12-21) |
+| 58U | `capacity-extra-prep.sql` + `capacity-extra-indexes.sql` | Capacity-extra indexes (2026-12-21): prep (transactional) creates `pg_trgm` extension + `audit_log.actorName/resourceName`; indexes file is ~25 `CREATE INDEX CONCURRENTLY` only (runner runs it unwrapped) so a failure leaves no partial non-index state (adv5-backup P2-7); no new table; idempotent | Capacity-extra (2026-12-21) |
 | 58U2 | `capacity-adv5-search-indexes.sql` | Capacity-adv5 P1-4 (2026-12-21): 6 folded `translate(...)` trigram expression indexes (products nameAr/nameEn/description/descriptionEn/descriptionAr + vendors descriptionAr) matching the search expressions verbatim after the COALESCE wrapper was dropped from the queries; CONCURRENTLY, no new table, idempotent | Capacity-adv5 (2026-12-21) |
+
 | 58V | `catalog-extra-ai-image-states.sql` | Catalog-extra AI-image states (2026-12-21): generating/failed states + constraint + indexes on `ai_product_image_variants`, stale-row UPDATE; RLS re-asserted in-file; idempotent | Catalog-extra (2026-12-21) |
 | 58W | `wallet-extra-coupons-points-booking.sql` | Wallet-extra (2026-12-21): coupon cap columns + DIARB10 tombstone in `app_config` + points unique rebuild + `bookings.walletCreditApplied` + `orders.couponType/Value` + `wallet_ledger.bookingId` uniques; existing tables keep RLS; idempotent | Wallet-extra (2026-12-21) |
 | 58X | `assistant-extra-20261221.sql` | Assistant-extra (2026-12-21): `products.imageAiGenerated`, AI-image reservation states (generating/failed/expired) + nullable imageData + expiresAt, `deliveries.courierAssignedAt`, order_messages indexes; no new table, RLS re-asserted; idempotent | Assistant-extra (2026-12-21) |
@@ -112,11 +113,15 @@ later file before an earlier one.
 | 58AA | `services-extra-20261221.sql` | Services-extra (2026-12-21): `idempotencyKey` columns + partial unique indexes on `service_requests`/`service_request_quotes`; no new table, existing RLS, before deny-all sweep; idempotent, empty-DB safe | Services extra (2026-12-21) |
 | 58AB | `food-extra-20261221.sql` | Food-extra (2026-12-21): menuSection/sortOrder/sizePrices/extras/expiryDate/batchCode on products, seats/maxBookingHours on resources, guests on bookings, fractional numeric stock/quantity; columns only, existing RLS, before deny-all sweep; idempotent, empty-DB safe | Food extra (2026-12-21) |
 | 58AC | `beauty-salon-booking.sql` | Beauty/salon-extra (2026-12-21): `products.serviceDurationMinutes`/`depositAmount`, `bookings.durationMinutes`/`reminderSentAt`, new `booking_waitlist` table (RLS enabled in-file) + indexes; before deny-all sweep; idempotent, empty-DB safe | Beauty/salon extra (2026-12-21) |
+| 58AD | `sec-backup-adv6-20261221.sql` | Sec/backup adv6 (2026-12-21): booking_waitlist dedupe (earliest waiting kept) + ghost-row cancel + partial unique index `UQ_booking_waitlist_waiting_slot` + varchar(255) convergence for backup signature parity; no new table, RLS re-asserted; before deny-all sweep; idempotent, empty-DB safe | Sec/backup adv6 (2026-12-21) |
 | 59 | `rls-deny-all-tables.sql` | **Penultimate chain file — RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
 | 60 | `rls-default-privileges.sql` | **Last chain file — default-privileges revoke (D-4 future-table window):** file 59 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
-| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 25 FKs for uuid-typed relationship columns (17 original + 6 auth/session-registry FKs + 2 option_toggles vendorId/userId FKs 2026-12-15) + 121 domain CHECKs (Phase2 track C money/percent + commission-statement paid≤amount; Task E added the remaining count/duration/size/version columns, leaving only the two signed-by-design numeric columns unchecked), all `NOT VALID` | DB hardening (2026-12-12); Task E (2026-12-14) |
+| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 33 FKs for uuid-typed relationship columns (+ `FK_platform_backup_chunks_backup` recreated here, the single owner for that column) + 146 domain CHECKs (Phase2 track C money/percent + commission-statement paid≤amount; Task E added the remaining count/duration/size/version columns, leaving only the two signed-by-design numeric columns unchecked), all `NOT VALID` | DB hardening (2026-12-12); Task E (2026-12-14) |
 | C2 | `audit-append-only.sql` | **Convergent** (re-runs every time): append-only audit triggers re-asserted so a dropped trigger does not stay dropped | Audit append-only |
 | C3 | `audit-hash-chain.sql` | **Convergent** (re-runs every time): hash-chained audit log — `seq`/`prevHash`/`entryHash`/`environment`/`buildSha` columns, `audit_chain_head` (RLS in this file), BEFORE INSERT trigger forcing server `createdAt` and linking each row to the previous hash, AFTER INSERT head advance verified by the head guard (forged advance/TRUNCATE rejected, `service_role` revoked on log/head/sequence), atomic head/sequence init from `max(seq)` failing explicitly on an inconsistent chain, `CK_dbh_audit_log_seq` CHECK (`seq > 0`, legacy NULL rows stay pre-chain); mirror of `src/audit-hash-chain.ts` boot enforcement, idempotent, deletes nothing | Audit hash chain (2026-12-19) |
+| C4 | `platform-backup.sql` | **Convergent + chain dual-listed:** backup-storage tables re-asserted every run (excluded from backups, so a restored registry row is not proof they exist) | Platform backup |
+| C5 | `coverage-db-convergent.sql` | **Convergent** (re-runs every time, coverage-DB 2026-12-21): 40 status/activation CHECKs + 6 date-format CHECKs (NOT VALID, values mirror `src/entities.ts` unions — adding a status value in code requires adding it here), conditional unique guards (`UQ_settlements_vendor_period`, `UQ_couriers_user_id`, `UQ_users_email_lower`, `UQ_team_invitations_pending`) re-checked every run with a repeating WARNING instead of recorded-applied silence, VALIDATE attempts for every NOT VALID constraint in public, legacy RLS window re-assert (coupons/r35 copies/`schema_migrations`), duplicate-FK drop. Deletes/merges nothing; empty-DB safe | Coverage-DB (2026-12-21) |
+| C6 | `rls-deny-all-tables.sql` | **Convergent + chain dual-listed** (penultimate chain file 59): the dynamic deny-all sweep re-runs every run-all so an interrupted chain cannot leave PUBLIC/anon/authenticated grants behind | Coverage-DB (2026-12-21) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).
@@ -168,8 +173,37 @@ later file before an earlier one.
   fallback. No table/column is dropped. `run-all.sh`,
   `verify-chain.sh` FILES + counts and this table were updated
   together; verify-chain must pass on empty and fixture DBs before
-  any deploy. All files are idempotent and empty-DB safe; none
-  deletes data.
+  any deploy. All files are idempotent and empty-DB safe.
+- **Data-changing migrations exist (coverage P2-2).** The old
+  blanket claim "none deletes data" was false. A few chain files
+  deliberately mutate/delete rows once, each documented in its
+  own header and irreversible after the fact: duplicate-review
+  deletion (`reviews-extra-20261221.sql`), orphan
+  `option_toggles` deletion + stale-invitation cancellation
+  (`team-extra-20261221.sql`), decided AI-image `imageData`
+  clearing (`catalog-extra-ai-image-states.sql`), duplicate
+  receipt rejection (r35/S4 era), waitlist dedupe/ghost
+  cancellation (`sec-backup-adv6-20261221.sql`). Take a backup
+  before running the chain on a database that has not seen
+  these files; there is no down-migration for them.
+- **psql-only execution (coverage P2-3).** 35+ files use psql
+  meta-commands (`\gset`/`\if`) and several use
+  `CREATE INDEX CONCURRENTLY`, so the chain only runs through
+  `run-all.sh`/psql — not a SQL editor or the TypeORM query
+  runner. A failed CONCURRENTLY build leaves an INVALID index;
+  `run-all.sh` repairs invalid indexes before and after the
+  chain and refuses to record success while any remain.
+- **FK coverage is staged (coverage P1-7).** 34 uuid-typed
+  relationship columns carry real FKs (33 `FK_dbh_` +
+  `FK_platform_backup_chunks_backup`); the 108 class-C varchar
+  columns cannot FK to a uuid PK until their values are proven
+  uuid-shaped/orphan-free (`validation/orphan-scan.sql`, 190
+  columns scanned) and the column type is converted — that
+  conversion is a deliberate future phase, not silently done.
+  NOT VALID constraints are validate-attempted on every
+  run-all by `coverage-db-convergent.sql` (warnings name the
+  ones still blocked) and by `validation/validate-constraints.sql`
+  (hard failure) on demand.
 ## Running
 
 ```sh
@@ -187,6 +221,31 @@ The runner records each applied file in the `schema_migrations`
 table (`name` = filename, `applied_at`). It never re-applies a
 recorded file. If a file fails mid-run, fix the cause and re-run —
 every file is idempotent (see below).
+
+## Publish checklist (mandatory, adv5-backup P2-1/P2-3/P2-7)
+
+Schema-changing publishes invalidate every pre-publish backup for
+the in-app restore button (exact column-signature compatibility)
+until the first post-publish nightly — up to ~24h with no
+button-restorable backup. Therefore, immediately after every
+publish, before announcing it:
+
+1. Verify production backup env is set (boot gate refuses
+   otherwise): `PLATFORM_BACKUP_ENABLED=true`,
+   `BACKUP_ENCRYPTION_REQUIRED=true`, valid
+   `BACKUP_ENCRYPTION_KEY`/`_KEY_FILE` (key custody confirmed by
+   the owner — never send/request the key itself).
+2. Take a **manual encrypted backup** from the owner panel and
+   **preview it** (restore preview must show compatible). The
+   backups list warns (`postDeployBackup`) while no ready backup
+   from the current build exists.
+3. `checksum-precheck.sh` clean before the migration run;
+   convergent files that changed need their
+   `ALLOW_CONVERGENT_CHECKSUM_CHANGE="name:sha256"` token each.
+   An applied FILES entry must never be edited (checksum STOP).
+4. `capacity-extra-prep.sql` creates `pg_trgm`: prove the target
+   role can create it on a production-shaped environment first
+   (trusted extension; Supabase postgres role can).
 
 ## Gated irreversible migration (estate listing fee)
 

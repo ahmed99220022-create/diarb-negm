@@ -192,6 +192,65 @@ async function dedupeDuplicateEmails() {
   }
 }
 
+/** Adv5-backup P2-5: team-extra creates UQ_users_email_lower
+ *  only when no lower(btrim(email)) duplicates exist; otherwise
+ *  it NOTICE-skips and the file is recorded applied, so nothing
+ *  ever retries — the index silently stays absent. This boot
+ *  pass is the follow-up: while duplicates remain it logs the
+ *  count loudly every boot (owner must resolve them; accounts
+ *  are never merged/nulled here — case-variant duplicates may
+ *  be distinct people), and once they are gone the next boot
+ *  creates the index. Never fails the boot. */
+async function ensureUsersEmailLowerUniqueIndex() {
+  const client = newBootClient();
+  try {
+    await client.connect();
+    const exists = await client.query<{
+      users: string | null;
+      idx: string | null;
+    }>(
+      `SELECT to_regclass('public.users') AS users,
+              to_regclass('public."UQ_users_email_lower"') AS idx`,
+    );
+    if (!exists.rows[0]?.users || exists.rows[0]?.idx) return;
+    const dup = await client.query<{ groups: number }>(
+      `SELECT count(*)::int AS groups FROM (
+         SELECT 1 FROM users
+          WHERE email IS NOT NULL AND btrim(email) <> ''
+          GROUP BY lower(btrim(email)) HAVING count(*) > 1
+       ) d`,
+    );
+    const groups = Number(dup.rows[0]?.groups ?? 0);
+    if (groups > 0) {
+      console.error(
+        '[email-lower-unique] NOT created:',
+        redactLogString(
+          JSON.stringify({
+            duplicateEmailGroups: groups,
+            action:
+              'owner must resolve duplicate emails; index retries every boot',
+          }),
+          500,
+        ),
+      );
+      return;
+    }
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_users_email_lower"
+         ON public.users (lower(btrim(email)))
+         WHERE email IS NOT NULL AND btrim(email) <> ''`,
+    );
+    console.log('[email-lower-unique] index created');
+  } catch (e) {
+    console.error(
+      '[email-lower-unique] skipped:',
+      redactLogString((e as Error).message),
+    );
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 /** Fix round 15, R-17 — one-time conversion of pre-existing naive
  *  `timestamp` columns to `timestamptz`, with the CORRECT instant per
  *  write path (see entities.ts TIMESTAMP RULE). A plain
@@ -483,6 +542,9 @@ async function bootstrap() {
   if (runBootWork) {
     // Duplicate-email dedupe BEFORE the ORM boots (see above).
     await dedupeDuplicateEmails();
+    // Adv5-backup P2-5 follow-up: retry the lower(email) unique
+    // index team-extra could not create over duplicates.
+    await ensureUsersEmailLowerUniqueIndex();
     // Fix round 15, R-17 — convert pre-existing naive timestamps with the
     // correct USING clause BEFORE synchronize sees the new timestamptz
     // metadata (see convertLegacyTimestamps above).

@@ -86,13 +86,23 @@ services:
         value: 'false'
       - key: SCHEDULER_ENABLED
         value: 'true'
-      # Backup automation + metrics stay OFF until their separate
-      # owner-approved activations (docs/backup-automation.md,
-      # docs/observability-phase6.md). WhatsApp likewise: leave
-      # WHATSAPP_* unset here; enabling needs token + phone id +
-      # WHATSAPP_APP_SECRET together (Phase8-C gate in code).
+      # Adv5-backup P2-3: production boot now REFUSES to start
+      # without backups ON + encryption REQUIRED + a valid key
+      # (prod-env.ts gate). This fallback must therefore carry
+      # the same values as Railway: set BACKUP_ENCRYPTION_KEY in
+      # the dashboard (same key custody as production) BEFORE
+      # deploying here, or the service fails closed at boot —
+      # by design, never silently backup-less. Metrics stay OFF
+      # until their owner-approved activation. WhatsApp
+      # likewise: leave WHATSAPP_* unset here.
       - key: PLATFORM_BACKUP_ENABLED
-        value: 'false'
+        value: 'true'
+      - key: BACKUP_ENCRYPTION_REQUIRED
+        value: 'true'
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false
+      - key: BACKUP_ENCRYPTION_KEY_OLD
+        sync: false
       - key: OBSERVABILITY_METRICS_ENABLED
         value: 'false'
       - key: OWNER_PASSWORD

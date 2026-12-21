@@ -46,7 +46,11 @@ BEGIN
       ('recurring_reminder_alerts', 'categoryId', 'expense_categories', 'SET NULL', 'FK_dbh_recurring_reminder_alerts_categoryId'),
       ('budgets', 'categoryId', 'expense_categories', 'RESTRICT', 'FK_dbh_budgets_categoryId'),
       ('budget_alerts', 'categoryId', 'expense_categories', 'CASCADE', 'FK_dbh_budget_alerts_categoryId'),
-      ('platform_backup_chunks', 'backupId', 'platform_backups', 'CASCADE', 'FK_dbh_platform_backup_chunks_backupId'),
+      -- platform_backup_chunks.backupId deliberately NOT here
+      -- (coverage P2-9): FK_platform_backup_chunks_backup
+      -- (platform-backup.sql, recreated convergently below) is
+      -- the single owner; the former FK_dbh_ twin is dropped by
+      -- coverage-db-convergent.sql when the owner FK exists.
       -- Auth/session registries (class B in fk-classification.json;
       -- classified CASCADE/SET NULL there but no migration ever
       -- created these FKs, so deleting a user/session left live
@@ -266,7 +270,26 @@ BEGIN
       -- (CHECK passes on NULL). Column arrives with
       -- audit-hash-chain.sql, so this row is column-guarded and
       -- lands on the next convergent run if seq is not there yet.
-      ('audit_log', 'seq', '"seq" > 0', 'CK_dbh_audit_log_seq')
+      ('audit_log', 'seq', '"seq" > 0', 'CK_dbh_audit_log_seq'),
+      -- Adv6-backup P1-4: stage2 + pre-stage numeric columns that
+      -- shipped without a domain CHECK (negative deposit/guests/
+      -- duration/stock could enter via any writer skipping DTOs).
+      -- NOT VALID + column guard as everywhere here; convergent
+      -- file, so this change needs the checksum token at deploy.
+      ('products', 'stock', '"stock" >= 0', 'CK_dbh_products_stock'),
+      ('products', 'sortOrder', '"sortOrder" >= 0', 'CK_dbh_products_sortOrder'),
+      ('products', 'serviceDurationMinutes', '"serviceDurationMinutes" > 0', 'CK_dbh_products_serviceDuration'),
+      ('products', 'depositAmount', '"depositAmount" >= 0', 'CK_dbh_products_depositAmount'),
+      ('orders', 'couponValue', '"couponValue" >= 0', 'CK_dbh_orders_couponValue'),
+      ('bookable_resources', 'seats', '"seats" >= 0', 'CK_dbh_resources_seats'),
+      ('bookable_resources', 'maxBookingHours', '"maxBookingHours" >= 0', 'CK_dbh_resources_maxBookingHours'),
+      ('bookings', 'guests', '"guests" >= 0', 'CK_dbh_bookings_guests'),
+      ('bookings', 'durationMinutes', '"durationMinutes" > 0', 'CK_dbh_bookings_durationMinutes'),
+      ('bookings', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_bookings_walletCredit'),
+      ('coupons', 'maxUses', '"maxUses" >= 0', 'CK_dbh_coupons_maxUses'),
+      ('coupons', 'maxUsesPerUser', '"maxUsesPerUser" >= 0', 'CK_dbh_coupons_maxUsesPerUser'),
+      ('coupons', 'minSubtotal', '"minSubtotal" >= 0', 'CK_dbh_coupons_minSubtotal'),
+      ('booking_waitlist', 'durationMinutes', '"durationMinutes" > 0', 'CK_dbh_waitlist_duration')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL
@@ -292,9 +315,10 @@ END $$;
 -- ON DELETE CASCADE, validated when no orphan chunks exist,
 -- NOT VALID (still enforcing new writes; validation/
 -- validate-constraints.sql picks it up) when orphans would
--- otherwise block the whole migration run. The FK_dbh_ twin above
--- stays: it is the hardening-owned copy, this is the named
--- backup-owned one ensureSchema looks for. Rollback file does not
+-- otherwise block the whole migration run. This is the ONLY FK
+-- on the column (coverage P2-9 removed the FK_dbh_ twin from
+-- the list above; coverage-db-convergent.sql drops it where it
+-- already exists). Rollback file does not
 -- drop this constraint (it predates hardening).
 DO $$
 BEGIN

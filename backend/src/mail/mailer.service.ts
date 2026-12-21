@@ -144,7 +144,13 @@ export class MailerService {
       MailerService.GMAIL_API_TIMEOUT_MS,
     );
     try {
-      return await globalThis.fetch(url, { ...init, signal: ctrl.signal });
+      // Adv5-sec P2-4: never follow redirects with the OAuth
+      // bearer / refresh-token body (fixed Google hosts only).
+      return await globalThis.fetch(url, {
+        ...init,
+        signal: ctrl.signal,
+        redirect: 'error',
+      });
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') {
         throw new Error('Gmail API request timed out after 15s');
