@@ -473,6 +473,49 @@ interface CountRow {
   n: string;
 }
 
+/** Preview warnings for the storage reconcile verdict, Ar/En kept
+ *  parallel by construction. `match` with unverified objects is
+ *  NOT silent: presence was checked, content was not (the manifest
+ *  carries no per-object size/sha), and the owner must see that. */
+export function storageReconcileWarnings(rec: {
+  status: 'match' | 'mismatch' | 'unknown';
+  missing: string[];
+  corrupt: string[];
+  unverifiedCount: number;
+}): { ar: string[]; en: string[] } {
+  if (rec.status === 'mismatch') {
+    return {
+      ar: [
+        `فحص التخزين الخارجي: ${rec.missing.length} ملف مرتبط ناقص و${rec.corrupt.length} تالف (فارغ) — الصور/الإيصالات دي هتظهر مكسورة بعد الاستعادة.`,
+      ],
+      en: [
+        `External storage check: ${rec.missing.length} linked file(s) missing and ${rec.corrupt.length} corrupt (empty) — those photos/receipts will appear broken after restore.`,
+      ],
+    };
+  }
+  if (rec.status === 'unknown') {
+    return {
+      ar: [
+        'فحص التخزين الخارجي ما اتعملش (غير مهيأ أو السرد فشل) — وجود الصور والإيصالات المرتبطة غير مؤكد.',
+      ],
+      en: [
+        'External storage was not checked (not configured or listing failed) — linked photos/receipts are unconfirmed.',
+      ],
+    };
+  }
+  if (rec.unverifiedCount > 0) {
+    return {
+      ar: [
+        `فحص التخزين الخارجي: الملفات المرتبطة موجودة، لكن محتوى ${rec.unverifiedCount} ملف غير مؤكد — النسخة مفيهاش حجم أو بصمة لكل ملف للمقارنة.`,
+      ],
+      en: [
+        `External storage check: linked files are present, but the content of ${rec.unverifiedCount} file(s) is unverified — the backup carries no per-file size or hash to compare.`,
+      ],
+    };
+  }
+  return { ar: [], en: [] };
+}
+
 @Injectable()
 export class OwnerRestoreService {
   private running = false;
@@ -757,15 +800,7 @@ export class OwnerRestoreService {
                 'جرد الملفات الخارجية في النسخة مش مطابق لصفوفها — اعتبر عدد الملفات المرتبطة غير مؤكد واتأكد من التخزين الخارجي قبل الاستعادة.',
               ]
             : []),
-        ...(externalMediaStorage.status === 'mismatch'
-          ? [
-              `فحص التخزين الخارجي: ${externalMediaStorage.missing.length} ملف مرتبط ناقص و${externalMediaStorage.corrupt.length} تالف (فارغ) — الصور/الإيصالات دي هتظهر مكسورة بعد الاستعادة.`,
-            ]
-          : externalMediaStorage.status === 'unknown'
-            ? [
-                'فحص التخزين الخارجي ما اتعملش (غير مهيأ أو السرد فشل) — وجود الصور والإيصالات المرتبطة غير مؤكد.',
-              ]
-            : []),
+        ...storageReconcileWarnings(externalMediaStorage).ar,
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
@@ -781,15 +816,7 @@ export class OwnerRestoreService {
                 'The external-media inventory does not match the backup rows — treat the linked-file count as unconfirmed and verify external storage before restoring.',
               ]
             : []),
-        ...(externalMediaStorage.status === 'mismatch'
-          ? [
-              `External storage check: ${externalMediaStorage.missing.length} linked file(s) missing and ${externalMediaStorage.corrupt.length} corrupt (empty) — those photos/receipts will appear broken after restore.`,
-            ]
-          : externalMediaStorage.status === 'unknown'
-            ? [
-                'External storage was not checked (not configured or listing failed) — linked photos/receipts are unconfirmed.',
-              ]
-            : []),
+        ...storageReconcileWarnings(externalMediaStorage).en,
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
         'The audit log and the backups themselves are never wiped.',
