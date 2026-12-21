@@ -117,11 +117,22 @@ export function resourceTypeAllowedInCategory(
 export function resourcePubliclyVisible(
   vendorStatus: string | null | undefined,
   cat: CategoryGateRow | null | undefined,
+  resourceType?: string | null,
+  carsKind?: string | null,
 ): boolean {
   // adv5-sections P1-3: government/news are directory/read-only —
   // a bookable resource carried there by a category transfer must
   // not stay publicly listed (creation there is already refused).
   if (isNoProductPublishCategorySlug(cat?.slug)) return false;
+  // ADV7 P1-N2: a type-disguised resource (salon chair under a
+  // restaurant, rental under a non-rental cars vendor, invented
+  // type) is not publicly visible either — list and single read
+  // share this one rule.
+  if (
+    resourceType !== undefined &&
+    !resourceTypeAllowedInCategory(cat?.slug, carsKind, resourceType)
+  )
+    return false;
   return vendorStatus === 'approved' && isCategoryActive(cat);
 }
 
