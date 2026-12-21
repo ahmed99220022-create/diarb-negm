@@ -60,7 +60,15 @@ export interface ActionDef {
   reversible: 'yes' | 'compensating' | 'no';
   idempotent: boolean;
   inputSchema: ActionInputSchema;
-  audit: { action: string; redact: string[] };
+  audit: {
+    action: string;
+    /** Keys redacted everywhere (audit + echoed result/preview). */
+    redact: string[];
+    /** Extra keys redacted only in audited input copies — the owner
+     *  still sees them in the handler result (e.g. provider/link on
+     *  the control-servers page), but they never land in audit rows. */
+    redactInput?: string[];
+  };
   assistant: AssistantAccess;
   handler: string;
   /** Destructive only: protection taken before execution. */
@@ -155,6 +163,11 @@ export function validateActionDef(def: ActionDef): void {
   if (riskAtLeast(def.risk, 'low') && def.confirm === 'none')
     problems.push(`${def.id}: ${def.risk} actions need at least click confirm`);
   if (riskAtLeast(def.risk, 'high')) {
+    // No future permission/any-admin actor may carry a high action:
+    // high and destructive are owner-only by definition, so a granted
+    // permission can never be minted into a high-risk capability.
+    if (def.actor !== 'owner-only')
+      problems.push(`${def.id}: ${def.risk} actions are owner-only`);
     if (!def.stepUp)
       problems.push(`${def.id}: ${def.risk} actions require step-up`);
     if (def.confirm !== 'typed-phrase+preview')
@@ -173,6 +186,17 @@ export function validateActionDef(def: ActionDef): void {
         `${def.id}: assistant may never execute ${def.risk} actions`,
       );
   }
+  // Assistant floors for every risk, not only high: unattended
+  // execution is read/low only; medium needs owner approval per run.
+  if (def.assistant === 'execute' && riskAtLeast(def.risk, 'medium'))
+    problems.push(
+      `${def.id}: assistant execute is read/low only, not ${def.risk}`,
+    );
+  if (
+    def.assistant === 'execute-with-approval' &&
+    riskAtLeast(def.risk, 'high')
+  )
+    problems.push(`${def.id}: assistant may never execute ${def.risk} actions`);
   if (def.confirm.includes('typed-phrase') && !def.confirmPhrases?.length)
     problems.push(`${def.id}: typed-phrase confirm needs confirmPhrases`);
   if (def.preview && def.confirm !== 'typed-phrase+preview')
@@ -414,7 +438,19 @@ export const ACTION_DEFS: ActionDef[] = [
         secret: { type: 'string', maxLength: 4096 },
       },
     },
-    audit: { action: 'action.provider.draft.save', redact: ['secret'] },
+    audit: {
+      action: 'action.provider.draft.save',
+      redact: ['secret'],
+      // Account identity / link values stay out of audit rows even
+      // though the owner sees them on the control-servers page.
+      redactInput: [
+        'provider',
+        'link',
+        'accountId',
+        'accountEmail',
+        'accountMobile',
+      ],
+    },
     // Drafts carry secrets; the future assistant never touches them.
     assistant: 'never',
     handler: 'expansion-center.saveDraft',

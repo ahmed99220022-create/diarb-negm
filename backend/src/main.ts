@@ -86,7 +86,10 @@ import {
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
 import { opsBool } from './env-bool';
-import { acquireBootLeaderLock } from './boot-leader';
+import {
+  acquireBootLeaderLock,
+  assertBootLeaderGateForBoot,
+} from './boot-leader';
 import { resolveDbSsl, resolveSynchronize } from './db-config';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
@@ -528,6 +531,12 @@ async function bootstrap() {
         release: () => Promise.resolve(),
       }
     : await acquireBootLeaderLock();
+  // Hassan batch-2 P1 (ported 2026-12-21): defence in depth —
+  // acquireBootLeaderLock already throws on lock-infra failure in
+  // production-like envs; this gate re-asserts it on the returned
+  // reason so no future fail-open path can run boot mutations
+  // ungated on every replica. gate-off stays operator choice.
+  assertBootLeaderGateForBoot(bootGate, isProductionLike());
   const runBootWork = bootGate.runBootWork;
   console.log(
     '[boot-leader]',
