@@ -157,6 +157,44 @@ describe('action registry: definition contract', () => {
         }),
       ),
     ).not.toThrow();
+    // Semantic3 P2-3: direct negative pin for the owner-only rule
+    // (action-registry.ts: assistant may not execute owner-only
+    // actions) at read/low — the only risks where assistant
+    // 'execute' is otherwise allowed, so this rule is the sole
+    // reason for refusal. Deleting the rule makes these pass
+    // registration and fails this test.
+    expect(() =>
+      validateActionDef(
+        baseDef({ risk: 'low', assistant: 'execute', actor: 'owner-only' }),
+      ),
+    ).toThrow(/assistant may not execute owner-only actions/);
+    expect(() =>
+      validateActionDef(
+        baseDef({
+          risk: 'read',
+          confirm: 'none',
+          assistant: 'execute',
+          actor: 'owner-only',
+        }),
+      ),
+    ).toThrow(/assistant may not execute owner-only actions/);
+    expect(
+      () =>
+        new ActionRegistry([
+          baseDef({ risk: 'low', assistant: 'execute', actor: 'owner-only' }),
+        ]),
+    ).toThrow(/assistant may not execute owner-only actions/);
+    // Positive control: propose-only on owner-only low stays legal —
+    // the ban is on assistant execution, not assistant involvement.
+    expect(() =>
+      validateActionDef(
+        baseDef({
+          risk: 'low',
+          assistant: 'propose-only',
+          actor: 'owner-only',
+        }),
+      ),
+    ).not.toThrow();
     // duplicate ids fail
     expect(() => new ActionRegistry([baseDef({}), baseDef({})])).toThrow(
       /duplicate/,

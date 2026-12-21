@@ -55,12 +55,23 @@ type Toggle = {
   enabled: boolean;
 };
 
-/** Fake DataSource: User rows + option toggles; every other repo is
- *  an empty stub (find/findOne/count) so effectivePermissions runs. */
-function mockDs(toggles: Toggle[] = []): DataSource {
+/** Fake DataSource: User rows + option toggles + AppConfig rows
+ *  (owner_options / legacy news_visible, semantic3 P2-2); every
+ *  other repo is an empty stub (find/findOne/count) so
+ *  effectivePermissions runs. */
+function mockDs(
+  toggles: Toggle[] = [],
+  appConfig: Record<string, unknown> = {},
+): DataSource {
   const repoFor = (name: string) => ({
-    findOne: async (q?: { where?: { id?: string } }) =>
-      name === 'User' ? (USERS[q?.where?.id ?? ''] ?? null) : null,
+    findOne: async (q?: { where?: { id?: string; key?: string } }) => {
+      if (name === 'User') return USERS[q?.where?.id ?? ''] ?? null;
+      if (name === 'AppConfig') {
+        const key = q?.where?.key ?? '';
+        return key in appConfig ? { key, value: appConfig[key] } : null;
+      }
+      return null;
+    },
     find: async (q?: {
       where?: Array<{
         scope?: string;
@@ -162,18 +173,81 @@ describe('P1-1 kill-switch veto on service-checked paths', () => {
 });
 
 describe('P2-1 categories: disabled sections hidden from non-managers', () => {
-  function catalogSvc(toggles: Toggle[] = []) {
+  // Semantic3 P2-2: real rows, not [] — an active section, a
+  // disabled non-news section, and the news section stored inactive
+  // (its visibility is the timed owner gate, not isActive).
+  const CAT_ROWS = [
+    {
+      id: 'cat-food',
+      slug: 'restaurants',
+      nameAr: 'مطاعم',
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'cat-pharm',
+      slug: 'pharmacies',
+      nameAr: 'صيدليات',
+      isActive: false,
+      sortOrder: 2,
+    },
+    {
+      id: 'cat-news',
+      slug: 'news',
+      nameAr: 'أخبار',
+      isActive: false,
+      sortOrder: 3,
+    },
+  ];
+  function catalogSvc(
+    toggles: Toggle[] = [],
+    appConfig: Record<string, unknown> = {},
+    rows: Array<Record<string, unknown>> = CAT_ROWS,
+  ) {
     const svc = Object.create(CatalogService.prototype) as CatalogService;
     const calls: Array<Record<string, unknown>> = [];
-    (svc as unknown as Record<string, unknown>).ds = mockDs(toggles);
+    (svc as unknown as Record<string, unknown>).ds = mockDs(toggles, appConfig);
     (svc as unknown as Record<string, unknown>).cats = {
+      // Execute the where clause like Postgres/TypeORM would (array
+      // = OR of AND clauses) so the OUTPUT assertions below test
+      // listCategories' real fetch+filter composition, not a fake
+      // that pre-decides the answer.
       find: async (q: Record<string, unknown>) => {
         calls.push(q);
-        return [];
+        const where = q.where as
+          Array<Record<string, unknown>> | Record<string, unknown> | undefined;
+        const matches = (row: Record<string, unknown>) => {
+          if (!where) return true;
+          const clauses = Array.isArray(where) ? where : [where];
+          return clauses.some((c) =>
+            Object.entries(c).every(([k, v]) => row[k] === v),
+          );
+        };
+        const skip = typeof q.skip === 'number' ? q.skip : 0;
+        const take = typeof q.take === 'number' ? q.take : rows.length;
+        return rows
+          .filter(matches)
+          .slice(skip, skip + take)
+          .map((r) => ({ ...r }));
       },
     };
     return { svc, calls };
   }
+  const slugsOf = (rows: unknown): string[] =>
+    (rows as Array<{ slug: string }>).map((r) => r.slug);
+  const newsStore = (
+    baseEnabled: boolean,
+    override: { enabled: boolean; startsAt: string; endsAt: string } | null,
+  ) => ({
+    owner_options: {
+      options: {
+        news_section: { baseEnabled, override, updatedBy: 'u-owner' },
+      },
+    },
+  });
+  const HOUR = 3_600_000;
+  const iso = (msFromNow: number) =>
+    new Date(Date.now() + msFromNow).toISOString();
 
   it('guest and plain customer get active-only + bounded page', async () => {
     const { svc, calls } = catalogSvc();
@@ -197,6 +271,109 @@ describe('P2-1 categories: disabled sections hidden from non-managers', () => {
     const c = catalogSvc([]);
     await c.svc.listCategories(asUser(ADMIN2));
     expect(c.calls[0].where).toBeUndefined();
+  });
+
+  it('output: news hidden while the timed gate is off, disabled section hidden (guest/customer/vetoed admin)', async () => {
+    // No owner_options row and no legacy key = gate off (default).
+    for (const who of [undefined, asUser(CUSTOMER)]) {
+      const { svc } = catalogSvc();
+      expect(slugsOf(await svc.listCategories(who))).toEqual(['restaurants']);
+    }
+    const vetoed = catalogSvc([globalOff('categories.manage')]);
+    expect(slugsOf(await vetoed.svc.listCategories(asUser(ADMIN2)))).toEqual([
+      'restaurants',
+    ]);
+    // Legacy key explicitly off hides it too.
+    const legacyOff = catalogSvc([], { news_visible: { visible: false } });
+    expect(slugsOf(await legacyOff.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+    ]);
+    // Base on but a live timed override turns it OFF: hidden.
+    const timedOff = catalogSvc(
+      [],
+      newsStore(true, {
+        enabled: false,
+        startsAt: iso(-HOUR),
+        endsAt: iso(HOUR),
+      }),
+    );
+    expect(slugsOf(await timedOff.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+    ]);
+    // Expired timed-on override reverts to base off: hidden.
+    const expired = catalogSvc(
+      [],
+      newsStore(false, {
+        enabled: true,
+        startsAt: iso(-2 * HOUR),
+        endsAt: iso(-HOUR),
+      }),
+    );
+    expect(slugsOf(await expired.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+    ]);
+  });
+
+  it('output: news appears while the timed gate is on, even stored inactive; disabled non-news stays hidden', async () => {
+    // Base off + live timed override ON (the temporary-visibility
+    // case): news shows for guest and customer alike.
+    const timedOn = newsStore(false, {
+      enabled: true,
+      startsAt: iso(-HOUR),
+      endsAt: iso(HOUR),
+    });
+    for (const who of [undefined, asUser(CUSTOMER)]) {
+      const { svc } = catalogSvc([], timedOn);
+      expect(slugsOf(await svc.listCategories(who))).toEqual([
+        'restaurants',
+        'news',
+      ]);
+    }
+    // Permanent base on, no override.
+    const baseOn = catalogSvc([], newsStore(true, null));
+    expect(slugsOf(await baseOn.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+      'news',
+    ]);
+    // Legacy key on (owner never wrote the registry).
+    const legacyOn = catalogSvc([], { news_visible: { visible: true } });
+    expect(slugsOf(await legacyOn.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+      'news',
+    ]);
+    // Registry written (base off) beats a stale legacy-on key: the
+    // same truth GET /news enforces, no divergence.
+    const registryWins = catalogSvc([], {
+      ...newsStore(false, null),
+      news_visible: { visible: true },
+    });
+    expect(slugsOf(await registryWins.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+    ]);
+    // News stored ACTIVE but gate off: still hidden — isActive does
+    // not override the timed gate.
+    const activeNews = CAT_ROWS.map((r) =>
+      r.slug === 'news' ? { ...r, isActive: true } : r,
+    );
+    const gateOff = catalogSvc([], {}, activeNews);
+    expect(slugsOf(await gateOff.svc.listCategories(undefined))).toEqual([
+      'restaurants',
+    ]);
+  });
+
+  it('output: owner and unvetoed admin get every row regardless of the news gate', async () => {
+    const owner = catalogSvc();
+    expect(slugsOf(await owner.svc.listCategories(asUser(OWNER)))).toEqual([
+      'restaurants',
+      'pharmacies',
+      'news',
+    ]);
+    const admin = catalogSvc([]);
+    expect(slugsOf(await admin.svc.listCategories(asUser(ADMIN2)))).toEqual([
+      'restaurants',
+      'pharmacies',
+      'news',
+    ]);
   });
 });
 
