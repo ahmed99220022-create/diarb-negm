@@ -30,12 +30,12 @@ function slice(startMarker: string, endMarker: string): string {
 describe('U-01 toast/banner render above the sheet', () => {
   it('page-open lifts toast zone and inline banner over the overlay', () => {
     expect(html).toContain(
-      'body.page-open .toast-zone{position:fixed;z-index:420;',
+      'body.page-open .toast-zone{position:fixed;z-index:520;',
     );
     expect(html).toContain(
-      'body.page-open #dnInlineBannerZone{position:fixed;z-index:410;',
+      'body.page-open #dnInlineBannerZone{position:fixed;z-index:515;',
     );
-    // overlay itself stays at 260, below both zones
+    // overlay 260 and dnAsk 500 stay below both zones (A8-02)
     expect(html).toContain(
       '.overlay{position:fixed;inset:0;background:var(--bg);z-index:260;',
     );
