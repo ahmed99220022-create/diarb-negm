@@ -232,6 +232,12 @@ describe('backup — D-BK1 access verdict (base-role extras never count)', () =>
   const base = {
     userRole: 'customer',
     userStatus: 'active',
+    // Owner identity = admin + owner email; metadata reads are
+    // what a grant may do (full create/download/delete is pinned
+    // owner-only in sec-adversarial-20261221.spec.ts).
+    userEmail: 'ahmed99220022@gmail.com',
+    ownerEmail: 'ahmed99220022@gmail.com',
+    action: 'metadata' as const,
     customRoleName: null,
     customRolePermissions: null,
     scopeVendorId: null,

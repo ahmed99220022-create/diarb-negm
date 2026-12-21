@@ -24,7 +24,7 @@ import { DataSource } from 'typeorm';
 import type { Request, Response } from 'express';
 import { CurrentUser, JwtAuthGuard } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions } from '../rbac';
+import { effectivePermissions, platformOwnerEmail } from '../rbac';
 import { RoleEntity, User } from '../entities';
 import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
@@ -74,9 +74,19 @@ export class BackupGuard implements CanActivate {
             .getRepository(RoleEntity)
             .findOne({ where: { name: eff.customRoleId } });
     }
+    // Create/download/delete of a COMPLETE backup is owner-only;
+    // only the metadata reads (status/list/restore-history) may
+    // pass on an explicit grant. Anything unrecognised under this
+    // controller is treated as 'full' (fail closed).
+    const isMetadataRead =
+      req.method === 'GET' &&
+      /\/admin\/backups(\/(status|restore-history))?\/?$/.test(req.path);
     const verdict = backupAccessAllowed({
       userRole: dbUser?.role ?? null,
       userStatus: dbUser?.status ?? null,
+      userEmail: dbUser?.email ?? null,
+      ownerEmail: platformOwnerEmail(),
+      action: isMetadataRead ? 'metadata' : 'full',
       customRoleName: customRole?.name ?? null,
       // Toggle-veto-filtered codes, never the raw role row.
       customRolePermissions: eff.customRolePermissions ?? null,
@@ -86,7 +96,10 @@ export class BackupGuard implements CanActivate {
       req.backupActor = {
         id: user.id,
         label: dbUser?.fullName ?? 'user',
-        role: verdict === 'owner' ? 'owner' : `granted:${customRole?.name}`,
+        role:
+          verdict === 'owner'
+            ? 'owner'
+            : `granted:${customRole?.name ?? dbUser?.role ?? 'delegate'}`,
       };
       return true;
     }
@@ -96,7 +109,7 @@ export class BackupGuard implements CanActivate {
       req.ip,
     );
     throw new ForbiddenException(
-      'النسخ الاحتياطي للمالك بس أو لمن منحه المالك الصلاحية صراحةً',
+      'إنشاء أو تنزيل أو حذف نسخة كاملة لمالك المنصة بس — الممنوح يقدر يقرأ الحالة والقائمة بس',
     );
   }
 }
