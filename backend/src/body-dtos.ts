@@ -199,6 +199,19 @@ export class AiImageApproveBodyDto {
   @IsOptional() @Allow() confirmMatchesProduct?: unknown;
 }
 
+export class TranslationRetryBodyDto {
+  @IsOptional() @Allow() field?: unknown;
+}
+
+export class TranslationEditBodyDto {
+  @IsOptional() @Allow() field?: unknown;
+  @IsOptional() @Allow() text?: unknown;
+}
+
+export class FingerprintBodyDto {
+  @IsOptional() @Allow() fingerprint?: unknown;
+}
+
 export class CleanupOrphansBodyDto {
   @IsOptional() @Allow() force?: unknown;
   @IsOptional() @Allow() confirm?: unknown;

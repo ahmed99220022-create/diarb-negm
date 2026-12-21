@@ -23,6 +23,8 @@
 import {
   AiImageBodyDto,
   AiImageApproveBodyDto,
+  TranslationRetryBodyDto,
+  TranslationEditBodyDto,
   ConfirmTextBodyDto,
   EmergencyClosureBodyDto,
   ImportOptionsBodyDto,
@@ -9967,7 +9969,7 @@ export class VendorsController {
     @Param('id') id: string,
     @Param('pid') pid: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body?: { field?: unknown },
+    @Body() body?: TranslationRetryBodyDto,
   ) {
     return this.svc.retryProductTranslation(
       id,
@@ -9984,7 +9986,7 @@ export class VendorsController {
     @Param('id') id: string,
     @Param('pid') pid: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body?: { field?: unknown; text?: unknown },
+    @Body() body?: TranslationEditBodyDto,
   ) {
     return this.svc.editProductTranslation(
       id,

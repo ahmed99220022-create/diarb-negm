@@ -508,7 +508,15 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           categoryId: 'halls-cat',
         }),
     };
-    svc.resources = { findOne: () => Promise.resolve(null) };
+    svc.resources = {
+      findOne: () =>
+        Promise.resolve({
+          id: '44444444-4444-4444-8444-444444444444',
+          vendorId: VENDOR,
+          type: 'hall',
+          isActive: true,
+        }),
+    };
     svc.categories = {
       findOne: () =>
         Promise.resolve({ id: 'halls-cat', slug: 'halls', isActive: true }),
@@ -551,6 +559,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
     const { svc, queries } = viewingSvc();
     const out = await svc.createViewingRequest(U('cust-1'), {
       vendorId: VENDOR,
+      resourceId: '44444444-4444-4444-8444-444444444444',
       date: addCalendarDays(today, 2),
       startTime: '17:00',
       purpose: 'meeting',
@@ -563,6 +572,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
     const err = await errOf(
       svc.createViewingRequest(U('cust-1'), {
         vendorId: VENDOR,
+        resourceId: '44444444-4444-4444-8444-444444444444',
         date: addCalendarDays(today, 120),
         startTime: '17:00',
         purpose: 'meeting',

@@ -7,6 +7,7 @@
 // Points & rewards stay HIDDEN — no loyalty endpoints exist anywhere.
 import {
   AdReviewBodyDto,
+  FingerprintBodyDto,
   AdUpdateBodyDto,
   DocumentReviewBodyDto,
   MessageBodyDto,
@@ -10600,7 +10601,7 @@ export class VendorTeamController {
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body?: { fingerprint?: unknown },
+    @Body() body?: FingerprintBodyDto,
   ) {
     return this.svc.applyPermissionsImport(
       id,
