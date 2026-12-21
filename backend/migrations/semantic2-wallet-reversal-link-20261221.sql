@@ -20,6 +20,26 @@ SELECT to_regclass('public.wallet_ledger') IS NOT NULL AS has_wallet_ledger \gse
 \if :has_wallet_ledger
 ALTER TABLE wallet_ledger
   ADD COLUMN IF NOT EXISTS "reversesEntryId" uuid;
+-- Semantic-stage4 P2-S4-2: if the money7 twin was applied ALONE
+-- first, the column already exists as varchar and the ADD above
+-- is a no-op — convert it to uuid here (fail-closed: a non-uuid
+-- value aborts loudly) instead of drifting silently from the
+-- uuid entity. Neither twin has run on production; a local DB
+-- that recorded the old content fails checksum-precheck loudly.
+DO $$
+DECLARE col_type text;
+BEGIN
+  SELECT data_type INTO col_type FROM information_schema.columns
+   WHERE table_schema = 'public' AND table_name = 'wallet_ledger'
+     AND column_name = 'reversesEntryId';
+  IF col_type IN ('character varying', 'text') THEN
+    ALTER TABLE wallet_ledger
+      ALTER COLUMN "reversesEntryId" TYPE uuid
+      USING NULLIF(btrim("reversesEntryId"), '')::uuid;
+  ELSIF col_type IS DISTINCT FROM 'uuid' THEN
+    RAISE EXCEPTION 'wallet_ledger.reversesEntryId type % is not uuid — refusing to continue (semantic-stage4 P2-S4-2)', col_type;
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS "UQ_wallet_ledger_reverses_entry"
   ON wallet_ledger ("reversesEntryId")
   WHERE "kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL;

@@ -1042,11 +1042,18 @@ export function planDirectRefundOverPending(
     newApprovedAmount: remaining,
   };
 }
-/** Money-adv7 P2-6: which wallet spends still need a reversal.
- *  Linked reversals (reversesEntryId, DB-unique) retire exactly
- *  their spend; legacy unlinked reversals retire the earliest
- *  same-request spends. The old all-or-nothing check stranded a
- *  SECOND spend (reprice) once any reversal existed. */
+/** Money-adv7 P2-6 + semantic-stage4 P2-S4-1: which wallet
+ *  spends still need a reversal. Linked reversals
+ *  (reversesEntryId, DB-unique) retire exactly their spend, so a
+ *  SECOND spend (reprice) reverses once the first is linked-
+ *  reversed. A legacy UNLINKED reversal retires NOTHING here:
+ *  which spends it covered is unknown, so the planner itself is
+ *  all-or-nothing (return []) — the stricter semantic2 rule now
+ *  lives IN the planner, not only at the call site, so a future
+ *  caller of the planner alone cannot reintroduce the money7
+ *  earliest-same-request assumption and double-credit. A stranded
+ *  second spend beside a legacy reversal stays a manual,
+ *  owner/Hassan-visible recovery, never a silent assumption. */
 export function planWalletSpendReversals<
   S extends { id: string; refundRequestId?: string | null },
 >(
@@ -1056,25 +1063,11 @@ export function planWalletSpendReversals<
     reversesEntryId?: string | null;
   }>,
 ): S[] {
+  if (reversals.some((r) => !r.reversesEntryId)) return [];
   const linked = new Set(
     reversals.map((r) => r.reversesEntryId).filter(Boolean) as string[],
   );
-  const legacyByRequest = new Map<string, number>();
-  for (const r of reversals) {
-    if (r.reversesEntryId) continue;
-    const k = r.refundRequestId ?? '';
-    legacyByRequest.set(k, (legacyByRequest.get(k) ?? 0) + 1);
-  }
-  return spends.filter((sp) => {
-    if (linked.has(sp.id)) return false;
-    const k = sp.refundRequestId ?? '';
-    const legacy = legacyByRequest.get(k) ?? 0;
-    if (legacy > 0) {
-      legacyByRequest.set(k, legacy - 1);
-      return false;
-    }
-    return true;
-  });
+  return spends.filter((sp) => !linked.has(sp.id));
 }
 export function supplementaryRefundAmount(
   entitlement: number,

@@ -1959,11 +1959,13 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyCreateDto,
   ) {
+    // Semantic-stage4 P2-S4-9a: authz FIRST — a non-owner must get
+    // 403, not learn the field shape from the wrong-field trap.
+    await this.assertOwner(admin, 'couriers.manage');
     if (dto.subscriptionAmount !== undefined)
       throw new BadRequestException(
         'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش شركة اتعملت',
       );
-    await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الشركة إجباري');
     if (!isRevenueModel(dto.revenueModel))
@@ -2070,11 +2072,12 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyUpdateDto,
   ) {
+    // Semantic-stage4 P2-S4-9a: authz FIRST (see create).
+    await this.assertOwner(admin, 'couriers.manage');
     if (dto.subscriptionAmount !== undefined)
       throw new BadRequestException(
         'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش حاجة اتعدلت',
       );
-    await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id))
       throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
@@ -8422,7 +8425,8 @@ export class PeopleService {
     // (was one subscriptionSummary call = ~5 queries PER vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, from, to);
     // R35 (B-D6/D-15): non-subscribers are not subscribers.
-    let rows = this.subscriberRows(allRows);
+    const subscriberRowsAll = this.subscriberRows(allRows);
+    let rows = subscriberRowsAll;
     // R35 (B-D5, D-08): from/to filter the ROWS by subscription start
     // (startsAt in [from,to]) — they used to scope only the payment
     // sums, so the date filter changed nothing in the list itself.
@@ -8434,32 +8438,44 @@ export class PeopleService {
       opts.to && !isNaN(Date.parse(opts.to))
         ? String(opts.to).slice(0, 10)
         : null;
-    if (fromDate || toDate) {
-      rows = rows.filter((r) => {
+    // Semantic-stage4 P1-S4-1: ONE filter predicate for subscriber
+    // rows AND commission-only debtors. byModel used to pull
+    // debtors from the UNfiltered set, so a debtor outside the
+    // search/date filter (or a subscriber filtered OUT who owed
+    // commission) re-entered the breakdown while totals summed
+    // only the displayed rows — buckets never summed to the
+    // adjacent totalCommissionOwed. Choice documented for Hassan:
+    // in this FILTERED list a matching commission-only debtor's
+    // commission joins byModel (extra loop: money only, vendorCount
+    // stays = displayed subscriber rows) and the adjacent
+    // totalCommissionOwed/totalCommissionPaid include exactly the
+    // same filtered debtors, so buckets sum to the totals beside
+    // them. duesSummary (unfiltered dashboard) keeps the depths
+    // counting of debtors in vendorCount — unchanged.
+    const matchesFilters = (r: SubscriptionSummary): boolean => {
+      if (fromDate || toDate) {
         if (!r.startsAt) return false;
         const s = String(r.startsAt).slice(0, 10);
         if (fromDate && s < fromDate) return false;
         if (toDate && s > toDate) return false;
-        return true;
-      });
-    }
-    const filtered: SubscriberRow[] = [];
-    for (const row of rows) {
+      }
       if (q) {
-        const hay = [
-          row.businessName,
-          row.ownerName,
-          row.ownerEmail,
-          row.categoryName,
-        ]
+        const hay = [r.businessName, r.ownerName, r.ownerEmail, r.categoryName]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) continue;
+        if (!hay.includes(q)) return false;
       }
-      filtered.push(row);
-    }
-    rows = filtered;
+      return true;
+    };
+    rows = rows.filter(matchesFilters);
+    // Debtors are computed against the UNfiltered subscriber set
+    // (a filtered-out subscriber is never a "debtor" here), then
+    // the same q/date predicate is applied to them.
+    const filteredDebtors = this.commissionDebtors(
+      allRows,
+      subscriberRowsAll,
+    ).filter(matchesFilters);
     // R35 (B-D10, D-08): the list counts DISTINCT owners; the
     // activity (vendor-row) count rides alongside, and each owner
     // gets a combined dues subtotal (owners[]).
@@ -8515,18 +8531,27 @@ export class PeopleService {
         rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
       ),
       totalOwed: round2(rows.reduce((a, r) => a + r.owedAmount, 0)),
-      // R35 (settings C-D1) — accrued commission still owed, summed
-      // over the same rows (subscription owed is totalOwed above;
-      // this is the separate commission line).
+      // R35 (settings C-D1) — accrued commission still owed.
+      // Semantic-stage4 P1-S4-1: displayed rows PLUS the filtered
+      // commission-only debtors — exactly the set byModel's extra
+      // loop adds, so the buckets sum to this adjacent total.
       totalCommissionOwed: round2(
-        rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+        [...rows, ...filteredDebtors].reduce(
+          (a, r) => a + Number(r.commissionOwed ?? 0),
+          0,
+        ),
       ),
-      // R65 + depths P1-2: per-model sums include commission-only
-      // debtors so the commission bucket is not a structural zero.
-      byModel: this.byModelBreakdown([
-        ...rows,
-        ...this.commissionDebtors(allRows, rows),
-      ]),
+      totalCommissionPaid: round2(
+        [...rows, ...filteredDebtors].reduce(
+          (a, r) => a + Number(r.commissionPaid ?? 0),
+          0,
+        ),
+      ),
+      // R65 + depths P1-2: per-model commission includes matching
+      // commission-only debtors so the commission bucket is not a
+      // structural zero; extra-loop semantics keep vendorCount /
+      // totalMonthly / totalOwed summing to the displayed rows.
+      byModel: this.byModelBreakdown(rows, filteredDebtors),
     };
     // Coverage1 P2-15: default page 500 (was the full list when no
     // limit was sent); totals/owners still cover the full filtered
@@ -8639,11 +8664,16 @@ export class PeopleService {
   /** Dashboard dues alert (fix round 4, G1/F10): the SAME summary
    *  rows as listSubscribers, aggregated. totalOwed is the sum of
    *  owedAmount over all vendors; overdue lists every vendor with
-   *  owedAmount > 0 (or suspended with debt). allSettled is true only
-   *  when nobody owes anything AND nobody is without terms — the old
-   *  alert flipped to «جميع أصحاب الأنشطة مسددون» while subscribers
-   *  still showed unpaid, because it read a different source (local
-   *  tier data / a totals field that ignored term-less vendors). */
+   *  owedAmount > 0, suspended, or owing commission.
+   *  Semantic-stage4 P2-S4-9c (documented choice, stricter kept,
+   *  Hassan/owner may revisit): allSettled is true only when the
+   *  overdue list is empty AND no commission is owed. A suspended
+   *  vendor with NO debt therefore keeps allSettled=false (a
+   *  suspension is itself unsettled), while noSubscriptionCount>0
+   *  alone does NOT block it — that count is a coverage signal
+   *  reported beside allSettled, not money owed. The old comment
+   *  claimed "nobody without terms" was part of allSettled; it
+   *  never was in this formula. */
   async duesSummary(scopeVendorId?: string | null) {
     // Round 32 (U1): probe-first heals — see runSubscriptionHealsIfNeeded.
     // The old code ran the full heal chain (~13 sequential round trips)
@@ -10906,6 +10936,18 @@ export class PeopleService {
       commissionPercent > 100
     ) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    }
+    // Semantic-stage4 P2-S4-9b: same 2-decimal ceiling as the
+    // delivery-company DTO/service — 12.345 was accepted for a
+    // vendor activity and rejected for a company. Only a SENT
+    // value is checked; a legacy stored rate is not re-judged on
+    // an unrelated fee change.
+    if (
+      dto.commissionPercent !== undefined &&
+      Math.abs(commissionPercent * 100 - Math.round(commissionPercent * 100)) >
+        1e-9
+    ) {
+      throw new BadRequestException('نسبة العمولة بحد أقصى رقمين عشريين');
     }
     // R4-D501: لا مكوّن مرسل أو القيم مطابقة للمعلقة/الفعالة =
     // رفض عربي بلا أي أثر — لا pendingTerms جديدة (ولا تصفير

@@ -403,15 +403,58 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // already stale at 0bd398d7 with 4 in file). Each is named and
     // sits beside its hard gate (prod audit high+, Trivy fixable
     // HIGH/CRITICAL on both images); a fifth anywhere fails.
-    expect(gh.match(/continue-on-error/g)).toHaveLength(4);
-    for (const name of [
+    // Semantic-stage4 P2-S4-6a: continue-on-error is bound to its
+    // STEP, not merely counted — moving it onto a hard-gate step
+    // (and off a report-only one) used to pass green.
+    const reportOnly = [
       'npm audit — production deps moderate+ (report only)',
       'npm audit — all deps incl. dev (report only)',
       'Trivy MEDIUM + unfixed report (non-blocking)',
       'Trivy filesystem scan (vuln+secret+misconfig, report only)',
-    ])
-      expect(gh).toContain(name);
+    ];
+    const stepBlocks = (yaml: string): Array<{ name: string; body: string }> => {
+      const parts = yaml.split(/^ {6}- name: /m).slice(1);
+      return parts.map((part) => ({
+        name: part.split('\n')[0].trim(),
+        body: part,
+      }));
+    };
+    const reportOnlyBound = (yaml: string): boolean => {
+      const steps = stepBlocks(yaml);
+      if ((yaml.match(/continue-on-error/g) ?? []).length !== 4) return false;
+      return steps.every((st) =>
+        reportOnly.includes(st.name)
+          ? st.body.includes('continue-on-error: true')
+          : !st.body.includes('continue-on-error'),
+      );
+    };
+    expect(reportOnlyBound(gh)).toBe(true);
+    for (const name of reportOnly)
+      expect(stepBlocks(gh).some((st) => st.name === name)).toBe(true);
+    // Negative: relocate continue-on-error from a report-only step
+    // to the hard prod-audit gate — count/names unchanged, binding
+    // broken, must fail.
+    const mutated = gh
+      .replace(
+        '- name: npm audit — production deps (hard gate, high+)',
+        '- name: npm audit — production deps (hard gate, high+)\n        continue-on-error: true',
+      )
+      .replace(
+        /(- name: npm audit — production deps moderate\+ \(report only\)[\s\S]*?)\n {8}continue-on-error: true/,
+        '$1',
+      );
+    expect(mutated).not.toBe(gh);
+    expect(reportOnlyBound(mutated)).toBe(false);
     expect(cc).not.toContain('continue-on-error');
+    // Semantic-stage4 P2-S4-6c: the CHROME_BIN fallback allowlist
+    // above is only sound while `test -n` IMMEDIATELY follows the
+    // export — bind them adjacently, with a mutation negative.
+    const chromeBound = (yaml: string): boolean =>
+      /export CHROME_BIN="[^"\n]*"\n {10}test -n "\$CHROME_BIN"/.test(yaml);
+    expect(chromeBound(gh)).toBe(true);
+    expect(
+      chromeBound(gh.replace('test -n "$CHROME_BIN"', 'true # test removed')),
+    ).toBe(false);
   });
 
   it('ADV4 P2-4: any skipped/todo unit test fails both unit jobs', () => {

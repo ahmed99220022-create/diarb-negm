@@ -26,7 +26,8 @@
 #  3. DUP DB: two LIVE rows normalising to the same (method, norm)
 #     make the S4 index build FAIL loudly (exit != 0); after the pair
 #     is resolved by hand (one row rejected) the file succeeds.
-#  4. STATIC: no duplicate index name across the chain files; the
+#  4. STATIC: no duplicate IDX_/UQ_ index name across the chain
+#     files (4 allowlisted UQ re-declarations must be identical); the
 #     Coupon entity index name matches the SQL file; the gated
 #     irreversible drop is absent from run-all.sh's chain.
 #  5. ESTATE GATE: a DB carrying estate-fee columns+data and both
@@ -379,9 +380,43 @@ check "dup DB: norm backfilled on both rows (expect 2)" 2 "$(psql -d mig_verify_
 say "TEST 4 — static: no duplicate index names; entity/SQL name match"
 # Only CREATE INDEX statements count as "creating" a name: a DROP in S4
 # naming the R35 index, or a to_regclass guard mentioning an S4 index,
-# is not a duplicate creation.
-DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) | grep -ho 'IDX_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')" # fresh-schema-convergence.sql re-declares entity indexes IF NOT EXISTS by design
-check "duplicate index names across chain (expect empty)" "" "$DUPES"
+# is not a duplicate creation. Semantic-stage4 P2-S4-3: the check
+# covers UQ_ as well as IDX_ (it was blind to
+# UQ_wallet_ledger_reverses_entry in both wallet twins + entity).
+# Four UQ names are re-declared BY DESIGN (wallet twins; coverage-db
+# convergent re-asserts three uniques) — each allowlisted name must
+# appear exactly twice with ONE normalized definition, so a moved,
+# extra, or drifted definition fails here. fresh-schema-convergence
+# re-declares entity indexes IF NOT EXISTS by design and is excluded.
+ALL_DUPES="$(grep -hE 'CREATE .*INDEX.*(IDX_|UQ_)' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) | grep -hoE '(IDX|UQ)_[A-Za-z0-9_]*' | sort | uniq -d)"
+UQ_ALLOWLIST="UQ_wallet_ledger_reverses_entry UQ_settlements_vendor_period UQ_couriers_user_id UQ_users_email_lower"
+DUPES=""
+for d in $ALL_DUPES; do
+  case " $UQ_ALLOWLIST " in *" $d "*) ;; *) DUPES="$DUPES $d" ;; esac
+done
+check "duplicate IDX_/UQ_ index names across chain (expect empty)" "" "$(echo $DUPES)"
+normalized_defs() { # $1 = index name; one normalized CREATE..; per definition
+  awk '
+    /CREATE .*INDEX/ { stmt=$0; capturing=1; if ($0 ~ /;/) { print stmt; capturing=0 }; next }
+    capturing { stmt=stmt " " $0; if ($0 ~ /;/) { print stmt; capturing=0 } }
+  ' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) \
+  | grep -F "$1" \
+  | sed -E 's/IF NOT EXISTS//g; s/public\.//g; s/"//g; s/[[:space:]]+/ /g; s/^ //; s/ ;/;/'
+}
+for name in $UQ_ALLOWLIST; do
+  defs="$(normalized_defs "$name")"
+  check "allowlisted $name defined exactly twice" "2" "$(printf '%s\n' "$defs" | grep -c .)"
+  check "allowlisted $name definitions identical (normalized)" "1" "$(printf '%s\n' "$defs" | sort -u | grep -c .)"
+done
+# Semantic-stage4 P2-S4-2 static guard: both wallet twins carry the
+# fail-closed varchar->uuid conversion and neither adds varchar.
+for twin in semantic2-wallet-reversal-link-20261221.sql money-adv7-20261221.sql; do
+  if grep -q 'ALTER COLUMN "reversesEntryId" TYPE uuid' "$DIR/$twin" && ! grep -q 'ADD COLUMN IF NOT EXISTS "reversesEntryId" varchar' "$DIR/$twin"; then
+    ok "$twin: reversesEntryId uuid + fail-closed type guard"
+  else
+    bad "$twin: reversesEntryId type guard missing or varchar ADD present"
+  fi
+done
 if grep -q "IDX_coupons_code_unique" "$DIR/../src/entities.ts" && grep -q "IDX_coupons_vendorId" "$DIR/../src/entities.ts"; then ok "Coupon entity carries IDX_coupons_code_unique + IDX_coupons_vendorId"; else bad "Coupon entity missing SQL-matching index name(s)"; fi
 
 # Static gate check: the irreversible drop must not be in the chain.
