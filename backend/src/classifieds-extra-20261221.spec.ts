@@ -532,6 +532,10 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           days: [0, 1, 2, 3, 4, 5, 6],
         }),
     };
+    svc.bookings = {
+      findOne: () =>
+        Promise.resolve({ id: 'bk-1', date: addCalendarDays(today, 30) }),
+    };
     svc.viewingRequests = { count: () => Promise.resolve(0) };
     svc.ds = {
       transaction: async (
