@@ -164,7 +164,14 @@ describe('capacity source pins (DB-bound shapes)', () => {
       join(__dirname, '..', 'migrations', 'capacity-extra-indexes.sql'),
       'utf8',
     );
-    expect(mig).toContain('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    // pg_trgm extension creation lives in the transactional prep
+    // file (adv5-backup P2-7 split), chained before the indexes.
+    const prep = readFileSync(
+      join(__dirname, '..', 'migrations', 'capacity-extra-prep.sql'),
+      'utf8',
+    );
+    expect(runAll).toContain('capacity-extra-prep.sql');
+    expect(prep).toContain('CREATE EXTENSION IF NOT EXISTS pg_trgm');
     expect(mig).toContain('gin_trgm_ops');
     const backup = src('backup/backup.service.ts');
     expect(backup).not.toContain('LIMIT $1 OFFSET $2');
