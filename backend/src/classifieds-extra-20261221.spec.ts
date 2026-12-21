@@ -393,9 +393,11 @@ function jobsSvc(vendor: Row) {
         qb[m] = () => qb;
       qb.clone = () => qb;
       qb.getMany = () =>
-        Promise.resolve([
-          { id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' },
-        ]);
+        Promise.resolve(
+          vendor.status === 'approved'
+            ? [{ id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' }]
+            : [],
+        );
       return qb;
     },
   };
@@ -506,7 +508,15 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           categoryId: 'halls-cat',
         }),
     };
-    svc.resources = { findOne: () => Promise.resolve(null) };
+    svc.resources = {
+      findOne: () =>
+        Promise.resolve({
+          id: '44444444-4444-4444-8444-444444444444',
+          vendorId: VENDOR,
+          type: 'hall',
+          isActive: true,
+        }),
+    };
     svc.categories = {
       findOne: () =>
         Promise.resolve({ id: 'halls-cat', slug: 'halls', isActive: true }),
@@ -522,6 +532,10 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           days: [0, 1, 2, 3, 4, 5, 6],
         }),
     };
+    svc.bookings = {
+      findOne: () =>
+        Promise.resolve({ id: 'bk-1', date: addCalendarDays(today, 30) }),
+    };
     svc.viewingRequests = { count: () => Promise.resolve(0) };
     svc.ds = {
       transaction: async (
@@ -533,6 +547,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
             return Promise.resolve([]);
           },
           find: () => Promise.resolve([]),
+          update: () => Promise.resolve({ affected: 0 }),
           count: () => Promise.resolve(0),
           create: (_e: unknown, x: Row) => x,
           save: (x: Row) => Promise.resolve(Object.assign(x, { id: 'vr-1' })),
@@ -549,6 +564,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
     const { svc, queries } = viewingSvc();
     const out = await svc.createViewingRequest(U('cust-1'), {
       vendorId: VENDOR,
+      resourceId: '44444444-4444-4444-8444-444444444444',
       date: addCalendarDays(today, 2),
       startTime: '17:00',
       purpose: 'meeting',
@@ -561,6 +577,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
     const err = await errOf(
       svc.createViewingRequest(U('cust-1'), {
         vendorId: VENDOR,
+        resourceId: '44444444-4444-4444-8444-444444444444',
         date: addCalendarDays(today, 120),
         startTime: '17:00',
         purpose: 'meeting',
@@ -581,6 +598,6 @@ describe('source pins: remaining P2 bounds', () => {
     expect(ops).toContain('ad-reply:');
     expect(ops).toContain('NEW_CAR_VENDOR_REQUIRED');
     const commerce = read('commerce/commerce.module.ts');
-    expect(commerce).toContain('viewing:${v.id}:${newDate}');
+    expect(commerce).toContain('viewing:${v.id}:${dto.date}');
   });
 });

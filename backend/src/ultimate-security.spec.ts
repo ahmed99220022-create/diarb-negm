@@ -268,11 +268,19 @@ describe('7) ad impression/click cap + atomic increment', () => {
       impressions: 0,
       clicks: 0,
       status: 'approved',
+      kind: 'listing',
       price: 0,
       startsAt: new Date(Date.now() - 86400000),
       endsAt: new Date(Date.now() + 86400000),
     };
     Object.assign(svc, {
+      categories: {
+        find: jest.fn(() =>
+          Promise.resolve([{ id: 'cat-1', slug: 'classifieds', isActive: true }]),
+        ),
+      },
+      vendors: { findOne: jest.fn(() => Promise.resolve(null)) },
+      users: { findOne: jest.fn(() => Promise.resolve(null)) },
       ads: {
         increment: jest.fn((_w: unknown, field: 'impressions' | 'clicks') => {
           row[field] += 1;

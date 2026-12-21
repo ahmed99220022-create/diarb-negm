@@ -1103,6 +1103,7 @@ type LiveBookingInterval =
   | (Booking & { startMin: number; endMin: number })
   | {
       id: string;
+      resourceId?: string | null;
       startTime: string;
       endTime: string;
       status: string;
@@ -21382,6 +21383,7 @@ export class CommerceService {
     if (
       (dto.purpose ?? 'viewing') === 'meeting' &&
       vwCat.slug !== 'events' &&
+      vwCat.slug !== 'halls' &&
       resource?.type !== 'hall'
     ) {
       throw new BadRequestException(

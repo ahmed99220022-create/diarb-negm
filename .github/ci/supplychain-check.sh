@@ -48,7 +48,7 @@ while IFS= read -r line; do
     *@*)
       sha="${ref##*@}"
       if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$'; then
-        err "action not pinned to a full 40-hex SHA: $line"
+        err "action not SHA-pinned (non-hex ref / not 40 hex): $line"
       fi
       ;;
     *) err "action not SHA-pinned: $line" ;;

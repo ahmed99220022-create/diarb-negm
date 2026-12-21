@@ -984,7 +984,7 @@ export class ExpansionActionDto {
 /** Coverage-API P2-6: freeze body as a real DTO class (was an
  *  intersection type the global whitelist pipe could not see). */
 export class ExpansionFreezeDto extends ExpansionActionDto {
-  @IsOptional() @IsBoolean() frozen?: boolean;
+  @IsOptional() @IsBoolean() declare frozen?: boolean;
 }
 
 function clean(v: unknown, max = 2048): string | null {

@@ -180,7 +180,7 @@ describe('P2-1 categories: disabled sections hidden from non-managers', () => {
     await svc.listCategories(undefined);
     await svc.listCategories(asUser(CUSTOMER));
     for (const q of calls) {
-      expect(q.where).toEqual({ isActive: true });
+      expect(q.where).toEqual([{ isActive: true }, { slug: 'news' }]);
       expect(q.take).toBe(500);
     }
   });
@@ -192,7 +192,7 @@ describe('P2-1 categories: disabled sections hidden from non-managers', () => {
 
     const b = catalogSvc([globalOff('categories.manage')]);
     await b.svc.listCategories(asUser(ADMIN2));
-    expect(b.calls[0].where).toEqual({ isActive: true });
+    expect(b.calls[0].where).toEqual([{ isActive: true }, { slug: 'news' }]);
 
     const c = catalogSvc([]);
     await c.svc.listCategories(asUser(ADMIN2));

@@ -206,6 +206,19 @@ export class ProductIdsBodyDto {
   @IsOptional() @Allow() batchId?: unknown;
 }
 
+export class TranslationRetryBodyDto {
+  @IsOptional() @Allow() field?: unknown;
+}
+
+export class TranslationEditBodyDto {
+  @IsOptional() @Allow() field?: unknown;
+  @IsOptional() @Allow() text?: unknown;
+}
+
+export class FingerprintBodyDto {
+  @IsOptional() @Allow() fingerprint?: unknown;
+}
+
 // ---- commerce -------------------------------------------------------
 
 export class ReceiptSubmitBodyDto {
