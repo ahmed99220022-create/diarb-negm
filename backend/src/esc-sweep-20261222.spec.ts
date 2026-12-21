@@ -90,9 +90,7 @@ describe('esc-sweep — titled customer name split (honorific esc, name escU)', 
   });
   it('unknown gender: bare name is pure user content', () => {
     const out = env.w4TitledCustomerNameHtml({ customerName: PAYLOAD });
-    expect(out).toBe(
-      `<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`,
-    );
+    expect(out).toBe(`<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`);
   });
   it('server customerTitle pre-joined is split the same way', () => {
     const out = env.w4TitledCustomerNameHtml({
@@ -114,9 +112,7 @@ describe('esc-sweep — titled customer name split (honorific esc, name escU)', 
   });
   it('unrecognised customerTitle shape is escU whole, never raw', () => {
     const out = env.w4TitledCustomerNameHtml({ customerTitle: PAYLOAD });
-    expect(out).toBe(
-      `<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`,
-    );
+    expect(out).toBe(`<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`);
   });
   it('no name -> empty string so the caller system fallback applies', () => {
     expect(env.w4TitledCustomerNameHtml(null)).toBe('');
@@ -146,7 +142,9 @@ describe('esc-sweep — vendor owner label split', () => {
   it('neutral fallback title stays translatable, name still escU', () => {
     const out = env.w4BizOwnerLabelText({ __ownerName: PAYLOAD });
     expect(out.startsWith('صاحب النشاط: <b>')).toBe(true);
-    expect(out).toContain(`<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`);
+    expect(out).toContain(
+      `<bdi data-no-i18n data-user-content>${ESCAPED}</bdi>`,
+    );
   });
 });
 
@@ -178,7 +176,7 @@ describe('esc-sweep — wrong-context escU removed (textarea/option/SVG text)', 
     expect(bad).toEqual([]);
   });
   it('textarea/option values still escaped via esc', () => {
-    expect(html).toContain("esc(ep?ep.desc:");
+    expect(html).toContain('esc(ep?ep.desc:');
     expect(html).toContain("esc(rb?rb.name:'')");
     expect(html).toContain('esc(zj.name)');
   });
