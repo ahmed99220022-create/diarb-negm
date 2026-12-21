@@ -139,6 +139,35 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
+/** Synchronous literal-host check for operator-configured endpoints
+ *  (offsite B2 / alert webhook, adv3 P2-5): true only for a public
+ *  IP literal or a dotted public hostname. Loopback/private IPs,
+ *  localhost/.local/.internal/.home.arpa, single-label (intranet)
+ *  names and numeric IP forms are refused without DNS. DNS answers
+ *  are checked separately (resolvePublicHost) before real fetches. */
+export function isPublicHostLiteral(host: string): boolean {
+  const h = String(host ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!h) return false;
+  if (isIP(h)) return !isPrivateOrReservedIp(h);
+  if (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.home.arpa') ||
+    !h.includes('.') ||
+    /^\d+$/.test(h) ||
+    /^0x[0-9a-f]+$/.test(h) ||
+    !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)
+  )
+    return false;
+  return true;
+}
+
 export type DnsLookupFn = (
   host: string,
 ) => Promise<Array<{ address: string; family: number }>>;

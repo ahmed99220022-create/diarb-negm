@@ -11757,6 +11757,18 @@ function ownerRestoreExecute(){
     ownerRestoreLoad();
   });
 }
+function ownerRestoreCancel(){
+  // Adv3 P1-3: owner cancel, exempt from the restore write gate;
+  // honoured at the next pre-wipe checkpoint (never mid-wipe).
+  apiPost('/admin/backups/restore-cancel', {}, {timeoutMs: 30000, retries: 0}).then(function(res){
+    toast(res && res.cancelRequested
+      ? msT('طلب الإلغاء وصل — الاستعادة هتقف قبل أي مسح','Cancel requested — the restore will stop before any wipe')
+      : msT('مفيش استعادة شغالة دلوقتي','No restore is running now'));
+  }).catch(function(e){
+    toast((e && e.message) || msT('طلب الإلغاء فشل','Cancel request failed'), true);
+  });
+}
+window.ownerRestoreCancel = ownerRestoreCancel;
 function ownerRestoreCopyFingerprint(){
   var R = ownerRestoreState(); if(!R || !R.preview) return;
   var fp = String(R.preview.sha256 || '');
@@ -11782,14 +11794,17 @@ function ownerRestoreCard(){
   } else if(!R.data){
     h += '<div class="empty">' + msT('جاري تحميل النسخ…','Loading backups…') + '</div>';
   } else {
-    var rows = (R.data.backups || []).filter(function(r){ return r.status === 'ready'; });
+    var rows = (R.data.backups || []).filter(function(r){ return r.status === 'ready' || r.status === 'local-only'; });
     if(!rows.length){
       h += '<div class="empty">' + msT('لسه مفيش نسخ احتياطية جاهزة للاستعادة.','No ready backups to restore yet.') + '</div>';
     } else {
       h += '<div class="field"><label for="owner-restore-select">' + msT('اختار النسخة الاحتياطية','Choose the backup') + '</label>'
         + '<select id="owner-restore-select">'
         + rows.map(function(r){
-            var kind = en ? (r.kind === 'nightly' ? 'Nightly' : 'Manual') : (r.kind === 'nightly' ? 'ليلية' : 'يدوية');
+            var kind = en
+              ? (r.kind === 'nightly' ? 'Nightly' : (r.kind === 'safety' ? 'Restore-safety' : 'Manual'))
+              : (r.kind === 'nightly' ? 'ليلية' : (r.kind === 'safety' ? 'أمان استعادة' : 'يدوية'));
+            if(r.status === 'local-only') kind += en ? ' · local-only (no offsite copy)' : ' · محلية فقط (بلا نسخة خارجية)';
             var when = String(r.createdAtCairo || r.createdAt || '').replace(' Africa/Cairo', '').replace(/(\d{2}:\d{2}):\d{2}/, '$1');
             var sizeShort = wBackupFmtSize(r.sizeBytes).replace('ميجابايت','ميجا').replace('كيلوبايت','كيلو');
             return '<option value="' + esc(r.id) + '">' + esc(kind + ' · ' + when + ' · ' + sizeShort) + '</option>';
@@ -11912,7 +11927,9 @@ function ownerRestoreCard(){
         + '<input id="owner-restore-confirm" type="text" autocomplete="off" placeholder="' + (en ? 'Type RESTORE' : 'اكتب كلمة استعادة') + '" /></div>'
         + '<div><span class="restore-env-badge">' + msT('البيئة: ','Environment: ') + envLabel + (pv.targetDatabase ? '<span class="restore-env-db" dir="ltr">' + esc(pv.targetDatabase) + '</span>' : '') + '</span></div>'
         + '<div class="form-actions"><button class="btn restore-execute" onclick="ownerRestoreExecute()" ' + (R.busy ? 'disabled' : '') + '>'
-        + (R.busy ? msT('جاري الاستعادة…','Restoring…') : msT('استعادة النسخة الاحتياطية الآن','Restore this backup now')) + '</button></div>'
+        + (R.busy ? msT('جاري الاستعادة…','Restoring…') : msT('استعادة النسخة الاحتياطية الآن','Restore this backup now')) + '</button>'
+        + (R.busy ? '<button class="btn" onclick="ownerRestoreCancel()">' + msT('إلغاء الاستعادة (قبل أي مسح)','Cancel restore (before any wipe)') + '</button>' : '')
+        + '</div>'
         + '<p class="small muted">' + msT('هيتطلب تأكيد كلمة سرّك قبل التنفيذ، وبعده هتسجل دخول من جديد.',
             'Your password will be re-checked before execution, and you will sign in again afterwards.') + '</p>';
     }
@@ -54948,8 +54965,8 @@ function adminBackup(){
   }
   h += '<section class="card form-card"><div class="sec-head"><h2>النسخ الموجودة</h2><span class="line"></span></div>';
   rows.forEach(function(r){
-    var kindAr = r.kind === 'nightly' ? 'ليلية' : 'يدوية';
-    var statusAr = r.status === 'ready' ? 'جاهزة' : (r.status === 'running' ? 'شغالة دلوقتي…' : 'فشلت');
+    var kindAr = r.kind === 'nightly' ? 'ليلية' : (r.kind === 'safety' ? 'أمان استعادة' : 'يدوية');
+    var statusAr = r.status === 'ready' ? 'جاهزة' : (r.status === 'local-only' ? 'محلية فقط — بلا نسخة خارجية (سليمة وقابلة للتنزيل والاستعادة)' : (r.status === 'running' ? 'شغالة دلوقتي…' : 'فشلت'));
     var when = String(r.createdAtCairo || r.createdAt || '').replace(' Africa/Cairo', ' بتوقيت القاهرة');
     h += '<div class="card row-card" style="box-shadow:none;margin-bottom:8px"><div class="grow">'
       + '<b>' + kindAr + ' — ' + statusAr + '</b> <span class="small muted">' + esc(when) + '</span><br />'
@@ -54959,7 +54976,7 @@ function adminBackup(){
       + (r.sha256 ? '<br />البصمة: ' + esc(String(r.sha256).slice(0, 16)) + '…' : '')
       + (r.error ? '<br />' + esc(r.error) : '')
       + '</span></div>'
-      + (r.status === 'ready'
+      + ((r.status === 'ready' || r.status === 'local-only')
         ? '<button class="btn btn-green btn-sm" onclick="wBackupDownload(\'' + escJs(r.id) + '\',\'' + escJs(r.fileName) + '\')" ' + (B.dlBusy === r.id ? 'disabled' : '') + '>' + (B.dlBusy === r.id ? 'جاري التنزيل…' : 'تنزيل') + '</button>'
         : '')
       + (r.status !== 'running'

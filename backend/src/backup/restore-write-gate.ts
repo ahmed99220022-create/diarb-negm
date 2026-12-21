@@ -11,16 +11,66 @@
 // replicas — this gate is per-process; a multi-replica deploy
 // must still restore in a quiet window or scale to one replica,
 // and the watermark abort stays explicit with no silent loss).
-let activeSince: number | null = null;
+//
+// Adv3 P1-3: the gate now has a hard deadline
+// (RESTORE_GATE_MAX_MINUTES, default 45) and an owner cancel flag.
+// The deadline is an ABORT checkpoint, never an auto-open: writes
+// stay 503 until the restore actually ends, but before any wipe
+// the restore checks the deadline/cancel and aborts explicitly
+// (no wipe, gate released) instead of freezing production writes
+// for an unbounded B2/retention duration. The safety backup's
+// offsite export is deferred until after the restore, so B2 is
+// outside the gate window entirely.
+import { parseRestoreGateMaxMinutes } from './backup-math';
 
-export function beginRestoreWriteGate(): void {
-  activeSince = Date.now();
+let activeSince: number | null = null;
+let deadlineMs: number | null = null;
+let cancelRequested = false;
+
+export function beginRestoreWriteGate(nowMs = Date.now()): void {
+  activeSince = nowMs;
+  deadlineMs =
+    nowMs +
+    parseRestoreGateMaxMinutes(process.env.RESTORE_GATE_MAX_MINUTES) * 60_000;
+  cancelRequested = false;
 }
 export function endRestoreWriteGate(): void {
   activeSince = null;
+  deadlineMs = null;
+  cancelRequested = false;
 }
 export function restoreWriteGateActive(): boolean {
   return activeSince !== null;
+}
+/** Owner cancel (POST /admin/backups/restore-cancel, exempt from
+ *  the gate): honoured at the next pre-wipe checkpoint. */
+export function requestRestoreCancel(): boolean {
+  if (activeSince === null) return false;
+  cancelRequested = true;
+  return true;
+}
+export function restoreCancelRequested(): boolean {
+  return cancelRequested;
+}
+export function restoreGateDeadlineExceeded(nowMs = Date.now()): boolean {
+  return deadlineMs !== null && nowMs > deadlineMs;
+}
+export function restoreGateRemainingMs(nowMs = Date.now()): number | null {
+  return deadlineMs === null ? null : Math.max(0, deadlineMs - nowMs);
+}
+/** Pre-wipe checkpoint: throws a coded error the restore maps to
+ *  an explicit abort (gate released by the caller's finally). */
+export function assertRestoreGateWithinDeadline(nowMs = Date.now()): void {
+  if (cancelRequested) {
+    const e = new Error('restore-cancelled-by-owner');
+    (e as { code?: string }).code = 'restore-cancelled-by-owner';
+    throw e;
+  }
+  if (restoreGateDeadlineExceeded(nowMs)) {
+    const e = new Error('restore-gate-deadline-exceeded');
+    (e as { code?: string }).code = 'restore-gate-deadline-exceeded';
+    throw e;
+  }
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -29,7 +79,8 @@ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  *  are refused 503 + Retry-After instead of being silently wiped
  *  by the restore or hanging behind table locks. Health and the
  *  restore execute call itself (already in flight when the gate
- *  rose) are unaffected — the gate is raised inside execute. */
+ *  rose) are unaffected — the gate is raised inside execute.
+ *  The owner cancel endpoint stays reachable through the gate. */
 export function restoreWriteGateMiddleware() {
   return (
     req: { method?: string; path?: string; url?: string },
@@ -43,6 +94,7 @@ export function restoreWriteGateMiddleware() {
     if (READ_METHODS.has((req.method ?? 'GET').toUpperCase())) return next();
     const path = (req.path ?? req.url ?? '').toLowerCase();
     if (path === '/health' || path.startsWith('/health/')) return next();
+    if (path.endsWith('/admin/backups/restore-cancel')) return next();
     res.set('Retry-After', '60');
     res.status(503).json({
       statusCode: 503,

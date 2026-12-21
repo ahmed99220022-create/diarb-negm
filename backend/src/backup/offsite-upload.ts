@@ -17,6 +17,8 @@
 import { createHash, createHmac } from 'crypto';
 import type { OffsiteExportPlan } from './backup-automation';
 import { parseEnvBool } from '../env-bool';
+import { isLocalDevEnv, isProductionLike } from '../prod-env';
+import { isPublicHostLiteral, resolvePublicHost } from '../ssrf-guard';
 
 export interface OffsiteDestination {
   endpoint: string;
@@ -61,14 +63,25 @@ export function parseOffsiteDestination(
     throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
   }
   const loopback =
-    endpoint.hostname === '127.0.0.1' || endpoint.hostname === 'localhost';
+    endpoint.hostname === '127.0.0.1' ||
+    endpoint.hostname === 'localhost' ||
+    endpoint.hostname === '::1';
+  // Adv3 P2-5: loopback http is a local dev/test double only. In
+  // production-like envs the endpoint must be a public https
+  // origin (no path/query/credentials, no internal host) — a
+  // dev-copied value must never receive the backup + SigV4
+  // signatures + retention DELETEs.
+  const prod = isProductionLike(env);
   if (
     (endpoint.protocol !== 'https:' &&
-      !(loopback && endpoint.protocol === 'http:')) ||
+      !(loopback && endpoint.protocol === 'http:' && isLocalDevEnv(env))) ||
     endpoint.username ||
     endpoint.password ||
     endpoint.search ||
-    endpoint.hash
+    endpoint.hash ||
+    (prod &&
+      (!isPublicHostLiteral(endpoint.hostname) ||
+        (endpoint.pathname !== '/' && endpoint.pathname !== '')))
   ) {
     throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
   }
@@ -197,12 +210,27 @@ export class OffsiteUploader {
     );
   }
 
+  private dnsChecked = false;
+  private async assertPublicDestination(): Promise<void> {
+    // Real network + production: the endpoint hostname must also
+    // RESOLVE public (DNS-rebinding/internal answer refused).
+    // Injected fetch (tests) skips DNS.
+    if (this.dnsChecked || this.fetchFn !== fetch) return;
+    this.dnsChecked = true;
+    if (!isProductionLike()) return;
+    const host = new URL(this.dest.endpoint).hostname;
+    await resolvePublicHost(host).catch(() => {
+      throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
+    });
+  }
+
   private async request(
     method: string,
     key: string,
     body: Buffer | null,
     headers: Record<string, string> = {},
   ): Promise<Response> {
+    await this.assertPublicDestination();
     const url = this.urlFor(key);
     const signed = signS3Request({
       method,
@@ -243,10 +271,11 @@ export class OffsiteUploader {
   }
 
   /** List keys under a prefix (S3 ListObjectsV2, paginated). */
-  async listKeys(prefix: string): Promise<string[]> {
+  async listKeys(prefix: string, maxPages = 100): Promise<string[]> {
+    await this.assertPublicDestination();
     const keys: string[] = [];
     let token: string | null = null;
-    for (let page = 0; page < 100; page++) {
+    for (let page = 0; page < maxPages; page++) {
       const url = this.dest.forcePathStyle
         ? new URL(`${this.dest.endpoint}/${this.dest.bucket}`)
         : new URL(
@@ -290,12 +319,15 @@ export class OffsiteUploader {
             .replace(/&apos;/g, "'")
             .replace(/&amp;/g, '&'),
         );
-      const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(
-        xml,
-      );
+      const next =
+        /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
       if (!next) break;
       token = next[1];
     }
+    // Adv3 P2-10: a truncated listing must never drive retention
+    // (it would plan deletions on a partial picture). Explicit
+    // failure; retention retries on the next export.
+    if (token) throw new Error('offsite-upload-failed:list-truncated');
     return keys;
   }
 

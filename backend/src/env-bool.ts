@@ -66,3 +66,41 @@ export const BACKUP_BOOL_ENV_VARS = [
   'BACKUP_RETENTION_TIERS_ENABLED',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
 ] as const;
+
+/** Wider ops switches that historically accepted 1/0/yes/no/on/off
+ *  (SCHEDULER_ENABLED, SEED, MAIL_SECURE). One rule for them too
+ *  (adversarial audit 3): trim + case-insensitive, exactly one of
+ *  the eight spellings when set; anything else is 'invalid' and the
+ *  production boot gate refuses it instead of silently flipping
+ *  the switch (a SCHEDULER_ENABLED typo used to kill the nightly
+ *  backup behind a green /health). */
+export function parseOpsBool(raw: string | undefined): EnvBoolParse {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === '') return { state: 'unset' };
+  if (v === 'true' || v === '1' || v === 'yes' || v === 'on')
+    return { state: 'value', value: true };
+  if (v === 'false' || v === '0' || v === 'no' || v === 'off')
+    return { state: 'value', value: false };
+  return { state: 'invalid' };
+}
+
+export const OPS_BOOL_ENV_VARS = [
+  'SCHEDULER_ENABLED',
+  'SEED',
+  'MAIL_SECURE',
+] as const;
+
+/** Ops switch with fallback; invalid throws naming the variable. */
+export function opsBool(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback = false,
+): boolean {
+  const parsed = parseOpsBool(env[name]);
+  if (parsed.state === 'invalid') {
+    throw new Error(
+      `ops-env-invalid:${name} must be one of true/false/1/0/yes/no/on/off (case-insensitive) when set`,
+    );
+  }
+  return parsed.state === 'value' ? parsed.value : fallback;
+}

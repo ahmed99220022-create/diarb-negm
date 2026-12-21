@@ -14,7 +14,18 @@ import {
 } from './rate-limit-window';
 import { REALTIME_SSE_MAX_CONNECTIONS_CEILING } from './push/realtime-capacity';
 import { loadBackupKeysFromEnv } from './backup/backup-crypto';
-import { BACKUP_BOOL_ENV_VARS, parseEnvBool } from './env-bool';
+import {
+  BACKUP_BOOL_ENV_VARS,
+  OPS_BOOL_ENV_VARS,
+  parseEnvBool,
+  parseOpsBool,
+} from './env-bool';
+import {
+  parseBackupMaxMinutes,
+  parseBackupQuotaBytes,
+  parseRestoreGateMaxMinutes,
+} from './backup/backup-math';
+import { isPublicHostLiteral } from './ssrf-guard';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -355,6 +366,46 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     );
   }
 
+  // Ops switches + numeric backup env (adversarial audit 3,
+  // 2026-12-21): SCHEDULER_ENABLED typo silently killed the nightly
+  // backup + every sweep behind a green /health; SEED=FALSE seeded
+  // anyway; MAIL_SECURE=TRUE downgraded TLS; DB_POOL_MODE typo fell
+  // back to session (unsafe advisory locks through a transaction
+  // pooler); BACKUP_MAX_MINUTES/BACKUP_DB_QUOTA_BYTES typos timed
+  // out every backup or disabled the quota guard. All refuse boot
+  // naming the variable. SCHEDULER_ENABLED=false itself stays legal
+  // (API-only replica) — /health reports scheduler state and the
+  // backup watchdog alerts if no replica runs it.
+  for (const k of OPS_BOOL_ENV_VARS) {
+    if (parseOpsBool(env[k]).state === 'invalid') {
+      problems.push(
+        `${k} must be one of true/false/1/0/yes/no/on/off (case-insensitive) in production — a typo silently flips the switch (SCHEDULER_ENABLED typo = no nightly backup)`,
+      );
+    }
+  }
+  if (
+    present(env.DB_POOL_MODE) &&
+    !['session', 'transaction'].includes(norm(env.DB_POOL_MODE))
+  ) {
+    problems.push(
+      'DB_POOL_MODE must be exactly session or transaction in production (a typo falls back to session, unsafe through a transaction pooler)',
+    );
+  }
+  for (const [k, parse] of [
+    ['BACKUP_MAX_MINUTES', parseBackupMaxMinutes],
+    ['BACKUP_DB_QUOTA_BYTES', parseBackupQuotaBytes],
+    ['RESTORE_GATE_MAX_MINUTES', parseRestoreGateMaxMinutes],
+  ] as const) {
+    if (!present(env[k])) continue;
+    try {
+      parse(env[k]);
+    } catch {
+      problems.push(
+        `${k} is invalid in production (see backup-math.ts ranges) — a typo disables or breaks backups silently`,
+      );
+    }
+  }
+
   // Backup/encryption boot gate (adversarial audit 2026-12-21):
   // a typo in PLATFORM_BACKUP_ENABLED used to mean NO backups
   // silently, and in BACKUP_ENCRYPTION_REQUIRED plaintext backups
@@ -424,7 +475,46 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
       problems.push(
         `BACKUP_OFFSITE_ENABLED=true requires complete offsite config in production (missing ${missing.join(', ')})`,
       );
+    } else {
+      // Adv3 P2-5: a dev-copied loopback/internal endpoint would
+      // send the encrypted backup + SigV4 signatures + retention
+      // DELETEs to an internal service while reporting 'enabled'.
+      let ok = false;
+      try {
+        const u = new URL(env.BACKUP_OFFSITE_ENDPOINT!.trim());
+        ok =
+          u.protocol === 'https:' &&
+          isPublicHostLiteral(u.hostname) &&
+          !u.username &&
+          !u.password &&
+          !u.search &&
+          !u.hash &&
+          (u.pathname === '/' || u.pathname === '');
+      } catch {
+        ok = false;
+      }
+      if (!ok)
+        problems.push(
+          'BACKUP_OFFSITE_ENDPOINT must be a public https:// origin (no credentials, path, query, loopback or internal host) in production',
+        );
     }
+  }
+  if (backupBool('BACKUP_ALERT_WEBHOOK_ENABLED')) {
+    let ok = false;
+    try {
+      const u = new URL((env.BACKUP_ALERT_WEBHOOK_URL ?? '').trim());
+      ok =
+        u.protocol === 'https:' &&
+        isPublicHostLiteral(u.hostname) &&
+        !u.username &&
+        !u.password;
+    } catch {
+      ok = false;
+    }
+    if (!ok)
+      problems.push(
+        'BACKUP_ALERT_WEBHOOK_URL must be a public https:// URL (no credentials, loopback or internal host) in production',
+      );
   }
 
   if (problems.length) {

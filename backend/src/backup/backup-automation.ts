@@ -19,6 +19,8 @@ import {
 } from './backup-math';
 import type { NightlyDecision, NightlyState } from './backup-math';
 import { BACKUP_BOOL_ENV_VARS, envBoolCollect } from '../env-bool';
+import { isPublicHostLiteral } from '../ssrf-guard';
+import { isProductionLike } from '../prod-env';
 
 export interface BackupAutomationConfig {
   /** PLATFORM_BACKUP_ENABLED — master switch, default OFF. */
@@ -183,13 +185,41 @@ export function parseBackupAutomationConfig(
   // export is only meaningful on top of required encryption.
   if (offsiteEnabled && !encryptionRequired)
     errors.push('offsite-requires-encryption-required');
+  // Adv3 P2-5: in production the endpoint must be a public https
+  // origin — a dev-copied loopback/internal endpoint is a config
+  // error here too, not only at the boot gate.
+  if (
+    offsiteEnabled &&
+    present(env, 'BACKUP_OFFSITE_ENDPOINT') &&
+    isProductionLike(env)
+  ) {
+    let ok = false;
+    try {
+      const u = new URL((env.BACKUP_OFFSITE_ENDPOINT ?? '').trim());
+      ok =
+        u.protocol === 'https:' &&
+        isPublicHostLiteral(u.hostname) &&
+        !u.username &&
+        !u.password &&
+        !u.search &&
+        !u.hash &&
+        (u.pathname === '/' || u.pathname === '');
+    } catch {
+      ok = false;
+    }
+    if (!ok) errors.push('offsite-endpoint-not-public-https');
+  }
 
   const webhookEnabled = boolEnv(env, 'BACKUP_ALERT_WEBHOOK_ENABLED', errors);
   let webhookConfigured = false;
   if (present(env, 'BACKUP_ALERT_WEBHOOK_URL')) {
     try {
       const u = new URL((env.BACKUP_ALERT_WEBHOOK_URL ?? '').trim());
-      webhookConfigured = u.protocol === 'https:' && !u.username && !u.password;
+      webhookConfigured =
+        u.protocol === 'https:' &&
+        !u.username &&
+        !u.password &&
+        (!isProductionLike(env) || isPublicHostLiteral(u.hostname));
     } catch {
       webhookConfigured = false;
     }
@@ -249,7 +279,11 @@ export function parseBackupAutomationConfig(
       required: offsiteRequired,
       configured: offsiteConfigured,
       prefix,
-      retentionEnabled: boolEnv(env, 'BACKUP_OFFSITE_RETENTION_ENABLED', errors),
+      retentionEnabled: boolEnv(
+        env,
+        'BACKUP_OFFSITE_RETENTION_ENABLED',
+        errors,
+      ),
       retentionKeep: offsiteRetentionKeep,
     },
     alerts: { webhookEnabled, webhookConfigured },
@@ -519,7 +553,9 @@ export type BackupAlertType =
   | 'backup_config_invalid'
   | 'backup_offsite_refused'
   | 'backup_offsite_failed'
-  | 'backup_failed';
+  | 'backup_failed'
+  | 'audit_chain_stale'
+  | 'audit_chain_broken';
 export interface BackupAlertEvent {
   type: BackupAlertType;
   /** Dedupe key (per Cairo day / per backup) — sinks must honour it. */
@@ -535,10 +571,21 @@ export interface BackupAlertSinks {
   fetchFn?: typeof fetch;
   webhookUrl?: string;
   timeoutMs?: number;
+  nowMs?: number;
 }
 export interface BackupAlertResult {
   ownerNotified: boolean;
-  webhook: 'disabled' | 'sent' | 'failed';
+  webhook: 'disabled' | 'sent' | 'failed' | 'deduped';
+}
+
+/** Webhook dedupe state (adv3 P2-4): config-invalid/alert-missing
+ *  used to POST every minute for the whole outage — the dedupeKey
+ *  was only in the payload. Same type+dedupeKey now sends once per
+ *  24h on success, retries at most every 15m on failure. Owner
+ *  in-app notify already dedupes in the DB and always runs. */
+const webhookDedupe = new Map<string, { at: number; ok: boolean }>();
+export function clearBackupAlertDedupeForTests(): void {
+  webhookDedupe.clear();
 }
 
 /** Dispatch one alert. Owner in-app notify is the always-on sink
@@ -566,6 +613,12 @@ export async function dispatchBackupAlert(
   ) {
     return { ownerNotified, webhook: 'disabled' };
   }
+  const dedupeId = `${event.type}:${event.dedupeKey}`;
+  const nowMs = sinks.nowMs ?? Date.now();
+  const prior = webhookDedupe.get(dedupeId);
+  if (prior && nowMs - prior.at < (prior.ok ? 24 * 3600_000 : 15 * 60_000)) {
+    return { ownerNotified, webhook: 'deduped' };
+  }
   const fetchFn = sinks.fetchFn ?? fetch;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
@@ -583,8 +636,10 @@ export async function dispatchBackupAlert(
       signal: ctrl.signal,
       redirect: 'error',
     });
+    webhookDedupe.set(dedupeId, { at: nowMs, ok: res.ok });
     return { ownerNotified, webhook: res.ok ? 'sent' : 'failed' };
   } catch {
+    webhookDedupe.set(dedupeId, { at: nowMs, ok: false });
     return { ownerNotified, webhook: 'failed' };
   } finally {
     clearTimeout(timer);

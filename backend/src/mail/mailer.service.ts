@@ -13,6 +13,7 @@ import { randomBytes } from 'crypto';
 import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
+import { opsBool } from '../env-bool';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل
@@ -162,7 +163,10 @@ export class MailerService {
       process.env.MAIL_OUTBOX_DIR ?? path.join(process.cwd(), 'mail-outbox');
     this.smtpHost = process.env.MAIL_HOST || undefined;
     this.smtpPort = Number(process.env.MAIL_PORT ?? 587);
-    this.smtpSecure = process.env.MAIL_SECURE === 'true';
+    // MAIL_SECURE=TRUE means secure (adv3 P2-1: literal 'true'
+    // comparison silently downgraded TLS); typo throws, prod gate
+    // refuses it at boot naming the variable.
+    this.smtpSecure = opsBool(process.env, 'MAIL_SECURE');
     this.smtpUser = process.env.MAIL_USER || undefined;
     this.smtpPass = process.env.MAIL_PASS ?? '';
     this.gmailClientId = process.env.GMAIL_CLIENT_ID || undefined;

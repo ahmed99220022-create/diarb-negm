@@ -209,7 +209,9 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     // slots, doctor follow-up. A new boot heal must be guarded too
     // and this count updated consciously.
     expect(main.match(/if \(runBootWork\)\s*try \{/g)).toHaveLength(21);
-    expect(main).toContain("if (runBootWork && process.env.SEED !== 'false')");
+    expect(main).toContain(
+      "if (runBootWork && opsBool(process.env, 'SEED', true))",
+    );
     for (const step of [
       'seed(ds)',
       'enforceRlsOnAllTables(ds)',

@@ -52,6 +52,7 @@ import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
 import { isLocalDevEnv } from '../prod-env';
+import { parseOpsBool } from '../env-bool';
 
 export type DailyTask = () => Promise<unknown>;
 /** Final-security task classification. `exclusive` tasks contain
@@ -116,11 +117,23 @@ export class SchedulerTaskTimeoutError extends Error {
 /** Race `fn` against its timeout. On overrun: log loudly, throw
  *  SchedulerTaskTimeoutError to the caller (which records/notifies
  *  through the existing failure paths), and keep a settle handler
- *  on the zombie so a late rejection is logged, never unhandled. */
+ *  on the zombie so a late rejection is logged, never unhandled.
+ *
+ *  Adv3 P2-6: for EXCLUSIVE tasks the caller passes
+ *  holdUntilSettled — the timeout is reported immediately via
+ *  onTimeout, but this promise (and therefore the advisory lock
+ *  and in-flight guard wrapped around it) is held until the
+ *  zombie actually settles, so the next tick/replica can never
+ *  run the same check-then-act task concurrently with its zombie.
+ *  Concurrent-safe tasks keep the old release-on-timeout path. */
 export async function runWithSchedulerTaskTimeout<T>(
   name: string,
   fn: () => Promise<T>,
   perTaskMs?: number,
+  opts: {
+    holdUntilSettled?: boolean;
+    onTimeout?: (work: Promise<unknown>) => void;
+  } = {},
 ): Promise<T> {
   const timeoutMs = resolveSchedulerTaskTimeoutMs(perTaskMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,8 +152,13 @@ export async function runWithSchedulerTaskTimeout<T>(
   } catch (e) {
     if (e instanceof SchedulerTaskTimeoutError) {
       console.error(
-        `[scheduler-task ${name}] timeout after ${timeoutMs}ms — scheduler stops waiting, next tick/task proceeds (zombie may still settle late)`,
+        `[scheduler-task ${name}] timeout after ${timeoutMs}ms — ${
+          opts.holdUntilSettled
+            ? 'exclusive task: lock/guard held until the zombie settles, next ticks skip'
+            : 'scheduler stops waiting, next tick/task proceeds (zombie may still settle late)'
+        }`,
       );
+      opts.onTimeout?.(work);
       work.then(
         () =>
           console.error(
@@ -154,6 +172,12 @@ export async function runWithSchedulerTaskTimeout<T>(
             ),
           ),
       );
+      if (opts.holdUntilSettled) {
+        // Hold lock/guard until settle; the timeout error is then
+        // thrown so the caller records it (onTimeout already
+        // notified immediately, above).
+        await work.catch(() => undefined);
+      }
     }
     throw e;
   } finally {
@@ -176,11 +200,12 @@ export type DistributedLockResult<T> = {
  *  non-empty value is a typo — do NOT start the scheduler on a
  *  replica the operator may have meant to be API-only. */
 export function schedulerEnabledFromEnv(raw: string | undefined): boolean {
-  if (raw === undefined) return true;
-  const v = raw.trim().toLowerCase();
-  if (v === '' || v === 'true' || v === '1' || v === 'yes' || v === 'on')
-    return true;
-  return false; // false/0/no/off and every unrecognised value
+  const parsed = parseOpsBool(raw);
+  if (parsed.state === 'unset') return true;
+  // Invalid (typo) fails closed here; the production boot gate
+  // refuses it outright (prod-env.ts) so it can never silently
+  // kill the nightly backup behind a green /health (adv3 P1-1).
+  return parsed.state === 'value' && parsed.value;
 }
 /** R4-D422 — حد التأخر الموثق للانتقالات اليومية: التشغيل
  *  المجدول عند منتصف ليل القاهرة التالي (+5 ثوانٍ حاجز عشان
@@ -266,7 +291,14 @@ export type DailyJobReport = {
 export class SubscriptionSchedulerService implements OnModuleDestroy {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private currentRun: Promise<DailyJobReport> | null = null;
-  private tasks = new Map<string, { fn: DailyTask; timeoutMs?: number }>();
+  private tasks = new Map<
+    string,
+    { fn: DailyTask; timeoutMs?: number; exclusive: boolean }
+  >();
+  /** Adv3 P2-6: daily tasks that timed out but have not settled.
+   *  The next daily run skips a task still in here instead of
+   *  running its check-then-act concurrently with the zombie. */
+  private zombieDailyTasks = new Map<string, Promise<unknown>>();
   /** G2 (fix-s4-n1) — short-cadence tasks: the 1-hour receipt
    *  escalation cannot ride the 24h daily timer (its owner
    *  notification would land up to ~24h late). Interval tasks run
@@ -479,7 +511,11 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     fn: DailyTask,
     opts: SchedulerTaskOptions = {},
   ) {
-    this.tasks.set(name, { fn, timeoutMs: opts.timeoutMs });
+    this.tasks.set(name, {
+      fn,
+      timeoutMs: opts.timeoutMs,
+      exclusive: opts.exclusive !== false,
+    });
   }
   // ألغِ تسجيل مهمة يومية.
   unregisterDailyTask(name: string) {
@@ -529,7 +565,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // of freezing every later tick behind a hung task.
       this.withDistributedLock(
         name,
-        () => runWithSchedulerTaskTimeout(name, fn, timeoutMs),
+        () =>
+          runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
+            holdUntilSettled: exclusive,
+            onTimeout: () => {
+              void this.notifyOwnersFailure(
+                `interval-${name}-${dayStr(new Date())}`,
+                'مهمة دورية علّقت وعدّت حد الوقت المسموح — القفل محجوز لحد ما تخلص فعليًا عشان ما تشتغلش مرتين، راجع سجلات الخادم.',
+              );
+            },
+          }),
         { exclusive },
       )
         .then(({ acquired, reason }) => {
@@ -972,9 +1017,31 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     // Gap-ops H: each under its timeout — a hung task is recorded
     // (timedOut + errors[] → owner notification below) and the
     // following tasks still run.
-    for (const [name, { fn, timeoutMs }] of this.tasks) {
+    for (const [name, { fn, timeoutMs, exclusive }] of this.tasks) {
+      if (exclusive && this.zombieDailyTasks.has(name)) {
+        report.tasks[name] = {
+          ok: false,
+          error: arabicDiagnosticError(
+            `مهمة ${name} لسه شغالة من تشغيلة سابقة عدّت مهلتها — اتخطت عشان ما تشتغلش مرتين`,
+          ),
+          timedOut: true,
+        };
+        report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
+        continue;
+      }
       try {
-        const result = await runWithSchedulerTaskTimeout(name, fn, timeoutMs);
+        const result = await runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
+          onTimeout: (work) => {
+            if (!exclusive) return;
+            this.zombieDailyTasks.set(name, work);
+            void work
+              .catch(() => undefined)
+              .finally(() => {
+                if (this.zombieDailyTasks.get(name) === work)
+                  this.zombieDailyTasks.delete(name);
+              });
+          },
+        });
         report.tasks[name] = { ok: true, result: result ?? null };
       } catch (e: unknown) {
         console.error(

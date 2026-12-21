@@ -3,6 +3,7 @@
 // webhook, DB or media is touched.
 import {
   backupAutomationStatus,
+  clearBackupAlertDedupeForTests,
   dispatchBackupAlert,
   isoWeekKey,
   offsiteExportPlan,
@@ -340,6 +341,7 @@ describe('offsite export plan — OFF / refuse / plan', () => {
 });
 
 describe('alert dispatch — owner always, webhook OFF by default', () => {
+  beforeEach(() => clearBackupAlertDedupeForTests());
   const event = {
     type: 'backup_nightly_missing' as const,
     dedupeKey: 'nightly-missing-2026-12-14',

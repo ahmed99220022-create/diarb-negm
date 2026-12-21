@@ -216,6 +216,18 @@ CREATE TRIGGER trg_audit_chain_head_no_truncate
 -- into a fork. Any inconsistency (broken prevHash link, partial
 -- hash fields, head not matching the tail, extra head rows)
 -- raises explicitly and fails closed instead of reseeding.
+-- Partial-chain predicate index: makes the boot EXISTS check below
+-- O(bad rows), not O(log size) (adv3 P2-3).
+CREATE INDEX IF NOT EXISTS idx_audit_log_partial_chain
+  ON public.audit_log ((1))
+  WHERE ("seq" IS NULL
+         AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
+     OR ("seq" IS NOT NULL
+         AND ("seq" <= 0
+              OR "prevHash" IS NULL
+              OR "entryHash" IS NULL
+              OR "prevHash" !~ '^[0-9a-f]{64}$'
+              OR "entryHash" !~ '^[0-9a-f]{64}$'));
 DO $$
 DECLARE
   v_max_seq bigint;
@@ -227,41 +239,12 @@ DECLARE
   v_seq_last bigint;
   v_seq_called boolean;
   v_next_seq bigint;
+  v_head_ok boolean := false;
 BEGIN
   PERFORM pg_advisory_xact_lock(
     hashtext('public.audit_chain_head.init'));
   LOCK TABLE public.audit_log IN SHARE ROW EXCLUSIVE MODE;
   LOCK TABLE public.audit_chain_head IN EXCLUSIVE MODE;
-  SELECT count(*) INTO v_bad
-    FROM public.audit_log
-   WHERE ("seq" IS NULL
-          AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
-      OR ("seq" IS NOT NULL
-          AND ("seq" <= 0
-               OR "prevHash" IS NULL
-               OR "entryHash" IS NULL
-               OR "prevHash" !~ '^[0-9a-f]{64}$'
-               OR "entryHash" !~ '^[0-9a-f]{64}$'));
-  IF v_bad > 0 THEN
-    RAISE EXCEPTION
-      'audit chain inconsistent: % row(s) with partial/invalid chain fields; refusing to initialize head',
-      v_bad;
-  END IF;
-  WITH chained AS (
-    SELECT "seq", "prevHash",
-           lag("entryHash") OVER (ORDER BY "seq") AS prev_entry
-      FROM public.audit_log
-     WHERE "seq" IS NOT NULL
-  )
-  SELECT count(*) INTO v_bad
-    FROM chained
-   WHERE "prevHash" IS DISTINCT FROM
-         COALESCE(prev_entry, repeat('0', 64));
-  IF v_bad > 0 THEN
-    RAISE EXCEPTION
-      'audit chain inconsistent: % broken prevHash link(s); refusing to initialize head',
-      v_bad;
-  END IF;
   SELECT max("seq") INTO v_max_seq
     FROM public.audit_log WHERE "seq" IS NOT NULL;
   IF v_max_seq IS NOT NULL THEN
@@ -276,18 +259,62 @@ BEGIN
   END IF;
   SELECT last_hash, last_seq INTO v_head_hash, v_head_seq
     FROM public.audit_chain_head WHERE id = 1;
-  IF FOUND THEN
-    IF v_head_seq <> COALESCE(v_max_seq, 0)
-       OR v_head_hash <> COALESCE(v_tail_hash, repeat('0', 64)) THEN
+  v_head_ok := FOUND
+    AND v_head_seq = COALESCE(v_max_seq, 0)
+    AND v_head_hash = COALESCE(v_tail_hash, repeat('0', 64));
+  -- Partial/invalid chain fields: indexed EXISTS, stops at first.
+  SELECT count(*) INTO v_bad FROM (
+    SELECT 1 FROM public.audit_log
+     WHERE ("seq" IS NULL
+            AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
+        OR ("seq" IS NOT NULL
+            AND ("seq" <= 0
+                 OR "prevHash" IS NULL
+                 OR "entryHash" IS NULL
+                 OR "prevHash" !~ '^[0-9a-f]{64}$'
+                 OR "entryHash" !~ '^[0-9a-f]{64}$'))
+     LIMIT 1
+  ) bad;
+  IF v_bad > 0 THEN
+    RAISE EXCEPTION
+      'audit chain inconsistent: row(s) with partial/invalid chain fields; refusing to initialize head';
+  END IF;
+  -- Adv3 P2-3 fast path: head present and exactly anchoring the
+  -- tail (the normal every-boot case) skips the full lag() scan
+  -- under the writer-excluding lock — that scan grew with the log
+  -- until it could exceed the statement timeout / healthcheck and
+  -- crash-loop the deploy before listen. Full link verification
+  -- still runs async after listen + every 6h (verifyAuditChain,
+  -- anchor-checked); the full lag scan below still runs whenever
+  -- the head is missing/mismatched (init/recovery path).
+  IF NOT v_head_ok THEN
+    WITH chained AS (
+      SELECT "seq", "prevHash",
+             lag("entryHash") OVER (ORDER BY "seq") AS prev_entry
+        FROM public.audit_log
+       WHERE "seq" IS NOT NULL
+    )
+    SELECT count(*) INTO v_bad
+      FROM chained
+     WHERE "prevHash" IS DISTINCT FROM
+           COALESCE(prev_entry, repeat('0', 64));
+    IF v_bad > 0 THEN
       RAISE EXCEPTION
-        'audit chain inconsistent: head (seq=%) does not match tail (max seq=%); refusing to reseed or rewind',
-        v_head_seq, COALESCE(v_max_seq, 0);
+        'audit chain inconsistent: % broken prevHash link(s); refusing to initialize head',
+        v_bad;
     END IF;
-  ELSE
-    IF v_head_count = 1 THEN
+  END IF;
+  IF v_head_count = 1 AND NOT v_head_ok THEN
+    -- Head row exists but is not id=1 anchoring the tail.
+    IF v_head_seq IS NULL THEN
       RAISE EXCEPTION
         'audit chain inconsistent: head row id is not 1; refusing to initialize head';
     END IF;
+    RAISE EXCEPTION
+      'audit chain inconsistent: head (seq=%) does not match tail (max seq=%); refusing to reseed or rewind',
+      v_head_seq, COALESCE(v_max_seq, 0);
+  END IF;
+  IF v_head_count = 0 THEN
     INSERT INTO public.audit_chain_head (id, last_hash, last_seq)
     VALUES (1, COALESCE(v_tail_hash, repeat('0', 64)),
             COALESCE(v_max_seq, 0));

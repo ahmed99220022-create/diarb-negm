@@ -30,6 +30,7 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
+import { requestRestoreCancel } from './restore-write-gate';
 import { UploadsModule } from '../uploads/uploads.module';
 
 const UUID_RE =
@@ -184,7 +185,7 @@ export class BackupController {
     const row = await this.backups.getRow(id).catch(() => null);
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader('Cache-Control', 'no-store');
-    if (row?.status === 'ready') {
+    if (row && ['ready', 'local-only'].includes(row.status)) {
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${row.fileName}"`,
@@ -237,6 +238,15 @@ export class BackupController {
      /admin/actions/backup.restore/preview|execute (owner-only +
      step-up + typed phrase + preview fingerprint + safety backup +
      independent audit, enforced by the registry executor). */
+  /** Owner cancel of an in-flight restore (adv3 P1-3): exempt
+   *  from the restore write gate, honoured at the next pre-wipe
+   *  checkpoint. Owner-only via BackupGuard ('full' action). */
+  @Post('restore-cancel')
+  async restoreCancel(@CurrentUser() user: AuthedUser) {
+    await this.stepUp(user);
+    return { cancelRequested: requestRestoreCancel() };
+  }
+
   @Delete(':id')
   async remove(
     @CurrentUser() user: AuthedUser,

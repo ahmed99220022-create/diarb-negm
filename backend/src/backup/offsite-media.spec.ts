@@ -256,13 +256,22 @@ describe('offsite config — env-gated, disabled by default', () => {
       forcePathStyle: true,
       bucket: 'diarb-backups',
     });
-    // http localhost is allowed for a local MinIO-style test rig.
+    // http localhost is allowed for a local MinIO-style test rig
+    // in local dev/test only (adv3 P2-5: never in production-like).
     expect(
       parseOffsiteConfig({
         ...ENABLED_ENV,
+        NODE_ENV: 'test',
         BACKUP_OFFSITE_ENDPOINT: 'http://127.0.0.1:9000',
       }).enabled,
     ).toBe(true);
+    expect(() =>
+      parseOffsiteConfig({
+        ...ENABLED_ENV,
+        NODE_ENV: 'production',
+        BACKUP_OFFSITE_ENDPOINT: 'http://127.0.0.1:9000',
+      }),
+    ).toThrow(/https/);
   });
 
   it('S3 store refuses construction from a disabled config', () => {

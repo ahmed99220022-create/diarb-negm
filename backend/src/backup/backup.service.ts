@@ -27,7 +27,6 @@ import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
 import {
   BACKUP_FORMAT_VERSION,
-  DEFAULT_DB_QUOTA_BYTES,
   FAILED_KEEP_DAYS,
   NIGHTLY_ALERT_HOUR_CAIRO,
   QUOTA_ABORT_RATIO,
@@ -39,6 +38,8 @@ import {
   nightlyDateKey,
   nightlyFailureStats,
   normalizedRow,
+  parseBackupMaxMinutes,
+  parseBackupQuotaBytes,
   quotaVerdict,
   retentionVictims,
   ExternalMediaCollector,
@@ -129,8 +130,11 @@ interface MetricsRow {
   age: string | null;
   failed: string | null;
   running: string | null;
+  local_only: string | null;
 }
 interface TonightRow {
+  id: string;
+  attemptNo: number;
   status: string;
   error: string | null;
   finishedAt: unknown;
@@ -315,8 +319,10 @@ export class BackupService {
     }
   }
   private quotaBytes(): number {
-    const n = Number(process.env.BACKUP_DB_QUOTA_BYTES ?? 0);
-    return n > 0 ? n : DEFAULT_DB_QUOTA_BYTES;
+    // Adv3 P2-1: invalid quota env throws naming the variable
+    // (prod gate refuses boot) instead of silently restoring the
+    // 500MB default or disabling the guard with an extra zero.
+    return parseBackupQuotaBytes(process.env.BACKUP_DB_QUOTA_BYTES);
   }
   private appCommit(): string {
     return (
@@ -488,7 +494,7 @@ export class BackupService {
   private async backupsBytes(): Promise<number> {
     const rows = await this.ds.query<BytesRow[]>(
       `SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS bytes
-         FROM platform_backups WHERE status = 'ready'`,
+         FROM platform_backups WHERE status IN ('ready', 'local-only')`,
     );
     return Number(rows[0]?.bytes ?? 0);
   }
@@ -583,13 +589,43 @@ export class BackupService {
     return this.create('manual', actor, 1, null, ip, ua);
   }
 
+  /** Pre-restore safety backup (adv3 P1-3/P2-9): kind='safety' so
+   *  retention can cap it separately from owner manuals; exempt
+   *  from the manual create rate limit (a restore must not be
+   *  blocked because the owner made manuals this hour); offsite
+   *  export DEFERRED until after the restore so B2 latency/outage
+   *  is outside the write-gate window and cannot block the
+   *  restore; quota refusal first prunes oldest safety/manual
+   *  copies (never the restore target, never the newest usable
+   *  nightly/manual) instead of making restore impossible on a
+   *  near-full DB. */
+  async createSafetyBackup(
+    actor: BackupActor,
+    ip?: string,
+    ua?: string,
+    excludeFromPruneId?: string,
+  ): Promise<BackupRow> {
+    this.assertBackupOwner(actor);
+    this.assertEnabled();
+    return this.create('safety', actor, 1, null, ip, ua, {
+      deferOffsite: true,
+      quotaEmergency: true,
+      excludeFromPruneId,
+    });
+  }
+
   private async create(
-    kind: 'manual' | 'nightly',
+    kind: 'manual' | 'nightly' | 'safety',
     actor: BackupActor,
     attemptNo: number,
     nightlyDate: string | null,
     ip?: string,
     ua?: string,
+    opts: {
+      deferOffsite?: boolean;
+      quotaEmergency?: boolean;
+      excludeFromPruneId?: string;
+    } = {},
   ): Promise<BackupRow> {
     await this.ensureSchema();
     await this.reapStale();
@@ -634,21 +670,40 @@ export class BackupService {
       );
     }
     // فحص الحصة المسبق المانع — الرفض لا يحذف أي أقدم ولا ينقص السبع.
-    const [dbBytes, backupsBytes, lastReady] = await Promise.all([
+    // الاستثناء الوحيد نسخة أمان الاستعادة (adv3 P2-9): تقليم
+    // أقدم safety/manual تحت، بلا لمس هدف الاستعادة أو أحدث نسخة.
+    let [dbBytes, backupsBytes] = await Promise.all([
       this.dbBytes(),
       this.backupsBytes(),
-      this.ds.query<SizeBytesRow[]>(
-        `SELECT "sizeBytes" FROM platform_backups
-          WHERE status = 'ready' AND kind = $1 ORDER BY "createdAt" DESC LIMIT 1`,
-        [kind],
-      ),
     ]);
-    const verdict = quotaVerdict({
+    const lastReady = await this.ds.query<SizeBytesRow[]>(
+      `SELECT "sizeBytes" FROM platform_backups
+        WHERE status IN ('ready', 'local-only')
+        ORDER BY "createdAt" DESC LIMIT 1`,
+    );
+    let verdict = quotaVerdict({
       dbBytes,
       quotaBytes: this.quotaBytes(),
       backupsBytes,
       lastReadyBytes: lastReady.length ? Number(lastReady[0].sizeBytes) : null,
     });
+    if (verdict.refuse && opts.quotaEmergency) {
+      const pruned = await this.pruneForSafetyQuota(opts.excludeFromPruneId);
+      if (pruned.length) {
+        [dbBytes, backupsBytes] = await Promise.all([
+          this.dbBytes(),
+          this.backupsBytes(),
+        ]);
+        verdict = quotaVerdict({
+          dbBytes,
+          quotaBytes: this.quotaBytes(),
+          backupsBytes,
+          lastReadyBytes: lastReady.length
+            ? Number(lastReady[0].sizeBytes)
+            : null,
+        });
+      }
+    }
     if (verdict.refuse) {
       const id = randomUUID();
       const now = new Date();
@@ -717,7 +772,8 @@ export class BackupService {
         )
         .catch(() => undefined);
     }, 20_000);
-    const maxMs = Number(process.env.BACKUP_MAX_MINUTES ?? 30) * 60_000;
+    const maxMs =
+      parseBackupMaxMinutes(process.env.BACKUP_MAX_MINUTES) * 60_000;
     let offsiteRequiredFailed = false;
     try {
       // D-BK2: المهلة تضبط علم الإلغاء وتنتظر استقرار البناء
@@ -732,6 +788,10 @@ export class BackupService {
             startedAt,
             cancel,
             encryptionKey,
+            // Safety backup: pruning already freed what it could;
+            // abort only at 98% of the soft quota so a near-full
+            // DB does not make restore impossible (adv3 P2-9).
+            opts.quotaEmergency ? 0.98 : QUOTA_ABORT_RATIO,
           ),
         maxMs,
       );
@@ -774,7 +834,13 @@ export class BackupService {
       );
       // Offsite export runs for manual backups too: the owner's
       // manual backup is the activation proof, and a required
-      // offsite copy must not wait for the nightly slot.
+      // offsite copy must not wait for the nightly slot. Safety
+      // backups defer it until after the restore (adv3 P1-3): B2
+      // latency/outage stays outside the write-gate window.
+      if (opts.deferOffsite) {
+        await this.audit(actor, 'backup.offsite_deferred', id, { kind });
+        return (await this.getRow(id))!;
+      }
       const offsite = await this.executeOffsiteExport(
         id,
         fileName,
@@ -783,47 +849,40 @@ export class BackupService {
         encryptionKey,
       );
       // BACKUP_OFFSITE_REQUIRED actually requires (audit
-      // 2026-12-21): a refused/failed/skipped upload is an explicit
-      // FAILURE — the row is marked failed (never 'ready', so the
-      // nightly slot retries and a restore safety backup aborts
-      // before any wipe), retention does not run, and the caller
-      // gets an error instead of silent success. Not required:
-      // local copy stays ready, failure audited + alerted inside.
+      // 2026-12-21), but adv3 P1-4: a required-offsite failure must
+      // NOT destroy the valid local copy — that turned B2 outage +
+      // DB loss into total loss of the newest restore point. The
+      // row becomes 'local-only': chunks kept, downloadable and
+      // restorable by explicit owner action, clearly labelled NOT
+      // offsite-verified, never counted as tonight's ready nightly
+      // (the nightly tick retries the upload, then a fresh backup
+      // next night), and the caller still gets an explicit error.
       if (offsiteRequiredFailure(offsite)) {
         offsiteRequiredFailed = true;
-        // Mark failed AND delete chunks in one transaction: leaving
-        // the chunks orphaned on a failed row burned DB quota and
-        // the generic catch below re-audited a second failure.
-        await this.ds.transaction(async (em) => {
-          const upd = await em.query<IdRow[]>(
-            `UPDATE platform_backups
-                SET status = 'failed', "finishedAt" = now(),
-                    error = $2
-              WHERE id = $1 AND status = 'ready'
-              RETURNING id`,
-            [id, 'الرفع الخارجي الإلزامي فشل — النسخة مش جاهزة ولا تُعتمد'],
-          );
-          if (upd.length) {
-            await em.query(
-              'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
-              [id],
-            );
-          }
-        });
-        await this.audit(actor, 'backup.failed', id, {
+        await this.ds.query(
+          `UPDATE platform_backups
+              SET status = 'local-only', "finishedAt" = now(), error = $2
+            WHERE id = $1 AND status = 'ready'`,
+          [
+            id,
+            'الرفع الخارجي الإلزامي فشل — النسخة محلية فقط (سليمة وقابلة للاستعادة الطارئة، لكن مفيش نسخة خارجية منها)',
+          ],
+        );
+        await this.audit(actor, 'backup.local_only', id, {
           kind,
           reason: 'offsite-required-failed',
           offsiteReason: offsite.reason ?? 'unknown',
         });
+        await this.applyRetention().catch(() => undefined);
         throw new HttpException(
-          'الرفع الخارجي الإلزامي للنسخة فشل — النسخة اتعلّمت فاشلة ومش جاهزة، راجع إعدادات التخزين الخارجي وحاول تاني',
+          'الرفع الخارجي الإلزامي للنسخة فشل — النسخة محفوظة محليًا بس (سليمة وقابلة للتنزيل والاستعادة الطارئة) ومفيش منها نسخة خارجية، راجع إعدادات التخزين الخارجي',
           502,
         );
       }
-      if (kind === 'nightly') await this.applyRetention();
+      await this.applyRetention();
       return (await this.getRow(id))!;
     } catch (e) {
-      // Already marked failed + chunks deleted + audited above;
+      // Already handled + audited above (failed row, or local-only kept);
       // the generic handler must not audit a second failure.
       if (offsiteRequiredFailed) throw e;
       const reason = (e as Error).message || 'unknown';
@@ -878,6 +937,7 @@ export class BackupService {
     startedAt: Date,
     cancel: BackupCancel,
     encryptionKey: Buffer | null = null,
+    quotaAbortRatio: number = QUOTA_ABORT_RATIO,
   ): Promise<{
     sizeBytes: number;
     sha256: string;
@@ -991,7 +1051,7 @@ export class BackupService {
         // إجهاض الحصة أثناء الكتابة (90%) — لا تمتلئ قاعدة التطبيق بنسختها.
         if (seq % 4 === 0) {
           const ratio = (await this.dbBytes()) / this.quotaBytes();
-          if (ratio >= QUOTA_ABORT_RATIO) {
+          if (ratio >= quotaAbortRatio) {
             cancel.aborted = true;
             cancel.reason = 'quota-abort';
             throw new Error('quota-abort');
@@ -1340,41 +1400,114 @@ export class BackupService {
   }
 
   // ---------- احتفاظ ----------
+  /** Delete one backup row + chunks, audited. Shared by retention
+   *  and the safety-quota emergency prune. */
+  private async deleteBackupRow(id: string, reason: string): Promise<boolean> {
+    const row = await this.getRow(id);
+    if (!row || row.status === 'running') return false;
+    await this.ds.transaction(async (em) => {
+      await em.query(
+        'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+        [id],
+      );
+      await em.query('DELETE FROM platform_backups WHERE id = $1', [id]);
+    });
+    await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
+      kind: row.kind,
+      reason,
+      createdAt: row.createdAt,
+      sizeBytes: Number(row.sizeBytes ?? 0),
+    });
+    return true;
+  }
+
+  /** Adv3 P2-9 emergency prune before a restore safety backup:
+   *  oldest safety copies first (keep newest 1), then oldest
+   *  manuals (keep newest 3). Never the restore target, never a
+   *  nightly, never the newest usable copy of any kind. Returns
+   *  pruned ids; the caller re-checks quota afterwards. */
+  async pruneForSafetyQuota(excludeId?: string): Promise<string[]> {
+    const rows = await this.ds.query<Array<{ id: string; kind: string }>>(
+      `SELECT id, kind FROM platform_backups
+        WHERE status IN ('ready', 'local-only')
+          AND kind IN ('safety', 'manual')
+        ORDER BY "createdAt" ASC`,
+    );
+    const byKind = (k: string) => rows.filter((r) => r.kind === k);
+    const keep = new Set<string>();
+    for (const [k, n] of [
+      ['safety', 1],
+      ['manual', 3],
+    ] as const) {
+      byKind(k)
+        .slice(-n)
+        .forEach((r) => keep.add(r.id));
+    }
+    if (excludeId) keep.add(excludeId);
+    const pruned: string[] = [];
+    for (const r of rows) {
+      if (keep.has(r.id)) continue;
+      if (await this.deleteBackupRow(r.id, 'quota-emergency-prune'))
+        pruned.push(r.id);
+    }
+    return pruned;
+  }
+
   async applyRetention(): Promise<string[]> {
-    const ready = await this.ds.query<RetentionRow[]>(
+    const usable = await this.ds.query<RetentionRow[]>(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt"
          FROM platform_backups
-        WHERE kind = 'nightly' AND status = 'ready'
-        ORDER BY "nightlyDateCairo" DESC NULLS LAST, "createdAt" DESC`,
+        WHERE status IN ('ready', 'local-only')
+        ORDER BY "createdAt" DESC`,
     );
-    // Tiered GFS retention is OFF by default: legacy keep-7 exactly.
-    // When the owner enables it, weekly/monthly anchors survive too
-    // (more in-DB bytes — quota guard still refuses creation first).
+    // Query order is createdAt DESC = newest first for every kind.
+    const nightlies = usable.filter((r) => r.kind === 'nightly');
+    // Tiered GFS retention is OFF by default: legacy keep-7 over
+    // USABLE nightlies (ready + local-only, adv3 P1-4 — a B2 outage
+    // must not accumulate local copies without bound, and the
+    // newest usable nightly always survives). When the owner
+    // enables tiers, weekly/monthly anchors survive too (more
+    // in-DB bytes — quota guard still refuses creation first);
+    // local-only nightlies beyond keep-7 still prune.
     const cfg = parseBackupAutomationConfig(process.env);
-    const victims =
+    const readyNightlies = nightlies.filter((r) => r.status === 'ready');
+    const nightlyVictims =
       cfg.retention.tiersEnabled && !cfg.errors.length
-        ? tieredRetentionPlan(ready, cfg.retention).victims
-        : retentionVictims(ready);
+        ? [
+            ...tieredRetentionPlan(readyNightlies, cfg.retention).victims,
+            ...retentionVictims(
+              nightlies.filter((r) => r.status === 'local-only'),
+            ),
+          ]
+        : retentionVictims(nightlies);
+    // Adv3 P2-9 caps: safety copies keep newest 3, owner manuals
+    // keep newest 20 (documented in the panel) — unbounded manual/
+    // safety accumulation used to choke quota and block restore.
+    const capVictims = (kind: string, keepN: number) =>
+      usable
+        .filter((r) => r.kind === kind)
+        .slice(keepN)
+        .map((r) => r.id);
+    const victims = [
+      ...new Set([
+        ...nightlyVictims,
+        ...capVictims('safety', 3),
+        ...capVictims('manual', 20),
+      ]),
+    ];
+    const deleted: string[] = [];
     for (const id of victims) {
-      const row = await this.getRow(id);
-      await this.ds.transaction(async (em) => {
-        await em.query(
-          'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
-          [id],
-        );
-        await em.query('DELETE FROM platform_backups WHERE id = $1', [id]);
-      });
-      await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
-        kind: 'nightly',
-        reason:
+      if (
+        await this.deleteBackupRow(
+          id,
           cfg.retention.tiersEnabled && !cfg.errors.length
             ? 'retention-tiered'
             : 'retention',
-        createdAt: row?.createdAt,
-        sizeBytes: Number(row?.sizeBytes ?? 0),
-      });
+        )
+      )
+        deleted.push(id);
     }
-    return victims;
+    return deleted;
   }
 
   // ---------- قائمة/حذف/تنزيل ----------
@@ -1415,7 +1548,7 @@ export class BackupService {
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",
               "appCommit", "tablesCount", "rowsTotal", error, "attemptNo"
          FROM platform_backups
-        WHERE status IN ('ready', 'running')
+        WHERE status IN ('ready', 'local-only', 'running')
            OR id IN (SELECT id FROM platform_backups WHERE status = 'failed'
                       ORDER BY "createdAt" DESC LIMIT 50)
         ORDER BY "createdAt" DESC`,
@@ -1453,11 +1586,13 @@ export class BackupService {
           ? 'حالة تحقق سلسلة سجل التدقيق قديمة أو غير معروفة — التحقق الدوري مش شغال أو متأخر، راجع حالة التحقق'
           : automation.configErrors.length
             ? `إعدادات النسخ الاحتياطي مش مضبوطة (${automation.configErrors.join(', ')}) — النسخ/الرفع الخارجي واقف حمايةً للبيانات لحد ما تتظبط`
-            : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
-              ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
-              : verdict.warn
-                ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
-                : null;
+            : rows.some((r) => r.status === 'local-only')
+              ? 'فيه نسخة محلية فقط — الرفع الخارجي الإلزامي فشل فمفيش منها نسخة بره السيرفر؛ النسخة سليمة وقابلة للتنزيل والاستعادة الطارئة، راجع التخزين الخارجي'
+              : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+                ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
+                : verdict.warn
+                  ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
+                  : null;
     return {
       enabled: true,
       backups: rows.map((r) => ({
@@ -1479,7 +1614,7 @@ export class BackupService {
       automation,
       auditChain,
       coverageNote:
-        'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة.',
+        'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة. الاحتفاظ: آخر 7 ليلية، آخر 20 يدوية، آخر 3 نسخ أمان استعادة.',
     };
   }
 
@@ -1537,7 +1672,7 @@ export class BackupService {
     await this.checkRate(actor, 'download', 30);
     await this.ensureSchema();
     const row = await this.getRow(id);
-    if (!row || row.status !== 'ready') {
+    if (!row || !['ready', 'local-only'].includes(row.status)) {
       throw new NotFoundException('النسخة دي مش جاهزة للتنزيل');
     }
     const expectedBytes = Number(row.sizeBytes);
@@ -1726,7 +1861,7 @@ export class BackupService {
         },
         'تصدير النسخة الاحتياطية برّه المنصة اترفض',
         cfg.offsite.required
-          ? 'تصدير النسخة الخارجي الإلزامي اترفض فالنسخة هتتعلّم فاشلة ومش جاهزة — راجع إعدادات التشفير والتصدير.'
+          ? 'تصدير النسخة الخارجي الإلزامي اترفض فالنسخة هتفضل محلية فقط (سليمة وقابلة للاستعادة الطارئة، بلا نسخة خارجية) — راجع إعدادات التشفير والتصدير.'
           : 'النسخة جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.',
       );
       return { ok: false, required: cfg.offsite.required, reason: plan.reason };
@@ -1784,8 +1919,12 @@ export class BackupService {
             keys,
             cfg.offsite.retentionKeep,
           );
-          for (const key of retention.victimKeys)
-            await uploader.deleteObject(key);
+          // Bounded per export (adv3 P1-3): a huge retention
+          // backlog must not stretch one backup call for hours;
+          // the remainder is planned again on the next export.
+          const deleteCap = 30;
+          const toDelete = retention.victimKeys.slice(0, deleteCap);
+          for (const key of toDelete) await uploader.deleteObject(key);
           await this.audit(
             { id: null, label: 'system' },
             'backup.offsite_retention',
@@ -1793,7 +1932,8 @@ export class BackupService {
             {
               keep: cfg.offsite.retentionKeep,
               keptSets: retention.keptSets.length,
-              deletedObjects: retention.victimKeys.length,
+              deletedObjects: toDelete.length,
+              retentionRemaining: retention.victimKeys.length - toDelete.length,
               orphanSets: retention.orphanSets.length,
             },
           );
@@ -1835,7 +1975,7 @@ export class BackupService {
         },
         'رفع النسخة الاحتياطية برّه المنصة فشل',
         cfg.offsite.required
-          ? 'رفع النسخة الخارجي الإلزامي فشل فالنسخة هتتعلّم فاشلة ومش جاهزة — راجع إعدادات التخزين الخارجي.'
+          ? 'رفع النسخة الخارجي الإلزامي فشل فالنسخة هتفضل محلية فقط (سليمة وقابلة للاستعادة الطارئة، بلا نسخة خارجية) — راجع إعدادات التخزين الخارجي.'
           : 'النسخة جاهزة جوه المنصة، بس رفعها الخارجي فشل — راجع إعدادات التخزين الخارجي.',
       );
       return { ok: false, required: cfg.offsite.required, reason };
@@ -1843,6 +1983,59 @@ export class BackupService {
   }
 
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
+  /** Upload an EXISTING usable backup offsite (adv3 P1-3/P1-4):
+   *  the deferred safety-backup export after a restore, and the
+   *  nightly retry of a local-only copy when B2 recovers. Success
+   *  promotes local-only -> ready; required failure demotes a
+   *  deferred ready safety copy to local-only (chunks always kept)
+   *  and stamps finishedAt/attemptNo so retries are spaced/capped. */
+  async exportExistingBackup(id: string): Promise<boolean> {
+    const row = await this.getRow(id);
+    if (!row || !['ready', 'local-only'].includes(row.status)) return false;
+    let encryptionKey: Buffer | null = null;
+    try {
+      encryptionKey = loadBackupKeysFromEnv(process.env, {
+        required: encryptionRequiredFromEnv(process.env),
+      }).current;
+    } catch {
+      return false;
+    }
+    const offsite = await this.executeOffsiteExport(
+      id,
+      row.fileName,
+      row.sha256 ?? '',
+      Number(row.sizeBytes),
+      encryptionKey,
+    );
+    if (offsite.ok) {
+      await this.ds.query(
+        `UPDATE platform_backups
+            SET status = 'ready', error = NULL, "finishedAt" = now()
+          WHERE id = $1 AND status IN ('ready', 'local-only')`,
+        [id],
+      );
+      await this.applyRetention().catch(() => undefined);
+      return true;
+    }
+    if (offsiteRequiredFailure(offsite)) {
+      await this.ds.query(
+        `UPDATE platform_backups
+            SET status = 'local-only', "finishedAt" = now(),
+                "attemptNo" = "attemptNo" + 1, error = $2
+          WHERE id = $1 AND status IN ('ready', 'local-only')`,
+        [
+          id,
+          'الرفع الخارجي الإلزامي فشل — النسخة محلية فقط (سليمة وقابلة للاستعادة الطارئة، لكن مفيش نسخة خارجية منها)',
+        ],
+      );
+      await this.audit({ id: null, label: 'system' }, 'backup.local_only', id, {
+        kind: row.kind,
+        reason: offsite.reason ?? 'unknown',
+      });
+    }
+    return false;
+  }
+
   /** Phase6 Team D metrics seam: read-only, counts/ages only.
    *  Unlike list() it never asserts enabled, reaps, or mutates —
    *  a metrics scrape must not change backup state. Disabled or
@@ -1853,6 +2046,7 @@ export class BackupService {
     last_ready_age_seconds: number | null;
     failed_last_24h: number | null;
     running: number | null;
+    local_only: number | null;
   }> {
     let enabledNow: boolean;
     try {
@@ -1868,6 +2062,7 @@ export class BackupService {
         last_ready_age_seconds: null,
         failed_last_24h: null,
         running: null,
+        local_only: null,
       };
     }
     if (!enabledNow) {
@@ -1876,6 +2071,7 @@ export class BackupService {
         last_ready_age_seconds: null,
         failed_last_24h: null,
         running: null,
+        local_only: null,
       };
     }
     try {
@@ -1883,7 +2079,8 @@ export class BackupService {
         `SELECT
            EXTRACT(EPOCH FROM (now() - max("finishedAt") FILTER (WHERE status = 'ready'))) AS age,
            count(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '24 hours') AS failed,
-           count(*) FILTER (WHERE status = 'running') AS running
+           count(*) FILTER (WHERE status = 'running') AS running,
+           count(*) FILTER (WHERE status = 'local-only') AS local_only
          FROM platform_backups`,
       );
       const r: Partial<MetricsRow> = rows[0] ?? {};
@@ -1894,6 +2091,7 @@ export class BackupService {
         last_ready_age_seconds: num(r.age),
         failed_last_24h: num(r.failed),
         running: num(r.running),
+        local_only: num(r.local_only),
       };
     } catch {
       return {
@@ -1901,7 +2099,126 @@ export class BackupService {
         last_ready_age_seconds: null,
         failed_last_24h: null,
         running: null,
+        local_only: null,
       };
+    }
+  }
+
+  /** Independent watchdog (adv3 P1-1/P2-4): runs on its own timer
+   *  in main.ts even when SCHEDULER_ENABLED=false, so a dead/absent
+   *  scheduler cannot silence its own alarm. Advisory-locked so
+   *  replicas do not duplicate; owner notify dedupes in DB and the
+   *  webhook dedupes in dispatchBackupAlert. Alerts: no ready
+   *  nightly by alert hour / last ready >36h, local-only copies,
+   *  audit-chain stale or broken. */
+  async watchdogTick(now = new Date()): Promise<string> {
+    let enabledNow = false;
+    try {
+      enabledNow = this.enabled();
+    } catch {
+      return 'config-invalid';
+    }
+    if (!enabledNow) return 'disabled';
+    const runner = this.ds.createQueryRunner();
+    let locked = false;
+    try {
+      await runner.connect();
+      const rows = (await runner.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+        ['dn-backup-watchdog'],
+      )) as Array<{ locked?: unknown }>;
+      locked = rows?.[0]?.locked === true;
+      if (!locked) return 'lock-held';
+      await this.ensureSchema();
+      const today = cairoParts(now);
+      const cfg = parseBackupAutomationConfig(process.env);
+      const rows2 = await this.ds.query<
+        Array<{
+          last_ready: Date | string | null;
+          local_only: string;
+          tonight_ready: string;
+        }>
+      >(
+        `SELECT max("finishedAt") FILTER (WHERE status = 'ready') AS last_ready,
+                count(*) FILTER (WHERE status = 'local-only')::text AS local_only,
+                count(*) FILTER (
+                  WHERE kind = 'nightly' AND status = 'ready'
+                    AND "nightlyDateCairo" = $1::date)::text AS tonight_ready
+           FROM platform_backups`,
+        [today.date],
+      );
+      const r = rows2[0];
+      const lastReadyMs = r?.last_ready
+        ? new Date(r.last_ready).getTime()
+        : null;
+      const alerts: string[] = [];
+      if (
+        today.hour >= cfg.schedule.alertHourCairo &&
+        Number(r?.tonight_ready ?? 0) === 0 &&
+        !envBool(process.env, 'PLATFORM_BACKUP_NIGHTLY_DISABLED')
+      ) {
+        await this.dispatchAlert(
+          {
+            type: 'backup_nightly_missing',
+            dedupeKey: `watchdog-nightly-missing-${today.date}`,
+            reasonCode:
+              lastReadyMs === null
+                ? 'no-ready-backup-ever'
+                : now.getTime() - lastReadyMs > 36 * 3600_000
+                  ? 'last-ready-over-36h'
+                  : 'tonight-missing',
+          },
+          'مفيش نسخة احتياطية ليلية جاهزة — المجدول ممكن يكون واقف',
+          'فحص المراقبة المستقل ملقاش نسخة ليلية جاهزة لليوم. راجع SCHEDULER_ENABLED وحالة النسخ في لوحتك، أو اعمل نسخة يدوية دلوقتي.',
+        );
+        alerts.push('nightly-missing');
+      }
+      if (Number(r?.local_only ?? 0) > 0) {
+        await this.dispatchAlert(
+          {
+            type: 'backup_offsite_failed',
+            dedupeKey: `watchdog-local-only-${today.date}`,
+            reasonCode: 'local-only-present',
+          },
+          'فيه نسخة احتياطية محلية فقط — مفيش نسخة خارجية منها',
+          'الرفع الخارجي الإلزامي فشل والنسخة محفوظة جوه المنصة بس. راجع التخزين الخارجي؛ النسخة سليمة وقابلة للتنزيل والاستعادة الطارئة.',
+        );
+        alerts.push('local-only');
+      }
+      const chain = await auditChainVerificationStatus(this.ds, now);
+      if (chain.status === 'broken' || chain.stale) {
+        await this.dispatchAlert(
+          {
+            type:
+              chain.status === 'broken'
+                ? 'audit_chain_broken'
+                : 'audit_chain_stale',
+            dedupeKey: `watchdog-audit-chain-${today.date}`,
+            reasonCode: String(chain.status),
+          },
+          chain.status === 'broken'
+            ? 'سلسلة سجل التدقيق مكسورة'
+            : 'تحقق سلسلة سجل التدقيق قديم — المجدول ممكن يكون واقف',
+          'راجع حالة تحقق سلسلة التدقيق في قسم النسخ الاحتياطي فورًا.',
+        );
+        alerts.push('audit-chain');
+      }
+      return alerts.length ? `alert:${alerts.join(',')}` : 'ok';
+    } catch (e) {
+      console.error(
+        '[backup-watchdog] failed:',
+        redactLogString((e as Error).message),
+      );
+      return 'failed';
+    } finally {
+      if (locked) {
+        await runner
+          .query('SELECT pg_advisory_unlock(hashtext($1))', [
+            'dn-backup-watchdog',
+          ])
+          .catch(() => undefined);
+      }
+      await runner.release().catch(() => undefined);
     }
   }
 
@@ -1961,7 +2278,7 @@ export class BackupService {
     await this.reapStale();
     const today = cairoParts(now).date;
     const tonight = await this.ds.query<TonightRow[]>(
-      `SELECT status, error, "finishedAt", "createdAt" FROM platform_backups
+      `SELECT id, "attemptNo", status, error, "finishedAt", "createdAt" FROM platform_backups
         WHERE kind = 'nightly' AND "nightlyDateCairo" = $1::date
         ORDER BY "createdAt" DESC`,
       [today],
@@ -1969,6 +2286,37 @@ export class BackupService {
     const hasTonight = tonight.some(
       (r) => r.status === 'ready' || r.status === 'running',
     );
+    // Adv3 P1-4: tonight's local-only copy is retried for upload
+    // (spaced 15m, max 3 attempts total) instead of creating
+    // another full backup or deleting the valid local one. After
+    // attempts exhaust, alert-missing fires via the decision below
+    // (failedAttempts counts the local-only attempts).
+    const localOnly = tonight.find((r) => r.status === 'local-only');
+    if (!hasTonight && localOnly) {
+      const lastMs = new Date(
+        (localOnly.finishedAt ?? localOnly.createdAt) as string,
+      ).getTime();
+      if (
+        Number(localOnly.attemptNo) < 3 &&
+        now.getTime() - lastMs >= 15 * 60 * 1000 &&
+        cairoParts(now).hour >= cfg.schedule.hourCairo
+      ) {
+        const ok = await this.exportExistingBackup(localOnly.id);
+        return ok ? 'local-only-uploaded' : 'local-only-retry-failed';
+      }
+      if (cairoParts(now).hour >= cfg.schedule.alertHourCairo) {
+        await this.dispatchAlert(
+          {
+            type: 'backup_nightly_missing',
+            dedupeKey: `nightly-local-only-${today}`,
+          },
+          'النسخة الليلية محلية فقط — مفيش نسخة خارجية',
+          'النسخة الليلية سليمة جوه المنصة لكن رفعها الخارجي الإلزامي فشل — راجع التخزين الخارجي، والنسخة قابلة للتنزيل والاستعادة الطارئة.',
+        );
+        return 'alert-local-only';
+      }
+      return 'wait:local-only-retry-gap';
+    }
     const failed = tonight.filter((r) => r.status === 'failed');
     // رفضات الحصة لا تُحتسب من محاولات الليلة (دلتا صغيرة 3).
     const stats = nightlyFailureStats(failed);

@@ -193,7 +193,60 @@ function parseBoolEnv(env, name, defaultValue) {
   throw new Error(`${name} must be "true" or "false"`);
 }
 
-function assertSafeEndpoint(raw, envName) {
+function isProductionLikeEnv(env) {
+  if (
+    String(env.NODE_ENV || '')
+      .trim()
+      .toLowerCase() === 'production'
+  )
+    return true;
+  return [
+    'RAILWAY_DEPLOYMENT_ID',
+    'RAILWAY_ENVIRONMENT_NAME',
+    'RAILWAY_ENVIRONMENT_ID',
+    'RAILWAY_ENVIRONMENT',
+    'RAILWAY_PROJECT_ID',
+    'RAILWAY_SERVICE_ID',
+    'RAILWAY_GIT_COMMIT_SHA',
+    'RENDER',
+    'RENDER_SERVICE_ID',
+    'RENDER_EXTERNAL_URL',
+    'RENDER_INSTANCE_ID',
+  ].some((k) => String(env[k] || '').trim() !== '');
+}
+function isPublicHostLiteralJs(host) {
+  const h = String(host || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!h) return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const [a, b] = h.split('.').map(Number);
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
+    );
+  }
+  if (h.includes(':')) return false; // IPv6 literal: refuse in prod endpoint
+  return (
+    h.includes('.') &&
+    h !== 'localhost' &&
+    !h.endsWith('.localhost') &&
+    !h.endsWith('.local') &&
+    !h.endsWith('.internal') &&
+    !h.endsWith('.home.arpa') &&
+    /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)
+  );
+}
+function assertSafeEndpoint(raw, envName, env = process.env) {
   let url;
   try {
     url = new URL(raw);
@@ -210,9 +263,33 @@ function assertSafeEndpoint(raw, envName) {
   const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(
     url.hostname,
   );
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+  const prod = isProductionLikeEnv(env);
+  const localDev =
+    !prod &&
+    (['development', 'test'].includes(
+      String(env.NODE_ENV || '')
+        .trim()
+        .toLowerCase(),
+    ) ||
+      String(env.LOCAL_DEV || '')
+        .trim()
+        .toLowerCase() === 'true');
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && local && localDev)
+  ) {
     throw new Error(
-      `${envName} must be https (http is allowed only for localhost)`,
+      `${envName} must be https (http loopback is local dev/test only)`,
+    );
+  }
+  // Adv3 P2-5: production endpoint = public https origin only.
+  if (
+    prod &&
+    (!isPublicHostLiteralJs(url.hostname) ||
+      (url.pathname !== '/' && url.pathname !== ''))
+  ) {
+    throw new Error(
+      `${envName} must be a public https origin in production (no loopback/internal host or path)`,
     );
   }
   return url.toString().replace(/\/+$/, '');
@@ -251,6 +328,7 @@ function parseOffsiteConfig(env = process.env) {
   const endpoint = assertSafeEndpoint(
     String(env.BACKUP_OFFSITE_ENDPOINT).trim(),
     'BACKUP_OFFSITE_ENDPOINT',
+    env,
   );
   const bucket = String(env.BACKUP_OFFSITE_BUCKET).trim();
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {

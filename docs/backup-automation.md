@@ -36,9 +36,10 @@ status). Defaults reproduce pre-Phase-5 behaviour exactly.
 
 ## Retention tiers (GFS), OFF by default
 
-- Default: legacy rule — newest 7 ready nightlies kept, rest deleted
-  after each nightly. Manual backups are never auto-deleted; failed
-  rows keep their separate 30-day cleanup.
+- Default: legacy rule — newest 7 usable (ready or local-only)
+  nightlies kept, rest deleted after each backup creation.
+  Adv3 caps: manual keep newest 20, restore-safety keep newest 3
+  (kind=`safety`); failed rows keep their separate 30-day cleanup.
 - `BACKUP_RETENTION_TIERS_ENABLED=true` switches to
   grandfather-father-son: newest `BACKUP_RETENTION_DAILY_KEEP`
   (default 7, 1–31) **plus** the newest backup of each of the most
@@ -121,10 +122,12 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
   `BACKUP_ENCRYPTION_KEY_FILE`) are set; boolean switches must be
   exactly `true`/`false`. Verify in Railway before publishing.
 - `BACKUP_OFFSITE_REQUIRED=true` + refused/failed/skipped upload =
-  explicit failure: backup row marked `failed` (nightly retries,
-  restore safety backup aborts before any wipe), retention does
-  not run, caller gets an error. Not required: local copy stays
-  ready, failure audited + alerted.
+  explicit failure to the caller, but the valid local copy is KEPT
+  as status `local-only` (adv3 P1-4): downloadable and restorable
+  by explicit owner action, clearly labelled «محلية فقط — بلا نسخة
+  خارجية», alerted, and the nightly tick retries only the upload
+  (15-min gap, max 3 attempts) instead of rebuilding. Not required:
+  local copy stays ready, failure audited + alerted.
 - Restore preview approval is one-time (actor+action+input bound,
   10-minute TTL); writes during the safety backup abort the
   restore before any wipe (watermark hash check under lock).
@@ -210,11 +213,29 @@ restore/RTO proof, failure-alert delivery proof, and key rotation
   (scheduler/internal/other replica). The watermark abort before
   any wipe is unchanged; multi-replica deploys should still
   restore from one replica / a quiet window.
-- **Failed-row chunks**: marking a backup failed (incl. required
-  offsite failure) deletes its chunks in the same transaction,
-  `reapStale` clears chunks on every failed row, and offsite
-  alerts no longer claim "ready inside the platform" when
-  required-offsite will mark it failed.
+- **Failed-row chunks**: marking a backup failed deletes its
+  chunks in the same transaction and `reapStale` clears chunks on
+  every failed row. A required-offsite failure is NOT a failed
+  backup (see local-only above) and never deletes local chunks.
+- **Restore write gate deadline/cancel (adv3 P1-3)**: the gate has
+  a deadline (`RESTORE_GATE_MAX_MINUTES`, default 45, range 5–180)
+  checked before each attempt and before the wipe; past it (or on
+  owner `POST /admin/backups/restore-cancel`) the restore aborts
+  explicitly before any wipe and releases the gate. The safety
+  backup is kind=`safety`, skips the manual rate limit, may
+  emergency-prune oldest safety/manual (never nightly, never the
+  restore target) under quota pressure, and its offsite upload is
+  deferred until after the gate releases — B2 never stretches the
+  write freeze. Restore statement timeout is finite, bounded by
+  the remaining gate time.
+- **Watchdog + health (adv3 P1-1/P2-4)**: `/health` reports
+  `scheduler: enabled|disabled|invalid` for external keyword
+  monitoring; an independent 15-minute watchdog (runs even on
+  API-only replicas, advisory-locked, deduped) alerts on a missing
+  nightly after the alert hour, local-only copies, and a
+  stale/broken audit chain. A typo'd `SCHEDULER_ENABLED`/`SEED`/
+  `MAIL_SECURE` refuses production boot; accepted spellings are
+  true/false/1/0/yes/no/on/off, any case.
 - **B2 bucket lifecycle — OFF, owner decision pending**: the app
   deliberately does NOT manage provider-side bucket lifecycle
   (the bucket-restricted key must not hold bucket-admin rights),
@@ -228,4 +249,11 @@ restore/RTO proof, failure-alert delivery proof, and key rotation
   deleted sets keep consuming storage and remain recoverable,
   which may be desired (ransomware/accident protection) or not
   (cost/retention compliance). Until the owner decides, nothing
-  provider-side is changed by code.
+  provider-side is changed by code. Recommended owner steps in the
+  B2 console (bucket → Lifecycle Settings): «Keep only the last
+  version of the file» OR delete hidden versions after 7 days,
+  plus cancel incomplete large-file uploads after 1 day; then
+  verify in the console that the rule shows as active and note
+  the date here. This remains an external owner action — code
+  cannot set it with the bucket-restricted key, and no lifecycle
+  rule is claimed active until the owner confirms it.
