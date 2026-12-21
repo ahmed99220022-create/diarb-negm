@@ -9,7 +9,7 @@
     "no-undef": 23,
     "no-unreachable": 12,
     "no-unused-vars": 2696,
-    "no-useless-escape": 206
+    "no-useless-escape": 205
   },
   "fingerprints": {
     "no-dupe-keys": {
@@ -3600,7 +3600,6 @@
       "12d41600a8d86020": 1,
       "210a6450afc0e50c": 4,
       "21553e19d84f229d": 4,
-      "2857a16ad01be2f1": 1,
       "2bf0a319f7b72373": 2,
       "33732ee1afb653d6": 14,
       "3e89a99ca4828af7": 2,
