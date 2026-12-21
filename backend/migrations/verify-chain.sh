@@ -133,7 +133,10 @@ FILES=(
   gap-ops-f-escalation-stamps.sql
   gap-ops-g-pending-escalation.sql
   rc-f1-settlement-recalc.sql
+  money-adv3-courier-cash-settled.sql
+  money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
+  auth-extra-phone-claims.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

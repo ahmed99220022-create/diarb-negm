@@ -64,6 +64,7 @@ import {
   AuthRefreshToken,
   LogoutNonce,
   AppConfig,
+  PhoneClaim,
 } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
@@ -77,6 +78,7 @@ import {
   canonicalLoginPhone,
   isNameScriptValid,
   realPhone,
+  foldArabicDigits,
 } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import {
@@ -112,6 +114,7 @@ import {
   isProductionLike,
   isLocalDevEnv,
   testAffordancesAllowed,
+  isLowEntropySecret,
 } from '../prod-env';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
@@ -173,8 +176,7 @@ export function isPreMigrationLogoutError(e: unknown): boolean {
     return typeof code === 'string' ? code : undefined;
   };
   const code =
-    codeOf(e) ??
-    codeOf((e as { driverError?: unknown } | null)?.driverError);
+    codeOf(e) ?? codeOf((e as { driverError?: unknown } | null)?.driverError);
   return code === '42P01' || code === '42703';
 }
 
@@ -206,6 +208,55 @@ export function jwtExpiresInSeconds(
  *  the linked records — employee, owned vendor(s), courier — so the
  *  frontend can hide every owner-only tab/section from employees and
  *  scope merchants to their own business. */
+/** Auth-extra P2-8: OTP codes are 6 digits (900k space) — a bcrypt
+ *  hash of one is cracked offline in seconds from any DB leak/backup
+ *  while the code is live. Store instead an HMAC keyed by a server
+ *  secret (domain-separated from JWT signing, bound to purpose +
+ *  identifier so a hash cannot be transplanted to another account):
+ *  without the secret the stored value cannot be brute-forced at
+ *  all. Legacy bcrypt hashes (codes issued before this deploy, 10-min
+ *  life) still verify via bcrypt so no in-flight code breaks. */
+let otpHmacFallbackSecret: string | null = null;
+function otpHmacKey(): string {
+  const env = process.env.JWT_SECRET?.trim();
+  if (env) return env;
+  // Local dev without JWT_SECRET: per-boot random, like the JWT
+  // fallback — codes simply do not survive a restart.
+  otpHmacFallbackSecret ??= crypto.randomBytes(32).toString('hex');
+  return otpHmacFallbackSecret;
+}
+export function hashOtpCode(
+  code: string,
+  purpose: string,
+  identifier: string,
+): string {
+  const mac = crypto
+    .createHmac('sha256', otpHmacKey())
+    .update(
+      `dn-otp-v1:${purpose}:${identifier}:${foldArabicDigits(code.trim())}`,
+    )
+    .digest('hex');
+  return `hmac:v1:${mac}`;
+}
+export async function otpCodeMatches(
+  code: string,
+  storedHash: string,
+  purpose: string,
+  identifier: string,
+): Promise<boolean> {
+  const presented = foldArabicDigits(String(code ?? '').trim());
+  if (storedHash.startsWith('hmac:v1:')) {
+    const expected = Buffer.from(hashOtpCode(presented, purpose, identifier));
+    const actual = Buffer.from(storedHash);
+    return (
+      expected.length === actual.length &&
+      crypto.timingSafeEqual(expected, actual)
+    );
+  }
+  // Legacy pre-deploy code (bcrypt): verify as before.
+  return bcrypt.compare(presented, storedHash);
+}
+
 export interface SessionBinding {
   employee: {
     id: string;
@@ -380,6 +431,11 @@ export class UpdateMeDto {
    *  rejected — gender is never inferred. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female' | null;
 }
+/** Auth-extra P1-1: holder objects to a phone claim against his
+ *  number (claimId optional — defaults to his pending claim). */
+export class PhoneClaimObjectDto {
+  @IsOptional() @IsString() @MaxLength(64) claimId?: string;
+}
 /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»). */
 export class ImpersonateDto {
   @IsString() @MaxLength(128) employeeId!: string;
@@ -454,6 +510,12 @@ export class AuthService {
     // Timed-toggle truth for team effective permissions; optional
     // for positional unit mocks (absent = row/window grants only).
     @Optional() @InjectDataSource() private ds?: DataSource,
+    // Auth-extra P1-1 phone claims: last + optional for positional
+    // unit mocks. Absent = claims cannot open, so an email-verified
+    // holder is simply never detached (fail-safe direction).
+    @Optional()
+    @InjectRepository(PhoneClaim)
+    private phoneClaims?: Repository<PhoneClaim>,
   ) {}
 
   /** Best-effort immediate SSE close after a DB invalidation
@@ -637,6 +699,58 @@ export class AuthService {
             LIMIT 1000) RETURNING id`,
           [cutoff, adminPrunable, customerPrunable],
         );
+        // Auth-extra P2-3: bounded growth for the auth side tables.
+        // Each is best-effort (pre-migration table = skip, never abort
+        // the session prune above).
+        const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const bestEffort = async (sql: string, params: unknown[]) => {
+          try {
+            await batch(sql, params);
+          } catch {
+            /* pre-migration shape: nothing to prune yet */
+          }
+        };
+        // Refresh generations: a used row is reuse evidence, but not
+        // forever — 7 days after use (the forensic grace) it goes,
+        // even while its session lives on (sentinel expiry). A token
+        // presented after that is simply unknown (401, no revoke).
+        await bestEffort(
+          `DELETE FROM auth_refresh_tokens WHERE id IN
+            (SELECT id FROM auth_refresh_tokens
+              WHERE "usedAt" < $1 LIMIT 1000) RETURNING id`,
+          [cutoff],
+        );
+        // Logout nonces: revoked >7d go; unrevoked >24h go EXCEPT the
+        // latest per session (the one an offline logout would present;
+        // access tokens live 10 minutes so older rows guard nothing).
+        await bestEffort(
+          `DELETE FROM logout_nonces WHERE id IN
+            (SELECT id FROM logout_nonces WHERE "revokedAt" < $1
+              LIMIT 1000) RETURNING id`,
+          [cutoff],
+        );
+        await bestEffort(
+          `DELETE FROM logout_nonces WHERE id IN
+            (SELECT n.id FROM logout_nonces n
+              WHERE n."revokedAt" IS NULL AND n."createdAt" < $1
+                AND EXISTS (SELECT 1 FROM logout_nonces n2
+                  WHERE COALESCE(n2."sessionId"::text, n2."userId"::text)
+                      = COALESCE(n."sessionId"::text, n."userId"::text)
+                    AND (n2."createdAt" > n."createdAt"
+                      OR (n2."createdAt" = n."createdAt" AND n2.id > n.id)))
+              LIMIT 1000) RETURNING id`,
+          [dayAgo],
+        );
+        // Lockout counters: expired windows are dead weight with
+        // attacker-chosen keys — delete once a day past expiry.
+        await bestEffort(
+          `DELETE FROM auth_lockout_counters WHERE "keyHash" IN
+            (SELECT "keyHash" FROM auth_lockout_counters
+              WHERE "windowStart"
+                      + make_interval(secs => "windowMs" / 1000.0) < $1
+              LIMIT 1000) RETURNING "keyHash" AS id`,
+          [dayAgo],
+        );
       } else {
         const roleOf = async (userId: string) =>
           (
@@ -679,6 +793,44 @@ export class AuthService {
           deleted += orphan.affected ?? 0;
           const e = await this.sessions.delete({ id: s.id });
           deleted += e.affected ?? 0;
+        }
+        // Auth-extra P2-3 (fallback mirror): used refresh generations
+        // >7d and stale logout nonces (latest per session kept).
+        const usedOld = await this.refreshTokens
+          .find({ where: { usedAt: LessThan(cutoff) } })
+          .catch(() => [] as AuthRefreshToken[]);
+        for (const t of usedOld) {
+          if (!t.usedAt) continue;
+          const d = await this.refreshTokens.delete({ id: t.id });
+          deleted += d.affected ?? 0;
+        }
+        if (this.logoutNonces) {
+          const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+          const nonces = await this.logoutNonces
+            .find({ where: {} })
+            .catch(() => [] as LogoutNonce[]);
+          const latest = new Map<string, LogoutNonce>();
+          for (const n of nonces) {
+            const k = n.sessionId ?? n.userId;
+            const cur = latest.get(k);
+            if (
+              !cur ||
+              new Date(n.createdAt).getTime() >
+                new Date(cur.createdAt).getTime()
+            )
+              latest.set(k, n);
+          }
+          for (const n of nonces) {
+            const revokedOld = n.revokedAt && new Date(n.revokedAt) < cutoff;
+            const staleUnrevoked =
+              !n.revokedAt &&
+              new Date(n.createdAt) < dayAgo &&
+              latest.get(n.sessionId ?? n.userId)?.id !== n.id;
+            if (revokedOld || staleUnrevoked) {
+              const d = await this.logoutNonces.delete({ id: n.id });
+              deleted += d.affected ?? 0;
+            }
+          }
         }
       }
     } catch (e) {
@@ -1011,9 +1163,42 @@ export class AuthService {
     const prior = await this.sessions
       .find({
         where: { userId: u.id, revokedAt: IsNull() },
-        select: { id: true, fingerprintHash: true },
+        select: {
+          id: true,
+          fingerprintHash: true,
+          ipHash: true,
+          lastUsedAt: true,
+          createdAt: true,
+        },
       })
       .catch(() => [] as AuthSession[]);
+    // Auth-extra P2-3: cap live sessions per user (was unbounded —
+    // every sign-in added a row and createSession read them all).
+    // Oldest-idle sessions beyond the cap are revoked (LRU), never
+    // the one being created; the user is notified.
+    const MAX_LIVE_SESSIONS = 20;
+    if (prior.length >= MAX_LIVE_SESSIONS) {
+      const idleMs = (x: AuthSession) =>
+        new Date(x.lastUsedAt ?? x.createdAt ?? 0).getTime();
+      const evict = [...prior]
+        .sort((a, b) => idleMs(a) - idleMs(b))
+        .slice(0, prior.length - MAX_LIVE_SESSIONS + 1);
+      for (const old of evict) {
+        await this.sessions
+          .update(
+            { id: old.id, revokedAt: IsNull() },
+            { revokedAt: now, revokeReason: 'session-cap' },
+          )
+          .catch(() => undefined);
+        await this.stampLogoutNonces(u.id, old.id);
+        this.closeRealtimeSession(u.id, old.id, 'session-cap');
+      }
+      await this.notifySecurity(
+        u.id,
+        'تم إغلاق جلسات قديمة',
+        'وصل حسابك للحد الأقصى للجلسات المفتوحة، فأغلقنا أقدم جلسة. لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.',
+      );
+    }
     const sess = await this.sessions.save(
       this.sessions.create({
         userId: u.id,
@@ -1046,11 +1231,23 @@ export class AuthService {
         replacedById: null,
       }),
     );
-    if (prior.length && !prior.some((x) => x.fingerprintHash === fingerprint)) {
+    // Auth-extra P2-9: a known fingerprint from a NEW network bucket
+    // is also a risk signal (same-platform attacker previously passed
+    // silently). ipHash is a /24 bucket, so carrier churn inside a
+    // block does not notify.
+    const curIpHash = ipHash(ctx.ip);
+    const newDevice =
+      prior.length > 0 && !prior.some((x) => x.fingerprintHash === fingerprint);
+    const newNetwork =
+      prior.length > 0 &&
+      !!curIpHash &&
+      prior.some((x) => x.ipHash) &&
+      !prior.some((x) => x.ipHash === curIpHash);
+    if (newDevice || newNetwork) {
       await this.notifySecurity(
         u.id,
-        'تسجيل دخول من جهاز جديد',
-        `تم تسجيل الدخول إلى حسابك من جهاز جديد (${deviceLabel(ctx)}). لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`,
+        newDevice ? 'تسجيل دخول من جهاز جديد' : 'تسجيل دخول من شبكة جديدة',
+        `تم تسجيل الدخول إلى حسابك من ${newDevice ? `جهاز جديد (${deviceLabel(ctx)})` : 'شبكة إنترنت جديدة'}. لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`,
       );
     }
     return {
@@ -1409,16 +1606,25 @@ export class AuthService {
     // No token at all = guest boot probe, not a failure to budget.
     if (!parsed || !presented || !this.sessions || !this.refreshTokens)
       throw dead();
-    const failKey = `refresh:${ctx.ip ?? 'unknown'}:${parsed.sessionId}`;
-    await this.assertFailureBudget(failKey);
+    // Auth-extra P2-4: the failure key used to embed the
+    // attacker-chosen sid, so every forged sid minted a fresh
+    // lockout-counter row (unbounded growth) and no budget ever
+    // accumulated. Budget failures per IP first; the per-session
+    // budget applies only once a real token row is found.
+    const ipFailKey = `refresh-ip:${ctx.ip ?? 'unknown'}`;
+    await this.assertFailureBudget(ipFailKey, 60);
+    let sessFailKey: string | null = null;
     const fail = () => {
-      this.recordFailure(failKey);
+      this.recordFailure(ipFailKey);
+      if (sessFailKey) this.recordFailure(sessFailKey);
       return dead();
     };
     const row = await this.refreshTokens.findOne({
       where: { tokenHash: hashRefreshToken(presented) },
     });
     if (!row || row.sessionId !== parsed.sessionId) throw fail();
+    sessFailKey = `refresh:${row.sessionId}`;
+    await this.assertFailureBudget(sessFailKey);
     const sess = await this.sessions.findOne({ where: { id: row.sessionId } });
     if (!sess || sess.revokedAt || sess.userId !== row.userId) throw fail();
     const wantChannel = channel ?? (isMobileClient(ctx) ? 'body' : 'cookie');
@@ -1482,6 +1688,24 @@ export class AuthService {
     const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
     if (!expiresAt) throw fail();
     const claimGrace = async (): Promise<boolean> => {
+      // Auth-extra P2-2: the per-row cap (3) let branches multiply
+      // tree-wise — each grace branch rotated and opened a fresh
+      // 3-branch window (4 -> 16 -> 64 live tokens). Cap grace at
+      // the SESSION family level too (atomic limiter reserve: 3 per
+      // 10 minutes, one access-token cycle) and bound parallel live
+      // branches outright. Past either cap: 401 for that
+      // presentation only, no central revoke (tab retries newest).
+      const familyOk = await this.limiter.reserve(
+        `grace:${sess.id}`,
+        REFRESH_GRACE_MAX_REDEMPTIONS,
+        10 * 60 * 1000,
+      );
+      if (!familyOk) return false;
+      const live = await this.refreshTokens!.find({
+        where: { sessionId: sess.id, usedAt: IsNull() },
+        select: { id: true },
+      }).catch(() => [] as AuthRefreshToken[]);
+      if (live.length >= 8) return false;
       const r = await this.refreshTokens!.increment(
         {
           id: row.id,
@@ -1543,7 +1767,13 @@ export class AuthService {
       }
     }
     const fp = deviceFingerprint(ctx);
-    const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
+    // Auth-extra P2-9: network-bucket change is a risk signal too
+    // (ipHash was stored but never compared). Ordinary use continues;
+    // sensitive actions step up. /24 bucketing absorbs carrier churn.
+    const curIpHash = ipHash(ctx.ip);
+    const fpChanged = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
+    const ipChanged = !!sess.ipHash && !!curIpHash && sess.ipHash !== curIpHash;
+    const risky = fpChanged || ipChanged;
     const nextToken = mintRefreshToken(sess.id);
     const next = await this.refreshTokens.save(
       this.refreshTokens.create({
@@ -1574,7 +1804,10 @@ export class AuthService {
         lastUsedAt: now,
         ipHash: ipHash(ctx.ip) ?? sess.ipHash,
         ...(risky
-          ? { stepUpRequired: true, riskReason: 'fingerprint-change' }
+          ? {
+              stepUpRequired: true,
+              riskReason: fpChanged ? 'fingerprint-change' : 'network-change',
+            }
           : {}),
       },
     );
@@ -1813,33 +2046,62 @@ export class AuthService {
    *  his own address); a looser global identifier cap (20/15 min)
    *  still stops distributed guessing across IPs. Without an IP
    *  (internal callers) the identifier key alone applies, as before. */
-  private loginAttemptKeys(
+  /** Auth-extra P2-1: ONE budget per ACCOUNT, not per identifier.
+   *  The account is resolved first, so phone login, email login and
+   *  the admin alias all draw from the same global counter (before:
+   *  phone+email each had 20/15min = 40 for one account). Unknown
+   *  identifiers keep an identifier-keyed budget (dummy compare
+   *  still runs). The tight per-IP budget (5) still throws 429; the
+   *  global account cap (20) no longer blocks a CORRECT password —
+   *  a distributed attacker could otherwise keep the owner locked
+   *  out forever. When the global cap is exhausted the attempt is
+   *  tarpitted and only a correct password passes (wrong = 429);
+   *  per-IP budgets still bound guessing from any one address. */
+  private async reserveLoginBudget(
+    accountId: string | null,
     identKey: string,
     ip?: string,
-  ): Array<[string, number]> {
+  ): Promise<{ keys: string[]; globalExhausted: boolean; base: string }> {
+    const base = accountId ? `acct:${accountId}` : identKey;
     const cleanIp = (ip ?? '').trim();
-    if (!cleanIp) return [[identKey, AuthService.LOGIN_MAX_ATTEMPTS]];
-    return [
-      [`${identKey}|ip:${cleanIp}`, AuthService.LOGIN_MAX_ATTEMPTS],
-      [identKey, AuthService.LOGIN_MAX_ATTEMPTS * 4],
-    ];
-  }
-  private async reserveLoginAttempts(
-    identKey: string,
-    ip?: string,
-  ): Promise<string[]> {
-    const keys = this.loginAttemptKeys(identKey, ip);
-    const reserved: string[] = [];
-    try {
-      for (const [key, limit] of keys) {
-        await this.reserveLoginAttempt(key, limit);
-        reserved.push(key);
-      }
-    } catch (e) {
-      for (const key of reserved) await this.releaseLoginAttempt(key);
-      throw e;
+    if (!cleanIp) {
+      await this.reserveLoginAttempt(base);
+      return { keys: [base], globalExhausted: false, base };
     }
-    return reserved;
+    const ipKey = `${base}|ip:${cleanIp}`;
+    await this.reserveLoginAttempt(ipKey);
+    const globalOk = await this.limiter.reserve(
+      `login:${base}`,
+      AuthService.LOGIN_MAX_ATTEMPTS * 4,
+      AuthService.LOGIN_WINDOW_MS,
+    );
+    return {
+      keys: globalOk ? [ipKey, base] : [ipKey],
+      globalExhausted: !globalOk,
+      base,
+    };
+  }
+  /** Delay applied when the global account cap is exhausted, so
+   *  distributed guessing past the cap is slow even though a correct
+   *  password is never refused by the cap alone. */
+  private async loginTarpit(globalExhausted: boolean): Promise<void> {
+    if (!globalExhausted) return;
+    const raw = process.env.AUTH_LOGIN_TARPIT_MS;
+    const ms =
+      raw !== undefined
+        ? Math.max(0, Math.min(10_000, Number(raw) || 0))
+        : process.env.NODE_ENV === 'test'
+          ? 0
+          : 1000;
+    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  }
+  private loginFailure(globalExhausted: boolean, message: string): Error {
+    return globalExhausted
+      ? new HttpException(
+          'محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة',
+          429,
+        )
+      : new UnauthorizedException(message);
   }
   private async releaseLoginAttempts(keys: string[]) {
     for (const k of keys) await this.releaseLoginAttempt(k);
@@ -1925,57 +2187,335 @@ export class AuthService {
     }));
   }
 
-  /** Team L (phone squatting) + security review 2026-12-21: an
-   *  UNVERIFIED phone claim never reserves the number against its
-   *  owner. Two tiers:
+  /** Auth-extra P1-1 (2026-12-21) — phone holding tiers. No SMS
+   *  provider is connected (no paid SMS), so an email-verified holder
+   *  can never become phoneVerified, and verifying YOUR OWN email
+   *  proves nothing about a number. The old rule let a later
+   *  email-verified claimant detach an email-verified holder
+   *  instantly, silently — i.e. steal a customer/vendor/courier
+   *  number (their role is 'customer'; vendor/courier is a linked
+   *  record) with any inbox. Now:
    *  - fully unproven holder (neither email- nor phone-verified,
-   *    plain customer, no active employee vouch): detached by any
-   *    new registration claim, as before.
-   *  - soft holder (email-verified but phone NEVER verified): a mere
-   *    registration claim does NOT detach him (that would let anyone
-   *    strip a stranger's number by typing it), but the number is
-   *    not reserved either — a claimant who has himself verified
-   *    (email code verified, phone code verified, or an activated
-   *    account adding the number in updateMe) detaches the soft
-   *    holder and takes the number. So an attacker who verifies his
-   *    OWN email while claiming a victim's phone can no longer block
-   *    the victim: the victim registers, verifies his email, and the
-   *    number moves to him (phoneVerified stays false for both until
-   *    a real SMS/WhatsApp proof exists).
-   *  A phone-VERIFIED holder, a non-customer role, or a vouched
-   *  employee is NEVER detached: returns false, caller keeps 400. */
+   *    plain customer, no active-employee vouch): detached
+   *    immediately as before, but now NOTIFIED;
+   *  - soft holder (email-verified, phone unverified): NEVER
+   *    detached instantly. A PhoneClaim opens, the holder is
+   *    notified in-app, and the number moves only after a 7-day
+   *    objection period with no objection from the holder
+   *    (POST /auth/phone-claim/object), whatever the claimant proved
+   *    short of owner resolution;
+   *  - phone-verified / non-customer / vouched holder: never
+   *    detached, no claim (400 as before). */
+  static readonly PHONE_CLAIM_OBJECTION_MS = 7 * 24 * 60 * 60 * 1000;
+  static readonly PHONE_CLAIM_OBJECTED_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+
+  private async phoneHolder(
+    phone: string,
+    exceptUserId?: string,
+  ): Promise<{
+    owner: User | null;
+    kind: 'free' | 'unproven' | 'soft' | 'proven';
+  }> {
+    const owner = await this.users.findOne({ where: { phone } });
+    if (!owner || owner.id === exceptUserId)
+      return { owner: null, kind: 'free' };
+    if (
+      owner.phoneVerified ||
+      owner.role !== 'customer' ||
+      (await this.hasActiveEmployee(owner.id))
+    )
+      return { owner, kind: 'proven' };
+    return { owner, kind: owner.emailVerified ? 'soft' : 'unproven' };
+  }
+
+  /** Detach ONLY a fully unproven holder (conditional update, so a
+   *  stale entity save can never resurrect tokenVersion/password —
+   *  auth-extra P2-6). Returns true when the number is free to bind. */
   private async detachUnprovenPhone(
     phone: string,
     exceptUserId?: string,
-    opts: { claimantVerified?: boolean } = {},
   ): Promise<boolean> {
-    const owner = await this.users.findOne({ where: { phone } });
-    if (!owner || owner.id === exceptUserId) return true;
-    if (owner.phoneVerified || owner.role !== 'customer') return false;
-    if (await this.hasActiveEmployee(owner.id)) return false;
-    if (owner.emailVerified && !opts.claimantVerified) return false;
-    owner.phone = null;
-    await this.users.save(owner);
+    const { owner, kind } = await this.phoneHolder(phone, exceptUserId);
+    if (kind === 'free') return true;
+    if (kind !== 'unproven' || !owner) return false;
+    const upd = await this.users.update(
+      { id: owner.id, phone },
+      { phone: null },
+    );
+    if ((upd.affected ?? 0) !== 1) return false;
+    await this.notifySecurity(
+      owner.id,
+      'تم فصل رقم الموبايل عن حسابك',
+      'رقم الموبايل المسجّل في حسابك غير المفعّل اتفصل عنه لأن صاحب الرقم سجّل بيه. لو الرقم ده بتاعك، فعّل حسابك بالإيميل واطلب الرقم من حسابك.',
+    );
+    await this.recordAuthAudit('user.phone_detached', owner.id, {
+      outcome: 'succeeded',
+      reason: 'unproven-holder',
+    });
     return true;
   }
 
-  /** True when the number is held only softly (see above): a new
-   *  registration may proceed WITHOUT storing the number yet; it
-   *  binds at email verification via the pending credential. */
+  /** True when the number is held only softly: a new registration
+   *  may proceed WITHOUT storing the number yet; it rides the code
+   *  as pending and becomes a claim (not a detach) at verification. */
   private async phoneSoftHeld(phone: string, exceptUserId?: string) {
-    const owner = await this.users.findOne({ where: { phone } });
-    if (!owner || owner.id === exceptUserId) return false;
-    if (owner.phoneVerified || owner.role !== 'customer') return false;
-    if (await this.hasActiveEmployee(owner.id)) return false;
-    return true;
+    const { kind } = await this.phoneHolder(phone, exceptUserId);
+    return kind === 'soft';
   }
 
-  /** Team L (OTP budget): at most 5 codes per identifier+purpose per
-   *  hour, counted in the DB (survives restarts; the in-memory inbox
-   *  cap remains as the plus/dot-alias layer). Callers hold the
-   *  per-identifier issue lock, so count-then-insert cannot race
-   *  in-process. Each code still carries its own atomic 5-guess
-   *  budget (reserveOtpAttempt). */
+  /** Notify a soft holder that someone is claiming his number
+   *  (registration attempt), at most once a day per number so the
+   *  notice itself cannot be used to spam him. */
+  private async notifyPhoneClaimAttempt(phone: string): Promise<void> {
+    const { owner, kind } = await this.phoneHolder(phone);
+    if (kind !== 'soft' || !owner) return;
+    const first = await this.limiter
+      .claimOnce(`phone-claim-notify:${phone}`, 24 * 60 * 60 * 1000)
+      .catch(() => false);
+    if (!first) return;
+    await this.notifySecurity(
+      owner.id,
+      'حد بيحاول يسجّل برقم موبايلك',
+      'فيه حساب بيحاول يربط رقم موبايلك المسجّل عندنا بحسابه. رقمك لسه معاك ومش هيتنقل من غير فترة اعتراض وإشعار رسمي هنا. لو الرقم مش بتاعك، تجاهل الرسالة.',
+    );
+  }
+
+  private phoneClaimView(c: PhoneClaim) {
+    return {
+      id: c.id,
+      phone: c.phone,
+      status: c.status,
+      proofType: c.proofType,
+      objectionDeadline: c.objectionDeadline,
+      createdAt: c.createdAt,
+    };
+  }
+
+  /** Open (or reuse) a claim against a soft holder. Returns the
+   *  claim view, {status:'approved'} when a prior claim's objection
+   *  period already elapsed and finalisation bound the number, or
+   *  null when no claim is possible (proven holder / no repo). */
+  async openPhoneClaim(
+    phone: string,
+    claimantId: string,
+    proofType: string,
+  ): Promise<ReturnType<AuthService['phoneClaimView']> | null> {
+    const { owner, kind } = await this.phoneHolder(phone, claimantId);
+    if (kind !== 'soft' || !owner || !this.phoneClaims) return null;
+    const pending = await this.phoneClaims.findOne({
+      where: { phone, status: 'pending' },
+    });
+    if (pending) {
+      if (
+        pending.claimantId === claimantId &&
+        new Date(pending.objectionDeadline).getTime() <= Date.now()
+      ) {
+        const done = await this.finalizePhoneClaim(claimantId);
+        if (done?.status === 'approved') return done;
+      }
+      return this.phoneClaimView(pending);
+    }
+    // A recent objection blocks re-claiming the same number for a
+    // cooldown, so claims cannot harass the holder weekly.
+    const objected = await this.phoneClaims.findOne({
+      where: { phone, status: 'objected' },
+      order: { createdAt: 'DESC' },
+    });
+    if (
+      objected?.resolvedAt &&
+      Date.now() - new Date(objected.resolvedAt).getTime() <
+        AuthService.PHONE_CLAIM_OBJECTED_COOLDOWN_MS
+    ) {
+      return this.phoneClaimView(objected);
+    }
+    const claim = await this.phoneClaims.save(
+      this.phoneClaims.create({
+        phone,
+        claimantId,
+        holderId: owner.id,
+        status: 'pending',
+        proofType,
+        objectionDeadline: new Date(
+          Date.now() + AuthService.PHONE_CLAIM_OBJECTION_MS,
+        ),
+        resolvedAt: null,
+      }),
+    );
+    const deadlineAr = new Date(claim.objectionDeadline).toLocaleDateString(
+      'ar-EG',
+    );
+    await this.notifySecurity(
+      owner.id,
+      'طلب نقل رقم موبايلك — عندك حق الاعتراض',
+      `فيه حساب موثّق طالب يربط رقم موبايلك المسجّل عندنا بحسابه. الرقم مش هيتنقل قبل ${deadlineAr}، ولو الرقم بتاعك افتح التطبيق واعترض على الطلب قبل التاريخ ده وهيقف فورًا. لو ما اعترضتش، الرقم هيتنقل للحساب التاني بعد فترة الاعتراض.`,
+    );
+    await this.recordAuthAudit('user.phone_claim_opened', owner.id, {
+      outcome: 'started',
+      claimId: claim.id,
+      proofType,
+    });
+    return this.phoneClaimView(claim);
+  }
+
+  /** Holder objects: the claim dies immediately, number stays. */
+  async objectPhoneClaim(holderId: string, claimId?: string | null) {
+    if (!this.phoneClaims)
+      throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
+    const claim = await this.phoneClaims.findOne({
+      where: claimId
+        ? { id: claimId, holderId, status: 'pending' }
+        : { holderId, status: 'pending' },
+      order: { createdAt: 'DESC' },
+    });
+    if (!claim) throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
+    const upd = await this.phoneClaims.update(
+      { id: claim.id, status: 'pending' },
+      { status: 'objected', resolvedAt: new Date() },
+    );
+    if ((upd.affected ?? 0) !== 1)
+      throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
+    await this.notifySecurity(
+      claim.claimantId,
+      'صاحب الرقم اعترض على طلب النقل',
+      'صاحب حساب الرقم اللي طلبته اعترض، فالرقم هيفضل معاه. لو الرقم بتاعك فعلًا، تواصل مع الإدارة لإثبات الملكية.',
+    );
+    await this.recordAuthAudit('user.phone_claim_objected', holderId, {
+      outcome: 'succeeded',
+      claimId: claim.id,
+    });
+    return { objected: true, claimId: claim.id };
+  }
+
+  /** Finalise a claim whose objection period elapsed without an
+   *  objection: detach the holder (conditional) and bind the
+   *  claimant, notifying both. Safe to call repeatedly / from the
+   *  scheduler sweep. */
+  async finalizePhoneClaim(claimantId: string) {
+    if (!this.phoneClaims) return null;
+    const claim = await this.phoneClaims.findOne({
+      where: { claimantId, status: 'pending' },
+      order: { createdAt: 'DESC' },
+    });
+    if (!claim) return null;
+    if (new Date(claim.objectionDeadline).getTime() > Date.now())
+      return this.phoneClaimView(claim);
+    const { owner, kind } = await this.phoneHolder(claim.phone, claimantId);
+    if (kind === 'proven') {
+      await this.phoneClaims.update(
+        { id: claim.id, status: 'pending' },
+        { status: 'cancelled', resolvedAt: new Date() },
+      );
+      return { ...this.phoneClaimView(claim), status: 'cancelled' };
+    }
+    if (owner) {
+      const detached = await this.users.update(
+        { id: owner.id, phone: claim.phone },
+        { phone: null },
+      );
+      if ((detached.affected ?? 0) !== 1) return this.phoneClaimView(claim);
+    }
+    const claimant = await this.users.findOne({
+      where: { id: claimantId },
+    });
+    if (!claimant) return this.phoneClaimView(claim);
+    // A suspended/banned claimant does not gain the number while
+    // suspended; the claim stays pending (deferred, not cancelled).
+    if (
+      effectiveAccountStatus(claimant.status, claimant.statusExpiresAt) !==
+      'active'
+    )
+      return this.phoneClaimView(claim);
+    if (claimant.phone && claimant.phone !== claim.phone) {
+      await this.phoneClaims.update(
+        { id: claim.id, status: 'pending' },
+        { status: 'cancelled', resolvedAt: new Date() },
+      );
+      return { ...this.phoneClaimView(claim), status: 'cancelled' };
+    }
+    if (claimant.phone !== claim.phone) {
+      const bound = await this.users.update(
+        { id: claimantId },
+        { phone: claim.phone },
+      );
+      if ((bound.affected ?? 0) !== 1) return this.phoneClaimView(claim);
+    }
+    await this.phoneClaims.update(
+      { id: claim.id, status: 'pending' },
+      { status: 'approved', resolvedAt: new Date() },
+    );
+    if (owner) {
+      await this.notifySecurity(
+        owner.id,
+        'اتنقل رقم الموبايل من حسابك',
+        'فترة الاعتراض على طلب نقل رقم موبايلك خلصت من غير اعتراض، فالرقم اتنقل للحساب الطالب. لو ده غلط، تواصل مع الإدارة فورًا.',
+      );
+    }
+    await this.notifySecurity(
+      claimantId,
+      'رقم الموبايل بقى مربوط بحسابك',
+      'فترة الاعتراض خلصت ورقم الموبايل اللي طلبته بقى مربوط بحسابك.',
+    );
+    await this.recordAuthAudit('user.phone_claim_approved', claimantId, {
+      outcome: 'succeeded',
+      claimId: claim.id,
+    });
+    return { ...this.phoneClaimView(claim), status: 'approved' };
+  }
+
+  /** Scheduler sweep: finalise every claim past its deadline. */
+  async finalizeExpiredPhoneClaims(
+    now = new Date(),
+  ): Promise<{ finalized: number }> {
+    if (!this.phoneClaims) return { finalized: 0 };
+    const due = await this.phoneClaims
+      .find({
+        where: { status: 'pending', objectionDeadline: LessThan(now) },
+      })
+      .catch(() => [] as PhoneClaim[]);
+    let finalized = 0;
+    for (const c of due) {
+      const r = await this.finalizePhoneClaim(c.claimantId).catch(() => null);
+      if (r?.status === 'approved') finalized++;
+    }
+    return { finalized };
+  }
+
+  /** Claim state for GET /auth/me (outgoing = mine, incoming =
+   *  against my number, so the UI can offer object/finalise). */
+  async phoneClaimState(userId: string) {
+    if (!this.phoneClaims)
+      return { phoneClaim: null, incomingPhoneClaim: null };
+    const [outgoing, incoming] = await Promise.all([
+      this.phoneClaims
+        .findOne({
+          where: { claimantId: userId, status: 'pending' },
+          order: { createdAt: 'DESC' },
+        })
+        .catch(() => null),
+      this.phoneClaims
+        .findOne({
+          where: { holderId: userId, status: 'pending' },
+          order: { createdAt: 'DESC' },
+        })
+        .catch(() => null),
+    ]);
+    return {
+      phoneClaim: outgoing ? this.phoneClaimView(outgoing) : null,
+      incomingPhoneClaim: incoming ? this.phoneClaimView(incoming) : null,
+    };
+  }
+
+  /** Team L (OTP budget) + auth-extra P1-2 daily caps: at most 5
+   *  codes per identifier+purpose per hour AND a hard daily cap
+   *  (password_reset 5/day, activation 10/day), counted in the DB
+   *  (survives restarts; the inbox cap remains as the plus/dot-alias
+   *  layer). Before the daily cap a patient attacker got 25 guesses
+   *  an hour = 600/day against one account and flooded the victim
+   *  with 120 reset emails/day; now reset guessing is at most
+   *  5 codes x 5 guesses = 25/day and at most 5 reset emails/day.
+   *  Callers hold the per-identifier issue lock, so count-then-insert
+   *  cannot race in-process. Each code still carries its own atomic
+   *  5-guess budget (reserveOtpAttempt). */
   private async assertOtpIssueBudget(where: {
     email?: string;
     phone?: string;
@@ -1992,30 +2532,86 @@ export class AuthService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    const dailyCap = where.purpose === 'password_reset' ? 5 : 10;
+    const sinceDay = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const dayCount = await this.otps.count({
+      where: { ...where, createdAt: MoreThan(sinceDay) } as never,
+    });
+    if (dayCount >= dailyCap) {
+      throw new HttpException(
+        'طلبت أكواد كتير النهاردة — حاول مرة أخرى بكرة، أو تواصل مع الإدارة لو محتاج مساعدة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 
-  /** Apply a verified code's pending credential (see pendingOf) and
-   *  return whether the password changed. Phone: applied only when
-   *  free or held by an unproven squatter (detached); a proven holder
-   *  keeps his number and the account keeps its existing phone. */
-  private async applyPendingCredential(u: User, otp: OtpCode): Promise<void> {
-    if (!otp.pendingPasswordHash) return;
+  /** Apply a verified code's pending credential (see pendingOf).
+   *  Phone: bound only when free or held by a fully unproven
+   *  squatter (detached + notified); a soft (email-verified) holder
+   *  opens a PhoneClaim with objection period instead of being
+   *  detached (auth-extra P1-1); a proven holder keeps his number.
+   *  Auth-extra P2-6: the credential write is a CONDITIONAL update
+   *  on the tokenVersion read earlier (atomic +1 in the same
+   *  statement) — a central revoke landing between read and write
+   *  can no longer be overwritten back to the pre-revoke version by
+   *  a stale entity save. One retry with the fresh version. */
+  private async applyPendingCredential(
+    u: User,
+    otp: OtpCode,
+    proofType = 'email_verified',
+  ): Promise<{ phoneClaim: ReturnType<AuthService['phoneClaimView']> | null }> {
+    if (!otp.pendingPasswordHash) return { phoneClaim: null };
+    let phoneClaim: ReturnType<AuthService['phoneClaimView']> | null = null;
+    let bindPhone: string | null = null;
+    if (otp.pendingPhone && otp.pendingPhone !== u.phone) {
+      if (await this.detachUnprovenPhone(otp.pendingPhone, u.id)) {
+        bindPhone = otp.pendingPhone;
+      } else {
+        phoneClaim = await this.openPhoneClaim(
+          otp.pendingPhone,
+          u.id,
+          proofType,
+        );
+        if (phoneClaim?.status === 'approved') bindPhone = otp.pendingPhone;
+      }
+    }
+    const fields: Record<string, unknown> = {
+      passwordHash: otp.pendingPasswordHash,
+      ...(otp.pendingFullName ? { fullName: otp.pendingFullName } : {}),
+      ...(otp.pendingGender ? { gender: otp.pendingGender } : {}),
+      ...(bindPhone ? { phone: bindPhone } : {}),
+    };
+    let applied = false;
+    for (let attempt = 0; attempt < 2 && !applied; attempt++) {
+      const expectedTv = u.tokenVersion ?? 0;
+      const upd = await this.users.update(
+        { id: u.id, tokenVersion: expectedTv },
+        { ...fields, tokenVersion: expectedTv + 1 },
+      );
+      if ((upd.affected ?? 0) === 1) {
+        u.tokenVersion = expectedTv + 1;
+        applied = true;
+      } else {
+        const fresh = await this.users.findOne({
+          where: { id: u.id },
+          select: { id: true, tokenVersion: true },
+        });
+        if (!fresh) break;
+        u.tokenVersion = fresh.tokenVersion ?? 0;
+      }
+    }
+    if (!applied)
+      throw new BadRequestException(
+        'حصل تعارض أثناء تفعيل الحساب — حاول مرة أخرى',
+      );
     u.passwordHash = otp.pendingPasswordHash;
     if (otp.pendingFullName) u.fullName = otp.pendingFullName;
     if (otp.pendingGender) u.gender = otp.pendingGender as User['gender'];
-    if (otp.pendingPhone && otp.pendingPhone !== u.phone) {
-      if (
-        await this.detachUnprovenPhone(otp.pendingPhone, u.id, {
-          claimantVerified: true,
-        })
-      ) {
-        u.phone = otp.pendingPhone;
-      }
-    }
+    if (bindPhone) u.phone = bindPhone;
     // A newly bound password revokes any session minted under the old
     // credential (e.g. an employee-vouched unverified account).
-    u.tokenVersion = (u.tokenVersion ?? 0) + 1;
     await this.revokeSessions(u.id, 'credential-change');
+    return { phoneClaim };
   }
 
   /** Password binding check at verify time (Team L pre-hijack):
@@ -2153,15 +2749,23 @@ export class AuthService {
     // password. The lockout key uses the canonical form too, so failures
     // for one number count together however it was typed.
     const phone = canonicalLoginPhone(dto.phone);
-    const keys = await this.reserveLoginAttempts(`phone:${phone}`, ip);
     const u = await this.users.findOne({ where: { phone } });
+    const { keys, globalExhausted, base } = await this.reserveLoginBudget(
+      u?.id ?? null,
+      `phone:${phone}`,
+      ip,
+    );
+    await this.loginTarpit(globalExhausted);
     // مقارنة وهمية لغير الموجود: زمن الرد ما يفضحش وجود الحساب.
     const ok = await bcrypt.compare(
       dto.password,
       u?.passwordHash ?? AuthService.DUMMY_HASH,
     );
     if (!u || !ok) {
-      throw new UnauthorizedException('رقم الموبايل أو كلمة المرور غير صحيحة');
+      throw this.loginFailure(
+        globalExhausted,
+        'رقم الموبايل أو كلمة المرور غير صحيحة',
+      );
     }
     // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
     // until the account is activated (phone code, or an email
@@ -2181,7 +2785,7 @@ export class AuthService {
       await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
     }
-    await this.clearLoginAttempts(keys);
+    await this.clearLoginAttempts([...keys, base]);
     return this.authPayload(u, 'phone', { ctx });
   }
 
@@ -2200,7 +2804,7 @@ export class AuthService {
     const u = await this.users.findOne({ where: { id: adminId } });
     if (!u || u.role !== 'admin')
       throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
-    const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
+    const key = `acct:${u.id}`; // auth-extra P2-1: same account budget as login
     await this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
@@ -2259,12 +2863,29 @@ export class AuthService {
       where,
       order: { createdAt: 'DESC' },
     });
-    if (
-      latest &&
-      Date.now() - latest.createdAt.getTime() < AuthService.RESEND_COOLDOWN_MS
-    ) {
+    if (!latest) return;
+    // Auth-extra P1-2 escalating cooldown: repeated requests slow
+    // down (1min -> 5min after 2 codes/hour -> 15min after 4), so
+    // burning a victim's budget / flooding an inbox gets slower the
+    // longer it continues, while a first resend stays 1 minute.
+    let requiredMs = AuthService.RESEND_COOLDOWN_MS;
+    if (typeof this.otps.count === 'function') {
+      const hourCount = await this.otps
+        .count({
+          where: {
+            ...where,
+            createdAt: MoreThan(new Date(Date.now() - 60 * 60 * 1000)),
+          } as never,
+        })
+        .catch(() => 0);
+      if (hourCount >= 4) requiredMs = 15 * 60 * 1000;
+      else if (hourCount >= 2) requiredMs = 5 * 60 * 1000;
+    }
+    if (Date.now() - latest.createdAt.getTime() < requiredMs) {
       throw new HttpException(
-        'انتظر دقيقة قبل طلب كود جديد',
+        requiredMs > AuthService.RESEND_COOLDOWN_MS
+          ? 'طلبت أكواد كتير — انتظر شوية قبل طلب كود جديد'
+          : 'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -2382,12 +3003,26 @@ export class AuthService {
    *  neither budget (historical semantics). */
   private async assertInboxFloodCap(email: string) {
     const key = this.canonicalInbox(email);
+    // Auth-extra P1-2: daily inbox cap across ALL purposes and
+    // plus/dot aliases (10/day) on top of hourly + recency.
+    const daily = await this.limiter.reserve(
+      `inbox-day:${key}`,
+      10,
+      24 * 60 * 60 * 1000,
+    );
+    if (!daily) {
+      throw new HttpException(
+        'طلبت أكواد كتير النهاردة — حاول مرة أخرى بكرة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     const hourly = await this.limiter.reserve(
       `inbox-hour:${key}`,
       5,
       60 * 60 * 1000,
     );
     if (!hourly) {
+      await this.limiter.release(`inbox-day:${key}`);
       throw new HttpException(
         'طلبت أكواد كتير — حاول مرة أخرى بعد ساعة',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -2399,6 +3034,7 @@ export class AuthService {
     );
     if (!recent) {
       await this.limiter.release(`inbox-hour:${key}`);
+      await this.limiter.release(`inbox-day:${key}`);
       throw new HttpException(
         'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -2412,7 +3048,14 @@ export class AuthService {
    *  re-registering for a minute. An attacker flooding a victim
    *  inbox cannot verify, so the anti-flood gate is intact. */
   private async clearInboxRecencyGate(email: string) {
-    await this.limiter.clear(`inbox-recent:${this.canonicalInbox(email)}`);
+    const key = this.canonicalInbox(email);
+    await this.limiter.clear(`inbox-recent:${key}`);
+    // Proven inbox ownership also lifts the flood counters (an
+    // attacker flooding a victim inbox cannot verify, so this does
+    // not reopen the flood; it only unblocks the owner's own next
+    // legitimate request, e.g. re-registering after deletion).
+    await this.limiter.clear(`inbox-hour:${key}`);
+    await this.limiter.clear(`inbox-day:${key}`);
   }
 
   private async issueEmailCode(
@@ -2441,7 +3084,7 @@ export class AuthService {
       const row = this.otps.create({
         email,
         purpose,
-        codeHash: await bcrypt.hash(code, 10),
+        codeHash: hashOtpCode(code, purpose, email),
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
         ...(pending ?? {}),
       });
@@ -2455,6 +3098,19 @@ export class AuthService {
         );
       } catch (e) {
         await this.otps.delete({ id: row.id });
+        // A transport failure is not the user's request budget:
+        // release the inbox counters so the retry is not throttled
+        // by a code that never arrived (daily cap included).
+        const inboxKey = this.canonicalInbox(email);
+        await this.limiter
+          .release(`inbox-hour:${inboxKey}`)
+          .catch(() => undefined);
+        await this.limiter
+          .release(`inbox-day:${inboxKey}`)
+          .catch(() => undefined);
+        await this.limiter
+          .clear(`inbox-recent:${inboxKey}`)
+          .catch(() => undefined);
         throw e;
       }
       // R35 (D8): issuing a new code invalidates every prior UNUSED code
@@ -2521,6 +3177,7 @@ export class AuthService {
       ) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
+      await this.notifyPhoneClaimAttempt(phone);
       const pending = await this.pendingOf({
         password: dto.password,
         fullName: dto.fullName,
@@ -2540,18 +3197,19 @@ export class AuthService {
         fullName: dto.fullName,
       };
     }
-    // Team L (phone squatting): an unproven squatter is detached, a
-    // proven holder keeps the conflict. A SOFT holder (email-verified,
-    // phone unverified) does not block registration either: the new
-    // account is created phone-less and the number rides the
-    // activation code as pending, binding only when THIS claimant
-    // verifies his email (applyPendingCredential detaches the soft
-    // holder then). Until verification the soft holder keeps the
-    // number, so a bare claim strips nobody.
+    // Team L (phone squatting) + auth-extra P1-1: an unproven
+    // squatter is detached (notified), a proven holder keeps the
+    // conflict. A SOFT holder (email-verified, phone unverified)
+    // does not block registration either: the new account is created
+    // phone-less, the number rides the activation code as pending,
+    // and at email verification a PhoneClaim with a 7-day objection
+    // period opens (holder notified) — verifying an email never
+    // detaches an email-verified holder by itself.
     const softHeld = !(await this.detachUnprovenPhone(phone));
     if (softHeld && !(await this.phoneSoftHeld(phone))) {
       throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
     }
+    if (softHeld) await this.notifyPhoneClaimAttempt(phone);
     const u = this.users.create({
       phone: softHeld ? null : phone,
       email,
@@ -2603,6 +3261,48 @@ export class AuthService {
     return { ...code, id: u.id, email: u.email, fullName: u.fullName };
   }
 
+  /** Auth-extra P2-7: resend/forgot answered identically in shape
+   *  but not in TIME — a real account waited on SMTP, a ghost
+   *  returned instantly. Pad both to a uniform floor and let a slow
+   *  send finish in the background (its failure is logged, never
+   *  surfaced as an existence oracle). Gate 429s (cooldown/budget)
+   *  still surface when they happen before the floor, identically
+   *  keyed for real and ghost addresses via the inbox cap. */
+  private async padEnumeration<T>(work: Promise<T>): Promise<T> {
+    const raw = process.env.AUTH_ENUM_PAD_MS;
+    const padMs =
+      raw !== undefined
+        ? Math.max(0, Math.min(10_000, Number(raw) || 0))
+        : process.env.NODE_ENV === 'test'
+          ? 0
+          : 750;
+    if (padMs <= 0) return work;
+    const start = Date.now();
+    const waitFloor = async () => {
+      const rem = padMs - (Date.now() - start);
+      if (rem > 0) await new Promise((r) => setTimeout(r, rem));
+    };
+    // Fast completion AND fast gate-429 both wait the floor; a slow
+    // send returns at the floor and finishes in the background.
+    const timed = work.then(
+      async (r) => {
+        await waitFloor();
+        return r;
+      },
+      async (e: unknown) => {
+        await waitFloor();
+        throw e;
+      },
+    );
+    void timed.catch(() => undefined);
+    return Promise.race([
+      timed,
+      new Promise<T>((resolve) =>
+        setTimeout(() => resolve(undefined as T), padMs),
+      ),
+    ]);
+  }
+
   async resendEmailCode(email: string) {
     // تدقيق أمني 2026-12-12 — تعداد البريد: الرد كان بيفرّق بين
     // «غير مسجّل» و«مفعّل بالفعل» ونجاح، فأي حد يقدر يفحص وجود أي
@@ -2611,11 +3311,24 @@ export class AuthService {
     // بيتنفذ على الكل بنفس الشكل (429 موحّد) فما يبقاش هو الفارق.
     const em = email.trim().toLowerCase();
     const u = await this.users.findOne({ where: { email: em } });
-    if (u && !u.emailVerified) {
-      return this.issueEmailCode(u.email!, 'activation', u.fullName);
-    }
-    await this.assertInboxFloodCap(em);
-    return { email: em, purpose: 'activation', sent: true };
+    const work = (async () => {
+      if (u && !u.emailVerified) {
+        try {
+          await this.issueEmailCode(u.email!, 'activation', u.fullName);
+        } catch (e) {
+          if ((e as { status?: number })?.status === 429) throw e;
+          console.error(
+            '[auth] resend send failed (generic response kept):',
+            redactLogString((e as Error).message),
+          );
+        }
+      } else {
+        await this.assertInboxFloodCap(em);
+      }
+      return { email: em, purpose: 'activation', sent: true };
+    })();
+    const r = await this.padEnumeration(work);
+    return r ?? { email: em, purpose: 'activation', sent: true };
   }
 
   /** CUS-014 forgot password: generic response whether or not the
@@ -2629,19 +3342,48 @@ export class AuthService {
   async forgotPassword(email: string) {
     const em = email.trim().toLowerCase();
     const u = await this.users.findOne({ where: { email: em } });
-    if (u && effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active') {
-      try {
-        await this.issueEmailCode(u.email!, 'password_reset', u.fullName);
-      } catch (e) {
-        // Cooldown/budget 429s are identifier-keyed and identical for
-        // unregistered emails only if we also run the flood cap
-        // below; rethrow rate limits, swallow transport failures.
-        if ((e as { status?: number })?.status === 429) throw e;
+    const work = (async () => {
+      if (
+        u &&
+        effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active'
+      ) {
+        try {
+          await this.issueEmailCode(u.email!, 'password_reset', u.fullName);
+          // Auth-extra P1-2: repeated reset requests notify the
+          // account holder in-app (once, at the 3rd code today).
+          if (typeof this.otps.count === 'function') {
+            const today = await this.otps
+              .count({
+                where: {
+                  email: em,
+                  purpose: 'password_reset',
+                  createdAt: MoreThan(
+                    new Date(Date.now() - 24 * 60 * 60 * 1000),
+                  ),
+                } as never,
+              })
+              .catch(() => 0);
+            if (today === 3) {
+              await this.notifySecurity(
+                u.id,
+                'طلبات متكررة لإعادة تعيين كلمة المرور',
+                'اتطلب كود إعادة تعيين كلمة مرور حسابك كذا مرة النهاردة. لو ده مش أنت، تجاهل أكواد الإيميل وغيّر كلمة المرور من داخل حسابك.',
+              );
+            }
+          }
+        } catch (e) {
+          // Cooldown/budget 429s are identifier-keyed and identical
+          // for unregistered emails via the flood cap; rethrow rate
+          // limits, swallow transport failures.
+          if ((e as { status?: number })?.status === 429) throw e;
+        }
+      } else {
+        await this.assertInboxFloodCap(em);
       }
       return { email: em, purpose: 'password_reset', sent: true };
-    }
-    await this.assertInboxFloodCap(em);
-    return { email: em, purpose: 'password_reset', sent: true };
+    })();
+    const r = await this.padEnumeration(work);
+    return r ?? { email: em, purpose: 'password_reset', sent: true };
   }
 
   /** CUS-014 reset password with the emailed code: 5-guess budget
@@ -2664,7 +3406,7 @@ export class AuthService {
       );
     }
     await this.reserveOtpAttempt(otp);
-    if (!(await bcrypt.compare(code, otp.codeHash))) {
+    if (!(await otpCodeMatches(code, otp.codeHash, 'password_reset', em))) {
       throw new BadRequestException('كود إعادة التعيين غير صحيح');
     }
     const u = await this.users.findOne({ where: { email: em } });
@@ -2678,6 +3420,14 @@ export class AuthService {
     // but the credential must not change under a disabled account).
     if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
       throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
+    // Auth-extra P2-5: resetting to the SAME password must not clear
+    // mustChangePassword / pretend a change happened. Checked before
+    // claiming the code so a rejected attempt does not burn it.
+    if (await bcrypt.compare(newPassword, u.passwordHash)) {
+      throw new BadRequestException(
+        'كلمة المرور الجديدة لازم تكون مختلفة عن الحالية',
+      );
     }
     const claimed = await this.otps.update(
       { id: otp.id, usedAt: IsNull() },
@@ -2694,13 +3444,46 @@ export class AuthService {
       { outcome: 'started', scope: 'all' },
       { mandatory: true, actorName: u.fullName, actorRole: u.role },
     );
-    u.passwordHash = await bcrypt.hash(newPassword, 10);
+    // Auth-extra P2-6: field-scoped conditional update — a stale
+    // entity save could resurrect a tokenVersion a concurrent
+    // central revoke had just bumped.
+    const resetFields: Record<string, unknown> = {
+      passwordHash: await bcrypt.hash(newPassword, 10),
+      mustChangePassword: false,
+    };
+    if (!u.emailVerified) {
+      resetFields.emailVerified = true;
+      if (!u.activationMethod) resetFields.activationMethod = 'code';
+    }
+    const resetUpd = await this.users.update(
+      { id: u.id, tokenVersion: u.tokenVersion ?? 0 },
+      resetFields,
+    );
+    if ((resetUpd.affected ?? 0) !== 1) {
+      // tokenVersion moved under us (concurrent revoke): retry once
+      // against the fresh version — centralRevoke below still kills
+      // every session either way.
+      const fresh = await this.users.findOne({
+        where: { id: u.id },
+        select: { id: true, tokenVersion: true },
+      });
+      const retry = fresh
+        ? await this.users.update(
+            { id: u.id, tokenVersion: fresh.tokenVersion ?? 0 },
+            resetFields,
+          )
+        : { affected: 0 };
+      if ((retry.affected ?? 0) !== 1)
+        throw new BadRequestException(
+          'حصل تعارض أثناء إعادة التعيين — حاول مرة أخرى',
+        );
+    }
+    u.passwordHash = resetFields.passwordHash as string;
     u.mustChangePassword = false;
     if (!u.emailVerified) {
       u.emailVerified = true;
       if (!u.activationMethod) u.activationMethod = 'code';
     }
-    await this.users.save(u);
     await this.clearInboxRecencyGate(em);
     await this.centralRevoke(u.id, 'password-reset');
     await this.recordAuthAudit(
@@ -2730,7 +3513,7 @@ export class AuthService {
     // The attempt is reserved atomically BEFORE any comparison, and a
     // password-binding mismatch counts against the same budget.
     await this.reserveOtpAttempt(otp);
-    if (!(await bcrypt.compare(code, otp.codeHash))) {
+    if (!(await otpCodeMatches(code, otp.codeHash, 'activation', em))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     const u = await this.users.findOne({ where: { email: em } });
@@ -2753,15 +3536,28 @@ export class AuthService {
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    await this.applyPendingCredential(u, otp);
-    u.emailVerified = true;
+    const { phoneClaim } = await this.applyPendingCredential(
+      u,
+      otp,
+      'email_verified',
+    );
+    const verifyFields: Record<string, unknown> = { emailVerified: true };
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
     // recorded (e.g. an earlier owner vouch).
+    if (!u.activationMethod) verifyFields.activationMethod = 'code';
+    await this.users.update({ id: u.id }, verifyFields);
+    u.emailVerified = true;
     if (!u.activationMethod) u.activationMethod = 'code';
-    await this.users.save(u);
     await this.clearInboxRecencyGate(em);
-    return this.authPayload(u, 'verify-email', { ctx });
+    const payload = await this.authPayload(u, 'verify-email', { ctx });
+    return phoneClaim
+      ? {
+          ...payload,
+          phoneClaimPending: phoneClaim.status === 'pending',
+          phoneClaim,
+        }
+      : payload;
   }
 
   async loginEmail(dto: LoginEmailDto, ipOrCtx?: string | RequestContext) {
@@ -2774,17 +3570,23 @@ export class AuthService {
     // budgets for the same account. Resolve the alias first: one
     // account, one budget.
     const email = ident === 'admin' ? 'ahmed99220022@gmail.com' : ident;
-    const keys = await this.reserveLoginAttempts(`email:${email}`, ip);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
     const u = await this.users.findOne({ where: { email } });
+    const { keys, globalExhausted, base } = await this.reserveLoginBudget(
+      u?.id ?? null,
+      `email:${email}`,
+      ip,
+    );
+    await this.loginTarpit(globalExhausted);
     const ok = await bcrypt.compare(
       dto.password,
       u?.passwordHash ?? AuthService.DUMMY_HASH,
     );
     if (!u || !ok) {
-      throw new UnauthorizedException(
+      throw this.loginFailure(
+        globalExhausted,
         'البريد الإلكتروني أو كلمة المرور غير صحيحة',
       );
     }
@@ -2802,7 +3604,7 @@ export class AuthService {
       await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
     }
-    await this.clearLoginAttempts(keys);
+    await this.clearLoginAttempts([...keys, base]);
     return this.authPayload(u, 'email', { ctx });
   }
 
@@ -2844,6 +3646,15 @@ export class AuthService {
       );
       throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
     }
+    // Auth-extra P2-5: "changing" to the same password must not
+    // clear mustChangePassword — a temp password the issuer knows
+    // would stay valid forever behind a cleared flag.
+    if (await bcrypt.compare(dto.newPassword, u.passwordHash)) {
+      await this.releaseLoginAttempt(key);
+      throw new BadRequestException(
+        'كلمة المرور الجديدة لازم تكون مختلفة عن الحالية',
+      );
+    }
     // Fail-closed: mandatory audit row BEFORE the credential change.
     // If the audit store is unavailable the password does not change.
     // No password (old or new) ever enters the row.
@@ -2860,10 +3671,28 @@ export class AuthService {
       await this.releaseLoginAttempt(key);
       throw e;
     }
-    u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
+    // Auth-extra P2-6: conditional update on the read tokenVersion
+    // with the +1 in the same statement — a central revoke landing
+    // between read and write cannot be overwritten back.
+    const expectedTv = u.tokenVersion ?? 0;
+    const newHash = await bcrypt.hash(dto.newPassword, 10);
+    const pwUpd = await this.users.update(
+      { id: u.id, tokenVersion: expectedTv },
+      {
+        passwordHash: newHash,
+        mustChangePassword: false,
+        tokenVersion: expectedTv + 1,
+      },
+    );
+    if ((pwUpd.affected ?? 0) !== 1) {
+      await this.releaseLoginAttempt(key);
+      throw new BadRequestException(
+        'حصل تعارض أثناء تغيير كلمة المرور — حاول مرة أخرى',
+      );
+    }
+    u.passwordHash = newHash;
     u.mustChangePassword = false;
-    u.tokenVersion = (u.tokenVersion ?? 0) + 1;
-    await this.users.save(u);
+    u.tokenVersion = expectedTv + 1;
     // Old-token streams die now; this session reconnects with the
     // fresh token returned below (token change re-arms dnRtConnect).
     this.closeRealtime(userId, 'password-change');
@@ -3054,6 +3883,10 @@ export class AuthService {
     if (!row || row.sessionId !== parsed.sessionId) {
       return { loggedOut: true, revoked: false };
     }
+    // Auth-extra P2-4: only the LIVE generation may revoke. A
+    // rotated/burned token that leaked long ago (rows are retained
+    // for reuse detection) must not kill the current session.
+    if (row.usedAt) return { loggedOut: true, revoked: false };
     const sess = await this.sessions.findOne({ where: { id: row.sessionId } });
     if (!sess || sess.userId !== row.userId) {
       return { loggedOut: true, revoked: false };
@@ -3255,6 +4088,7 @@ export class AuthService {
       mustChangePassword: u.mustChangePassword ?? false,
       canReview: userToggleAllowed(u.canReview, u.canReviewExpiresAt),
       canReviewExpiresAt: u.canReviewExpiresAt ?? null,
+      ...(await this.phoneClaimState(userId)),
       ...b,
     };
   }
@@ -3270,12 +4104,17 @@ export class AuthService {
   async updateMe(userId: string, dto: UpdateMeDto) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('المستخدم غير موجود');
-    if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
+    const fields: Record<string, unknown> = {};
+    if (dto.fullName !== undefined) {
+      u.fullName = dto.fullName.trim();
+      fields.fullName = u.fullName;
+    }
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
         throw new BadRequestException('النوع يجب أن يكون «ذكر» أو «أنثى»');
       }
       u.gender = normalizeGender(dto.gender);
+      fields.gender = u.gender;
     }
     if (dto.phone !== undefined) {
       const phone = normalizeEgyptianPhone(dto.phone);
@@ -3305,22 +4144,42 @@ export class AuthService {
           'تغيير رقم الهاتف يحتاج موافقة الإدارة — تواصل مع الإدارة على واتساب 01091463109 واطلب تغيير رقمك',
         );
       }
-      // Team L (phone squatting): the caller is an activated account
-      // (guard), so he is a verified claimant — an unproven OR soft
-      // (email-verified, phone-unverified) holder is detached instead
-      // of blocking the number's owner forever. Phone-verified /
-      // non-customer / vouched holders still block. Runs AFTER the
-      // change-forbidden check so a refused change detaches nobody.
-      if (
-        !(await this.detachUnprovenPhone(phone, u.id, {
-          claimantVerified: true,
-        }))
-      ) {
+      // Team L (phone squatting) + auth-extra P1-1: an unproven
+      // holder is detached (notified); a SOFT (email-verified)
+      // holder is never detached by an activated claimant alone —
+      // a PhoneClaim opens, the holder is notified, and the number
+      // moves only after the 7-day objection period. Phone-verified
+      // / non-customer / vouched holders still block. Runs AFTER the
+      // change-forbidden check so a refused change claims nothing.
+      if (await this.detachUnprovenPhone(phone, u.id)) {
+        u.phone = phone;
+        fields.phone = phone;
+      } else if (await this.phoneSoftHeld(phone, u.id)) {
+        const claim = await this.openPhoneClaim(phone, u.id, 'activated');
+        if (claim?.status === 'approved') {
+          u.phone = phone;
+          fields.phone = phone;
+        } else {
+          if (Object.keys(fields).length)
+            await this.users.update({ id: u.id }, fields);
+          const me = await this.me(userId);
+          return {
+            ...me,
+            phoneClaimPending: claim?.status === 'pending',
+            phoneClaim: claim,
+            message:
+              claim?.status === 'objected'
+                ? 'صاحب حساب الرقم اعترض على نقل الرقم — لو الرقم بتاعك تواصل مع الإدارة لإثبات الملكية'
+                : 'الرقم مسجّل في حساب تاني موثّق بالإيميل — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل لحسابك بعد ٧ أيام لو ما اعترضش',
+          };
+        }
+      } else {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
       }
-      u.phone = phone;
     }
-    await this.users.save(u);
+    // Auth-extra P2-6: field-scoped update, never a stale entity save.
+    if (Object.keys(fields).length)
+      await this.users.update({ id: u.id }, fields);
     return this.me(userId);
   }
 
@@ -3425,7 +4284,7 @@ export class AuthService {
         this.otps.create({
           phone,
           purpose,
-          codeHash: await bcrypt.hash(code, 10),
+          codeHash: hashOtpCode(code, purpose, phone),
           expiresAt: new Date(Date.now() + 10 * 60 * 1000),
           ...(pending ?? {}),
         }),
@@ -3472,11 +4331,15 @@ export class AuthService {
    *  register() and activate the account. Mirrors verifyEmail, on the
    *  phone path. Returns the first real token for the account. */
   async verifyPhoneOtp(
-    phone: string,
+    phoneRaw: string,
     code: string,
     password?: string,
     ctx?: RequestContext,
   ) {
+    // Auth-extra P2-10: same canonical form as register/login/resend
+    // (+20, spaces, Arabic-Indic digits) — the raw input used to miss
+    // the stored row and reject a correct code.
+    const phone = canonicalLoginPhone(phoneRaw);
     const otp = await this.otps.findOne({
       where: { phone, purpose: 'activation' },
       order: { createdAt: 'DESC' },
@@ -3485,7 +4348,7 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     await this.reserveOtpAttempt(otp);
-    if (!(await bcrypt.compare(code, otp.codeHash))) {
+    if (!(await otpCodeMatches(code, otp.codeHash, 'activation', phone))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     const u = await this.users.findOne({ where: { phone } });
@@ -3503,14 +4366,27 @@ export class AuthService {
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    await this.applyPendingCredential(u, otp);
-    u.phoneVerified = true;
+    const { phoneClaim } = await this.applyPendingCredential(
+      u,
+      otp,
+      'phone_verified',
+    );
+    const verifyFields: Record<string, unknown> = { phoneVerified: true };
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
     // recorded (e.g. an earlier owner vouch).
+    if (!u.activationMethod) verifyFields.activationMethod = 'code';
+    await this.users.update({ id: u.id }, verifyFields);
+    u.phoneVerified = true;
     if (!u.activationMethod) u.activationMethod = 'code';
-    await this.users.save(u);
-    return this.authPayload(u, 'verify-phone', { ctx });
+    const payload = await this.authPayload(u, 'verify-phone', { ctx });
+    return phoneClaim
+      ? {
+          ...payload,
+          phoneClaimPending: phoneClaim.status === 'pending',
+          phoneClaim,
+        }
+      : payload;
   }
 
   /** R35 (S11-D-01) — re-issue the phone activation code. Without this
@@ -3552,12 +4428,24 @@ export class AuthService {
    *  recency budget, keyed by the number itself, applied whether or
    *  not an account exists so the 429 cannot enumerate accounts. */
   private async assertPhoneFloodCap(phone: string) {
+    const daily = await this.limiter.reserve(
+      `phone-day:${phone}`,
+      10,
+      24 * 60 * 60 * 1000,
+    );
+    if (!daily) {
+      throw new HttpException(
+        'طلبت أكواد كتير النهاردة — حاول مرة أخرى بكرة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     const hourly = await this.limiter.reserve(
       `phone-hour:${phone}`,
       5,
       60 * 60 * 1000,
     );
     if (!hourly) {
+      await this.limiter.release(`phone-day:${phone}`);
       throw new HttpException(
         'طلبت أكواد كتير — حاول مرة أخرى بعد ساعة',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -3569,6 +4457,7 @@ export class AuthService {
     );
     if (!recent) {
       await this.limiter.release(`phone-hour:${phone}`);
+      await this.limiter.release(`phone-day:${phone}`);
       throw new HttpException(
         'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -3982,6 +4871,28 @@ export class AuthController {
     return this.svc.updateMe(u.id, dto);
   }
 
+  /** Auth-extra P1-1: the holder of a claimed number objects —
+   *  claim dies, number stays. Guarded (holder's own session). */
+  @UseGuards(JwtAuthGuard)
+  @Post('phone-claim/object')
+  objectPhoneClaim(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PhoneClaimObjectDto,
+  ) {
+    return this.svc.objectPhoneClaim(u.id, dto?.claimId ?? null);
+  }
+
+  /** Auth-extra P1-1: claimant finalises after the objection
+   *  period (also swept by the scheduler; this is the manual path
+   *  the UI offers when the deadline has passed). */
+  @UseGuards(JwtAuthGuard)
+  @Post('phone-claim/finalize')
+  async finalizePhoneClaim(@CurrentUser() u: AuthedUser) {
+    const claim = await this.svc.finalizePhoneClaim(u.id);
+    if (!claim) throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
+    return { phoneClaim: claim, ...(await this.svc.me(u.id)) };
+  }
+
   @UseGuards(JwtAuthGuard)
   @Get('permissions')
   async permissions(@CurrentUser() u: AuthedUser) {
@@ -4014,6 +4925,7 @@ export class AuthController {
       AuthRefreshToken,
       LogoutNonce,
       AppConfig,
+      PhoneClaim,
     ]),
     MailModule,
     PushModule,
@@ -4033,9 +4945,12 @@ export class AuthController {
         if (secret) {
           // A weak/placeholder secret in production is a missing
           // secret (assertProductionConfig also enforces at boot).
-          if (isProductionLike() && secret.length < 32) {
+          if (
+            isProductionLike() &&
+            (secret.length < 32 || isLowEntropySecret(secret))
+          ) {
             throw new Error(
-              'JWT_SECRET is too short for production (need >= 32 random chars)',
+              'JWT_SECRET is too short or low-entropy for production (need >= 32 random chars)',
             );
           }
           return { secret, signOptions: { expiresIn: jwtExpiresInSeconds() } };

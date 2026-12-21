@@ -234,7 +234,7 @@ const baseUser = (extra: Row = {}): Row => ({
 });
 
 describe('phone squatting: unverified number is not reserved', () => {
-  it('email-verified squatter does not block the owner; owner verifying reclaims the number', async () => {
+  it('email-verified squatter does not block registration; verifying opens a claim, never an instant detach (auth-extra P1-1)', async () => {
     const squatter = baseUser({ id: 'squatter', email: 'sq@example.test' });
     const { svc, usersRepo, sent } = makeAuth([squatter]);
     // Owner registers with the squatted number: allowed, and the
@@ -252,14 +252,19 @@ describe('phone squatting: unverified number is not reserved', () => {
     );
     expect(victim?.phone ?? null).toBeNull();
     // Owner verifies his email (with his registration password):
-    // the number moves to him, squatter detached.
+    // auth-extra P1-1 — email proof is not phone proof, so the
+    // email-verified holder is NOT detached instantly. A phone
+    // claim with an objection period opens instead (this harness
+    // has no phoneClaims repo, so no claim row persists here; the
+    // full claim/object/finalise flow is covered in
+    // auth/auth-extra-20261221.spec.ts).
     const res = await svc.verifyEmail(
       'victim@example.test',
       sent[sent.length - 1].code,
       'VictimPass2026!',
     );
-    expect(res.phone).toBe(PHONE);
-    expect(squatter.phone ?? null).toBeNull();
+    expect(res.phone ?? null).toBeNull();
+    expect(squatter.phone).toBe(PHONE);
   });
 
   it('a bare claim never strips a soft holder who does not verify', async () => {
@@ -372,7 +377,14 @@ describe('verify/reset account-status checks', () => {
     const r = await svc.forgotPassword('banned@example.test');
     expect(r.sent).toBe(true);
     expect(sent).toHaveLength(0);
-    // Even with a code planted directly, reset refuses.
+    // Even with a code planted directly, reset refuses. (Clear the
+    // inbox recency gate the forgot call just claimed — seeding a
+    // code directly simulates one issued before the ban.)
+    await (
+      svc as unknown as {
+        clearInboxRecencyGate: (e: string) => Promise<void>;
+      }
+    ).clearInboxRecencyGate('banned@example.test');
     await (
       svc as unknown as {
         issueEmailCode: (e: string, p: string, n: string) => Promise<unknown>;

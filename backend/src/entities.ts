@@ -836,6 +836,38 @@ export class OtpCode {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** Auth-extra P1-1 (2026-12-21) — phone-number claim with objection
+ *  period. An email-verified holder (phone never verified — no SMS
+ *  provider is connected, so email proof is NOT phone proof) is never
+ *  detached instantly by a later claimant who merely verified his own
+ *  email. Instead a claim row opens, the holder is notified in-app,
+ *  and the number moves only after objectionDeadline passes with no
+ *  objection from the holder (POST /auth/phone-claim/object), or the
+ *  owner resolves it manually. Fully unverified squatters are still
+ *  detached immediately (no verified identity to protect) with a
+ *  notification. RLS enabled in its own migration
+ *  (auth-extra-phone-claims.sql), no policies. */
+@Entity('phone_claims')
+@Index('IDX_phone_claims_phone_status', ['phone', 'status'])
+@Index('IDX_phone_claims_claimant', ['claimantId', 'status'])
+@Index('IDX_phone_claims_holder', ['holderId', 'status'])
+export class PhoneClaim {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar' }) phone!: string;
+  @Column({ type: 'uuid' }) claimantId!: string;
+  @Column({ type: 'uuid' }) holderId!: string;
+  /** pending | objected | approved | cancelled */
+  @Column({ type: 'varchar', default: 'pending' }) status!: string;
+  /** What the claimant proved: 'email_verified' | 'phone_verified' |
+   *  'activated' — recorded for the holder/owner, never sufficient
+   *  alone to detach an email-verified holder. */
+  @Column({ type: 'varchar', default: 'email_verified' }) proofType!: string;
+  @Column({ type: 'timestamptz' }) objectionDeadline!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) resolvedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 @Entity('categories')
 @Index(['slug'], { unique: true })
 export class Category {
@@ -4623,8 +4655,10 @@ export class AuthRefreshToken {
  *  logout stamps this row AND revokes that auth session (refresh
  *  burned), so the cookie cannot resurrect the device. Rows with
  *  sessionId NULL are pre-merge mints (no sid to revoke).
- *  Retention/pruning of active rows is deliberately NOT decided
- *  here (session cap UNSET — pruning would be a cap by stealth).
+ *  Retention (auth-extra P2-3): revoked rows pruned >7d; unrevoked
+ *  rows pruned >24h except the latest per session (offline-logout
+ *  completion) — access tokens live 10 minutes, so older rows can
+ *  never be presented by a live token.
  *  Migration: offline-logout-nonce-registry.sql (RLS enabled in
  *  that same migration, no policies). */
 @Entity('logout_nonces')
@@ -4922,6 +4956,7 @@ export class ContentTranslation {
 export const ALL_ENTITIES = [
   User,
   OtpCode,
+  PhoneClaim,
   Category,
   Vendor,
   Product,

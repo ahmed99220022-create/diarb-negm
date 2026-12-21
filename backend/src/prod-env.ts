@@ -91,6 +91,38 @@ const PLACEHOLDER_SECRETS = new Set([
   'ci-fake-jwt-secret-not-real',
 ]);
 
+/** Auth-extra P2-10: length alone is not entropy — 'aaaa…' (32) or a
+ *  short repeated pattern passed the old >=32 check and is trivially
+ *  guessable as an HS256 key. Reject secrets with too few distinct
+ *  characters, low per-character Shannon entropy, or a short period
+ *  repeated to fill the length. A random base64/hex secret (32+
+ *  chars) passes comfortably; a long passphrase does too. */
+export function isLowEntropySecret(secret: string): boolean {
+  const s = secret.trim();
+  if (s.length < 32) return true;
+  const distinct = new Set(s).size;
+  if (distinct < 12) return true;
+  const freq = new Map<string, number>();
+  for (const c of s) freq.set(c, (freq.get(c) ?? 0) + 1);
+  let entropy = 0;
+  for (const n of freq.values()) {
+    const p = n / s.length;
+    entropy -= p * Math.log2(p);
+  }
+  if (entropy < 3.0) return true;
+  for (let period = 1; period <= 8; period++) {
+    let repeated = true;
+    for (let i = period; i < s.length; i++) {
+      if (s[i] !== s[i % period]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return true;
+  }
+  return false;
+}
+
 /** Fail closed at boot in production-like envs: required config must
  *  be present and sane, and test-only switches must be absent. Only
  *  variable NAMES are reported, never values. No-op outside
@@ -110,9 +142,13 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
 
   const jwt = (env.JWT_SECRET ?? '').trim();
   if (!jwt) problems.push('JWT_SECRET is not set');
-  else if (jwt.length < 32 || PLACEHOLDER_SECRETS.has(jwt)) {
+  else if (
+    jwt.length < 32 ||
+    PLACEHOLDER_SECRETS.has(jwt) ||
+    isLowEntropySecret(jwt)
+  ) {
     problems.push(
-      'JWT_SECRET is too short or a published placeholder (need >= 32 random chars)',
+      'JWT_SECRET is too short, a published placeholder, or low-entropy (need >= 32 random chars)',
     );
   }
 

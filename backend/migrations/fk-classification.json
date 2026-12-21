@@ -12,7 +12,7 @@
   "C-varchar-convert-first": 103,
   "A-existing-fk": 5,
   "E-actor": 42,
-  "B-uuid-ready": 32
+  "B-uuid-ready": 34
  },
  "columns": [
   {
@@ -1764,6 +1764,26 @@
    "uuidTyped": true,
    "deletePolicy": "CASCADE",
    "note": "final merge sid-primary absorption; nonce row is meaningless once its auth session is gone; NULL = pre-merge mint; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "phone_claims",
+   "column": "claimantId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "auth-extra P1-1 phone claim; meaningless once the claimant is gone; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "phone_claims",
+   "column": "holderId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "auth-extra P1-1 phone claim; meaningless once the holder is gone; NOT VALID FK after orphan scan"
   },
   {
    "table": "auth_sessions",

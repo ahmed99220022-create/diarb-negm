@@ -371,7 +371,7 @@ describe('production config gate for the SSE ceiling', () => {
     PLATFORM_BACKUP_ENABLED: 'true',
     BACKUP_ENCRYPTION_REQUIRED: 'true',
     BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
-    JWT_SECRET: 'x'.repeat(40),
+    JWT_SECRET: 'kX9mQ2vR8nL4pW7zY3bN6cF1hJ5sD0gA9eT2uI8',
     DATABASE_URL: 'postgres://u:p@db.example.com:5432/app?sslmode=verify-full',
     GMAIL_CLIENT_ID: 'a',
     GMAIL_CLIENT_SECRET: 'b',

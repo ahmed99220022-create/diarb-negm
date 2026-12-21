@@ -911,8 +911,28 @@ export function escapeLikePattern(term: string): string {
   return String(term).replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 export const EGYPTIAN_MOBILE_RE = /^01[0125]\d{8}$/;
+/** Auth-extra P2-10: fold Arabic-Indic (٠-٩) and Eastern Arabic
+ *  (۰-۹) digits to ASCII — a number/code typed on an Arabic keyboard
+ *  is the same number, and every path (register, login, OTP verify,
+ *  resend) must agree on it instead of rejecting legitimate forms. */
+export function foldArabicDigits(s: string): string {
+  return s.replace(/[٠-٩۰-۹]/g, (c) => {
+    const cp = c.codePointAt(0) ?? 0;
+    const base = cp >= 0x06f0 ? 0x06f0 : 0x0660;
+    return String(cp - base);
+  });
+}
 export function normalizeEgyptianPhone(phone: unknown): string {
-  return typeof phone === 'string' ? phone.replace(/[\s\-()]/g, '').trim() : '';
+  if (typeof phone !== 'string') return '';
+  const digits = foldArabicDigits(phone)
+    .replace(/[\s\-()]/g, '')
+    .trim();
+  // Canonicalise country-code forms to the stored 01… form on EVERY
+  // path (previously only login folded +20/20, so register/verify
+  // rejected or missed the same number in international form).
+  const intl = /^(?:\+20|0020|20)(1[0125]\d{8})$/.exec(digits);
+  if (intl) return `0${intl[1]}`;
+  return digits;
 }
 /** Fix round 2 (D10) — the canonical form a phone login must be looked
  *  up by: registration stores normalizeEgyptianPhone() output, and the

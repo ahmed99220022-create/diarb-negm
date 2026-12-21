@@ -645,6 +645,10 @@ async function bootstrap() {
     '/logout-pending',
     '/forgot-password',
     '/reset-password',
+    // Auth-extra P2-4: refresh/logout-device were only under the
+    // global cap; forged-token floods now share the auth flood cap.
+    '/refresh',
+    '/logout-device',
   ]);
   // تدقيق أمني 2026-12-12 — نهايات إرسال الأكواد (تسجيل/إعادة إرسال)
   // ليها سقف أضيق لكل IP: هي اللي بتولّع بريد وصفوف حسابات، فإغراقها
@@ -1572,6 +1576,15 @@ async function bootstrap() {
       sched.registerIntervalTask(
         'prune-expired-sessions',
         () => authSvc.pruneExpiredSessions(),
+        6 * 60 * 60 * 1000,
+        { exclusive: false },
+      );
+      // Auth-extra P1-1: phone claims past their objection period
+      // finalise on the same 6h timer (conditional updates make
+      // concurrent runs safe).
+      sched.registerIntervalTask(
+        'finalize-phone-claims',
+        () => authSvc.finalizeExpiredPhoneClaims(),
         6 * 60 * 60 * 1000,
         { exclusive: false },
       );

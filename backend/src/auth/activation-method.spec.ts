@@ -69,6 +69,14 @@ function makeService(
       saved.push({ ...u });
       return Promise.resolve(u);
     }),
+    // Auth-extra P2-6: verify paths write field-scoped updates.
+    update: jest.fn((where: Row, patch: Row): Promise<{ affected: number }> => {
+      const u = [...usersByKey.values()].find((x) => x.id === where.id);
+      if (!u) return Promise.resolve({ affected: 0 });
+      Object.assign(u, patch);
+      saved.push({ ...u });
+      return Promise.resolve({ affected: 1 });
+    }),
   };
   const otps = {
     findOne: jest.fn(({ where }: { where: Row }): Promise<Row | null> => {

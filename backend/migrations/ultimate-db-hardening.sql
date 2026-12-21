@@ -60,6 +60,10 @@ BEGIN
       ('logout_nonces', 'userId', 'users', 'CASCADE', 'FK_dbh_logout_nonces_userId'),
       ('settlement_lines', 'settlementId', 'settlements', 'CASCADE', 'FK_dbh_settlement_lines_settlementId'),
       ('logout_nonces', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_logout_nonces_sessionId'),
+      -- Auth-extra P1-1 phone claims (2026-12-21): claim dies with
+      -- either party. Guarded by table existence below.
+      ('phone_claims', 'claimantId', 'users', 'CASCADE', 'FK_dbh_phone_claims_claimantId'),
+      ('phone_claims', 'holderId', 'users', 'CASCADE', 'FK_dbh_phone_claims_holderId'),
       -- Timed option toggles (2026-12-15): vendor/user-scope rows
       -- are meaningless once their vendor/user is gone.
       ('option_toggles', 'vendorId', 'vendors', 'CASCADE', 'FK_dbh_option_toggles_vendorId'),
