@@ -36,6 +36,7 @@ import {
   Controller,
   Post,
   Get,
+  Delete,
   Body,
   UseGuards,
   UseInterceptors,
@@ -56,6 +57,8 @@ import {
   Res,
   ForbiddenException,
   NotFoundException,
+  ConflictException,
+  HttpException as NestHttpException,
   NestInterceptor,
   ExecutionContext,
   CallHandler,
@@ -85,6 +88,24 @@ import { arabicDiagnosticError } from '../http-exception-filter';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { readResponseBodyCapped } from '../ssrf-guard';
 import { normalizePathForRateLimit } from '../rate-limit-window';
+import {
+  sniffImageType,
+  imageDimensionsSafe,
+  sanitizeImageBytes,
+  isSafeImageDataUrl,
+  MAX_PHOTO_DIMENSION,
+  MAX_PHOTO_PIXELS,
+  sniffImageDimensions,
+} from '../image-sanitize';
+export {
+  sniffImageType,
+  imageDimensionsSafe,
+  sanitizeImageBytes,
+  isSafeImageDataUrl,
+  MAX_PHOTO_DIMENSION,
+  MAX_PHOTO_PIXELS,
+  sniffImageDimensions,
+};
 
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
@@ -135,143 +156,6 @@ function asRecord(x: unknown): Record<string, unknown> | null {
 
 export function isSensitivePhotoKind(kind: string): boolean {
   return (SENSITIVE_PHOTO_KINDS as readonly string[]).includes(kind);
-}
-
-/** فحص محتوى فعلي (magic bytes) — نوع الملف المعلن من العميل كان
- *  هو الفحص الوحيد، فأي ملف (HTML/SVG/سكربت) بيتلبس image/jpeg
- *  ويتخزن ويتقدم من الدلو العام. النوع الحقيقي من البايتات الأولى
- *  بس، ولازم يطابق المعلن. */
-export function sniffImageType(buf: Buffer): string | null {
-  if (!buf || buf.length < 3) return null;
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
-    return 'image/jpeg';
-  if (
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  )
-    return 'image/png';
-  if (
-    buf.length >= 12 &&
-    buf.toString('ascii', 0, 4) === 'RIFF' &&
-    buf.toString('ascii', 8, 12) === 'WEBP'
-  )
-    return 'image/webp';
-  return null;
-}
-
-/** Security review 2026-12-21: an inline image data URL (the Rx
- *  prescription photo rides orders.rxImageDataUrl) must be a real
- *  JPEG/PNG/WebP by MAGIC BYTES matching the declared type. SVG is
- *  rejected outright (script-bearing XML stored and later rendered
- *  to the pharmacist), as are GIF/HTML/anything else and a declared
- *  type that does not match the bytes. */
-export function isSafeImageDataUrl(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
-  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
-    value.trim(),
-  );
-  if (!m) return false;
-  let head: Buffer;
-  try {
-    head = Buffer.from(m[2].slice(0, 64), 'base64');
-  } catch {
-    return false;
-  }
-  return sniffImageType(head) === m[1];
-}
-
-/** Audit-api-edge M3 — أبعاد الصورة من الترويسة (بلا فك ترميز):
- *  صورة 5MB ممكن تعلن أبعادًا عملاقة (decompression bomb) تنفجر
- *  في متصفح كل من يفتحها. PNG من IHDR، JPEG من SOF، WebP من
- *  VP8/VP8L/VP8X. null = أبعاد غير مقروءة (تُرفض عند الرفع). */
-export const MAX_PHOTO_DIMENSION = 8000;
-export const MAX_PHOTO_PIXELS = 40_000_000;
-export function sniffImageDimensions(
-  buf: Buffer,
-): { width: number; height: number } | null {
-  if (!buf || buf.length < 12) return null;
-  const type = sniffImageType(buf);
-  if (type === 'image/png') {
-    if (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR')
-      return null;
-    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-  }
-  if (type === 'image/jpeg') {
-    let p = 2;
-    while (p + 9 < buf.length) {
-      if (buf[p] !== 0xff) {
-        p++;
-        continue;
-      }
-      const marker = buf[p + 1];
-      if (
-        marker === 0xd8 ||
-        marker === 0x01 ||
-        (marker >= 0xd0 && marker <= 0xd7)
-      ) {
-        p += 2;
-        continue;
-      }
-      const len = buf.readUInt16BE(p + 2);
-      if (len < 2) return null;
-      // SOF0/SOF1/SOF2 carry the frame size.
-      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
-        return {
-          height: buf.readUInt16BE(p + 5),
-          width: buf.readUInt16BE(p + 7),
-        };
-      }
-      if (marker === 0xda) return null; // SOS before any SOF
-      p += 2 + len;
-    }
-    return null;
-  }
-  if (type === 'image/webp') {
-    const chunk = buf.toString('ascii', 12, 16);
-    if (chunk === 'VP8X' && buf.length >= 30) {
-      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
-      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-      return { width: w, height: h };
-    }
-    if (chunk === 'VP8L' && buf.length >= 25) {
-      const b = buf.readUInt32LE(21);
-      return { width: 1 + (b & 0x3fff), height: 1 + ((b >> 14) & 0x3fff) };
-    }
-    if (chunk === 'VP8 ' && buf.length >= 30) {
-      return {
-        width: buf.readUInt16LE(26) & 0x3fff,
-        height: buf.readUInt16LE(28) & 0x3fff,
-      };
-    }
-    return null;
-  }
-  return null;
-}
-export function imageDimensionsSafe(buf: Buffer): boolean {
-  const d = sniffImageDimensions(buf);
-  // Phase8-B U-1: unreadable dimensions are REJECTED (fail closed).
-  // The old tolerance assumed no parseable header = no decodable
-  // frame = no bomb, but a polyglot/truncated header can parse in a
-  // browser while failing here, bypassing the pixel cap entirely.
-  // Every real JPEG/PNG/WebP from a camera or editor carries a
-  // parseable SOF/IHDR/VP8 header; a file without one is corrupt or
-  // crafted, and the user can re-export/retry. (The sniff comment
-  // above always said null = تُرفض عند الرفع — now true.)
-  if (!d) return false;
-  return (
-    d.width >= 1 &&
-    d.height >= 1 &&
-    d.width <= MAX_PHOTO_DIMENSION &&
-    d.height <= MAX_PHOTO_DIMENSION &&
-    d.width * d.height <= MAX_PHOTO_PIXELS
-  );
 }
 
 // Adversarial audit2 (2026-12-21): a leaked signed link lived a
@@ -531,6 +415,12 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+/** P1-2 cumulative per-user storage quota (all kinds, orphans
+ *  included): the hourly rate cap alone let one account add
+ *  ~600 MB/hour to the free 1 GB bucket. 100 MB is hundreds of
+ *  real downscaled photos; the object cap bounds listing cost. */
+export const MAX_USER_PHOTO_BYTES = 100 * 1024 * 1024;
+export const MAX_USER_PHOTO_OBJECTS = 2000;
 /** Kinds accepted for NEW uploads — each has a real DB column and a
  *  real caller that stores the returned URL:
  *  product → products.imageUrl, vendor → vendors.imageUrl,
@@ -645,6 +535,67 @@ export function parseVerificationDocumentRef(
   return s;
 }
 
+/** P2-1 (uploads-extra 2026-12-21): a receipt/proof photo may only
+ *  be a reference THIS app issued from POST /uploads/photo with
+ *  kind 'receipt' for the submitter himself — exactly like
+ *  verification documents. An arbitrary external http(s) URL was
+ *  accepted before: the antifraud hash fetched whatever the
+ *  attacker's server chose to serve the backend, the vendor's
+ *  browser auto-loaded whatever it chose to serve the vendor
+ *  (IP/UA tracking, content swap after approval, no stable
+ *  evidence). Existing stored rows are never re-validated on read;
+ *  only new submissions are gated. Fail closed when storage is
+ *  unconfigured (no app-issued ref can exist then). */
+export function parseOwnReceiptPhotoRef(
+  value: unknown,
+  userId: string | null | undefined,
+): string | null {
+  if (typeof value !== 'string' || !userId) return null;
+  const s = value.trim();
+  if (!s || s.length > 2048 || /\s/.test(s)) return null;
+  const cfg = storageConfig();
+  if (!cfg) return null;
+  const prefix = `${cfg.url}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/receipt/`;
+  if (!s.startsWith(prefix)) return null;
+  const m = DOCUMENT_REF_TAIL_RE.exec(s.slice(prefix.length));
+  if (!m || m[1] !== userId) return null;
+  return s;
+}
+export const RECEIPT_PHOTO_NOT_APP_ISSUED_AR =
+  'صورة الإيصال لازم تترفع من التطبيق نفسه — ارفع الصورة من حسابك وحاول تاني، روابط الصور الخارجية مش مقبولة.';
+
+/** Fetch the bytes of an app-issued receipt ref with the service
+ *  key (private bucket — an unauthenticated fetch of the stored
+ *  URL cannot read it, which silently disabled the hash dedup for
+ *  real uploads). Null on any failure; never fetches external
+ *  URLs, so the hash always covers the exact stored evidence. */
+export async function fetchAppReceiptPhotoBytes(
+  value: unknown,
+  userId: string | null | undefined,
+  fetchFn?: StorageFetchFn,
+): Promise<Buffer | null> {
+  const ref = parseOwnReceiptPhotoRef(value, userId);
+  if (!ref) return null;
+  const cfg = storageConfig();
+  if (!cfg) return null;
+  const path = extractStoragePath(ref, [userId]);
+  if (!path) return null;
+  try {
+    const res = await (fetchFn ?? fetch)(
+      `${cfg.url}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/${path}`,
+      {
+        headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}` },
+        signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS),
+      },
+    );
+    if (!res.ok) return null;
+    const buf = await readResponseBodyCapped(res, MAX_PHOTO_BYTES);
+    return buf && buf.length ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
 /** R56-F2b: Supabase Storage sends most client errors with HTTP 400 on
  *  the wire and keeps the real status in the body's `statusCode` string
  *  (storage server `src/internal/errors/renderable.ts`: the
@@ -706,7 +657,8 @@ export class MulterErrorFilter implements ExceptionFilter {
       code === 'LIMIT_FILE_SIZE' ||
       code === 'LIMIT_FILE_COUNT' ||
       code === 'LIMIT_FIELD_COUNT' ||
-      code === 'LIMIT_PART_COUNT'
+      code === 'LIMIT_PART_COUNT' ||
+      code === 'LIMIT_FIELD_VALUE'
     ) {
       res.status(400).json({
         statusCode: 400,
@@ -1268,43 +1220,235 @@ export class UploadsService {
         message: 'الصورة مش مقروءة أو أبعادها كبيرة أوي — جرّب صورة تانية',
       });
     }
+    // P2-3: never store raw bytes — EXIF (GPS) / XMP / text chunks
+    // and any polyglot tail after the image end are stripped
+    // server-side (the frontend canvas usually did this, a direct
+    // API upload bypassed it). Malformed containers fail closed.
+    const clean = sanitizeImageBytes(file.buffer);
+    if (!clean) {
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-bad-content',
+        message: 'محتوى الملف مش صورة JPEG أو PNG أو WebP صحيحة',
+      });
+    }
     await this.assertKindAllowed(opts.actor, kind);
     if (!opts.rateAlreadyCounted) await this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
     const sensitive = isSensitivePhotoKind(kind);
     const bucket = sensitive ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET;
-    await this.ensureBucket(bucket, !sensitive);
-    const res = await this.storageFetch(
-      `${cfg.url}/storage/v1/object/${bucket}/${path}`,
-      {
-        method: 'POST',
-        headers: {
-          ...this.storageHeaders(cfg),
-          'Content-Type': file.mimetype,
-          'x-upsert': 'false',
+    // P1-2: cumulative per-user quota, checked and consumed under
+    // a per-user lock so parallel uploads cannot all pass the same
+    // pre-upload total (single-replica lock; the listing itself is
+    // the durable truth across restarts/replicas).
+    return this.withUserUploadLock(userId, async () => {
+      await this.assertStorageQuota(userId, clean.length);
+      await this.ensureBucket(bucket, !sensitive);
+      const res = await this.storageFetch(
+        `${cfg.url}/storage/v1/object/${bucket}/${path}`,
+        {
+          method: 'POST',
+          headers: {
+            ...this.storageHeaders(cfg),
+            'Content-Type': file.mimetype,
+            'x-upsert': 'false',
+          },
+          body: new Uint8Array(clean),
         },
-        body: new Uint8Array(file.buffer),
-      },
+      );
+      if (!res.ok) {
+        await this.logStorageError('object upload', res);
+        throw new BadGatewayException({
+          statusCode: 502,
+          code: 'photo-storage-error',
+          message: `رفع الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
+        });
+      }
+      return {
+        url: sensitive
+          ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
+          : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
+        path,
+        bucket,
+        private: sensitive,
+      };
+    });
+  }
+
+  private uploadLocks = new Map<string, Promise<void>>();
+  private async withUserUploadLock<T>(
+    userId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    this.uploadLocks ??= new Map();
+    const prev = this.uploadLocks.get(userId) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    this.uploadLocks.set(
+      userId,
+      prev.then(() => mine),
     );
-    if (!res.ok) {
-      await this.logStorageError('object upload', res);
-      throw new BadGatewayException({
-        statusCode: 502,
-        code: 'photo-storage-error',
-        message: `رفع الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /** P1-2: every object this user owns across kinds, from the
+   *  storage listing itself (orphans included — that is the point:
+   *  an abandoned upload still occupies the free 1 GB). */
+  async listOwnObjects(
+    userId: string,
+  ): Promise<Array<StorageObjectEntry & { bucket: string }>> {
+    this.requireConfigured();
+    const out: Array<StorageObjectEntry & { bucket: string }> = [];
+    for (const kind of PHOTO_KINDS) {
+      const bucket = isSensitivePhotoKind(kind)
+        ? PRIVATE_PHOTO_BUCKET
+        : PHOTO_BUCKET;
+      const entries: StorageObjectEntry[] = [];
+      await this.walkBucketObjects(bucket, `${kind}/${userId}`, entries);
+      for (const e of entries)
+        out.push({ ...e, bucket, path: e.path.slice(bucket.length + 1) });
+    }
+    return out;
+  }
+
+  async assertStorageQuota(userId: string, incomingBytes: number) {
+    // No DataSource = unit fakes with a scripted storage server;
+    // the real app always injects it. Listing failure fails
+    // closed (502 from walkBucketObjects) rather than waving the
+    // upload through uncounted.
+    if (!this.ds?.getRepository) return;
+    const own = await this.listOwnObjects(userId);
+    const used = own.reduce((a, e) => a + (e.sizeBytes ?? MAX_PHOTO_BYTES), 0);
+    if (
+      own.length >= MAX_USER_PHOTO_OBJECTS ||
+      used + incomingBytes > MAX_USER_PHOTO_BYTES
+    ) {
+      throw new NestHttpException(
+        {
+          statusCode: 429,
+          code: 'photo-quota-exceeded',
+          message:
+            'مساحة صورك المرفوعة وصلت للحد الأقصى — احذف صورًا قديمة مش محتاجها من حسابك وحاول تاني',
+        },
+        429,
+      );
+    }
+  }
+
+  /** Authoritative columns that can reference a stored photo.
+   *  Notification/audit copies are deliberately excluded: they are
+   *  echoes, and counting them would make every once-referenced
+   *  orphan undeletable forever. */
+  private static readonly PHOTO_REFERENCE_COLUMNS: ReadonlyArray<
+    readonly [string, string]
+  > = [
+    ['products', 'imageUrl'],
+    ['vendors', 'imageUrl'],
+    ['ad_campaigns', 'imageUrl'],
+    ['orders', 'receiptPhotoUrl'],
+    ['orders', 'purchaseReceiptPhotoUrl'],
+    ['bookings', 'receiptPhotoUrl'],
+    ['deliveries', 'proofImageUrl'],
+    ['payment_receipts', 'receiptPhotoUrl'],
+    ['subscription_payment_receipts', 'receiptPhotoUrl'],
+    ['verification_documents', 'fileUrl'],
+    ['refund_requests', 'proofImageUrl'],
+    ['platform_costs', 'receiptUrl'],
+    ['ai_product_image_variants', 'publishedUrl'],
+  ];
+
+  /** True when any authoritative record still references `path`.
+   *  Throws (fail closed) when the check cannot run — a photo
+   *  backing a financial/legal record must never be deleted on a
+   *  guess. */
+  async isPhotoReferenced(path: string): Promise<boolean> {
+    const query = (
+      this.ds as {
+        query?: (sql: string, params: unknown[]) => Promise<unknown>;
+      }
+    )?.query;
+    if (!query) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'photo-reference-check-unavailable',
+        message: 'مش قادرين نتحقق من ارتباط الصورة دلوقتي — حاول مرة أخرى',
       });
     }
-    return {
-      // الحساس: رابط كائن في دلو خاص (لا يفتح بلا مفتاح الخادم) —
-      // العرض برابط موقّع قصير العمر عند القراءة. العام زي ما هو.
-      url: sensitive
-        ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
-        : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
-      path,
-      bucket,
-      private: sensitive,
-    };
+    const like = `%${path.replace(/[%_\\]/g, '\\$&')}%`;
+    const exists = UploadsService.PHOTO_REFERENCE_COLUMNS.map(
+      ([t, c]) =>
+        `EXISTS (SELECT 1 FROM "${t}" WHERE "${c}" LIKE $1 ESCAPE '\\')`,
+    ).join(' OR ');
+    const rows = (await query.call(
+      this.ds,
+      `SELECT (${exists}) AS referenced`,
+      [like],
+    )) as Array<{ referenced?: unknown }>;
+    return rows?.[0]?.referenced === true;
+  }
+
+  /** P1-2: self-delete of one's OWN upload (e.g. an ID photo sent
+   *  by mistake) — only while no authoritative record references
+   *  it. A referenced receipt/document is evidence and stays. */
+  async deleteOwnPhoto(userId: string, urlOrPath: unknown) {
+    const raw = typeof urlOrPath === 'string' ? urlOrPath.trim() : '';
+    const path =
+      extractStoragePath(raw, [userId]) ??
+      (CANONICAL_STORAGE_PATH_RE.test(raw) && raw.split('/')[1] === userId
+        ? raw
+        : null);
+    if (!path) {
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-bad-path',
+        message: 'الصورة دي مش من رفعك أو رابطها غير صحيح',
+      });
+    }
+    if (await this.isPhotoReferenced(path)) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'photo-referenced',
+        message:
+          'الصورة دي مرتبطة بسجل في التطبيق (إيصال/مستند/منتج) ومينفعش تتحذف من هنا',
+      });
+    }
+    return this.removeObject(path);
+  }
+
+  /** P1-2 orphan sweep for one user: objects older than the grace
+   *  window (default 24 h — a just-uploaded photo whose form is
+   *  still open is never touched) that no record references are
+   *  deleted, bounded per run. Unknown age = kept. */
+  async sweepOwnOrphans(
+    userId: string,
+    minAgeMs: number = 24 * 60 * 60 * 1000,
+  ): Promise<{ scanned: number; deleted: number; kept: number }> {
+    const own = await this.listOwnObjects(userId);
+    const cutoff = Date.now() - minAgeMs;
+    let deleted = 0;
+    let kept = 0;
+    let checked = 0;
+    for (const e of own) {
+      const t = e.lastModified ? Date.parse(e.lastModified) : NaN;
+      if (!Number.isFinite(t) || t > cutoff || checked >= 100) {
+        kept++;
+        continue;
+      }
+      checked++;
+      if (await this.isPhotoReferenced(e.path)) {
+        kept++;
+        continue;
+      }
+      await this.removeObject(e.path);
+      deleted++;
+    }
+    return { scanned: own.length, deleted, kept };
   }
 
   /** R64 Path A (D19) — حذف كائن واحد من الدلو. مسار غير صالح
@@ -1721,7 +1865,13 @@ export class UploadsController {
   // bounded like the import endpoint.
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: MAX_PHOTO_BYTES, files: 1, fields: 5, parts: 6 },
+      limits: {
+        fileSize: MAX_PHOTO_BYTES,
+        files: 1,
+        fields: 5,
+        parts: 6,
+        fieldSize: 1024,
+      },
     }),
   )
   @Post('photo')
@@ -1741,6 +1891,23 @@ export class UploadsController {
       rateAlreadyCounted: true,
       actor: user,
     });
+  }
+
+  /** حذف صورة من رفع المستخدم نفسه غير مرتبطة بسجل (P1-2). */
+  @UseGuards(JwtAuthGuard)
+  @Delete('photo')
+  deleteOwnPhoto(
+    @CurrentUser() user: AuthedUser,
+    @Body() body: { url?: unknown; path?: unknown },
+  ) {
+    return this.uploads.deleteOwnPhoto(user.id, body?.url ?? body?.path);
+  }
+
+  /** كنس يتامى المستخدم نفسه الأقدم من ٢٤ ساعة (P1-2). */
+  @UseGuards(JwtAuthGuard)
+  @Post('photo/sweep-orphans')
+  sweepOwnOrphans(@CurrentUser() user: AuthedUser) {
+    return this.uploads.sweepOwnOrphans(user.id);
   }
 
   /** بروكسي الصور الحساسة: رابط موقّع قصير العمر (HMAC + انتهاء)

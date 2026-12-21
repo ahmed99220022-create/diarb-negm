@@ -86,6 +86,22 @@ function mustRow<T>(row: T | undefined): T {
 }
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
@@ -660,7 +676,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       {
         method: 'instapay',
         amount: 10,
-        receiptPhotoUrl: photoA,
+        receiptPhotoUrl: receiptRef(
+          a.ownerToken,
+          'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+        ),
       },
     );
     expect([200, 201]).toContain(first.status);
@@ -674,7 +693,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       {
         method: 'instapay',
         amount: 10,
-        receiptPhotoUrl: photoA,
+        receiptPhotoUrl: receiptRef(
+          b.ownerToken,
+          'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+        ),
       },
     );
     expect(dup.status).toBe(409);
@@ -687,7 +709,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       {
         method: 'instapay',
         amount: 10,
-        receiptPhotoUrl: photoB,
+        receiptPhotoUrl: receiptRef(
+          c.ownerToken,
+          'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg',
+        ),
       },
     );
     expect([200, 201]).toContain(third.status);

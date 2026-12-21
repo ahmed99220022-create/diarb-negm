@@ -15,6 +15,63 @@ import {
   AiImagePromptInput,
   disabledAiImageProvider,
 } from './ai-product-image';
+import { sniffImageType, sanitizeImageBytes } from './image-sanitize';
+
+/** P2-4: provider response caps. A compromised/misconfigured
+ *  provider must not flood memory or the DB: image bytes capped
+ *  like an upload (5 MB), JSON (base64) capped proportionally,
+ *  and magic bytes + dimensions + metadata stripping are checked
+ *  on receipt, not deferred to approval. */
+export const AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const AI_IMAGE_MAX_JSON_BYTES = 8 * 1024 * 1024;
+
+type CappedResponse = {
+  headers: { get(name: string): string | null };
+  body?: {
+    getReader?: () => {
+      read: () => Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel: () => Promise<void>;
+      releaseLock?: () => void;
+    };
+  } | null;
+  arrayBuffer(): Promise<ArrayBuffer>;
+};
+async function readCapped(
+  res: CappedResponse,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  const len = Number(res.headers.get('content-length') ?? '');
+  if (Number.isFinite(len) && len > maxBytes) return null;
+  const reader = res.body?.getReader?.();
+  if (reader) {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value?.length ?? 0;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        if (value) chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    return Buffer.concat(chunks);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  return buf.length > maxBytes ? null : buf;
+}
+function validatedImageDataUrl(bytes: Buffer): string {
+  const mime = sniffImageType(bytes);
+  const clean = mime ? sanitizeImageBytes(bytes) : null;
+  if (!mime || !clean || !clean.length)
+    throw new Error('cloudflare-ai-bad-image');
+  return `data:${mime};base64,${clean.toString('base64')}`;
+}
 
 export const AI_IMAGE_LABEL_AR =
   'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر';
@@ -54,6 +111,7 @@ export type AiFetch = (
   headers: { get(name: string): string | null };
   json(): Promise<unknown>;
   arrayBuffer(): Promise<ArrayBuffer>;
+  body?: CappedResponse['body'];
 }>;
 
 export class AiImageQuotaError extends Error {}
@@ -87,20 +145,32 @@ export function createCloudflareAiImageProvider(
       if (!res.ok) throw new Error(`cloudflare-ai-${res.status}`);
       const type = res.headers.get('content-type') ?? '';
       if (type.startsWith('image/')) {
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (!bytes.length) throw new Error('cloudflare-ai-empty');
-        return {
-          imageUrl: `data:${type.split(';')[0]};base64,${bytes.toString('base64')}`,
-        };
+        const bytes = await readCapped(res, AI_IMAGE_MAX_BYTES);
+        if (!bytes || !bytes.length) throw new Error('cloudflare-ai-empty');
+        return { imageUrl: validatedImageDataUrl(bytes) };
       }
-      const body = (await res.json()) as { result?: { image?: string } };
+      const raw = await readCapped(res, AI_IMAGE_MAX_JSON_BYTES);
+      if (!raw) throw new Error('cloudflare-ai-too-large');
+      let body: { result?: { image?: string } };
+      try {
+        body = JSON.parse(raw.toString('utf8')) as typeof body;
+      } catch {
+        // Test fakes may only implement json(); real fetch always
+        // carries a stream/arrayBuffer body read above.
+        body = (await res.json()) as typeof body;
+      }
       const image = body?.result?.image;
-      if (!image) throw new Error('cloudflare-ai-empty');
-      return {
-        imageUrl: image.startsWith('data:')
-          ? image
-          : `data:image/jpeg;base64,${image}`,
-      };
+      if (!image || typeof image !== 'string')
+        throw new Error('cloudflare-ai-empty');
+      const b64 = image.startsWith('data:')
+        ? (image.split(',', 2)[1] ?? '')
+        : image;
+      if (b64.length > Math.ceil((AI_IMAGE_MAX_BYTES * 4) / 3) + 4)
+        throw new Error('cloudflare-ai-too-large');
+      const bytes = Buffer.from(b64, 'base64');
+      if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
+        throw new Error('cloudflare-ai-empty');
+      return { imageUrl: validatedImageDataUrl(bytes) };
     },
   };
 }

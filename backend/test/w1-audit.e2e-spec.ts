@@ -111,6 +111,23 @@ function mustRow<T>(row: T | undefined): T {
 // re-pick, courier approval, affiliation, location, fixed fees,
 // multi-vendor near/far, proof of delivery), my-orders, refund wording.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
+
 // Sibling waves run their own jest suites on this box — a 5 s default is
 // too tight for the long delivery/refund tests under load.
 jest.setTimeout(30000);
@@ -681,7 +698,7 @@ describe('W1 1.12/1.17/1.18 refunds + wallet', () => {
     expect(mine).toBeTruthy();
     // cash proof BEFORE approval must fail
     const early = await req('POST', `/refunds/${mine.id}/cash-proof`, vToken, {
-      proofImageUrl: 'https://example.test/proof.jpg',
+      proofImageUrl: receiptRef(vToken),
       proofNote: 'paid cash',
     });
     expect(early.status).toBe(400);
@@ -689,12 +706,14 @@ describe('W1 1.12/1.17/1.18 refunds + wallet', () => {
     const w1 = await get('/wallet/mine', c.token);
     expect(Number(w1.body.totalBalance)).toBe(120);
     const proof = await req('POST', `/refunds/${mine.id}/cash-proof`, vToken, {
-      proofImageUrl: 'https://example.test/proof.jpg',
+      proofImageUrl: receiptRef(vToken),
       proofNote: 'paid cash to customer',
     });
     expect([200, 201]).toContain(proof.status);
     expect(proof.body.status).toBe('cash_pending_admin');
-    expect(proof.body.proofImageUrl).toBe('https://example.test/proof.jpg');
+    expect(String(proof.body.proofImageUrl)).toContain(
+      '/uploads/private/receipt/',
+    );
     // wallet still shows the balance until the admin approves the cash proof
     const w2 = await get('/wallet/mine', c.token);
     expect(Number(w2.body.totalBalance)).toBe(120);
@@ -1031,12 +1050,14 @@ describe('W1 1.19-1.22 delivery', () => {
       'PATCH',
       `/deliveries/${d.id}/status`,
       courier.token,
-      { status: 'delivered', proofImageUrl: 'https://example.test/pod.jpg' },
+      { status: 'delivered', proofImageUrl: receiptRef(courier.token) },
     );
     expect(fin.status).toBe(200);
     // ضغطة «تم التسليم» تطلب كود العميل فقط — لا تُتم التسليم.
     expect(fin.body.handoverPending).toBe(true);
-    expect(fin.body.proofImageUrl).toBe('https://example.test/pod.jpg');
+    expect(String(fin.body.proofImageUrl)).toContain(
+      '/uploads/private/receipt/',
+    );
     const track0 = await get('/deliveries/my-orders', c.token);
     const t0 = mustRow(
       asRows(asRows(track0.body)).find((x) => x.orderId === order.id),

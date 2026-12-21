@@ -210,7 +210,11 @@ describe('H1 private-photo signer oracle', () => {
         'https://ref.supabase.co/storage/v1/object/public/photos/vendor/u1/a.jpg',
       ),
     ).toBe(true);
-    expect(isSafePublicImageUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(
+      isSafePublicImageUrl(
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      ),
+    ).toBe(true);
     // Planting via a user-writable sensitive field (receipt/proof/
     // document) is refused at write time unless it's your own upload.
     expect(isOwnSensitivePhotoUrl(STORED_RX, 'attacker')).toBe(false);

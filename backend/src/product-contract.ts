@@ -18,6 +18,7 @@
 // وحدة نقية بلا Nest/DB حتى تغطيها اختبارات وحدة مباشرة.
 
 import { round2 } from './money';
+import { isSafeImageDataUrl } from './image-sanitize';
 
 export interface ProductContractInput {
   nameAr?: unknown;
@@ -90,8 +91,11 @@ export function isSafePublicImageUrl(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   const s = v.trim();
   if (!s) return true;
-  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) {
-    return s.length <= 2_000_000;
+  if (s.startsWith('data:')) {
+    // P2-2/P2-3: magic bytes + dimension caps + no EXIF/polyglot
+    // tail, same as every other image path (was regex+length only,
+    // so a tiny PNG declaring gigantic dimensions reached browsers).
+    return s.length <= 2_000_000 && isSafeImageDataUrl(s);
   }
   return isSafeProductImageUrl(s);
 }

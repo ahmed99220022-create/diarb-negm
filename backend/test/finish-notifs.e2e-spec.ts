@@ -71,6 +71,22 @@ jest.setTimeout(120000);
 // Run: API_BASE=http://localhost:<port> OWNER_PASSWORD=... SEED_DEFAULT_PASSWORD=...
 //   npx jest --config ./test/jest-e2e.json test/finish-notifs.e2e-spec.ts
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
 
 async function req(
   method: string,
@@ -524,13 +540,7 @@ describe('Finish-line — notifications audit', () => {
     const hold = await req('POST', `/refunds/${reqId}/cash-hold`, vTok);
     expect([200, 201]).toContain(hold.status);
     const proof = await req('POST', `/refunds/${reqId}/cash-proof`, vTok, {
-      proofImageUrl: `https://example.supabase.co/storage/v1/object/public/photos/receipt/${
-        (
-          JSON.parse(
-            Buffer.from(vTok.split('.')[1], 'base64url').toString(),
-          ) as { sub: string }
-        ).sub
-      }/nf-cash.jpg`,
+      proofImageUrl: receiptRef(vTok),
     });
     expect([200, 201]).toContain(proof.status);
     const settle = await req('POST', `/refunds/${reqId}/approve-cash`, admin);

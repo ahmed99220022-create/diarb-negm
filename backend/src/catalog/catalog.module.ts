@@ -5252,7 +5252,24 @@ export class CatalogService {
     });
     if (!prompt)
       throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
-    if (quotaRemaining <= 0) {
+    // P2-4: reserve the quota slot atomically BEFORE calling the
+    // provider. Counting rows, waiting up to 60 s, then inserting
+    // let N parallel requests all see the same remaining quota
+    // and all spend the shared free provider allowance. The
+    // reservation is a row (state 'rejected' + empty imageData =
+    // never presentable/approvable) inserted under a per-vendor
+    // advisory lock; success flips it to 'preview', failure
+    // removes it so a provider outage does not eat the day quota.
+    const reserved = await this.reserveAiImageQuota({
+      vendorId,
+      productId,
+      requestedBy: userId,
+      provider: provider.name,
+      prompt,
+      dayKey,
+      limit: config.dailyLimitPerActivity,
+    });
+    if (!reserved) {
       return {
         ...base,
         state: 'quota_exhausted',
@@ -5267,23 +5284,118 @@ export class CatalogService {
         AbortSignal.timeout(60_000),
       ));
     } catch (e) {
+      await this.releaseAiImageReservation(reserved);
       const state =
         e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
-      return { ...base, state, messageAr: AI_IMAGE_STATE_AR[state] };
+      return {
+        ...base,
+        state,
+        quotaRemaining: reserved.quotaRemaining + 1,
+        messageAr: AI_IMAGE_STATE_AR[state],
+      };
     }
-    const row = await this.aiImageRepo().save(
-      this.aiImageRepo().create({
-        vendorId,
-        productId,
-        requestedBy: userId,
-        state: 'preview',
-        provider: provider.name,
-        prompt,
-        imageData: imageUrl,
-        dayKey,
-      }),
+    reserved.row.state = 'preview';
+    reserved.row.imageData = imageUrl;
+    const row = await this.aiImageRepo().save(reserved.row);
+    return this.aiImagePresent(row, reserved.quotaRemaining);
+  }
+  private aiQuotaLocks = new Map<string, Promise<void>>();
+  private async reserveAiImageQuota(args: {
+    vendorId: string;
+    productId: string | null;
+    requestedBy: string;
+    provider: string;
+    prompt: string;
+    dayKey: string;
+    limit: number;
+  }): Promise<{
+    row: AiProductImageVariant;
+    quotaRemaining: number;
+  } | null> {
+    const makeRow = (repo: {
+      create: (x: Record<string, unknown>) => AiProductImageVariant;
+    }) =>
+      repo.create({
+        vendorId: args.vendorId,
+        productId: args.productId,
+        requestedBy: args.requestedBy,
+        state: 'rejected',
+        provider: args.provider,
+        prompt: args.prompt,
+        imageData: '',
+        dayKey: args.dayKey,
+      });
+    const ds = this.ds as unknown as {
+      transaction?: (
+        fn: (manager: {
+          query: (sql: string, params: unknown[]) => Promise<unknown>;
+          getRepository: (
+            e: typeof AiProductImageVariant,
+          ) => ReturnType<CatalogService['aiImageRepo']>;
+        }) => Promise<unknown>,
+      ) => Promise<unknown>;
+    };
+    if (typeof ds.transaction === 'function') {
+      let result: {
+        row: AiProductImageVariant;
+        quotaRemaining: number;
+      } | null = null;
+      await ds.transaction(async (manager) => {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`ai-image-quota:${args.vendorId}:${args.dayKey}`],
+        );
+        const repo = manager.getRepository(AiProductImageVariant);
+        const used = await repo.count({
+          where: { vendorId: args.vendorId, dayKey: args.dayKey },
+        });
+        if (used >= args.limit) return;
+        const row = await repo.save(makeRow(repo));
+        result = {
+          row,
+          quotaRemaining: Math.max(0, args.limit - used - 1),
+        };
+      });
+      return result;
+    }
+    // No transaction API (unit fakes): per-vendor in-process lock
+    // around count+insert gives the same atomicity locally.
+    this.aiQuotaLocks ??= new Map();
+    const key = `${args.vendorId}:${args.dayKey}`;
+    const prev = this.aiQuotaLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    this.aiQuotaLocks.set(
+      key,
+      prev.then(() => mine),
     );
-    return this.aiImagePresent(row, quotaRemaining - 1);
+    await prev;
+    try {
+      const repo = this.aiImageRepo();
+      const used = await repo.count({
+        where: { vendorId: args.vendorId, dayKey: args.dayKey },
+      });
+      if (used >= args.limit) return null;
+      const row = await repo.save(makeRow(repo));
+      return { row, quotaRemaining: Math.max(0, args.limit - used - 1) };
+    } finally {
+      release();
+    }
+  }
+  private async releaseAiImageReservation(reserved: {
+    row: AiProductImageVariant;
+  }): Promise<void> {
+    try {
+      const repo = this.aiImageRepo() as unknown as {
+        remove?: (row: AiProductImageVariant) => Promise<unknown>;
+        delete?: (id: string) => Promise<unknown>;
+      };
+      if (repo.remove) await repo.remove(reserved.row);
+      else if (repo.delete) await repo.delete(reserved.row.id);
+    } catch {
+      /* reservation row stays counting quota — bounded, never a
+         presentable preview */
+    }
   }
   private async aiImageVariantForDecision(
     vendorId: string,
@@ -5349,8 +5461,11 @@ export class CatalogService {
     if (row.productId) {
       const p = await this.products.findOne({ where: { id: row.productId } });
       if (p && p.vendorId === vendorId) {
+        const oldImageUrl = p.imageUrl;
         p.imageUrl = up.url;
         await this.products.save(p);
+        if (oldImageUrl && oldImageUrl !== up.url)
+          await this.cleanupProductPhoto(oldImageUrl, [userId]);
       }
     }
     const dayKey = cairoDayStr(new Date())!;
@@ -6137,6 +6252,7 @@ export class CatalogService {
     }
     const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
+    const oldImageUrl = p.imageUrl;
     const { sizes, ...rest } = dto as Partial<ProductDto> & {
       sizes?: string[] | string | null;
     };
@@ -6194,6 +6310,10 @@ export class CatalogService {
     // the stored sizes; omitting the key leaves them untouched.
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
     const saved = await this.products.save(p);
+    // P1-2: replaced photo object is deleted (refcount-checked)
+    // instead of orphaned forever.
+    if (oldImageUrl && oldImageUrl !== saved.imageUrl)
+      await this.cleanupProductPhoto(oldImageUrl, [v.ownerId, ownerId]);
     // F32 DISCOVERY — restock / sell-out hook: a 0 → >0 transition
     // notifies the product's «notify me» watchers (once per stockout
     // event); a >0 → 0 transition arms the next event. Best-effort:
@@ -6204,6 +6324,25 @@ export class CatalogService {
       /* best effort — the stock write already succeeded */
     }
     return saved;
+  }
+  /** P1-2/P2-7: delete a replaced/removed product photo object
+   *  only when NO authoritative record still references it — a
+   *  copied product shares the same imageUrl, and deleting one
+   *  copy used to break the other's image. Reference-check
+   *  failure keeps the object (orphan sweep can reclaim it later);
+   *  breaking a live image is the worse failure. */
+  private async cleanupProductPhoto(
+    imageUrl: string | null | undefined,
+    ownerIds: readonly (string | null | undefined)[],
+  ): Promise<void> {
+    const path = extractStoragePath(imageUrl, ownerIds);
+    if (!path) return;
+    try {
+      if (await this.uploads.isPhotoReferenced(path)) return;
+      await this.uploads.removeObject(path);
+    } catch {
+      /* best effort — keep the object rather than break a record */
+    }
   }
   async deleteProduct(id: string, ownerId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -6233,19 +6372,9 @@ export class CatalogService {
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
     await this.products.remove(p);
-    // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
-    // (best-effort: فشل التخزين لا يمنع حذف الصف).
-    const productPhotoPath = extractStoragePath(p.imageUrl, [
-      v.ownerId,
-      ownerId,
-    ]);
-    if (productPhotoPath) {
-      try {
-        await this.uploads.removeObject(productPhotoPath);
-      } catch {
-        /* best effort — لا يمنع الحذف */
-      }
-    }
+    // R64 Path A (D19) + P2-7 — صورة المنتج تُحذف معه فقط لو مفيش
+    // سجل تاني بيستخدمها (نسخة منتج بتشارك نفس الرابط).
+    await this.cleanupProductPhoto(p.imageUrl, [v.ownerId, ownerId]);
     // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
     // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من
     // الـ JWT. التفاصيل: أسماء فقط.
@@ -6923,6 +7052,9 @@ export class ProductImportMulterFilter implements ExceptionFilter {
     const rawMessage = exception instanceof Error ? exception.message : '';
     if (
       code === 'LIMIT_FILE_SIZE' ||
+      code === 'LIMIT_FIELD_VALUE' ||
+      code === 'LIMIT_FIELD_COUNT' ||
+      code === 'LIMIT_PART_COUNT' ||
       status === 413 ||
       rawMessage === 'File too large'
     ) {
@@ -7337,6 +7469,10 @@ export class VendorsController {
         files: 1,
         fields: 5,
         parts: 6,
+        // P2-7: mapping/onlyRows JSON fields are a few KB at most;
+        // busboy's 1 MB default field cap buffered giant text
+        // fields in memory before any validation.
+        fieldSize: 16384,
       },
     }),
   )
@@ -7375,6 +7511,10 @@ export class VendorsController {
         files: 1,
         fields: 5,
         parts: 6,
+        // P2-7: mapping/onlyRows JSON fields are a few KB at most;
+        // busboy's 1 MB default field cap buffered giant text
+        // fields in memory before any validation.
+        fieldSize: 16384,
       },
     }),
   )
@@ -7403,6 +7543,10 @@ export class VendorsController {
         files: 1,
         fields: 5,
         parts: 6,
+        // P2-7: mapping/onlyRows JSON fields are a few KB at most;
+        // busboy's 1 MB default field cap buffered giant text
+        // fields in memory before any validation.
+        fieldSize: 16384,
       },
     }),
   )

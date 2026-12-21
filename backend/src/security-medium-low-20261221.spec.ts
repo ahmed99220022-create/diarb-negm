@@ -7,6 +7,7 @@ import { AuthService, LoginDto, RegisterEmailDto } from './auth/auth.module';
 import { assertPasswordStrength } from './input-limits';
 import { isSafeImageDataUrl, UploadsService } from './uploads/uploads.module';
 import { sniffCvType, validateCvDataUrl } from './jobs/jobs.module';
+import { zipStore } from './catalog/product-excel';
 import { OpsService } from './ops/ops.module';
 import { CommerceService } from './commerce/commerce.module';
 import type { AuthedUser } from './common';
@@ -15,12 +16,16 @@ jest.setTimeout(30000);
 
 const NAME = 'عميل اختبار تفعيل عام';
 const PHONE = '01012345670';
-const JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString(
-  'base64',
-);
-const PNG_B64 = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2,
+// Real minimal images (uploads-extra P2-2: header-only/truncated
+// bytes are now refused by the dimension + container checks).
+const JPEG_B64 = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01,
+  0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00,
+  0x01, 0x00, 0x01, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+  0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x00, 0xff, 0xd9,
 ]).toString('base64');
+const PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 
 describe('password strength (set only)', () => {
   it('rejects short, common, repeated and sequential passwords', () => {
@@ -111,9 +116,9 @@ describe('CV magic bytes', () => {
     expect(
       validateCvDataUrl(url('application/pdf', Buffer.from('%PDF-1.7 body'))),
     ).toContain('data:application/pdf;base64,');
-    const docx = Buffer.concat([
-      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
-      Buffer.from('word/document.xml'),
+    const docx = zipStore([
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'word/document.xml', data: Buffer.from('<w:document/>') },
     ]);
     expect(validateCvDataUrl(url('application/octet-stream', docx))).toContain(
       'wordprocessingml.document',

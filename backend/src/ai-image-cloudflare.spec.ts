@@ -17,7 +17,14 @@ const fakeFetch =
       headers: { get: () => type },
       json: () => Promise.resolve(body),
       arrayBuffer: () =>
-        Promise.resolve(new TextEncoder().encode('imgbytes').buffer),
+        Promise.resolve(
+          new Uint8Array(
+            Buffer.from(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+              'base64',
+            ),
+          ).buffer as ArrayBuffer,
+        ),
     });
 
 const ON = {
@@ -58,14 +65,19 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
     let seen: { url: string; headers: Record<string, string> } | null = null;
     const fetchFn: AiFetch = async (url, init) => {
       seen = { url, headers: init.headers };
-      return fakeFetch(200, { result: { image: 'aGVsbG8=' } })(url, init);
+      return fakeFetch(200, {
+        result: {
+          image:
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+        },
+      })(url, init);
     };
     const p = createCloudflareAiImageProvider(
       { accountId: 'acct-test', apiToken: 'token-test', model: '@cf/x' },
       fetchFn,
     );
     const out = await p.generate('prompt', new AbortController().signal);
-    expect(out.imageUrl).toBe('data:image/jpeg;base64,aGVsbG8=');
+    expect(out.imageUrl).toMatch(/^data:image\/png;base64,/);
     expect(seen!.url).toContain('/accounts/acct-test/ai/run/@cf/x');
     expect(seen!.headers.Authorization).toBe('Bearer token-test');
   });
@@ -103,7 +115,12 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
 
     const on = resolveAiImageProvider(
       ON,
-      fakeFetch(200, { result: { image: 'aGVsbG8=' } }),
+      fakeFetch(200, {
+        result: {
+          image:
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+        },
+      }),
     );
     const r1 = await generatePendingAiImage({
       ...on,

@@ -30,9 +30,9 @@ import {
   redactAuditText,
 } from '../observability';
 import {
-  isOwnSensitivePhotoUrl,
-  SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
-} from '../product-contract';
+  parseOwnReceiptPhotoRef,
+  RECEIPT_PHOTO_NOT_APP_ISSUED_AR,
+} from '../uploads/uploads.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import {
@@ -4142,8 +4142,8 @@ export class FinanceService {
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     assertRealDateStr(dto.date, 'تاريخ التكلفة'); // R4-D464: regex-only DTO let 2026-02-30 500 at the date column
     await this.assertCanManageCosts(user);
-    if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (dto.receiptUrl && !parseOwnReceiptPhotoRef(dto.receiptUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
@@ -4466,8 +4466,8 @@ export class FinanceService {
       });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
-    if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (dto.receiptUrl && !parseOwnReceiptPhotoRef(dto.receiptUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     const actor = await this.users.findOne({ where: { id: user.id } });
     const { row, replayed } = await this.insertCostIdempotent(
@@ -4528,8 +4528,8 @@ export class FinanceService {
     if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
     if (dto.categoryId !== undefined) row.categoryId = dto.categoryId;
     if (dto.receiptUrl !== undefined) {
-      if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
-        throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+      if (dto.receiptUrl && !parseOwnReceiptPhotoRef(dto.receiptUrl, user.id)) {
+        throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
       }
       row.receiptUrl = dto.receiptUrl?.trim() || null;
     }
