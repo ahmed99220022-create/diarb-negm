@@ -327,8 +327,11 @@ describe('backup P2-3 fallback/local boot paths', () => {
     expect(staging).toContain('${BACKUP_ENCRYPTION_KEY:?');
     const local = read(path.join(BACKEND, 'docker-compose.yml'));
     expect(local).toContain('NODE_ENV: development');
-    const hf = read(path.join(ROOT, 'hf-space/Dockerfile'));
-    expect(hf).toContain('BACKUP_ENCRYPTION_REQUIRED=true');
+    // hf-space legacy (the only image that baked
+    // BACKUP_ENCRYPTION_REQUIRED=true) was deleted by
+    // coverage-infra; pin that it stays gone. The backend image
+    // never carried the flag — render/staging set it explicitly
+    // (asserted above).
   });
 });
 

@@ -10,8 +10,7 @@ name: CI heavy suites
 # includes lint (fails on any eslint error) and Python FULL as its own
 # parallel job (test-stack rate-limit ceilings, see that job) — both
 # were missing/opt-in before the 2026-12-21 adversarial audit, so
-# their numbers were not CI numbers. Widening to main
-# pushes is a later coordinator decision.
+# their numbers were not CI numbers.
 # NOTE: GitHub only registers workflow_dispatch from the default branch,
 # so until this file lands on main the working triggers are pushes:
 # full gate = push ci-github-actions carrying the commit under test;
@@ -240,24 +239,17 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           exit-code: '1'
-      # Supply-adv5 P2-3 (capacity-debt): the hf-space image was
-      # digest-pinned but never scanned; MEDIUM + unfixed findings
+      # Supply-adv5 P2-3 (capacity-debt): MEDIUM + unfixed findings
       # and a repo filesystem scan were invisible. Hard gate stays
-      # fixable HIGH/CRITICAL on both images; the rest is reported
-      # (non-blocking) instead of silent. Staging compose images
-      # (postgres/redis/pgbouncer) remain unscanned here — they are
-      # digest-pinned and not built by us; documented limit.
-      - name: Build hf-space image for scan
-        run: docker build -t diarb-negm-hf:ci hf-space
-      - name: Trivy hf-space image scan (HIGH/CRITICAL, fixable only)
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
-        with:
-          image-ref: diarb-negm-hf:ci
-          format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          vuln-type: os,library
-          exit-code: '1'
+      # fixable HIGH/CRITICAL on the backend image; the rest is
+      # reported (non-blocking) instead of silent. The hf-space
+      # image scan from capacity-debt is gone with the hf-space
+      # legacy itself (coverage-infra removed the stale tarball
+      # deployment; union merge kept this build step pointing at a
+      # deleted directory, which would fail this job). Staging
+      # compose images (postgres/redis/pgbouncer) remain unscanned
+      # here — they are digest-pinned and not built by us;
+      # documented limit.
       - name: Trivy MEDIUM + unfixed report (non-blocking)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         continue-on-error: true
