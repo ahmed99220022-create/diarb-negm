@@ -4786,7 +4786,15 @@ export class PeopleService {
   async setCategoryTiers(
     tiers: { category: string; size?: string; amount: number }[],
     admin: AuthedUser,
+    opts?: { confirmEmpty?: boolean },
   ) {
+    // Mutations run4 P2: an empty table silently makes every new
+    // vendor subscription-free; require explicit confirmation.
+    if ((!tiers || tiers.length === 0) && opts?.confirmEmpty !== true) {
+      throw new BadRequestException(
+        'قائمة الشرائح فاضية — ده هيخلي اشتراك كل نشاط جديد مجاني. لو قصدك كده ابعت confirmEmpty: true',
+      );
+    }
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const cats: Category[] = await this.vendors.manager
       .getRepository(Category)
@@ -5270,7 +5278,7 @@ export class PeopleService {
               s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
          FROM subscriptions s
          JOIN vendors v ON v.id::text = s."vendorId"
-         JOIN users u ON u.id::text = v."ownerId"
+         JOIN users u ON u.id::text = v."ownerId"::text
         WHERE s."startsAt" < '2026-12-01'
           AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
           AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
@@ -7513,7 +7521,7 @@ export class PeopleService {
           OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
         (EXISTS (SELECT 1 FROM subscriptions s
                    JOIN vendors v ON v.id::text = s."vendorId"
-                   JOIN users u ON u.id::text = v."ownerId"
+                   JOIN users u ON u.id::text = v."ownerId"::text
                   WHERE s."startsAt" < '2026-12-01'
                     AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
                     AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
@@ -16193,10 +16201,15 @@ export class SubscriptionsController {
   @Patch('tiers')
   updateTiers(
     @Body()
-    b: { tiers?: { category: string; size?: string; amount: number }[] },
+    b: {
+      tiers?: { category: string; size?: string; amount: number }[];
+      confirmEmpty?: boolean;
+    },
     @CurrentUser() u: AuthedUser,
   ) {
-    return this.svc.setCategoryTiers(b?.tiers ?? [], u);
+    return this.svc.setCategoryTiers(b?.tiers ?? [], u, {
+      confirmEmpty: b?.confirmEmpty === true,
+    });
   }
   /** R35 (P1-4/P1-5) — run the daily subscription job on demand
    *  (owner panel button + verifiers): grace expiry, past-due
