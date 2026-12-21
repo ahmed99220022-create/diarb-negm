@@ -245,8 +245,7 @@ export function cardBookingCheckoutPlan(b: {
       : r2(
           Math.max(
             0,
-            Number(b.vendorDepositAmount ?? 0) -
-              Number(b.depositPaid ?? 0),
+            Number(b.vendorDepositAmount ?? 0) - Number(b.depositPaid ?? 0),
           ),
         );
   if (depositRemaining > 0.005 && depositRemaining < remaining - 0.005)
@@ -1886,8 +1885,7 @@ export class CardGatewayService {
         } else {
           if (shortfall > 0.005) {
             o.balanceDue =
-              Math.round((Number(o.balanceDue || 0) + shortfall) * 100) /
-              100;
+              Math.round((Number(o.balanceDue || 0) + shortfall) * 100) / 100;
             if (!o.balanceMethod) o.balanceMethod = 'online';
           }
           o.paymentStatus =

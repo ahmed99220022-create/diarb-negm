@@ -81,9 +81,7 @@ describe('money-adv7 P1-2/P2-7 card order/booking settle re-check', () => {
         walletCreditApplied: 50,
       }),
     ).toBe(250);
-    expect(cardOrderCurrentDue({ stage: 'balance', balanceDue: 40 })).toBe(
-      40,
-    );
+    expect(cardOrderCurrentDue({ stage: 'balance', balanceDue: 40 })).toBe(40);
   });
   it('overpay throws exception; shortfall stays an online balance', () => {
     const src = read('card-gateway/card-gateway.module.ts');
@@ -206,7 +204,11 @@ describe('money-adv7 P1-7 complete vs pending receipt race', () => {
     const src = commerce();
     expect(src).toContain('receiptStatus: b.receiptStatus ?? IsNull()');
     expect(src).toContain('paidAmount: b.paidAmount ?? 0');
-    expect(src).toContain('bkStatusSnapshot');
+    // money-adv8 P1-1 superseded the status-only snapshot with the
+    // full money snapshot (status+receiptStatus+paidAmount+paymentStatus).
+    expect(src).toContain('bkMoneySnapshot');
+    expect(src).toContain('paidAmount: bkMoneySnapshot.paidAmount');
+    expect(src).toContain('paymentStatus: bkMoneySnapshot.paymentStatus');
     expect(src).toContain('savedBkReceipt');
   });
 });
@@ -258,9 +260,9 @@ describe('money-adv7 P2-6 wallet reversal per-spend link', () => {
     ).toEqual(['s2']);
     // legacy unlinked reversal retires earliest same-request spend
     expect(
-      planWalletSpendReversals(spends, [{ refundRequestId: 'r1', amount: 50 }]).map(
-        (x) => x.id,
-      ),
+      planWalletSpendReversals(spends, [
+        { refundRequestId: 'r1', amount: 50 },
+      ]).map((x) => x.id),
     ).toEqual(['s2']);
     expect(planWalletSpendReversals(spends, [])).toHaveLength(2);
   });

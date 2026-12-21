@@ -248,7 +248,7 @@ export class CouponsService {
    *  now (main.ts); the public list never writes. */
   // بذرة DIARB10 مرة واحدة بس لكل قاعدة (علامة دائمة) — حذفها أو تغيير كودها نهائي وميرجعش لوحده.
   async healCouponsSeed() {
-    if (!seedHealEnabled()) return { seeded:false, reason:'SEED off' };
+    if (!seedHealEnabled()) return { seeded: false, reason: 'SEED off' };
     const marker = await this.config.findOne({
       where: { key: 'coupons_seed_diarb10_v1' },
     });
@@ -764,7 +764,10 @@ export class CouponsService {
       // usage and re-creating the same code minted a fresh cap
       // (new identity, zero count). Deactivate instead.
       if (c.maxUses != null || c.maxUsesPerUser != null) {
-        const q = tx ? tx.query.bind(tx) : this.ds.query.bind(this.ds);
+        const q = (tx ? tx.query.bind(tx) : this.ds.query.bind(this.ds)) as <T>(
+          sql: string,
+          params?: unknown[],
+        ) => Promise<T>;
         const used = await q<Array<{ n: number }>>(
           `SELECT count(*)::int AS n FROM orders
             WHERE "couponId" = $1

@@ -959,7 +959,6 @@ export function byModelBreakdownRows(
   return out;
 }
 
-
 @Injectable()
 export class PeopleService {
   constructor(
@@ -6914,12 +6913,14 @@ export class PeopleService {
         if (field === 'periods') {
           // Coverage-seed O3: period IDENTITY, not just count.
           if (!Array.isArray(d.periods)) return false;
-          const got = [...d.periods].map(String).sort();
+          const got = [...(d.periods as unknown[])].map(String).sort();
           const exp = [...(want as unknown[])].map(String).sort();
           return got.length === exp.length && got.every((x, i) => x === exp[i]);
         }
         if (field === 'resourceId') {
-          return String(row.resourceId ?? '') === String(want ?? '');
+          return (
+            String(row.resourceId ?? '') === String((want ?? '') as string)
+          );
         }
         if (field === 'monthsCount') {
           // Legacy audits (pre Phase4 money2) carry no monthsCount:
@@ -6979,12 +6980,22 @@ export class PeopleService {
     const entries = await this.audit.find({
       where: { action: 'subscription.cash_paid' },
       order: { createdAt: 'ASC' },
-      select: { action: true, resourceId: true, details: true, createdAt: true },
+      select: {
+        action: true,
+        resourceId: true,
+        details: true,
+        createdAt: true,
+      },
     });
     const commEntries = await this.audit.find({
       where: { action: 'commission.cash_paid' },
       order: { createdAt: 'ASC' },
-      select: { action: true, resourceId: true, details: true, createdAt: true },
+      select: {
+        action: true,
+        resourceId: true,
+        details: true,
+        createdAt: true,
+      },
     });
     // Fix round 6, I8 — the per-entry lookups below used to hit the DB
     // twice per audit line (subscription row + its plan). Preload both
@@ -7318,8 +7329,7 @@ export class PeopleService {
       // — a SQL replica diverged before (snapshot rates), so
       // capacity proof remains a load-test item, not a rewrite.
       async () => {
-        if (opts?.commission === false)
-          return [] as WalletLedgerEntry[];
+        if (opts?.commission === false) return [] as WalletLedgerEntry[];
         const r = repo(WalletLedgerEntry, () => this.walletLedger);
         const mgr = (r as { manager?: { query?: unknown } }).manager;
         if (mgr && typeof mgr.query === 'function') {
@@ -7327,9 +7337,7 @@ export class PeopleService {
             mgr.query as (
               q: string,
               params: unknown[],
-            ) => Promise<
-              Array<{ refundRequestId: string; amount: string }>
-            >
+            ) => Promise<Array<{ refundRequestId: string; amount: string }>>
           )(
             `SELECT "refundRequestId", SUM(amount) AS amount
                FROM wallet_ledger
@@ -8573,8 +8581,7 @@ export class PeopleService {
           [...rows, ...this.commissionDebtors(scopedAllRows, rows)],
           scopedAllRows.filter(
             (r) =>
-              r.vendorStatus !== 'pending' &&
-              r.vendorStatus !== 'rejected',
+              r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
           ),
         );
         return {
@@ -8848,8 +8855,7 @@ export class PeopleService {
       byModel: this.byModelBreakdown(
         [...rows, ...commDebtors],
         allRows.filter(
-          (r) =>
-            r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
+          (r) => r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
         ),
       ),
     };
@@ -10473,23 +10479,19 @@ export class PeopleService {
           const key = `vendor-terms:${vendorId}`;
           const rows = await ambient.query<
             Array<{ locked?: boolean | string }>
-          >('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [
-            key,
-          ]);
+          >('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [key]);
           const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
           if (!got) {
-            await ambient.query(
-              'SELECT pg_advisory_xact_lock(hashtext($1))',
-              [key],
-            );
+            await ambient.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              key,
+            ]);
           }
           const afterCommit: Array<() => Promise<void>> = [];
           const result = await fn(
             { mgr: ambient, afterCommit },
             contended || !got,
           );
-          for (const fn2 of afterCommit)
-            await afterMoneyCommit(fn2);
+          for (const fn2 of afterCommit) await afterMoneyCommit(fn2);
           return result;
         }
         const afterCommit: Array<() => Promise<void>> = [];
@@ -16333,16 +16335,31 @@ export class PeopleService {
     // one unbounded load of every vendor + subscription.
     const vendors: Vendor[] = [];
     for (let skip = 0; ; skip += 500) {
-      const page = await this.vendors.find({ order: { createdAt: 'ASC' }, take: 500, skip });
+      const page = await this.vendors.find({
+        order: { createdAt: 'ASC' },
+        take: 500,
+        skip,
+      });
       vendors.push(...page);
       if (page.length < 500) break;
     }
-    const rows: Awaited<ReturnType<typeof this.subscriptionSummariesBatch>> = [];
+    const rows: Awaited<ReturnType<typeof this.subscriptionSummariesBatch>> =
+      [];
     for (let i = 0; i < vendors.length; i += 500)
-      rows.push(...(await this.subscriptionSummariesBatch(vendors.slice(i, i + 500), null, null)));
+      rows.push(
+        ...(await this.subscriptionSummariesBatch(
+          vendors.slice(i, i + 500),
+          null,
+          null,
+        )),
+      );
     const subs: Subscription[] = [];
     for (let skip = 0; ; skip += 500) {
-      const page = await this.subs.find({ order: { createdAt: 'ASC' }, take: 500, skip });
+      const page = await this.subs.find({
+        order: { createdAt: 'ASC' },
+        take: 500,
+        skip,
+      });
       subs.push(...page);
       if (page.length < 500) break;
     }
@@ -17725,10 +17742,7 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard)
   @RequirePermissions('subscriptions.manage')
   @Post('admin/run-commission-reminders')
-  runCommissionReminders(
-    @CurrentUser() u: AuthedUser,
-    @Body() b: DateBodyDto,
-  ) {
+  runCommissionReminders(@CurrentUser() u: AuthedUser, @Body() b: DateBodyDto) {
     // P2-2: سويب بتاريخ مستقبلي يصعّد كشوفًا قبل مهلتها.
     if (b?.date && !isRealDateStr(b.date)) {
       throw new BadRequestException(
@@ -18061,10 +18075,7 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard)
   @RequirePermissions('subscriptions.manage')
   @Post('admin/due-sweep')
-  dueSweep(
-    @CurrentUser() u: AuthedUser,
-    @Body() b: SweepBodyDto,
-  ) {
+  dueSweep(@CurrentUser() u: AuthedUser, @Body() b: SweepBodyDto) {
     return this.svc.runDueSubscriptionSweep({
       vendorId: b?.vendorId,
       force: !!b?.force,

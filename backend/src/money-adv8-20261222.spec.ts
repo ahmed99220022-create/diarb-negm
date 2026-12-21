@@ -25,7 +25,9 @@ describe('money-adv8 P1-1 receipt-submit CAS pins money state', () => {
     expect(src).toContain('const bkMoneySnapshot = {');
     expect(src).toContain('paidAmount: bkMoneySnapshot.paidAmount');
     expect(src).toContain('paymentStatus: bkMoneySnapshot.paymentStatus');
-    expect(src).toContain('bkMoneySnapshot.receiptStatus ?? (IsNull() as never)');
+    expect(src).toContain(
+      'bkMoneySnapshot.receiptStatus ?? (IsNull() as never)',
+    );
     // the old status-only claim is gone
     expect(src).not.toContain('const bkStatusSnapshot');
   });
@@ -126,9 +128,11 @@ describe('money-adv8 P1-2 card deposit underpay reopens deposit stage', () => {
 
 describe('money-adv8 P1-3 migration order guard', () => {
   it('probe reports missing column/index; prod boot fails closed', async () => {
-    const missing = await checkWalletReversalSchema(async () => [
-      { table_exists: true, column_exists: false, index_exists: false },
-    ]);
+    const missing = await checkWalletReversalSchema(() =>
+      Promise.resolve([
+        { table_exists: true, column_exists: false, index_exists: false },
+      ]),
+    );
     expect(missing.ok).toBe(false);
     expect(missing.missing).toHaveLength(2);
     expect(() =>
@@ -137,12 +141,12 @@ describe('money-adv8 P1-3 migration order guard', () => {
       }),
     ).toThrow(/migration chain/);
     // local dev: log-only, no throw
-    expect(() =>
-      assertWalletReversalSchemaForBoot(missing, {}),
-    ).not.toThrow();
-    const ok = await checkWalletReversalSchema(async () => [
-      { table_exists: true, column_exists: true, index_exists: true },
-    ]);
+    expect(() => assertWalletReversalSchemaForBoot(missing, {})).not.toThrow();
+    const ok = await checkWalletReversalSchema(() =>
+      Promise.resolve([
+        { table_exists: true, column_exists: true, index_exists: true },
+      ]),
+    );
     expect(ok.ok).toBe(true);
     expect(() =>
       assertWalletReversalSchemaForBoot(ok, { NODE_ENV: 'production' }),
@@ -283,9 +287,7 @@ describe('money-adv8 P2-4 presenter depositAmount full modes', () => {
   it('online_full/cash_full display 0 (halls keep staging)', () => {
     const src = commerce();
     expect(src).toContain("r?.type !== 'hall'");
-    expect(src).toContain(
-      "(mode === 'online_full' || mode === 'cash_full')",
-    );
+    expect(src).toContain("(mode === 'online_full' || mode === 'cash_full')");
   });
 });
 
@@ -293,7 +295,9 @@ describe('money-adv8 P2-5 coupon checks inside tx', () => {
   it('scope/freeze/reassign read on the tx manager', () => {
     const src = read('coupons/coupons.module.ts');
     expect(src).toContain('assertOwnerOrGrantedForVendor(em ?? this.ds');
-    expect(src).toContain('await this.assertCouponScope(user, c.vendorId, tx);');
+    expect(src).toContain(
+      'await this.assertCouponScope(user, c.vendorId, tx);',
+    );
     expect(src).toContain('await this.assertCouponReassign(user, tx);');
     expect(src).toContain(
       'await this.assertCouponVendorNotFrozen(user, vendorId, tx);',
