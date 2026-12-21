@@ -376,7 +376,12 @@ import {
   salonTotalPrice,
   bookingCompletableAt,
   customerMayReschedule,
+  WAITLIST_HOLD_MINUTES,
+  waitlistHoldActive,
+  intervalsOverlapMin,
+  packageCapLimit,
 } from '../salon-booking';
+import { bilingualPair } from '../content-i18n';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -3984,11 +3989,10 @@ export class CommerceService {
             // member already restored is never overwritten.
             const joinerFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
             if (joinerFee > 0 && Number(d.fee ?? 0) <= 0) {
-              const feeResult: [unknown, number] =
-                await this.deliveries.query(
-                  'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
-                  [d.id, joinerFee],
-                );
+              const feeResult: [unknown, number] = await this.deliveries.query(
+                'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
+                [d.id, joinerFee],
+              );
               const feeAffected = feeResult[1];
               if (feeAffected) d.fee = joinerFee;
             }
@@ -5366,6 +5370,19 @@ export class CommerceService {
         Number(b.walletCreditApplied ?? 0) > 0
       )
         return false;
+      // ADV6: phase-2 fields are content too.
+      if (
+        dto.durationMinutes !== undefined &&
+        Number(b.durationMinutes ?? 0) !== dto.durationMinutes
+      )
+        return false;
+      if (dto.guests !== undefined && Number(b.guests ?? 0) !== dto.guests)
+        return false;
+      const wantNotes =
+        [dto.guestName ? `الضيف: ${dto.guestName}` : null, dto.notes]
+          .filter(Boolean)
+          .join(' — ') || null;
+      if (wantNotes !== null && (b.notes ?? null) !== wantNotes) return false;
       return true;
     };
   }
@@ -5383,7 +5400,20 @@ export class CommerceService {
       if (String(b.date).slice(0, 10) !== dto.date) return false;
       if (b.startTime !== startTime) return false;
       if (b.paymentMethod !== dto.paymentMethod) return false;
-      if ((b.notes ?? '').trim() !== (dto.notes ?? '').trim()) return false;
+      // ADV6: phase-2 fields — chosen chair, session hours, guest
+      // name (stored prefixed into notes) are content too.
+      if ((b.resourceId ?? null) !== (dto.resourceId ?? null)) return false;
+      if (
+        dto.hoursCount !== undefined &&
+        b.resourceType === 'lesson' &&
+        Number(b.hoursCount || 1) !== dto.hoursCount
+      )
+        return false;
+      const wantNotes =
+        [dto.guestName ? `الضيف: ${dto.guestName}` : null, dto.notes]
+          .filter(Boolean)
+          .join(' — ') || '';
+      if ((b.notes ?? '').trim() !== wantNotes.trim()) return false;
       if (
         dto.useWalletCredit === false &&
         Number(b.walletCreditApplied ?? 0) > 0
@@ -6043,7 +6073,8 @@ export class CommerceService {
           // a product WITH sizes requires one of them; a product
           // WITHOUT sizes rejects a stray size instead of storing
           // an ambiguous label on the order line.
-          const itemSizeCheck = typeof it.size === 'string' ? it.size.trim() : '';
+          const itemSizeCheck =
+            typeof it.size === 'string' ? it.size.trim() : '';
           const productSizes = Array.isArray(
             (p as Product & { sizes?: string[] }).sizes,
           )
@@ -6054,7 +6085,7 @@ export class CommerceService {
               `اختار مقاس/حجم «${p.nameAr}» الأول (${productSizes.join('، ')})`,
             );
           }
-          if (itemSizeCheck && !productSizes.includes(itemSize)) {
+          if (itemSizeCheck && !productSizes.includes(itemSizeCheck)) {
             throw new BadRequestException(
               `المقاس ${itemSizeCheck} غير متوفر في «${p.nameAr}»`,
             );
@@ -6104,7 +6135,9 @@ export class CommerceService {
                 ? p.extras.map((x) => ({
                     ...x,
                     nameEn:
-                      (x as { nameEn?: string }).nameEn ?? x.nameAr,
+                      (x as { nameEn?: string }).nameEn?.trim() ||
+                      bilingualPair(x.nameAr, null).en ||
+                      '',
                   }))
                 : undefined,
             );
@@ -8870,12 +8903,14 @@ export class CommerceService {
             it.extras,
             it.extrasTotal,
             Array.isArray(p.extras)
-                ? p.extras.map((x) => ({
-                    ...x,
-                    nameEn:
-                      (x as { nameEn?: string }).nameEn ?? x.nameAr,
-                  }))
-                : undefined,
+              ? p.extras.map((x) => ({
+                  ...x,
+                  nameEn:
+                    (x as { nameEn?: string }).nameEn?.trim() ||
+                    bilingualPair(x.nameAr, null).en ||
+                    '',
+                }))
+              : undefined,
           );
         } catch (e) {
           throw new BadRequestException((e as Error).message);
@@ -19264,13 +19299,7 @@ export class CommerceService {
     // casings) so the caller can confirm the save landed.
     // قسم الخروجات والألعاب (2026-12-09): نوع المكان (subtype) على
     // مورد outings بس — مفتاح معروف أو نص حر؛ غيرها 400.
-    const doctor = validateDoctorSettings(
-      dto,
-      dto.type,
-      null,
-      null,
-      null,
-    );
+    const doctor = validateDoctorSettings(dto, dto.type, null, null, null);
     const outingsSubtype =
       dto.type === 'outings' && dto.subtype !== undefined
         ? validateOutingsSubtype(dto, true)
@@ -20019,6 +20048,71 @@ export class CommerceService {
         status: In(['confirmed', 'awaiting_payment_confirmation']),
       },
     });
+    // ADV6 P2-23/24: salon chair availability mirrors creation —
+    // same-staff bookings occupy THIS chair; unassigned service
+    // bookings + other chairs occupy the POOL (they close this
+    // chair only when the pool is full, never one-for-one).
+    let salonPoolRows: Array<Booking & { startMin: number; endMin: number }> =
+      [];
+    let salonPoolCap: { half: number; hour: number } | null = null;
+    if (r.type === 'salon' || r.assignedUserId) {
+      const salonRes = await this.resources.find({
+        where: { vendorId: r.vendorId, type: 'salon', isActive: true },
+        order: { id: 'ASC' },
+      });
+      const salonIds = new Set(salonRes.map((x) => x.id));
+      const sameStaffIds = r.assignedUserId
+        ? (
+            await this.resources.find({
+              where: {
+                vendorId: r.vendorId,
+                assignedUserId: r.assignedUserId,
+              },
+            })
+          )
+            .map((x) => x.id)
+            .filter((id) => id !== r.id)
+        : [];
+      if (r.type === 'salon' && salonRes.length) {
+        salonPoolCap = {
+          half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+          hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+        };
+      }
+      for (const off of [0, -1]) {
+        const rows = await this.bookings.find({
+          where: {
+            vendorId: r.vendorId,
+            date: shiftDateStr(date, off),
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        });
+        for (const b of rows) {
+          if (b.resourceId === r.id) continue;
+          if (b.resourceId && sameStaffIds.includes(b.resourceId)) {
+            (off === 0 ? booked : bookedPrev).push(b);
+          }
+          if (
+            r.type === 'salon' &&
+            (!b.resourceId || salonIds.has(b.resourceId)) &&
+            !isStaleAwaitingBooking(b)
+          ) {
+            salonPoolRows.push({ ...b, ...bookingInterval(b, off) });
+          }
+        }
+      }
+      // This chair's own live bookings are pool members too.
+      if (r.type === 'salon') {
+        salonPoolRows.push(
+          ...booked
+            .filter((b) => b.resourceId === r.id && !isStaleAwaitingBooking(b))
+            .map((b) => ({ ...b, ...bookingInterval(b, 0) })),
+          ...bookedPrev
+            .filter((b) => b.resourceId === r.id && !isStaleAwaitingBooking(b))
+            .map((b) => ({ ...b, ...bookingInterval(b, -1) })),
+        );
+      }
+    }
     // adv-extra P0-2: one teacher pool — service-lesson bookings
     // (resourceId NULL) occupy the lesson resource's availability too.
     if (r.type === 'lesson') {
@@ -20101,30 +20195,50 @@ export class CommerceService {
     // — ده كان المنع القديم للكل، وبقى للملاعب بس بسعة 1).
     const cap = resourceCapacity(r);
     const liveToday = booked.filter((b) => !isStaleAwaitingBooking(b));
-    const liveBooked = this.withWaitlistHolds(
-      [
-        ...liveToday.map((b) => ({ ...b, ...bookingInterval(b, 0) })),
-        ...bookedPrev
-          .filter((b) => !isStaleAwaitingBooking(b))
-          .map((b) => ({ ...b, ...bookingInterval(b, -1) })),
-      ],
-      await this.waitlistHoldIntervals(
-        r.id,
-        date,
-        r.workingHours?.slotMinutes ?? 60,
+    const generalHolds: Awaited<
+      ReturnType<CommerceService['generalWaitlistHoldIntervals']>
+    > = await this.generalWaitlistHoldIntervals(
+      r.vendorId,
+      date,
+      requester?.id,
+    ).catch(() => []);
+    const liveBooked = [
+      ...this.withWaitlistHolds(
+        [
+          ...liveToday.map((b) => ({ ...b, ...bookingInterval(b, 0) })),
+          ...bookedPrev
+            .filter((b) => !isStaleAwaitingBooking(b))
+            .map((b) => ({ ...b, ...bookingInterval(b, -1) })),
+        ],
+        await this.waitlistHoldIntervals(
+          r.id,
+          date,
+          r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60),
+        ),
       ),
-    );
+      // ADV6 P2-22: a held waitlist seat on THIS chair is occupied.
+      ...generalHolds.filter((h) => h.resourceId === r.id),
+    ];
+    const salonPoolLive =
+      salonPoolCap && r.type === 'salon'
+        ? [...salonPoolRows, ...generalHolds]
+        : null;
+    const salonHourFull = (h: number): boolean =>
+      !capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour) ||
+      (salonPoolLive !== null &&
+        salonPoolCap !== null &&
+        !capacityAllows(
+          salonPoolLive,
+          h * 60,
+          h * 60 + 60,
+          salonPoolCap.half,
+          salonPoolCap.hour,
+        ));
     // خصوصية/بصمة نشاط (P2-5): لا عدد إشغال دقيق بالساعة للزائر —
     // ممتلئة/متاحة بس (bookedStartTimes تحت تحمل نفس المعنى).
     const hourFull: Record<string, boolean> = {};
     for (let h = 0; h < 24; h++) {
-      hourFull[String(h).padStart(2, '0')] = !capacityAllows(
-        liveBooked,
-        h * 60,
-        h * 60 + 60,
-        cap.half,
-        cap.hour,
-      );
+      hourFull[String(h).padStart(2, '0')] = salonHourFull(h);
     }
     return {
       resourceId,
@@ -20135,7 +20249,8 @@ export class CommerceService {
       seats: r.seats ?? null,
       maxBookingHours: r.maxBookingHours ?? null,
       workingHours: r.workingHours ?? null,
-      slotMinutes: r.workingHours?.slotMinutes ?? 60,
+      slotMinutes:
+        r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60),
       pricePerUnit: Number(r.pricePerUnit),
       depositAmount: Number(r.depositAmount),
       dayPricePerUnit: Number(r.pricePerUnit),
@@ -20193,7 +20308,7 @@ export class CommerceService {
             date < todayStr ||
             (date === todayStr && (h + 1) * 60 <= nowMin) ||
             hallPeriodsTaken.has(period) ||
-            !capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour)
+            salonHourFull(h)
           )
             out.push(hhmmOf(h * 60));
         }
@@ -23851,8 +23966,7 @@ export class CommerceService {
           where: { id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!fresh)
-          return { outcome: 'gone' as const, cancelledViewings: [] };
+        if (!fresh) return { outcome: 'gone' as const, cancelledViewings: [] };
         const rows = await tx.find(Booking, { where: { resourceId: id } });
         const liveFuture = rows.some(
           (b) =>
@@ -24178,9 +24292,7 @@ export class CommerceService {
       ? await this.vendors.find({ where: bvIds.map((id) => ({ id })) })
       : [];
     const bvById = new Map(bvs.map((v) => [v.id, v]));
-    const catIds = [
-      ...new Set(bvs.map((v) => v.categoryId).filter(Boolean)),
-    ];
+    const catIds = [...new Set(bvs.map((v) => v.categoryId).filter(Boolean))];
     const slugByCatId = new Map(
       (catIds.length
         ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
@@ -24274,9 +24386,11 @@ export class CommerceService {
           includeCustomerAddress:
             !b.resourceId &&
             !!bVendor?.categoryId &&
-            (await this.categories.findOne({
-              where: { id: bVendor.categoryId },
-            }))?.slug === 'home-services',
+            (
+              await this.categories.findOne({
+                where: { id: bVendor.categoryId },
+              })
+            )?.slug === 'home-services',
         },
       ),
       // Part-B (بند 3): receipt warning flags for the detail dialog.
@@ -24344,7 +24458,11 @@ export class CommerceService {
    *  and cash bookings confirm instantly, so one account must not
    *  squat the whole calendar. 30 live future bookings, of which
    *  at most 10 unpaid awaiting. */
-  private async assertUserBookingCaps(userId: string, tx?: EntityManager) {
+  private async assertUserBookingCaps(
+    userId: string,
+    tx?: EntityManager,
+    packageSessions = 1,
+  ) {
     const today = cairoTodayStr();
     const rows = await (tx ? tx.getRepository(Booking) : this.bookings).find({
       where: {
@@ -24355,17 +24473,19 @@ export class CommerceService {
     const future = rows.filter(
       (b) => String(b.date).slice(0, 10) >= today && !isStaleAwaitingBooking(b),
     );
-    if (future.length >= 30) {
+    const futureLimit = packageCapLimit(30, packageSessions);
+    if (future.length >= futureLimit) {
       throw new BadRequestException(
-        'عندك حجوزات نشطة كتير (30) — كمّل أو ألغِ حجزًا قبل ما تحجز جديد',
+        `عندك حجوزات نشطة كتير (${futureLimit}) — كمّل أو ألغِ حجزًا قبل ما تحجز جديد`,
       );
     }
     const awaiting = future.filter(
       (b) => b.status === 'awaiting_payment_confirmation',
     );
-    if (awaiting.length >= 10) {
+    const awaitingLimit = packageCapLimit(10, packageSessions);
+    if (awaiting.length >= awaitingLimit) {
       throw new BadRequestException(
-        'عندك حجوزات كتير مستنية الدفع (10) — ادفع أو ألغِ واحدًا قبل ما تحجز جديد',
+        `عندك حجوزات كتير مستنية الدفع (${awaitingLimit}) — ادفع أو ألغِ واحدًا قبل ما تحجز جديد`,
       );
     }
   }
@@ -24376,6 +24496,7 @@ export class CommerceService {
     userId: string,
     vendorId: string,
     isCash: boolean,
+    packageSessions = 1,
   ): Promise<void> {
     const today = cairoTodayStr();
     const live = await this.bookings.find({
@@ -24386,12 +24507,15 @@ export class CommerceService {
       },
     });
     const futureLive = live.filter(
-      (b) =>
-        String(b.date).slice(0, 10) >= today && !isStaleAwaitingBooking(b),
+      (b) => String(b.date).slice(0, 10) >= today && !isStaleAwaitingBooking(b),
     );
-    if (futureLive.length >= MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR) {
+    const vendorLimit = packageCapLimit(
+      MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR,
+      packageSessions,
+    );
+    if (futureLive.length >= vendorLimit) {
       throw new BadRequestException(
-        `عندك ${MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR} حجوزات قادمة عند النشاط ده — كمّل أو ألغِ حجزًا قبل ما تحجز تاني`,
+        `عندك ${vendorLimit} حجوزات قادمة عند النشاط ده — كمّل أو ألغِ حجزًا قبل ما تحجز تاني`,
       );
     }
     if (isCash) {
@@ -24544,7 +24668,9 @@ export class CommerceService {
     }
     // نوع مربوط بقسمه حتى على صف قديم متنكّر (P0-3): مورد doctor عند
     // تاجر خدمات لا يحجز بمنطق طبي بعد اليوم.
-    if (!resourceTypeAllowedInCategorySalon(r.type, _bkCat.slug, vendor.carsKind)) {
+    if (
+      !resourceTypeAllowedInCategorySalon(r.type, _bkCat.slug, vendor.carsKind)
+    ) {
       throw new BadRequestException(
         'نوع المورد ده مش متاح في قسم النشاط — تواصل مع النشاط أو الإدارة',
       );
@@ -24663,7 +24789,7 @@ export class CommerceService {
       // للملاعب/الخروجات (مطابقة سعر تحت) وخدمات بلا مورد سعرها
       // المنتج. قاعة/طبيب/تأجير/طاولة/درس: تعريفتهم من المورد/
       // المصفوفة، وإرفاق منتج رخيص كان بيحجز الفترة بسعره.
-      if (!['field', 'outings', 'lesson'].includes(r.type)) {
+      if (!['field', 'outings', 'salon', 'lesson'].includes(r.type)) {
         throw new BadRequestException(
           'حجز المورد ده سعره من تعريفة المورد نفسه — ماينفعش إرفاق منتج بسعر مختلف',
         );
@@ -25004,18 +25130,12 @@ export class CommerceService {
     // day hours, a night product books night hours, and a straddling
     // booking (17:00 2h = 350) cannot ride on any single product.
     // أماكن الألعاب (2026-12-09): نفس فحص مطابقة المنتج — حجز بالساعة.
-    if (product && r.type === 'salon') {
-      const tariff = salonTotalPrice(
-        this.unitPriceFor(r, dto.startTime),
-        durationMins,
-        slotMins,
-      );
-      if (round2(Number(product.price)) !== round2(tariff)) {
-        throw new BadRequestException(
-          'سعر الخدمة المرفقة مش مطابق لتعريفة الصالون لمدة الموعد',
-        );
-      }
-    }
+    // ADV6 P2-20: a salon service product books at ITS OWN price
+    // (same contract as the service-booking door with a chosen
+    // chair) — the old tariff-match made the service's own price
+    // dead whenever it differed from the chair tariff. The product
+    // is the vendor's own available kind='service' row (gated
+    // above), so no price can be stolen by attaching it.
     if (
       product &&
       (r.type === 'field' ||
@@ -25294,9 +25414,12 @@ export class CommerceService {
             tx,
           ),
         );
-        // سعة متقاطعة (P1-1): حجز خدمة بلا مورد عند نفس الصالون،
-        // وحجوزات موارد تانية لنفس الموظف المرتبط، يشغلوا نفس
-        // الكرسي/الحلاق — لا بيع مزدوج من بابين.
+        // سعة متقاطعة (P1-1) + ADV6 P2-24: حجوزات نفس الموظف تشغل
+        // الكرسي نفسه؛ حجز خدمة بلا مورد يشغل مقعدًا من المجمّع
+        // (مجموع الكراسي) لا كل كرسي على حدة — حجز واحد غير مسند
+        // عند صالون كرسيين لا يغلق الكرسيين.
+        let salonPoolShifted: LiveBookingInterval[] = [];
+        let salonPoolCap: { half: number; hour: number } | null = null;
         if (r.type === 'salon' || r.assignedUserId) {
           const sameStaffIds = r.assignedUserId
             ? (
@@ -25310,6 +25433,27 @@ export class CommerceService {
                 .map((x) => x.id)
                 .filter((id) => id !== r.id)
             : [];
+          const salonRes =
+            r.type === 'salon'
+              ? await tx.find(BookableResource, {
+                  where: {
+                    vendorId: r.vendorId,
+                    type: 'salon',
+                    isActive: true,
+                  },
+                  order: { id: 'ASC' },
+                })
+              : [];
+          const salonIds = new Set(salonRes.map((x) => x.id));
+          if (salonRes.length) {
+            salonPoolCap = {
+              half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+              hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+            };
+            salonPoolShifted = liveShifted.filter(
+              (x) => (x as Booking).resourceId === r.id,
+            );
+          }
           for (const off of [-1, 0, 1]) {
             const rows = await tx.find(Booking, {
               where: {
@@ -25320,14 +25464,27 @@ export class CommerceService {
             });
             for (const b of rows) {
               if (b.resourceId === r.id) continue;
-              const occupies =
-                (r.type === 'salon' && !b.resourceId) ||
-                (!!b.resourceId && sameStaffIds.includes(b.resourceId));
-              if (occupies)
+              if (!!b.resourceId && sameStaffIds.includes(b.resourceId))
                 liveShifted.push({ ...b, ...bookingInterval(b, off) });
+              if (
+                r.type === 'salon' &&
+                (!b.resourceId || salonIds.has(b.resourceId))
+              )
+                salonPoolShifted.push({ ...b, ...bookingInterval(b, off) });
             }
           }
         }
+        // ADV6 P2-22: general-waitlist seat holds — chair holds count
+        // on the chair, every hold counts in the pool; the holder's
+        // own booking passes.
+        const generalHolds = await this.generalWaitlistHoldIntervals(
+          r.vendorId,
+          dto.date,
+          user.id,
+          tx,
+        );
+        liveShifted.push(...generalHolds.filter((h) => h.resourceId === r.id));
+        if (salonPoolCap) salonPoolShifted.push(...generalHolds);
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
@@ -25365,7 +25522,21 @@ export class CommerceService {
         } else {
           const cap = resourceCapacity(r);
           if (
-            !capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)
+            !capacityAllows(
+              liveShifted,
+              startMin,
+              endMin,
+              cap.half,
+              cap.hour,
+            ) ||
+            (salonPoolCap !== null &&
+              !capacityAllows(
+                salonPoolShifted,
+                startMin,
+                endMin,
+                salonPoolCap.half,
+                salonPoolCap.hour,
+              ))
           ) {
             throw new ConflictException({
               statusCode: 409,
@@ -25470,8 +25641,7 @@ export class CommerceService {
           date: dto.date,
           startTime: startTime,
           endTime,
-          hoursCount:
-            r.type === 'salon' ? Math.ceil(durationMins / 60) : hours,
+          hoursCount: r.type === 'salon' ? Math.ceil(durationMins / 60) : hours,
           durationMinutes: durationMins,
           notes:
             [
@@ -25695,10 +25865,52 @@ export class CommerceService {
     return cat?.slug === 'education';
   }
 
+  /** ADV6 P1-8: silent package rollback — a session created seconds
+   *  ago in THIS request is unwound directly (claim + wallet-spend
+   *  reversal + linked-request sync in one tx, audit row), never as
+   *  an ordinary customer cancel with notices/refund bands. A session
+   *  that somehow already carries confirmed paid money falls back to
+   *  the full cancel path so no money moves silently. */
+  private async rollbackPackageSession(
+    bookingId: string,
+    user: AuthedUser,
+  ): Promise<void> {
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b || b.userId !== user.id) return;
+    if (bookingConfirmedPaidAmount(b) > 0) {
+      await this.cancelBooking(bookingId, user, 'إلغاء باقة جلسات لم تكتمل');
+      return;
+    }
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Booking, {
+        where: { id: bookingId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !locked ||
+        !['confirmed', 'awaiting_payment_confirmation'].includes(locked.status)
+      )
+        return;
+      locked.status = 'cancelled';
+      await tx.save(locked);
+      await this.reverseBookingWalletSpendTx(tx, locked);
+      await this.syncServiceRequestOnBookingCancel(locked.id, tx);
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          action: 'booking.package_rollback',
+          resourceType: 'booking',
+          resourceId: locked.id,
+          details: { bookingNumber: locked.bookingNumber },
+        }),
+      );
+    });
+  }
+
   async createServiceBooking(
     user: AuthedUser,
     dto: CreateServiceBookingDto,
-    internal?: { sessionIndex?: number },
+    internal?: { sessionIndex?: number; packageSessions?: number },
   ) {
     // Course package: N weekly sessions in one request. Each session
     // is its own booking (own payment/refund bands); if a later
@@ -25711,6 +25923,67 @@ export class CommerceService {
       const interval = dto.sessionIntervalDays ?? 7;
       if (!Number.isInteger(interval) || interval < 1 || interval > 30) {
         throw new BadRequestException('الفاصل بين الجلسات من يوم لـ30 يوم');
+      }
+      // ADV6 P1-8 preflight — every predictable package failure is
+      // refused BEFORE the first session exists (the old flow died
+      // at session 11 on the per-vendor cap / past the 90-day
+      // horizon, then cancelled the first 10 as ordinary customer
+      // cancels with notices + refund bands).
+      if (!isRealDateStr(dto.date)) {
+        throw new BadRequestException(
+          'تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+        );
+      }
+      const lastSessionDate = shiftDateStr(dto.date, (sessions - 1) * interval);
+      if (
+        bookingBeyondHorizon(
+          lastSessionDate,
+          cairoTodayStr(),
+          SALON_BOOKING_HORIZON_DAYS,
+        )
+      ) {
+        throw new BadRequestException(
+          `آخر جلسة في الباقة (${lastSessionDate}) بعد أفق الحجز (${SALON_BOOKING_HORIZON_DAYS} يوم) — قلّل عدد الجلسات أو الفاصل بينها`,
+        );
+      }
+      {
+        const today = cairoTodayStr();
+        const liveRows = await this.bookings.find({
+          where: {
+            userId: user.id,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        });
+        const future = liveRows.filter(
+          (b) =>
+            String(b.date).slice(0, 10) >= today && !isStaleAwaitingBooking(b),
+        );
+        const atVendor = future.filter((b) => b.vendorId === dto.vendorId);
+        const vendorLimit = packageCapLimit(
+          MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR,
+          sessions,
+        );
+        if (atVendor.length + sessions > vendorLimit) {
+          throw new BadRequestException(
+            `عندك ${atVendor.length} حجوزات قادمة عند النشاط ده — باقة ${sessions} جلسة تتجاوز الحد (${vendorLimit})، كمّل أو ألغِ حجزًا الأول`,
+          );
+        }
+        if (future.length + sessions > packageCapLimit(30, sessions)) {
+          throw new BadRequestException(
+            'عندك حجوزات نشطة كتير — كمّل أو ألغِ حجزًا قبل ما تحجز باقة جلسات',
+          );
+        }
+        const awaiting = future.filter(
+          (b) => b.status === 'awaiting_payment_confirmation',
+        );
+        if (
+          dto.paymentMethod !== 'cash_on_delivery' &&
+          awaiting.length + sessions > packageCapLimit(10, sessions)
+        ) {
+          throw new BadRequestException(
+            'عندك حجوزات كتير مستنية الدفع — ادفع أو ألغِ واحدًا قبل ما تحجز باقة جلسات',
+          );
+        }
       }
       const createdSessions: Array<Record<string, unknown>> = [];
       try {
@@ -25726,18 +25999,16 @@ export class CommerceService {
                 ? `${dto.idempotencyKey.slice(0, 120)}:s${i}`
                 : undefined,
             },
-            { sessionIndex: i },
+            { sessionIndex: i, packageSessions: sessions },
           );
           createdSessions.push(one);
         }
       } catch (e) {
         for (const one of createdSessions) {
           if (typeof one.id === 'string') {
-            await this.cancelBooking(
-              one.id,
-              user,
-              'إلغاء باقة جلسات لم تكتمل',
-            ).catch(() => undefined);
+            await this.rollbackPackageSession(one.id, user).catch(
+              () => undefined,
+            );
           }
         }
         throw e;
@@ -25871,7 +26142,11 @@ export class CommerceService {
         );
       }
     }
-    await this.assertUserBookingCaps(user.id);
+    await this.assertUserBookingCaps(
+      user.id,
+      undefined,
+      internal?.packageSessions ?? 1,
+    );
     // خدمات إضافية في نفس الموعد (قص+صبغة) + كرسي/حلاق بعينه.
     const extraProducts: Product[] = [];
     for (const pid of [...new Set(dto.productIds ?? [])]) {
@@ -26073,7 +26348,11 @@ export class CommerceService {
     );
     if (svcPastErr) throw new BadRequestException(svcPastErr);
     if (
-      bookingBeyondHorizon(dto.date, cairoTodayStr(), SALON_BOOKING_HORIZON_DAYS)
+      bookingBeyondHorizon(
+        dto.date,
+        cairoTodayStr(),
+        SALON_BOOKING_HORIZON_DAYS,
+      )
     ) {
       throw new BadRequestException(
         `حجز الخدمة متاح لحد ${SALON_BOOKING_HORIZON_DAYS} يوم قدام بس`,
@@ -26083,6 +26362,7 @@ export class CommerceService {
       user.id,
       vendor.id,
       dto.paymentMethod === 'cash_on_delivery',
+      internal?.packageSessions ?? 1,
     );
     const svcHorizonErr = bookingHorizonError(dto.date, cairoTodayStr());
     if (svcHorizonErr) throw new BadRequestException(svcHorizonErr);
@@ -26093,7 +26373,7 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (svcLeadErr) throw new BadRequestException(svcLeadErr);
-    if (!internal?.sessionIndex) {
+    if (!internal?.packageSessions) {
       const myAwaiting = await this.bookings.find({
         where: { userId: user.id, status: 'awaiting_payment_confirmation' },
       });
@@ -26164,6 +26444,20 @@ export class CommerceService {
     // مدة حقيقية (beauty P1-2 + education): الدرس بمدة جلسته
     // (svcHours)، وغيره بمجموع مدد الخدمات (قص 30/باقة 180) —
     // العميل لا يصغّرها. الافتراضي 60 للخدمات القديمة.
+    // ADV6 P2-25: a stored non-multiple-of-15 duration (legacy row
+    // predating the write gate) is refused loudly — never silently
+    // booked as 60 minutes.
+    for (const pr of [product, ...extraProducts]) {
+      if (
+        pr.serviceDurationMinutes !== null &&
+        pr.serviceDurationMinutes !== undefined &&
+        coerceServiceDurationMinutes(pr.serviceDurationMinutes, 60) === null
+      ) {
+        throw new BadRequestException(
+          `مدة خدمة «${pr.nameAr}» مش مضبوطة عند النشاط (لازم 15–480 دقيقة بخطوات 15) — تواصل مع النشاط يصلّحها قبل الحجز`,
+        );
+      }
+    }
     const svcDurationMins = (await this.isLessonBooking(vendor))
       ? svcHours * 60
       : [product, ...extraProducts].reduce(
@@ -26326,8 +26620,17 @@ export class CommerceService {
       balanceMethod: balanceMethodForMode(svcMode),
       vendorDepositAmount: isSplitPaymentMode(svcMode)
         ? cappedDepositAmount(
-            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4).
-            product.depositAmount ?? vendor.depositAmount ?? 0,
+            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
+            // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
+            [product, ...extraProducts].some(
+              (pr) =>
+                pr.depositAmount !== null && pr.depositAmount !== undefined,
+            )
+              ? [product, ...extraProducts].reduce(
+                  (sum, pr) => sum + Number(pr.depositAmount ?? 0),
+                  0,
+                )
+              : (vendor.depositAmount ?? 0),
             svcTotalPrice,
           ) || null
         : null,
@@ -26356,11 +26659,25 @@ export class CommerceService {
     // أحمد 2026-12-09 (3 تعديلات): قفل المعلم الصلب بقى فحص سعة —
     // المعلم (كمورّد دروس) يقدر يحدد عدد الحجوزات لكل نص ساعة
     // ولكل ساعة (مثال: درس جماعي)؛ الافتراضي 1 زي قبل.
-    const salonResources = chosenSalon
-      ? [chosenSalon]
-      : await this.resources.find({
-          where: { vendorId: vendor.id, type: 'salon', isActive: true },
-        });
+    // ADV6 P2-28: deterministic id order for chair locks (find order
+    // differed between concurrent txs = deadlock risk).
+    const allSalonResources = await this.resources.find({
+      where: { vendorId: vendor.id, type: 'salon', isActive: true },
+      order: { id: 'ASC' },
+    });
+    const salonResources = chosenSalon ? [chosenSalon] : allSalonResources;
+    const salonPoolCap = allSalonResources.length
+      ? {
+          half: allSalonResources.reduce(
+            (a, x) => a + resourceCapacity(x).half,
+            0,
+          ),
+          hour: allSalonResources.reduce(
+            (a, x) => a + resourceCapacity(x).hour,
+            0,
+          ),
+        }
+      : null;
     // سعة عامة (beauty P0-1 + education): كرسي مختار بسعته، أو
     // مجموع موارد الدرس، أو مجموع كراسي الصالون/مخزون الخدمة.
     const lessonCap = chosenSalon
@@ -26392,7 +26709,11 @@ export class CommerceService {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `booking-caps:${user.id}`,
         ]);
-        await this.assertUserBookingCaps(user.id, tx);
+        await this.assertUserBookingCaps(
+          user.id,
+          tx,
+          internal?.packageSessions ?? 1,
+        );
         // Serialise concurrent lesson bookings for this vendor+date.
         // Concurrency audit 2026-12-15: lock/read the neighbouring
         // days too (ordered, like resource bookings) — a 23:30
@@ -26408,7 +26729,9 @@ export class CommerceService {
           ]);
           // نفس قفل حجز المورد لكراسي الصالون عشان البابين ما
           // يبيعوش نفس الساعة (beauty P1-1).
-          for (const sr of salonResources) {
+          for (const sr of [...allSalonResources].sort((a, b) =>
+            a.id < b.id ? -1 : 1,
+          )) {
             await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
               `booking:${sr.id}:${d}`,
             ]);
@@ -26471,11 +26794,49 @@ export class CommerceService {
         // Capacity: general service capacity (beauty P0-1) with the
         // lesson pool summed (education). A chosen chair only counts
         // bookings on that chair or unassigned service bookings.
+        // ADV6 P2-24: a chosen chair counts ITS bookings; unassigned
+        // bookings count in the pool (sum of chairs) — one unassigned
+        // booking no longer closes every chair. ADV6 P2-22: waitlist
+        // seat holds count the same way (holder excluded).
+        const generalHolds = await this.generalWaitlistHoldIntervals(
+          vendor.id,
+          dto.date,
+          user.id,
+          tx,
+        );
+        const salonIds = new Set(allSalonResources.map((x) => x.id));
         const capLive = chosenSalon
-          ? live.filter((b) => !b.resourceId || b.resourceId === chosenSalon.id)
-          : live;
+          ? [
+              ...live.filter((b) => b.resourceId === chosenSalon.id),
+              ...generalHolds.filter((h) => h.resourceId === chosenSalon.id),
+            ]
+          : [...live, ...generalHolds];
+        const poolLive =
+          chosenSalon && salonPoolCap
+            ? [
+                ...live.filter(
+                  (b) => !b.resourceId || salonIds.has(b.resourceId),
+                ),
+                ...generalHolds,
+              ]
+            : null;
         if (
-          !capacityAllows(capLive, sMin, eMin, lessonCap.half, lessonCap.hour)
+          !capacityAllows(
+            capLive,
+            sMin,
+            eMin,
+            lessonCap.half,
+            lessonCap.hour,
+          ) ||
+          (poolLive !== null &&
+            salonPoolCap !== null &&
+            !capacityAllows(
+              poolLive,
+              sMin,
+              eMin,
+              salonPoolCap.half,
+              salonPoolCap.hour,
+            ))
         ) {
           throw new ConflictException(
             isLesson
@@ -26560,7 +26921,11 @@ export class CommerceService {
           const cClaim = await tx.update(
             ServiceRequest,
             [
-              { id: catalogRequest.id, status: 'open' as const, vendorId: IsNull() },
+              {
+                id: catalogRequest.id,
+                status: 'open' as const,
+                vendorId: IsNull(),
+              },
               {
                 id: catalogRequest.id,
                 status: In(['open', 'accepted', 'assigned']),
@@ -26585,18 +26950,15 @@ export class CommerceService {
             { status: 'withdrawn' },
           );
         }
-        const b = tx.create(
-          Booking,
-          {
-            ...row,
-            resourceType: chosenSalon
-              ? 'salon'
-              : isLesson
-                ? 'lesson'
-                : ((row as { resourceType?: string | null }).resourceType ??
-                  null),
-          },
-        );
+        const b = tx.create(Booking, {
+          ...row,
+          resourceType: chosenSalon
+            ? 'salon'
+            : isLesson
+              ? 'lesson'
+              : ((row as { resourceType?: string | null }).resourceType ??
+                null),
+        });
         await tx.save(b);
         if (quote && quoteRequest) {
           await tx.update(
@@ -26742,11 +27104,25 @@ export class CommerceService {
   /** قائمة انتظار عامة (P2-2): موعد ممتلئ يقبل انتظارًا؛ عند إلغاء
    *  حجز مطابق يُشعَر أول منتظر (لا حجز تلقائي ولا مال). */
   async joinBookingWaitlist(user: AuthedUser, dto: JoinBookingWaitlistDto) {
+    // ADV6 P1-9: the general waitlist carries the SAME gates as a
+    // booking — owner kill-switch, approved + unfrozen vendor,
+    // active payable category (no government/news directory, no
+    // owner-disabled section), active resource, bookable service
+    // product. Before, only vendor approval was checked.
+    await assertOwnerOptionEnabled(this.config, 'bookings_new');
     if (!UUID_RE.test(dto.vendorId))
       throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor || vendor.status !== 'approved')
       throw new NotFoundException('النشاط غير موجود');
+    if (isActivityFrozen(vendor))
+      throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    const waitCat = await assertVendorCategoryActive(vendor, this.categories);
+    if (isNoPaymentCategorySlug(waitCat.slug)) {
+      throw new BadRequestException(
+        'هذا القسم بلا دفع داخل التطبيق — مفيهوش حجز ولا انتظار مواعيد',
+      );
+    }
     if (user.role !== 'admin' && vendor.ownerId === user.id)
       throw new ForbiddenException('ده نشاطك — لا انتظار على مواعيدك');
     if (!isRealDateStr(dto.date))
@@ -26762,7 +27138,11 @@ export class CommerceService {
     );
     if (pastErr) throw new BadRequestException(pastErr);
     if (
-      bookingBeyondHorizon(dto.date, cairoTodayStr(), SALON_BOOKING_HORIZON_DAYS)
+      bookingBeyondHorizon(
+        dto.date,
+        cairoTodayStr(),
+        SALON_BOOKING_HORIZON_DAYS,
+      )
     )
       throw new BadRequestException(
         `الانتظار متاح لحد ${SALON_BOOKING_HORIZON_DAYS} يوم قدام بس`,
@@ -26774,50 +27154,70 @@ export class CommerceService {
       const r = UUID_RE.test(dto.resourceId)
         ? await this.resources.findOne({ where: { id: dto.resourceId } })
         : null;
-      if (!r || r.vendorId !== vendor.id)
-        throw new BadRequestException('المورد مش تابع للنشاط ده');
+      if (!r || r.vendorId !== vendor.id || !r.isActive)
+        throw new BadRequestException('المورد مش متاح للانتظار دلوقتي');
     }
     if (dto.productId) {
       const pr = UUID_RE.test(dto.productId)
         ? await this.products.findOne({ where: { id: dto.productId } })
         : null;
-      if (!pr || pr.vendorId !== vendor.id)
-        throw new BadRequestException('المنتج مش تابع للنشاط ده');
+      if (
+        !pr ||
+        pr.vendorId !== vendor.id ||
+        pr.kind !== 'service' ||
+        !pr.isAvailable
+      )
+        throw new BadRequestException('الخدمة دي مش متاحة للانتظار دلوقتي');
+      assertProductNotExpired(pr, cairoTodayStr());
     }
-    const repo = this.ds.getRepository(BookingWaitlist);
-    const mine = await repo.find({
-      where: { userId: user.id, status: 'waiting' },
+    // ADV6 P2-22: cap + duplicate check under a per-user advisory
+    // lock (read-then-save raced past the 10 cap), and a duplicate
+    // is only the SAME vendor+date+time+resource+product+duration.
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `booking-waitlist:${user.id}`,
+      ]);
+      const repo = tx.getRepository(BookingWaitlist);
+      const mine = await repo.find({
+        where: { userId: user.id, status: In(['waiting', 'notified']) },
+      });
+      const live = mine.filter(
+        (w) =>
+          w.status === 'waiting' ||
+          waitlistHoldActive(w.notifiedAt, Date.now()),
+      );
+      const dup = live.find(
+        (w) =>
+          w.vendorId === vendor.id &&
+          String(w.date).slice(0, 10) === dto.date &&
+          w.startTime === startTime &&
+          (w.resourceId ?? null) === (dto.resourceId ?? null) &&
+          (w.productId ?? null) === (dto.productId ?? null) &&
+          w.durationMinutes === duration,
+      );
+      if (dup) return dup;
+      if (live.length >= 10)
+        throw new BadRequestException('عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا');
+      return repo.save(
+        repo.create({
+          userId: user.id,
+          vendorId: vendor.id,
+          resourceId: dto.resourceId ?? null,
+          productId: dto.productId ?? null,
+          date: dto.date,
+          startTime,
+          durationMinutes: duration,
+          status: 'waiting',
+        }),
+      );
     });
-    if (mine.length >= 10)
-      throw new BadRequestException('عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا');
-    const dup = mine.find(
-      (w) =>
-        w.vendorId === vendor.id &&
-        String(w.date).slice(0, 10) === dto.date &&
-        w.startTime === startTime,
-    );
-    if (dup) return dup;
-    return repo.save(
-      repo.create({
-        userId: user.id,
-        vendorId: vendor.id,
-        resourceId: dto.resourceId ?? null,
-        productId: dto.productId ?? null,
-        date: dto.date,
-        startTime,
-        durationMinutes: duration,
-        status: 'waiting',
-      }),
-    );
   }
   async listMyBookingWaitlist(user: AuthedUser) {
-    return this.ds
-      .getRepository(BookingWaitlist)
-      .find({
-        where: { userId: user.id },
-        order: { createdAt: 'DESC' },
-        take: 50,
-      });
+    return this.ds.getRepository(BookingWaitlist).find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
   }
   async cancelBookingWaitlist(user: AuthedUser, id: string) {
     if (!UUID_RE.test(id)) throw new NotFoundException('الانتظار غير موجود');
@@ -26825,32 +27225,82 @@ export class CommerceService {
     const w = await repo.findOne({ where: { id } });
     if (!w || (w.userId !== user.id && user.role !== 'admin'))
       throw new NotFoundException('الانتظار غير موجود');
-    if (w.status === 'waiting') {
-      w.status = 'cancelled';
-      await repo.save(w);
+    if (w.status === 'waiting' || w.status === 'notified') {
+      const wasHold = w.status === 'notified';
+      const claim = await repo.update(
+        { id: w.id, status: w.status },
+        { status: 'cancelled' },
+      );
+      if (claim.affected) {
+        w.status = 'cancelled';
+        // ADV6 P2-22: releasing a held seat offers it to the next waiter.
+        if (wasHold) {
+          await this.offerFreedSlotToGeneralWaitlist({
+            vendorId: w.vendorId,
+            userId: w.userId,
+            resourceId: w.resourceId ?? null,
+            productId: w.productId ?? null,
+            date: String(w.date).slice(0, 10),
+            startTime: w.startTime,
+            durationMinutes: w.durationMinutes,
+          }).catch(() => undefined);
+        }
+      }
     }
     return w;
   }
-  /** عند تحرّر موعد: أول منتظر مطابق يُشعَر مرة واحدة (CAS). */
-  private async offerFreedSlotToGeneralWaitlist(b: Booking): Promise<void> {
-    const vendorId = await this.vendorIdForBooking(b);
+  /** ADV6 P2-22: a freed slot is OFFERED with a seat hold — the
+   *  first matching waiter is CAS-claimed to 'notified' and the seat
+   *  stays reserved for WAITLIST_HOLD_MINUTES (capacity checks count
+   *  the hold); the reminder sweep expires + escalates on lapse.
+   *  Gates mirror join: no offer into a frozen/disabled/no-payment
+   *  section, none for a slot already past, true interval overlap. */
+  private async offerFreedSlotToGeneralWaitlist(slot: {
+    vendorId?: string | null;
+    userId: string;
+    resourceId?: string | null;
+    productId?: string | null;
+    date: string;
+    startTime: string;
+    durationMinutes?: number | null;
+    hoursCount?: number | null;
+  }): Promise<void> {
+    const vendorId =
+      slot.vendorId ??
+      (await this.vendorIdForBooking(slot as Booking).catch(() => null));
     if (!vendorId) return;
+    const date = String(slot.date).slice(0, 10);
+    const startAt = cairoAppointmentInstant(date, slot.startTime);
+    if (Number.isNaN(startAt.getTime()) || startAt.getTime() <= Date.now())
+      return;
+    const vendor = await this.vendors
+      .findOne({ where: { id: vendorId } })
+      .catch(() => null);
+    if (!vendor || vendor.status !== 'approved' || isActivityFrozen(vendor))
+      return;
+    const cat = await assertVendorCategoryActive(vendor, this.categories).catch(
+      () => null,
+    );
+    if (!cat || isNoPaymentCategorySlug(cat.slug)) return;
     const repo = this.ds.getRepository(BookingWaitlist);
     const waiting = await repo.find({
-      where: {
-        vendorId,
-        date: String(b.date).slice(0, 10),
-        status: 'waiting',
-      },
+      where: { vendorId, date, status: 'waiting' },
       order: { createdAt: 'ASC' },
+      take: 50,
     });
+    const freedDur =
+      slot.durationMinutes ?? Math.max(60, (slot.hoursCount || 1) * 60);
     const match = waiting.find(
       (w) =>
-        w.userId !== b.userId &&
-        (!w.resourceId || w.resourceId === b.resourceId) &&
-        (!w.productId || w.productId === b.productId) &&
-        Math.abs(minutesOf(w.startTime) - minutesOf(b.startTime)) <
-          Math.max(w.durationMinutes, b.durationMinutes ?? 60),
+        w.userId !== slot.userId &&
+        (!w.resourceId || w.resourceId === slot.resourceId) &&
+        (!w.productId || w.productId === slot.productId) &&
+        intervalsOverlapMin(
+          minutesOf(w.startTime),
+          w.durationMinutes,
+          minutesOf(slot.startTime),
+          freedDur,
+        ),
     );
     if (!match) return;
     const claim = await repo.update(
@@ -26862,9 +27312,56 @@ export class CommerceService {
       match.userId,
       'booking',
       'اتحرّر موعد كنت منتظره',
-      `اتحرّر موعد يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} عند النشاط اللي كنت منتظر عنده — احجز بسرعة قبل ما يتملي تاني.`,
+      `اتحرّر موعد يوم ${date} الساعة ${slot.startTime} عند «${vendor.nameAr}» — المقعد محجوز ليك ${WAITLIST_HOLD_MINUTES} دقيقة، احجز قبل ما المهلة تخلص ويروح للي بعدك.`,
       { vendorId, actionKind: 'booking_waitlist_freed' },
     ).catch(() => undefined);
+  }
+
+  /** ADV6 P2-22: unexpired general-waitlist holds for a vendor+date
+   *  as occupied intervals (the holder himself is excluded so his
+   *  own booking passes). resourceId on each row lets chair-level
+   *  checks count only their chair's holds; pool checks count all. */
+  private async generalWaitlistHoldIntervals(
+    vendorId: string,
+    date: string,
+    excludeUserId?: string,
+    tx?: EntityManager,
+  ): Promise<
+    Array<{
+      id: string;
+      resourceId: string | null;
+      startTime: string;
+      endTime: string;
+      status: string;
+      startMin: number;
+      endMin: number;
+    }>
+  > {
+    const repo = tx
+      ? tx.getRepository(BookingWaitlist)
+      : this.ds.getRepository(BookingWaitlist);
+    const rows = await repo.find({
+      where: { vendorId, date, status: 'notified' },
+      take: 100,
+    });
+    const now = Date.now();
+    return rows
+      .filter(
+        (w) =>
+          w.userId !== excludeUserId && waitlistHoldActive(w.notifiedAt, now),
+      )
+      .map((w) => {
+        const startMin = minutesOf(w.startTime);
+        return {
+          id: w.id,
+          resourceId: w.resourceId ?? null,
+          startTime: w.startTime,
+          endTime: addMinutes(w.startTime, w.durationMinutes),
+          status: 'confirmed',
+          startMin,
+          endMin: startMin + w.durationMinutes,
+        };
+      });
   }
 
   /** تذكير قبل الموعد (P2-1): قبل 24 ساعة (نافذة [الآن، +24h])،
@@ -26873,14 +27370,19 @@ export class CommerceService {
   async remindUpcomingBookings(now: Date = new Date()): Promise<{
     reminded: number;
     waitlistExpired: number;
+    waitlistEscalated: number;
   }> {
     const today = cairoTodayStr();
+    // ADV6 P2-27: bounded sweep — every read carries a take + order
+    // so a 15-minute tick never loads the whole calendar/waitlist.
     const rows = await this.bookings.find({
       where: {
         status: 'confirmed',
         date: In([today, shiftDateStr(today, 1)]),
         reminderSentAt: IsNull(),
       },
+      order: { date: 'ASC', startTime: 'ASC' },
+      take: 500,
     });
     let reminded = 0;
     for (const b of rows) {
@@ -26915,10 +27417,23 @@ export class CommerceService {
           `الحجز ${b.bookingNumber} يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} قرب.`,
           { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
         ).catch(() => undefined);
+        // ADV6 P2-27: the bookings.view team hears it too, not only owner.
+        await this.notifyVendorTeamWithPerm(
+          v,
+          'bookings.view',
+          'booking',
+          'موعد قادم خلال 24 ساعة',
+          `الحجز ${b.bookingNumber} يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} قرب في نشاط «${v.nameAr}».`,
+          { bookingId: b.id, vendorId, actionKind: 'booking_reminder' },
+        ).catch(() => undefined);
       }
     }
     const repo = this.ds.getRepository(BookingWaitlist);
-    const stale = await repo.find({ where: { status: 'waiting' } });
+    const stale = await repo.find({
+      where: { status: 'waiting', date: LessThanOrEqual(today) },
+      order: { date: 'ASC', startTime: 'ASC' },
+      take: 500,
+    });
     let waitlistExpired = 0;
     for (const w of stale) {
       const at = cairoAppointmentInstant(
@@ -26933,7 +27448,43 @@ export class CommerceService {
         if (c.affected) waitlistExpired++;
       }
     }
-    return { reminded, waitlistExpired };
+    // ADV6 P2-22: a lapsed seat hold expires and ESCALATES — the
+    // seat is offered to the next matching waiter (bounded read).
+    let waitlistEscalated = 0;
+    const holds = await repo.find({
+      where: { status: 'notified' },
+      order: { notifiedAt: 'ASC' },
+      take: 500,
+    });
+    for (const w of holds) {
+      const at = cairoAppointmentInstant(
+        String(w.date).slice(0, 10),
+        w.startTime,
+      );
+      const lapsed =
+        !waitlistHoldActive(w.notifiedAt, now.getTime()) ||
+        at.getTime() < now.getTime();
+      if (!lapsed) continue;
+      const c = await repo.update(
+        { id: w.id, status: 'notified' },
+        { status: 'expired' },
+      );
+      if (!c.affected) continue;
+      waitlistExpired++;
+      if (at.getTime() > now.getTime()) {
+        await this.offerFreedSlotToGeneralWaitlist({
+          vendorId: w.vendorId,
+          userId: w.userId,
+          resourceId: w.resourceId ?? null,
+          productId: w.productId ?? null,
+          date: String(w.date).slice(0, 10),
+          startTime: w.startTime,
+          durationMinutes: w.durationMinutes,
+        }).catch(() => undefined);
+        waitlistEscalated++;
+      }
+    }
+    return { reminded, waitlistExpired, waitlistEscalated };
   }
 
   async listBookings(
@@ -27691,6 +28242,23 @@ export class CommerceService {
         ).catch(() => undefined);
       }
     }
+    // ADV6 P2-22: the vacated old slot goes to the general waitlist
+    // (service bookings without a resource included).
+    if (
+      old.date !== String(updated.date).slice(0, 10) ||
+      old.startTime !== updated.startTime
+    ) {
+      await this.offerFreedSlotToGeneralWaitlist({
+        vendorId,
+        userId: updated.userId,
+        resourceId: old.resourceId ?? null,
+        productId: updated.productId ?? null,
+        date: old.date,
+        startTime: old.startTime,
+        durationMinutes: updated.durationMinutes ?? null,
+        hoursCount: old.hoursCount ?? updated.hoursCount,
+      }).catch(() => undefined);
+    }
   }
 
   async rescheduleBooking(
@@ -28088,11 +28656,14 @@ export class CommerceService {
       const iv = bookingInterval(b, 0);
       const own = iv.endMin - iv.startMin;
       if (own > 0 && own <= 24 * 60) return own;
-      return b.durationMinutes ?? (r
-        ? r.type === 'doctor'
-          ? (workingHoursWindow(r)?.slotMinutes ?? 60)
-          : (b.hoursCount || 1) * 60
-        : (b.hoursCount || 1) * 60);
+      return (
+        b.durationMinutes ??
+        (r
+          ? r.type === 'doctor'
+            ? (workingHoursWindow(r)?.slotMinutes ?? 60)
+            : (b.hoursCount || 1) * 60
+          : (b.hoursCount || 1) * 60)
+      );
     })();
     if (
       bookingBeyondHorizon(
@@ -28382,19 +28953,41 @@ export class CommerceService {
           );
         }
       }
+      // ADV6 P2-24: unassigned bookings occupy the salon POOL on
+      // reschedule too, not this chair one-for-one.
+      let salonPoolShifted: LiveBookingInterval[] = [];
+      let salonPoolCap: { half: number; hour: number } | null = null;
       if (r.type === 'salon') {
+        const salonRes = await tx.find(BookableResource, {
+          where: { vendorId: r.vendorId, type: 'salon', isActive: true },
+          order: { id: 'ASC' },
+        });
+        const salonIds = new Set(salonRes.map((x) => x.id));
+        if (salonRes.length) {
+          salonPoolCap = {
+            half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+            hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+          };
+          salonPoolShifted = liveShifted.filter(
+            (x) => (x as Booking).resourceId === r!.id,
+          );
+        }
         for (const off of [-1, 0, 1]) {
           const rows = await tx.find(Booking, {
             where: {
-              vendorId: r.vendorId,
-              resourceId: IsNull(),
+              vendorId: r!.vendorId,
               date: shiftDateStr(newDate, off),
               status: In(['confirmed', 'awaiting_payment_confirmation']),
             },
           });
-          liveShifted.push(
+          salonPoolShifted.push(
             ...rows
-              .filter((x) => x.id !== b.id)
+              .filter(
+                (x) =>
+                  x.id !== b.id &&
+                  x.resourceId !== r!.id &&
+                  (!x.resourceId || salonIds.has(x.resourceId)),
+              )
               .map((x) => ({ ...x, ...bookingInterval(x, off) })),
           );
         }
@@ -28419,6 +29012,16 @@ export class CommerceService {
         liveShifted,
         await this.waitlistHoldIntervals(r.id, newDate, durationMins, b.id, tx),
       );
+      // ADV6 P2-22: nor on a general-waitlist held seat.
+      const generalHolds = await this.generalWaitlistHoldIntervals(
+        r.vendorId,
+        newDate,
+        b.userId,
+        tx,
+      );
+      const _rid = r.id;
+      liveShifted.push(...generalHolds.filter((h) => h.resourceId === _rid));
+      if (salonPoolCap) salonPoolShifted.push(...generalHolds);
       const startMin = minutesOf(newStart);
       let endMin = startMin + durationMins;
       if (endMin <= startMin) endMin += 1440;
@@ -28444,7 +29047,15 @@ export class CommerceService {
       } else {
         const cap = resourceCapacity(r);
         if (
-          !capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)
+          !capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour) ||
+          (salonPoolCap !== null &&
+            !capacityAllows(
+              salonPoolShifted,
+              startMin,
+              endMin,
+              salonPoolCap.half,
+              salonPoolCap.hour,
+            ))
         ) {
           throw new ConflictException({
             statusCode: 409,
@@ -29725,8 +30336,7 @@ export class CommerceService {
       0,
       round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
     );
-    const collectCash =
-      cashDue > 0 && b.balanceMethod === 'cash_on_delivery';
+    const collectCash = cashDue > 0 && b.balanceMethod === 'cash_on_delivery';
     // R1-team15 — انتقال شرطي ذرّي: الحفظ الكامل لصف قُرئ قبل
     // إلغاء متزامن كان يكتب فوق الإلغاء (مكتمل + استرداد معًا).
     // فائز واحد فقط يدقّق ويُشعر؛ إكمال متزامن ثانٍ يرجع كما هو
@@ -30229,6 +30839,8 @@ export class CommerceService {
       date: string;
       startTime: string;
       hoursCount: number;
+      productId?: string | null;
+      durationMinutes?: number | null;
       walletReversed?: number;
     };
     const walletClaimed: ClaimedRow[] = [];
@@ -30279,6 +30891,8 @@ export class CommerceService {
             date: dateStr,
             startTime: b.startTime,
             hoursCount: b.hoursCount,
+            productId: b.productId ?? null,
+            durationMinutes: b.durationMinutes ?? null,
             walletReversed: reversed,
           };
         });
@@ -30308,7 +30922,8 @@ export class CommerceService {
            AND ("createdAt" < $1 OR date < $2::date
                 OR (date = $2::date AND "startTime" <= $3))
          RETURNING id, "bookingNumber", "userId", "vendorId",
-                   "resourceId", date, "startTime", "hoursCount"`,
+                   "resourceId", "productId", "durationMinutes",
+                   date, "startTime", "hoursCount"`,
       [cutoff, todayStr, nowHHMM],
     );
     const claimed = [...walletClaimed, ...(claimedRows ?? [])];
@@ -30357,6 +30972,18 @@ export class CommerceService {
             await this.offerFreedSlotToWaitlist(freed).catch(() => undefined);
           }
         }
+        // ADV6 P2-22: expiry frees the seat for the general waitlist
+        // too (the offer itself refuses past slots / gated sections).
+        await this.offerFreedSlotToGeneralWaitlist({
+          vendorId: row.vendorId,
+          userId: row.userId,
+          resourceId: row.resourceId,
+          productId: row.productId ?? null,
+          date: String(row.date).slice(0, 10),
+          startTime: row.startTime,
+          durationMinutes: row.durationMinutes ?? null,
+          hoursCount: row.hoursCount,
+        }).catch(() => undefined);
         await this.audit.save(
           this.audit.create({
             // No actorId: this is a SYSTEM action (the daily expiry), not
@@ -30904,6 +31531,7 @@ export class CommerceService {
     }
     if (wasLive) {
       await this.offerFreedSlotToWaitlist(b).catch(() => undefined);
+      await this.offerFreedSlotToGeneralWaitlist(b).catch(() => undefined);
     }
     return { deleted: true, bookingId, bookingNumber: b.bookingNumber };
   }

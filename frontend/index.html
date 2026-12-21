@@ -3471,7 +3471,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       desc: p.description || '', descAr: p.descriptionAr || p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#4b3ca3', icon: seedCat.icon || 'box', orders: 0,
       img: p.imageUrl || '', imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : []), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
+      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : []), menuSection: p.menuSection || null, menuSectionEn: p.menuSectionEn || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
     };
   });
   /* موارد الحجز: field ← ملاعب (S.fields)، outings ← أماكن ألعاب
@@ -6874,16 +6874,16 @@ function renderSearchPage(){
    (backend order-extras.ts) — display prices here, server prices
    authoritatively at order creation and rejects a tampered total. */
 var FOOD_EXTRAS = [
-  {code:'extra_cheese', name:'جبنة إضافية', price:15},
-  {code:'extra_sauce', name:'صوص إضافي', price:10},
-  {code:'extra_bread', name:'خبز بلدي إضافي', price:5},
-  {code:'soft_drink', name:'مشروب غازي', price:20}
+  {code:'extra_cheese', name:'جبنة إضافية', nameEn:'Extra cheese', price:15},
+  {code:'extra_sauce', name:'صوص إضافي', nameEn:'Extra sauce', price:10},
+  {code:'extra_bread', name:'خبز بلدي إضافي', nameEn:'Extra baladi bread', price:5},
+  {code:'soft_drink', name:'مشروب غازي', nameEn:'Soft drink', price:20}
 ];
 function dnProductExtras(p){
   /* Food-extra F-15: vendor extras for this item; [] = none offered,
      null/undefined = platform catalogue fallback. */
   if(p && Array.isArray(p.extras))
-    return p.extras.map(function(x){ return {code:x.code, name:x.nameAr, price:Number(x.price)||0}; });
+    return p.extras.map(function(x){ var en=(typeof dnLang==='function'&&dnLang()==='en'); return {code:x.code, name:(en&&x.nameEn)?x.nameEn:x.nameAr, nameAr:x.nameAr, nameEn:x.nameEn||'', price:Number(x.price)||0}; });
   return FOOD_EXTRAS;
 }
 function dnExtraCodes(names, pid){
@@ -32946,7 +32946,7 @@ function srvProductToLocal(p){
     quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
     color: (ex && ex.color) || (seedCat ? seedCat.color : '#4b3ca3'), icon: (seedCat ? seedCat.icon : 'box'), orders: (ex && ex.orders) || 0,
     img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : [])), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
+    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : [])), menuSection: p.menuSection || null, menuSectionEn: p.menuSectionEn || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
   };
 }
 function upsertBizFromServer(v){

@@ -1656,6 +1656,8 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['placeName', 'placeNameEn'],
   ['source', 'sourceEn'],
   ['cat', 'catEn'],
+  // ADV6 P2-26: menu section twin.
+  ['menuSection', 'menuSectionEn'],
 ];
 
 function arabicTwinKey(primaryKey: string): string {

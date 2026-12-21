@@ -135,9 +135,11 @@ describe('adv5-sections P2-1 — timed news toggle moves public catalog reads', 
 describe('adv5-sections P2-5 — order size is binding on create and edit', () => {
   it('both paths require a listed size and reject a stray one', () => {
     const commerce = read('commerce/commerce.module.ts');
-    expect(commerce).toContain('productSizes.length && !itemSize');
-    expect(commerce).toContain('itemSize && !productSizes.includes(itemSize)');
-    expect(commerce).toContain('sizes.length && !size');
-    expect(commerce).toContain('size && !sizes.includes(size)');
+    expect(commerce).toContain('productSizes.length && !itemSizeCheck');
+    expect(commerce).toContain(
+      'itemSizeCheck && !productSizes.includes(itemSizeCheck)',
+    );
+    expect(commerce).toContain('sizes.length && !sizeCheck');
+    expect(commerce).toContain('sizeCheck && !sizes.includes(sizeCheck)');
   });
 });

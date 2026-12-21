@@ -662,10 +662,11 @@ export class ProductDto {
   /** Food-extra F-15: menu section + display order + per-size prices
    *  + vendor extras for this item. */
   @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) menuSectionEn?: string | null;
   @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
   @IsOptional() sizePrices?: { size: string; price: number }[] | null;
   @IsOptional() extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   /** Food-extra F-14: grocery expiry/batch. */
   @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
   @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
@@ -725,10 +726,11 @@ export class UpdateProductDto {
   /** Food-extra F-15: menu section + display order + per-size prices
    *  + vendor extras for this item. */
   @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) menuSectionEn?: string | null;
   @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
   @IsOptional() sizePrices?: { size: string; price: number }[] | null;
   @IsOptional() extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   /** Food-extra F-14: grocery expiry/batch. */
   @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
   @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
@@ -800,21 +802,32 @@ export function normalizeSizePrices(
  *  the platform catalogue fallback. */
 export function normalizeProductExtras(
   input: unknown,
-): { code: string; nameAr: string; price: number }[] | null {
+): { code: string; nameAr: string; nameEn: string; price: number }[] | null {
   if (input == null) return null;
   if (!Array.isArray(input))
     throw new BadRequestException('إضافات المنتج لازم تكون قائمة');
   if (input.length > 20)
     throw new BadRequestException('الإضافات كتيرة أوي — أقصاها 20');
-  const out: { code: string; nameAr: string; price: number }[] = [];
+  const out: {
+    code: string;
+    nameAr: string;
+    nameEn: string;
+    price: number;
+  }[] = [];
   for (const raw of input) {
     const r = (raw ?? {}) as {
       code?: unknown;
       nameAr?: unknown;
+      nameEn?: unknown;
       price?: unknown;
     };
     const code = typeof r.code === 'string' ? r.code.trim() : '';
     const nameAr = typeof r.nameAr === 'string' ? r.nameAr.trim() : '';
+    // ADV6 P2-26: keep vendor-entered English; generate twin otherwise.
+    const nameEnIn = typeof r.nameEn === 'string' ? r.nameEn.trim() : '';
+    if (nameEnIn.length > 80 || /[<>"'=]/.test(nameEnIn))
+      throw new BadRequestException('اسم الإضافة بالإنجليزية غير صحيح');
+    const nameEn = nameEnIn || bilingualPair(nameAr, null).en || '';
     const price = Number(r.price);
     if (!/^[a-z0-9_]{1,64}$/.test(code))
       throw new BadRequestException(
@@ -827,7 +840,7 @@ export function normalizeProductExtras(
     assertMoneyCap(price, 'سعر الإضافة');
     if (out.some((x) => x.code === code))
       throw new BadRequestException(`الإضافة «${nameAr}» مكررة`);
-    out.push({ code, nameAr, price: roundPrice(price) });
+    out.push({ code, nameAr, nameEn, price: roundPrice(price) });
   }
   return out;
 }
@@ -5855,7 +5868,7 @@ export class CatalogService {
     );
     dto.descriptionEn = capTwin(
       dto.descriptionEn,
-      dto.description,
+      dto.description ?? undefined,
       PRODUCT_DESCRIPTION_MAX,
       'الوصف بالإنجليزية',
     );
@@ -6521,6 +6534,13 @@ export class CatalogService {
       this.products.create({
         ...rest,
         menuSection: rest.menuSection?.trim() || null,
+        // ADV6 P2-26: English twin entered or generated on write.
+        menuSectionEn:
+          rest.menuSectionEn?.trim() ||
+          (rest.menuSection?.trim()
+            ? bilingualPair(rest.menuSection.trim(), null).en
+            : null) ||
+          null,
         sortOrder: rest.sortOrder ?? 0,
         batchCode: rest.batchCode?.trim() || null,
         vendorId,
@@ -6604,6 +6624,7 @@ export class CatalogService {
           ? src.sizes.filter((x) => isValidProductSize(x))
           : null,
         menuSection: src.menuSection ?? null,
+        menuSectionEn: src.menuSectionEn ?? null,
         sortOrder: src.sortOrder ?? 0,
         sizePrices: src.sizePrices ?? null,
         extras: src.extras ?? null,
@@ -7085,6 +7106,7 @@ export class CatalogService {
       // حقلها المنفصل (اختيار لغة المشاهد لا يدمر الأصل).
       const nm = bilingualPair(p.nameAr, p.nameEn);
       const ds = bilingualPair(p.description, p.descriptionEn);
+      const ms = bilingualPair(p.menuSection ?? '', p.menuSectionEn);
       return slimProductForList({
         ...p,
         nameAr: nm.ar || p.nameAr,
@@ -7104,6 +7126,18 @@ export class CatalogService {
           : ds.en
             ? truncateAtWord(ds.en, PRODUCT_DESCRIPTION_MAX)
             : null,
+        menuSectionEn: p.menuSectionEn?.trim()
+          ? p.menuSectionEn
+          : ms.en || null,
+        // ADV6 P2-26: legacy extras without nameEn get the generated
+        // twin on read (stored row untouched).
+        extras: Array.isArray(p.extras)
+          ? p.extras.map((x) => ({
+              ...x,
+              nameEn:
+                x.nameEn?.trim() || bilingualPair(x.nameAr, null).en || '',
+            }))
+          : p.extras,
         imageUrl: presentProductImage({
           ...p,
           categorySlug: cat?.slug ?? null,
@@ -7193,7 +7227,12 @@ export class CatalogService {
     const pg = parsePagination(page);
     const rows = await this.products.find({
       where: { vendorId },
-      order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' },
+      order: {
+        menuSection: 'ASC',
+        sortOrder: 'ASC',
+        createdAt: 'DESC',
+        id: 'DESC',
+      },
       take: pg.take,
       skip: pg.skip,
     });
@@ -7332,6 +7371,7 @@ export class CatalogService {
       'kind',
       'sizes',
       'menuSection',
+      'menuSectionEn',
       'sortOrder',
       'sizePrices',
       'extras',
@@ -7438,7 +7478,6 @@ export class CatalogService {
           );
       }
     }
-    const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
     const oldImageUrl = p.imageUrl;
     const { sizes, sizePrices, extras, expiryDate, ...rest } =
@@ -7512,8 +7551,17 @@ export class CatalogService {
     if (extras !== undefined) p.extras = normalizeProductExtras(extras);
     if (expiryDate !== undefined)
       p.expiryDate = normalizeExpiryDate(expiryDate);
-    if (rest.menuSection !== undefined)
+    if (rest.menuSection !== undefined) {
       p.menuSection = rest.menuSection?.trim() || null;
+      // ADV6 P2-26: a changed section regenerates its twin unless
+      // the vendor sent an explicit English name with it.
+      if (rest.menuSectionEn === undefined)
+        p.menuSectionEn = p.menuSection
+          ? bilingualPair(p.menuSection, null).en
+          : null;
+    }
+    if (rest.menuSectionEn !== undefined)
+      p.menuSectionEn = rest.menuSectionEn?.trim() || null;
     if (rest.batchCode !== undefined)
       p.batchCode = rest.batchCode?.trim() || null;
     // Food-extra F-09: save ONLY the fields this edit actually sets,
@@ -7529,6 +7577,7 @@ export class CatalogService {
       imageUrl: p.imageUrl,
       quantityType: p.quantityType,
       menuSection: p.menuSection,
+      menuSectionEn: p.menuSectionEn,
       batchCode: p.batchCode,
     };
     if (sizes !== undefined || sizePrices !== undefined) patch.sizes = p.sizes;
