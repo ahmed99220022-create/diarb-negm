@@ -138,6 +138,7 @@ FILES=(
   action-idempotency.sql
   auth-extra-phone-claims.sql
   i18n-extra-columns.sql
+  reviews-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

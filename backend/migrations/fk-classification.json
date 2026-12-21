@@ -8,7 +8,7 @@
   "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (42)."
  },
  "_counts": {
-  "D-non-fk": 23,
+  "D-non-fk": 24,
   "C-varchar-convert-first": 103,
   "A-existing-fk": 5,
   "E-actor": 42,
@@ -2084,6 +2084,16 @@
    "uuidTyped": false,
    "deletePolicy": "none",
    "note": "polymorphic (sourceType: order/booking/refund/commission/settlement): no single parent to FK or orphan-scan; integrity stays in app"
+  },
+  {
+   "table": "support_tickets",
+   "column": "disputeRefId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (disputeKind: payment_receipts|refund_requests)",
+   "class": "D-non-fk"
   }
  ]
 }

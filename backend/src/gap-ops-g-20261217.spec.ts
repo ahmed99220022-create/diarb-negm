@@ -227,8 +227,8 @@ function baseSvc() {
   svc.hasPerm = () => Promise.resolve(true);
   svc.users = table([
     { id: OWNER, fullName: 'صاحب النشاط', role: 'customer' },
-    { id: UUID2, fullName: 'موظف الدعم', role: 'employee' },
-    { id: UUID3, fullName: 'موظف تاني', role: 'employee' },
+    { id: UUID2, fullName: 'موظف الدعم', role: 'admin', status: 'active' },
+    { id: UUID3, fullName: 'موظف تاني', role: 'admin', status: 'active' },
     { id: 'cust-1', fullName: 'عميل', role: 'customer' },
   ]);
   svc.audit = table([]);

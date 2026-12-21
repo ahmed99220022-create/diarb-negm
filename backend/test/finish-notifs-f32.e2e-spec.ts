@@ -596,16 +596,15 @@ describe('Finish-line — notifications audit', () => {
   it('(i) support ticket: assign -> assignee, staff reply -> creator, close -> creator', async () => {
     const fresh = await freshCustomer();
     const admin = await ownerToken();
-    const vTok = await vendorToken();
-    // The ticket creator is a fresh customer; the assignee is the
-    // vendor owner user (a valid non-admin user id).
+    // The ticket creator is a fresh customer; the assignee is a
+    // platform admin (reviews-extra P1-3: support staff only).
     const users = await req('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
     const vendorUser = must(
       (users.body as unknown as ApiBody[]).find(
-        (u: ApiBody) => u.phone === '01000000001',
+        (u: ApiBody) => u.role === 'admin',
       ),
-      'vendorUser',
+      'adminUser',
     );
     expect(vendorUser).toBeTruthy();
     const tk = await req('POST', '/tickets', fresh.token, {
@@ -622,7 +621,7 @@ describe('Finish-line — notifications audit', () => {
     });
     expect([200, 201]).toContain(asg.status);
     expect(
-      findNote(await bell(vTok), 'ticketId', ticketId, 'أُسندت إليك تذكرة دعم'),
+      findNote(await bell(admin), 'ticketId', ticketId, 'أُسندت إليك تذكرة دعم'),
     ).toBeTruthy();
     const rep = await req('POST', `/tickets/${ticketId}/replies`, admin, {
       body: 'تمت المراجعة، سنحل المشكلة',

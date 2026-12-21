@@ -56,6 +56,8 @@ import {
   Notification,
   Delivery,
   AppConfig,
+  VendorTeamMember,
+  Courier,
 } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService } from '../push/push.module';
@@ -72,7 +74,10 @@ import {
   RequirePermissions,
   assertOwnerOrGranted,
   assertOwnerOrGrantedForVendor,
+  assertNotSelfDealing,
+  teamMembershipActive,
 } from '../rbac';
+import { parsePagination } from '../pagination';
 import {
   isOrderReviewComplete,
   isReviewPromptEligible,
@@ -126,6 +131,28 @@ function scalarIdText(x: unknown): string {
     : typeof x === 'number' || typeof x === 'bigint'
       ? String(x)
       : '';
+}
+
+/** Cairo wall-clock parts for the past-booking review gate:
+ *  bookings store a Cairo date + HH:MM endTime, so eligibility
+ *  compares wall-clock to wall-clock, never UTC instants. */
+function cairoDateTimeParts(): { cairoToday: string; cairoNow: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const got: Record<string, string> = {};
+  for (const x of parts) got[x.type] = x.value;
+  const hour = got.hour === '24' ? '00' : got.hour;
+  return {
+    cairoToday: `${got.year}-${got.month}-${got.day}`,
+    cairoNow: `${hour}:${got.minute}`,
+  };
 }
 
 @Injectable()
@@ -212,10 +239,6 @@ export class ReviewsService {
     );
   }
 
-  private async assertOwner(user: AuthedUser, ...granted: string[]) {
-    await assertOwnerOrGranted(this.ds, user, granted);
-  }
-
   /** R64 (D1-1) — owner-only hard delete of one review (no delete
    *  route existed; reviews only went as cascade side effects).
    *  Plain remove — reviews have no dependents. The vendor's rating
@@ -226,16 +249,60 @@ export class ReviewsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('التقييم غير موجود');
     const r = await this.reviews.findOne({ where: { id } });
     if (!r) throw new NotFoundException('التقييم غير موجود');
-    // Own-activity delegation: explicit reviews.delete team grant at
-    // THIS review's vendor passes; a courier review (vendor-less)
-    // or another activity = 403. Owner / platform delegate unchanged.
-    await assertOwnerOrGrantedForVendor(this.ds, admin, r.vendorId ?? null, [
-      'reviews.delete',
-    ]);
+    // Reviews-extra P1-4: deleting a PUBLIC review is platform-only
+    // (owner / unscoped platform delegate holding reviews.delete).
+    // The reviewed activity's owner/team can never delete its own
+    // reviews — reviews.delete is no longer team-grantable, a scoped
+    // holder is filtered out by assertOwnerOrGranted (platform-only
+    // code), and the conflict check below also stops an unscoped
+    // delegate who happens to own / work at the reviewed activity
+    // (same rule as trust badges; platform owner exempt).
+    await assertOwnerOrGranted(this.ds, admin, ['reviews.delete']);
+    if (r.vendorId) {
+      const vendor = await this.vendors.findOne({
+        where: { id: r.vendorId },
+      });
+      const teamRow =
+        vendor && vendor.ownerId !== admin.id
+          ? await this.ds
+              .getRepository(VendorTeamMember)
+              .findOne({ where: { vendorId: r.vendorId, userId: admin.id } })
+          : null;
+      if (vendor?.ownerId === admin.id || teamMembershipActive(teamRow)) {
+        await assertNotSelfDealing(this.ds, admin, admin.id);
+      }
+    } else if (r.courierId) {
+      const courier = await this.ds
+        .getRepository(Courier)
+        .findOne({ where: { id: r.courierId } })
+        .catch(() => null);
+      if (courier?.userId === admin.id) {
+        await assertNotSelfDealing(this.ds, admin, admin.id);
+      }
+    }
     const { vendorId, userId, stars } = r;
-    await this.reviews.remove(r);
-    // «اطلب أي حاجة»: تقييم مندوب بلا تاجر — مفيش متوسط تاجر يُعاد حسابه.
-    if (vendorId) await this.recomputeVendorRating(vendorId);
+    // P2-3: serialize with concurrent submits/recomputes for this
+    // vendor (advisory xact lock) so the aggregate can never be
+    // left stale by a racing write. Fake-DS unit mocks without a
+    // transaction keep the direct path.
+    const doDelete = async () => {
+      await this.reviews.remove(r);
+      if (vendorId) await this.recomputeVendorRating(vendorId);
+    };
+    if (vendorId && typeof this.ds.transaction === 'function') {
+      await this.ds.transaction(async (tx) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`review-vendor:${vendorId}`],
+        );
+        const fresh = await tx.findOne(Review, { where: { id } });
+        if (!fresh) throw new NotFoundException('التقييم غير موجود');
+        await tx.remove(Review, fresh);
+        await this.recomputeVendorRatingTx(tx, vendorId);
+      });
+    } else {
+      await doDelete();
+    }
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(
       this.audit.create({
@@ -272,7 +339,16 @@ export class ReviewsService {
       .leftJoin(BookableResource, 'r', 'r.id::text = b.resourceId')
       .where('b.userId = :userId', { userId })
       .andWhere('b.paymentStatus = :paid', { paid: 'paid' })
-      .andWhere('b.status IN (:...st)', { st: ['confirmed', 'completed'] })
+      // Reviews-extra P2-1: a paid+confirmed FUTURE booking has not
+      // delivered any service yet — reviewing it (then cancelling
+      // for a refund) was a free fake-review mint. The booking must
+      // be completed, or confirmed with its Cairo date/endTime
+      // already past (the sweep auto-completes those, but review
+      // eligibility must not wait on the sweep).
+      .andWhere(
+        "(b.status = 'completed' OR (b.status = 'confirmed' AND (b.date < :cairoToday OR (b.date = :cairoToday AND b.\"endTime\" <= :cairoNow))))",
+        cairoDateTimeParts(),
+      )
       .andWhere('(b.vendorId = :vendorId OR r.vendorId = :vendorId)', {
         vendorId,
       })
@@ -284,6 +360,33 @@ export class ReviewsService {
   /** Recompute the vendor's displayed rating from the reviews table
    *  (the single source of truth — never a browser-computed average). */
   async recomputeVendorRating(vendorId: string) {
+    // P2-3: one atomic UPDATE … FROM (aggregate) — the old
+    // COUNT/AVG-then-UPDATE pair let two concurrent writes leave
+    // the older aggregate standing. Callers that also write the
+    // review row hold the per-vendor advisory lock (submit/delete),
+    // so the aggregate always settles on the final table state.
+    if (typeof this.ds.query === 'function') {
+      const rows = await this.ds.query<
+        Array<{ ratingCount: number; ratingAvg: string }>
+      >(
+        `UPDATE vendors v
+            SET "ratingCount" = sub.c, "ratingAvg" = sub.a
+           FROM (SELECT COUNT(*)::int AS c,
+                        ROUND(COALESCE(AVG(stars), 0), 2) AS a
+                   FROM reviews WHERE "vendorId" = $1) sub
+          WHERE v.id = $1
+          RETURNING v."ratingCount" AS "ratingCount",
+                    v."ratingAvg" AS "ratingAvg"`,
+        [vendorId],
+      );
+      if (rows?.length) {
+        return {
+          ratingAvg: Number(rows[0].ratingAvg) || 0,
+          ratingCount: Number(rows[0].ratingCount) || 0,
+        };
+      }
+      // Vendor row gone: fall through to the aggregate-only answer.
+    }
     const row = await this.reviews
       .createQueryBuilder('r')
       .select('COUNT(*)', 'count')
@@ -299,6 +402,33 @@ export class ReviewsService {
     return { ratingAvg: avg, ratingCount: count };
   }
 
+  /** Same atomic recompute on a transaction manager (the caller
+   *  holds the per-vendor advisory lock inside that transaction). */
+  private async recomputeVendorRatingTx(
+    tx: {
+      query: <T>(sql: string, params?: unknown[]) => Promise<T>;
+    },
+    vendorId: string,
+  ) {
+    const rows = await tx.query<
+      Array<{ ratingCount: number; ratingAvg: string }>
+    >(
+      `UPDATE vendors v
+          SET "ratingCount" = sub.c, "ratingAvg" = sub.a
+         FROM (SELECT COUNT(*)::int AS c,
+                      ROUND(COALESCE(AVG(stars), 0), 2) AS a
+                 FROM reviews WHERE "vendorId" = $1) sub
+        WHERE v.id = $1
+        RETURNING v."ratingCount" AS "ratingCount",
+                  v."ratingAvg" AS "ratingAvg"`,
+      [vendorId],
+    );
+    return {
+      ratingAvg: Number(rows?.[0]?.ratingAvg) || 0,
+      ratingCount: Number(rows?.[0]?.ratingCount) || 0,
+    };
+  }
+
   /** Final-audit W5 (§10 item 3 / 4.17) — owner-triggered recompute of
    *  one vendor's displayed rating from the reviews table. The review
    *  flow itself recomputes on every write, but a stale aggregate can
@@ -309,10 +439,16 @@ export class ReviewsService {
    *  deleteReview — no route permission exists for this maintenance
    *  action) and audit-logged with before/after values. */
   async recomputeVendorRatingForOwner(admin: AuthedUser, vendorId: string) {
-    await this.assertOwner(admin, 'reviews.delete', 'admin.reports');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
+    // P2-7: the grant is checked FOR THIS vendor — a scoped holder
+    // of reviews.delete/admin.reports may no longer recompute any
+    // other activity's rating by direct id.
+    await assertOwnerOrGrantedForVendor(this.ds, admin, vendorId, [
+      'reviews.delete',
+      'admin.reports',
+    ]);
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const before = {
@@ -369,28 +505,74 @@ export class ReviewsService {
         message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
+    // P2-2: the courier himself (or the order's own vendor team —
+    // open requests have none) never reviews his own delivery.
+    const courierRow = await this.ds
+      .getRepository(Courier)
+      .findOne({ where: { id: delivery.courierId } })
+      .catch(() => null);
+    if (courierRow?.userId === user.id) {
+      throw new ForbiddenException({
+        code: 'SELF_REVIEW',
+        message: 'ماينفعش تقيّم نفسك',
+      });
+    }
     const text = (comment ?? '').trim() || undefined;
-    const existing = await this.reviews.findOne({
-      where: { userId: user.id, orderId: order.id },
-    });
+    // P2-3: serialized upsert per order (advisory xact lock) +
+    // the partial unique (userId, orderId) index as DB backstop —
+    // two concurrent submits update one row, never duplicate/500.
+    const upsert = async (
+      find: () => Promise<Review | null>,
+      save: (r: Review) => Promise<Review>,
+      create: (x: Partial<Review>) => Review,
+    ) => {
+      const existing = await find();
+      if (existing) {
+        existing.stars = stars;
+        existing.comment = text;
+        existing.courierId = delivery.courierId;
+        return { review: await save(existing), created: false };
+      }
+      return {
+        review: await save(
+          create({
+            userId: user.id,
+            vendorId: null,
+            courierId: delivery.courierId,
+            orderId: order.id,
+            stars,
+            comment: text,
+          }),
+        ),
+        created: true,
+      };
+    };
     let review: Review;
     let created = false;
-    if (existing) {
-      existing.stars = stars;
-      existing.comment = text;
-      review = await this.reviews.save(existing);
+    if (typeof this.ds.transaction === 'function') {
+      ({ review, created } = await this.ds.transaction(async (tx) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`review-order:${order.id}`],
+        );
+        return upsert(
+          () =>
+            tx.findOne(Review, {
+              where: { userId: user.id, orderId: order.id },
+            }),
+          (r) => tx.save(Review, r),
+          (x) => tx.create(Review, x),
+        );
+      }));
     } else {
-      review = await this.reviews.save(
-        this.reviews.create({
-          userId: user.id,
-          vendorId: null,
-          courierId: delivery.courierId,
-          orderId: order.id,
-          stars,
-          comment: text,
-        }),
-      );
-      created = true;
+      ({ review, created } = await upsert(
+        () =>
+          this.reviews.findOne({
+            where: { userId: user.id, orderId: order.id },
+          }),
+        (r) => this.reviews.save(r),
+        (x) => this.reviews.create(x),
+      ));
     }
     return {
       created,
@@ -438,15 +620,23 @@ export class ReviewsService {
     };
   }
 
-  async listReviews(vendorId: string) {
+  async listReviews(
+    vendorId: string,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // P2-6: bounded public list (default 100, max 500) — the whole
+    // reviews table never rides in one unauthenticated response.
+    const { take, skip } = parsePagination(page, 100, 500);
     const rows = await this.reviews.find({
       where: { vendorId },
       order: { createdAt: 'DESC' },
+      take,
+      skip,
     });
     const names = new Map<string, string>();
     if (rows.length) {
@@ -475,6 +665,7 @@ export class ReviewsService {
     const rows = await this.reviews.find({
       where: { orderId },
       order: { createdAt: 'DESC' },
+      take: 100,
     });
     const names = new Map<string, string>();
     if (rows.length) {
@@ -569,6 +760,25 @@ export class ReviewsService {
         });
       }
     }
+    // P2-2: the activity's owner / active team members never review
+    // their own activity (the self-order block only checked the
+    // owner, so an employee could order, receive, and 5-star it).
+    if (vendor.ownerId === userId) {
+      throw new ForbiddenException({
+        code: 'SELF_REVIEW',
+        message: 'ماينفعش تقيّم نشاطك أنت',
+      });
+    }
+    const teamRow = await this.ds
+      .getRepository(VendorTeamMember)
+      .findOne({ where: { vendorId: dto.vendorId, userId } })
+      .catch(() => null);
+    if (teamMembershipActive(teamRow)) {
+      throw new ForbiddenException({
+        code: 'SELF_REVIEW',
+        message: 'ماينفعش تقيّم النشاط اللي بتشتغل فيه',
+      });
+    }
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
@@ -576,31 +786,93 @@ export class ReviewsService {
       });
     }
     const comment = (dto.comment ?? '').trim() || undefined;
-    const existing = await this.reviews.findOne({
-      where: { userId, vendorId: dto.vendorId },
-    });
+    // P2-3: serialized upsert + recompute per vendor (advisory xact
+    // lock) — concurrent first reviews update one row and settle
+    // the aggregate on the final state, never a unique-index 500
+    // or a stale average. The prompt stamp rides the same tx.
+    const writeReview = async (
+      find: () => Promise<Review | null>,
+      save: (r: Review) => Promise<Review>,
+      create: (x: Partial<Review>) => Review,
+      stampPrompt: () => Promise<void>,
+      recompute: () => Promise<{ ratingAvg: number; ratingCount: number }>,
+    ) => {
+      const existing = await find();
+      let row: Review;
+      let wasCreated = false;
+      if (existing) {
+        existing.stars = dto.stars;
+        existing.comment = comment;
+        row = await save(existing);
+      } else {
+        row = await save(
+          create({
+            userId,
+            vendorId: dto.vendorId,
+            stars: dto.stars,
+            comment,
+          }),
+        );
+        wasCreated = true;
+      }
+      if (promptOrder) await stampPrompt();
+      const rating = await recompute();
+      return { review: row, created: wasCreated, rating };
+    };
     let review: Review;
     let created = false;
-    if (existing) {
-      existing.stars = dto.stars;
-      existing.comment = comment;
-      review = await this.reviews.save(existing);
+    let rating: { ratingAvg: number; ratingCount: number };
+    if (typeof this.ds.transaction === 'function') {
+      ({ review, created, rating } = await this.ds.transaction(async (tx) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`review-vendor:${dto.vendorId}`],
+        );
+        // Re-check the prompt stamp under the lock: a concurrent
+        // prompt submit for the same order must not double-stamp.
+        if (promptOrder) {
+          const fresh = await tx.findOne(Order, {
+            where: { id: promptOrder.id },
+          });
+          if (fresh?.reviewSubmittedAt) {
+            throw new BadRequestException({
+              code: 'ALREADY_REVIEWED_FOR_ORDER',
+              message: 'الطلب ده اتقيّم أصلًا',
+            });
+          }
+        }
+        return writeReview(
+          () =>
+            tx.findOne(Review, {
+              where: { userId, vendorId: dto.vendorId },
+            }),
+          (r) => tx.save(Review, r),
+          (x) => tx.create(Review, x),
+          async () => {
+            await tx.update(
+              Order,
+              { id: promptOrder!.id },
+              { reviewSubmittedAt: new Date() },
+            );
+          },
+          () => this.recomputeVendorRatingTx(tx, dto.vendorId!),
+        );
+      }));
     } else {
-      review = await this.reviews.save(
-        this.reviews.create({
-          userId,
-          vendorId: dto.vendorId,
-          stars: dto.stars,
-          comment,
-        }),
-      );
-      created = true;
+      ({ review, created, rating } = await writeReview(
+        () =>
+          this.reviews.findOne({
+            where: { userId, vendorId: dto.vendorId },
+          }),
+        (r) => this.reviews.save(r),
+        (x) => this.reviews.create(x),
+        async () => {
+          promptOrder!.reviewSubmittedAt = new Date();
+          await this.orders.save(promptOrder!);
+        },
+        () => this.recomputeVendorRating(dto.vendorId!),
+      ));
     }
-    if (promptOrder) {
-      promptOrder.reviewSubmittedAt = new Date();
-      await this.orders.save(promptOrder);
-    }
-    const rating = await this.recomputeVendorRating(dto.vendorId);
     // F32 (notifs-matrix): a NEW review is an event for the vendor —
     // tell him who rated him and how many stars (edits stay silent).
     if (created) {
@@ -657,12 +929,15 @@ export class ReviewsController {
   list(
     @Query('vendorId') vendorId?: string,
     @Query('orderId') orderId?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
     if (orderId && typeof orderId === 'string')
       return this.svc.listOrderReviews(orderId);
     if (!vendorId || typeof vendorId !== 'string')
       throw new BadRequestException('حدّد النشاط في الطلب الأول');
-    return this.svc.listReviews(vendorId);
+    return this.svc.listReviews(vendorId, { limit, offset, page });
   }
 
   /** F32 delivery (restored) — automatic rating prompt state for a

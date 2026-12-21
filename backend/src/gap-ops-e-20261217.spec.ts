@@ -524,14 +524,17 @@ describe('3) receipt dispute duplicate + silent settlement', () => {
     svc.tickets = {
       findOne: ({ where }: Query) =>
         Promise.resolve(
-          where?.status === 'new'
-            ? null
-            : {
+          // P1-1: duplicate check keys on the dispute marker.
+          where?.disputeKind === 'receipt' && where?.disputeRefId === 'r1'
+            ? {
                 id: 't1',
                 type: 'payment',
+                disputeKind: 'receipt',
+                disputeRefId: 'r1',
                 bookingId: BID,
                 status: 'under_review',
-              },
+              }
+            : null,
         ),
       create: (x: Row) => x,
       save: jest.fn((x: Row) => Promise.resolve({ ...x, id: 't2' })),
@@ -556,6 +559,8 @@ describe('3) receipt dispute duplicate + silent settlement', () => {
           id: 't1',
           ticketNumber: 'TKT-1',
           type: 'payment',
+          disputeKind: 'receipt',
+          disputeRefId: 'r1',
           bookingId: BID,
           orderId: null,
           status: 'under_review',

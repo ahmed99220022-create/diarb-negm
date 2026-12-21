@@ -913,11 +913,22 @@ describe('finish-32 — ads / jobs / support', () => {
       { assigneeId: custB.id },
     );
     expect(asCust.status).toBe(403);
-    const ok = await req('POST', `/tickets/${ticketId}/assign`, admin, {
+    // Reviews-extra P1-3: a plain customer is not an eligible
+    // assignee — platform support staff only.
+    const ineligible = await req('POST', `/tickets/${ticketId}/assign`, admin, {
       assigneeId: custB.id,
     });
+    expect(ineligible.status).toBe(403);
+    const users = await req('GET', '/admin/users', admin);
+    const adminUser = (users.body as unknown as ApiRow[]).find(
+      (u: ApiRow) => u.role === 'admin',
+    );
+    expect(adminUser).toBeTruthy();
+    const ok = await req('POST', `/tickets/${ticketId}/assign`, admin, {
+      assigneeId: adminUser!.id,
+    });
     expect([200, 201]).toContain(ok.status);
-    expect(ok.body.assigneeId).toBe(custB.id);
+    expect(ok.body.assigneeId).toBe(adminUser!.id);
     expect(ok.body.status).toBe('under_review');
   });
 

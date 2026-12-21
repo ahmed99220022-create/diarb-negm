@@ -467,7 +467,12 @@ function ticketSvc(row: Row) {
   };
   svc.users = {
     findOne: (q: Query) =>
-      Promise.resolve({ id: q?.where?.id, fullName: 'موظف' }),
+      Promise.resolve({
+        id: q?.where?.id,
+        fullName: 'موظف دعم',
+        role: 'admin',
+        status: 'active',
+      }),
   };
   svc.log = jest.fn(() => Promise.resolve(undefined));
   svc.notify = jest.fn(() => Promise.resolve(undefined));

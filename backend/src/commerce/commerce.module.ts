@@ -10190,35 +10190,126 @@ export class CommerceService {
     receipt: PaymentReceipt,
     actorId: string,
   ) {
-    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) return;
-    const strikes = (vendor.wrongfulRejectStrikes ?? 0) + 1;
-    await this.vendors.update(
-      { id: vendorId },
-      { wrongfulRejectStrikes: strikes },
-    );
-    await this.audit.save(
-      this.audit.create({
-        actorId,
-        action: 'vendor.wrongful_reject_strike',
-        resourceType: 'vendor',
-        resourceId: vendorId,
-        details: {
-          strikes,
-          receiptId: receipt.id,
-          orderId: receipt.orderId ?? null,
-          bookingId: receipt.bookingId ?? null,
+    // Reviews-extra P1-5: idempotent per receipt — the audit row
+    // is the exactly-once marker, checked and written under the
+    // vendor row lock so a duplicate call (the old code called
+    // this twice per verdict) can never double-count a strike.
+    let strikes: number | null = null;
+    let vendorName = '';
+    const run = async (
+      findVendor: () => Promise<Vendor | null>,
+      alreadyRecorded: () => Promise<boolean>,
+      bump: (n: number) => Promise<void>,
+      writeAudit: (n: number) => Promise<void>,
+    ) => {
+      const vendor = await findVendor();
+      if (!vendor) return;
+      vendorName = vendor.nameAr ?? '';
+      if (await alreadyRecorded()) return;
+      strikes = (vendor.wrongfulRejectStrikes ?? 0) + 1;
+      await bump(strikes);
+      await writeAudit(strikes);
+    };
+    const auditRow = (n: number) => ({
+      actorId,
+      action: 'vendor.wrongful_reject_strike',
+      resourceType: 'vendor',
+      resourceId: vendorId,
+      details: {
+        strikes: n,
+        receiptId: receipt.id,
+        orderId: receipt.orderId ?? null,
+        bookingId: receipt.bookingId ?? null,
+      },
+    });
+    if (typeof this.ds.transaction === 'function') {
+      await this.ds.transaction(async (tx) => {
+        await run(
+          () =>
+            tx.findOne(Vendor, {
+              where: { id: vendorId },
+              lock: { mode: 'pessimistic_write' },
+            }),
+          async () => {
+            const rows = await tx.query<Array<{ '?column?': number }>>(
+              `SELECT 1 FROM audit_log
+                WHERE action = 'vendor.wrongful_reject_strike'
+                  AND details->>'receiptId' = $1
+                LIMIT 1`,
+              [receipt.id],
+            );
+            return !!rows?.length;
+          },
+          async (n) => {
+            await tx.update(
+              Vendor,
+              { id: vendorId },
+              {
+                wrongfulRejectStrikes: n,
+              },
+            );
+          },
+          async (n) => {
+            await tx.save(AuditLog, tx.create(AuditLog, auditRow(n)));
+          },
+        );
+      });
+    } else {
+      await run(
+        () => this.vendors.findOne({ where: { id: vendorId } }),
+        async () => false,
+        async (n) => {
+          await this.vendors.update(
+            { id: vendorId },
+            { wrongfulRejectStrikes: n },
+          );
         },
-      }),
-    );
-    if (strikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES) {
+        async (n) => {
+          await this.audit.save(this.audit.create(auditRow(n)));
+        },
+      );
+    }
+    if (strikes !== null && strikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES) {
       await this.notifyAdmins(
         'payment',
         'تاجر بيرفض تأكيدات صحيحة',
-        `النشاط «${vendor.nameAr}» اترفضت منه ${strikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        `النشاط «${vendorName}» اترفضت منه ${strikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
         { vendorId, strikes, actionKind: 'vendor_flagged' },
       );
     }
+  }
+
+  /** Reviews-extra P2-8: dispute ticket numbers retry on a
+   *  ticketNumber unique collision instead of 500ing. */
+  private async saveDisputeTicket(
+    build: (ticketNumber: string) => SupportTicket,
+  ): Promise<{ ticket: SupportTicket; ticketNumber: string }> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const ticketNumber = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      try {
+        const ticket = await this.tickets.save(build(ticketNumber));
+        return { ticket, ticketNumber };
+      } catch (e) {
+        const code =
+          (e as { code?: string; driverError?: { code?: string } }).driverError
+            ?.code ?? (e as { code?: string }).code;
+        const detail = String(
+          (e as { detail?: string; driverError?: { detail?: string } })
+            .driverError?.detail ??
+            (e as { detail?: string }).detail ??
+            '',
+        );
+        if (
+          e instanceof QueryFailedError &&
+          code === '23505' &&
+          detail.includes('ticketNumber')
+        ) {
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new ConflictException('تعذّر فتح تذكرة النزاع دلوقتي — حاول مرة أخرى');
   }
 
   // Fix round 35 (R15 duplicate pair) — the DB backstop's API contract.
@@ -13179,36 +13270,20 @@ export class CommerceService {
     if (!receipt) throw new NotFoundException('لسه مفيش تأكيد دفع للسجل ده');
     if (receipt.userId !== user.id)
       throw new ForbiddenException('فتح النزاع للعميل اللي دفع بس');
-    // Gap-ops E: ANY open status blocks a duplicate — checking
-    // only 'new' let a second dispute open while the first was
-    // under_review/in_progress/waiting_customer.
+    // Reviews-extra P1-1: only a real RECEIPT-dispute ticket for
+    // THIS receipt blocks a duplicate. An ordinary type='payment'
+    // support ticket (whoever opened it — including the vendor
+    // racing the customer) and a refund-dispute ticket on the same
+    // order/booking no longer block the receipt dispute.
     const existing = await this.tickets.findOne({
-      where:
-        kind === 'order'
-          ? {
-              type: 'payment',
-              orderId: recordId,
-              status: In([
-                'new',
-                'under_review',
-                'in_progress',
-                'waiting_customer',
-              ]),
-            }
-          : {
-              type: 'payment',
-              bookingId: recordId,
-              status: In([
-                'new',
-                'under_review',
-                'in_progress',
-                'waiting_customer',
-              ]),
-            },
+      where: {
+        disputeKind: 'receipt',
+        disputeRefId: receipt.id,
+        status: In(['new', 'under_review', 'in_progress', 'waiting_customer']),
+      },
     });
     if (existing)
       throw new ConflictException('في نزاع مفتوح أصلًا على تأكيد الدفع ده');
-    const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const vendor = await this.vendors.findOne({
       where: { id: receipt.vendorId },
     });
@@ -13219,27 +13294,30 @@ export class CommerceService {
     const customerLabel = customer
       ? `${customer.fullName ?? 'عميل'} (${customer.phone ?? 'بدون رقم'})`
       : user.id;
-    const ticket = await this.tickets.save(
-      this.tickets.create({
-        ticketNumber: num,
-        createdById: user.id,
-        type: 'payment',
-        category: 'complaint',
-        orderId: kind === 'order' ? recordId : undefined,
-        bookingId: kind === 'booking' ? recordId : undefined,
-        subject: `نزاع على تأكيد دفع — ${kind === 'order' ? 'طلب' : 'حجز'} ${recordId}`,
-        description: [
-          reason ? `سبب النزاع: ${reason}` : null,
-          `المبلغ: ${Number(receipt.amount)} جنيه — وسيلة الدفع: ${receipt.method}`,
-          `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ? 'مرفقة بسجل تأكيد الدفع (تتفتح منه)' : 'بدون صورة'}`,
-          `حالة التأكيد: ${receipt.status} — بُعت في: ${receipt.createdAt.toISOString()}`,
-          `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${customerLabel}`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        priority: 'high',
-        status: 'new',
-      }),
+    const { ticket, ticketNumber: num } = await this.saveDisputeTicket(
+      (ticketNumber) =>
+        this.tickets.create({
+          ticketNumber,
+          createdById: user.id,
+          type: 'payment',
+          category: 'complaint',
+          disputeKind: 'receipt',
+          disputeRefId: receipt.id,
+          orderId: kind === 'order' ? recordId : undefined,
+          bookingId: kind === 'booking' ? recordId : undefined,
+          subject: `نزاع على تأكيد دفع — ${kind === 'order' ? 'طلب' : 'حجز'} ${recordId}`,
+          description: [
+            reason ? `سبب النزاع: ${reason}` : null,
+            `المبلغ: ${Number(receipt.amount)} جنيه — وسيلة الدفع: ${receipt.method}`,
+            `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ? 'مرفقة بسجل تأكيد الدفع (تتفتح منه)' : 'بدون صورة'}`,
+            `حالة التأكيد: ${receipt.status} — بُعت في: ${receipt.createdAt.toISOString()}`,
+            `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${customerLabel}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          priority: 'high',
+          status: 'new',
+        }),
     );
     await this.audit.save(
       this.audit.create({
@@ -13308,22 +13386,70 @@ export class CommerceService {
     );
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
-    if (ticket.type !== 'payment')
-      throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
-    if (
-      ticket.status !== 'new' &&
-      ticket.status !== 'under_review' &&
-      ticket.status !== 'in_progress' &&
-      ticket.status !== 'waiting_customer'
-    ) {
-      throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
+    // Reviews-extra P1-1: only a real receipt-dispute ticket can be
+    // resolved here — an ordinary payment support ticket or a
+    // refund-dispute ticket is refused, however it is labelled.
+    // Legacy rows (pre-marker) are recognised by their
+    // dispute-opened audit row, never by subject text.
+    let legacyReceiptId: string | null = null;
+    if (ticket.disputeKind !== 'receipt') {
+      if (
+        ticket.disputeKind === 'refund' ||
+        typeof this.ds?.query !== 'function'
+      ) {
+        throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
+      }
+      const rows = await this.ds
+        .query<Array<{ receiptId: string | null }>>(
+          `SELECT details->>'receiptId' AS "receiptId" FROM audit_log
+            WHERE action = 'receipt.dispute_opened'
+              AND details->>'ticketId' = $1
+            LIMIT 1`,
+          [ticket.id],
+        )
+        .catch(() => []);
+      if (!rows?.length)
+        throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
+      legacyReceiptId = rows[0].receiptId;
     }
-    const receipt = await this.receipts.findOne({
-      where: ticket.orderId
-        ? { kind: 'order' as const, orderId: ticket.orderId }
-        : { kind: 'booking' as const, bookingId: ticket.bookingId },
-      order: { createdAt: 'DESC' },
-    });
+    const openStatuses = [
+      'new',
+      'under_review',
+      'in_progress',
+      'waiting_customer',
+    ];
+    if (!openStatuses.includes(ticket.status)) {
+      // P1-2 recovery: a dispute ticket closed/resolved through
+      // the generic path before that guard existed can still be
+      // decided here — unless a verdict audit row already exists.
+      const verdict =
+        typeof this.ds?.query === 'function'
+          ? await this.ds
+              .query<Array<{ '?column?': number }>>(
+                `SELECT 1 FROM audit_log
+                WHERE action IN ('receipt.dispute_upheld', 'receipt.dispute_rejected')
+                  AND details->>'ticketId' = $1
+                LIMIT 1`,
+                [ticket.id],
+              )
+              .catch(() => [])
+          : [];
+      if (verdict?.length)
+        throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
+    }
+    const receiptRefId = ticket.disputeRefId ?? legacyReceiptId;
+    const receipt = receiptRefId
+      ? await this.receipts.findOne({ where: { id: receiptRefId } })
+      : await this.receipts.findOne({
+          where: ticket.orderId
+            ? { kind: 'order' as const, orderId: ticket.orderId }
+            : { kind: 'booking' as const, bookingId: ticket.bookingId },
+          order: { createdAt: 'DESC' },
+        });
+    // The dispute creator must be the customer who paid.
+    if (receipt && ticket.createdById !== receipt.userId) {
+      throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
+    }
     await this.assertDelegateNotParty(
       user,
       isOwner,
@@ -13519,6 +13645,9 @@ export class CommerceService {
               );
             }
           }
+          // P1-5: exactly one strike per overturned rejection
+          // (recordWrongfulRejectStrike is also idempotent per
+          // receipt as a backstop).
           if (wasRejected)
             await this.recordWrongfulRejectStrike(
               receipt.vendorId,
@@ -13526,12 +13655,6 @@ export class CommerceService {
               user.id,
             );
         }
-        if (wasRejected)
-          await this.recordWrongfulRejectStrike(
-            receipt.vendorId,
-            receipt,
-            user.id,
-          );
       }
       if (upheld && !disputeEffect) {
         // State changed between validation and the money step and no
@@ -17036,7 +17159,22 @@ export class CommerceService {
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (r.userId !== user.id)
       throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
-    if (r.status !== 'approved') {
+    // P1-2 recovery: a refund already 'disputed' whose dispute
+    // ticket was deleted (pre-guard) may open a replacement ticket
+    // so the verdict path exists again; with a live ticket it is
+    // the usual duplicate conflict below.
+    let replacingDeletedDisputeTicket = false;
+    if (r.status === 'disputed') {
+      const existing = r.disputeTicketId
+        ? await this.tickets.findOne({ where: { id: r.disputeTicketId } })
+        : null;
+      if (existing) {
+        throw new ConflictException(
+          'فيه اعتراض مفتوح على الاسترداد ده بالفعل — استنى حسمه.',
+        );
+      }
+      replacingDeletedDisputeTicket = true;
+    } else if (r.status !== 'approved') {
       throw new BadRequestException(
         'الاعتراض على طلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       );
@@ -17068,31 +17206,36 @@ export class CommerceService {
       ? `${customer.fullName ?? 'عميل'} (${customer.phone ?? 'بدون رقم'})`
       : user.id;
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
-    const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const ticket = await this.tickets.save(
-      this.tickets.create({
-        ticketNumber: num,
-        createdById: user.id,
-        type: 'payment',
-        category: 'complaint',
-        orderId: r.kind === 'order' ? (r.orderId ?? undefined) : undefined,
-        bookingId:
-          r.kind === 'booking' ? (r.bookingId ?? undefined) : undefined,
-        subject: `نزاع على استرداد — ${r.requestNumber}`,
-        description: [
-          reason ? `سبب النزاع: ${reason}` : null,
-          `المبلغ: ${Number(r.amount)} جنيه — وسيلة الدفع الأصلية: ${r.originalMethod ?? '—'} — رقم المرجع الأصلي: ${r.originalReference ?? 'بدون رقم'}`,
-          `إثبات التاجر: ${r.receiptNumber ? `رقم الإيصال ${r.receiptNumber}` : 'بدون رقم'}${r.proofImageUrl ? ' — صورة مرفقة' : ' — بلا صورة'} — وسيلة دفع التاجر: ${r.payoutMethod ?? '—'}`,
-          `النشاط: ${vendor?.nameAr ?? r.vendorId} — العميل: ${customerLabel}`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        priority: 'high',
-        status: 'new',
-      }),
+    const { ticket, ticketNumber: num } = await this.saveDisputeTicket(
+      (ticketNumber) =>
+        this.tickets.create({
+          ticketNumber,
+          createdById: user.id,
+          type: 'payment',
+          category: 'complaint',
+          disputeKind: 'refund',
+          disputeRefId: r.id,
+          orderId: r.kind === 'order' ? (r.orderId ?? undefined) : undefined,
+          bookingId:
+            r.kind === 'booking' ? (r.bookingId ?? undefined) : undefined,
+          subject: `نزاع على استرداد — ${r.requestNumber}`,
+          description: [
+            reason ? `سبب النزاع: ${reason}` : null,
+            `المبلغ: ${Number(r.amount)} جنيه — وسيلة الدفع الأصلية: ${r.originalMethod ?? '—'} — رقم المرجع الأصلي: ${r.originalReference ?? 'بدون رقم'}`,
+            `إثبات التاجر: ${r.receiptNumber ? `رقم الإيصال ${r.receiptNumber}` : 'بدون رقم'}${r.proofImageUrl ? ' — صورة مرفقة' : ' — بلا صورة'} — وسيلة دفع التاجر: ${r.payoutMethod ?? '—'}`,
+            `النشاط: ${vendor?.nameAr ?? r.vendorId} — العميل: ${customerLabel}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          priority: 'high',
+          status: 'new',
+        }),
     );
     const disputeClaim = await this.refunds.update(
-      { id: r.id, status: 'approved' },
+      {
+        id: r.id,
+        status: replacingDeletedDisputeTicket ? 'disputed' : 'approved',
+      },
       {
         status: 'disputed',
         disputeTicketId: ticket.id,
@@ -17194,22 +17337,28 @@ export class CommerceService {
     );
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
-    if (ticket.type !== 'payment')
-      throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
-    if (
-      !['new', 'under_review', 'in_progress', 'waiting_customer'].includes(
-        ticket.status,
-      )
-    ) {
-      throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
-    }
-    const r = await this.refunds.findOne({
-      where: { disputeTicketId: ticket.id },
-    });
-    if (!r) throw new BadRequestException('التذكرة دي مش اعتراض استرداد.');
+    // P1-1: a receipt-dispute (or ordinary) ticket is not a refund
+    // dispute; legacy refund tickets are recognised by the
+    // refund_requests.disputeTicketId link below.
+    if (ticket.disputeKind === 'receipt')
+      throw new BadRequestException('التذكرة دي مش اعتراض استرداد.');
+    const r =
+      ticket.disputeKind === 'refund' && ticket.disputeRefId
+        ? await this.refunds.findOne({
+            where: { id: ticket.disputeRefId },
+          })
+        : await this.refunds.findOne({
+            where: { disputeTicketId: ticket.id },
+          });
+    if (!r || r.disputeTicketId !== ticket.id)
+      throw new BadRequestException('التذكرة دي مش اعتراض استرداد.');
     if (r.status !== 'disputed') {
       throw new BadRequestException('اعتراض الاسترداد ده اتحسم قبل كده.');
     }
+    // P1-2 recovery: while the refund is still 'disputed', the
+    // verdict is reachable even if the ticket was resolved/closed
+    // generically before that guard existed (the old code refused
+    // on ticket status and froze the refund forever).
     await this.assertDelegateNotParty(
       user,
       isOwner,

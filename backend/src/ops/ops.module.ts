@@ -940,6 +940,186 @@ export class OpsService {
     return eff.permissions.includes('*') || eff.permissions.includes(perm);
   }
 
+  /** Reviews-extra P2-4: per-user ticket budgets (create/reply/
+   *  reopen) — the global flood cap alone let one account mint
+   *  hundreds of tickets, each bell-ing every admin with push. */
+  private async reserveTicketBudget(
+    key: string,
+    limit: number,
+    messageAr: string,
+  ) {
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(key, limit, 60 * 60 * 1000))) {
+      throw new HttpException(messageAr, 429);
+    }
+  }
+
+  /** Reviews-extra P1-1/P1-2: is this a FINANCIAL dispute ticket
+   *  (receipt/refund), as opposed to an ordinary support ticket
+   *  that merely has type='payment'? The disputeKind marker is
+   *  authoritative for new rows; legacy rows are recognised only
+   *  through unforgeable links — refund_requests.disputeTicketId
+   *  and the dispute-opened audit rows — never subject text. */
+  private async financialDispute(t: SupportTicket): Promise<{
+    kind: 'receipt' | 'refund';
+    refundDisputed: boolean;
+  } | null> {
+    if (t.disputeKind === 'receipt' || t.disputeKind === 'refund') {
+      let refundDisputed = false;
+      if (t.disputeKind === 'refund') {
+        const r = t.disputeRefId
+          ? await this.refunds
+              .findOne({ where: { id: t.disputeRefId } })
+              .catch(() => null)
+          : await this.refunds
+              .findOne({ where: { disputeTicketId: t.id } })
+              .catch(() => null);
+        refundDisputed = r?.status === 'disputed';
+      }
+      return { kind: t.disputeKind, refundDisputed };
+    }
+    if (t.type !== 'payment') return null;
+    const linked = await this.refunds
+      .findOne({ where: { disputeTicketId: t.id } })
+      .catch(() => null);
+    if (linked)
+      return {
+        kind: 'refund',
+        refundDisputed: linked.status === 'disputed',
+      };
+    if (typeof this.ds?.query === 'function') {
+      const rows = await this.ds
+        .query<Array<{ action: string }>>(
+          `SELECT action FROM audit_log
+            WHERE action IN ('receipt.dispute_opened', 'refund.dispute_opened')
+              AND details->>'ticketId' = $1
+            LIMIT 1`,
+          [t.id],
+        )
+        .catch(() => []);
+      if (rows?.length)
+        return {
+          kind: rows[0].action.startsWith('refund') ? 'refund' : 'receipt',
+          refundDisputed: false,
+        };
+    }
+    return null;
+  }
+
+  private static readonly OPEN_TICKET_STATUSES = [
+    'new',
+    'under_review',
+    'in_progress',
+    'waiting_customer',
+  ];
+
+  /** Reviews-extra P1-3: who may be assigned a ticket — active
+   *  platform support staff only (DB admin, or an unscoped custom
+   *  role holding tickets.manage). Assignment used to accept ANY
+   *  existing user, and assignee status alone granted read/reply/
+   *  close — a tickets.assign-only holder could assign a dispute
+   *  to himself/a second account/the opposing vendor and read the
+   *  customer's name+phone, reply as support, and close it. */
+  private async assertEligibleAssignee(
+    t: SupportTicket,
+    assigner: AuthedUser,
+    emp: User,
+  ) {
+    if ((emp as { status?: string }).status === 'suspended') {
+      throw new ForbiddenException('الحساب ده موقوف — ماينفعش يتسند له تذكرة');
+    }
+    if (emp.id === t.createdById) {
+      throw new ForbiddenException(
+        'ماينفعش تسند التذكرة لصاحبها — الإسناد لفريق دعم المنصة بس',
+      );
+    }
+    if (
+      emp.id === assigner.id &&
+      !(await this.hasPerm(assigner, 'tickets.manage'))
+    ) {
+      throw new ForbiddenException(
+        'ماينفعش تسند التذكرة لنفسك بصلاحية الإسناد بس — لازم صلاحية إدارة التذاكر',
+      );
+    }
+    let staff = emp.role === 'admin';
+    if (!staff && typeof this.ds?.getRepository === 'function') {
+      const eff = await effectivePermissions(this.ds, {
+        id: emp.id,
+        role: emp.role,
+      } as AuthedUser).catch(() => null);
+      staff =
+        !!eff &&
+        !eff.scopeVendorId &&
+        (eff.permissions.includes('*') ||
+          eff.permissions.includes('tickets.manage'));
+    }
+    if (!staff) {
+      throw new ForbiddenException(
+        'الإسناد لموظفي دعم المنصة بس (مالك المنصة أو حامل صلاحية إدارة التذاكر)',
+      );
+    }
+    // A party to the underlying order/booking/refund/receipt never
+    // handles its own ticket, even if he also holds a staff role.
+    const vendorIds = new Set<string>();
+    const partyIds = new Set<string>([t.createdById]);
+    if (t.orderId) {
+      const o = await this.orders
+        .findOne({ where: { id: t.orderId } })
+        .catch(() => null);
+      if (o) {
+        partyIds.add(o.userId);
+        if (o.vendorId) vendorIds.add(o.vendorId);
+      }
+    }
+    if (t.bookingId) {
+      const b = await this.bookings
+        .findOne({ where: { id: t.bookingId } })
+        .catch(() => null);
+      if (b) {
+        partyIds.add(b.userId);
+        if (b.vendorId) vendorIds.add(b.vendorId);
+        if (b.resourceId) {
+          const r = await this.resources
+            .findOne({ where: { id: b.resourceId } })
+            .catch(() => null);
+          if (r?.vendorId) vendorIds.add(r.vendorId);
+        }
+      }
+    }
+    if (t.disputeKind === 'refund' && t.disputeRefId) {
+      const r = await this.refunds
+        .findOne({ where: { id: t.disputeRefId } })
+        .catch(() => null);
+      if (r) {
+        partyIds.add(r.userId);
+        if (r.vendorId) vendorIds.add(r.vendorId);
+      }
+    }
+    if (partyIds.has(emp.id)) {
+      throw new ForbiddenException(
+        'ماينفعش تسند التذكرة لطرف فيها — الإسناد لفريق دعم محايد بس',
+      );
+    }
+    for (const vendorId of vendorIds) {
+      const v = await this.vendors
+        .findOne({ where: { id: vendorId } })
+        .catch(() => null);
+      if (v?.ownerId === emp.id) {
+        throw new ForbiddenException(
+          'ماينفعش تسند التذكرة لصاحب النشاط الطرف فيها',
+        );
+      }
+      const teamRow = await this.team
+        ?.findOne({ where: { vendorId, userId: emp.id } })
+        .catch(() => null);
+      if (teamRowEffectiveActive(teamRow)) {
+        throw new ForbiddenException(
+          'ماينفعش تسند التذكرة لموظف في النشاط الطرف فيها',
+        );
+      }
+    }
+  }
+
   /** Security review 2026-12-21 (badge conflict of interest): a
    *  delegated badges.manage holder must never decide his OWN
    *  activity's badge — review its documents, verify its phone,
@@ -1607,11 +1787,17 @@ export class OpsService {
           })
         : null;
     const replayOrConflict = (prior: SupportTicket) => {
+      // P2-8: type/priority/category are part of the complaint's
+      // identity — same key with any of them different is a 409,
+      // never a silent replay of the old ticket.
       if (
         prior.subject !== subject ||
         (prior.description ?? undefined) !== (description ?? undefined) ||
         (prior.orderId ?? undefined) !== (orderId ?? undefined) ||
-        (prior.bookingId ?? undefined) !== (bookingId ?? undefined)
+        (prior.bookingId ?? undefined) !== (bookingId ?? undefined) ||
+        prior.type !== type ||
+        prior.priority !== (dto.priority ?? 'medium') ||
+        (prior.category ?? undefined) !== (category ?? undefined)
       ) {
         throw new ConflictException(
           'نفس مفتاح عدم التكرار بمحتوى شكوى مختلف — أعد المحاولة من التطبيق',
@@ -1621,32 +1807,91 @@ export class OpsService {
     };
     const prior = await priorTicket();
     if (prior) return replayOrConflict(prior);
-    let t: SupportTicket;
-    try {
-      t = await this.tickets.save(
-        this.tickets.create({
-          ticketNumber: ref('TK'),
-          createdById: user.id,
-          type,
-          category,
-          orderId,
-          bookingId,
-          subject,
-          description,
-          priority: dto.priority ?? 'medium',
-          status: 'new',
-          idempotencyKey,
-        }),
-      );
-    } catch (e) {
-      const code =
-        (e as { code?: string; driverError?: { code?: string } }).driverError
-          ?.code ?? (e as { code?: string }).code;
-      if (idempotencyKey && e instanceof QueryFailedError && code === '23505') {
-        const raced = await priorTicket();
-        if (raced) return replayOrConflict(raced);
+    // P2-4: per-user create budget + an urgent-priority budget —
+    // 'urgent' was free for any creator to stamp on every ticket.
+    await this.reserveTicketBudget(
+      `ticket-create:${user.id}`,
+      30,
+      'تذاكر كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+    );
+    const priority = dto.priority ?? 'medium';
+    if (priority === 'urgent') {
+      this.limiter ??= sharedLimiter();
+      if (
+        !(await this.limiter.reserve(
+          `ticket-urgent:${user.id}`,
+          3,
+          60 * 60 * 1000,
+        ))
+      ) {
+        throw new HttpException(
+          'وصلت لحد التذاكر العاجلة في الساعة دي — ابعتها بأولوية عالية أو حاول بعد ساعة',
+          429,
+        );
       }
-      throw e;
+    }
+    let t: SupportTicket | undefined;
+    // P2-8: a ticketNumber collision retries with a fresh number
+    // instead of surfacing as a 500 (or masquerading as an
+    // idempotency conflict); only the idempotency unique index
+    // replays/conflicts.
+    for (let attempt = 0; attempt < 5 && !t; attempt++) {
+      try {
+        t = await this.tickets.save(
+          this.tickets.create({
+            ticketNumber: ref('TK'),
+            createdById: user.id,
+            type,
+            category,
+            orderId,
+            bookingId,
+            subject,
+            description,
+            priority,
+            status: 'new',
+            idempotencyKey,
+            // P1-1: public create NEVER mints a dispute ticket.
+            disputeKind: null,
+            disputeRefId: null,
+          }),
+        );
+      } catch (e) {
+        const code =
+          (e as { code?: string; driverError?: { code?: string } }).driverError
+            ?.code ?? (e as { code?: string }).code;
+        if (e instanceof QueryFailedError && code === '23505') {
+          const detail = String(
+            (e as { detail?: string; driverError?: { detail?: string } })
+              .driverError?.detail ??
+              (e as { detail?: string }).detail ??
+              '',
+          );
+          const constraint = String(
+            (
+              e as {
+                constraint?: string;
+                driverError?: { constraint?: string };
+              }
+            ).driverError?.constraint ??
+              (e as { constraint?: string }).constraint ??
+              '',
+          );
+          if (
+            detail.includes('ticketNumber') ||
+            constraint.includes('ticketNumber')
+          ) {
+            continue; // fresh number, next attempt
+          }
+          if (idempotencyKey) {
+            const raced = await priorTicket();
+            if (raced) return replayOrConflict(raced);
+          }
+        }
+        throw e;
+      }
+    }
+    if (!t) {
+      throw new ConflictException('تعذّر إنشاء التذكرة دلوقتي — حاول مرة أخرى');
     }
     // Owner must act: a new ticket lands in his bell with an action.
     // Fix round 14, B6 (note 39) — the notification carries the SENDER's
@@ -1666,24 +1911,41 @@ export class OpsService {
     );
     return t;
   }
-  async listTickets(user: AuthedUser) {
+  async listTickets(
+    user: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    // P2-6: bounded list (default 100, max 500) for staff and
+    // customers alike — never the whole tickets table in one reply.
+    const { take, skip } = parsePagination(page, 100, 500);
     if (await this.hasPerm(user, 'tickets.manage')) {
       return this.enrichTickets(
-        await this.tickets.find({ order: { createdAt: 'DESC' } }),
+        await this.tickets.find({
+          order: { createdAt: 'DESC' },
+          take,
+          skip,
+        }),
+        true,
       );
     }
     return this.enrichTickets(
       await this.tickets.find({
         where: { createdById: user.id },
         order: { createdAt: 'DESC' },
+        take,
+        skip,
       }),
+      false,
     );
   }
   /** F12 — ticket list/detail carry the REAL sender name (from the
    *  user account, never a generic «مستخدم») and the booking CODE
    *  (BK-..., never a UUID), alongside the ids. Bulk-loaded so the
    *  list does not N+1 per ticket. */
-  private async enrichTickets(list: SupportTicket[]) {
+  private async enrichTickets(
+    list: SupportTicket[],
+    includeSenderEmail = false,
+  ) {
     const senderIds = [...new Set(list.map((t) => t.createdById))];
     const bookingIds = [
       ...new Set(list.map((t) => t.bookingId).filter((x): x is string => !!x)),
@@ -1706,7 +1968,12 @@ export class OpsService {
     return list.map((t) => ({
       ...t,
       senderName: sById.get(t.createdById)?.fullName ?? null,
-      senderEmail: sById.get(t.createdById)?.email ?? null,
+      // P2-7: the creator's email is staff-only data — it used to
+      // ride every enriched ticket, including to a non-staff
+      // assignee and in the customer's own list payload.
+      senderEmail: includeSenderEmail
+        ? (sById.get(t.createdById)?.email ?? null)
+        : null,
       bookingCode: t.bookingId
         ? (bById.get(t.bookingId)?.bookingNumber ?? null)
         : null,
@@ -1728,25 +1995,28 @@ export class OpsService {
   async getTicket(id: string, user: AuthedUser) {
     const t = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (t.createdById !== user.id && t.assigneeId !== user.id && !staff) {
+    // P1-3: assignee status alone grants nothing — a legacy
+    // assignment to a non-staff user must not keep reading the
+    // ticket. Creator or tickets.manage staff only.
+    if (t.createdById !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
-    const replies = await this.replies.find({
+    // P2-6: latest 500 replies, presented oldest-first.
+    const recent = await this.replies.find({
       where: { ticketId: id },
-      order: { createdAt: 'ASC' },
+      order: { createdAt: 'DESC' },
+      take: 500,
     });
+    const replies = recent.reverse();
     const visible = staff
       ? replies
       : replies.filter((r) => r.visibleToCustomer);
-    const [enriched] = await this.enrichTickets([t]);
+    const [enriched] = await this.enrichTickets([t], staff);
     return { ...enriched, replies: visible };
   }
   async listInternalNotes(id: string, user: AuthedUser) {
-    const t = await this.ticketOr404(id);
-    if (
-      !(await this.hasPerm(user, 'tickets.manage')) &&
-      t.assigneeId !== user.id
-    ) {
+    await this.ticketOr404(id);
+    if (!(await this.hasPerm(user, 'tickets.manage'))) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
     }
     return this.notes.find({
@@ -1761,11 +2031,8 @@ export class OpsService {
       throw new BadRequestException(
         'نص الملاحظة طويل أوي — الحد الأقصى 5000 حرف',
       ); // R4-D463 scalar body cap
-    const t = await this.ticketOr404(id);
-    if (
-      !(await this.hasPerm(user, 'tickets.manage')) &&
-      t.assigneeId !== user.id
-    ) {
+    await this.ticketOr404(id);
+    if (!(await this.hasPerm(user, 'tickets.manage'))) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
     }
     return this.notes.save(
@@ -1775,11 +2042,22 @@ export class OpsService {
   async addReply(id: string, user: AuthedUser, dto: TicketReplyDto) {
     const pre = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (pre.createdById !== user.id && pre.assigneeId !== user.id && !staff) {
+    // P1-3: creator or staff only — assignee status alone is not
+    // a reply credential (legacy non-staff assignments included).
+    if (pre.createdById !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
     if (pre.status === 'closed')
       throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+    // P2-4: per-user reply budget.
+    await this.reserveTicketBudget(
+      `ticket-reply:${user.id}`,
+      120,
+      'ردود كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+    );
+    // P2-5: only staff may hide a reply from the customer; a
+    // customer's own reply is always visible to himself.
+    const visibleToCustomer = staff ? (dto.visibleToCustomer ?? true) : true;
     // Gap ops G (2026-12-17): reply under the ticket row lock.
     // Before, the closed-check was check-then-insert (a reply could
     // land after a concurrent close) and the staff first-response
@@ -1794,11 +2072,7 @@ export class OpsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
-      if (
-        locked.createdById !== user.id &&
-        locked.assigneeId !== user.id &&
-        !staff
-      ) {
+      if (locked.createdById !== user.id && !staff) {
         throw new ForbiddenException('التذكرة دي مش بتاعتك');
       }
       if (locked.status === 'closed')
@@ -1808,15 +2082,31 @@ export class OpsService {
           ticketId: id,
           authorId: user.id,
           body: dto.body,
-          visibleToCustomer: dto.visibleToCustomer ?? true,
+          visibleToCustomer,
         }),
       );
-      if (staff && !locked.firstResponseAt) {
+      // P2-5: a staff reply the customer cannot see is an internal
+      // note in effect — it must not stamp firstResponseAt or move
+      // new -> under_review (KPI credit for an invisible answer).
+      if (staff && visibleToCustomer && !locked.firstResponseAt) {
         const firstResponseAt = new Date();
         const status = locked.status === 'new' ? 'under_review' : locked.status;
         await tx.update(SupportTicket, { id }, { firstResponseAt, status });
         locked.firstResponseAt = firstResponseAt;
         locked.status = status;
+      }
+      // P2-5: the creator answering a RESOLVED ticket («لم تُحل»)
+      // reopens it — otherwise the reply sat in a resolved ticket
+      // outside every open KPI/escalation and was lost in practice.
+      if (!staff && locked.status === 'resolved') {
+        await tx.update(SupportTicket, { id }, {
+          status: 'in_progress',
+          resolvedAt: null,
+          pendingEscalatedAt: null,
+        } as never);
+        locked.status = 'in_progress';
+        (locked as { resolvedAt: Date | null }).resolvedAt = null;
+        locked.pendingEscalatedAt = null;
       }
       return { t: locked, r: reply };
     });
@@ -1880,6 +2170,9 @@ export class OpsService {
       throw new NotFoundException('المستخدم المُسند إليه غير موجود');
     const emp = await this.users.findOne({ where: { id: assigneeId } });
     if (!emp) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+    // P1-3: platform support staff only, never a party, never
+    // self-assignment on tickets.assign alone.
+    await this.assertEligibleAssignee(t, user, emp);
     // Gap ops C: re-assigning the SAME person is a no-op — no save,
     // no audit row, and above all no duplicate «أُسندت إليك» bell.
     if (t.assigneeId === assigneeId) return t;
@@ -1916,7 +2209,8 @@ export class OpsService {
     });
     // FINISH-LINE (notifications-audit): assigning a ticket was
     // audit-log-only — the assignee never learned he owns it now.
-    if (assigneeId !== user.id) {
+    // (Self-assignment by staff bells too: it is his work record.)
+    {
       const _asAssigner = await this.users.findOne({ where: { id: user.id } });
       await this.notify(
         assigneeId,
@@ -1935,10 +2229,26 @@ export class OpsService {
   async setTicketStatus(id: string, user: AuthedUser, status: TicketStatus) {
     const t = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (t.assigneeId !== user.id && !staff)
-      throw new ForbiddenException(
-        'تغيير حالة التذكرة للمُسند إليه أو فريق الدعم بس',
-      );
+    // P1-3: status changes are staff work; assignee status alone
+    // (legacy non-staff assignment) no longer closes tickets.
+    if (!staff)
+      throw new ForbiddenException('تغيير حالة التذكرة لفريق الدعم بس');
+    // P1-2: a financial-dispute ticket cannot be resolved/closed
+    // through the generic path while its dispute is undecided —
+    // that froze refunds in 'disputed' with no exit. The verdict
+    // endpoints (receipt/refund dispute resolve) close it.
+    if (status === 'resolved' || status === 'closed') {
+      const dispute = await this.financialDispute(t);
+      if (
+        dispute &&
+        (OpsService.OPEN_TICKET_STATUSES.includes(t.status) ||
+          dispute.refundDisputed)
+      ) {
+        throw new ConflictException(
+          'دي تذكرة نزاع مالي — حسمها من مسار حسم النزاع بس، ماينفعش تتقفل أو تتحل من هنا',
+        );
+      }
+    }
     if (status === 'closed' && t.status === 'closed')
       throw new BadRequestException('التذكرة مقفولة أصلًا');
     if (!TICKET_TRANSITIONS[t.status].includes(status)) {
@@ -2000,9 +2310,19 @@ export class OpsService {
         `التذكرة حالتها «${t.status}» — إعادة الفتح للتذاكر المحلولة أو المقفولة بس`,
       );
     }
+    // P2-4: per-user reopen budget.
+    await this.reserveTicketBudget(
+      `ticket-reopen:${user.id}`,
+      30,
+      'إعادة فتح كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+    );
     if (t.status === 'closed' && t.closedAt) {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
-      if (days > 7)
+      // P1-2: a still-disputed refund's ticket is exempt from the
+      // 7-day limit — reopening is the recovery path for a dispute
+      // ticket closed generically before this guard existed.
+      const dispute = days > 7 ? await this.financialDispute(t) : null;
+      if (days > 7 && !dispute?.refundDisputed)
         throw new BadRequestException(
           'التذكرة المقفولة تتفتح تاني خلال 7 أيام من قفلها بس — افتح تذكرة جديدة',
         );
@@ -2070,35 +2390,38 @@ export class OpsService {
     return { ...t, resolvedAt: null, closedAt: null };
   }
   async ticketKpis() {
-    const all = await this.tickets.find();
-    const open = all.filter(
-      (t) => !['resolved', 'closed'].includes(t.status),
-    ).length;
-    const resp = all
-      .filter((t) => t.firstResponseAt)
-      .map(
-        (t) =>
-          (new Date(t.firstResponseAt!).getTime() -
-            new Date(t.createdAt).getTime()) /
-          60000,
-      );
-    const res = all
-      .filter((t) => t.resolvedAt)
-      .map(
-        (t) =>
-          (new Date(t.resolvedAt!).getTime() -
-            new Date(t.createdAt).getTime()) /
-          60000,
-      );
-    const avg = (xs: number[]) =>
-      xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
+    // P2-6: aggregate in SQL — the old find() loaded the whole
+    // tickets table and computed KPIs in memory on every call.
+    const rows = await this.ds.query<
+      Array<{
+        total: string;
+        open: string;
+        resolved: string;
+        closed: string;
+        avgFirst: string | null;
+        avgRes: string | null;
+      }>
+    >(
+      `SELECT COUNT(*)::text AS total,
+              COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed'))::text AS open,
+              COUNT(*) FILTER (WHERE status = 'resolved')::text AS resolved,
+              COUNT(*) FILTER (WHERE status = 'closed')::text AS closed,
+              AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) / 60)
+                FILTER (WHERE "firstResponseAt" IS NOT NULL)::text AS "avgFirst",
+              AVG(EXTRACT(EPOCH FROM ("resolvedAt" - "createdAt")) / 60)
+                FILTER (WHERE "resolvedAt" IS NOT NULL)::text AS "avgRes"
+         FROM support_tickets`,
+    );
+    const r = rows?.[0];
+    const avg = (v: string | null | undefined) =>
+      v == null ? null : Math.round(Number(v));
     return {
-      total: all.length,
-      open,
-      resolved: all.filter((t) => t.status === 'resolved').length,
-      closed: all.filter((t) => t.status === 'closed').length,
-      avgFirstResponseMinutes: avg(resp),
-      avgResolutionMinutes: avg(res),
+      total: Number(r?.total ?? 0),
+      open: Number(r?.open ?? 0),
+      resolved: Number(r?.resolved ?? 0),
+      closed: Number(r?.closed ?? 0),
+      avgFirstResponseMinutes: avg(r?.avgFirst),
+      avgResolutionMinutes: avg(r?.avgRes),
     };
   }
 
@@ -6399,21 +6722,51 @@ export class OpsService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id))
       throw new NotFoundException('تذكرة الدعم غير موجودة');
-    const t = await this.tickets.findOne({ where: { id } });
-    if (!t) throw new NotFoundException('تذكرة الدعم غير موجودة');
+    const t = await this.ticketOr404(id);
+    // P1-2: an undecided financial-dispute ticket cannot be
+    // deleted — deleting a refund-dispute ticket left the refund
+    // 'disputed' forever pointing at a missing row.
+    const dispute = await this.financialDispute(t);
+    if (
+      dispute &&
+      (OpsService.OPEN_TICKET_STATUSES.includes(t.status) ||
+        dispute.refundDisputed)
+    ) {
+      throw new ConflictException(
+        'دي تذكرة نزاع مالي لسه ما اتحسمش — ماينفعش تتمسح قبل حسم النزاع',
+      );
+    }
     const ticketNumber = t.ticketNumber;
-    await this.replies.delete({ ticketId: id });
-    await this.notes.delete({ ticketId: id });
-    await this.tickets.remove(t);
-    // Fix round 14, B6 (note 39) — the ticket's bell notifications must
-    // not survive it: they would open an empty page.
-    await this.notifications
-      .createQueryBuilder()
-      .delete()
-      .where("data ->> 'ticketId' = :id", { id })
-      .execute();
-    await this.log(user.id, 'ticket.deleted', 'support_ticket', id, {
-      ticketNumber,
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    // P1-2: one transaction for replies/notes/ticket/notifications/
+    // audit — the old step-by-step delete left orphan replies when
+    // a reply landed concurrently (row lock serialises against
+    // addReply, which locks the same ticket row).
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(SupportTicket, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
+      await tx.delete(TicketReply, { ticketId: id });
+      await tx.delete(TicketInternalNote, { ticketId: id });
+      await tx
+        .createQueryBuilder()
+        .delete()
+        .from(Notification)
+        .where("data ->> 'ticketId' = :id", { id })
+        .execute();
+      await tx.delete(SupportTicket, { id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'ticket.deleted',
+          resourceType: 'support_ticket',
+          resourceId: id,
+          details: { ticketNumber },
+        }),
+      );
     });
     return { deleted: true, ticketId: id, ticketNumber };
   }
@@ -8454,8 +8807,13 @@ export class TicketsController {
   }
   @RequirePermissions('tickets.view')
   @Get()
-  list(@CurrentUser() u: AuthedUser) {
-    return this.svc.listTickets(u);
+  list(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listTickets(u, { limit, offset, page });
   }
   @RequirePermissions('tickets.manage')
   @Get('kpis')

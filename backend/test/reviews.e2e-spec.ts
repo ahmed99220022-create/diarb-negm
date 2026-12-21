@@ -420,7 +420,7 @@ describe('reviews (R35 D-23)', () => {
     expect(s3).toBe(200);
   }, 120000);
 
-  test('paid + confirmed booking unlocks a review for that vendor', async () => {
+  test('paid + confirmed FUTURE booking does NOT unlock a review (P2-1)', async () => {
     const c = await freshCustomer('C');
     const date = futureDate(40 + Math.floor(Math.random() * 30));
     const { status: bs, body: bk } = await req('POST', '/bookings', c.token, {
@@ -458,21 +458,20 @@ describe('reviews (R35 D-23)', () => {
     expect([200, 201]).toContain(cs);
     expect(confirmed.paymentStatus).toBe('paid');
     expect(confirmed.status).toBe('confirmed');
-    const { status: s, body: r } = await req('POST', '/reviews', c.token, {
+    // Service not delivered yet (future slot): still locked even
+    // though paid + confirmed — no review-then-cancel-refund mint.
+    const { status: s } = await req('POST', '/reviews', c.token, {
       vendorId: fieldVendorId,
       stars: 5,
       comment: 'ملعب نظيف ومنظم',
     });
-    expect(s).toBe(200);
-    expect(r.created).toBe(true);
-    expect(r.ratingCount).toBe(1);
+    expect(s).toBe(403);
     const { status: gs, body: list } = await req(
       'GET',
       `/reviews?vendorId=${fieldVendorId}`,
     );
     expect(gs).toBe(200);
-    expect(list.reviews).toHaveLength(1);
-    expect(list.reviews[0].customerName).toBe('R ثلاثة خمسة test user C');
+    expect(list.reviews).toHaveLength(0);
   }, 120000);
 
   test('validation + auth: 401, 400 stars, 404 vendor, 400 missing vendorId', async () => {
