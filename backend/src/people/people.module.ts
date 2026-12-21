@@ -13440,7 +13440,7 @@ export class PeopleService {
     payerId: string,
     kind: 'subscription' | 'commission',
     amountMinor?: number,
-  ): Promise<number> {
+  ): Promise<{ amountMinor: number; stage: string; cardAllowed: boolean }> {
     if (!UUID_RE.test(companyId))
       throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
@@ -13472,7 +13472,30 @@ export class PeopleService {
       throw new BadRequestException(
         `المبلغ أكبر من المستحق على الشركة (${due})`,
       );
-    return Math.round(amount * 100);
+    // Coverage-card P1-6/P2-15: stage identifies THIS obligation
+    // (earliest unpaid month + paid-so-far, or cumulative
+    // commission accrued/paid/orders) so recurring dues are not
+    // blocked by the first settled card session; a linked
+    // vendor who excluded card_gateway blocks company card pay.
+    const paymentCount = await this.companyPayments
+      .find({ where: { companyId } })
+      .then((rows) => rows.length)
+      .catch(() => 0);
+    const stage =
+      kind === 'subscription'
+        ? (() => {
+            const month = billing.subscription.months.find(
+              (m) => m.due > 0.009,
+            );
+            return `sub:${month?.month ?? 'none'}:${Math.round((month?.paid ?? 0) * 100)}:${paymentCount}`;
+          })()
+        : `comm:${Math.round(billing.commission.totalAccrued * 100)}:${Math.round(billing.commission.totalPaid * 100)}:${billing.commission.orders.length}:${paymentCount}`;
+    let cardAllowed = true;
+    if (c.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: c.vendorId } });
+      cardAllowed = !!v?.enabledPaymentMethods?.includes('card_gateway');
+    }
+    return { amountMinor: Math.round(amount * 100), stage, cardAllowed };
   }
   async settleCardGatewayCompanyPayment(
     companyId: string,

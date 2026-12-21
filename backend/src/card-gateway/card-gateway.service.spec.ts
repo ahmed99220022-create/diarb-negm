@@ -11,6 +11,7 @@ import {
   type SaveCardGatewayCredentialsDto,
 } from './card-gateway.module';
 import type { AuthedUser } from '../common';
+import { cardGatewayCredentialsFingerprint } from './card-gateway-credentials';
 
 type Row = {
   id?: string;
@@ -350,8 +351,32 @@ describe('card gateway OFF hidden foundation', () => {
     await expect(cardGatewayEffectivelyActive(off as never)).resolves.toBe(
       false,
     );
-    const on = repo<Row>([
+    // Coverage-card P1-7: env live without a fingerprint-bound
+    // passing connection test is NOT active.
+    const untested = repo<Row>([
       { id: 'c1', key: 'card_gateway', value: { enabled: true } },
+    ]);
+    await expect(cardGatewayEffectivelyActive(untested as never)).resolves.toBe(
+      false,
+    );
+    const on = repo<Row>([
+      {
+        id: 'c1',
+        key: 'card_gateway',
+        value: {
+          enabled: true,
+          lastTest: {
+            ok: true,
+            fingerprint: cardGatewayCredentialsFingerprint({
+              provider: 'generic_hosted',
+              mode: 'live',
+              apiKey: 'test-api-key-1234567890',
+              webhookSecret: 'test-webhook-' + 'value-1234567890',
+              checkoutBaseUrl: 'https://gateway.example.test',
+            }),
+          },
+        },
+      },
     ]);
     await expect(cardGatewayEffectivelyActive(on as never)).resolves.toBe(true);
   });

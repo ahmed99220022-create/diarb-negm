@@ -59,7 +59,8 @@ import {
   healthCheckUrl,
   isKnownHostingProvider,
 } from './hosting-metrics';
-import { fetchPinnedPublicUrl } from '../ssrf-guard';
+import { fetchPinnedPublicUrl, isLoopbackHostLiteral } from '../ssrf-guard';
+import { assertProbeRateLimit } from '../probe-rate-limit';
 import { isLocalDevEnv } from '../prod-env';
 import { observabilitySnapshot } from '../observability';
 
@@ -142,6 +143,9 @@ export class HostingService {
     return this.hasPerm(user, 'hosting.pay');
   }
   private async assertCanView(user: AuthedUser): Promise<void> {
+    // P2-11: hosting reads need a fresh password proof too —
+    // a stolen session must not read hosting/observability.
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     if (!(await this.canView(user))) {
       throw new ForbiddenException(
         'ماعندكش صلاحية عرض الاستضافة (الصلاحية المطلوبة: hosting.view) — دورك: ' +
@@ -377,6 +381,7 @@ export class HostingService {
   async requestSwitch(user: AuthedUser, dto: SwitchRequestDto) {
     await this.assertCanPay(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    assertProbeRateLimit('hosting-switch-health', user.id);
     if (!isKnownHostingProvider(dto.provider)) {
       throw new BadRequestException(
         'مزوّد الاستضافة لازم يكون واحدًا من المزوّدين المعروفين',
@@ -403,7 +408,9 @@ export class HostingService {
       newBaseUrl: baseUrl,
       healthOk: true,
       healthCheckedAt: requestedAt,
-      healthBody: health.body,
+      // P2-8: never store/return the probed host's health body
+      // (up to 64KB of caller-chosen content in AppConfig).
+      healthStatus: 'ok',
       requestedBy: user.id,
       requestedAt,
       status: 'pending',
@@ -424,7 +431,10 @@ export class HostingService {
     const pending = await this.readConfig<Record<string, unknown>>(
       HOSTING_SWITCH_REQUEST_KEY,
     );
-    return { pending: pending && typeof pending === 'object' ? pending : null };
+    if (!pending || typeof pending !== 'object') return { pending: null };
+    const { healthBody: _legacyHealthBody, ...safe } = pending;
+    void _legacyHealthBody;
+    return { pending: safe };
   }
 
   /** فحص GET /health على رابط باكند — مهلة قصيرة، ولا يرمي أبدًا.
@@ -441,7 +451,10 @@ export class HostingService {
       const res = await fetchPinnedPublicUrl(healthCheckUrl(baseUrl), {
         timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
         maxBytes: 64 * 1024,
-        allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+        allowLoopback:
+          isLocalDevEnv() &&
+          process.env.LOCAL_DEV === 'true' &&
+          isLoopbackHostLiteral(new URL(healthCheckUrl(baseUrl)).hostname),
       });
       if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
       let body: { status?: unknown } | null = null;

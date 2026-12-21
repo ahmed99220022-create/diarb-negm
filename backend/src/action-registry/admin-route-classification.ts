@@ -227,7 +227,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/disable is a pre-registry write guarded by grantable permission admin.config. No registry preview/idempotency/audit contract is claimed for it; migrate as a medium ActionDef with permission, audit and replay rules before any registry enablement.',
+      'POST /admin/card-gateway/disable carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -249,7 +249,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'GET /admin/card-gateway/reconciliation is a pre-registry read guarded by grantable permission admin.config. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
+      'GET /admin/card-gateway/reconciliation carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -260,7 +260,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'GET /admin/card-gateway/status is a pre-registry read guarded by grantable permission admin.config. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
+      'GET /admin/card-gateway/status carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -271,7 +271,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/test-connection is a pre-registry write guarded by grantable permission admin.config. No registry preview/idempotency/audit contract is claimed for it; migrate as a medium ActionDef with permission, audit and replay rules before any registry enablement.',
+      'POST /admin/card-gateway/test-connection carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'DELETE',
@@ -656,7 +656,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/expansion-center/account is a pre-registry write guarded by grantable permission admin.config. No registry preview/idempotency/audit contract is claimed for it; migrate as a medium ActionDef with permission, audit and replay rules before any registry enablement.',
+      'POST /admin/expansion-center/account carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -667,7 +667,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/expansion-center/freeze is a pre-registry write guarded by grantable permission admin.config. No registry preview/idempotency/audit contract is claimed for it; migrate as a medium ActionDef with permission, audit and replay rules before any registry enablement.',
+      'POST /admin/expansion-center/freeze carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -678,7 +678,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/expansion-center/test is a pre-registry write guarded by grantable permission admin.config. No registry preview/idempotency/audit contract is claimed for it; migrate as a medium ActionDef with permission, audit and replay rules before any registry enablement.',
+      'POST /admin/expansion-center/test carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',

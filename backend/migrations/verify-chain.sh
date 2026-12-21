@@ -150,6 +150,8 @@ FILES=(
   services-extra-20261221.sql
   food-extra-20261221.sql
   beauty-salon-booking.sql
+  # Coverage-card P2-12: per-provider uniques + FKs (no new table).
+  card-coverage-fix-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

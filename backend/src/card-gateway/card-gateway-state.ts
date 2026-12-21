@@ -8,6 +8,7 @@ import type { AppConfig } from '../entities';
 import {
   decryptCardGatewayCredentials,
   cardGatewayCredentialsFingerprint,
+  type CardGatewayCredentials,
 } from './card-gateway-credentials';
 export const CARD_GATEWAY_SETTINGS_KEY = 'card_gateway';
 export const CARD_GATEWAY_PROVIDER_GENERIC = 'generic_hosted';
@@ -57,6 +58,13 @@ export function cardGatewayCredentialsComplete(c: unknown): boolean {
     );
   }
   if (creds.provider === 'kashier') {
+    // P1-7: a ksk_test_/ksk_live_ secret key must match the
+    // declared mode — test keys in live mode (or vice versa)
+    // used to pass completeness and fail only at checkout.
+    const secret = idText(creds.secretKey).trim();
+    const mode = (creds as { mode?: unknown }).mode;
+    if (secret.startsWith('ksk_test_') && mode !== 'test') return false;
+    if (secret.startsWith('ksk_live_') && mode !== 'live') return false;
     return (
       /^MID-[A-Za-z0-9-]+$/.test(idText(creds.merchantId).trim()) &&
       secretOk(creds.apiKey) &&
@@ -91,6 +99,26 @@ export function cardGatewayEnvReady(
   );
 }
 
+/** Env-configured generic credentials as a credentials object
+ *  (for fingerprint/test binding — values never leave server). */
+export function cardGatewayEnvCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CardGatewayCredentials | null {
+  if (!cardGatewayEnvReady(env)) return null;
+  return {
+    provider: CARD_GATEWAY_PROVIDER_GENERIC,
+    mode:
+      (env.CARD_GATEWAY_MODE ?? '').trim().toLowerCase() === 'live'
+        ? 'live'
+        : 'test',
+    apiKey: (env.CARD_GATEWAY_API_KEY ?? '').trim(),
+    webhookSecret: (env.CARD_GATEWAY_WEBHOOK_SECRET ?? '').trim(),
+    checkoutBaseUrl: (env.CARD_GATEWAY_CHECKOUT_BASE_URL ?? '')
+      .trim()
+      .replace(/\/+$/, ''),
+  };
+}
+
 export async function cardGatewayEffectivelyActive(
   config: Repository<AppConfig>,
   env: NodeJS.ProcessEnv = process.env,
@@ -107,13 +135,33 @@ export async function cardGatewayEffectivelyActive(
       lastTest?: { ok?: unknown; fingerprint?: unknown } | null;
     };
     if (v.enabled !== true) return false;
-    // الوضع التجريبي للاختبار بس: لا تفعيل ولا ظهور للعملاء أبدًا.
-    if (
-      cardGatewayEnvReady(env) &&
-      (env.CARD_GATEWAY_MODE ?? '').trim().toLowerCase() === 'live'
-    )
-      return true;
-    const creds = decryptCardGatewayCredentials(v.credentialsEncrypted, env);
+    // P1-1: expansion-centre freeze of card_payment stops the
+    // card method everywhere this helper gates visibility.
+    try {
+      const exp = await config.findOne({
+        where: { key: 'expansion_center_v1' },
+      });
+      const services = (
+        exp?.value as
+          { services?: Record<string, { frozen?: unknown }> } | undefined
+      )?.services;
+      if (services?.['card_payment']?.frozen === true) return false;
+    } catch {
+      return false;
+    }
+    // P1-7: the env path is NOT exempt from the connection
+    // test — env live credentials activate only with a passing
+    // test bound to their exact fingerprint, same as pasted
+    // credentials. (Test mode never activates.)
+    const stored = decryptCardGatewayCredentials(v.credentialsEncrypted, env);
+    const envCreds = stored ? null : cardGatewayEnvCredentials(env);
+    if (envCreds && envCreds.mode === 'live') {
+      return (
+        v.lastTest?.ok === true &&
+        v.lastTest?.fingerprint === cardGatewayCredentialsFingerprint(envCreds)
+      );
+    }
+    const creds = stored;
     if (
       !creds ||
       creds.mode !== 'live' ||

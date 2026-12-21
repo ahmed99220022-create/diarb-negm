@@ -546,6 +546,7 @@ describe('expansion center', () => {
       msT: (ar: string) => ar,
       dnLang: () => 'ar',
       wBackupFmtSize: (n: number) => String(n) + ' B',
+      window: {},
     });
     new Script(code).runInContext(ctx);
     const fn = ctx.adminServersControl as () => string;
@@ -597,7 +598,7 @@ describe('expansion center', () => {
       serviceId: 'database',
       provider: 'SecretDBProvider',
       link: 'https://db.example.com',
-      secret: 'shh-secret',
+      secret: 'postgres://u:p@db.example.com/app',
     });
     await svc.test(owner, { serviceId: 'database' });
     await svc.activate(owner, { serviceId: 'database' });
