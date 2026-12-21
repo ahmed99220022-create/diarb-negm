@@ -159,7 +159,11 @@ describe('ADV7 P2-10/P2-11/P2-12 (source contract)', () => {
   it('activeAds has no silent 10000 cap', () => {
     const s = ops();
     expect(s).not.toContain('Math.min(10000');
-    expect(s).toContain('rawServing: true');
+    // Stage5 union: classifieds collectAll batching (bounded
+    // 500x40 superset scan) supersedes bookings rawServing loop;
+    // finishActiveAds honours both flags.
+    expect(s).toContain('collectAll: true');
+    expect(s).toContain('ctx.collectAll || rawServing');
   });
   it('migration chained in both files at same position', () => {
     const runAll = fs.readFileSync(
