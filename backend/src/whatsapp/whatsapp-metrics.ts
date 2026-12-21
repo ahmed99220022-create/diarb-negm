@@ -36,8 +36,8 @@ export interface WhatsappTemplate {
 
 /** كتالوج قوالب المعاملات — كلها Utility وبالعربية، ولا قالب تسويقي.
  *  الإرسال الفعلي يستخدم قالبًا عامًا واحدًا (diarbnegm_update: عنوان +
- *  نص) فتكفي موافقة واحدة من Meta لتغطية كل أحداث المنصة؛ والقوالب
- *  المسماة توثيقٌ لصفحة التفعيل وتوسعة مستقبلية بلا تغيير في المسار. */
+ *  نص) بنسختيه العربية والإنجليزية فقط — لا قوالب ميتة في الكتالوج
+ *  (coverage-mail P2-3: كانت 7 قوالب لا تُستخدم وتُعدّ «جاهزة»). */
 export const WHATSAPP_TEMPLATES: WhatsappTemplate[] = [
   {
     name: 'diarbnegm_update',
@@ -48,60 +48,15 @@ export const WHATSAPP_TEMPLATES: WhatsappTemplate[] = [
     useAr: 'تحديث عام — كل إشعارات المنصة (عنوان + نص) بقالب واحد معتمد',
   },
   {
-    name: 'order_confirmed',
-    language: 'ar',
+    // Coverage-mail P2-1: English-preference users get the SAME
+    // template name in its English version (must be approved in
+    // WhatsApp Manager as the en translation of diarbnegm_update).
+    name: 'diarbnegm_update',
+    language: 'en',
     category: 'UTILITY',
-    body: 'تم تأكيد طلبك {{1}} من «{{2}}» — جارٍ تجهيزه',
-    params: ['orderNumber', 'merchantName'],
-    useAr: 'تأكيد الطلب للعميل',
-  },
-  {
-    name: 'order_on_way',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'طلبك {{1}} في الطريق إليك — المندوب {{2}} ({{3}})',
-    params: ['orderNumber', 'courierName', 'courierPhone'],
-    useAr: 'الطلب في الطريق للعميل',
-  },
-  {
-    name: 'order_delivered',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'وصل طلبك {{1}} — شكرًا لثقتك',
-    params: ['orderNumber'],
-    useAr: 'تسليم الطلب للعميل',
-  },
-  {
-    name: 'courier_assigned',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'المندوب {{1}} ({{2}}) هيستلم طلبك {{3}} ويوصله ليك',
-    params: ['courierName', 'courierPhone', 'orderNumber'],
-    useAr: 'إسناد مندوب لطلب العميل',
-  },
-  {
-    name: 'payment_confirmed',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'تم تأكيد دفعك {{1}} جنيه للطلب {{2}}',
-    params: ['amount', 'orderNumber'],
-    useAr: 'تأكيد الدفع للعميل',
-  },
-  {
-    name: 'refund_approved',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'اعتُمد استرداد {{1}} جنيه للطلب {{2}} — راجعه في «محفظتي»',
-    params: ['amount', 'orderNumber'],
-    useAr: 'اعتماد الاسترداد للعميل',
-  },
-  {
-    name: 'booking_confirmed',
-    language: 'ar',
-    category: 'UTILITY',
-    body: 'تم تأكيد حجزك {{1}} — {{2}}',
-    params: ['bookingNumber', 'merchantName'],
-    useAr: 'تأكيد الحجز للعميل',
+    body: '{{1}}\n{{2}}',
+    params: ['title', 'body'],
+    useAr: 'نفس القالب العام بنسخته الإنجليزية للمستخدمين مفضّلي الإنجليزية',
   },
 ];
 
@@ -141,8 +96,27 @@ export interface WhatsappActivationPackage {
   verifyToken: string;
   /** رقم الإرسال من إعدادات المالك. */
   senderNumber: string;
+  /** True when WHATSAPP_SENDER_NUMBER is set and differs from the
+   *  displayed senderNumber (sending follows PHONE_NUMBER_ID). */
+  senderMismatch: boolean;
   templates: WhatsappTemplate[];
   checklist: WhatsappChecklistItem[];
+}
+
+/** Coverage-mail P2-12: unpredictable embedded-signup state bound
+ *  to the server-generated verify token (never the fixed guessable
+ *  string). Pure FNV-1a hex — a CSRF nonce, not a secret. */
+export function embeddedSignupState(verifyToken: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const t = 'wa-state:' + String(verifyToken ?? '');
+  for (let i = 0; i < t.length; i++) {
+    h1 = Math.imul(h1 ^ t.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (t.charCodeAt(i) + i), 0x85ebca6b) >>> 0;
+  }
+  return (
+    'wa-' + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')
+  );
 }
 
 /** ابنِ حزمة التفعيل الجاهزة من الإعدادات والبيئة (دالة نقية).
@@ -154,6 +128,10 @@ export function buildActivationPackage(input: {
   verifyToken: string;
   connected: boolean;
   appSecretConfigured?: boolean;
+  /** WHATSAPP_SENDER_NUMBER env (the number behind PHONE_NUMBER_ID)
+   *  when the owner set it — mismatch with the displayed number is
+   *  surfaced instead of silently sending from another number. */
+  envSenderNumber?: string | null;
   appId?: string | null;
   publicBackendUrl?: string | null;
 }): WhatsappActivationPackage {
@@ -175,7 +153,8 @@ export function buildActivationPackage(input: {
       '&redirect_uri=' +
       encodeURIComponent(base + '/whatsapp/embedded-signup-return') +
       '&scope=whatsapp_business_management,whatsapp_business_messaging' +
-      '&response_type=code&state=whatsapp-activation'
+      '&response_type=code&state=' +
+      encodeURIComponent(embeddedSignupState(input.verifyToken))
     : WHATSAPP_MANAGER_URL;
   return {
     connected: input.connected,
@@ -185,21 +164,39 @@ export function buildActivationPackage(input: {
     webhookUrl,
     verifyToken: input.verifyToken,
     senderNumber: input.senderNumber,
+    senderMismatch:
+      !!input.envSenderNumber &&
+      isEgyptianMobile(input.envSenderNumber) &&
+      toE164Egyptian(input.envSenderNumber) !==
+        toE164Egyptian(input.senderNumber),
     templates: WHATSAPP_TEMPLATES,
     checklist: [
       {
         key: 'number',
         labelAr: 'رقم الإرسال',
-        ready: numberOk,
-        noteAr: numberOk
-          ? input.senderNumber
-          : 'رقم غير صالح — حدّثه من لوحة المالك',
+        ready:
+          numberOk &&
+          !(
+            input.envSenderNumber &&
+            isEgyptianMobile(input.envSenderNumber) &&
+            toE164Egyptian(input.envSenderNumber) !==
+              toE164Egyptian(input.senderNumber)
+          ),
+        noteAr: !numberOk
+          ? 'رقم غير صالح — حدّثه من لوحة المالك'
+          : input.envSenderNumber &&
+              isEgyptianMobile(input.envSenderNumber) &&
+              toE164Egyptian(input.envSenderNumber) !==
+                toE164Egyptian(input.senderNumber)
+            ? 'تحذير: رقم العرض يختلف عن WHATSAPP_SENDER_NUMBER — الإرسال الفعلي من رقم PHONE_NUMBER_ID في Meta'
+            : input.senderNumber,
       },
       {
         key: 'templates',
         labelAr: 'قوالب المعاملات',
         ready: true,
-        noteAr: WHATSAPP_TEMPLATES.length + ' قالب Utility بالعربية، بلا تسويق',
+        noteAr:
+          'قالب Utility واحد (diarbnegm_update) بنسختين عربية وإنجليزية، بلا تسويق — لازم اعتماد النسختين في Meta',
       },
       {
         key: 'webhook',

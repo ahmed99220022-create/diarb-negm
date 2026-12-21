@@ -36,6 +36,7 @@ import {
   Optional,
   Inject,
   HttpCode,
+  Logger,
 } from '@nestjs/common';
 import {
   TypeOrmModule,
@@ -44,10 +45,12 @@ import {
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { IsString, MaxLength } from 'class-validator';
-import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
+import { randomBytes, createHmac, createHash, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
-import { maskPrivateForPush } from '../push/push.module';
+import { maskPrivateForPush } from '../push/private-mask';
+import { redactLogString } from '../observability';
+import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -61,6 +64,7 @@ import {
   WHATSAPP_TEMPLATES,
   toE164Egyptian,
   buildActivationPackage,
+  embeddedSignupState,
 } from './whatsapp-metrics';
 
 /** حقن مرسل واتساب (للاختبار): افتراضيًا fetch الحقيقي. */
@@ -94,8 +98,56 @@ export class SenderNumberDto {
   @IsString() @MaxLength(32) number!: string;
 }
 
+export interface WhatsappSendOpts {
+  /** Explicit idempotency key (same event retried = one message). */
+  idempotencyKey?: string;
+  /** Coalesce key (e.g. order-chat tag): bursts under one key send
+   *  at most once per coalesce window. */
+  coalesceKey?: string;
+  /** Account-security alerts mirror push allowInactive: they pass
+   *  the mute/inactive gates (documented exception, P1-6). */
+  allowInactive?: boolean;
+  titleEn?: string;
+  bodyEn?: string;
+}
+
+/** Coverage-mail P1-2 caps (env-tunable, sane defaults): a paid
+ *  channel must never mirror every chat line / retry / broadcast
+ *  recipient without a ceiling. */
+function waCap(name: string, dflt: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : dflt;
+}
+export function whatsappCaps() {
+  return {
+    perUserHour: waCap('WHATSAPP_PER_USER_HOUR_CAP', 20),
+    perUserDay: waCap('WHATSAPP_PER_USER_DAY_CAP', 50),
+    globalDay: waCap('WHATSAPP_GLOBAL_DAY_CAP', 1000),
+    dedupeWindowMs: waCap('WHATSAPP_DEDUPE_WINDOW_MS', 10 * 60_000),
+    coalesceWindowMs: waCap('WHATSAPP_COALESCE_WINDOW_MS', 5 * 60_000),
+  };
+}
+/** Meta template params reject newlines/tabs/5+ spaces; strip links
+ *  already masked upstream, flatten whitespace here (P2-2). */
+export function sanitizeWhatsappParam(t: string): string {
+  return String(t ?? '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1000);
+}
+
 @Injectable()
 export class WhatsappService {
+  private readonly logger = new Logger(WhatsappService.name);
+  // In-memory fallback counters/dedupe (unit fakes / DB counter
+  // unavailable). Production path uses atomic app_config counters
+  // so caps hold across instances (P2-9).
+  private memCounters = new Map<string, number>();
+  private memSeen = new Map<string, number>();
+  private metrics = { sent: 0, failed: 0, skipped: 0 };
+  private settingsCache: { at: number; s: WhatsappSettings } | null = null;
+
   constructor(
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
@@ -126,9 +178,13 @@ export class WhatsappService {
     return !!(process.env.WHATSAPP_APP_SECRET ?? '').trim();
   }
 
-  /** المالك وحده (الدور admin في قاعدة البيانات) — نفس قاعدة setConfig. */
-  private async assertOwner(user: AuthedUser, ...granted: string[]) {
-    await assertOwnerOrGranted(this.ds, user, granted);
+  /** Coverage-mail P1-3: activation surface is PLATFORM-OWNER ONLY
+   *  (admin + owner email, re-read from DB). A delegated
+   *  admin.config holder can no longer enable/disable, change the
+   *  sender number, or read the verify token. */
+  private async assertOwner(user: AuthedUser) {
+    // Empty granted list = platform-owner ONLY in rbac semantics.
+    await assertOwnerOrGranted(this.ds, user, []);
   }
 
   private async readSettings(): Promise<WhatsappSettings> {
@@ -149,6 +205,7 @@ export class WhatsappService {
   }
 
   private async writeSettings(s: WhatsappSettings): Promise<void> {
+    this.settingsCache = null;
     const existing = await this.config.findOne({
       where: { key: WHATSAPP_SETTINGS_KEY },
     });
@@ -198,6 +255,8 @@ export class WhatsappService {
       verifyToken: s.verifyToken,
       connected: this.connected(),
       appSecretConfigured: this.appSecretConfigured(),
+      envSenderNumber:
+        (process.env.WHATSAPP_SENDER_NUMBER ?? '').trim() || null,
       appId: (process.env.WHATSAPP_APP_ID ?? '').trim() || null,
       publicBackendUrl: process.env.PUBLIC_BACKEND_URL ?? null,
     });
@@ -205,9 +264,14 @@ export class WhatsappService {
 
   /** GET /admin/whatsapp/status — الحالة + حزمة التفعيل الجاهزة. */
   async getStatus(user: AuthedUser) {
-    await this.assertOwner(user, 'admin.config');
+    await this.assertOwner(user);
     const s = await this.ensureVerifyToken(await this.readSettings());
-    return { enabled: s.enabled, ...this.activationPackage(s) };
+    return {
+      enabled: s.enabled,
+      ...this.activationPackage(s),
+      caps: whatsappCaps(),
+      metricsSinceBoot: { ...this.metrics },
+    };
   }
 
   /** POST /admin/whatsapp/enable — تفعيل بضغطة واحدة.
@@ -215,7 +279,7 @@ export class WhatsappService {
    *  التفعيل فيفتحها الفرونت في تبويب جديد — الضغطة نفسها هي التي
    *  تفتح صفحة التفعيل. لو متربط: يفعّل فورًا ويُسجَّل في التدقيق. */
   async enable(user: AuthedUser) {
-    await this.assertOwner(user, 'admin.config');
+    await this.assertOwner(user);
     const s = await this.ensureVerifyToken(await this.readSettings());
     const pkg = this.activationPackage(s);
     if (!pkg.connected || !pkg.appSecretConfigured) {
@@ -243,7 +307,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/disable — عدم تفعيل فورًا. */
   async disable(user: AuthedUser) {
-    await this.assertOwner(user, 'admin.config');
+    await this.assertOwner(user);
     const s = await this.ensureVerifyToken(await this.readSettings());
     if (s.enabled) {
       await this.writeSettings({ ...s, enabled: false });
@@ -257,7 +321,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/sender-number — تغيير رقم الإرسال (المالك بس). */
   async setSenderNumber(user: AuthedUser, number: string) {
-    await this.assertOwner(user, 'admin.config');
+    await this.assertOwner(user);
     const clean = String(number || '').replace(/[^0-9+]/g, '');
     if (!/^01[0-9]{9}$/.test(clean)) {
       throw new BadRequestException(
@@ -279,7 +343,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/check-connection — أعد قراءة البيئة (زر «تحقق من الربط»). */
   async checkConnection(user: AuthedUser) {
-    await this.assertOwner(user, 'admin.config');
+    await this.assertOwner(user);
     const s = await this.ensureVerifyToken(await this.readSettings());
     return { enabled: s.enabled, ...this.activationPackage(s) };
   }
@@ -302,26 +366,24 @@ export class WhatsappService {
 
   /** Audit-api-edge (LOW): Meta signs webhook POSTs with
    *  X-Hub-Signature-256 (HMAC-SHA256 of the raw body, app
-   *  secret). When WHATSAPP_APP_SECRET is configured the
-   *  signature MUST verify. When WhatsApp is enabled without
-   *  the secret, fail closed — an enabled webhook must never
-   *  accept unsigned posts. Disabled + unconfigured keeps the
-   *  current no-op 200 so Meta's setup probes still pass. */
-  async verifyWebhookSignature(
+   *  secret). The signature MUST verify; without the secret the
+   *  webhook fails closed always (coverage-mail P2-12). */
+  verifyWebhookSignature(
     rawBody: Buffer | undefined,
     header: string | undefined,
   ): Promise<boolean> {
     const secret = (process.env.WHATSAPP_APP_SECRET ?? '').trim();
-    if (!secret) {
-      const s = await this.readSettings();
-      return !s.enabled;
-    }
-    if (!rawBody || !header?.startsWith('sha256=')) return false;
+    // Coverage-mail P2-12: no secret = fail closed ALWAYS (the old
+    // disabled+unconfigured 200 hid misconfiguration). Meta setup
+    // uses the GET challenge, not unsigned POSTs.
+    if (!secret) return Promise.resolve(false);
+    if (!rawBody || !header?.startsWith('sha256='))
+      return Promise.resolve(false);
     const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
     const given = header.slice('sha256='.length).trim().toLowerCase();
     const a = Buffer.from(given);
     const b = Buffer.from(expected);
-    return a.length === b.length && timingSafeEqual(a, b);
+    return Promise.resolve(a.length === b.length && timingSafeEqual(a, b));
   }
 
   /** صفحة عودة الـ Embedded Signup — عامة بلا حراس (Meta يعيد توجيه
@@ -329,11 +391,11 @@ export class WhatsappService {
    *  عرضه: رمز لمرة واحدة قصير العمر، وتبادله يحتاج سر التطبيق
    *  (متغير بيئة) فلا يتم هنا — الصفحة توجه المالك للخطوات المتبقية
    *  فقط (توكن + رقم هاتف في بيئة Railway، ثم «تحقق من الربط»). */
-  embeddedSignupReturnPage(q: {
+  async embeddedSignupReturnPage(q: {
     code?: string;
     state?: string;
     error?: string;
-  }): { status: number; html: string } {
+  }): Promise<{ status: number; html: string }> {
     const wrap = (title: string, body: string) =>
       '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' +
       title +
@@ -352,7 +414,12 @@ export class WhatsappService {
         ),
       };
     }
-    if (q.state !== 'whatsapp-activation' || !q.code) {
+    const s = await this.readSettings().catch(() => null);
+    if (
+      !s?.verifyToken ||
+      q.state !== embeddedSignupState(s.verifyToken) ||
+      !q.code
+    ) {
       return {
         status: 403,
         html: wrap(
@@ -393,13 +460,102 @@ export class WhatsappService {
     }
   }
 
-  /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة). */
+  /** Atomic cross-instance counter in app_config (no schema
+   *  change): INSERT .. ON CONFLICT increment RETURNING. Falls back
+   *  to a bounded in-memory counter when no queryable DS (unit
+   *  fakes) — production always has the DS. Returns new count. */
+  private async bumpCounter(key: string): Promise<number> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    if (ds && typeof ds.query === 'function') {
+      const rows = (await ds.query(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, '{"n":1}'::jsonb, 'whatsapp rate counter')
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
+               "updatedAt" = now()
+         RETURNING (value->>'n')::int AS n`,
+        [key],
+      )) as Array<{ n?: number }>;
+      return Number(rows?.[0]?.n ?? 1);
+    }
+    const n = (this.memCounters.get(key) ?? 0) + 1;
+    this.memCounters.set(key, n);
+    if (this.memCounters.size > 5000) {
+      // Evict oldest half, never clear-all (P2-9).
+      let i = 0;
+      for (const k of this.memCounters.keys()) {
+        if (++i > 2500) break;
+        this.memCounters.delete(k);
+      }
+    }
+    return n;
+  }
+
+  /** Dedupe/idempotency claim: true = first time inside window. */
+  private async claimOnce(key: string, windowMs: number): Promise<boolean> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    if (ds && typeof ds.query === 'function') {
+      // Claim row keyed by hash; an expired claim is reclaimed
+      // atomically, a live one blocks. Opportunistic cleanup of
+      // day-old claim/counter rows keeps app_config bounded.
+      const rows = (await ds.query(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, jsonb_build_object('at', $2::bigint), 'whatsapp dedupe claim')
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('at', $2::bigint), "updatedAt" = now()
+           WHERE COALESCE((app_config.value->>'at')::bigint,0) < $2::bigint - $3::bigint
+         RETURNING key`,
+        [key, Date.now(), windowMs],
+      )) as unknown[];
+      if (Math.random() < 0.01) {
+        void ds
+          .query(
+            `DELETE FROM app_config
+              WHERE (key LIKE 'wa-claim:%' OR key LIKE 'wa-rate:%')
+                AND "updatedAt" < now() - interval '2 days'`,
+            [],
+          )
+          .catch(() => undefined);
+      }
+      return rows.length > 0;
+    }
+    const now = Date.now();
+    const prev = this.memSeen.get(key) ?? 0;
+    if (now - prev < windowMs) return false;
+    this.memSeen.set(key, now);
+    if (this.memSeen.size > 5000) {
+      let i = 0;
+      for (const k of this.memSeen.keys()) {
+        if (++i > 2500) break;
+        this.memSeen.delete(k);
+      }
+    }
+    return true;
+  }
+
+  private skip(reason: string) {
+    this.metrics.skipped++;
+    return { ok: false, skipped: reason };
+  }
+
+  /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة).
+   *  Coverage-mail P2-5/P1-3: the gate lives HERE too — enabled +
+   *  connected + app secret are all mandatory at send time, so no
+   *  future caller can bypass activation by calling sendTemplate. */
   async sendTemplate(
     toE164: string,
     templateName: string,
     params: string[],
+    language: 'ar' | 'en' = 'ar',
   ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
-    if (!this.connected()) return { ok: false, skipped: 'not-connected' };
+    const s = await this.readSettings().catch(() => null);
+    if (!s?.enabled) return this.skip('disabled');
+    if (!this.connected()) return this.skip('not-connected');
+    if (!this.appSecretConfigured()) return this.skip('app-secret-missing');
     const phoneNumberId = (
       process.env.WHATSAPP_PHONE_NUMBER_ID as string
     ).trim();
@@ -417,13 +573,13 @@ export class WhatsappService {
       type: 'template',
       template: {
         name: templateName,
-        language: { code: 'ar' },
+        language: { code: language },
         components: [
           {
             type: 'body',
             parameters: params.map((t) => ({
               type: 'text',
-              text: String(t).slice(0, 1000),
+              text: sanitizeWhatsappParam(t) || '—',
             })),
           },
         ],
@@ -435,57 +591,141 @@ export class WhatsappService {
         ((a: { url: string; token: string; body: unknown }) =>
           this.defaultSender(a));
       const res = await send({ url, token, body });
-      if (!res.ok) return { ok: false, error: 'meta-http-' + res.status };
+      if (!res.ok) {
+        this.metrics.failed++;
+        // P2-4: failure is visible (status only — never phone/text).
+        this.logger.warn(
+          `WhatsApp send failed: meta-http-${res.status} template=${templateName} lang=${language}`,
+        );
+        return { ok: false, error: 'meta-http-' + res.status };
+      }
+      this.metrics.sent++;
       return { ok: true };
-    } catch {
+    } catch (e) {
+      this.metrics.failed++;
+      this.logger.warn(
+        `WhatsApp send failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
       return { ok: false, error: 'send-failed' };
     }
   }
 
-  /** أرسل إشعارًا لمستخدم عبر واتساب — البوابة التي يستدعيها notify().
-   *  best-effort تمامًا: مغلق/غير متربط/بلا رقم = تخطٍّ صامت، وأي فشل
-   *  لا يرمي — الانتقال الذي استدعى الإشعار لا يتأثر أبدًا. */
+  /** أرسل إشعارًا لمستخدم عبر واتساب — بوابة كل إشعارات المنصة
+   *  (تُستدعى من PushService.sendToUser فتغطي كل الوحدات + البث).
+   *  best-effort: مغلق/غير متربط/بلا رقم = تخطٍّ، وأي فشل لا يرمي.
+   *  Coverage-mail: كتم OFF يفشل مغلقًا عند خطأ قراءة التفضيل
+   *  (P1-6)، وحدود معدل/تجميع/dedupe/idempotency قبل أي إرسال
+   *  مدفوع (P1-2)، ولغة المستلم تحسم نسخة القالب (P2-1). */
   async sendNotification(
     userId: string,
     titleAr: string,
     bodyAr: string,
+    opts: WhatsappSendOpts = {},
   ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
     try {
       const s = await this.readSettings();
-      if (!s.enabled) return { ok: false, skipped: 'disabled' };
-      if (!this.connected()) return { ok: false, skipped: 'not-connected' };
+      if (!s.enabled) return this.skip('disabled');
+      if (!this.connected()) return this.skip('not-connected');
+      if (!this.appSecretConfigured()) return this.skip('app-secret-missing');
       const u = await this.users.findOne({ where: { id: userId } });
-      // Notify-extra P1-3: suspended/banned accounts stop receiving
-      // WhatsApp too (same gate as push).
+      if (!u) return this.skip('no-user');
       if (
-        u &&
+        !opts.allowInactive &&
         effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active'
       ) {
-        return { ok: false, skipped: 'inactive' };
+        return this.skip('inactive');
       }
-      // Notify-extra P2-8: per-user WhatsApp mute preference.
-      try {
-        const pref = await this.config.findOne({
-          where: { key: `notif-pref:${userId}` },
-        });
-        const v = (pref?.value ?? {}) as Record<string, unknown>;
-        if (v.whatsappEnabled === false) {
-          return { ok: false, skipped: 'muted' };
+      if (!opts.allowInactive) {
+        // Fail CLOSED on preference read error: a user who muted
+        // WhatsApp must not receive it during a partial DB outage.
+        let pref: { value?: unknown } | null;
+        try {
+          pref = await this.config.findOne({
+            where: { key: `notif-pref:${userId}` },
+          });
+        } catch {
+          return this.skip('pref-read-failed');
         }
-      } catch {
-        /* preference read failure never blocks */
+        const v = (pref?.value ?? {}) as Record<string, unknown>;
+        if (v.whatsappEnabled === false) return this.skip('muted');
       }
-      const to = u?.phone ? toE164Egyptian(u.phone) : null;
-      if (!to) return { ok: false, skipped: 'no-phone' };
-      // Notify-extra P1-2: WhatsApp preview is a lock screen AND
-      // Meta processes the text — it must get the FULL private
-      // masking (quoted names/addresses/codes/medicines), not the
-      // phone/payment-only mask it used before. Bell stays full.
-      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name, [
-        maskPrivateForPush(titleAr),
-        maskPrivateForPush(bodyAr),
-      ]);
-    } catch {
+      const to = u.phone ? toE164Egyptian(u.phone) : null;
+      if (!to) return this.skip('no-phone');
+      const caps = whatsappCaps();
+      // Dedupe/idempotency/coalesce claims BEFORE counters so a
+      // duplicate never burns quota. Explicit key wins; else
+      // same user+content inside the window is one message; a
+      // coalesce key (chat tag) sends at most once per window.
+      const hash = (x: string) =>
+        createHash('sha256').update(x).digest('hex').slice(0, 32);
+      if (opts.idempotencyKey) {
+        const first = await this.claimOnce(
+          `wa-claim:idem:${hash(userId + ':' + opts.idempotencyKey)}`,
+          24 * 3600_000,
+        );
+        if (!first) return this.skip('duplicate');
+      } else if (opts.coalesceKey) {
+        const first = await this.claimOnce(
+          `wa-claim:coal:${hash(userId + ':' + opts.coalesceKey)}`,
+          caps.coalesceWindowMs,
+        );
+        if (!first) return this.skip('coalesced');
+      } else {
+        const first = await this.claimOnce(
+          `wa-claim:content:${hash(userId + '\n' + titleAr + '\n' + bodyAr)}`,
+          caps.dedupeWindowMs,
+        );
+        if (!first) return this.skip('duplicate');
+      }
+      const now = new Date();
+      const day = now.toISOString().slice(0, 10);
+      const hour = now.toISOString().slice(0, 13);
+      if (
+        (await this.bumpCounter(`wa-rate:u:${userId}:h:${hour}`)) >
+        caps.perUserHour
+      )
+        return this.skip('rate-limited-user-hour');
+      if (
+        (await this.bumpCounter(`wa-rate:u:${userId}:d:${day}`)) >
+        caps.perUserDay
+      )
+        return this.skip('rate-limited-user-day');
+      if ((await this.bumpCounter(`wa-rate:g:d:${day}`)) > caps.globalDay)
+        return this.skip('rate-limited-global-day');
+      // Language: English-preference user gets English params +
+      // en template version when a quality translation exists;
+      // otherwise Arabic (original, never hidden).
+      let lang: 'ar' | 'en' = 'ar';
+      let title = titleAr;
+      let body = bodyAr;
+      if ((u as { preferredLang?: string }).preferredLang === 'en') {
+        const tEn =
+          opts.titleEn ||
+          (assessTranslationQuality(titleAr, 'en').complete
+            ? translateArToEn(titleAr)
+            : '');
+        const bEn =
+          opts.bodyEn ||
+          (assessTranslationQuality(bodyAr, 'en').complete
+            ? translateArToEn(bodyAr)
+            : '');
+        if (tEn && bEn) {
+          lang = 'en';
+          title = tEn;
+          body = bEn;
+        }
+      }
+      return await this.sendTemplate(
+        to,
+        WHATSAPP_TEMPLATES[0].name,
+        [maskPrivateForPush(title), maskPrivateForPush(body)],
+        lang,
+      );
+    } catch (e) {
+      this.metrics.failed++;
+      this.logger.warn(
+        `WhatsApp notification failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
       return { ok: false, error: 'send-failed' };
     }
   }
@@ -568,13 +808,17 @@ export class WhatsappEmbeddedSignupController {
   constructor(private svc: WhatsappService) {}
 
   @Get('embedded-signup-return')
-  embeddedSignupReturn(
+  async embeddedSignupReturn(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
     @Query('error') error: string | undefined,
     @Res() res: Response,
   ) {
-    const page = this.svc.embeddedSignupReturnPage({ code, state, error });
+    const page = await this.svc.embeddedSignupReturnPage({
+      code,
+      state,
+      error,
+    });
     return res
       .status(page.status)
       .type('text/html; charset=utf-8')

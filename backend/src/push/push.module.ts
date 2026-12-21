@@ -86,6 +86,9 @@ import {
   resolveRealtimeSseMaxConnections,
   resolveRealtimeSseMaxBufferedBytes,
 } from './realtime-capacity';
+import { maskPrivateForPush } from './private-mask';
+import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
+export { maskPrivateForPush, maskPhonesForPush } from './private-mask';
 
 /** DI token for the push sender so unit tests can substitute a fake
  *  without touching the network. Production factory wraps the real
@@ -166,189 +169,21 @@ export function isAllowedPushEndpoint(raw: string): boolean {
   );
 }
 
-/** خصوصية هاتف العميل وبيانات الدفع في الـpush (قرار افتراضي فريق D،
- *  2026-12-11؛ تدقيق الإشعارات الأخير 2026-12-11): نص الـpush بيظهر
- *  على شاشة القفل لأي حد ماسك الموبايل، فالبيانات الحساسة بتتحجب
- *  منه هنا عند نقطة الإرسال الوحيدة:
- *  - أرقام الموبايل المصرية (01[0125] + 8 أرقام، ببادئة +20/0020،
- *    بفواصل مسافة/شرطة/نقطة، وبأرقام عربية مشرقية أو فارسية كمان —
- *    رقم الإيصال نص حر من العميل وقد يكتبه بأي صورة).
- *  - بيانات دفع المالك المضمّنة في نص إشعار الموافقة على الشروط
- *    (ownerPaymentDetailsAr في people): حساب بنكي/IBAN طويل
- *    (≥12 رقمًا متصلًا بفواصل اختيارية أو EG + أرقام) ومعرّف
- *    إنستاباي (name@instapay) — كانت تصل شاشة القفل مكشوفة لأن
- *    الحجب كان للموبايل بس، وأرقام المحافظ وحدها هي اللي اتحجبت
- *    صدفة لأنها موبايلات.
- *  - البريد الإلكتروني (إشعار تسجيل جديد للمالك).
- *  إشعار الجرس داخل التطبيق ما بيتلمسش — صاحب النشاط وموظف تأكيد
- *  الدفع الممنوح والتاجر الموافق على الشروط بيشوفوا البيانات جوه
- *  التطبيق زي ما هي (بالقدر اللازم لتنفيذ الطلب/الدفع). أرقام
- *  الطلب/الحجز القصيرة والمبالغ والأكواد القصيرة ما بتتمسش. */
-const ARABIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
-const EASTERN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
-function normalizeDigits(s: string): string {
-  return s.replace(/[٠-٩۰-۹]/g, (ch) => {
-    const i = ARABIC_DIGITS.indexOf(ch);
-    return String(i >= 0 ? i : EASTERN_DIGITS.indexOf(ch));
-  });
-}
-export function maskPhonesForPush(text: string): string {
-  const masked = String(text ?? '')
-    // Notify-extra P2-7: zero-width/bidi controls inside a number
-    // («0101\u200b2345678») split the digit run and slipped past every
-    // pattern below. They carry no meaning in notification copy —
-    // strip them before any scan (also kills bidi-spoofed labels).
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]/g, '')
-    // «+20 (101) 234 5678»: parenthesised trunk group after the
-    // country code — fold it into the digit run before scanning.
-    .replace(/(\+[0-9٠-٩۰-۹]{1,3})\s*\(\s*([0-9٠-٩۰-۹]{2,4})\s*\)/g, '$1$2')
-    // معرّف إنستاباي والبريد أولًا (قبل مسح الأرقام).
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, 'رقم مخفي')
-    .replace(/@?[A-Za-z0-9._-]+@instapay\b/gi, 'رقم مخفي')
-    // فريق 13 جولة 1 (2026-12-12): بيانات دفع المالك تُضمَّن كنص
-    // «حساب بنكي {اسم البنك} {الحساب}، إنستاباي {المعرّف}» —
-    // المعرّف العاري بلا @instapay والحساب القصير (≥8 أرقام،
-    // بشرطات مائلة أو مسافات) كانا يصلان شاشة القفل مكشوفين.
-    // الحجب سياقي: الكلمة المفتاحية نفسها تفضل، والقيمة تتحجب.
-    .replace(
-      /(إنستاباي|instapay)(\s*[:：]?\s+)([A-Za-z][A-Za-z0-9._-]{2,})/gi,
-      '$1$2رقم مخفي',
-    )
-    .replace(
-      /(حساب بنكي(?:\s+[^\s\d٠-٩۰-۹،,]+){0,4}\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/_]{6,}[0-9٠-٩۰-۹])/g,
-      (whole, prefix: string, token: string) =>
-        normalizeDigits(token).replace(/[\s.\-/_]/g, '').length >= 8
-          ? `${prefix}رقم مخفي`
-          : whole,
-    )
-    // IBAN مصري: EG + رقما تحقق + حتى 27 حرفًا/رقمًا بفواصل اختيارية.
-    .replace(
-      /(?<![A-Za-z0-9])EG\d{2}(?:[\s-]?[A-Z0-9]){10,27}(?![A-Za-z0-9])/gi,
-      'رقم مخفي',
-    );
-  // مسح رموز رقمية (أي نظام أرقام، فواصل مسافة/شرطة/نقطة/شرطة
-  // مائلة، ومجموعة أولى بين قوسين «(0101) 234 5678»): يُحجب
-  // الموبايل المصري والهاتف الأرضي (02+8) وأي سلسلة ≥11 رقمًا
-  // (حساب بنكي/مرجع طويل — حسابات مصرية كتير 11 رقمًا)، ويبقى
-  // غير الحساس حرفيًا كما هو (مبلغ/كود/تاريخ قصير). رقم الطلب/
-  // الحجز المسبوق بكود حرفي (DN-…) مش بيانات دفع فيفضل زي ما هو.
-  return (
-    masked
-      // مجموعة أولى بين قوسين «(0101) 234 5678» تُفك قبل المسح،
-      // وقوسا رقم كامل «(01012345678)» يفضلان حول «رقم مخفي».
-      .replace(/\((0[0-9٠-٩۰-۹]{2,3})\)\s*(?=[0-9٠-٩۰-۹])/g, '$1 ')
-      .replace(
-        /(?<![0-9٠-٩۰-۹+])(?<![A-Za-z]{2}-)\+?[0-9٠-٩۰-۹](?:[\s.\-/_]?[0-9٠-٩۰-۹]){7,}(?![0-9٠-٩۰-۹])/g,
-        (token) => {
-          const digits = normalizeDigits(token).replace(/[\s.\-/_()]/g, '');
-          const isMobile =
-            /^(\+20|0020|0)?1[0125]\d{8}$/.test(digits) &&
-            (digits.startsWith('01') ||
-              digits.startsWith('+20') ||
-              digits.startsWith('0020'));
-          const isLandline = /^02\d{8}$/.test(digits);
-          const isLongAccount = /^\+?\d{11,}$/.test(digits);
-          return isMobile || isLandline || isLongAccount ? 'رقم مخفي' : token;
-        },
-      )
-  );
-}
-
-/** Phase8-B P-1 (safer default, declared): lock-screen push must not
- *  carry names, addresses or delivery/OTP codes either — masking was
- *  identifier-shaped only (phone/payment/email). Free-text names
- *  cannot be recognised reliably in general, so the enforceable
- *  conservative rules are contextual + quoted-span:
- *  - delivery/OTP/verification codes after their label,
- *  - address values after an address label, and bare street+number,
- *  - «quoted» spans (how notify() callers embed customer/vendor/
- *    courier/shop/product names) except a small allowlist of fixed
- *    UI labels the instruction itself needs («تم الاستلام»…),
- *  - unquoted names in the narrow «إيصال من <name>» / «العميل: <name>»
- *    shapes, and medicine names after their label.
- *  The in-app bell row is saved BEFORE push and is never touched —
- *  full detail stays inside the app for the authorised recipient.
- *  Residual (declared): an unquoted free-text name outside these
- *  shapes can still reach the lock screen; fully generic push copy
- *  remains Ahmed's product option if he wants that stronger rule. */
-const PUSH_QUOTED_ALLOWLIST = new Set([
-  'تم الاستلام',
-  'موافق',
-  'إلغاء',
-  'تأكيد',
-  'ديرب نجم',
-  'مخفي',
-]);
-export function maskPrivateForPush(text: string): string {
-  return (
-    maskPhonesForPush(text)
-      // Delivery / OTP / verification codes (label + digits, any digit
-      // system). «أدخل كود التسليم في تطبيقك» has no digits — untouched.
-      // Privacy audit 2026-12-15: plain «الكود 123456» / «كود: …» /
-      // bare «رمز 1234» reached the lock screen. Generic «وكود 4821»
-      // (order code, no separator) deliberately stays — pinned spec.
-      .replace(
-        /(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل|السري)|الكود(?:\s+السري)?|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام|السري)|رمزك(?:\s+السري)?|الرقم\s+السري|رمز|كودك|otp|verification\s+code|delivery\s+code|your\s+code|passcode|pin\s+code)(\s*(?:هو|is|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
-        '$1$2مخفي',
-      )
-      .replace(/(كود|code)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/gi, '$1$2مخفي')
-      // «Your code is 482913» / «code is …» (notify-extra P2-7).
-      .replace(/\b(code\s+is)(\s+)[0-9٠-٩۰-۹]{3,8}/gi, '$1$2مخفي')
-      // Labelled short wallet/account number (below the >=11 bare-run
-      // rule in maskPhonesForPush): «المحفظة: 12345678».
-      .replace(
-        /(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي|الحساب|حسابك|حسابه|حسابها|حساب)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/_]{4,}[0-9٠-٩۰-۹])/g,
-        (whole, label: string, sep: string, token: string) =>
-          // Bare «حساب 1234567890» (10 digits, no «بنكي») leaked
-          // (P2-7); a bare حساب needs >=8 digits so «حساب 123456»
-          // (a short reference) stays, labelled forms keep >=6.
-          normalizeDigits(token).replace(/[\s.\-/_]/g, '').length >=
-          (['حساب', 'الحساب', 'حسابك', 'حسابه', 'حسابها'].includes(label)
-            ? 8
-            : 6)
-            ? `${label}${sep}رقم مخفي`
-            : whole,
-      )
-      // Address value after its label, up to the clause separator.
-      .replace(
-        /(العنوان(?:\s+التفصيلي)?|عنوان\s+(?:التوصيل|الاستلام|العميل|السكن)|عنوانه|عنوانها)(\s*[:：]\s*)[^،\n—;]+/g,
-        '$1$2مخفي',
-      )
-      .replace(
-        /(العنوان)\s+((?:شارع|طريق|حي|قرية|عزبة|بجوار|أمام)[^،\n—;]*)/g,
-        '$1: مخفي',
-      )
-      // Bare street address with a building number.
-      .replace(
-        /شارع\s+[^\s،,]+(?:\s+[^\s،,]+){0,3}?\s*(?:رقم|عمارة|برج|منزل|بيت)\s*[0-9٠-٩۰-۹]+/g,
-        'عنوان مخفي',
-      )
-      // Medicine after its label (rx context).
-      .replace(
-        /(الدواء|العلاج|الروشتة|الوصفة(?:\s+الطبية)?)(\s*[:：]\s*)[^،\n—;]+/g,
-        '$1$2مخفي',
-      )
-      // Unquoted name in narrow sender shapes.
-      .replace(
-        /(إيصال من|دفعة من|طلب من|حجز من|رسالة من|تقييم من)\s+[ء-ي]{2,}(?:\s+[ء-ي]{2,}){0,2}(?=\s*(?:\(|،|,|بقيمة|$))/g,
-        '$1 مخفي',
-      )
-      .replace(
-        /(العميل|المستخدم|المريض|الزبون)(\s*[:：]\s*)[^\s،,—(]+(?:\s+[^\s،,—(]+){0,2}/g,
-        '$1$2مخفي',
-      )
-      // Notify-extra P1-1: a «…» span longer than 80 chars (free-text
-      // order/review/ticket copy, up to 2000 chars) was NOT masked at
-      // all, and a stray » inside free text ended the span early so
-      // the remainder leaked unquoted. Mask quoted spans of ANY
-      // length, the tail after an embedded », and an unclosed « to
-      // end-of-text. Fixed UI labels stay readable (allowlist).
-      .replace(/»[^«»]+»/g, '»')
-      .replace(/«([^»]*)»/g, (whole, inner: string) =>
-        PUSH_QUOTED_ALLOWLIST.has(inner.trim()) ? whole : '«مخفي»',
-      )
-      .replace(/«[^»]*$/, '«مخفي»')
-  );
+/** Coverage-mail P2-13: subscription keys are shape-validated, not
+ *  just length-checked — p256dh is a 65-byte uncompressed P-256
+ *  point (0x04…), auth is 16 bytes, both base64url. Malformed keys
+ *  are rejected at subscribe and pruned at send instead of failing
+ *  every delivery forever. */
+export function isValidPushKeys(p256dh: string, auth: string): boolean {
+  try {
+    const dec = (v: string) =>
+      Buffer.from(String(v).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const pub = dec(p256dh);
+    const secret = dec(auth);
+    return pub.length === 65 && pub[0] === 0x04 && secret.length === 16;
+  } catch {
+    return false;
+  }
 }
 
 export interface PushPayload {
@@ -1481,6 +1316,11 @@ export class PushService {
     // send time. Optional last so positional unit construction and
     // fake-repo specs keep working (absent = pre-fix behaviour).
     @Optional() @InjectDataSource() private ds?: DataSource,
+    // Coverage-mail P1-1: WhatsApp fan-out lives at this single
+    // notification choke point, so EVERY module that notifies via
+    // push (catalog/jobs/ops/finance/broadcast/…) also reaches
+    // WhatsApp when the owner enabled it — not commerce only.
+    @Optional() private whatsapp?: WhatsappService,
   ) {
     this.queue?.register<{
       userId: string;
@@ -1522,11 +1362,22 @@ export class PushService {
           whatsappEnabled: v.whatsappEnabled !== false,
         };
       } catch {
-        /* preference read failure never blocks a notification */
+        // Coverage-mail P1-6: OFF must fail CLOSED. A muted user
+        // must not get lock-screen/WhatsApp during a partial DB
+        // outage; the bell row is durable. Not cached, so recovery
+        // is immediate on the next read.
+        return { pushEnabled: false, whatsappEnabled: false };
       }
     }
     this.prefCache.set(userId, { at: Date.now(), ...prefs });
-    if (this.prefCache.size > 5000) this.prefCache.clear();
+    if (this.prefCache.size > 5000) {
+      // Evict oldest half — clear-all reset every cooldown (P2-9).
+      let i = 0;
+      for (const k of this.prefCache.keys()) {
+        if (++i > 2500) break;
+        this.prefCache.delete(k);
+      }
+    }
     return prefs;
   }
 
@@ -1670,6 +1521,9 @@ export class PushService {
     if (endpoint.length > 2000 || !isAllowedPushEndpoint(endpoint)) {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
+    if (!isValidPushKeys(p256dh, auth)) {
+      throw new BadRequestException('مفاتيح اشتراك الإشعارات غير صحيحة');
+    }
     // Phase4 security audit: the proof-of-possession + 10-device cap
     // checks were check-then-act with no serialisation — 20 concurrent
     // subscribes for one account landed 11 rows (cap bypass, proven
@@ -1704,7 +1558,7 @@ export class PushService {
         existing.auth = auth;
         existing.userAgent = dto.userAgent ?? existing.userAgent;
         await repo.save(existing);
-        return { subscribed: true, endpoint, updated: true };
+        return { subscribed: true, updated: true };
       }
       const row = repo.create({
         userId,
@@ -1714,7 +1568,7 @@ export class PushService {
         userAgent: dto.userAgent ?? undefined,
       });
       await repo.save(row);
-      return { subscribed: true, endpoint, updated: false };
+      return { subscribed: true, updated: false };
     };
     const manager = this.subs.manager;
     if (
@@ -1740,7 +1594,7 @@ export class PushService {
   // احذف اشتراك إشعارات (أوقف الإشعارات لهذا الجهاز).
   async unsubscribe(userId: string, endpoint: string) {
     const res = await this.subs.delete({ userId, endpoint: endpoint.trim() });
-    return { removed: (res.affected ?? 0) > 0, endpoint };
+    return { removed: (res.affected ?? 0) > 0 };
   }
 
   // اشتراكات الإشعارات الخاصة بالمستخدم الحالي.
@@ -1749,7 +1603,9 @@ export class PushService {
       .find({ where: { userId }, order: { createdAt: 'ASC' } })
       .then((rows) =>
         rows.map((r) => ({
-          endpoint: r.endpoint,
+          // P2-13: endpoint is a delivery capability — return only
+          // its hash (ownership comparison), never the URL itself.
+          endpointHash: createHash('sha256').update(r.endpoint).digest('hex'),
           userAgent: r.userAgent ?? null,
           createdAt: r.createdAt,
         })),
@@ -1762,7 +1618,12 @@ export class PushService {
   async sendToUser(
     userId: string,
     payload: PushPayload,
-    opts: { allowInactive?: boolean } = {},
+    opts: {
+      allowInactive?: boolean;
+      /** Test push / internal probes must not spend WhatsApp. */
+      skipWhatsapp?: boolean;
+      whatsappIdempotencyKey?: string;
+    } = {},
   ): Promise<{
     subscriptions: number;
     sent: number;
@@ -1777,7 +1638,39 @@ export class PushService {
       ...payload,
       title: maskPrivateForPush(payload.title),
       body: maskPrivateForPush(payload.body),
+      // P2-8: EN twins are masked BEFORE queue storage too.
+      ...(payload.titleEn
+        ? { titleEn: maskPrivateForPush(payload.titleEn) }
+        : {}),
+      ...(payload.bodyEn ? { bodyEn: maskPrivateForPush(payload.bodyEn) } : {}),
     };
+    // Coverage-mail P1-1: WhatsApp fan-out for every notification
+    // that reaches this choke point (all modules + broadcast),
+    // independent of VAPID/push-mute (WhatsApp has its own gates:
+    // owner-enabled, secret, per-user mute fail-closed, caps,
+    // dedupe/coalesce). Chat bursts coalesce by tag; renotify=false
+    // marks burst traffic. Never throws into the caller.
+    if (this.whatsapp && !opts.skipWhatsapp) {
+      try {
+        await this.whatsapp.sendNotification(
+          userId,
+          payload.title,
+          payload.body,
+          {
+            allowInactive: opts.allowInactive,
+            titleEn: payload.titleEn,
+            bodyEn: payload.bodyEn,
+            idempotencyKey: opts.whatsappIdempotencyKey,
+            coalesceKey:
+              payload.renotify === false && payload.tag
+                ? payload.tag
+                : undefined,
+          },
+        );
+      } catch {
+        /* best-effort — bell + push continue */
+      }
+    }
     // P1-6: لغة المستلم على الخادم تحسم نص push؛ إنجليزي
     // بترجمة مكتملة الجودة فقط، وإلا الأصل العربي كما هو.
     payload = await this.localizePayload(userId, payload);
@@ -1794,9 +1687,9 @@ export class PushService {
       } catch {
         /* */
       }
-      const idempotencyKey = payload.tag
-        ? `push:${userId}:${payload.tag}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`
-        : undefined;
+      // P2-8: idempotency key ALWAYS (content hash), not only with
+      // a tag — an ambiguous retry must not stack duplicates.
+      const idempotencyKey = `push:${userId}:${payload.tag ?? 'notag'}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`;
       try {
         await this.queue.enqueue(
           'push.send',
@@ -1949,7 +1842,10 @@ export class PushService {
     // 10s and fan out in parallel; result order still follows rows.
     const results: PushSendResult[] = await Promise.all(
       rows.map(async (row): Promise<PushSendResult> => {
-        if (!isAllowedPushEndpoint(row.endpoint)) {
+        if (
+          !isAllowedPushEndpoint(row.endpoint) ||
+          !isValidPushKeys(row.p256dh, row.auth)
+        ) {
           await this.subs.delete({ id: row.id });
           return {
             endpoint: row.endpoint,
@@ -1962,7 +1858,7 @@ export class PushService {
           // Audit-api-edge (LOW): socket timeout so a hung push service
           // cannot stall notify paths that await the send.
           const options: webpush.RequestOptions = {
-            TTL: 24 * 3600,
+            TTL: 4 * 3600,
             urgency: 'normal',
             timeout: 10_000,
           };
@@ -2022,14 +1918,24 @@ export class PushService {
       throw new HttpException('استنى دقيقة قبل ما تبعت إشعار تجريبي تاني', 429);
     }
     this.testCooldown.set(userId, now);
-    if (this.testCooldown.size > 5000) this.testCooldown.clear();
-    return this.sendToUser(userId, {
-      title: 'ديرب نجم — إشعار تجريبي',
-      body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
-      titleEn: 'Diarb Negm — test notification',
-      bodyEn: 'It works! Your order and booking updates will appear here.',
-      url: './',
-    });
+    if (this.testCooldown.size > 5000) {
+      let i = 0;
+      for (const k of this.testCooldown.keys()) {
+        if (++i > 2500) break;
+        this.testCooldown.delete(k);
+      }
+    }
+    return this.sendToUser(
+      userId,
+      {
+        title: 'ديرب نجم — إشعار تجريبي',
+        body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
+        titleEn: 'Diarb Negm — test notification',
+        bodyEn: 'It works! Your order and booking updates will appear here.',
+        url: './',
+      },
+      { skipWhatsapp: true },
+    );
   }
 }
 
@@ -2149,7 +2055,7 @@ export class PushController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([PushSubscription])],
+  imports: [TypeOrmModule.forFeature([PushSubscription]), WhatsappModule],
   controllers: [PushController],
   providers: [
     RealtimeService,

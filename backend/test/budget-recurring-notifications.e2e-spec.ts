@@ -182,7 +182,7 @@ function deadPushSubscription() {
   return {
     endpoint: 'https://fcm.googleapis.com/fcm/send/recurring-reminders-owner',
     keys: {
-      p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+      p256dh: 'BLEp3ieXZ5UxMqCdWTrG2956cSmy5tWUbHoCLPpk0stBy2jl09Z7U_qHMyueGF1Z_z875mRgC-pE82gNZ0Bx5Y0',
       auth: 'tBHItJI5svbpez7KI4CCXg',
     },
     userAgent: 'recurring-reminders-e2e',

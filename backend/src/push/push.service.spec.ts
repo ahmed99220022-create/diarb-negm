@@ -49,7 +49,9 @@ const fakeRepoStore: { rows: SubRow[] } = { rows: [] };
 const SUB = {
   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-1',
   keys: {
-    p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+    // Valid-shape 65-byte P-256 point (coverage-mail P2-13 shape
+    // validation rejects the old truncated example key).
+    p256dh: webpush.generateVAPIDKeys().publicKey,
     auth: 'tBHItJI5svbpez7KI4CCXg',
   },
 };
@@ -137,11 +139,7 @@ describe('PushService (R55 VAPID web push)', () => {
   it('subscribe() creates a new row for a fresh endpoint', async () => {
     const { svc, repo } = service();
     const res = await svc.subscribe('u1', SUB);
-    expect(res).toEqual({
-      subscribed: true,
-      endpoint: SUB.endpoint,
-      updated: false,
-    });
+    expect(res).toEqual({ subscribed: true, updated: false });
     expect(repo.create).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'u1',
@@ -191,7 +189,7 @@ describe('PushService (R55 VAPID web push)', () => {
       svc.subscribe('attacker', {
         endpoint: SUB.endpoint,
         keys: {
-          p256dh: 'BAttackerKeyAttackerKeyAttackerKeyAttackerKey12',
+          p256dh: webpush.generateVAPIDKeys().publicKey,
           auth: SUB.keys.auth,
         },
       }),
@@ -215,7 +213,10 @@ describe('PushService (R55 VAPID web push)', () => {
     await expect(
       svc.subscribe('attacker', {
         endpoint: SUB.endpoint,
-        keys: { p256dh: SUB.keys.p256dh, auth: 'attackerAuthSecret00' },
+        keys: {
+          p256dh: SUB.keys.p256dh,
+          auth: Buffer.alloc(16, 9).toString('base64url'),
+        },
       }),
     ).rejects.toMatchObject({ status: 403 });
     expect(fakeRepoStore.rows[0].userId).toBe('victim');
@@ -236,11 +237,7 @@ describe('PushService (R55 VAPID web push)', () => {
     ];
     const { svc } = service();
     const res = await svc.subscribe('u2', SUB);
-    expect(res).toEqual({
-      subscribed: true,
-      endpoint: SUB.endpoint,
-      updated: true,
-    });
+    expect(res).toEqual({ subscribed: true, updated: true });
     expect(fakeRepoStore.rows[0].userId).toBe('u2');
     expect(fakeRepoStore.rows[0].p256dh).toBe(SUB.keys.p256dh);
     expect(fakeRepoStore.rows[0].auth).toBe(SUB.keys.auth);
@@ -292,11 +289,7 @@ describe('PushService (R55 VAPID web push)', () => {
       ),
     };
     const res = await svc.subscribe('u1', SUB);
-    expect(res).toEqual({
-      subscribed: true,
-      endpoint: SUB.endpoint,
-      updated: false,
-    });
+    expect(res).toEqual({ subscribed: true, updated: false });
     expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
     expect(queries).toEqual([
       'push-subscribe:user:u1',
@@ -360,7 +353,7 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(JSON.parse(payload)).toEqual(
       expect.objectContaining({ title: 'طلبك خرج للتوصيل', url: '/orders/1' }),
     );
-    expect(opts.TTL).toBe(24 * 3600);
+    expect(opts.TTL).toBe(4 * 3600); // coverage-mail P2-8 stale-text bound
   });
 
   it('sendToUser() passes an explicit tag through to the payload and the FCM topic', async () => {
@@ -420,7 +413,7 @@ describe('PushService (R55 VAPID web push)', () => {
     const parsed = JSON.parse(payload) as { body: string };
     expect(parsed.body).not.toContain('01012345678');
     expect(parsed.body).toContain('رقم مخفي');
-    expect(parsed.body).toContain('250 جنيه');
+    expect(parsed.body).not.toContain('250'); // coverage-mail P1-5 amount masked
   });
 
   it('sendToUser() gives each untagged send its own tag so distinct pushes stack', async () => {
@@ -517,7 +510,8 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).not.toHaveProperty('p256dh');
     expect(rows[0]).not.toHaveProperty('auth');
-    expect(rows[0].endpoint).toBe(SUB.endpoint);
+    expect(rows[0]).not.toHaveProperty('endpoint');
+    expect(rows[0].endpointHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   // PUSH-PREP (finish-line slice) — the real-device plan relies on the
@@ -717,7 +711,7 @@ describe('maskPrivateForPush — Phase8-B P-1 names/addresses/codes', () => {
     ).toBe('مستخدم جديد سجّل: «مخفي» (رقم مخفي)');
     expect(
       maskPrivateForPush('إيصال من أحمد نجاح (01012345678) بقيمة 250 جنيه'),
-    ).toBe('إيصال من مخفي (رقم مخفي) بقيمة 250 جنيه');
+    ).toBe('إيصال من مخفي (رقم مخفي) بقيمة مبلغ مخفي');
     expect(maskPrivateForPush('العميل: سارة محمد، الطلب جاهز')).toBe(
       'العميل: مخفي، الطلب جاهز',
     );
@@ -727,7 +721,7 @@ describe('maskPrivateForPush — Phase8-B P-1 names/addresses/codes', () => {
       maskPrivateForPush(
         'اضغط «تم الاستلام» بعد استلام طلبك DN-12345 بقيمة 250 جنيه',
       ),
-    ).toBe('اضغط «تم الاستلام» بعد استلام طلبك DN-12345 بقيمة 250 جنيه');
+    ).toBe('اضغط «تم الاستلام» بعد استلام طلبك DN-12345 بقيمة مبلغ مخفي');
   });
   it('masks medicine after its label (rx context)', () => {
     expect(maskPrivateForPush('الدواء: أموكسيسيلين 500، جاهز للاستلام')).toBe(

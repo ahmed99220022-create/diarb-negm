@@ -115,7 +115,7 @@ Caveats (be honest about them):
 |---|---|
 | `MAIL_HOST` | `smtp-relay.brevo.com` |
 | `MAIL_PORT` | `587` |
-| `MAIL_SECURE` | `false` (STARTTLS on 587) |
+| `MAIL_SECURE` | `false` (STARTTLS on 587, **mandatory** — `requireTLS` is always set on the plain port; a server/MITM not offering STARTTLS fails closed, credentials/codes never go plaintext) |
 | `MAIL_USER` | Brevo login email (e.g. `ahmed99220022@gmail.com`) |
 | `MAIL_PASS` | Brevo **SMTP key** (NOT the API key, NOT the account password) — generated under SMTP & API → SMTP keys |
 | `MAIL_FROM` | `Diarb Negm <ahmed99220022@gmail.com>` — must be the **verified sender** address |

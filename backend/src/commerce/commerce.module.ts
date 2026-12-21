@@ -290,7 +290,6 @@ import { PushModule, PushService } from '../push/push.module';
 // تنبيهات واتساب (Ahmed 2026-12-08 22:33) — نفس قاعدة الإشعارات:
 // كل طرف يتنبّه بكل ما يخصه؛ القناة مغلقة افتراضيًا وبوابة الإرسال
 // best-effort مثل الـ push تمامًا.
-import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
 import {
   StockWatchService,
   StockWatchModule,
@@ -2474,10 +2473,8 @@ export class CommerceService {
     // PushService throws 503 when VAPID is unconfigured; notify()
     // swallows that, so the push wiring can never break a transition.
     private push: PushService,
-    // تنبيهات واتساب — نفس نمط الـ push: sendNotification لا ترمي
-    // أبدًا (مغلق/غير متربط/بلا رقم = تخطٍّ صامت)، وnotify() يبتلع
-    // أي فشل؛ فالقناة لا تكسر أي انتقال مهما حصل.
-    private whatsapp: WhatsappService,
+    // Coverage-mail P1-1: WhatsApp fan-out is central in
+    // PushService.sendToUser (all modules), no direct call here.
     // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
     private uploads: UploadsService,
     // Fix round 2 (D7) — server-side coupons (discount validated +
@@ -3555,15 +3552,6 @@ export class CommerceService {
         tag,
         renotify: type !== 'order_chat',
       });
-    } catch {
-      // Best-effort only: the bell row above is the durable record.
-    }
-    // تنبيهات واتساب (Ahmed 2026-12-08 22:33) — نفس قاعدة الإشعارات:
-    // كل طرف يتنبّه بكل ما يخصه، والقناة مغلقة افتراضيًا (زرّا
-    // تفعيل/عدم تفعيل في لوحة المالك). best-effort مثل الـ push:
-    // مغلق/غير متربط/بلا رقم = تخطٍّ صامت، وأي فشل يُبتلع.
-    try {
-      await this.whatsapp.sendNotification(userId, titleAr, bodyAr);
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -34636,7 +34624,6 @@ export class WalletController {
   imports: [
     PeopleModule,
     PushModule,
-    WhatsappModule,
     UploadsModule,
     CouponsModule,
     StockWatchModule,

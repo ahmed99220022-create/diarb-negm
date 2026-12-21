@@ -183,7 +183,7 @@ function deadEndpoint(tag: string) {
   return {
     endpoint: `https://fcm.googleapis.com/fcm/send/push-prep-${tag}`,
     keys: {
-      p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+      p256dh: 'BLEp3ieXZ5UxMqCdWTrG2956cSmy5tWUbHoCLPpk0stBy2jl09Z7U_qHMyueGF1Z_z875mRgC-pE82gNZ0Bx5Y0',
       auth: 'tBHItJI5svbpez7KI4CCXg',
     },
     userAgent: 'push-prep-e2e',
@@ -265,7 +265,8 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     expect(listA.status).toBe(200);
     expect(Array.isArray(listA.body)).toBe(true);
     expect(listA.body).toHaveLength(1);
-    expect(listA.body[0].endpoint).toBe(epA.endpoint);
+    expect(listA.body[0]).not.toHaveProperty('endpoint');
+    expect(listA.body[0].endpointHash).toMatch(/^[0-9a-f]{64}$/);
     expect(listA.body[0]).not.toHaveProperty('p256dh');
     expect(listA.body[0]).not.toHaveProperty('auth');
 

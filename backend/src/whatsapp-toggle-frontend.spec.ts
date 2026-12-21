@@ -62,7 +62,7 @@ describe('WhatsApp toggle — frontend pins', () => {
   });
 
   it('لا رسايل تسويقية أبدًا — معاملات فقط', () => {
-    expect(HTML).toContain('مفيش رسايل تسويقية');
+    expect(HTML).toContain('بلا تسويق أبدًا');
   });
 
   it('الحالة تُجلب من الخادم مرة واحدة عند فتح الإعدادات', () => {

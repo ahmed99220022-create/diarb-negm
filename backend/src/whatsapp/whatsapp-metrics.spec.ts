@@ -32,10 +32,10 @@ describe('whatsapp-metrics — E.164 مصري', () => {
 describe('whatsapp-metrics — كتالوج القوالب', () => {
   it('القالب العام موجود أولًا وكل القوالب Utility بالعربية', () => {
     expect(WHATSAPP_TEMPLATES[0].name).toBe('diarbnegm_update');
-    expect(WHATSAPP_TEMPLATES.length).toBeGreaterThanOrEqual(7);
+    expect(WHATSAPP_TEMPLATES.length).toBe(2); // ar+en of the one used template, no dead catalog
     for (const t of WHATSAPP_TEMPLATES) {
       expect(t.category).toBe('UTILITY');
-      expect(t.language).toBe('ar');
+      expect(['ar', 'en']).toContain(t.language);
       expect(t.body).toBeTruthy();
       expect(t.params.length).toBeGreaterThan(0);
     }

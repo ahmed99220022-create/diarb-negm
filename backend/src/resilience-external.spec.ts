@@ -201,7 +201,7 @@ describe('push down / unconfigured', () => {
     id: `s${i}`,
     userId: 'u1',
     endpoint: `https://fcm.googleapis.com/fcm/send/ep-${i}`,
-    p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+    p256dh: webpush.generateVAPIDKeys().publicKey,
     auth: 'tBHItJI5svbpez7KI4CCXg',
   });
 
@@ -380,6 +380,7 @@ describe('WhatsApp off / down', () => {
   it('enabled but Meta down: returns failure, never throws into the caller', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123';
+    process.env.WHATSAPP_APP_SECRET = 'test-secret';
     const sender = jest.fn(() => {
       return Promise.reject(new Error('network down'));
     });
