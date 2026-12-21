@@ -1,0 +1,1 @@
+{"customizations":{"codespaces":{"repositories":{"ahmed99220022-create/diarb-negm":{"permissions":{"contents":"write"}}}}},"features":{"ghcr.io/devcontainers/features/docker-in-docker:2":{}},"image":"mcr.microsoft.com/devcontainers/javascript-node:22","name":"diarb-stage4-check","postCreateCommand":"bash .devcontainer/stage4-checks.sh"}
