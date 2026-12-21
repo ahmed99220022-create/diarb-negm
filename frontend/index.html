@@ -3272,6 +3272,9 @@ function applyMe(me){
   if(me.scopeVendorId !== undefined) S.scopeVendorId = me.scopeVendorId || null;
   if(me.scopeVendorName !== undefined) S.scopeVendorName = me.scopeVendorName || null;
   if(Array.isArray(me.permissions)) S.serverPerms = me.permissions;
+  /* Auth-extra P1-1: طلب نقل رقم ضد رقمي (اعتراض) أو طلبي أنا اللي
+     فترة اعتراضه خلصت (إتمام) — يظهر مرة واحدة لكل طلب في الجلسة. */
+  try{ if(typeof dnPhoneClaimPrompt === 'function') dnPhoneClaimPrompt(me); }catch(e){}
   try{ w9RestoreSignedCart(); }catch(e){}
   try{ w9MergeGuestCart(); }catch(e){}
   try{ w9SaveSignedCart(); }catch(e){}
@@ -34638,12 +34641,55 @@ function w3PhoneChoice(mode){
    على طول. بعد الحفظ: إن كان هناك متابعة معلّقة (__w3afterPhoneSave،
    من مسارات الدواء/الروشتة) تُنفَّذ، وإلا تُعاد خطوة الهاتف في
    شاشة الطلب نفسها بالرقم الجديد. */
+/* Auth-extra P1-1 — مطالبة رقم موبايل بفترة اعتراض: صاحب الرقم
+   الحالي يقدر يعترض من هنا، والطالب يقدر يتمم بعد انتهاء الفترة.
+   الرقم لا يتنقل فورًا أبدًا من حساب موثّق بالإيميل. */
+function dnPhoneClaimPrompt(me){
+  if(!me) return;
+  var inc = me.incomingPhoneClaim, out = me.phoneClaim;
+  var key = '';
+  if(inc && inc.id) key = 'inc:' + inc.id;
+  else if(out && out.id && out.objectionDeadline && new Date(out.objectionDeadline).getTime() <= Date.now()) key = 'out:' + out.id;
+  if(!key) return;
+  try{ if(sessionStorage.getItem('dnPhoneClaimShown') === key) return; sessionStorage.setItem('dnPhoneClaimShown', key); }catch(e){}
+  setTimeout(function(){
+    if(typeof openModal !== 'function') return;
+    if(inc){
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب نقل رقم موبايلك</h3>'
+        + '<p class="small">فيه حساب طالب يربط رقم موبايلك <b dir="ltr">' + esc(inc.phone || '') + '</b> بحسابه. الرقم لسه معاك، ومش هيتنقل قبل انتهاء فترة الاعتراض. لو الرقم بتاعك، اعترض دلوقتي وهيقف الطلب فورًا.</p>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="dnObjectPhoneClaim()">الرقم بتاعي — اعترض</button><button class="btn btn-ghost" onclick="closeModal()">مش رقمي / تجاهل</button></div>');
+    } else if(out){
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب نقل الرقم جاهز</h3>'
+        + '<p class="small">فترة الاعتراض على طلب نقل الرقم <b dir="ltr">' + esc(out.phone || '') + '</b> خلصت من غير اعتراض. تقدر تتمم ربط الرقم بحسابك دلوقتي.</p>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="dnFinalizePhoneClaim()">إتمام ربط الرقم</button><button class="btn btn-ghost" onclick="closeModal()">بعدين</button></div>');
+    }
+  }, 600);
+}
+function dnObjectPhoneClaim(){
+  apiPost('/auth/phone-claim/object', {}).then(function(){
+    closeModal(); toast('تم الاعتراض — الرقم هيفضل معاك.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نسجّل الاعتراض — حاول مرة أخرى.', true); });
+}
+function dnFinalizePhoneClaim(){
+  apiPost('/auth/phone-claim/finalize', {}).then(function(me){
+    closeModal();
+    try{ if(me && typeof applyMe === 'function') applyMe(me); }catch(e){}
+    toast('تم ربط رقم الموبايل بحسابك.');
+    try{ render(); }catch(e){}
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نتمم نقل الرقم — حاول مرة أخرى.', true); });
+}
 function w3SaveAccountPhone(inputId){
   var el = document.getElementById(inputId || 'w3-acct-phone');
   var ph = el ? String(el.value || '').trim() : '';
   if(!isValidEgMobile(ph)){ toast('اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
   if(typeof apiPatch !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لحفظ رقمك.', true); return; }
-  apiPatch('/auth/me', {phone: ph}).then(function(){
+  apiPatch('/auth/me', {phone: ph}).then(function(res){
+    /* Auth-extra P1-1: الرقم عند حساب موثّق بالإيميل = طلب نقل
+       بفترة اعتراض، مش حفظ فوري — ما نعلّمش الرقم محليًا. */
+    if(res && (res.phoneClaimPending || (res.phoneClaim && res.phoneClaim.status !== 'approved'))){
+      toast(res.message || 'الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد ٧ أيام لو ما اعترضش.', true);
+      return;
+    }
     try{ if(S.account) S.account.phone = ph; }catch(e){}
     try{ var cu = (typeof currentCustomer==='function') ? currentCustomer() : null; if(cu) cu.phone = ph; }catch(e){}
     toast('تم حفظ رقم موبايلك — كمّل طلبك.');

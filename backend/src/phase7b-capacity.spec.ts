@@ -13,10 +13,10 @@ import {
 
 const prodBase = {
   NODE_ENV: 'production',
-  PLATFORM_BACKUP_ENABLED: 'true',
-  BACKUP_ENCRYPTION_REQUIRED: 'true',
-  BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
-  JWT_SECRET: 'x'.repeat(48),
+    PLATFORM_BACKUP_ENABLED: 'true',
+    BACKUP_ENCRYPTION_REQUIRED: 'true',
+    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
+  JWT_SECRET: 'kX9mQ2vR8nL4pW7zY3bN6cF1hJ5sD0gA9eT2uI8oP4q',
   DATABASE_URL: 'postgres://u:p@db.example.com:5432/app',
   MAIL_HOST: 'smtp.example.com',
 };

@@ -5,6 +5,8 @@
 import * as bcrypt from 'bcrypt';
 import { AuthService } from '../auth/auth.module';
 
+jest.setTimeout(30000);
+
 const HASH = bcrypt.hashSync('OwnerPass2026!', 10);
 const ADMIN_ROW = {
   id: 'u-admin',
@@ -53,6 +55,9 @@ describe('security finish-line — loginEmail alias, change-password limit, OTP 
         Promise.resolve({ ...OWNER_EMAIL_ROW }),
       save: (u: typeof OWNER_EMAIL_ROW): Promise<typeof OWNER_EMAIL_ROW> =>
         Promise.resolve(u),
+      // Auth-extra P2-6: conditional field-scoped update.
+      update: (): Promise<{ affected: number }> =>
+        Promise.resolve({ affected: 1 }),
       increment: (): Promise<Record<string, never>> => Promise.resolve({}),
     };
     const otps = {

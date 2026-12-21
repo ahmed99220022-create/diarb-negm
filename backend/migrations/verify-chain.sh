@@ -136,6 +136,7 @@ FILES=(
   money-adv3-courier-cash-settled.sql
   money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
+  auth-extra-phone-claims.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

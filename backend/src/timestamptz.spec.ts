@@ -138,7 +138,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // CompanyTask.pendingEscalatedAt, AdCampaign.
     // pendingEscalatedAt = 246 (naive/wrongAudit above stay empty).
     // + 1 RC-F1 SettlementLine.createdAt = 247.
-    expect(timestamptz).toBe(247);
+    // + 1 money-adv3 Order.courierCashSettledAt = 248 (unpinned at
+    // merge), + 4 auth-extra PhoneClaim objectionDeadline/resolvedAt/
+    // createdAt/updatedAt = 252.
+    expect(timestamptz).toBe(252);
     await ds.destroy().catch(() => undefined);
   });
 });

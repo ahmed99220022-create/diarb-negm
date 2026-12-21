@@ -84,6 +84,10 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   // Durable idempotency claims: never restored from an old backup
   // (stale replay), cleared after restore like sessions.
   'action_idempotency_records',
+  // Auth-extra P1-1 phone claims: auth runtime state like sessions;
+  // an old backup must not resurrect a claim/objection state, and
+  // older backups predate the table entirely.
+  'phone_claims',
 ];
 /** من المحفوظة: جداول جلسات تُمسح بعد الاستعادة (تسجيل دخول جديد للكل). */
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
@@ -93,6 +97,7 @@ export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'logout_nonces',
   'auth_lockout_counters',
   'action_idempotency_records',
+  'phone_claims',
 ];
 export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
   'استعادة',

@@ -166,6 +166,7 @@ FILES=(
   # Money-adv4 P2-5: audit marker expression indexes (no new
   # table; audit_log RLS already enabled).
   money-adv4-audit-marker-index.sql
+  auth-extra-phone-claims.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
