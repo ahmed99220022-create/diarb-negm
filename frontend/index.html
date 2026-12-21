@@ -23283,6 +23283,7 @@ function payRxNow(id){
           + '<div class="kv"><span>المبلغ المستحق أونلاين دلوقتي</span><b class="price">'+egp(dnStageDueAmount(r, r.price))+'</b></div>'
           + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الدفع <b>مسبق إلزامي</b>: حوّل من تطبيقك إلى بيانات الصيدلية، وبعدين أرسل رقم الإيصال من الشاشة التالية ليؤكد الصيدلي الاستلام.</span></div>'
           + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'+w3MethodOptionsHTML(methods, 'rx-method', true)+'</div>'
+          + '<div class="field" style="margin-top:10px"><label for="rx-coupon">عندك كوبون خصم؟ (اختياري)</label><input id="rx-coupon" placeholder="اكتب الكود هنا" style="width:100%;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /></div>'
           + '<div class="form-actions"><button class="btn btn-green" onclick="w3SetRxMethod(\''+escJs(r.id)+'\')">متابعة — عرض بيانات التحويل</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
       }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نقرا طرق دفع الصيدلية.', true); });
       return;
@@ -23297,10 +23298,13 @@ function w3SetRxMethod(id){
   if(!r || !r.serverId){ toast('ماقدرناش نلاقي طلب الدواء.', true); return; }
   var method = (typeof w3PickedMethod==='function') ? w3PickedMethod('rx-method') : null;
   if(!method){ toast('اختار طريقة الدفع الأول.', true); return; }
-  apiPost('/orders/'+r.serverId+'/payment-method', {paymentMethod: method}).then(function(res){
+  var rxCouponEl = document.getElementById('rx-coupon');
+  var rxCoupon = rxCouponEl ? rxCouponEl.value.trim() : '';
+  apiPost('/orders/'+r.serverId+'/payment-method', rxCoupon ? {paymentMethod: method, couponCode: rxCoupon} : {paymentMethod: method}).then(function(res){
     if(typeof w3MirrorRxOrder==='function') w3MirrorRxOrder(res);
     if(typeof w3MirrorOrder==='function') w3MirrorOrder(res);
     closeModal();
+    if(res && (res.status==='confirmed' || res.paymentStatus==='paid')){ toast('تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.'); if(typeof render==='function') render(); return; }
     openModal(w3PayDetailHTML(r, 'ادفع لصيدليتك — '+(r.no||'')));
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نتسجيل طريقة الدفع.', true); });
 }

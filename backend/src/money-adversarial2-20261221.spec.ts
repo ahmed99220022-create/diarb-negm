@@ -139,9 +139,7 @@ describe('money-adversarial-2 helpers', () => {
     expect(lockAt).toBeLessThan(claimAt);
     // Rx races serialize on the order key.
     expect(src).toContain('this.priceOrderLocked(orderId, user, body)');
-    expect(src).toContain(
-      'this.setOrderPaymentMethodLocked(orderId, user, paymentMethod)',
-    );
+    expect(src).toContain('this.setOrderPaymentMethodLocked(');
     // Card refund pending scan is scoped, not full-table.
     expect(src).not.toContain('em.find(CardGatewayRefund, {})');
   });

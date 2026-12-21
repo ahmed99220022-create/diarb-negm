@@ -60,7 +60,7 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
       paymentStatus: 'awaiting_payment_confirmation',
       total: 0,
       subtotal: 0,
-      notes: null,
+      notes: 'تفاصيل الروشتة',
     };
     const updates: unknown[] = [];
     const s = svc(CommerceService, {
@@ -87,6 +87,21 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
           Promise.resolve({ id: VID, ownerId: UID, nameAr: 'صيدلية' }),
       },
       orderItems: { find: () => Promise.resolve([]) },
+      ds: {
+        transaction: (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({
+            update: (
+              _e: unknown,
+              where: unknown,
+              patch: Record<string, unknown>,
+            ) => {
+              updates.push([where, patch]);
+              if (updateAffected) Object.assign(order, patch);
+              return Promise.resolve({ affected: updateAffected });
+            },
+          }),
+      },
+      settleRxWallet: () => Promise.resolve(order),
       notify: () => Promise.resolve(undefined),
       notifyOwnerAndTeam: () => Promise.resolve(undefined),
       presentOrder: (o: unknown) => o,
@@ -136,6 +151,8 @@ describe('Task-B setOrderPaymentMethod conditional claim', () => {
       status: 'awaiting_payment_confirmation',
       paymentStatus: 'awaiting_payment_confirmation',
       paymentMethod: null,
+      subtotal: 100,
+      total: 100,
     };
     const updates: unknown[] = [];
     const s = svc(CommerceService, {
@@ -164,6 +181,20 @@ describe('Task-B setOrderPaymentMethod conditional claim', () => {
           }),
       },
       orderItems: { find: () => Promise.resolve([]) },
+      ds: {
+        transaction: (cb: (tx: unknown) => Promise<unknown>) =>
+          cb({
+            update: (
+              _e: unknown,
+              where: unknown,
+              patch: Record<string, unknown>,
+            ) => {
+              updates.push([where, patch]);
+              return Promise.resolve({ affected: updateAffected });
+            },
+          }),
+      },
+      settleRxWallet: () => Promise.resolve(order),
       presentOrder: (o: unknown) => o,
     });
     return { s, updates };

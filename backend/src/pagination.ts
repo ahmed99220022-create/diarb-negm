@@ -70,7 +70,7 @@ export function slimHeavyFields<T extends Record<string, unknown>>(
   const out: Record<string, unknown> = { ...row };
   for (const [field, flag] of Object.entries(fields)) {
     const v = out[field];
-    out[flag] = typeof v === 'string' && v.length > 0;
+    out[flag] = out[flag] === true || (typeof v === 'string' && v.length > 0);
     if (isHeavyDataUrl(v)) out[field] = null;
   }
   return out as T & Record<string, unknown>;

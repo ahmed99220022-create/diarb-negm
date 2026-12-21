@@ -40,6 +40,11 @@ export type StaleOrderRow = {
   receiptStatus?: string | null;
   createdAt: Date | string;
   staleRemindedAt?: Date | string | null;
+  /** Orders-extra P2-11: zero-total = unpriced Rx, nothing to pay. */
+  total?: number | string | null;
+  /** When the amount became payable (Rx pricing time); the stale
+   *  clock starts there, not at creation. */
+  payableSince?: Date | string | null;
 };
 
 /** هل هذا الطلب «متأخر بدون دفع» في لحظة معينة؟ */
@@ -59,7 +64,9 @@ export function isStaleOrderRow(
   if (row.paymentStatus !== 'awaiting_payment_confirmation') return false;
   // إيصال معلّق بانتظار تأكيد التاجر = دفع جارٍ، مش غياب دفع.
   if (row.receiptStatus === 'pending') return false;
-  const created = new Date(row.createdAt).getTime();
+  if (row.total !== undefined && row.total !== null && Number(row.total) <= 0)
+    return false;
+  const created = new Date(row.payableSince ?? row.createdAt).getTime();
   if (Number.isNaN(created)) return false;
   return now.getTime() - created >= STALE_ORDER_HOURS * 3600 * 1000;
 }

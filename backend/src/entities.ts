@@ -3913,6 +3913,8 @@ export class PartialOffer {
     quantity: number;
     unitPrice: number;
     lineTotal: number;
+    size?: string | null;
+    extras?: string[] | null;
   }>;
   /** المبلغ المسترد المقترح = مجموع قيمة الأصناف غير المتوفرة. */
   @Column({ type: 'decimal', precision: 10, scale: 2 }) proposedRefund!: number;

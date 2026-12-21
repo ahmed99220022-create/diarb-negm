@@ -188,6 +188,17 @@ import {
 import { priceOrderExtras } from '../order-extras';
 import { resolveOrderPaymentPlan } from '../order-payment-policy';
 import {
+  walletCoveredPaymentStatus,
+  receiptSubmitStage,
+  orderHasPayableTotal,
+  pharmacyPaymentPlan,
+  openRequestMedicineSignal,
+  partialLineKey,
+  partialRemovalValue,
+  replaceRxItemsNote,
+  MAX_PENDING_RX_PER_VENDOR,
+} from '../orders-extra-rules';
+import {
   vendorTitleFor,
   normalizeGender,
   titledCustomerName,
@@ -759,17 +770,11 @@ export function repriceRxPaymentPlan(
 } | null {
   if (!o.paymentMethod) return null;
   const tot = round2(Math.max(0, price));
-  if (!o.paymentModeSnapshot) {
-    return { amountDueNow: tot, balanceDue: 0, balanceMethod: null };
-  }
-  const plan = resolveOrderPaymentPlan(
-    {
-      paymentMode: o.paymentModeSnapshot as never,
-      depositAmount: vendor?.depositAmount ?? 0,
-    },
-    o.paymentMethod as never,
-    tot,
-  );
+  // Orders-extra P1-4: Rx is pharmacy-only and pharmacies are
+  // prepaid-in-full — a split/cash snapshot never reprices into a
+  // deposit+balance plan.
+  void vendor;
+  const plan = pharmacyPaymentPlan(tot);
   return {
     amountDueNow: plan.dueNow,
     balanceDue: plan.balance,
@@ -2012,6 +2017,14 @@ export class PartialOfferDto {
 }
 export class PartialOfferItemDto {
   @IsString() @IsNotEmpty() @MaxLength(128) productId!: string;
+  // Orders-extra P2-3: line identity when the same product appears
+  // in several sizes / extras combinations.
+  @IsOptional() @IsString() @MaxLength(128) size?: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  extras?: string[];
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -3022,7 +3035,12 @@ export class CommerceService {
               : o.paymentStatus === 'paid' &&
                   o.receiptStatus !== 'pending' &&
                   o.receiptStatus !== 'rejected'
-                ? displayFee
+                ? // Orders-extra P1-1 legacy rows: 'paid' with a cash
+                  // balance still owed must still collect it.
+                  Number(o.balanceDue ?? 0) > 0 &&
+                  o.balanceMethod === 'cash_on_delivery'
+                  ? Number(o.balanceDue ?? 0) + displayFee
+                  : displayFee
                 : o.paymentStatus === 'partially_paid' &&
                     o.balanceMethod === 'cash_on_delivery'
                   ? Number(o.balanceDue ?? 0) + displayFee
@@ -4507,6 +4525,12 @@ export class CommerceService {
       ...o,
       // R3-D503: بصمة محتوى idempotency داخلية — لا تخرج في أي قراءة.
       idempotencyFingerprint: undefined,
+      // Orders-extra P2-12: the prescription image never rides a
+      // general order read (single or list) — only the existence
+      // flag; the image itself is fetched via private-image under
+      // its narrower guard.
+      rxImageDataUrl: undefined,
+      hasRxImage: !!o.rxImageDataUrl,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail(
@@ -5110,12 +5134,16 @@ export class CommerceService {
     // restaurant/shop (verified live on the test env: 201 at a
     // restaurant), polluting the vendor panel and notifications.
     if (isRx) {
-      const cat = vendor.categoryId
-        ? await this.categories.findOne({ where: { id: vendor.categoryId } })
-        : null;
-      if (cat?.slug !== 'pharmacies') {
+      if (_orderSlug !== 'pharmacies') {
         throw new BadRequestException(
           'الطلب من غير أصناف ده طلب روشتة للصيدليات بس — اختر أصنافك الأول',
+        );
+      }
+      // Orders-extra P1-3: no payment method before pricing — a
+      // method on a zero-total Rx enabled a zero receipt + confirm.
+      if (dto.paymentMethod) {
+        throw new BadRequestException(
+          'طريقة دفع الروشتة تتختار بعد ما الصيدلي يحدد السعر — ابعت الروشتة الأول',
         );
       }
     }
@@ -5137,7 +5165,7 @@ export class CommerceService {
     if (couponCode) {
       if (isRx)
         throw new BadRequestException(
-          'الكوبون لا يسري على طلبات الروشتة — لا يوجد مبلغ يُخصم منه بعد',
+          'الكوبون يتطبق على الروشتة بعد التسعير عند اختيار طريقة الدفع — لا يوجد مبلغ يُخصم منه بعد',
         );
       coupon = (await this.coupons.resolveForOrder(couponCode, 0, vendor.id))
         .coupon;
@@ -5148,17 +5176,13 @@ export class CommerceService {
     // delivery / cash on site, for any order. COD stays allowed for
     // restaurants/shops, where it fits real local practice.
     if (
-      dto.paymentMethod === 'cash_on_delivery' ||
-      dto.paymentMethod === 'cash_on_site'
+      (dto.paymentMethod === 'cash_on_delivery' ||
+        dto.paymentMethod === 'cash_on_site') &&
+      _orderSlug === 'pharmacies'
     ) {
-      const cat = vendor.categoryId
-        ? await this.categories.findOne({ where: { id: vendor.categoryId } })
-        : null;
-      if (cat?.slug === 'pharmacies') {
-        throw new BadRequestException(
-          'طلبات الصيدليات دفع مقدّم بس — الدفع عند الاستلام مش متاح للصيدليات',
-        );
-      }
+      throw new BadRequestException(
+        'طلبات الصيدليات دفع مقدّم كامل بس — الدفع عند الاستلام مش متاح للصيدليات',
+      );
     }
     const isDirect =
       !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
@@ -5205,7 +5229,7 @@ export class CommerceService {
     // Legacy vendor (paymentMode null) keeps method-decides. Rx
     // orders have no method/total yet — the policy bites when the
     // pharmacist prices and the customer picks a method.
-    if (!isRx && dto.paymentMethod) {
+    if (!isRx && dto.paymentMethod && _orderSlug !== 'pharmacies') {
       try {
         resolveOrderPaymentPlan(vendor, dto.paymentMethod, 0);
       } catch (e) {
@@ -5239,6 +5263,13 @@ export class CommerceService {
         );
       }
       rxImageDataUrl = dto.rxImageDataUrl;
+    }
+    // Orders-extra P2-5: server-side, an Rx order needs the photo
+    // or written details — a blind prescription cannot be priced.
+    if (isRx && !rxImageDataUrl && !(dto.notes ?? '').trim()) {
+      throw new BadRequestException(
+        'ابعت صورة الروشتة أو اكتب تفاصيل الأدوية المطلوبة الأول',
+      );
     }
     let address: Address | null = null;
     if (dto.addressId) {
@@ -5399,8 +5430,43 @@ export class CommerceService {
             },
             order: { createdAt: 'DESC' },
           });
-          if (prior && prior.status !== 'cancelled')
+          if (prior && prior.status !== 'cancelled') {
+            // Orders-extra P2-10: same group + different content is
+            // a 409 like the idempotency key, never a silent replay
+            // of the old basket. Fingerprint when the client sent
+            // one; legacy content comparison otherwise.
+            await this.assertIdempotencyContent(
+              prior,
+              idemFingerprint ?? orderIdempotencyFingerprint(dto),
+              async (pr) =>
+                legacyOrderMatchesContent(
+                  pr,
+                  await tx.find(OrderItem, { where: { orderId: pr.id } }),
+                  dto,
+                ),
+            );
             return { order: prior, replayed: true };
+          }
+        }
+        if (isRx) {
+          // Orders-extra P2-5: cap pending Rx per customer+pharmacy
+          // under an advisory lock so concurrent floods serialise.
+          await tx.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`rx-pending:${user.id}:${vendor.id}`],
+          );
+          const rows: Array<{ n: string }> = await tx.query(
+            `SELECT COUNT(*)::text AS n FROM orders o
+              WHERE o."userId" = $1 AND o."vendorId" = $2
+                AND o.status = 'awaiting_payment_confirmation'
+                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i."orderId" = o.id)`,
+            [user.id, vendor.id],
+          );
+          if (Number(rows[0]?.n ?? 0) >= MAX_PENDING_RX_PER_VENDOR) {
+            throw new BadRequestException(
+              'عندك روشتات معلّقة كتير عند الصيدلية دي — استنى تسعيرها أو ألغِ واحدة الأول',
+            );
+          }
         }
         let subtotal = 0;
         const items: OrderItem[] = [];
@@ -5600,7 +5666,11 @@ export class CommerceService {
               : subtotal;
             const _plan = isRx
               ? { mode: null, dueNow: 0, balance: 0, balanceMethod: null }
-              : resolveOrderPaymentPlan(vendor, dto.paymentMethod, _tot);
+              : _orderSlug === 'pharmacies'
+                ? // Orders-extra P1-4: prepaid-in-full whatever the
+                  // saved vendor policy says (split/cash_full too).
+                  pharmacyPaymentPlan(_tot)
+                : resolveOrderPaymentPlan(vendor, dto.paymentMethod, _tot);
             return {
               paymentModeSnapshot: _plan.mode,
               amountDueNow: _plan.dueNow,
@@ -5824,6 +5894,14 @@ export class CommerceService {
     }
     if (!isValidOpenRequestShop(shopName)) {
       throw new BadRequestException('اكتب اسم المحل أو المكان (2–120 حرف)');
+    }
+    // Orders-extra P1-8: medicine/pharmacy requests go through the
+    // Rx flow (pharmacist pricing + prepaid), never cash open
+    // request with the courier buying from his own pocket.
+    if (openRequestMedicineSignal(requestText, shopName)) {
+      throw new BadRequestException(
+        'طلبات الأدوية والروشتات من قسم الصيدليات بس — ابعت الروشتة لصيدلية مسجلة عشان الصيدلي يسعّرها وتدفع مقدّم، و«اطلب أي حاجة» مش متاح للأدوية',
+      );
     }
     // R61 — موبايل المستلم لهذا الطلب (اختياري؛ لو اتبعت لازم يكون
     // موبايل مصري صالح، زي createOrder).
@@ -6110,14 +6188,19 @@ export class CommerceService {
     const target = (await this.orders.findOne({ where: { id: o.id } })) ?? o;
     if (target.status !== 'awaiting_payment_confirmation') return;
     target.status = 'confirmed';
-    target.paymentStatus = 'paid';
+    // Orders-extra P1-1: deposit-only coverage is partially_paid;
+    // 'paid' only when no balance remains to collect.
+    target.paymentStatus = walletCoveredPaymentStatus(target.balanceDue);
     if (!target.paidAt) target.paidAt = new Date();
     await this.orders.save(target);
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: target.id,
       status: 'confirmed',
       changedBy: user.id,
-      note: 'Wallet credit covered the full order total — auto-confirmed, no online transfer due',
+      note:
+        target.paymentStatus === 'partially_paid'
+          ? 'Wallet credit covered the deposit — auto-confirmed partially paid, balance still due'
+          : 'Wallet credit covered the full order total — auto-confirmed, no online transfer due',
     });
     await this.audit.save(
       this.audit.create({
@@ -6132,7 +6215,11 @@ export class CommerceService {
           amount: Number(target.total),
           walletCreditApplied: Number(target.walletCreditApplied ?? 0),
           autoConfirmed: true,
-          reason: 'wallet_full_coverage',
+          reason:
+            target.paymentStatus === 'partially_paid'
+              ? 'wallet_deposit_coverage'
+              : 'wallet_full_coverage',
+          balanceDue: Number(target.balanceDue ?? 0),
         },
       }),
     );
@@ -6141,7 +6228,9 @@ export class CommerceService {
       target.userId,
       'payment',
       'تم تأكيد الدفع',
-      `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`,
+      target.paymentStatus === 'partially_paid'
+        ? `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى العربون، والباقي ${Number(target.balanceDue ?? 0)} جنيه عند الاستلام`
+        : `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`,
       { orderId: target.id, merchantName: vendor.nameAr, vendorId: vendor.id },
     );
   }
@@ -6341,14 +6430,30 @@ export class CommerceService {
       const v = await this.vendors.findOne({ where: { id: o.vendorId } });
       allowed = !!v && v.ownerId === user.id;
     }
-    if (!allowed)
+    const k = kind === 'receipt' || kind === 'purchase' ? kind : 'rx';
+    if (!allowed && k === 'rx') {
+      // Orders-extra P2-12: health data — a scoped employee needs
+      // the pricing (orders.update_status) or payment-confirmation
+      // permission, not mere orders.view.
+      allowed =
+        (await this.employeeMayActOnVendor(
+          user,
+          o.vendorId,
+          'orders.update_status',
+        )) ||
+        (await this.employeeMayActOnVendor(
+          user,
+          o.vendorId,
+          'orders.confirm_payment',
+        ));
+    } else if (!allowed) {
       allowed = await this.employeeMayReadVendor(
         user,
         o.vendorId,
         'orders.view',
       );
+    }
     if (!allowed) throw new ForbiddenException('الطلب ده مش بتاعك');
-    const k = kind === 'receipt' || kind === 'purchase' ? kind : 'rx';
     const image =
       k === 'receipt'
         ? (o.receiptPhotoUrl ?? null)
@@ -6383,6 +6488,47 @@ export class CommerceService {
    *  payable amount (the delivery fee stays cash on delivery, note 31);
    *  the customer then pays through the normal receipt flow and the
    *  order proceeds like any paid order. */
+  /** Orders-extra P1-6: once an Rx order has BOTH a price and a
+   *  payment method (whichever came last), apply the customer's
+   *  refund-wallet credit at this pharmacy atomically and
+   *  auto-confirm on full coverage — same as product orders. */
+  private async settleRxWallet(o: Order, v: Vendor, user: AuthedUser) {
+    if (!o.paymentMethod) return o;
+    const due = round2(Number(o.amountDueNow ?? o.total));
+    const already = round2(Number(o.walletCreditApplied ?? 0));
+    const remaining = round2(due - already);
+    if (remaining > 0) {
+      const applied = await this.ds.transaction(async (tx) => {
+        const amt = await this.applyWalletCreditTx(
+          tx,
+          o.userId,
+          v.id,
+          o.id,
+          remaining,
+        );
+        if (amt > 0) {
+          const claim = await tx.update(
+            Order,
+            { id: o.id, walletCreditApplied: already },
+            { walletCreditApplied: round2(already + amt) },
+          );
+          if (!claim.affected)
+            throw new ConflictException(
+              'الطلب اتغيّرت حالته دلوقتي — راجع حالة الطلب',
+            );
+        }
+        return amt;
+      });
+      o.walletCreditApplied = round2(already + applied);
+    }
+    if (round2(due - Number(o.walletCreditApplied ?? 0)) === 0) {
+      await this.autoConfirmZeroAmountOrder(o, v, user);
+      const fresh = await this.orders.findOne({ where: { id: o.id } });
+      if (fresh) Object.assign(o, fresh);
+    }
+    return o;
+  }
+
   async priceOrder(
     orderId: string,
     user: AuthedUser,
@@ -6408,11 +6554,23 @@ export class CommerceService {
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('تسعير الطلب ده لصاحب النشاط بس');
+    // Orders-extra P1-5: a scoped employee with orders.update_status
+    // prices Rx (the UI already offered it); never his own order.
+    const priceActor = v
+      ? await this.receiptActorKind(v, user, 'orders.update_status')
+      : null;
+    if (!v || !priceActor) {
+      throw new ForbiddenException(
+        'تسعير الروشتة لصاحب النشاط أو موظف مخوّل بتحديث حالة الطلبات بس',
+      );
+    }
+    if (priceActor === 'team' && o.userId === user.id) {
+      throw new ForbiddenException(
+        'مينفعش تسعّر روشتتك انت بصلاحية موظف — لازم صاحب النشاط أو موظف تاني',
+      );
     }
     // تجميد النشاط: كتابة جانب تاجر — قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    assertActivityNotFrozen(v, priceActor === 'admin');
     const rawPrice =
       typeof body?.price === 'number' ? body.price : Number(body?.price);
     // Task-B piastre: raw-body price bypasses DTO maxDecimalPlaces.
@@ -6432,6 +6590,11 @@ export class CommerceService {
     if (items.length) {
       throw new BadRequestException(
         'التسعير بالطريقة دي لطلبات الروشتة من غير أصناف بس',
+      );
+    }
+    if (!o.rxImageDataUrl && !(o.notes ?? '').trim()) {
+      throw new BadRequestException(
+        'الروشتة دي بلا صورة وبلا تفاصيل — ماينفعش تتسعّر من غير ما العميل يبعت صورة أو تفاصيل الأدوية',
       );
     }
     if (
@@ -6455,53 +6618,66 @@ export class CommerceService {
         'فيه إيصال دفع معلّق على الروشتة دي بالمبلغ القديم — راجع الإيصال الأول (تأكيد أو رفض) قبل ما تغيّر السعر',
       );
     }
-    const rxPlan = repriceRxPaymentPlan(o, v, price);
     const itemsText =
       typeof body?.itemsText === 'string'
         ? body.itemsText.trim().slice(0, 1000)
         : '';
-    const notes = itemsText
-      ? o.notes
-        ? `${o.notes} — أدوية: ${itemsText}`
-        : `أدوية: ${itemsText}`
-      : o.notes;
-    // Task-B atomicity: conditional claim, never a full-entity save.
-    // A save(o) here raced confirmPayment/cancel: the stale entity
-    // (awaiting_payment_confirmation) overwrote a just-paid/cancelled
-    // order back to awaiting with a new total. Only a still-awaiting
-    // order may be (re)priced; the loser gets an Arabic 409.
-    const claim = await this.orders.update(
-      {
-        id: o.id,
-        status: 'awaiting_payment_confirmation',
-        paymentStatus: 'awaiting_payment_confirmation',
-        // Cross-process backstop: total/method/receipt exactly as
-        // read — a racing method choice or receipt submit makes
-        // this claim miss instead of repricing under them.
-        total: o.total,
-        paymentMethod: o.paymentMethod ?? IsNull(),
-        receiptStatus: o.receiptStatus ?? IsNull(),
-      },
-      {
-        subtotal: price,
-        total: price,
-        ...(rxPlan
-          ? {
-              amountDueNow: rxPlan.amountDueNow,
-              balanceDue: rxPlan.balanceDue,
-              balanceMethod: rxPlan.balanceMethod as never,
-            }
-          : {}),
-        ...(itemsText ? { notes } : {}),
-      },
-    );
-    if (!claim.affected) {
+    // Orders-extra P2-6: replace, never stack, the medicines segment.
+    const notes = itemsText ? replaceRxItemsNote(o.notes, itemsText) : o.notes;
+    // Orders-extra P2-7: a coupon applied at method choice is
+    // recomputed on the new gross price; total stays net.
+    let rxDiscount = 0;
+    let rxNet = price;
+    const claim = await this.ds.transaction(async (tx) => {
+      if (o.couponCode) {
+        rxDiscount = (
+          await this.coupons.resolveForOrder(o.couponCode, price, v.id, tx)
+        ).discount;
+        rxNet = round2(price - rxDiscount);
+      }
+      if (rxNet < round2(Number(o.walletCreditApplied ?? 0)) - 0.005) {
+        throw new BadRequestException(
+          'السعر الجديد أقل من رصيد المحفظة المطبق على الروشتة أصلًا — ألغِ الطلب واعمل طلب جديد بالسعر الصحيح',
+        );
+      }
+      const rxPlan = repriceRxPaymentPlan(o, v, rxNet);
+      const c = await tx.update(
+        Order,
+        {
+          id: o.id,
+          status: 'awaiting_payment_confirmation',
+          paymentStatus: 'awaiting_payment_confirmation',
+          total: o.total,
+          paymentMethod: o.paymentMethod ?? IsNull(),
+          receiptStatus: o.receiptStatus ?? IsNull(),
+        },
+        {
+          subtotal: price,
+          discount: rxDiscount,
+          total: rxNet,
+          ...(rxPlan
+            ? {
+                paymentModeSnapshot: 'online_full',
+                amountDueNow: rxPlan.amountDueNow,
+                balanceDue: rxPlan.balanceDue,
+                balanceMethod: rxPlan.balanceMethod as never,
+              }
+            : {}),
+          ...(itemsText ? { notes } : {}),
+        },
+      );
+      return { claim: c, rxPlan };
+    });
+    const rxPlan = claim.rxPlan;
+    if (!claim.claim.affected) {
       throw new ConflictException(
         'الطلب اتغيّرت حالته دلوقتي — التسعير لطلب روشتة لسه مستني الدفع بس، راجع حالة الطلب',
       );
     }
     o.subtotal = price;
-    o.total = price;
+    o.discount = rxDiscount;
+    o.total = rxNet;
+    if (rxPlan) o.paymentModeSnapshot = 'online_full';
     if (rxPlan) {
       o.amountDueNow = rxPlan.amountDueNow;
       o.balanceDue = rxPlan.balanceDue;
@@ -6514,13 +6690,16 @@ export class CommerceService {
       changedBy: user.id,
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
     });
-    await this.notify(
-      o.userId,
-      'payment',
-      'تم تحديد سعر الروشتة',
-      `حدّد نشاط «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مقدّم عشان التوصيل يتم`,
-      { orderId: o.id, merchantName: v.nameAr, vendorId: v.id },
-    );
+    await this.settleRxWallet(o, v, user);
+    if (o.status === 'awaiting_payment_confirmation') {
+      await this.notify(
+        o.userId,
+        'payment',
+        'تم تحديد سعر الروشتة',
+        `حدّد نشاط «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${rxNet} جنيه — ادفع مقدّم عشان التوصيل يتم`,
+        { orderId: o.id, merchantName: v.nameAr, vendorId: v.id },
+      );
+    }
     // R4-D412: صاحب النشاط لو موظفه سعّر، وموظف orders.view.
     await this.notifyOwnerAndTeam(
       v,
@@ -6549,15 +6728,22 @@ export class CommerceService {
     orderId: string,
     user: AuthedUser,
     paymentMethod: unknown,
+    couponCode?: unknown,
   ) {
     return runReceiptSerialized([`order:${orderId}`], () =>
-      this.setOrderPaymentMethodLocked(orderId, user, paymentMethod),
+      this.setOrderPaymentMethodLocked(
+        orderId,
+        user,
+        paymentMethod,
+        couponCode,
+      ),
     );
   }
   private async setOrderPaymentMethodLocked(
     orderId: string,
     user: AuthedUser,
     paymentMethod: unknown,
+    couponCode?: unknown,
   ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
@@ -6581,6 +6767,13 @@ export class CommerceService {
     if (items.length) {
       throw new BadRequestException(
         'طريقة الدفع بالشكل ده لطلبات الروشتة من غير أصناف بس',
+      );
+    }
+    // Orders-extra P1-3: no method choice before pricing (subtotal
+    // is the gross priced amount; net may be 0 after a full coupon).
+    if (Number(o.subtotal ?? 0) <= 0 && !orderHasPayableTotal(o)) {
+      throw new BadRequestException(
+        'الروشتة لسه ما اتسعّرتش — استنى الصيدلي يحدد السعر الأول وبعدين اختر طريقة الدفع',
       );
     }
     if (typeof paymentMethod !== 'string' || !paymentMethod) {
@@ -6611,40 +6804,62 @@ export class CommerceService {
     // still awaiting), never a full-entity save that could resurrect
     // a concurrently cancelled/paid order or overwrite a method a
     // racing request just chose.
-    // Design216 ease (c): vendor policy snapshot for the Rx order
-    // too (split = deposit now). Pharmacy prepaid-only above wins
-    // over a cash_full policy — Rx never goes cash.
-    const _rxPlan =
-      v.paymentMode && v.paymentMode !== 'cash_full'
-        ? resolveOrderPaymentPlan(
-            v,
-            paymentMethod as PaymentMethod,
-            Number(o.total),
-          )
-        : null;
-    const claim = await this.orders.update(
-      {
-        id: o.id,
-        status: 'awaiting_payment_confirmation',
-        paymentStatus: 'awaiting_payment_confirmation',
-        paymentMethod: IsNull(),
-        // Plan was priced from this total — a racing reprice
-        // makes the claim miss (retry reads the new total).
-        total: o.total,
-      },
-      {
-        paymentMethod: paymentMethod as PaymentMethod,
-        vendorPaymentDetail: detail,
-        ...(_rxPlan
-          ? {
-              paymentModeSnapshot: _rxPlan.mode,
-              amountDueNow: _rxPlan.dueNow,
-              balanceDue: _rxPlan.balance,
-              balanceMethod: _rxPlan.balanceMethod,
-            }
-          : {}),
-      },
-    );
+    // Orders-extra P1-4/P2-7: pharmacy plan is always online_full;
+    // an optional coupon is validated + applied atomically here,
+    // on the priced gross subtotal.
+    const couponText = typeof couponCode === 'string' ? couponCode.trim() : '';
+    let rxDiscount = Number(o.discount ?? 0);
+    let rxNet = Number(o.total);
+    let appliedCoupon: string | null = o.couponCode ?? null;
+    const claim = await this.ds
+      .transaction(async (tx) => {
+        if (couponText) {
+          if (o.couponCode)
+            throw new BadRequestException('في كوبون مطبق على الروشتة دي أصلًا');
+          const resolved = await this.coupons.resolveForOrder(
+            couponText,
+            Number(o.subtotal),
+            v.id,
+            tx,
+          );
+          rxDiscount = resolved.discount;
+          rxNet = round2(Number(o.subtotal) - rxDiscount);
+          appliedCoupon = resolved.coupon.code;
+        }
+        const _rxPlan = pharmacyPaymentPlan(rxNet);
+        const c = await tx.update(
+          Order,
+          {
+            id: o.id,
+            status: 'awaiting_payment_confirmation',
+            paymentStatus: 'awaiting_payment_confirmation',
+            paymentMethod: IsNull(),
+            total: o.total,
+          },
+          {
+            paymentMethod: paymentMethod as PaymentMethod,
+            vendorPaymentDetail: detail,
+            discount: rxDiscount,
+            total: rxNet,
+            couponCode: appliedCoupon,
+            paymentModeSnapshot: _rxPlan.mode,
+            amountDueNow: _rxPlan.dueNow,
+            balanceDue: _rxPlan.balance,
+            balanceMethod: _rxPlan.balanceMethod,
+          },
+        );
+        return { claim: c, plan: _rxPlan };
+      })
+      .then((r) => {
+        o.discount = rxDiscount;
+        o.total = rxNet;
+        o.couponCode = appliedCoupon;
+        o.paymentModeSnapshot = r.plan.mode;
+        o.amountDueNow = r.plan.dueNow;
+        o.balanceDue = r.plan.balance;
+        o.balanceMethod = r.plan.balanceMethod;
+        return r.claim;
+      });
     if (!claim.affected) {
       throw new ConflictException(
         'طريقة دفع الطلب ده اتحددت أو حالته اتغيّرت دلوقتي — راجع حالة الطلب',
@@ -6652,6 +6867,9 @@ export class CommerceService {
     }
     o.paymentMethod = paymentMethod as PaymentMethod;
     o.vendorPaymentDetail = detail;
+    // Orders-extra P1-6: wallet credit applies now that price +
+    // method both exist; full coverage auto-confirms.
+    await this.settleRxWallet(o, v, user);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
@@ -6718,6 +6936,12 @@ export class CommerceService {
       await this.settleCancelledOrderReceipt(o, user);
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
       return this.presentOrderLoaded(freshCancelled ?? o);
+    }
+    // Orders-extra P1-3: never confirm a receipt on an unpriced Rx.
+    if (!orderHasPayableTotal(o) && Number(o.subtotal ?? 0) <= 0) {
+      throw new BadRequestException(
+        'الروشتة دي لسه ما اتسعّرتش — ماينفعش تأكيد دفع قبل تحديد السعر',
+      );
     }
     const balanceStage = this.orderBalanceReceiptStage(o);
     if (o.status !== 'awaiting_payment_confirmation' && !balanceStage) {
@@ -7657,6 +7881,17 @@ export class CommerceService {
     user: AuthedUser,
     dto: ExchangeOrderItemDto,
   ) {
+    // Orders-extra P2-8: serialised on the order key against
+    // status transitions (dispatch racing an exchange).
+    return runReceiptSerialized([`order:${orderId}`], () =>
+      this.exchangeOrderItemLocked(orderId, user, dto),
+    );
+  }
+  private async exchangeOrderItemLocked(
+    orderId: string,
+    user: AuthedUser,
+    dto: ExchangeOrderItemDto,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -7674,7 +7909,13 @@ export class CommerceService {
     if (v && v.ownerId === user.id)
       assertActivityNotFrozen(v, user.role === 'admin');
     if (
-      ['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)
+      [
+        'preparing',
+        'on_way',
+        'with_courier',
+        'delivered',
+        'cancelled',
+      ].includes(o.status)
     ) {
       throw new BadRequestException(
         `ماينفعش تبدّل مقاسات وطلبك حالته «${o.status}»`,
@@ -7705,6 +7946,9 @@ export class CommerceService {
     const oldSize = item.size ?? null;
     item.size = newSize;
     await this.orderItems.save(item);
+    // Orders-extra P2-4: content changed — a pending partial offer
+    // priced on the old content is void.
+    await this.voidPendingPartialOffer(o.id);
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id,
       status: o.status,
@@ -7825,6 +8069,9 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    const editCat = v.categoryId
+      ? await this.categories.findOne({ where: { id: v.categoryId } })
+      : null;
     // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
     // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
     const keyOf = (
@@ -7943,6 +8190,14 @@ export class CommerceService {
         }
         const oldLine = oldByKey.get(keyOf(it.productId, size, it.extras));
         const oldQty = oldLine?.quantity ?? 0;
+        // Orders-extra P2-2: same creation checks — no adding /
+        // increasing a withdrawn product, extras are food-only.
+        if (!p.isAvailable && it.quantity > oldQty) {
+          throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
+        }
+        if (pricedExtras.extras.length && editCat?.slug !== 'food') {
+          throw new BadRequestException('الإضافات متاحة لمنتجات المطاعم بس');
+        }
         // حركة المخزون الصافية: إرجاع الحجز القديم لو كان محدودًا
         // (لقطة البند) وخصم الجديد لو المنتج محدود دلوقتي. المفتوح
         // في أي طرف لا يحرّك مخزونًا.
@@ -8085,6 +8340,9 @@ export class CommerceService {
       );
       return { order: orderInTx, subtotal, discount, oldTotal: lockedOldTotal };
     });
+    // Orders-extra P2-4: edited content voids a pending partial
+    // offer priced on the old basket.
+    await this.voidPendingPartialOffer(o.id);
     // طلبات المجموعة: أرجل رسوم المجموعة تُعاد حسابها بعد التعديل.
     if (o.deliveryGroupId) await this.repriceGroupLegs(updated.order);
     await this.audit.save(
@@ -8243,11 +8501,23 @@ export class CommerceService {
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('رفض الطلب لصاحب النشاط بس');
+    // Orders-extra P1-5: scoped orders.cancel employee may reject;
+    // never his own order.
+    const rejectActor = v
+      ? await this.receiptActorKind(v, user, 'orders.cancel')
+      : null;
+    if (!v || !rejectActor) {
+      throw new ForbiddenException(
+        'رفض الطلب لصاحب النشاط أو موظف مخوّل بإلغاء الطلبات بس',
+      );
+    }
+    if (rejectActor === 'team' && o.userId === user.id) {
+      throw new ForbiddenException(
+        'مينفعش ترفض طلبك انت بصلاحية موظف — لازم صاحب النشاط أو موظف تاني',
+      );
     }
     // تجميد النشاط: كتابة جانب تاجر — قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    assertActivityNotFrozen(v, rejectActor === 'admin');
     return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', {
       vendorRefused: true,
       autoApprove: true,
@@ -8734,7 +9004,13 @@ export class CommerceService {
         where: { id: orderId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (lockedOrder && !lockedOrder.stockRestored) {
+      // Orders-extra P2-9: a delivered order's goods are with the
+      // customer — deleting its record never restocks them.
+      if (
+        lockedOrder &&
+        !lockedOrder.stockRestored &&
+        lockedOrder.status !== 'delivered'
+      ) {
         const items = await tx.find(OrderItem, { where: { orderId } });
         const qtyByProduct = new Map<string, number>();
         for (const it of items) {
@@ -9905,6 +10181,18 @@ export class CommerceService {
       throw new BadRequestException(
         'الطلب ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.',
       );
+    // Orders-extra P1-2/P1-3: exactly two receipt stages; an
+    // unpriced (zero-total, zero-subtotal) Rx has nothing to pay.
+    if (!orderHasPayableTotal(o) && Number(o.subtotal ?? 0) <= 0) {
+      throw new BadRequestException(
+        'الروشتة لسه ما اتسعّرتش — مفيش إيصال يتبعت قبل ما الصيدلي يحدد السعر',
+      );
+    }
+    if (!receiptSubmitStage(o)) {
+      throw new BadRequestException(
+        'مفيش إيصال مستحق على الطلب ده دلوقتي — العربون اتأكد أصلًا والباقي بيتحصّل عند الاستلام أو بإيصال الباقي بس',
+      );
+    }
     if (!o.paymentMethod)
       throw new BadRequestException(
         'لسه ما اخترتش طريقة دفع للطلب ده — اختر طريقة الدفع الأول.',
@@ -10912,6 +11200,12 @@ export class CommerceService {
       );
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
       return this.presentOrderLoaded(freshCancelled ?? o);
+    }
+    // Orders-extra P1-3: never confirm a receipt on an unpriced Rx.
+    if (!orderHasPayableTotal(o) && Number(o.subtotal ?? 0) <= 0) {
+      throw new BadRequestException(
+        'الروشتة دي لسه ما اتسعّرتش — ماينفعش تأكيد دفع قبل تحديد السعر',
+      );
     }
     const balanceStage = this.orderBalanceReceiptStage(o);
     if (o.status !== 'awaiting_payment_confirmation' && !balanceStage) {
@@ -12367,6 +12661,25 @@ export class CommerceService {
   // الحجوزات غير المدفوعة بعد 24 ساعة: بلا إيصال معلّق، وCOD
   // مستثناة (طبيعتها الدفع عند التسليم). كل طلب يُعالَج وحده —
   // فشل طلب لا يوقف باقي الطلبات، والفشل يُجمَع في التقرير.
+  /** Orders-extra P2-11: Rx stale clock starts at pricing (latest
+   *  pharmacist pricing history row), not creation. */
+  private async orderPricedAt(orderId: string): Promise<Date | null> {
+    const rows: Array<{ createdAt: Date }> = await this.orders.manager.query(
+      `SELECT "createdAt" FROM order_status_history
+        WHERE "orderId" = $1 AND note LIKE 'Pharmacist%priced the prescription%'
+        ORDER BY "createdAt" DESC LIMIT 1`,
+      [orderId],
+    );
+    return rows[0]?.createdAt ? new Date(rows[0].createdAt) : null;
+  }
+  private async isStaleOrder(o: Order, now: Date): Promise<boolean> {
+    const pricedAt = await this.orderPricedAt(o.id);
+    return isStaleOrderRow(
+      { ...o, payableSince: pricedAt ?? o.createdAt },
+      now,
+    );
+  }
+
   async sweepStaleOrders(now: Date = new Date()): Promise<{
     checked: number;
     stale: number;
@@ -12387,17 +12700,20 @@ export class CommerceService {
       .where(`o.status = 'awaiting_payment_confirmation'`)
       .andWhere(`o."paymentStatus" = 'awaiting_payment_confirmation'`)
       .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
+      .andWhere(`o.total > 0`)
       .andWhere(`o."createdAt" < :cutoff`, { cutoff })
       .getMany();
     out.checked = candidates.length;
     const staffIds = await this.staleOrderStaffUserIds();
     for (const o of candidates) {
-      if (!isStaleOrderRow(o, now)) {
+      const pricedAt = await this.orderPricedAt(o.id);
+      const staleRow = { ...o, payableSince: pricedAt ?? o.createdAt };
+      if (!isStaleOrderRow(staleRow, now)) {
         out.skipped++;
         continue;
       }
       out.stale++;
-      if (!staleReminderDue(o, now)) {
+      if (!staleReminderDue(staleRow, now)) {
         out.skipped++;
         continue;
       }
@@ -12555,6 +12871,7 @@ export class CommerceService {
       .where(`o.status = 'awaiting_payment_confirmation'`)
       .andWhere(`o."paymentStatus" = 'awaiting_payment_confirmation'`)
       .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
+      .andWhere(`o.total > 0`)
       .andWhere(`o."createdAt" < :cutoff`, { cutoff });
     if (vendorIds)
       qb.andWhere(`o."vendorId" IN (:...vendorIds)`, { vendorIds });
@@ -12573,6 +12890,7 @@ export class CommerceService {
       hoursOverdue: number;
     }[] = [];
     for (const o of rows) {
+      if (!(await this.isStaleOrder(o, now))) continue;
       out.push({
         id: o.id,
         orderNumber: o.orderNumber,
@@ -12622,7 +12940,7 @@ export class CommerceService {
         'إلغاء طلب قديم معلّق للمالك أو موظف عنده صلاحية الإلغاء بس',
       );
     }
-    if (!isStaleOrderRow(o)) {
+    if (!(await this.isStaleOrder(o, new Date()))) {
       throw new BadRequestException(
         'هذا الطلب ليس طلبًا متأخرًا بدون دفع — لا يمكن إلغاؤه من هنا',
       );
@@ -16951,11 +17269,23 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('اقتراح عرض جزئي لصاحب النشاط بس');
+    // Orders-extra P1-5: scoped orders.update_status employee may
+    // propose; never on his own order.
+    const partialActor = v
+      ? await this.receiptActorKind(v, user, 'orders.update_status')
+      : null;
+    if (!v || !partialActor) {
+      throw new ForbiddenException(
+        'اقتراح عرض جزئي لصاحب النشاط أو موظف مخوّل بتحديث حالة الطلبات بس',
+      );
+    }
+    if (partialActor === 'team' && o.userId === user.id) {
+      throw new ForbiddenException(
+        'مينفعش تقترح عرضًا جزئيًا على طلبك انت بصلاحية موظف',
+      );
     }
     // تجميد النشاط: عرض جزئي كتابة جانب تاجر — قراءة فقط وقت التجميد.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    assertActivityNotFrozen(v, partialActor === 'admin');
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException(
         'العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى',
@@ -16978,29 +17308,48 @@ export class CommerceService {
       quantity: number;
       unitPrice: number;
       lineTotal: number;
+      size: string | null;
+      extras: string[] | null;
     }> = [];
-    // Finance audit #11: duplicate productId lines each passed the
-    // per-line qty check, so proposedRefund could reach 2x the line
-    // (refund > paid, negative order total). Merge per product and
-    // cap the merged quantity at the ordered quantity.
-    const qtyByProduct = new Map<string, number>();
+    // Orders-extra P2-3: merge per LINE (product+size+extras), cap
+    // at that line's quantity, value from the line total (extras
+    // included). An unspecified line is only unambiguous when the
+    // product appears once.
+    const qtyByLine = new Map<
+      string,
+      { row: (typeof orderItems)[number]; qty: number }
+    >();
     for (const it of dto.items) {
-      const row = orderItems.find((x) => x.productId === it.productId);
-      if (!row)
+      const candidates = orderItems.filter((x) => x.productId === it.productId);
+      if (!candidates.length)
         throw new BadRequestException(`الصنف ${it.productId} مش في الطلب`);
+      let row = candidates[0];
+      if (it.size !== undefined || it.extras !== undefined) {
+        const key = partialLineKey(it.productId, it.size, it.extras);
+        const match = candidates.find(
+          (x) => partialLineKey(x.productId, x.size, x.extras) === key,
+        );
+        if (!match)
+          throw new BadRequestException(
+            `الصنف «${candidates[0].nameSnapshot}» بالمقاس/الإضافات دي مش في الطلب`,
+          );
+        row = match;
+      } else if (candidates.length > 1) {
+        throw new BadRequestException(
+          `الصنف «${candidates[0].nameSnapshot}» موجود بأكتر من مقاس/إضافات — حدد المقاس والإضافات غير المتوفرة بالظبط`,
+        );
+      }
       const qty = it.quantity ?? row.quantity;
       if (!Number.isInteger(qty) || qty <= 0) {
         throw new BadRequestException(
           `كمية الصنف «${row.nameSnapshot}» لازم تكون بين 1 و ${row.quantity}`,
         );
       }
-      qtyByProduct.set(
-        it.productId,
-        (qtyByProduct.get(it.productId) ?? 0) + qty,
-      );
+      const key = partialLineKey(row.productId, row.size, row.extras);
+      const prev = qtyByLine.get(key);
+      qtyByLine.set(key, { row, qty: (prev?.qty ?? 0) + qty });
     }
-    for (const [productId, qty] of qtyByProduct) {
-      const row = orderItems.find((x) => x.productId === productId)!;
+    for (const { row, qty } of qtyByLine.values()) {
       if (qty > row.quantity) {
         throw new BadRequestException(
           `كمية الصنف «${row.nameSnapshot}» لازم تكون بين 1 و ${row.quantity}`,
@@ -17010,9 +17359,21 @@ export class CommerceService {
         productId: row.productId,
         name: row.nameSnapshot,
         quantity: qty,
-        unitPrice: Number(row.priceSnapshot),
-        lineTotal: round2(Number(row.priceSnapshot) * qty),
+        unitPrice: round2(Number(row.total) / Math.max(1, row.quantity)),
+        lineTotal: partialRemovalValue(row, qty),
+        size: row.size ?? null,
+        extras: row.extras?.length ? row.extras.map((x) => x.code) : null,
       });
+    }
+    // Orders-extra P1-7: removing every unit is not a partial
+    // offer — it is a full rejection/cancellation with its refund
+    // cycle, never an empty live order carrying a delivery fee.
+    const totalUnits = orderItems.reduce((sum, x) => sum + x.quantity, 0);
+    const removedUnits = unavailable.reduce((sum, x) => sum + x.quantity, 0);
+    if (removedUnits >= totalUnits) {
+      throw new BadRequestException(
+        'كل أصناف الطلب غير متوفرة — ده رفض كامل للطلب مش عرض جزئي؛ ارفض الطلب عشان يتلغي بدورة الاسترداد الكاملة',
+      );
     }
     // Money-adversarial-2 P2: cap at what is still refundable.
     // A settled refund already returned part of the collected
@@ -17080,7 +17441,14 @@ export class CommerceService {
       }),
     );
     const available = orderItems
-      .filter((x) => !unavailable.some((u) => u.productId === x.productId))
+      .filter(
+        (x) =>
+          !unavailable.some(
+            (u) =>
+              partialLineKey(u.productId, u.size, u.extras) ===
+              partialLineKey(x.productId, x.size, x.extras),
+          ),
+      )
       .map((x) => `«${x.nameSnapshot}» × ${x.quantity}`)
       .join('، ');
     const _poMn = await this.merchantNameOf(o.vendorId);
@@ -17153,6 +17521,35 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (accept) {
+      // Orders-extra P1-7 (legacy pending offers): accepting an
+      // offer that removes every unit converts to a full
+      // cancellation with the full refund cycle — never an empty
+      // live order with a delivery fee.
+      const acceptItems = await this.orderItems.find({
+        where: { orderId: o.id },
+      });
+      const totalUnits = acceptItems.reduce((sum, x) => sum + x.quantity, 0);
+      const removedUnits = offer.items.reduce((sum, x) => sum + x.quantity, 0);
+      if (totalUnits > 0 && removedUnits >= totalUnits) {
+        const claimAll = await this.partialOffers.update(
+          { id: offer.id, status: 'pending' },
+          { status: 'accepted', decidedAt: new Date() },
+        );
+        if (!claimAll.affected)
+          throw new ConflictException('العرض ده اتحسم أصلًا');
+        offer.status = 'accepted';
+        offer.decidedAt = new Date();
+        const cancelledAll = await this.doCancelOrder(
+          o,
+          { id: v?.ownerId ?? user.id } as AuthedUser,
+          'كل أصناف الطلب غير متوفرة — إلغاء كامل بدل عرض جزئي فارغ',
+          { vendorRefused: true, autoApprove: true },
+        );
+        return {
+          ...cancelledAll,
+          partialOffer: await this.presentPartialOffer(offer, o),
+        };
+      }
       // المرتجع السالب (2026-12-08): كتابات القبول كلها — حفظ العرض
       // + خصم الأصناف + تقليل الإجمالي + إنشاء الاسترداد + الخصم من
       // المبيعات + إضافة المحفظة — في معاملة واحدة؛ لو فشل أي جزء
@@ -17198,16 +17595,26 @@ export class CommerceService {
         // خصم الأصناف غير المتوفرة من الطلب: حذف كامل أو تقليل كمية.
         // بلا استرجاع مخزون — الأصناف دي مش موجودة أصلًا.
         let removedTotal = 0;
+        const currentItems = await tx.find(OrderItem, {
+          where: { orderId: oTx.id },
+        });
         for (const u of offerTx.items) {
-          const row = await tx.findOne(OrderItem, {
-            where: { orderId: oTx.id, productId: u.productId },
-          });
+          // Orders-extra P2-3: match the exact line (size+extras);
+          // legacy offers without them fall back to first match.
+          const row =
+            u.size !== undefined || u.extras !== undefined
+              ? currentItems.find(
+                  (x) =>
+                    partialLineKey(x.productId, x.size, x.extras) ===
+                    partialLineKey(u.productId, u.size, u.extras),
+                )
+              : currentItems.find((x) => x.productId === u.productId);
           if (!row) continue;
+          const cut = partialRemovalValue(row, u.quantity);
           if (u.quantity >= row.quantity) {
-            removedTotal = round2(removedTotal + Number(row.total));
+            removedTotal = round2(removedTotal + cut);
             await tx.remove(row);
           } else {
-            const cut = round2(Number(row.priceSnapshot) * u.quantity);
             row.quantity -= u.quantity;
             row.total = round2(Number(row.total) - cut);
             removedTotal = round2(removedTotal + cut);
@@ -29863,7 +30270,9 @@ export class OrdersController {
 
   /** تعديل الطلب بعد الإرسال (فكرة 7): عميل الطلب نفسه يعدّل بنوده
    *  قبل تأكيد التاجر — بعد التأكيد 409، وطلب مدفوع بإيصال 409. */
-  @Post(':id/edit') edit(
+  @RequirePermissions('orders.create')
+  @Post(':id/edit')
+  edit(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: EditOrderDto,
@@ -29873,7 +30282,7 @@ export class OrdersController {
   /** Fix round 14 (note 8) — the business refuses a paid order:
    *  full refund incl. delivery fee (when paid online), after admin
    *  approval of the request this creates. */
-  @RequirePermissions('orders.update_status')
+  @RequirePermissions('orders.cancel')
   @Post(':id/reject')
   reject(
     @Param('id') id: string,
@@ -29918,9 +30327,14 @@ export class OrdersController {
   setPaymentMethod(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { paymentMethod?: unknown },
+    @Body() b: { paymentMethod?: unknown; couponCode?: unknown },
   ) {
-    return this.svc.setOrderPaymentMethod(id, u, b?.paymentMethod);
+    return this.svc.setOrderPaymentMethod(
+      id,
+      u,
+      b?.paymentMethod,
+      b?.couponCode,
+    );
   }
   @RequirePermissions('orders.update_status')
   @Patch(':id/status')
