@@ -271,6 +271,43 @@ function makeExecutor(
         if (opts.idemDbFails) return Promise.reject(new Error('idem db down'));
         const store = opts.sharedIdem ?? idemStore;
         const k = `${String(params[0])}:${String(params[1])}:${String(params[2])}`;
+        // One-time preview approvals share the table (action_id
+        // 'preview-approval:*'): INSERT upserts/re-arms, DELETE
+        // consumes atomically and RETURNs the spent row; the owner
+        // may spend a preparer's approval (delegate flow).
+        if (String(params[1]).startsWith('preview-approval:')) {
+          if (sql.startsWith('INSERT')) {
+            store.set(k, {
+              fingerprint: params[3],
+              status: 'completed',
+              result: null,
+              expired: false,
+              stale: false,
+            });
+            return Promise.resolve([{ status: 'completed' }]);
+          }
+          if (sql.startsWith('DELETE')) {
+            const candidates =
+              params[4] === true
+                ? [...store.keys()].filter((key) =>
+                    key.endsWith(`:${String(params[1])}:${String(params[2])}`),
+                  )
+                : [k];
+            for (const key of candidates) {
+              const row = store.get(key);
+              if (
+                row &&
+                row.fingerprint === params[3] &&
+                row.expired !== true
+              ) {
+                store.delete(key);
+                return Promise.resolve([{ idempotency_key: params[2] }]);
+              }
+            }
+            return Promise.resolve([]);
+          }
+          return Promise.resolve([]);
+        }
         if (sql.startsWith('INSERT')) {
           if (store.has(k)) return Promise.resolve([]);
           store.set(k, {

@@ -19,7 +19,10 @@ import {
 } from './seed';
 import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
 import { enforceAuditAppendOnly } from './audit-append-only';
-import { enforceAuditHashChain } from './audit-hash-chain';
+import {
+  enforceAuditHashChain,
+  runAuditChainVerification,
+} from './audit-hash-chain';
 import { PeopleService } from './people/people.module';
 import {
   SubscriptionSchedulerService,
@@ -838,6 +841,24 @@ async function bootstrap() {
         '[audit-hash-chain]',
         redactLogString(JSON.stringify(chainGuard), 500),
       );
+      // Runtime chain verification (audit 2026-12-21): recompute
+      // hashes at boot (incremental from the stored anchor, full
+      // weekly) and record the verdict on audit_chain_head — a
+      // broken chain is explicit state + owner alert, legacy rows
+      // stay 'incomplete-legacy', never claimed verified.
+      const chainVerify = await runAuditChainVerification(ds);
+      console.log(
+        '[audit-chain-verify]',
+        redactLogString(
+          JSON.stringify({
+            status: chainVerify.status,
+            mode: chainVerify.mode,
+            legacyRows: chainVerify.legacyRows,
+            brokenAtSeq: chainVerify.brokenAtSeq,
+          }),
+          500,
+        ),
+      );
     } catch (e) {
       console.error('[rls] failed:', redactLogString((e as Error).message));
       if (isProductionLike()) throw e;
@@ -1477,6 +1498,15 @@ async function bootstrap() {
         () => backupSvc.nightlyTick(),
         60 * 1000,
         { timeoutMs: 2 * 60 * 60 * 1000 },
+      );
+      // Audit chain verification every 6h (incremental; full
+      // weekly inside runAuditChainVerification). EXCLUSIVE: one
+      // verifier writes the verdict/anchor.
+      sched.registerIntervalTask(
+        'audit-chain-verify',
+        () => runAuditChainVerification(app.get(DataSource)),
+        6 * 60 * 60 * 1000,
+        { timeoutMs: 60 * 60 * 1000 },
       );
       // Audit-arch2: otp_codes retention — expired codes (>7d) are
       // deleted every 6h on the same timer; no new scheduler.

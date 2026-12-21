@@ -58,6 +58,21 @@ export interface ExecuteEnvelope {
   idempotencyKey?: unknown;
 }
 
+/** One-time preview approval (adversarial audit 2026-12-21): a
+ *  previewHash alone was reusable forever — a lost restore response
+ *  plus a resend re-ran the restore and wiped everything after the
+ *  first. Preview now records a durable approval bound to
+ *  (actor, action, exact input fingerprint, previewHash) with a
+ *  10-minute TTL in action_idempotency_records (already excluded
+ *  from backups, preserved+cleared on restore, RLS on); execute
+ *  atomically DELETEs it before the handler runs, so reuse, another
+ *  actor, another target, or an expired preview all refuse 409 and
+ *  the owner must re-preview. Re-previewing re-arms explicitly. */
+export const PREVIEW_APPROVAL_TTL_MINUTES = 10;
+export function previewApprovalActionId(actionId: string): string {
+  return `preview-approval:${actionId}`;
+}
+
 const RATE_LIMITS: Record<
   ActionDef['risk'],
   { max: number; windowMs: number }
@@ -492,6 +507,85 @@ export class ActionExecutorService {
     }
   }
 
+  /** Record (or explicitly re-arm on re-preview) the one-time
+   *  approval for this exact preview. Fail closed: a preview whose
+   *  approval cannot be recorded is not issued at all. */
+  private async recordPreviewApproval(
+    actorId: string,
+    def: ActionDef,
+    input: Record<string, unknown>,
+    hash: string,
+  ): Promise<void> {
+    try {
+      await this.ds.query(
+        `INSERT INTO action_idempotency_records
+           (actor_id, action_id, idempotency_key, fingerprint, status,
+            result, expires_at)
+         VALUES ($1, $2, $3, $4, 'completed', NULL,
+                 now() + ($5 || ' minutes')::interval)
+         ON CONFLICT (actor_id, action_id, idempotency_key) DO UPDATE
+           SET fingerprint = EXCLUDED.fingerprint,
+               status = 'completed', result = NULL,
+               updated_at = now(), expires_at = EXCLUDED.expires_at`,
+        [
+          actorId,
+          previewApprovalActionId(def.id),
+          hash,
+          previewHash(def.id, input, null),
+          String(PREVIEW_APPROVAL_TTL_MINUTES),
+        ],
+      );
+    } catch {
+      throw new HttpException(
+        'تسجيل موافقة المعاينة فشل — عاين من جديد، مفيش تنفيذ من غير موافقة لمرة واحدة',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /** Atomically consume the one-time approval. No matching live row
+   *  (never previewed by THIS actor, already consumed, expired, or
+   *  bound to a different input) = 409, handler never runs. */
+  private async consumePreviewApproval(
+    actorId: string,
+    actorKind: string,
+    def: ActionDef,
+    input: Record<string, unknown>,
+    hash: string,
+  ): Promise<void> {
+    let rows: unknown[];
+    try {
+      // Actor-bound: only the previewing actor spends it — except
+      // the delegate-prepare flow, where a preparer previews and
+      // the platform owner (single identity, step-up + phrase)
+      // executes from that preview. No other actor can spend it.
+      rows = await this.ds.query(
+        `DELETE FROM action_idempotency_records
+          WHERE action_id = $2
+            AND idempotency_key = $3 AND fingerprint = $4
+            AND expires_at > now()
+            AND (actor_id = $1 OR $5::boolean)
+          RETURNING idempotency_key`,
+        [
+          actorId,
+          previewApprovalActionId(def.id),
+          hash,
+          previewHash(def.id, input, null),
+          actorKind === 'owner',
+        ],
+      );
+    } catch {
+      throw new HttpException(
+        'فحص موافقة المعاينة فشل — اتوقف من غير تنفيذ',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+    if (!rows.length)
+      throw new ConflictException(
+        'المعاينة دي مستخدمة قبل كده أو منتهية أو مش بتاعتك — عاين من جديد الأول',
+      );
+  }
+
   private rateLimit(def: ActionDef, userId: string): void {
     const { max, windowMs } = RATE_LIMITS[def.risk];
     const key = `${userId}:${def.id}`;
@@ -560,6 +654,9 @@ export class ActionExecutorService {
           actorKind === 'preparer' ? def.preparePermission : undefined,
       });
       const hash = previewHash(def.id, input, state);
+      // One-time approval bound to actor+action+input+hash, 10-min
+      // TTL; only the previewing actor can spend it, exactly once.
+      await this.recordPreviewApproval(actor.id, def, input, hash);
       await this.log({ id: actor.id, name: actor.fullName }, def, 'preview', {
         risk: def.risk,
         actorKind,
@@ -574,6 +671,7 @@ export class ActionExecutorService {
         confirmPhrases: def.confirmPhrases ?? [],
         preview: redactForAudit(data, def.audit.redact),
         previewHash: hash,
+        previewApprovalTtlMinutes: PREVIEW_APPROVAL_TTL_MINUTES,
       };
     } catch (err) {
       await this.logRefusal(user, def, 'preview', envelope?.input, err);
@@ -742,6 +840,17 @@ export class ActionExecutorService {
           throw new ConflictException(
             'المعاينة قديمة والحالة اتغيرت — عاين من جديد الأول',
           );
+        // Spend the one-time approval inside the mutating lock,
+        // after the stale check: a second execute with the same
+        // preview (lost response + resend) finds no approval and
+        // refuses instead of re-running a destructive handler.
+        await this.consumePreviewApproval(
+          user.id,
+          actorKind,
+          def,
+          input,
+          given,
+        );
       }
 
       // Medium/high/destructive: intent is audited BEFORE the handler runs and

@@ -368,6 +368,9 @@ describe('real HTTP: held stream + shed connect (loopback Nest app)', () => {
 describe('production config gate for the SSE ceiling', () => {
   const valid = {
     NODE_ENV: 'production',
+    PLATFORM_BACKUP_ENABLED: 'true',
+    BACKUP_ENCRYPTION_REQUIRED: 'true',
+    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
     JWT_SECRET: 'x'.repeat(40),
     DATABASE_URL: 'postgres://u:p@db.example.com:5432/app?sslmode=verify-full',
     GMAIL_CLIENT_ID: 'a',

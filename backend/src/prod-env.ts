@@ -13,6 +13,7 @@ import {
   GLOBAL_RATE_LIMIT_USER_MAX,
 } from './rate-limit-window';
 import { REALTIME_SSE_MAX_CONNECTIONS_CEILING } from './push/realtime-capacity';
+import { loadBackupKeyFromEnv } from './backup/backup-crypto';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -351,6 +352,74 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     problems.push(
       'OBSERVABILITY_METRICS_ENABLED=true requires OBSERVABILITY_METRICS_TOKEN of at least 32 characters in production',
     );
+  }
+
+  // Backup/encryption boot gate (adversarial audit 2026-12-21):
+  // a typo in PLATFORM_BACKUP_ENABLED used to mean NO backups
+  // silently, and in BACKUP_ENCRYPTION_REQUIRED plaintext backups
+  // silently. Production must run with backups ON, encryption
+  // REQUIRED, and a valid key configured (exactly one of inline /
+  // 0600 file — validated by the same loader the backup service
+  // uses, values never reported). Boolean switches must be exactly
+  // 'true'/'false' when present; offsite, when enabled/required,
+  // must be completely configured. Local dev/test is unaffected
+  // (this whole function is production-like only).
+  // REQUIRED BEFORE PUBLISH: PLATFORM_BACKUP_ENABLED=true,
+  // BACKUP_ENCRYPTION_REQUIRED=true, BACKUP_ENCRYPTION_KEY (44-char
+  // base64 / 64-char hex) XOR BACKUP_ENCRYPTION_KEY_FILE (0600).
+  // If BACKUP_OFFSITE_REQUIRED=true also: BACKUP_OFFSITE_ENABLED=true
+  // + BACKUP_OFFSITE_ENDPOINT/BUCKET/REGION/ACCESS_KEY_ID/
+  // SECRET_ACCESS_KEY.
+  for (const k of [
+    'PLATFORM_BACKUP_ENABLED',
+    'BACKUP_ENCRYPTION_REQUIRED',
+    'BACKUP_OFFSITE_ENABLED',
+    'BACKUP_OFFSITE_REQUIRED',
+  ]) {
+    if (present(env[k]) && !['true', 'false'].includes(norm(env[k]))) {
+      problems.push(
+        `${k} must be exactly 'true' or 'false' in production (a typo silently disables the protection)`,
+      );
+    }
+  }
+  if (norm(env.PLATFORM_BACKUP_ENABLED) !== 'true') {
+    problems.push(
+      'PLATFORM_BACKUP_ENABLED=true is required in production (backups must not be silently off)',
+    );
+  }
+  if (norm(env.BACKUP_ENCRYPTION_REQUIRED) !== 'true') {
+    problems.push(
+      'BACKUP_ENCRYPTION_REQUIRED=true is required in production (plaintext backups are forbidden)',
+    );
+  } else {
+    try {
+      loadBackupKeyFromEnv(env, { required: true });
+    } catch {
+      problems.push(
+        'backup encryption key is missing/invalid in production (set exactly one of BACKUP_ENCRYPTION_KEY as 44-char base64/64-char hex, or BACKUP_ENCRYPTION_KEY_FILE pointing at a 0600 file)',
+      );
+    }
+  }
+  const offsiteEnabled = norm(env.BACKUP_OFFSITE_ENABLED) === 'true';
+  const offsiteRequired = norm(env.BACKUP_OFFSITE_REQUIRED) === 'true';
+  if (offsiteRequired && !offsiteEnabled) {
+    problems.push(
+      'BACKUP_OFFSITE_REQUIRED=true requires BACKUP_OFFSITE_ENABLED=true in production',
+    );
+  }
+  if (offsiteEnabled) {
+    const missing = [
+      'BACKUP_OFFSITE_ENDPOINT',
+      'BACKUP_OFFSITE_BUCKET',
+      'BACKUP_OFFSITE_REGION',
+      'BACKUP_OFFSITE_ACCESS_KEY_ID',
+      'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+    ].filter((k) => !present(env[k]));
+    if (missing.length) {
+      problems.push(
+        `BACKUP_OFFSITE_ENABLED=true requires complete offsite config in production (missing ${missing.join(', ')})`,
+      );
+    }
   }
 
   if (problems.length) {

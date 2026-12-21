@@ -125,6 +125,36 @@ function backupStorageTablesToCreate(manifestTableNames) {
   return PLATFORM_BACKUP_TABLES.filter((name) => !present.has(name));
 }
 
+/** action_idempotency_records is likewise excluded from every
+ *  backup (runtime claims, not business data), so an isolated
+ *  restore must recreate it empty — table + RLS + PK + expiry
+ *  index — or idempotent actions fail closed after "RESTORE OK"
+ *  (adversarial audit 2026-12-21). DDL verbatim from
+ *  migrations/action-idempotency.sql; spec-pinned against drift. */
+const ACTION_IDEMPOTENCY_TABLE = 'action_idempotency_records';
+const ACTION_IDEMPOTENCY_DDL = `
+CREATE TABLE IF NOT EXISTS public.action_idempotency_records (
+  actor_id text NOT NULL,
+  action_id text NOT NULL,
+  idempotency_key text NOT NULL,
+  fingerprint char(64) NOT NULL,
+  status text NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  result jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
+  PRIMARY KEY (actor_id, action_id, idempotency_key)
+);
+ALTER TABLE public.action_idempotency_records ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_action_idempotency_expires
+  ON public.action_idempotency_records (expires_at);
+`;
+function idempotencyTableToCreate(manifestTableNames) {
+  return (manifestTableNames || []).includes(ACTION_IDEMPOTENCY_TABLE)
+    ? []
+    : [ACTION_IDEMPOTENCY_TABLE];
+}
+
 /** Normalize a manifest field that is a Postgres array in the catalog.
  *  New backups capture `roles::text[]` / labels as text[], which node-pg
  *  returns as a JS array. Backups taken before that cast stored the raw
@@ -642,13 +672,40 @@ async function main() {
     // يعدّه مطبقًا. عند فشل التحقق أعلاه لا إنشاء: التراجع يمسح
     // كل شيء أصلًا.
     if (!failures) {
-      const toCreate = backupStorageTablesToCreate(
-        doc.manifest.tables.map((t) => t.name),
-      );
+      const manifestNames = doc.manifest.tables.map((t) => t.name);
+      const toCreate = backupStorageTablesToCreate(manifestNames);
       if (toCreate.length) {
         await client.query(PLATFORM_BACKUP_DDL);
         console.log(
           `backup-storage tables recreated empty (excluded from backup by design): ${toCreate.join(', ')} — boot needs no manual migration step`,
+        );
+      }
+      if (idempotencyTableToCreate(manifestNames).length) {
+        await client.query(ACTION_IDEMPOTENCY_DDL);
+        console.log(
+          'action_idempotency_records recreated empty (excluded from backup by design) — idempotent actions work after restore',
+        );
+      }
+      // Verify the recreated runtime table actually landed with
+      // RLS + PK + expiry index; anything less is a failed restore,
+      // never a silent "RESTORE OK" with broken idempotency.
+      const idem = await client.query(
+        `SELECT c.relrowsecurity AS rls,
+                EXISTS (SELECT 1 FROM pg_constraint
+                         WHERE conrelid = c.oid AND contype = 'p') AS pk,
+                EXISTS (SELECT 1 FROM pg_indexes
+                         WHERE schemaname = 'public'
+                           AND indexname = 'idx_action_idempotency_expires') AS idx
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND c.relname = 'action_idempotency_records'`,
+      );
+      const ir = idem.rows[0];
+      if (!ir || !ir.rls || !ir.pk || !ir.idx) {
+        failures++;
+        console.error(
+          'MISMATCH action_idempotency_records: table/RLS/PK/index verification failed after restore',
         );
       }
     }
@@ -692,4 +749,7 @@ module.exports = {
   PLATFORM_BACKUP_TABLES,
   PLATFORM_BACKUP_DDL,
   backupStorageTablesToCreate,
+  ACTION_IDEMPOTENCY_TABLE,
+  ACTION_IDEMPOTENCY_DDL,
+  idempotencyTableToCreate,
 };
