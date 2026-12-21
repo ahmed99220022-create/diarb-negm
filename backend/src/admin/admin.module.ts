@@ -1498,13 +1498,9 @@ export class AdminService {
     // call, so the pattern parameter stays a bound value.
     const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
     const normLike = `translate(:q,'أإآةى','ااهي')`;
-    const vendorOwners = await this.ds
-      .getRepository(Vendor)
-      .createQueryBuilder('v')
-      .select('v.ownerId', 'ownerId')
-      .where(`${norm('v.phone')} ILIKE ${normLike}`, { q: like })
-      .getRawMany<{ ownerId: string }>();
-    const ownerIds = (vendorOwners || []).map((r) => r.ownerId).filter(Boolean);
+    // GEO-EXTRA P2-6: business-phone match as an EXISTS subquery —
+    // the old path loaded every matching vendor owner into JS and
+    // built an unbounded IN (:...ownerIds) before the 100-row cap.
     // W3 audit (note 47): optional registration-date window (YYYY-MM-DD,
     // inclusive both ends). The date filter ANDs with the whole text
     // match, so it narrows instead of widening it — the text OR-group
@@ -1517,8 +1513,11 @@ export class AdminService {
       new Brackets((b) => {
         b.where(`${norm('u.fullName')} ILIKE ${normLike}`, { q: like })
           .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
-          .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like });
-        if (ownerIds.length) b.orWhere('u.id IN (:...ownerIds)', { ownerIds });
+          .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like })
+          .orWhere(
+            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id AND ${norm('v.phone')} ILIKE ${normLike})`,
+            { q: like },
+          );
       }),
     );
     // R4-D426: حدود يوم القاهرة لا UTC — تسجيل 00:30 قاهرة ينتمي

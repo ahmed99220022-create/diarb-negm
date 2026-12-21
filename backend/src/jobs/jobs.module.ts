@@ -24,13 +24,14 @@ import {
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
+import { Repository, QueryFailedError, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsIn, MaxLength } from 'class-validator';
 import {
   Job,
   JobApplication,
   SeekerProfile,
   Vendor,
+  Category,
   User,
   Notification,
   AuditLog,
@@ -67,6 +68,7 @@ import {
   shouldSuppressFrozenNotification,
 } from '../commission-freeze';
 import { parsePagination } from '../pagination';
+import { isCategoryActive } from '../category-gates';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -465,6 +467,30 @@ export class JobsService {
     return { seeded: true, inserted };
   }
 
+  /** GEO-EXTRA P1-1: one public-visibility gate for jobs — the
+   *  employer activity must be APPROVED, its own section enabled,
+   *  and the jobs section itself enabled. A pending/rejected/
+   *  suspended activity (or a disabled section) must not publish,
+   *  list, expose or harvest applications (name/phone/CV) — the
+   *  same rule drugs/price-compare already apply. Missing category
+   *  rows fail CLOSED (category-gates philosophy). */
+  private async jobVendorEligible(v: Vendor | null): Promise<boolean> {
+    if (!v || v.status !== 'approved') return false;
+    const cats = this.ds.getRepository(Category);
+    const [jobsCat, vendorCat] = await Promise.all([
+      cats.findOne({ where: { slug: 'jobs' } }),
+      cats.findOne({ where: { id: v.categoryId } }),
+    ]);
+    return isCategoryActive(jobsCat) && isCategoryActive(vendorCat);
+  }
+  private async assertJobVendorEligible(v: Vendor | null): Promise<void> {
+    if (!(await this.jobVendorEligible(v))) {
+      throw new ForbiddenException(
+        'الوظائف متاحة للأنشطة المعتمدة في قسم مفعّل بس — النشاط ده لسه مش معتمد أو القسم معطّل',
+      );
+    }
+  }
+
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(
     specialization?: string,
@@ -473,34 +499,40 @@ export class JobsService {
   ) {
     const pg = parsePagination(page);
     await this.healJobsSeed();
-    const where: Record<string, unknown> = {};
-    if (specialization) where.specialization = specialization;
-    let list: Job[];
+    // GEO-EXTRA P1-1: public board only — approved employer +
+    // enabled sections, enforced in SQL (EXISTS gates) so paging
+    // stays exact and ineligible rows never load.
+    const qb = this.jobs
+      .createQueryBuilder('j')
+      .where(
+        `EXISTS (SELECT 1 FROM vendors v WHERE v.id = j."vendorId"
+           AND v.status = 'approved'
+           AND EXISTS (SELECT 1 FROM categories c
+             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+      )
+      .andWhere(
+        `EXISTS (SELECT 1 FROM categories jc
+           WHERE jc.slug = 'jobs' AND jc."isActive" IS NOT FALSE)`,
+      );
+    if (specialization)
+      qb.andWhere('j.specialization = :spec', { spec: specialization });
     if (q) {
       const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
       // R35 (S4-D05): the area search sends the area as q= — location
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's
       // area filter ever runs.
-      list = await this.jobs.find({
-        where: [
-          { ...where, title: ILike(like) },
-          { ...where, companyName: ILike(like) },
-          { ...where, description: ILike(like) },
-          { ...where, location: ILike(like) },
-        ],
-        order: { createdAt: 'DESC' },
-        take: pg.take,
-        skip: pg.skip,
-      });
-    } else {
-      list = await this.jobs.find({
-        where,
-        order: { createdAt: 'DESC' },
-        take: pg.take,
-        skip: pg.skip,
-      });
+      qb.andWhere(
+        '(j.title ILIKE :like OR j."companyName" ILIKE :like OR j.description ILIKE :like OR j.location ILIKE :like)',
+        { like },
+      );
     }
+    const list = await qb
+      .orderBy('j."createdAt"', 'DESC')
+      .addOrderBy('j.id', 'DESC')
+      .take(pg.take)
+      .skip(pg.skip)
+      .getMany();
     return list.map(presentJob);
   }
 
@@ -521,6 +553,11 @@ export class JobsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الوظيفة غير موجودة');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
+    // GEO-EXTRA P1-1: same gate as the board — an ineligible
+    // employer's job answers exactly like a missing one.
+    const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (!(await this.jobVendorEligible(v)))
+      throw new NotFoundException('الوظيفة غير موجودة');
     return presentJob(j);
   }
 
@@ -619,6 +656,10 @@ export class JobsService {
     }
     // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
     assertActivityNotFrozen(v, user.role === 'admin');
+    // GEO-EXTRA P1-1: no publishing for a non-approved activity or
+    // into a disabled section (admin included — the row would be
+    // public the moment it lands).
+    await this.assertJobVendorEligible(v);
     const saved = await this.jobs.save(
       this.jobs.create({
         vendorId: v.id,
@@ -655,6 +696,10 @@ export class JobsService {
     const jobVendor = await this.vendors.findOne({ where: { id: j.vendorId } });
     if (isActivityFrozen(jobVendor))
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    // GEO-EXTRA P1-1: never harvest applicant name/phone/CV for a
+    // non-approved activity or a disabled section — including a
+    // job posted while approved whose activity was later suspended.
+    await this.assertJobVendorEligible(jobVendor);
     // F32 api-contract (F6): the application phone goes to the employer —
     // same Egyptian-mobile rule as the seeker profile.
     if (!isEgyptianMobile(dto.phone)) {

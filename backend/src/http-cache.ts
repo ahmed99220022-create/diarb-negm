@@ -84,15 +84,39 @@ export function publicCacheRule(path: string): PublicCacheRule | undefined {
  *  only their order is normalised. */
 export function normalizeCacheKey(path: string, rawQuery: string): string {
   if (!rawQuery) return `${path}?`;
-  const pairs = [...new URLSearchParams(rawQuery).entries()].sort(
-    ([a, av], [b, bv]) =>
+  const pairs = [...new URLSearchParams(rawQuery).entries()]
+    // GEO-EXTRA P2-3 (defense in depth): coordinates in a cache key
+    // are rounded to 3 decimals (~100 m) — precise client GPS must
+    // never sit in server memory keys. (Nearest/q requests are
+    // excluded from the public cache entirely below.)
+    .map(([k, v]): [string, string] => {
+      if ((k === 'lat' || k === 'lng') && v.trim() !== '') {
+        const n = Number(v);
+        if (Number.isFinite(n)) return [k, n.toFixed(3)];
+      }
+      return [k, v];
+    })
+    .sort(([a, av], [b, bv]) =>
       a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0,
-  );
+    );
   return `${path}?${new URLSearchParams(pairs).toString()}`;
 }
 
 /** mutation على المسارات دي مبتغيّرش أي قائمة عامة، فمبتمسحش الكاش
  *  (تسجيل الدخول والإشعارات والمفضلة بتحصل كتير لكل مستخدم). */
+/** GEO-EXTRA P2-3/P2-4: query shapes excluded from the public
+ *  cache — free-text search (unbounded unique keys = eviction
+ *  pollution) and anything carrying client coordinates / nearest
+ *  ordering (precise GPS in URLs, keys and shared caches). */
+export function isUncacheablePublicQuery(rawQuery: string): boolean {
+  if (!rawQuery) return false;
+  const params = new URLSearchParams(rawQuery);
+  if ((params.get('q') ?? '').trim() !== '') return true;
+  if (params.has('lat') || params.has('lng')) return true;
+  if (params.get('sort') === 'nearest') return true;
+  return false;
+}
+
 const NO_INVALIDATE_PREFIXES = [
   '/auth',
   '/notifications',
@@ -363,11 +387,17 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       next();
       return;
     }
+    // GEO-EXTRA P2-3/P2-4: search (q=) and nearest/GPS requests
+    // never enter the public cache — precise coordinates must not
+    // live in cache keys/shared caches, and 200 unique guest
+    // searches must not evict every hot entry. They get the
+    // private/no-cache treatment like credentialed requests.
+    const rawQuery = (req.url ?? '').split('?')[1] ?? '';
     const rule =
-      isGetLike && !hasCredentials ? publicCacheRule(path) : undefined;
-    const cacheKey = rule
-      ? normalizeCacheKey(path, (req.url ?? '').split('?')[1] ?? '')
-      : undefined;
+      isGetLike && !hasCredentials && !isUncacheablePublicQuery(rawQuery)
+        ? publicCacheRule(path)
+        : undefined;
+    const cacheKey = rule ? normalizeCacheKey(path, rawQuery) : undefined;
     const acceptEncoding = req.headers?.['accept-encoding'];
     const wantGzip = acceptsGzip(
       typeof acceptEncoding === 'string' ? acceptEncoding : undefined,
@@ -557,7 +587,9 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         ? existingCc
         : cacheable && rule
           ? publicCc(rule.maxAgeSec)
-          : status >= 400 || !isGetLike || path.toLowerCase().startsWith('/auth/')
+          : status >= 400 ||
+              !isGetLike ||
+              path.toLowerCase().startsWith('/auth/')
             ? 'no-store'
             : 'private, no-cache';
 
