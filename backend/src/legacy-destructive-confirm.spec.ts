@@ -314,4 +314,15 @@ describe('legacy destructive confirm — wiring order pins', () => {
       expect(byKey.get(key)?.enabled).toBe(false);
     }
   });
+
+  it('frontend: English DELETE enables and is sent as typed; unverified named in storage line', () => {
+    const html = read('../../frontend/index.html');
+    expect(html).toContain("t === 'احذف' || t === 'DELETE'");
+    expect(html).toContain('confirmText: dnLegacyPhraseValue()');
+    expect(html).not.toContain("confirmText: 'احذف'");
+    expect(html).toContain("'Type DELETE to confirm'");
+    expect(html).not.toContain('Type «Delete» to confirm');
+    expect(html).toContain('pv.externalMediaStorage.unverifiedCount > 0');
+    expect(html).toContain('some content is unverified');
+  });
 });
