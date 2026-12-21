@@ -175,6 +175,9 @@ export type FinanceFilterOpts = Pick<
   | 'companyId'
   | 'companyName'
   | 'company'
+  | 'vendorId'
+  | 'ownerId'
+  | 'category'
   | 'timeFrom'
   | 'timeTo'
 >;

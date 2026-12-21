@@ -302,6 +302,7 @@ export interface SessionBinding {
     lastLocationAt: Date | null;
     vehicleType: string | null;
     coverageAreas: string[];
+    coverageAreasEn: string[] | null;
     company: string | null;
     affiliationLabel: string;
   } | null;
@@ -4967,7 +4968,7 @@ export class AuthController {
   async finalizePhoneClaim(@CurrentUser() u: AuthedUser) {
     const claim = await this.svc.finalizePhoneClaim(u.id);
     if (!claim) throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
-    return { phoneClaim: claim, ...(await this.svc.me(u.id)) };
+    return { ...(await this.svc.me(u.id)), phoneClaim: claim };
   }
 
   @UseGuards(JwtAuthGuard)

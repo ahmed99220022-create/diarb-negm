@@ -9,7 +9,7 @@
  },
  "_counts": {
   "D-non-fk": 24,
-  "C-varchar-convert-first": 103,
+  "C-varchar-convert-first": 104,
   "A-existing-fk": 5,
   "E-actor": 42,
   "B-uuid-ready": 34
@@ -2094,6 +2094,16 @@
    "deletePolicy": "none",
    "note": "polymorphic (disputeKind: payment_receipts|refund_requests)",
    "class": "D-non-fk"
+  },
+  {
+   "table": "wallet_ledger",
+   "column": "bookingId",
+   "target": "bookings",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "wallet-extra booking wallet credit; varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
   }
  ]
 }

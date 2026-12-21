@@ -121,7 +121,6 @@ export class AiImageQuotaError extends Error {}
  * magic-byte sniff must agree with the claimed type. The approval
  * upload re-checks (defence in depth), but a giant/SVG preview must
  * never reach the DB or the vendor's screen in the first place. */
-export const AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const AI_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export function sniffAiImageType(bytes: Buffer): string | null {
   if (

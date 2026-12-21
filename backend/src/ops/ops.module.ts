@@ -4649,7 +4649,7 @@ export class OpsService {
     const v = a.vendorId
       ? await this.vendors?.findOne({ where: { id: a.vendorId } })
       : null;
-    if (a.vendorId && this.vendors?.findOne && !v) return false;
+    if (a.vendorId && !v) return false;
     const cats = this.categories?.find ? await this.categories.find({}) : [];
     const catById = new Map(cats.map((c) => [c.id, c]));
     const estateCat = cats.find((c) => c.slug === 'real-estate');

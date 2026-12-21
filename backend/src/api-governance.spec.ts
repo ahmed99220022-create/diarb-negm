@@ -56,10 +56,11 @@ interface Route {
 
 // Adv3 merge: +2 reviewed routes (POST /admin/backups/restore-cancel,
 // POST orders/:id/courier-cash-settled) — 568 -> 570 routes.
-// Auth-extra P1-1: +2 reviewed routes (POST /auth/phone-claim/object,
-// POST /auth/phone-claim/finalize, both guarded) — 570 -> 572 routes.
+// Adv4/extra merge (2026-12-21): 570 -> 576 routes — auth-extra
+// phone-claim object/finalize, notify-extra GET/PUT push/preferences,
+// uploads photo delete/sweep + classifieds edit (all guarded).
 const SURFACE_SHA256 =
-  'd12fdaa93be9d50f2940d1b96f6fb46aa04084000ece80da897147826496e9f4';
+  '302c7b1d15f35f8833ff490ec4eebee0ae32470cf69c052b8fe179ee48edea88';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes

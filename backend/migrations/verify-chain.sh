@@ -136,10 +136,14 @@ FILES=(
   money-adv3-courier-cash-settled.sql
   money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
+  money-adv4-audit-marker-index.sql
   auth-extra-phone-claims.sql
   i18n-extra-columns.sql
   reviews-extra-20261221.sql
   team-extra-20261221.sql
+  capacity-extra-indexes.sql
+  catalog-extra-ai-image-states.sql
+  wallet-extra-coupons-points-booking.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

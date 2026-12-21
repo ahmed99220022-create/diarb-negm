@@ -162,7 +162,6 @@ FILES=(
   money-medium-receipt-photo-unfetchable.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
-  money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
   # Money-adv4 P2-5: audit marker expression indexes (no new
   # table; audit_log RLS already enabled).
@@ -170,7 +169,6 @@ FILES=(
   auth-extra-phone-claims.sql
   i18n-extra-columns.sql
   reviews-extra-20261221.sql
-  money-medium-receipt-photo-unfetchable.sql
   team-extra-20261221.sql
   # Capacity extra: pg_trgm search + notification-ref indexes
   # (CONCURRENTLY; no new table).

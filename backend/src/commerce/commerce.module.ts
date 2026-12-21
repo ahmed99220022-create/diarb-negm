@@ -5033,7 +5033,10 @@ export class CommerceService {
     // P2-4: no rescheduling onto a stopped resource/activity.
     if (r && !r.isActive)
       throw new BadRequestException('المورد ده مش نشط دلوقتي');
-    if (vendor.status !== 'approved' || isActivityFrozen(vendor))
+    const vendor = b.vendorId
+      ? await this.vendors.findOne({ where: { id: b.vendorId } })
+      : null;
+    if (!vendor || vendor.status !== 'approved' || isActivityFrozen(vendor))
       throw new BadRequestException('النشاط مش متاح دلوقتي');
     const product = b.productId
       ? await this.products.findOne({ where: { id: b.productId } })
@@ -11963,10 +11966,10 @@ export class CommerceService {
       b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
     if (
       recState &&
-      (isRecoveryOpen(recState) ||
-        ['extra', 'doctor_regroup', 'waitlist_offer'].includes(
-          recState.choice ?? '',
-        ))
+      (['extra', 'doctor_regroup', 'waitlist_offer'].includes(
+        recState.choice ?? '',
+      ) ||
+        isRecoveryOpen(recState))
     )
       return;
     const clash =
@@ -15935,7 +15938,6 @@ export class CommerceService {
       throw new BadRequestException(
         'الطلب ده مفيهوش كاش مندوب يتسوّى — التسوية لطلبات الدفع عند الاستلام أو باقي الكاش عند التسليم بس',
       );
-    const delivery = await this.findDeliveryForOrder(o);
     if (!delivery?.courierId)
       throw new BadRequestException(
         'مفيش مندوب مسجل على توصيلة الطلب ده — ماينفعش تأكيد تسليم كاش من غير مندوب',
