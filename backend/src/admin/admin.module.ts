@@ -159,6 +159,11 @@ import { autoPlaceNameEn } from '../place-name-en';
 import { OWNER_OPTIONS_KEY, syncNewsSectionBase } from '../owner-options';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2, formatMoney } from '../money';
+import {
+  BOOKING_COMMISSION_SQL,
+  ORDER_COMMISSION_SQL,
+  refundJoinSql,
+} from './report-money-sql';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
 import {
@@ -5082,36 +5087,10 @@ export class AdminService {
   }> {
     const hasVendorFilter = f.vendorFilterActive ?? f.vendorIds.length > 0;
     const cat = f.categoryId;
-    const commissionPctSql = `CASE WHEN v.id IS NULL THEN $7 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END`;
-    // تدقيق 2026-12-10: لقطة الطلب/الحجز تغلب النسبة الحالية (نفس
-    // finance/report) — تغيير النسبة لا يسري بأثر رجعي.
-    const orderPctSql = `CASE WHEN o."commissionRateSnapshot" IS NOT NULL THEN o."commissionRateSnapshot" ELSE (${commissionPctSql}) END`;
-    const bookingPctSql = `CASE WHEN b."commissionRateSnapshot" IS NOT NULL THEN b."commissionRateSnapshot" ELSE (CASE WHEN v.id IS NULL THEN 0 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END) END`;
-    const orderAccruesSql = `CASE WHEN o."commissionAccruesSnapshot" IS NOT NULL THEN o."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
-    const bookingAccruesSql = `CASE WHEN b."commissionAccruesSnapshot" IS NOT NULL THEN b."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
-    // audit-decisions-6 — المحصّل من الطلب (أساس العمولة): المدفوع
-    // بإجماليه، وCOD عند التسليم بإجماليه، وغيره صفر — طلب بانتظار
-    // الدفع أو بإيصال لسه ما اتأكدش لا عمولة عليه. المسترد صفر
-    // دفاعًا (المرتجع لا عمولة عليه أصلًا؛ وصفوفه ملغاة عادةً).
-    // المحصّل الصافي: المستلم الأصلي (لقطة الجزئي) ناقص الاسترداد
-    // المعتمد — نفس orderMoney. rf = مجمع الاستردادات المعتمدة.
-    // R2-D101: المسترد جزئيًا (paymentStatus يبقى 'paid' الآن،
-    // وقديمًا 'refunded' مع حالة مسلَّمة) محصّله الصافي =
-    // المستلم الأصلي − المعتمد، والكلي يصفّر بنفس المعادلة.
-    // تدقيق فلوس 2026-12-15: طلب جزئي قبل التسليم محصّله العربون
-    // (amountDueNow) لا الإجمالي — عمولة/إيراد على المحصّل بس،
-    // نفس orderCollectedAmount/orderMoney.
-    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'partially_paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
-    const refundJoinSql = (idExpr: string) =>
-      `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
-    // R2-D102: ROUND لكل سطر قبل الجمع (10.05×10%=1.01) — نفس
-    // commissionOf في money.ts، فلا قرش يختلف بين API وSQL وCSV.
-    // عمولة الحجز (تأجير السيارات): مباع + محصّل صافي (paidAmount −
-    // مسترد) + أونلاين مباشر أو كاش مكتمل — نفس bookingMoney.
-    // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
-    // rental) — لقطة قديمة true على غيره لا تستحق. وعمولة الطلب
-    // لأقسام البيع الستة بس (oc.slug في استعلام الطلبات).
-    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer','card_gateway') END) THEN ROUND(GREATEST(0, (CASE WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100, 2) ELSE 0 END`;
+    // SQL money fragments + TS mirrors: report-money-sql.ts
+    // (equivalence-proven against finance-buckets in
+    // report-headline-equivalence.spec.ts). $7 = globalPct.
+    const bookingCommissionSql = BOOKING_COMMISSION_SQL;
     // One shared WHERE tail for the filtered aggregates: the creation-day
     // (orders) or slot-date (bookings) range, the vendor allow-list, the
     // category filter, and the unresolvable-category short-circuit.
@@ -5301,7 +5280,7 @@ export class AdminService {
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
-                COALESCE(SUM(CASE WHEN oc.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets','shops') AND (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer','card_gateway') END) THEN ROUND((${collectedOrderTotalSql}) * (${orderPctSql}) / 100, 2) ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
+                COALESCE(SUM(${ORDER_COMMISSION_SQL}) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
          LEFT JOIN categories oc ON oc.id::text = v."categoryId"

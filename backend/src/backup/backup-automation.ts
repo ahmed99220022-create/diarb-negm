@@ -38,6 +38,12 @@ export interface BackupAutomationConfig {
     /** All destination env names present (values never returned). */
     configured: boolean;
     prefix: string;
+    /** BACKUP_OFFSITE_RETENTION_ENABLED — default OFF: no offsite
+     *  object is ever deleted until the owner turns this on. */
+    retentionEnabled: boolean;
+    /** BACKUP_OFFSITE_RETENTION_KEEP — complete offsite sets kept
+     *  when retention is enabled (owner-adjustable, 1..365). */
+    retentionKeep: number;
   };
   alerts: {
     /** BACKUP_ALERT_WEBHOOK_ENABLED — default OFF. */
@@ -182,6 +188,14 @@ export function parseBackupAutomationConfig(
   if (encryptionRequired && !keyConfigured)
     errors.push('encryption-required-but-no-key-configured');
 
+  const offsiteRetentionKeep = intEnv(
+    env,
+    'BACKUP_OFFSITE_RETENTION_KEEP',
+    14,
+    1,
+    365,
+    errors,
+  );
   const prefixRaw = (env.BACKUP_OFFSITE_PREFIX ?? 'diarb-negm')
     .trim()
     .replace(/^\/+|\/+$/g, '');
@@ -206,6 +220,8 @@ export function parseBackupAutomationConfig(
       required: offsiteRequired,
       configured: offsiteConfigured,
       prefix,
+      retentionEnabled: boolEnv(env, 'BACKUP_OFFSITE_RETENTION_ENABLED'),
+      retentionKeep: offsiteRetentionKeep,
     },
     alerts: { webhookEnabled, webhookConfigured },
     keyCustody: { keyConfigured, bothKeyVarsSet },
@@ -232,6 +248,8 @@ export function backupAutomationStatus(env: NodeJS.ProcessEnv = process.env) {
     offsiteEnabled: c.offsite.enabled,
     offsiteRequired: c.offsite.required,
     offsiteConfigured: c.offsite.configured,
+    offsiteRetentionEnabled: c.offsite.retentionEnabled,
+    offsiteRetentionKeep: c.offsite.retentionKeep,
     alertWebhookEnabled: c.alerts.webhookEnabled,
     alertWebhookConfigured: c.alerts.webhookConfigured,
     configErrors: c.errors,
@@ -392,6 +410,70 @@ export function offsiteExportPlan(
     verifyAfterPut: true,
     deleteLocalAfterExport: false,
   };
+}
+
+// ---------- Offsite lifecycle / retention (owner-gated, OFF) ----------
+export interface OffsiteRetentionPlan {
+  /** Complete sets (object + sidecar + manifest) kept, newest first. */
+  keptSets: string[];
+  /** Object keys to delete: sets beyond `keep`, plus orphaned
+   *  partial sets (see below). Empty when nothing is excess. */
+  victimKeys: string[];
+  /** Partial sets found (missing object/sidecar/manifest). */
+  orphanSets: string[];
+}
+
+/** Pure retention plan over the offsite prefix listing. A set is the
+ *  `.enc` object plus its `.sha256` sidecar and `.manifest.json`,
+ *  grouped by base key and ordered by the Cairo stamp embedded in
+ *  the file name (lexical fallback). Keep the newest `keep` COMPLETE
+ *  sets; older complete sets are victims. Partial sets are upload
+ *  orphans (a failed upload now rolls its own objects back, so these
+ *  are pre-fix leftovers or a crash mid-upload): every partial set
+ *  except the single newest one is a victim — the newest partial may
+ *  be an upload still in flight and is never touched. Keys outside
+ *  the `<prefix>/database/*.enc*` shape are ignored entirely (never
+ *  deleted). This planner deletes nothing; execution is gated by
+ *  BACKUP_OFFSITE_RETENTION_ENABLED (default OFF) in the service. */
+export function offsiteRetentionPlan(
+  keys: string[],
+  keep: number,
+): OffsiteRetentionPlan {
+  const sets = new Map<string, Set<string>>();
+  for (const key of keys) {
+    const m = /^(.*\.enc)(\.sha256|\.manifest\.json)?$/.exec(key);
+    if (!m || !key.includes('/database/')) continue;
+    const baseKey = m[1];
+    if (!sets.has(baseKey)) sets.set(baseKey, new Set());
+    sets.get(baseKey)!.add(key);
+  }
+  const stampOf = (baseKey: string) =>
+    /-(\d{8}-\d{6})-cairo-/.exec(baseKey)?.[1] ?? '';
+  const ordered = [...sets.keys()].sort((a, b) => {
+    const sa = stampOf(a);
+    const sb = stampOf(b);
+    if (sa !== sb) return sa < sb ? 1 : -1;
+    return a < b ? 1 : -1;
+  });
+  const isComplete = (baseKey: string) => {
+    const members = sets.get(baseKey)!;
+    return (
+      members.has(baseKey) &&
+      members.has(`${baseKey}.sha256`) &&
+      members.has(`${baseKey}.manifest.json`)
+    );
+  };
+  const complete = ordered.filter(isComplete);
+  const orphans = ordered.filter((k) => !isComplete(k));
+  const keepN = Math.max(1, Math.floor(keep) || 1);
+  const keptSets = complete.slice(0, keepN);
+  const victimKeys: string[] = [];
+  for (const baseKey of complete.slice(keepN))
+    victimKeys.push(...[...sets.get(baseKey)!].sort());
+  // Orphans: all but the newest partial set (possible in-flight).
+  for (const baseKey of orphans.slice(1))
+    victimKeys.push(...[...sets.get(baseKey)!].sort());
+  return { keptSets, victimKeys, orphanSets: orphans };
 }
 
 // ---------- Alerting hooks (owner notify + optional webhook OFF) ----------

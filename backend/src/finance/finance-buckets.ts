@@ -193,9 +193,14 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const split =
     o.paymentModeSnapshot === 'split_cash' ||
     o.paymentModeSnapshot === 'split_online';
-  // المحصّل فعلًا: جزئي قبل التسليم = العربون فقط (orderCollectedAmount)،
-  // وإلا المستلم الأصلي (لقطة الجزئي) كما كان.
-  const collectedCap = split ? orderCollectedAmount(o) : grossReceived;
+  // المحصّل فعلًا (orderCollectedAmount هو القانوني، ونفس SQL
+  // التقارير): جزئي قبل التسليم = العربون فقط، وcash_full قبل
+  // التسليم = صفر (الكاش عند التسليم لسه ما اتحصّلش — كان هنا
+  // يُحسب مدفوعًا بالإجمالي فيختلف عن SQL headline)، وأي لقطة
+  // وضع دفع تُقيّد المحصّل بـamountDueNow. بلا لقطة: المستلم
+  // الأصلي كما كان.
+  const collectedCap =
+    o.paymentModeSnapshot != null ? orderCollectedAmount(o) : grossReceived;
   const paid =
     o.paymentStatus === 'paid' ||
     o.paymentStatus === 'partially_paid' ||

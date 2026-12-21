@@ -1,10 +1,14 @@
 # Offsite + media backup — tooling and activation checklist
 
-> **Status: tooling implemented, NOT activated.** Nothing in this
-> document has been run against production, no account was created,
-> nothing was purchased, and no env var was set anywhere. The S3
-> destination is **disabled by default**; every CLI write command is
-> **dry-run by default** and needs `--execute`.
+> **Status (updated 2026-12-21): DB-backup offsite export is
+> activated in production** (Backblaze B2 private bucket,
+> bucket-restricted key, encrypted `.enc` sets verified in the
+> bucket 2026-12-19; service-side upload in
+> `backend/src/backup/offsite-upload.ts`). The media-bucket CLI in
+> this document remains operator tooling: dry-run by default,
+> `--execute` to write, and no media export schedule is claimed.
+> Isolated external restore/RTO and failure-alert delivery remain
+> NOT proven; backup-key custody is unverified (rotation pending).
 >
 > **The gap this closes (when activated):** the in-app backup lives
 > *inside the same database* it protects and carries only media
@@ -93,7 +97,7 @@ key names, contents and the manifest (paths/hashes) do not:
 <prefix>/media-manifest.json.enc
 ```
 
-## Encryption (implemented locally, NOT activated in production)
+## Encryption (activated for DB backups; see status above)
 
 - **Envelope:** AES-256-GCM, random 12-byte nonce per file/object,
   header (format/version/alg/key_id/context) bound as AAD, 16-byte
@@ -207,20 +211,19 @@ Nothing below is done. In order:
       is the follow-up code change; it is **not** in this branch
       because it changes production backup behaviour and needs its
       own review + approval.
-- [ ] **Retention**: keep e.g. 7 nightly + 4 weekly + 3 monthly
-      prefixes offsite; deletion of old prefixes is manual/provider
-      lifecycle only — the tool never deletes. Retain every
-      encryption key at least as long as the backups made with it
-      (key_id in each manifest says which); deleting a key is
-      deleting those backups.
-- [ ] **Encryption activation**: implemented and locally proven
-      (see above) but **not activated** — generate the key, store it
-      in the password manager + platform secret store, set
-      `BACKUP_ENCRYPTION_KEY` (or `_KEY_FILE`) and
-      `BACKUP_ENCRYPTION_REQUIRED=true` where backups are created
-      and exported, then prove one encrypted nightly + restore
-      drill before relying on it. Until then backups are plaintext
-      gzip JSON with customer PII — do not claim otherwise.
+- [x] **Retention (code)**: owner-adjustable offsite lifecycle in
+      the service — `BACKUP_OFFSITE_RETENTION_ENABLED` (default
+      OFF; enabling it is the owner's production decision) +
+      `BACKUP_OFFSITE_RETENTION_KEEP` (default 14 complete sets);
+      partial-upload rollback leaves no orphans. See
+      `docs/backup-automation.md`. Retain every encryption key at
+      least as long as the backups made with it (key_id in each
+      manifest says which); deleting a key is deleting those
+      backups.
+- [x] **Encryption activation**: done 2026-12-18/19 (key in Railway
+      variables, encrypted sets verified in B2). Still open:
+      isolated restore drill/RTO and key rotation (owner custody
+      copy unverified since 2026-12-20).
 - [ ] **Update the recovery runbook** once active:
       `docs/scheduler-backup-recovery-checklist.md` step 5 becomes
       "restore buckets with `tools/media-backup.js restore`, then

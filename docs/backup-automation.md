@@ -1,9 +1,18 @@
-# Backup automation foundations — Phase 5 Team A (kept OFF)
+# Backup automation foundations — Phase 5 Team A
 
-Status: **implemented and locally proven on synthetic data, NOT
-activated.** No real key exists, no offsite destination is configured,
-no webhook URL is set, and `PLATFORM_BACKUP_ENABLED` stays unset.
-Every activation step needs the owner's separate explicit approval.
+Status (updated 2026-12-21): **activated in production.** Encrypted
+backups are created nightly/manual and uploaded offsite to Backblaze
+B2 (private bucket, bucket-restricted key, Railway variables set,
+`DB_SYNCHRONIZE=false`); manual + nightly encrypted `.enc` sets were
+verified inside B2 on 2026-12-19. What is still NOT proven: an
+isolated external restore from B2 with measured RTO, and
+failure-alert delivery. Key custody: the owner confirmed saving his
+password-manager copy on 2026-12-19 but on 2026-12-20 could not
+recall where it is — custody is therefore UNVERIFIED, old `.enc`
+backups still need that old key, and a key rotation + fresh backup
+must happen before relying on external restore. Never send or
+request either key itself.
+The alert webhook remains unset/unproven unless separately enabled.
 Companion docs: `docs/backup-encryption-operations.md` (key custody,
 rotation, RPO/RTO), `docs/offsite-media-backup.md` (media + DB export
 CLI), `docs/restore-procedure.md`.
@@ -104,7 +113,13 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
   `automation` status (booleans/counts/error codes — no URLs,
   bucket, prefix, or key data).
 
-## Activation checklist (owner approval required, not done)
+## Activation checklist (done 2026-12-18/19; kept as the record)
+
+Activation was approved by the owner and executed: B2 destination,
+encryption key in Railway variables, nightly + manual encrypted sets
+verified in the bucket. Remaining open items are the isolated B2
+restore/RTO proof, failure-alert delivery proof, and key rotation
+(custody unverified — see status note above).
 
 1. Owner generates the encryption key; custody per
    `docs/backup-encryption-operations.md`; set
@@ -119,3 +134,26 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
    its audit rows (`backup.created`, `backup.offsite_uploaded`), and
    run the quarterly restore drill before calling RPO ≤ 24 h.
    Until then production RPO remains unbounded.
+
+## Offsite lifecycle / retention (owner-adjustable, OFF by default)
+
+- Partial-upload orphans: `OffsiteUploader.uploadBackup` rolls back
+  (best-effort DELETE, reverse order) every object it already PUT
+  when a later PUT or the HEAD verify fails, then rethrows the
+  original error — a failed upload leaves no partial set behind.
+- Retention policy: `BACKUP_OFFSITE_RETENTION_ENABLED` (default
+  `false` — nothing offsite is ever deleted while OFF) and
+  `BACKUP_OFFSITE_RETENTION_KEEP` (default `14`, owner-adjustable
+  1..365 complete sets). When the owner enables it, after each
+  verified upload the service lists `<prefix>/database/`, keeps the
+  newest KEEP complete sets (object + `.sha256` + `.manifest.json`),
+  and deletes older complete sets plus orphaned partial sets —
+  except the single newest partial set, which may be an upload
+  still in flight. Keys outside the database-backup shape are never
+  touched. Every run audits `backup.offsite_retention` (counts
+  only); failure audits `backup.offsite_retention_failed` and
+  alerts, without un-readying the local backup.
+- Enabling retention in production is an owner decision (it deletes
+  real offsite objects); it was NOT enabled by the code change that
+  added it. Retain every encryption key at least as long as the
+  backups made with it.
