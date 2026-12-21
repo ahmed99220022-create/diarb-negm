@@ -52,7 +52,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(205); // +content_translations entityId/reviewedBy (2026-12-17) +RC-F1 settlement_lines settlementId/sourceId
+    expect(live.size).toBe(206); // +support_tickets.disputeRefId (2026-12-21) // +content_translations entityId/reviewedBy (2026-12-17) +RC-F1 settlement_lines settlementId/sourceId
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -63,7 +63,7 @@ describe('fk-classification manifest', () => {
       manifest.columns.filter((r) => r.class === c).length;
     expect(byClass('A-existing-fk')).toBe(5);
     expect(byClass('B-uuid-ready')).toBe(32); // +card gateway userId/session refs (4) +RC-F1 settlement_lines.settlementId
-    expect(byClass('D-non-fk')).toBe(23); // +content_translations.entityId +RC-F1 settlement_lines.sourceId (polymorphic)
+    expect(byClass('D-non-fk')).toBe(24); // +support_tickets.disputeRefId polymorphic // +content_translations.entityId +RC-F1 settlement_lines.sourceId (polymorphic)
     expect(byClass('C-varchar-convert-first')).toBe(103); // +points_ledger_entries.userId varchar
     expect(byClass('E-actor')).toBe(42); // +content_translations.reviewedBy
   });

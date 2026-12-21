@@ -2575,6 +2575,10 @@ export class AppConfig {
 @Index('IDX_arch_reviews_courier', ['courierId'])
 @Index('IDX_arch_reviews_order', ['orderId'])
 @Index(['userId', 'vendorId'], { unique: true })
+@Index('IDX_reviews_user_order_unique', ['userId', 'orderId'], {
+  unique: true,
+  where: '"orderId" IS NOT NULL',
+})
 export class Review {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -2681,6 +2685,17 @@ export class SupportTicket {
    *  every other session (admin included) fell back to «شكوى». Nullable:
    *  tickets created before R47 carry no category. */
   @Column({ type: 'varchar', nullable: true }) category?: TicketCategory;
+  /** Reviews-extra P1-1 (2026-12-21): financial-dispute marker, set
+   *  ONLY by the commerce dispute flows ('receipt' | 'refund'),
+   *  never by the public ticket create. Ordinary type='payment'
+   *  support tickets carry NULL here, so they can neither block nor
+   *  impersonate a real dispute. disputeRefId is the PaymentReceipt
+   *  id (receipt) or RefundRequest id (refund) the dispute is about.
+   *  Migration: reviews-extra-20261221.sql (backfills legacy rows
+   *  from refund_requests.disputeTicketId + the dispute audit rows). */
+  @Column({ type: 'varchar', nullable: true }) disputeKind?:
+    'receipt' | 'refund' | null;
+  @Column({ type: 'varchar', nullable: true }) disputeRefId?: string | null;
   @Column({ nullable: true }) orderId?: string;
   @Column({ nullable: true }) bookingId?: string;
   @Column() subject!: string;

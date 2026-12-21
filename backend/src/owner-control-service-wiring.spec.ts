@@ -54,7 +54,6 @@ const OWN_CODES = [
   'bookings.delete',
   'deliveries.delete',
   'service_requests.delete',
-  'reviews.delete',
   'ads.manage',
   'ads.delete',
   'refunds.execute',
@@ -556,10 +555,10 @@ describe('reviews / service-requests delete: team grant on row vendor only', () 
     s.recomputeVendorRating = () => Promise.resolve({});
     return s;
   }
-  it('deleteReview: team@A passes; courier review + other activity 403', async () => {
+  it('deleteReview: team@A 403 (P1-4 conflict); courier review + other activity 403; owner passes', async () => {
     await expect(
       reviews('team', A).deleteReview(ROW, user),
-    ).resolves.toMatchObject({ deleted: true });
+    ).rejects.toBeTruthy();
     await expect(
       reviews('team', null).deleteReview(ROW, user),
     ).rejects.toBeTruthy();

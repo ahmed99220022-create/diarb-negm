@@ -29,7 +29,6 @@ describe('validateTeamPermissions', () => {
       'bookings.delete',
       'deliveries.delete',
       'service_requests.delete',
-      'reviews.delete',
     ];
     expect(validateTeamPermissions(own)).toEqual(own);
     for (const p of own) expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(true);
@@ -42,6 +41,9 @@ describe('validateTeamPermissions', () => {
       'subscriptions.manage',
       'vendors.manage',
       'vendors.approve',
+      // reviews-extra P1-4: the reviewed activity's team never
+      // deletes its own public reviews.
+      'reviews.delete',
       'couriers.approve',
       'couriers.manage',
       '*',

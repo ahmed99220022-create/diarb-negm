@@ -994,7 +994,10 @@ export const TEAM_OWN_ACTIVITY_PERMISSIONS: ReadonlySet<string> = new Set([
   'bookings.delete',
   'deliveries.delete',
   'service_requests.delete',
-  'reviews.delete',
+  // reviews-extra P1-4: reviews.delete is deliberately NOT here —
+  // the reviewed activity's own team must never delete its public
+  // reviews (conflict of interest, same rule as trust badges).
+  // Platform owner / unscoped platform delegate only.
   'ads.manage',
   'ads.delete',
   'refunds.execute',
@@ -1646,8 +1649,8 @@ const TEAM_OPTION_COMMON = [
   'ads.create',
   'jobs.create',
   // Own-activity sensitive codes every activity can delegate.
+  // (reviews.delete withheld — P1-4 conflict of interest.)
   'coupons.manage',
-  'reviews.delete',
   'ads.manage',
   'ads.delete',
 ];

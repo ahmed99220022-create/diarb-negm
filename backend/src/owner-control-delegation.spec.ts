@@ -201,7 +201,7 @@ function runGuard(
 }
 
 describe('own-activity codes are team-grantable, platform codes withheld', () => {
-  it('the ten own-activity codes validate as explicit team grants', () => {
+  it('the nine own-activity codes validate as explicit team grants (reviews.delete withheld, P1-4)', () => {
     expect(OWN.sort()).toEqual([
       'ads.delete',
       'ads.manage',
@@ -210,7 +210,6 @@ describe('own-activity codes are team-grantable, platform codes withheld', () =>
       'deliveries.delete',
       'orders.delete',
       'refunds.execute',
-      'reviews.delete',
       'service_requests.delete',
       'viewing.delete',
     ]);
@@ -282,7 +281,6 @@ describe('teamGrantsAll scopes own-activity codes to the team vendor', () => {
     ['deliveries.delete', DELIVERY_A],
     ['service_requests.delete', SR_A],
     ['coupons.manage', COUPON_A],
-    ['reviews.delete', REVIEW_A],
     ['ads.manage', AD_A],
     ['ads.delete', AD_A],
     ['refunds.execute', REFUND_A],
@@ -602,7 +600,6 @@ describe('sensitive = canonical set; catalogue labels + flags', () => {
       'coupons.manage',
       'orders.delete',
       'deliveries.delete',
-      'reviews.delete',
       'ads.manage',
       'ads.delete',
       'refunds.execute',
