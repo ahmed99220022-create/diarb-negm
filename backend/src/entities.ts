@@ -697,6 +697,10 @@ export class User {
    *  Added by synchronize (house style, no SQL migration). */
   @Column({ type: 'varchar', nullable: true }) gender?:
     'male' | 'female' | null;
+  /** P1-6 i18n-extra: لغة واجهة المستخدم على الخادم (push/بريد).
+   *  NULL = عربي افتراضيًا؛ الواجهة تحدّثها مع تبديل اللغة. */
+  @Column({ type: 'varchar', nullable: true }) preferredLang?:
+    'ar' | 'en' | null;
   @Column({ type: 'varchar', default: 'customer' }) role!: Role;
   @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
   /** R35 (D-23) — owner toggle: may this user write reviews/ratings?
@@ -1126,6 +1130,7 @@ export class Product {
    *  (owner/vendor) and returned on every product read. Null = the
    *  product has no sizes (not a sized good). */
   @Column({ type: 'jsonb', nullable: true }) sizes?: string[] | null;
+  @Column({ type: 'jsonb', nullable: true }) sizesEn?: string[] | null;
   /** Fix round 10 follow-up (2026-11-29) — product vs service flag for
    *  the cars maintenance dropdown (and any service picker): 'service'
    *  for a priced service (car maintenance, courses, home services),
@@ -1146,6 +1151,8 @@ export class Address {
   user!: User;
   @Column() userId!: string;
   @Column({ default: 'البيت' }) label!: string;
+  @Column({ type: 'varchar', nullable: true }) labelEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) labelAr?: string | null;
   @Column({ nullable: true }) governorate?: string;
   @Column({ nullable: true }) city?: string;
   @Column({ nullable: true }) area?: string;
@@ -1456,6 +1463,7 @@ export class OrderItem {
   @Column() orderId!: string;
   @Column() productId!: string;
   @Column() nameSnapshot!: string;
+  @Column({ type: 'varchar', nullable: true }) nameSnapshotEn?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
   @Column() quantity!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
@@ -1474,7 +1482,7 @@ export class OrderItem {
    *  subtotal/commission/refund all read the item total, so the
    *  vendor is paid for extras. Null/0 = no extras (legacy rows). */
   @Column({ type: 'jsonb', nullable: true }) extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   extrasTotal!: number;
 }
@@ -1511,6 +1519,8 @@ export class OrderMessage {
    *  (المندوب المكلَّف). المالك لا يرسل أبدًا — يقرأ فقط. */
   @Column({ type: 'varchar' }) senderRole!: 'customer' | 'courier';
   @Column({ type: 'text' }) body!: string;
+  @Column({ type: 'text', nullable: true }) bodyEn?: string | null;
+  @Column({ type: 'text', nullable: true }) bodyAr?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -1877,6 +1887,7 @@ export class Courier {
   @Column({ nullable: true }) vehicleType?: string;
   @Column({ nullable: true }) licenseNo?: string;
   @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];
+  @Column({ type: 'jsonb', nullable: true }) coverageAreasEn?: string[] | null;
   @Column({ type: 'varchar', default: 'pending_approval' })
   status!: CourierStatus;
   @Column({ type: 'varchar', default: 'available' }) availability!:
@@ -2137,6 +2148,10 @@ export class SubscriptionPlan {
   @Column({ nullable: true }) categoryId?: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
   @Column({ type: 'jsonb', default: {} }) features!: Record<string, unknown>;
+  @Column({ type: 'jsonb', nullable: true }) featuresEn?: Record<
+    string,
+    unknown
+  > | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
@@ -2495,8 +2510,12 @@ export class StockWatcher {
 export class RoleEntity {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() name!: string;
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) nameAr?: string | null;
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
   @Column({ nullable: true }) description?: string;
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) descriptionAr?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -2591,6 +2610,8 @@ export class Review {
   /** 1..5 stars. */
   @Column({ type: 'int' }) stars!: number;
   @Column({ nullable: true }) comment?: string;
+  @Column({ type: 'text', nullable: true }) commentEn?: string | null;
+  @Column({ type: 'text', nullable: true }) commentAr?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2684,7 +2705,11 @@ export class SupportTicket {
   @Column({ nullable: true }) orderId?: string;
   @Column({ nullable: true }) bookingId?: string;
   @Column() subject!: string;
+  @Column({ type: 'varchar', nullable: true }) subjectEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) subjectAr?: string | null;
   @Column({ nullable: true }) description?: string;
+  @Column({ type: 'text', nullable: true }) descriptionEn?: string | null;
+  @Column({ type: 'text', nullable: true }) descriptionAr?: string | null;
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'varchar', default: 'new' }) status!: TicketStatus;
   @Column({ nullable: true }) assigneeId?: string;
@@ -2714,6 +2739,8 @@ export class TicketReply {
   @Column() ticketId!: string;
   @Column() authorId!: string;
   @Column() body!: string;
+  @Column({ type: 'text', nullable: true }) bodyEn?: string | null;
+  @Column({ type: 'text', nullable: true }) bodyAr?: string | null;
   @Column({ default: true }) visibleToCustomer!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
@@ -3837,12 +3864,18 @@ export class ServiceRequest {
   @Column() userId!: string;
   /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list). */
   @Column() type!: string;
+  @Column({ type: 'varchar', nullable: true }) typeEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) typeAr?: string | null;
   @Column() area!: string;
+  @Column({ type: 'varchar', nullable: true }) areaEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) areaAr?: string | null;
   /** Cairo calendar day the service is wanted (YYYY-MM-DD). */
   @Column({ type: 'date' }) date!: string;
   /** Preferred hour of day (0–23), the frontend's `timeHour`. */
   @Column({ type: 'int' }) timeHour!: number;
   @Column({ nullable: true }) description?: string;
+  @Column({ type: 'text', nullable: true }) descriptionEn?: string | null;
+  @Column({ type: 'text', nullable: true }) descriptionAr?: string | null;
   /** §14 transport (R35 D-22): pickup + destination. Null for
    *  home-service requests — the transport form sends them, the
    *  home-service form never does. */
@@ -4298,6 +4331,7 @@ export class RecurringOrderDraft {
   @Column({ type: 'jsonb', default: [] }) items!: {
     productId: string;
     nameSnapshot: string;
+    nameSnapshotEn?: string | null;
     priceSnapshot: number;
     quantity: number;
     size?: string | null;
@@ -4915,6 +4949,8 @@ export class ContentTranslation {
     string | null;
   @Column({ type: 'uuid', nullable: true }) reviewedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  dictVersion?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

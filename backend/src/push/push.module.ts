@@ -45,6 +45,7 @@ import {
   MessageEvent,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { Observable, Subject, interval, finalize, takeUntil } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -322,6 +323,10 @@ export function maskPrivateForPush(text: string): string {
 export interface PushPayload {
   title: string;
   body: string;
+  /** P1-6: توأم إنجليزي اختياري؛ غيابه يُشتق ببوابة جودة. */
+  titleEn?: string;
+  bodyEn?: string;
+  lang?: 'ar' | 'en';
   /** Path inside the app opened on tap (default '/'). */
   url?: string;
   /** Notification tag (see sendToUser): updates about the SAME order
@@ -1614,6 +1619,9 @@ export class PushService {
       title: maskPrivateForPush(payload.title),
       body: maskPrivateForPush(payload.body),
     };
+    // P1-6: لغة المستلم على الخادم تحسم نص push؛ إنجليزي
+    // بترجمة مكتملة الجودة فقط، وإلا الأصل العربي كما هو.
+    payload = await this.localizePayload(userId, payload);
     if (this.queue) {
       // Instant SSE signal now; the web-push fan-out rides the
       // queue (retry + concurrency cap). Callers get a queued ack
@@ -1654,6 +1662,51 @@ export class PushService {
       };
     }
     return this.sendToUserDirect(userId, payload);
+  }
+
+  private async localizePayload(
+    userId: string,
+    payload: PushPayload,
+  ): Promise<PushPayload> {
+    let lang: 'ar' | 'en' = payload.lang === 'en' ? 'en' : 'ar';
+    if (!payload.lang) {
+      try {
+        const mgr = (
+          this.subs as unknown as {
+            manager?: {
+              query?: (sql: string, p: unknown[]) => Promise<unknown>;
+            };
+          }
+        ).manager;
+        if (mgr?.query) {
+          const rows = (await mgr.query(
+            'SELECT "preferredLang" FROM public.users WHERE id = $1',
+            [userId],
+          )) as Array<{ preferredLang?: string }>;
+          if (rows?.[0]?.preferredLang === 'en') lang = 'en';
+        }
+      } catch {
+        /* لغة غير معروفة = عربي افتراضي، لا كسر للإشعار */
+      }
+    }
+    if (lang !== 'en') return { ...payload, lang: 'ar' };
+    const titleEn =
+      payload.titleEn ||
+      (assessTranslationQuality(payload.title, 'en').complete
+        ? translateArToEn(payload.title)
+        : '');
+    const bodyEn =
+      payload.bodyEn ||
+      (assessTranslationQuality(payload.body, 'en').complete
+        ? translateArToEn(payload.body)
+        : '');
+    if (!titleEn && !bodyEn) return { ...payload, lang: 'ar' };
+    return {
+      ...payload,
+      title: titleEn || payload.title,
+      body: bodyEn || payload.body,
+      lang: 'en',
+    };
   }
 
   private async sendToUserDirect(
@@ -1699,6 +1752,7 @@ export class PushService {
       body: slicePushText(maskPrivateForPush(payload.body), 200),
       url: safePushUrl(payload.url),
       tag,
+      lang: payload.lang === 'en' ? 'en' : 'ar',
     });
     // Audit-resilience (Team O): sends were sequential with NO
     // timeout — one stalled push endpoint (web-push defaults to no

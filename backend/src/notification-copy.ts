@@ -21,7 +21,7 @@
  */
 
 import { round2, parsePiastersStrict } from './money';
-import { translateArToEn } from './content-i18n';
+import { assessTranslationQuality, translateArToEn } from './content-i18n';
 import type { MoneyInput } from './money';
 
 const UUID_RE =
@@ -527,8 +527,14 @@ export function prepareNotification(
   return {
     titleAr: cleanTitle,
     bodyAr: cleanBody,
-    titleEn: translateArToEn(cleanTitle),
-    bodyEn: translateArToEn(cleanBody),
+    // P1-1: نقل صوتي غالب لا يُخزن كترجمة إشعار مكتملة؛
+    // فاضي => الواجهة تعرض الأصل مع لافتة لغته.
+    titleEn: assessTranslationQuality(cleanTitle, 'en').complete
+      ? translateArToEn(cleanTitle)
+      : '',
+    bodyEn: assessTranslationQuality(cleanBody, 'en').complete
+      ? translateArToEn(cleanBody)
+      : '',
     data: d,
     url: notificationDestinationUrl(dest),
     tag: oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined,

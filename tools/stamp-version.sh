@@ -61,7 +61,7 @@ ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.
 # R4-D431 preflight: every relative companion asset must exist and be
 # non-empty BEFORE index.html is written, so a partial publish cannot
 # masquerade as complete.
-for asset in privacy.html sw.js manifest.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+for asset in privacy.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
@@ -116,6 +116,7 @@ cp "$MAIN/frontend/sw.js" "$PAGES/sw.js"
 # identical so whichever dir the mirror deploys carries the headers.
 [ -f "$MAIN/frontend/_headers" ] && cp "$MAIN/frontend/_headers" "$PAGES/_headers"
 cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
+cp "$MAIN/frontend/manifest-en.webmanifest" "$PAGES/manifest-en.webmanifest"
 # R4-D431: PWA icons next to index.html (manifest/head/sw.js reference
 # them relatively).
 for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do

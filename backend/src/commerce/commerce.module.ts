@@ -2925,6 +2925,8 @@ export class CommerceService {
       deliveryAddressDetails: addr
         ? {
             label: addr.label ?? null,
+            labelEn: addr.labelEn ?? null,
+            labelAr: addr.labelAr ?? null,
             street: addr.street ?? null,
             building: addr.building ?? null,
             floor: addr.floor ?? null,
@@ -4491,6 +4493,8 @@ export class CommerceService {
         ? {
             id: address.id,
             label: address.label,
+            labelEn: address.labelEn ?? null,
+            labelAr: address.labelAr ?? null,
             governorate: address.governorate ?? null,
             city: address.city ?? null,
             area: address.area ?? null,
@@ -4546,6 +4550,8 @@ export class CommerceService {
       deliveryAddressDetails: address
         ? {
             label: address.label ?? null,
+            labelEn: address.labelEn ?? null,
+            labelAr: address.labelAr ?? null,
             street: address.street ?? null,
             building: address.building ?? null,
             floor: address.floor ?? null,
@@ -5457,6 +5463,7 @@ export class CommerceService {
           items[idx] = tx.create(OrderItem, {
             productId: p.id,
             nameSnapshot: p.nameAr,
+            nameSnapshotEn: p.nameEn ?? null,
             priceSnapshot: Number(p.price),
             quantity: it.quantity,
             total,
@@ -7985,6 +7992,7 @@ export class CommerceService {
           orderId: o.id,
           productId: l.p.id,
           nameSnapshot: l.p.nameAr,
+          nameSnapshotEn: l.p.nameEn ?? null,
           priceSnapshot: Number(l.p.price),
           quantity: l.quantity,
           total: round2((Number(l.p.price) + l.extrasTotal) * l.quantity),

@@ -25,7 +25,13 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { logSafePath, redactLogString } from './observability';
-import { translateArToEn } from './content-i18n';
+import { assessTranslationQuality, translateArToEn } from './content-i18n';
+/** P2-7: رسالة خطأ ديناميكية ناقصة الجودة لا تُعرض نقلًا
+ *  صوتيًا كإنجليزية؛ messageEn فاضية والعميل يعرض الأصل
+ *  العربي مع لافتته. */
+export function errorMessageEn(m: string): string {
+  return assessTranslationQuality(m, 'en').complete ? translateArToEn(m) : '';
+}
 
 /** Minimal structural req/res shapes (quality batch 12): the
  *  filter only reads request identity/method/path and writes
@@ -335,10 +341,10 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       if ('message' in out && !('messageEn' in out)) {
         out.messageEn = Array.isArray(out.message)
           ? (out.message as unknown[]).map((m) =>
-              typeof m === 'string' ? translateArToEn(m) : m,
+              typeof m === 'string' ? errorMessageEn(m) : m,
             )
           : typeof out.message === 'string'
-            ? translateArToEn(out.message)
+            ? errorMessageEn(out.message)
             : out.message;
       }
       // R4-D502: 5xx free-text `error` (e.g. reset's raw reason)
@@ -361,6 +367,11 @@ export class LoggingExceptionFilter implements ExceptionFilter {
         out.errors = (out.errors as unknown[]).map((e) =>
           typeof e === 'string' ? arabicUserMessage(status, e) : e,
         );
+        if (!('errorsEn' in out)) {
+          out.errorsEn = (out.errors as unknown[]).map((e) =>
+            typeof e === 'string' ? errorMessageEn(e) : e,
+          );
+        }
       }
       res.status(status).json(out);
     } else {
@@ -368,7 +379,7 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       res.status(status).json({
         statusCode: status,
         message: arMsg,
-        messageEn: typeof arMsg === 'string' ? translateArToEn(arMsg) : arMsg,
+        messageEn: typeof arMsg === 'string' ? errorMessageEn(arMsg) : arMsg,
         ...(req.requestId ? { requestId: req.requestId } : {}),
       });
     }

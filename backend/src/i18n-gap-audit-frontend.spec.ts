@@ -135,7 +135,7 @@ describe('i18n gap audit fixes', () => {
     expect(html).toMatch(/escU\(p\.name\)/);
     const altImgs =
       html.match(
-        /<img[^>]*data-no-i18n alt="'\+esc\((?:b|p|m|l)\.(?:name|title)\)/g,
+        /<img[^>]*data-no-i18n ' \+ dnAltAttrs\((?:b|p|m|l)\.(?:nameAr|titleAr)/g,
       ) || [];
     expect(altImgs.length).toBeGreaterThanOrEqual(8);
     // no unprotected img alt with a user name/title remains

@@ -173,8 +173,7 @@ export function isPreMigrationLogoutError(e: unknown): boolean {
     return typeof code === 'string' ? code : undefined;
   };
   const code =
-    codeOf(e) ??
-    codeOf((e as { driverError?: unknown } | null)?.driverError);
+    codeOf(e) ?? codeOf((e as { driverError?: unknown } | null)?.driverError);
   return code === '42P01' || code === '42703';
 }
 
@@ -379,6 +378,8 @@ export class UpdateMeDto {
    *  'female'; null clears it back to unknown). Invalid values are
    *  rejected — gender is never inferred. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female' | null;
+  /** P1-6: لغة الواجهة على الخادم لاحترامها في push/البريد. */
+  @IsOptional() @IsIn(['ar', 'en']) preferredLang?: 'ar' | 'en' | null;
 }
 /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»). */
 export class ImpersonateDto {
@@ -857,6 +858,7 @@ export class AuthService {
             lastLocationAt: cour.lastLocationAt ?? null,
             vehicleType: cour.vehicleType ?? null,
             coverageAreas: cour.coverageAreas ?? [],
+            coverageAreasEn: cour.coverageAreasEn ?? null,
             company: cour.company?.trim() ? cour.company.trim() : null,
             affiliationLabel: cour.company?.trim()
               ? `شركة ${cour.company.trim()}`
@@ -1625,6 +1627,7 @@ export class AuthService {
       fullName: u.fullName,
       role: u.role,
       gender: u.gender ?? null,
+      preferredLang: u.preferredLang ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       token: await this.token(u, {
         sid: sess.id,
@@ -3271,6 +3274,12 @@ export class AuthService {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('المستخدم غير موجود');
     if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
+    if (dto.preferredLang !== undefined) {
+      u.preferredLang =
+        dto.preferredLang === 'en' || dto.preferredLang === 'ar'
+          ? dto.preferredLang
+          : null;
+    }
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
         throw new BadRequestException('النوع يجب أن يكون «ذكر» أو «أنثى»');

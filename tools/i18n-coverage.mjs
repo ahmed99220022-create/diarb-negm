@@ -13,6 +13,24 @@ if (!m) {
   process.exit(2);
 }
 const DICT = eval('(' + m[1] + ')');
+// P2-14: duplicate keys are silent last-wins in a JS object literal;
+// surface them (and value conflicts) instead of false certainty.
+const keyOccurrences = new Map();
+for (const km of m[1].matchAll(
+  /"((?:\\"|[^"])*)"\s*:\s*"((?:\\"|[^"])*)"|'((?:\\'|[^'])*)'\s*:\s*'((?:\\'|[^'])*)'/g,
+)) {
+  const key = km[1] ?? km[3];
+  const val = km[2] ?? km[4];
+  const list = keyOccurrences.get(key) || [];
+  list.push(val);
+  keyOccurrences.set(key, list);
+}
+const duplicateKeys = [...keyOccurrences.entries()]
+  .filter(([, v]) => v.length > 1)
+  .map(([k, v]) => ({ key: k, count: v.length, values: [...new Set(v)] }));
+const conflictingDuplicates = duplicateKeys.filter(
+  (d) => d.values.length > 1,
+);
 const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Match frontend PHRASE_RES exactly: multiword / punctuated keys
@@ -48,11 +66,16 @@ const add = (t) => {
   if (t && AR.test(t) && !/[{}+]/.test(t))
     counts.set(t, (counts.get(t) || 0) + 1);
 };
-for (const t of src.matchAll(/>([^<>]{2,90})</g)) add(t[1]);
-for (const t of src.matchAll(/'([^'\n]{2,90})'|"([^"\n]{2,90})"/g)) {
+for (const t of src.matchAll(/>([^<>]{2,300})</g)) add(t[1]);
+for (const t of src.matchAll(/'([^'\n]{2,300})'|"([^"\n]{2,300})"/g)) {
   const v = t[1] || t[2];
   if (!/[<>]/.test(v)) add(v);
 }
+// Attributes are UI strings too (placeholder/title/aria/alt/label).
+for (const t of src.matchAll(
+  /(?:placeholder|title|aria-label|aria-description|aria-placeholder|alt|label)="([^"]{2,300})"/g,
+))
+  add(t[1]);
 let full = 0,
   partial = 0,
   none = 0,
@@ -85,11 +108,33 @@ console.log(
       fullyTranslatedOccurrences: fullOcc,
       distinctCoveragePct: +((100 * full) / counts.size).toFixed(1),
       occurrenceCoveragePct: +((100 * fullOcc) / occ).toFixed(1),
+      duplicateDictKeys: duplicateKeys.length,
+      conflictingDuplicateDictKeys: conflictingDuplicates.length,
+      // Honest scope: dictionary presence only, never meaning.
+      measuredScope:
+        'static Arabic strings (text nodes, quoted literals up to 300 chars, UI attributes) vs embedded DICT presence',
+      notMeasured: [
+        'translation meaning/correctness',
+        'dynamic composites built at runtime',
+        'server content, errors, notifications, email',
+        'strings over 300 chars',
+      ],
     },
     null,
     2,
   ),
 );
+if (process.argv.includes('--duplicates'))
+  for (const d of conflictingDuplicates) console.log(JSON.stringify(d));
+if (
+  process.argv.includes('--strict-duplicates') &&
+  conflictingDuplicates.length
+) {
+  console.error(
+    `conflicting duplicate DICT keys: ${conflictingDuplicates.length}`,
+  );
+  process.exit(1);
+}
 const top = +(process.argv[process.argv.indexOf('--top') + 1] || 0);
 if (top)
   for (const [c, s, o] of untranslated

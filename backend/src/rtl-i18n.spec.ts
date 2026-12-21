@@ -84,8 +84,9 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     // No bare 'ar-EG' locale in a toLocale* call (Arabic-Indic digits +
     // device timezone); every such call pins ar-EG-u-nu-latn + Africa/Cairo.
     expect(code).not.toMatch(/toLocale\w*\([^)]*'ar-EG'/);
+    // P2-13: locale follows screen language (en-EG / ar-EG-u-nu-latn).
     expect(
-      (code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length,
+      (code.match(/'en-EG':'ar-EG-u-nu-latn'/g) || []).length,
     ).toBeGreaterThanOrEqual(4);
     expect(html).toContain("timeZone:'Africa/Cairo'");
     // Correction 2026-12-09 (Part-B item 6): the clock is real

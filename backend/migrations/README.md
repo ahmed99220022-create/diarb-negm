@@ -376,3 +376,8 @@ columns still have **no FK** (varchar type / history semantics):
 deleting a parent leaves dangling varchar references there by
 design until the type conversion; `orphan-scan.sql` is the
 detector, never an auto-delete.
+
+- `i18n-extra-columns.sql` — i18n-extra 2026-12-21: preferredLang, order snapshot EN, content twin columns, dictVersion (no new tables; RLS re-asserted in-file, before the deny-all sweep).
+
+- `money-adv3-courier-cash-settled.sql` — orders.courierCashSettledAt column (chained in run-all + verify-chain).
+- `money-medium-receipt-photo-unfetchable.sql` — receiptPhotoUnfetchable flags (chained in run-all + verify-chain).

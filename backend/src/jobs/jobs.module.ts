@@ -473,8 +473,14 @@ export class JobsService {
   ) {
     const pg = parsePagination(page);
     await this.healJobsSeed();
-    const where: Record<string, unknown> = {};
-    if (specialization) where.specialization = specialization;
+    // P1-4: فلتر التخصص يقبل أي لغة (الأصل أو التوأم).
+    const specWhere = specialization
+      ? [
+          { specialization },
+          { specializationAr: specialization },
+          { specializationEn: specialization },
+        ]
+      : [{}];
     let list: Job[];
     if (q) {
       const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
@@ -482,20 +488,34 @@ export class JobsService {
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's
       // area filter ever runs.
+      const fields = [
+        'title',
+        'titleAr',
+        'titleEn',
+        'companyName',
+        'companyNameAr',
+        'companyNameEn',
+        'description',
+        'descriptionAr',
+        'descriptionEn',
+        'location',
+        'locationAr',
+        'locationEn',
+        'specialization',
+        'specializationAr',
+        'specializationEn',
+      ] as const;
       list = await this.jobs.find({
-        where: [
-          { ...where, title: ILike(like) },
-          { ...where, companyName: ILike(like) },
-          { ...where, description: ILike(like) },
-          { ...where, location: ILike(like) },
-        ],
+        where: specWhere.flatMap((sw) =>
+          fields.map((f) => ({ ...sw, [f]: ILike(like) })),
+        ),
         order: { createdAt: 'DESC' },
         take: pg.take,
         skip: pg.skip,
       });
     } else {
       list = await this.jobs.find({
-        where,
+        where: specWhere,
         order: { createdAt: 'DESC' },
         take: pg.take,
         skip: pg.skip,

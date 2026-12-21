@@ -127,9 +127,11 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                     -- الأصل نفسه كبديل أخير بينما سجل الحالة
                     -- translatedText=null — لا يُرفض تسجيل الفشل.
                     OR ($9::varchar = 'failed'
-                        AND $12::varchar = 'empty_translation_result'
-                        AND trim(coalesce(e.${q(tgtCol)}::text, ''))
-                            = $4::text)))`
+                        AND $7::text IS NULL
+                        AND $12::varchar IN (
+                          'empty_translation_result',
+                          'incomplete_translation_unknown_words',
+                          'translation_wrong_language'))))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
       const updateOrderGuard = reliableOrder
@@ -153,10 +155,10 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
           `INSERT INTO public.content_translations
              ("entityTable","entityId",field,"sourceText","sourceLang",
               "targetLang","translatedText","sourceVersion",status,manual,
-              "attemptAt","failureReason","reviewedBy","reviewedAt")
+              "attemptAt","failureReason","reviewedBy","reviewedAt","dictVersion")
            SELECT $1::varchar,$2::uuid,$3::varchar,$4::text,$5::varchar,
              $6::varchar,$7::text,$8::varchar,$9::varchar,$10::boolean,
-             $11::timestamptz,$12::varchar,$13::uuid,$14::timestamptz
+             $11::timestamptz,$12::varchar,$13::uuid,$14::timestamptz,$15::varchar
            ${insertGuard}
            ON CONFLICT ("entityTable","entityId",field,"targetLang")
            DO UPDATE SET "sourceText"=EXCLUDED."sourceText",
@@ -193,6 +195,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                ELSE EXCLUDED.manual END,
              "attemptAt"=EXCLUDED."attemptAt",
              "failureReason"=EXCLUDED."failureReason",
+             "dictVersion"=EXCLUDED."dictVersion",
              "updatedAt"=now()
            -- حارسا R2 (2026-12-17):
            -- (أ) الترتيب: حدث أقدم (attemptAt أصغر) لا يكتب فوق
@@ -250,6 +253,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
             r.failureReason,
             r.reviewedBy,
             r.reviewedAt,
+            r.dictVersion ?? null,
           ],
         );
         if (savepoint) {

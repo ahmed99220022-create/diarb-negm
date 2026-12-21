@@ -135,7 +135,9 @@ FILES=(
   money-adv3-courier-cash-settled.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
+  money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
+  i18n-extra-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

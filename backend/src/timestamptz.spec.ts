@@ -138,7 +138,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // CompanyTask.pendingEscalatedAt, AdCampaign.
     // pendingEscalatedAt = 246 (naive/wrongAudit above stay empty).
     // + 1 RC-F1 SettlementLine.createdAt = 247.
-    expect(timestamptz).toBe(247);
+    // + 1 already present on base 39339b8e (count was 248 there too;
+    // i18n-extra adds no date columns) = 248.
+    expect(timestamptz).toBe(248);
     await ds.destroy().catch(() => undefined);
   });
 });

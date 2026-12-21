@@ -173,6 +173,16 @@ const PHRASES: Array<[string, string]> = [
   ['قصة عصرية', 'modern cut'],
   ['جبن عكاوي', 'Akkawi cheese'],
   ['قطر خفيف', 'light syrup'],
+  ['قطر تقيل', 'heavy syrup'],
+  ['قطر ثقيل', 'heavy syrup'],
+  ['ساعة واحدة', 'one hour'],
+  ['لا يحتوي على', 'does not contain'],
+  ['لا يحتوي', 'does not contain'],
+  ['خالي من', 'free from'],
+  ['خالٍ من', 'free from'],
+  ['مرضى الضغط', 'blood-pressure patients'],
+  ['غير متاح', 'unavailable'],
+  ['لا توصيل', 'no delivery'],
   ['زيت نقي', 'Pure oil'],
   ['مواد غذائية', 'Groceries'],
   ['أبو أحمد', 'Abu Ahmed'],
@@ -306,7 +316,7 @@ const WORDS: Record<string, string> = {
   كنافة: 'Kunafa',
   بسبوسة: 'Basbousa',
   بقلاوة: 'Baklava',
-  جلاش: 'Goulash',
+  جلاش: 'Gollash (filo pastry)',
   كيك: 'Cake',
   تورتة: 'Cake',
   بسكويت: 'Biscuit',
@@ -645,7 +655,8 @@ const WORDS: Record<string, string> = {
   سلطات: 'salads',
   جبن: 'cheese',
   عكاوي: 'Akkawi',
-  قطر: 'syrup',
+  قطر: 'diameter',
+  شربات: 'syrup',
   خفيف: 'light',
   خفيفة: 'light',
   نقي: 'pure',
@@ -797,6 +808,32 @@ const WORDS: Record<string, string> = {
   استبدال: 'Exchange',
   إرجاع: 'Return',
   مقاسات_متعددة: 'Multiple Sizes',
+  // i18n-extra P1-1: نفي/سلامة — لا تُنطق صوتيًا أبدًا
+  لا: 'not',
+  لم: 'not',
+  لن: 'will not',
+  ممنوع: 'not allowed',
+  محظور: 'prohibited',
+  خالي: 'free',
+  يحتوي: 'contains',
+  حساسية: 'allergy',
+  حمل: 'pregnancy',
+  حامل: 'pregnant',
+  يؤخذ: 'be taken',
+  مرضى: 'patients',
+  مريض: 'patient',
+  جلوتين: 'gluten',
+  عظم: 'bone',
+  جمعة: 'Friday',
+  تحذير: 'warning',
+  مخفي: 'hidden',
+  أدوية: 'medicines',
+  فول_سوداني: 'peanuts',
+  أثناء: 'during',
+  أيام: 'days',
+  اكتب: 'enter',
+  أكبر: 'greater than',
+  صفر: 'zero',
 };
 
 function normKey(s: string): string {
@@ -824,6 +861,41 @@ for (const [ar, en] of [...PHRASES, ...Object.entries(WORDS)]) {
 const EN_PHRASES = [...EN_TO_AR.entries()]
   .filter(([en]) => en.includes(' '))
   .sort((a, b) => b[0].length - a[0].length);
+// i18n-extra P1-1: عكس EN->AR لا يختار أول فائز أعمى (cream كانت
+// «قشطة» من ترتيب القاموس) والنفي لا يضيع (no/not/free-from).
+const EN_TO_AR_OVERRIDES: Record<string, string> = {
+  cream: 'كريم',
+  'whipped cream': 'كريمة مخفوقة',
+  no: 'لا',
+  not: 'لا',
+  never: 'أبدًا',
+  'do not take': 'لا يؤخذ',
+  'do not': 'لا',
+  'free from': 'خالٍ من',
+  gluten: 'الجلوتين',
+  pregnancy: 'الحمل',
+  during: 'أثناء',
+  take: 'يأخذ',
+  nuts: 'مكسرات',
+  allergy: 'حساسية',
+  warning: 'تحذير',
+};
+for (const [en, ar] of Object.entries(EN_TO_AR_OVERRIDES)) EN_TO_AR.set(en, ar);
+EN_PHRASES.length = 0;
+EN_PHRASES.push(
+  ...[...EN_TO_AR.entries()]
+    .filter(([en]) => en.includes(' '))
+    .sort((a, b) => b[0].length - a[0].length),
+);
+export const CONTENT_I18N_DICT_VERSION = '2026-12-21-i18n-extra-1';
+/** P2-2: حروف تحكم خانات الترجمة الداخلية لا تدخل من المحتوى. */
+export function sanitizeContentText(text?: string | null): string {
+  return String(text ?? '').replace(
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,
+    '',
+  );
+}
 
 const CHAR_EN: Record<string, string> = {
   ا: 'a',
@@ -914,22 +986,36 @@ export function detectContentLang(text?: string | null): 'ar' | 'en' | 'none' {
 /** أرقام عربية مشرقية -> غربية (القيمة نفسها، الشكل بس). */
 function westernDigits(s: string): string {
   return s
+    .replace(/٪\s*([\d٠-٩۰-۹]+(?:[٫.][\d٠-٩۰-۹]+)?)/g, '$1%')
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٪/g, '%')
+    .replace(/٫/g, '.')
+    .replace(/٬/g, ',');
 }
 
 export function translateArToEn(text?: string | null): string {
-  const src = String(text ?? '').trim();
+  const src = sanitizeContentText(text).trim();
   if (!src) return '';
   if (!/[؀-ۿ]/.test(src)) return src;
   // حماية الماركات/الكلمات اللاتينية بحروفها الأصلية (iPhone لا
   // تبقى iphone) قبل التطبيع اللي بيصغّر الحروف.
   const latinSlots: string[] = [];
-  const protectedSrc = src.replace(/[A-Za-z][A-Za-z0-9+.-]*/g, (m) => {
+  const protect = (m: string) => {
     const idx = latinSlots.length;
     latinSlots.push(m);
     return `\u0003${idx}\u0004`;
-  });
+  };
+  // P2-3: رابط/بريد/هاشتاج/رقم هاتف وحدة واحدة لا تتكسر ولا
+  // تتغير أرقامها العربية الشكل.
+  const protectedSrc = src
+    .replace(
+      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+      protect,
+    )
+    .replace(/[٠-٩]{10,}/g, protect)
+    .replace(/([\u0600-\u06FF])\/([\u0600-\u06FF])/g, '$1 / $2')
+    .replace(/[A-Za-z][A-Za-z0-9+.-]*/g, protect);
   // عبارات أولًا على النص المطبع، مع الحفاظ على الفواصل والأرقام.
   let work = ` ${normKey(protectedSrc)} `;
   const slots: string[] = [];
@@ -972,8 +1058,12 @@ export function translateArToEn(text?: string | null): string {
         return lead + westernDigits(glued[1]) + ' ' + unit + trail;
       }
       // «30 ساعة» is hours, not a wrist watch (ساعة يد stays a phrase).
-      if (normKey(core) === 'ساعه' && ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) {
-        return lead + 'hours' + trail;
+      if (
+        normKey(core) === 'ساعه' &&
+        ((ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) ||
+          /^(واحده|واحد|نصف|ربع|الا|إلا)$/.test(normKey(toks[ti + 1] ?? '')))
+      ) {
+        return lead + 'hour' + trail;
       }
       const bare =
         core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
@@ -1020,16 +1110,27 @@ export function translateArToEn(text?: string | null): string {
 }
 
 export function translateEnToAr(text?: string | null): string {
-  const src = String(text ?? '').trim();
+  const rawSrc = sanitizeContentText(text).trim();
+  // P1-1: «gluten free» = خالٍ من الجلوتين، لا «مجاني».
+  const src = rawSrc.replace(/\b([A-Za-z]+)[-\s]free\b/gi, (m, w: string) => {
+    const ar = EN_TO_AR.get(w.toLowerCase());
+    return ar ? `خالٍ من ${ar}` : m;
+  });
   if (!src) return '';
   if (!/[A-Za-z]/.test(src)) return src;
   // نص مخلوط: الكلمات العربية تفضل كما هي لا تُعاد ترجمتها/تتكسر.
   const arabicSlots: string[] = [];
-  const protectedSrc = src.replace(/[\u0600-\u06FF]+/g, (m) => {
+  const protectAr = (m: string) => {
     const idx = arabicSlots.length;
     arabicSlots.push(m);
     return `\u0003${idx}\u0004`;
-  });
+  };
+  const protectedSrc = src
+    .replace(
+      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+      protectAr,
+    )
+    .replace(/[\u0600-\u06FF]+/g, protectAr);
   let work = ` ${protectedSrc.toLowerCase()} `;
   const slots: string[] = [];
   for (const [en, ar] of EN_PHRASES) {
@@ -1075,6 +1176,140 @@ export function translateEnToAr(text?: string | null): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(SLOT_CD_RE, (_m, i) => arabicSlots[Number(i)] ?? '');
+}
+
+export interface TranslationQuality {
+  complete: boolean;
+  unknown: string[];
+  total: number;
+  unknownRatio: number;
+  reason: string | null;
+}
+const SAFETY_AR = new Set(
+  [
+    'لا',
+    'لم',
+    'لن',
+    'ممنوع',
+    'محظور',
+    'بدون',
+    'خالي',
+    'خال',
+    'يحتوي',
+    'حساسيه',
+    'حمل',
+    'حامل',
+    'دواء',
+    'ادويه',
+    'مرضي',
+    'تحذير',
+    'جلوتين',
+    'مكسرات',
+  ].map(normKey),
+);
+function knownArWord(core: string): boolean {
+  const bare = core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
+  if (WORDS_NORM.has(normKey(core)) || WORDS_NORM.has(normKey(bare)))
+    return true;
+  const pref = core.match(/^(بال|لل|وال|فال)(.+)$/);
+  if (pref) {
+    const rest =
+      pref[2].startsWith('ال') && pref[2].length > 3
+        ? pref[2].slice(2)
+        : pref[2];
+    if (WORDS_NORM.has(normKey(pref[2])) || WORDS_NORM.has(normKey(rest)))
+      return true;
+  }
+  if (core.length > 2 && 'وبل'.includes(core[0])) {
+    const rest = core.slice(1);
+    const restBare =
+      rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
+    if (WORDS_NORM.has(normKey(rest)) || WORDS_NORM.has(normKey(restBare)))
+      return true;
+  }
+  return false;
+}
+/**
+ * P1-1 بوابة جودة: النقل الصوتي ليس ترجمة مكتملة. كلمة مجهولة
+ * واحدة قد تكون اسم علم (تُنطق)، لكن مجهولًا كثيرًا أو كلمة
+ * نفي/سلامة غير معروفة = ترجمة غير مكتملة؛ العرض عندها الأصل
+ * مع لافتة لغته (حقل الترجمة يفضل فاضيًا) لا نصًا لا معنى له.
+ */
+export function assessTranslationQuality(
+  source: string | null | undefined,
+  targetLang: 'ar' | 'en',
+): TranslationQuality {
+  const src = sanitizeContentText(source).trim();
+  const done = (
+    complete: boolean,
+    unknown: string[],
+    total: number,
+    reason: string | null,
+  ): TranslationQuality => ({
+    complete,
+    unknown,
+    total,
+    unknownRatio: total ? unknown.length / total : 0,
+    reason,
+  });
+  if (!src) return done(false, [], 0, 'empty_source');
+  if (targetLang === 'en') {
+    if (!/[\u0600-\u06FF]/.test(src)) return done(true, [], 0, null);
+    let work = ` ${normKey(
+      src.replace(
+        /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+        ' ',
+      ),
+    )} `;
+    for (const [ar] of PHRASES_NORM) {
+      while (work.includes(` ${ar} `)) work = work.replace(` ${ar} `, ' ');
+    }
+    const toks = work
+      .split(/[\s/\\|،,؛;:!?؟()«»"'\-]+/)
+      .map((t) => t.replace(/^[.]+|[.]+$/g, ''))
+      .filter((t) => /[\u0621-\u064A\u0671-\u06D3]/.test(t));
+    const unknown = toks.filter((t) => !knownArWord(t));
+    const safetyUnknown = unknown.some((t) => SAFETY_AR.has(normKey(t)));
+    const ratio = toks.length ? unknown.length / toks.length : 0;
+    const incomplete =
+      safetyUnknown ||
+      (unknown.length >= 2 && ratio > 0.34) ||
+      (unknown.length >= 3 && ratio > 0.25);
+    return done(
+      !incomplete,
+      unknown,
+      toks.length,
+      incomplete ? 'incomplete_translation_unknown_words' : null,
+    );
+  }
+  if (!/[A-Za-z]/.test(src)) return done(true, [], 0, null);
+  const toks = src
+    .replace(/https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g, ' ')
+    .split(/[\s/\\|,;:!?()«»"']+/)
+    .map((t) => t.replace(/^[-.]+|[-.]+$/g, ''))
+    .filter((t) => /[A-Za-z]/.test(t));
+  const unknown = toks.filter((t) => {
+    if (/\d/.test(t)) return false; // أكواد/موديلات
+    if (/^[A-Z]{2,}$/.test(t)) return false; // اختصارات
+    if (/^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(t)) return false; // CamelCase ماركة
+    return !EN_TO_AR.has(t.toLowerCase());
+  });
+  const safetyUnknown = unknown.some((t) =>
+    ['no', 'not', 'never', 'without', 'free', 'allergy', 'pregnancy'].includes(
+      t.toLowerCase(),
+    ),
+  );
+  const ratio = toks.length ? unknown.length / toks.length : 0;
+  const incomplete =
+    safetyUnknown ||
+    (unknown.length >= 2 && ratio > 0.34) ||
+    (unknown.length >= 3 && ratio > 0.25);
+  return done(
+    !incomplete,
+    unknown,
+    toks.length,
+    incomplete ? 'incomplete_translation_unknown_words' : null,
+  );
 }
 
 /**
@@ -1123,6 +1358,9 @@ function englishVersionOf(primary: string): string {
   // مصدر بلا حروف قابلة للترجمة (تنوين وحده): المترجم المباشر
   // يرجع فاضيًا، ونطق سلسلة الأمان له («An») ليس ترجمة تُخزن —
   // يفضل الحقل فاضيًا وتسجل دورة الحياة failed بسببها.
+  // P1-1: ترجمة غير مكتملة (نقل صوتي غالب) لا تُخزن كأنها
+  // ترجمة؛ الحقل يفضل فاضيًا فيعرض الأصل مع لافتة لغته.
+  if (!assessTranslationQuality(primary, 'en').complete) return '';
   return translateArToEn(primary).trim()
     ? ensureLocalTranslation(primary, 'en')
     : '';
@@ -1134,6 +1372,7 @@ function englishVersionOf(primary: string): string {
  *  إنجليزي — دلوقتي الترجمة العربية مخزنة دايمًا في حقلها. */
 function arabicVersionOf(primary: string): string {
   if (detectContentLang(primary) !== 'en') return primary;
+  if (!assessTranslationQuality(primary, 'ar').complete) return '';
   return translateEnToAr(primary).trim()
     ? ensureLocalTranslation(primary, 'ar')
     : '';
@@ -1155,13 +1394,21 @@ export function bilingualPair(
   primaryField?: string | null,
   enField?: string | null,
 ): BilingualPair {
-  const primaryIn = String(primaryField ?? '').trim();
-  const enIn = String(enField ?? '').trim();
+  const primaryIn = sanitizeContentText(primaryField).trim();
+  const enIn = sanitizeContentText(enField).trim();
   if (primaryIn && enIn) {
-    return detectContentLang(primaryIn) === 'en' &&
-      detectContentLang(enIn) === 'en'
-      ? { ar: arabicVersionOf(primaryIn), en: enIn }
-      : { ar: primaryIn, en: enIn };
+    const pLang = detectContentLang(primaryIn);
+    const eLang = detectContentLang(enIn);
+    // P1-3: حقلان مبدّلان (إنجليزي في العربي وعربي في الإنجليزي)
+    // يُعاد كلٌّ لحقله بدل تخزينهما كما هما بلا لافتة.
+    if (pLang === 'en' && eLang === 'ar') return { ar: enIn, en: primaryIn };
+    if (pLang === 'en' && eLang === 'en')
+      return { ar: arabicVersionOf(primaryIn), en: enIn };
+    // عربي مكتوب في حقل الإنجليزي: هو نص صاحب المحتوى، تُولد
+    // ترجمته الإنجليزية منه بدل تخزين عربي في حقل en.
+    if (pLang === 'ar' && eLang === 'ar')
+      return { ar: primaryIn, en: englishVersionOf(enIn) };
+    return { ar: primaryIn, en: enIn };
   }
   if (enIn && !primaryIn) {
     return { ar: arabicVersionOf(enIn), en: englishVersionOf(enIn) };
@@ -1182,12 +1429,12 @@ export function resolveBilingualUpdate(
   newAr: string | null | undefined,
   newEn: string | null | undefined,
 ): BilingualPair {
-  const oAr = String(oldAr ?? '').trim();
-  const oEn = String(oldEn ?? '').trim();
+  const oAr = sanitizeContentText(oldAr).trim();
+  const oEn = sanitizeContentText(oldEn).trim();
   const arProvided = newAr !== undefined && newAr !== null;
   const enProvided = newEn !== undefined && newEn !== null;
-  const nAr = arProvided ? String(newAr).trim() : oAr;
-  const nEn = enProvided ? String(newEn).trim() : oEn;
+  const nAr = arProvided ? sanitizeContentText(newAr).trim() : oAr;
+  const nEn = enProvided ? sanitizeContentText(newEn).trim() : oEn;
   if (arProvided && enProvided && nAr !== oAr && nEn !== oEn) {
     // حفظان متزامنان من نسختين قديمتين (R2): النسخة الأخيرة تحمل
     // ترجمة مولدة من الأصل قبل التعديلين، فتختلف الجهتان عن صف
@@ -1221,12 +1468,11 @@ export function resolveBilingualUpdate(
   }
   if (arProvided && nAr !== oAr) {
     if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
-    const enWasAuto =
-      !oEn || oEn === englishVersionOf(oAr) || oAr === arabicVersionOf(oEn);
-    return {
-      ar: arabicVersionOf(nAr),
-      en: enWasAuto ? englishVersionOf(nAr) : oEn,
-    };
+    // P1-2: تعديل الأصل وحده يجعل أي ترجمة سابقة (يدوية أو
+    // مولدة) قديمة؛ لا تُعرض كحالية. تتجدد من الأصل الجديد،
+    // ولو التجديد غير مكتمل يفضل الحقل فاضيًا (أصل+لافتة).
+    // من يريد صياغة يدوية يعدّل الجهتين في الحفظ نفسه.
+    return { ar: arabicVersionOf(nAr), en: englishVersionOf(nAr) };
   }
   if (enProvided && nEn !== oEn) {
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
@@ -1264,6 +1510,11 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['subtype', 'subtypeEn'],
   ['name', 'nameEn'],
   ['experience', 'experienceEn'],
+  // P2-6: محتوى كان بلا توائم (تقييم/دعم/رسائل طلب/دور/عنوان/منطقة)
+  ['comment', 'commentEn'],
+  ['subject', 'subjectEn'],
+  ['label', 'labelEn'],
+  ['placeName', 'placeNameEn'],
 ];
 
 function arabicTwinKey(primaryKey: string): string {
@@ -1297,20 +1548,58 @@ export function applyContentI18n(
       [curPrimary, curAr, curEn].some((v) => typeof v !== 'string' && v != null)
     )
       continue;
-    const primary = String(curPrimary ?? '').trim();
-    const arIn = String(curAr ?? '').trim();
-    const enIn = String(curEn ?? '').trim();
+    // P2-2: تعقيم حروف التحكم من الحقول نفسها قبل الحفظ.
+    for (const k of [primaryKey, arKey, enKey]) {
+      if (typeof entity[k] === 'string')
+        entity[k] = sanitizeContentText(scalarText(entity[k]));
+    }
+    const primary = scalarText(entity[primaryKey]).trim();
+    const arIn = scalarText(entity[arKey]).trim();
+    const enIn = scalarText(entity[enKey]).trim();
     if (!primary && !arIn && !enIn) continue;
+    // P2-4: زوج *Ar وزوج عام على نفس *En (nameAr/name) لا
+    // يتصارعان: لو الأصل العام موجود ومختلف عن التوأم فهو مصدر
+    // الحسم في زوجه، وزوج *Ar يُتخطى.
+    if (primaryKey.endsWith('Ar')) {
+      const generic = primaryKey.slice(0, -2);
+      const genericVal = scalarText(entity[generic]).trim();
+      if (
+        genericVal &&
+        genericVal !== arIn &&
+        CONTENT_I18N_PAIRS.some(([pk, ek]) => pk === generic && ek === enKey)
+      )
+        continue;
+    }
     // مصدر الحسم: الأصل المكتوب، وإلا العربي/الإنجليزي الموجود.
     // صف قديم أصلُه إنجليزي وتوأمه العربي فاضي/إنجليزي: يتولد دلوقتي.
-    const pair = old
-      ? resolveBilingualUpdate(
-          (old[arKey] as string | null) ?? (old[primaryKey] as string | null),
-          old[enKey] as string | null,
-          arKey === primaryKey ? curPrimary : arIn || primary,
-          curEn,
-        )
-      : bilingualPair(arKey === primaryKey ? primary : arIn || primary, enIn);
+    const pair =
+      !old && arKey !== primaryKey && primary && arIn && primary !== arIn
+        ? {
+            // P2-4: الأصل العام مصدر الإنجليزي، والتوأم العربي
+            // اليدوي يفضل عربيًا (لا ترجمة من التوأم بدل الأصل).
+            ar:
+              detectContentLang(arIn) === 'ar'
+                ? arIn
+                : arabicVersionOf(primary),
+            en:
+              enIn &&
+              detectContentLang(enIn) === 'en' &&
+              enIn !== englishVersionOf(arIn)
+                ? enIn
+                : englishVersionOf(primary),
+          }
+        : old
+          ? resolveBilingualUpdate(
+              (old[arKey] as string | null) ??
+                (old[primaryKey] as string | null),
+              old[enKey] as string | null,
+              arKey === primaryKey ? curPrimary : arIn || primary,
+              curEn,
+            )
+          : bilingualPair(
+              arKey === primaryKey ? primary : arIn || primary,
+              enIn,
+            );
     // لما الأصل غير *Ar ومكتوب إنجليزي والتوأم العربي جاي من
     // النموذج فاضي: pair.ar مولدة من الأصل (arIn||primary) صح.
     // ولما التوأم عربي يدوي والأصل إنجليزي: يفضل اليدوي.
@@ -1322,10 +1611,7 @@ export function applyContentI18n(
       arKey !== primaryKey &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      arIn === scalarText(old[arKey]).trim() &&
-      (!arIn ||
-        arIn === arabicVersionOf(scalarText(old[primaryKey])) ||
-        arIn === arabicVersionOf(scalarText(old[enKey])))
+      arIn === scalarText(old[arKey]).trim()
     ) {
       arOut = arabicVersionOf(primary);
     }
@@ -1341,6 +1627,7 @@ export function applyContentI18n(
     }
     if (
       arOut &&
+      (arKey in entity || (old && arKey in old)) &&
       arOut !== arIn &&
       !(
         curAr == null &&
@@ -1356,10 +1643,7 @@ export function applyContentI18n(
       old &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      enIn === scalarText(old[enKey]).trim() &&
-      (!enIn ||
-        enIn === englishVersionOf(scalarText(old[primaryKey])) ||
-        enIn === englishVersionOf(scalarText(old[arKey])))
+      enIn === scalarText(old[enKey]).trim()
     ) {
       enOut = englishVersionOf(primary);
     }
@@ -1374,7 +1658,55 @@ export function applyContentI18n(
       )
     ) {
       entity[enKey] = enOut;
+    } else if (
+      !enOut &&
+      enIn &&
+      enKey in entity &&
+      (detectContentLang(enIn) === 'ar' ||
+        (old &&
+          (primary !== scalarText(old[primaryKey]).trim() ||
+            arIn !== scalarText(old[arKey]).trim())))
+    ) {
+      // ترجمة قديمة/بلغة خاطئة والأصل اتغير أو التجديد ناقص:
+      // تُمسح فيظهر الأصل مع لافتته بدل القديمة كأنها حالية.
+      entity[enKey] = null;
     }
+  }
+  // P2-6: توائم مصفوفات/JSON (مناطق تغطية/مقاسات/مزايا خطط).
+  const arrayTwins: Array<[string, string, boolean]> = [
+    ['coverageAreas', 'coverageAreasEn', true],
+    ['sizes', 'sizesEn', true],
+  ];
+  for (const [srcKey, enKey, properNames] of arrayTwins) {
+    if (!(enKey in entity) || !Array.isArray(entity[srcKey])) continue;
+    entity[enKey] = (entity[srcKey] as unknown[]).map((v) =>
+      typeof v === 'string'
+        ? properNames
+          ? translateArToEn(sanitizeContentText(v)) || v
+          : englishVersionOf(v) || v
+        : v,
+    );
+  }
+  if (
+    'featuresEn' in entity &&
+    entity.features &&
+    typeof entity.features === 'object' &&
+    !Array.isArray(entity.features)
+  ) {
+    const translateValue = (v: unknown): unknown =>
+      typeof v === 'string'
+        ? englishVersionOf(v) || v
+        : Array.isArray(v)
+          ? v.map(translateValue)
+          : v && typeof v === 'object'
+            ? Object.fromEntries(
+                Object.entries(v as Record<string, unknown>).map(([k, x]) => [
+                  k,
+                  translateValue(x),
+                ]),
+              )
+            : v;
+    entity.featuresEn = translateValue(entity.features);
   }
 }
 
@@ -1391,16 +1723,54 @@ export function fillContentI18nOnRead<T extends Record<string, unknown>>(
 ): T {
   if (!row || typeof row !== 'object') return row;
   const out: Record<string, unknown> = { ...row };
+  // P1-2: سياسة العرض لها مستهلك فعلي في مسار القراءة.
+  // الافتراضي original (قرار أحمد): ناقص/قديم => null فيظهر
+  // الأصل+لافتة. current يبقي الناتج الحالي، hide يخفي جهة
+  // الترجمة ويعلّمها صراحة للمستهلك.
+  const policy = String(process.env.TRANSLATION_DISPLAY_POLICY ?? '')
+    .trim()
+    .toLowerCase();
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = arabicTwinKey(primaryKey);
     const primary =
-      typeof out[primaryKey] === 'string' ? out[primaryKey].trim() : '';
-    const arIn = typeof out[arKey] === 'string' ? out[arKey].trim() : '';
-    const enIn = typeof out[enKey] === 'string' ? out[enKey].trim() : '';
+      typeof out[primaryKey] === 'string'
+        ? sanitizeContentText(scalarText(out[primaryKey])).trim()
+        : '';
+    const arIn =
+      typeof out[arKey] === 'string'
+        ? sanitizeContentText(scalarText(out[arKey])).trim()
+        : '';
+    const enIn =
+      typeof out[enKey] === 'string'
+        ? sanitizeContentText(scalarText(out[enKey])).trim()
+        : '';
     const source = primary || arIn;
     if (!source && !enIn) continue;
-    if (!enIn && source) {
-      out[enKey] = englishVersionOf(source) || null;
+    // P2-4: الأصل العام المختلف عن التوأم هو مصدر الإنجليزي.
+    const enSource =
+      primary && arIn && primary !== arIn && arKey !== primaryKey
+        ? primary
+        : source;
+    if (!enIn && enSource) {
+      out[enKey] = englishVersionOf(enSource) || null;
+    } else if (
+      enIn &&
+      enSource &&
+      detectContentLang(enSource) === 'ar' &&
+      (detectContentLang(enIn) === 'ar' ||
+        (enIn === translateArToEn(enSource) &&
+          !assessTranslationQuality(enSource, 'en').complete))
+    ) {
+      // P1-1/P1-3 عند القراءة: نقل صوتي قديم أو عربي في حقل
+      // الإنجليزي لا يُعرض كترجمة؛ null => أصل + لافتة.
+      if (policy === 'current') {
+        // يبقى الناتج الحالي كما هو باختيار المالك الصريح.
+      } else if (policy === 'hide') {
+        out[enKey] = '';
+        out[`${enKey}TranslationHidden`] = true;
+      } else {
+        out[enKey] = englishVersionOf(enSource) || null;
+      }
     }
     if (
       !arIn &&
@@ -1409,6 +1779,15 @@ export function fillContentI18nOnRead<T extends Record<string, unknown>>(
       detectContentLang(primary || enIn) === 'en'
     ) {
       out[arKey] = arabicVersionOf(primary || enIn) || null;
+    } else if (
+      arIn &&
+      arKey !== primaryKey &&
+      enIn &&
+      detectContentLang(enIn) === 'en' &&
+      detectContentLang(arIn) === 'en' &&
+      arIn !== enIn
+    ) {
+      out[arKey] = arabicVersionOf(enIn) || null;
     }
   }
   return out as T;
