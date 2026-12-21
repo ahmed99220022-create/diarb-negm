@@ -367,6 +367,12 @@ export interface PushPayload {
   /** false = a same-tag replacement must not vibrate/renotify again
    *  (order-chat bursts, notify-extra P2-6). Default true. */
   renotify?: boolean;
+  /** U-20: notification language for the service worker (dir/lang) —
+   *  without it every push rendered Arabic RTL regardless of the
+   *  user's UI language. titleEn/bodyEn are shown when lang='en'. */
+  lang?: 'ar' | 'en';
+  titleEn?: string;
+  bodyEn?: string;
 }
 
 /** A fresh unique tag for a send that carries no explicit one (e.g. the
@@ -1929,6 +1935,17 @@ export class PushService {
       tag,
       renotify: payload.renotify !== false,
       lang: payload.lang === 'en' ? 'en' : 'ar',
+      ...(payload.lang === 'en' || payload.lang === 'ar'
+        ? { lang: payload.lang }
+        : {}),
+      ...(payload.titleEn
+        ? {
+            titleEn: slicePushText(maskPrivateForPush(payload.titleEn), 100),
+          }
+        : {}),
+      ...(payload.bodyEn
+        ? { bodyEn: slicePushText(maskPrivateForPush(payload.bodyEn), 200) }
+        : {}),
     });
     // Audit-resilience (Team O): sends were sequential with NO
     // timeout — one stalled push endpoint (web-push defaults to no
@@ -2015,6 +2032,8 @@ export class PushService {
     return this.sendToUser(userId, {
       title: 'ديرب نجم — إشعار تجريبي',
       body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
+      titleEn: 'Diarb Negm — test notification',
+      bodyEn: 'It works! Your order and booking updates will appear here.',
       url: './',
     });
   }

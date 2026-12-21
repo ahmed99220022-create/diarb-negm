@@ -128,7 +128,7 @@ describe('R4 accessibility A3 — focus trap, Escape, focus restore', () => {
       "dnFocusableIn(document.getElementById('toastZone'))",
     );
     // إعادة فتح حوار من داخل حوار لا تسرق عنصر الفتح الأصلي
-    expect(html).toContain('!(__mz0 && __mz0.contains(__ae))');
+    expect(html).toContain('!(mz0 && mz0.contains(__ae))'); // U-03 reopen keeps opener
   });
   it('splash: aria-modal, inert background, Escape enters, focus to start then main', () => {
     expect(html).toContain(
@@ -569,7 +569,7 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
     expect(html).toContain(
       "__mzEnter.addEventListener('keydown', w14EnterHandler);",
     );
-    expect(html).toContain('if(inModal && cands.length !== 1) return;');
+    expect(html).toContain('if(cands.length !== 1) return;'); // U-10: unique explicit action everywhere
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
     const src = extract(
@@ -591,7 +591,13 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
       type?: string;
       onkeydown?: string | null;
     }) => {
-      const scope = { querySelectorAll: () => opts.cands };
+      // U-10: the real selector only returns [data-enter-action] buttons
+      const scope = {
+        querySelectorAll: (sel: string) =>
+          sel.includes('data-enter-action')
+            ? opts.cands.filter((b) => b.getAttribute('data-enter-action') !== null)
+            : opts.cands,
+      };
       const target = {
         tagName: 'INPUT',
         type: opts.type || 'text',
@@ -617,16 +623,22 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
       });
       return prevented;
     };
-    const one = [mkBtn()];
+    const one = [mkBtn(true)];
     expect(run({ inModal: true, cands: one })).toBe(true);
     expect(one[0].clicks).toBe(1); // نموذج حوار: إرسال مرة واحدة
-    const two = [mkBtn(), mkBtn()];
+    const plain = [mkBtn()];
+    expect(run({ inModal: true, cands: plain })).toBe(false);
+    expect(plain[0].clicks).toBe(0); // U-10: زر أخضر غير صريح لا يُفعَّل
+    const two = [mkBtn(true), mkBtn(true)];
     expect(run({ inModal: true, cands: two })).toBe(false);
     expect(two[0].clicks + two[1].clicks).toBe(0); // غموض في الحوار: لا فعل
     const appTwo = [mkBtn(), mkBtn(true)];
     expect(run({ inModal: false, cands: appTwo })).toBe(true);
-    expect(appTwo[1].clicks).toBe(1); // #app: data-enter-action أولًا كما كان
+    expect(appTwo[1].clicks).toBe(1); // #app: الصريح الوحيد بس
     expect(appTwo[0].clicks).toBe(0);
+    const appPlain = [mkBtn(), mkBtn()];
+    expect(run({ inModal: false, cands: appPlain })).toBe(false);
+    expect(appPlain[0].clicks + appPlain[1].clicks).toBe(0); // U-10 خارج الحوار كمان
     const inline = [mkBtn()];
     expect(
       run({
@@ -665,7 +677,14 @@ describe('R4-D439-7 — standalone perm checkboxes enlarged, label-wrapped untou
     expect(
       (html.match(/<td style="padding:10px"><input type="checkbox"/g) || [])
         .length,
-    ).toBe(1); // batch1: second renderer label-wraps 44px target
+    ).toBe(0); // U-19: both renderers label-wrap a 44px target now
+    expect(
+      (
+        html.match(
+          /min-(?:width|height):44px;min-(?:height|width):44px;cursor:pointer"><input type="checkbox"/g,
+        ) || []
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(html).toContain(
       'style="width:17px;height:17px;accent-color:var(--link)"',
     );

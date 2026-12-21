@@ -35,14 +35,13 @@ function dnShellUrl() {
  * the OLD worker after a deploy. With skipWaiting + clients.claim the
  * new worker takes over on the next navigation, even with the app
  * open. */
+/* U-20 + PWA: precache the app shell AND the static offline.html
+   (no data in either beyond the app code itself). */
+var DN_OFFLINE_CACHE = 'dn-offline-v1';
 self.addEventListener('install', function (event) {
   event.waitUntil(
     Promise.all([
       self.skipWaiting(),
-      /* Precache the shell so the FIRST offline open works too.
-         Best-effort: a failed precache must not block activation —
-         the fetch handler refreshes the shell on every successful
-         navigation anyway. */
       caches
         .open(DN_SHELL_CACHE)
         .then(function (cache) {
@@ -51,6 +50,14 @@ self.addEventListener('install', function (event) {
         .catch(function () {
           /* offline install: shell caches on first navigation */
         }),
+      caches
+        .open(DN_OFFLINE_CACHE)
+        .then(function (cache) {
+          return cache.add(
+            new URL('offline.html', self.registration.scope).href,
+          );
+        })
+        .catch(function () {}),
     ]),
   );
 });
@@ -64,7 +71,7 @@ self.addEventListener('activate', function (event) {
           return Promise.all(
             names
               .filter(function (n) {
-                return n !== DN_SHELL_CACHE;
+                return n !== DN_SHELL_CACHE && n !== DN_OFFLINE_CACHE;
               })
               .map(function (n) {
                 return caches.delete(n);
@@ -128,8 +135,15 @@ self.addEventListener('fetch', function (event) {
             })
             .then(function (hit) {
               if (hit) return hit;
-              /* No shell yet (never loaded online): honest Arabic
-                 offline page instead of a browser error. */
+              /* No shell yet: the precached offline.html, else an
+                 honest Arabic offline page instead of a browser
+                 error. */
+              return caches
+                .match(
+                  new URL('offline.html', self.registration.scope).href,
+                )
+                .then(function (cached) {
+                  if (cached) return cached;
               return new Response(
                 '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
                   '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -141,8 +155,9 @@ self.addEventListener('fetch', function (event) {
                 {
                   status: 503,
                   headers: { 'Content-Type': 'text/html; charset=utf-8' },
-                },
-              );
+                    },
+                  );
+                });
             });
         }),
     );
@@ -163,17 +178,34 @@ self.addEventListener('push', function (event) {
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
         if (parsed.renotify === false) data.renotify = false;
         if (parsed.lang === 'en' || parsed.lang === 'ar') data.lang = parsed.lang;
+        /* U-20: لغة الإشعار من الـpayload نفسه — مش عربي RTL دايمًا. */
+        if (parsed.lang === 'en' || parsed.lang === 'ar')
+          data.lang = parsed.lang;
+        if (parsed.titleEn) data.titleEn = String(parsed.titleEn).slice(0, 100);
+        if (parsed.bodyEn) data.bodyEn = String(parsed.bodyEn).slice(0, 200);
       }
     }
   } catch {
     /* malformed payload: show the default title */
   }
+  var lang =
+    data.lang ||
+    (/[\u0600-\u06FF]/.test(data.title + ' ' + data.body) ? 'ar' : 'en');
+  if (lang === 'en' && data.titleEn) data.title = data.titleEn;
+  if (lang === 'en' && data.bodyEn) data.body = data.bodyEn;
   var options = {
-    body: data.body || 'عندك تحديث جديد في ديرب نجم.',
+    body:
+      data.body ||
+      (lang === 'en'
+        ? 'You have a new update in Diarb Negm.'
+        : 'عندك تحديث جديد في ديرب نجم.'),
+    // R4-D431: real icons generated from the embedded logo; they ship
+    // next to index.html/sw.js via tools/stamp-version.sh (relative to
+    // the worker scope, so /diarb-negm/ subpath stays correct).
     icon: new URL('icon-192.png', self.registration.scope).href,
     badge: new URL('favicon.png', self.registration.scope).href,
-    dir: data.lang === 'en' ? 'ltr' : 'rtl',
-    lang: data.lang === 'en' ? 'en' : 'ar',
+    dir: lang === 'en' ? 'ltr' : 'rtl',
+    lang: lang,
     // R62 — per-event tag: a single shared tag ('diarb-negm') made every
     // notification replace the previous one, so 3 test pushes showed as
     // one. The backend sends a tag per order/event (order-<id>); when no

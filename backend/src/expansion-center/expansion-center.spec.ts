@@ -579,7 +579,8 @@ describe('expansion center', () => {
     expect(out2).toContain(
       '<button class="btn btn-green" onclick="expansionActivate(\'svc0\')">تفعيل ونقل</button>',
     );
-    expect(html).toContain('window.confirm');
+    expect(html).toContain('await dnConfirm('); // U-05: in-app confirm, no native window.confirm
+    expect(html).not.toContain('window.confirm(');
     expect(html).toContain("expansionPost('/admin/expansion-center/account'");
   });
 

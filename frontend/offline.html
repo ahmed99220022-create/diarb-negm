@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>لا يوجد اتصال — ديرب نجم | No connection — Diarb Negm</title>
+<style>
+  body{margin:0;font-family:"Cairo","Tajawal","Segoe UI",Tahoma,system-ui,sans-serif;background:#f6f5fb;color:#1d1930;line-height:1.8}
+  main{max-width:520px;margin:0 auto;padding:64px 20px;text-align:center}
+  h1{font-size:1.5rem;margin:0 0 8px}
+  p{color:#4c4766;margin:0 0 20px}
+  button{min-height:48px;padding:10px 28px;border:0;border-radius:999px;background:#4f46e5;color:#fff;font:inherit;font-weight:800;cursor:pointer}
+  .en{direction:ltr}
+  @media (prefers-color-scheme: dark){body{background:#100e1f;color:#f2f0ff}p{color:#c9c3e6}}
+</style>
+</head>
+<body>
+<main>
+  <h1>لا يوجد اتصال بالإنترنت</h1>
+  <p>التطبيق محتاج اتصال عشان يعرض أحدث الأسعار وحالات الطلبات، فمش هنعرض بيانات قديمة. اتأكد من الشبكة وحاول تاني — بياناتك وسلتك محفوظة زي ما هي.</p>
+  <p class="en" lang="en">No internet connection. The app needs a connection to show current prices and order states, so nothing stale is shown. Check your network and try again — your data and cart are safe.</p>
+  <button type="button" onclick="location.reload()">حاول تاني · Try again</button>
+</main>
+<script>
+  window.addEventListener('online', function(){ location.reload(); });
+</script>
+</body>
+</html>

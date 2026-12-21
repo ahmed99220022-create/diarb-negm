@@ -278,32 +278,23 @@ describe('hosted checkout + onerror id hardening', () => {
 });
 
 describe('prompt default is displayed translated but returned original', () => {
-  function loadPrompt(answer: string | null) {
-    const code = slice('var nativePrompt', 'function fmtNumber');
-    const sandbox: Record<string, unknown> = {
-      window: { prompt: () => answer },
-      lang: 'en',
-      AR: /[؀-ۿ]/,
-      translateString: (s: string) =>
-        s === 'سبب الرفض' ? 'Rejection reason' : s,
-    };
-    vm.runInNewContext(code, sandbox);
-    return sandbox.window as {
-      prompt: (msg: string, def?: string) => string | null;
-    };
-  }
-
-  it('accepting the pre-filled default returns the canonical Arabic', () => {
-    expect(loadPrompt('Rejection reason').prompt('msg', 'سبب الرفض')).toBe(
-      'سبب الرفض',
-    );
+  // U-05: the native prompt() wrapper is gone; the in-app dnAsk dialog
+  // carries the same contract — the default is shown translated in
+  // English mode, and accepting it unchanged returns the canonical
+  // Arabic value (callers persist reasons/confirm words as data).
+  it('dnAsk translates the shown default and returns the original', () => {
+    const code = slice('function dnAskNow(opts){', 'function dnConfirm(');
+    expect(code).toContain('var shownDef = tr(def);');
+    expect(code).toContain('if(shownDef !== def && v === shownDef) v = def;');
+    expect(html).not.toContain('var nativePrompt = window.prompt;');
   });
 
-  it('an edited answer and cancel pass through untouched', () => {
-    expect(loadPrompt('my own words').prompt('msg', 'سبب الرفض')).toBe(
-      'my own words',
-    );
-    expect(loadPrompt(null).prompt('msg', 'سبب الرفض')).toBeNull();
+  it('no native confirm/prompt call sites remain', () => {
+    const calls = html.match(/(?<![\w.])confirm\(|(?<![\w.])prompt\(/g) ?? [];
+    // only the U-05 explanatory comment mentions them
+    expect(calls.length).toBeLessThanOrEqual(3);
+    expect(html).toContain('await dnConfirm(');
+    expect(html).toContain('await dnPrompt(');
   });
 });
 

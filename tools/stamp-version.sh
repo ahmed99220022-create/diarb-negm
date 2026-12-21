@@ -66,7 +66,7 @@ ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.
 # R4-D431 preflight: every relative companion asset must exist and be
 # non-empty BEFORE index.html is written, so a partial publish cannot
 # masquerade as complete.
-for asset in privacy.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
@@ -118,6 +118,7 @@ cp "$PAGES/index.html" "$PAGES/404.html"
 # gh-pages root is what GitHub Pages serves). Without this line the page
 # never reaches the live site.
 cp "$MAIN/frontend/privacy.html" "$PAGES/privacy.html"
+cp "$MAIN/frontend/offline.html" "$PAGES/offline.html"
 # PWA P1-4: DN_MIN_BUILD=<sha> publishes a hard minimum client build;
 # older tabs then show a non-dismissible update prompt and block
 # mutations until reload. Unset = soft re-notifying prompt only.

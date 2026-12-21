@@ -90,9 +90,12 @@ describe('fixF frontend pins', () => {
     expect(html).toContain('r.permissions.indexOf(code) > -1');
   });
 
-  it('prompt() follows UI language like confirm() (step-up)', () => {
-    expect(html).toContain('var nativePrompt = window.prompt;');
-    expect(html).toContain('window.prompt = function(msg, def)');
+  it('in-app prompt follows UI language like confirm (step-up, U-05)', () => {
+    // U-05: native prompt()/confirm() are gone (password was typed in
+    // plain sight); dnAskPassword/dnPrompt translate in English mode.
+    expect(html).toContain('function dnAskPassword(msg)');
+    expect(html).toContain('await dnAskPassword(');
+    expect(html).not.toContain('window.prompt = function');
     // step-up call sites keep the Arabic source string; the override
     // translates it in English mode via DICT.
     expect(html).toContain(
