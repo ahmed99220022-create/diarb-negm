@@ -144,7 +144,10 @@ describe('admin reports: booking refunds + collected-money cards (source pins)',
     expect(admin).toContain('formatMoney(r.pendingOwed)');
   });
   it('screen detail table shows refundsOwed like the CSV', () => {
-    expect(frontend).toContain('egp(Number(row.refundsOwed || 0) || 0)');
+    // P2-1 (screens-noharness): absent refundsOwed renders unavailable,
+    // never a fake 0.00 — no ||0 / Number() coercion at the call site.
+    expect(frontend).toContain('egp(row.refundsOwed)');
+    expect(frontend).not.toContain('egp(Number(row.refundsOwed');
     expect(frontend).toContain('egp(tot.refundsOwed)');
   });
 });

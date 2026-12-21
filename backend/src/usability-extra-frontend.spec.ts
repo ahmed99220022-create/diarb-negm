@@ -49,7 +49,9 @@ describe('U-02/U-03/U-04/U-06 sheet behaviour', () => {
     );
     expect(html).toContain('{dismissable: !forced}');
     expect(html).toContain(
-      "if(ev.key === 'Escape'){ try{ if(mz && mz.innerHTML && __dnModalDismissable) closeModal(); }",
+      // closeModalBack (one stack level) since before the merge
+      // snapshot; catch now logs via guarded dnCatchLog (P2-4).
+      "if(ev.key === 'Escape'){ try{ if(mz && mz.innerHTML && __dnModalDismissable) closeModalBack(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }",
     );
   });
 
@@ -200,7 +202,9 @@ describe('U-11/U-12/U-13/U-19 labels, font size, contrast, touch target', () => 
     expect(html).toContain('aria-label="سبب سحب الشارة"');
     expect(html).toContain('aria-label="سبب رفض المستند"');
     expect(html).toContain('aria-label="سعر باقة ');
-    expect(html).toContain('aria-label="رسوم التوصيل إلى ');
+    // Zone-matrix fee inputs carry a from→to aria-label (the old
+    // 'رسوم التوصيل إلى' wording no longer exists on the snapshot).
+    expect(html).toContain('aria-label="رسم التوصيل من ');
     expect(html).toContain('aria-label="اسم فئة المصروف ');
     expect(html).toContain('aria-label="الكمية غير المتوفرة من ');
   });
