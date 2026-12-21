@@ -68,7 +68,11 @@ import {
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  isPlatformOwnerRow,
+} from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
 
 import {
@@ -489,12 +493,14 @@ export class CardGatewayService {
     }
   }
 
-  /** المالك نفسه بس — لا موظف ممنوح admin.config ولا أي دور تاني. */
+  /** المالك نفسه بهويته بس (admin + بريد المالك، 2026-12-21) —
+   *  لا موظف ممنوح admin.config ولا أدمن تاني ولا أي دور تاني.
+   *  بيانات اعتماد بوابة دفع = حساس/مالي، فمستوى Platform Owner. */
   private async assertOwner(user: AuthedUser): Promise<void> {
     const db = user?.id
       ? await this.users.findOne({ where: { id: user.id } })
       : null;
-    if (!db || db.role !== 'admin') {
+    if (!isPlatformOwnerRow(db)) {
       throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     }
   }

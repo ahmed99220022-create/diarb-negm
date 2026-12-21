@@ -282,10 +282,13 @@ describe('effectivePermissions applies option-toggle vetoes (one registry)', () 
 });
 
 describe('assertNotSelfDealing (self-approval guard)', () => {
-  const dsWithRole = (role: string): DataSource =>
+  const dsWithRole = (
+    role: string,
+    email = 'ahmed99220022@gmail.com',
+  ): DataSource =>
     ({
       getRepository: () => ({
-        findOne: () => Promise.resolve({ id: 'u1', role }),
+        findOne: () => Promise.resolve({ id: 'u1', role, email }),
       }),
     }) as unknown as DataSource;
   it('blocks a delegate deciding his own money, exempts the owner', async () => {
@@ -303,6 +306,15 @@ describe('assertNotSelfDealing (self-approval guard)', () => {
         'u1',
       ),
     ).resolves.toBeUndefined();
+    // أدمن تاني بيقرر في فلوسه = تعامل ذاتي مرفوض؛ الإعفاء
+    // لمالك المنصة بهويته بس (2026-12-21).
+    await expect(
+      assertNotSelfDealing(
+        dsWithRole('admin', 'other-admin@example.com'),
+        { id: 'u1' } as unknown as AuthedUser,
+        'u1',
+      ),
+    ).rejects.toThrow();
     await expect(
       assertNotSelfDealing(
         dsWithRole('customer'),

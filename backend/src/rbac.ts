@@ -72,6 +72,86 @@ import {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Fail-closed DB-error classification (Hassan batch 2 + Claude,
+ *  2026-12-21). ONLY a proven PostgreSQL 42P01 (undefined_table —
+ *  code deployed before its migration ran) may be tolerated as
+ *  "no rows"; the code must arrive in the structured `code` field
+ *  (TypeORM wraps the pg error as `driverError`), never inferred
+ *  from a message substring. Every other DB failure (timeout
+ *  57014, connection loss, …) is NOT "not found": scope/toggle
+ *  resolution must deny, never fall back to caller-supplied
+ *  vendorId or to the un-vetoed base permission set. */
+export function isProvenMissingTableError(e: unknown): boolean {
+  const err = e as {
+    code?: unknown;
+    driverError?: { code?: unknown } | null;
+  } | null;
+  return err?.code === '42P01' || err?.driverError?.code === '42P01';
+}
+
+export const SCOPE_RESOLUTION_DENIED =
+  'تعذّر التحقق من نطاق النشاط — الإجراء مرفوض احتياطيًا';
+
+/** One scope-resolution row read: a missing row is `null`, a proven
+ *  missing table is `null`, and ANY other DB error denies with 403
+ *  instead of masquerading as "row not found" (which used to let a
+ *  caller-supplied ?vendorId=/body vendorId establish the target). */
+export async function findScopeRow<T>(
+  ds: DataSource | EntityManager,
+  entity: EntityTarget<T>,
+  where: Record<string, unknown>,
+  select?: Record<string, boolean>,
+): Promise<T | null> {
+  try {
+    return await ds.getRepository(entity).findOne({ where, select } as never);
+  } catch (e) {
+    if (isProvenMissingTableError(e)) return null;
+    throw new ForbiddenException(SCOPE_RESOLUTION_DENIED);
+  }
+}
+
+/** Explicit platform authority levels (2026-12-21, documented
+ *  decision — see the policy table at assertPlatformOwnerOnly):
+ *   - 'platform-owner': DB role admin AND the owner email
+ *     (platformOwnerEmail()), re-read from the DB. Ahmed alone.
+ *   - 'admin': DB role admin with any other email. Holds the '*'
+ *     wildcard for NAMED delegable operations, but is NOT the
+ *     owner identity: no permission granting, no destructive
+ *     execution, no self-dealing exemption, no acting on the
+ *     owner or another admin, no kill-switch exemption.
+ *   - 'delegated': non-admin holding an explicit granted code
+ *     (custom role / team row), scoped exactly as granted.
+ *   - 'none': no platform authority beyond earned capacities. */
+export type PlatformAuthorityLevel =
+  | 'platform-owner'
+  | 'admin'
+  | 'delegated'
+  | 'none';
+
+export function platformAuthorityLevel(
+  dbUser:
+    | { role?: string | null; email?: string | null }
+    | null
+    | undefined,
+  delegated = false,
+): PlatformAuthorityLevel {
+  if (dbUser?.role === 'admin') {
+    return (dbUser.email ?? '').trim().toLowerCase() === platformOwnerEmail()
+      ? 'platform-owner'
+      : 'admin';
+  }
+  return delegated ? 'delegated' : 'none';
+}
+
+export function isPlatformOwnerRow(
+  dbUser:
+    | { role?: string | null; email?: string | null }
+    | null
+    | undefined,
+): boolean {
+  return platformAuthorityLevel(dbUser) === 'platform-owner';
+}
+
 /** Express request shape PermissionsGuard reads/writes (no `any`). */
 interface PermissionsRequest {
   user?: AuthedUser;
@@ -403,6 +483,10 @@ export type EffectivePermissions = {
   scopeVendorId: string | null;
   customRoleId: string | null;
   customRolePermissions: string[];
+  /** Explicit authority level (see PlatformAuthorityLevel). '*'
+   *  alone never proves owner identity — only 'platform-owner'
+   *  (admin + owner email) does. */
+  authorityLevel?: PlatformAuthorityLevel;
 };
 
 /** ONE timed-toggle registry (unification decision 2026-12-15):
@@ -423,6 +507,12 @@ export async function effectivePermissions(
   preloadedDbUser?: User | null,
 ): Promise<EffectivePermissions> {
   const base = await effectivePermissionsInner(ds, user, preloadedDbUser);
+  // Only the Platform Owner identity is never vetoed (lockout
+  // protection). A non-owner admin's '*' is the Admin level: the
+  // guard still applies the global/user kill-switch to him per
+  // required code (platformOptionVeto), so '*' here must not be
+  // read as owner exemption by any caller.
+  if (base.authorityLevel === 'platform-owner') return base;
   if (base.permissions.includes('*')) return base;
   if (!base.permissions.length) return base;
   const clauses: Array<{ scope: OptionToggleScope; scopeId: string }> = [
@@ -443,10 +533,13 @@ export async function effectivePermissions(
       clauses,
     );
   } catch {
-    // Fake DataSource in unit specs / pre-migration table: no vetoes,
-    // never a crash and never an invented grant. (optionToggleRows
-    // already tolerates 42P01; other shapes land here.)
-    return base;
+    // Fail closed (2026-12-21): optionToggleRows already tolerates
+    // a PROVEN 42P01 (pre-migration table = no toggles). Any other
+    // toggle-read failure (DB timeout, connection loss) must NOT
+    // return the un-vetoed base set — a global/user disable could
+    // be hiding behind the error. No permissions at all until the
+    // toggle state is readable again.
+    return { ...base, permissions: [], customRolePermissions: [] };
   }
   if (!rows.length) return base;
   const vetoed = (perm: string) =>
@@ -486,6 +579,7 @@ async function effectivePermissionsInner(
       scopeVendorId: null,
       customRoleId: null,
       customRolePermissions: [],
+      authorityLevel: 'none',
     };
   // R35 (D-68): a suspended (or otherwise non-active) account holds NO
   // permissions — the guard already rejects the request, but the
@@ -501,6 +595,7 @@ async function effectivePermissionsInner(
       scopeVendorId: null,
       customRoleId: null,
       customRolePermissions: [],
+      authorityLevel: 'none',
     };
   if (dbUser.role === 'admin')
     return {
@@ -508,6 +603,7 @@ async function effectivePermissionsInner(
       scopeVendorId: null,
       customRoleId: null,
       customRolePermissions: ['*'],
+      authorityLevel: platformAuthorityLevel(dbUser),
     };
   // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
   // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
@@ -653,6 +749,7 @@ async function effectivePermissionsInner(
         scopeVendorId: null,
         customRoleId: null,
         customRolePermissions: [],
+        authorityLevel: 'none',
       };
     }
     const customRolePermissions = [
@@ -669,6 +766,7 @@ async function effectivePermissionsInner(
       scopeVendorId,
       customRoleId,
       customRolePermissions,
+      authorityLevel: 'delegated',
     };
   }
   return {
@@ -676,6 +774,7 @@ async function effectivePermissionsInner(
     scopeVendorId: null,
     customRoleId,
     customRolePermissions: [],
+    authorityLevel: 'none',
   };
 }
 
@@ -1683,10 +1782,12 @@ export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set(
 );
 
 /** Load toggle rows for the given keys/scopes in ONE indexed query.
- *  A missing table (code deployed before its migration ran) reads
- *  as "no toggles" — the same tolerate-absence rule other
- *  best-effort schema reads use; any other DB error fails closed
- *  by propagating. */
+ *  ONLY a proven 42P01 (missing table — code deployed before its
+ *  migration ran) reads as "no toggles"; any other DB error fails
+ *  closed by propagating to callers that deny on it. The
+ *  shapeless-repo branch below exists only for fake DataSources in
+ *  unit specs — a registered entity always has find(), and an
+ *  unregistered one throws out of getRepository (fail closed). */
 export async function optionToggleRows(
   ds: DataSource | EntityManager,
   optionKeys: string[],
@@ -1704,7 +1805,7 @@ export async function optionToggleRows(
       })),
     });
   } catch (e) {
-    if ((e as { code?: string })?.code === '42P01') return [];
+    if (isProvenMissingTableError(e)) return [];
     throw e;
   }
 }
@@ -1823,7 +1924,12 @@ export async function effectiveTeamPermissionsWithToggles(
       ],
     );
   } catch {
-    return [...base].sort();
+    // Fail closed (2026-12-21): a proven 42P01 already returned []
+    // rows inside optionToggleRows (base set stands). Any other
+    // toggle-read failure must NOT return the un-vetoed base set —
+    // a global/vendor/employee/user disable could be hiding
+    // behind the error. Empty list until toggles are readable.
+    return [];
   }
   const out = new Set<string>();
   for (const perm of TEAM_GRANTABLE_PERMISSIONS) {
@@ -1866,14 +1972,49 @@ export const PERM_GRANT_PLATFORM_OWNER_ONLY =
 export const PERM_GRANT_ACTIVITY_OWNER_ONLY =
   'منح أو تعديل أو سحب صلاحيات الموظفين لصاحب النشاط بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته';
 
-/** منح صلاحيات موظفي المنصة: مالك المنصة (دور admin في قاعدة
- *  البيانات) بس — أي موظف منصة، مهما كانت صلاحياته الممنوحة، 403. */
+/** AUTHORITY POLICY (Hassan batch 2 + Claude, 2026-12-21) — one
+ *  explicit level per operation, replacing the inconsistent
+ *  "any admin = owner" checks. Levels: platform-owner (admin +
+ *  owner email) / admin (admin, other email, '*' wildcard) /
+ *  delegated (explicit granted code, scoped as granted) / none.
+ *   - Grant/edit/revoke platform permissions
+ *     (assertPlatformOwnerOnly): platform-owner ONLY. Sensitive:
+ *     a second admin must not mint or widen authority.
+ *   - Destructive execution (assertDestructiveOwnerOnly),
+ *     expansion centre, backup restore, card-gateway credentials:
+ *     platform-owner ONLY (already so there; now one helper).
+ *   - Self-dealing exemption (assertNotSelfDealing):
+ *     platform-owner ONLY. An admin/delegate deciding his OWN
+ *     money/status is denied like any delegate.
+ *   - Named delegable operations (assertOwnerOrGranted[/ForVendor]
+ *     with a non-empty granted list): platform-owner, admin
+ *     (wildcard covers the named code), or delegated holder of
+ *     that exact code — Ahmed's full-delegation rule (2026-12-10)
+ *     stands: a code he explicitly granted (incl. financial
+ *     codes like refunds.execute) must actually work for its
+ *     holder; the self-dealing guard above is what stops the
+ *     holder deciding his OWN case. With an EMPTY granted list
+ *     the operation has no delegable code, so it is
+ *     platform-owner ONLY — an admin wildcard does not pass.
+ *   - Acting on a user account (assertCanActOnUser):
+ *     platform-owner on anyone; admin only on non-admin users
+ *     (never the owner, never another admin); delegated under
+ *     the existing hierarchy ceiling.
+ *   - Global/user kill-switch (PermissionsGuard veto): exempts
+ *     platform-owner ONLY; an admin's '*' is still vetoed.
+ *  Owner operation is unchanged: Ahmed's seed account is admin +
+ *  owner email, so every surface above still opens for him. */
+
+/** منح صلاحيات موظفي المنصة: مالك المنصة بهويته (admin + بريد
+ *  المالك) بس — أدمن تاني أو موظف مهما كانت صلاحياته 403. */
 export async function assertPlatformOwnerOnly(
   ds: DataSource | EntityManager,
   user: AuthedUser,
 ): Promise<void> {
-  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (db?.role === 'admin') return;
+  const db = user?.id
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
+  if (isPlatformOwnerRow(db)) return;
   throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
 }
 
@@ -1911,11 +2052,7 @@ export async function assertDestructiveOwnerOnly(
   const db = user?.id
     ? await ds.getRepository(User).findOne({ where: { id: user.id } })
     : null;
-  if (
-    db?.role === 'admin' &&
-    (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
-  )
-    return;
+  if (isPlatformOwnerRow(db)) return;
   throw new ForbiddenException(DESTRUCTIVE_OWNER_ONLY);
 }
 
@@ -1937,9 +2074,11 @@ export function assertActivityOwnerOnly(
  *  (self-appointment), his own refund, a report on his own activity,
  *  his own vendor's revenue terms, his own courier status, or his
  *  own password via the admin reset path (which bypasses the
- *  current-password check). The platform owner (DB role 'admin')
- *  is exempt — he is the principal, not a delegate. Delegation to
- *  OTHER people is untouched. */
+ *  current-password check). Only the Platform Owner identity
+ *  (admin + owner email) is exempt — he is the principal, not a
+ *  delegate; a second admin deciding his own case is denied like
+ *  any delegate (2026-12-21). Delegation to OTHER people is
+ *  untouched. */
 export async function assertNotSelfDealing(
   ds: DataSource | EntityManager,
   user: AuthedUser,
@@ -1951,7 +2090,7 @@ export async function assertNotSelfDealing(
   const db = ds?.getRepository
     ? await ds.getRepository(User).findOne({ where: { id: user.id } })
     : null;
-  if (db?.role === 'admin') return;
+  if (isPlatformOwnerRow(db)) return;
   throw new ForbiddenException(
     'ماينفعش تقرّر في فلوسك أو حالتك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني',
   );
@@ -1963,10 +2102,21 @@ export async function assertOwnerOrGranted(
   grantedPermissions: string[] = [],
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (db?.role === 'admin') return;
+  const level = platformAuthorityLevel(db);
+  if (level === 'platform-owner') return;
+  // Admin level: the wildcard covers a NAMED delegable operation
+  // only. No named code = owner-only operation = denied here.
+  if (level === 'admin' && grantedPermissions.length) return;
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
-    if (eff.permissions.includes('*')) return;
+    // '*' is never a delegated grant (custom roles strip it); only
+    // the admin/owner levels above may ride it.
+    if (
+      eff.permissions.includes('*') &&
+      (eff.authorityLevel === 'admin' ||
+        eff.authorityLevel === 'platform-owner')
+    )
+      return;
     // Phase1A.3: a scoped merchant employee's platform-only codes
     // (ads.manage/ads.delete, admin.*, …) are not exercisable —
     // this service re-check must not re-open the guard's denial
@@ -1994,10 +2144,17 @@ export async function assertOwnerOrGrantedForVendor(
   grantedPermissions: string[] = [],
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (db?.role === 'admin') return;
+  const level = platformAuthorityLevel(db);
+  if (level === 'platform-owner') return;
+  if (level === 'admin' && grantedPermissions.length) return;
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
-    if (eff.permissions.includes('*')) return;
+    if (
+      eff.permissions.includes('*') &&
+      (eff.authorityLevel === 'admin' ||
+        eff.authorityLevel === 'platform-owner')
+    )
+      return;
     const granted = grantedPermissions.some((p) => eff.permissions.includes(p));
     if (granted && !eff.scopeVendorId) return;
     // Phase1A.3: platform-only codes never become scoped-vendor
@@ -2017,10 +2174,13 @@ export async function assertOwnerOrGrantedForVendor(
     // for this vendor only — multi-activity isolation is the row.
     // Platform codes are not team-grantable, so they never pass here.
     if (vendorId) {
-      const team = await ds
-        .getRepository(VendorTeamMember)
-        .findOne({ where: { userId: user.id, vendorId } })
-        .catch(() => null);
+      // DB error here denies (findScopeRow) — it must not read as
+      // "no team row" and fall through to a weaker check.
+      const team = await findScopeRow<VendorTeamMember>(
+        ds,
+        VendorTeamMember,
+        { userId: user.id, vendorId },
+      );
       if (team && teamMembershipActive(team)) {
         for (const perm of grantedPermissions) {
           if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) continue;
@@ -2073,11 +2233,17 @@ export async function isManagerOf(
   const actor = await ds
     .getRepository(User)
     .findOne({ where: { id: actorId } });
-  if (!actor || actor.role === 'admin') return false;
+  if (!actor || isPlatformOwnerRow(actor)) return false;
   const target = await ds
     .getRepository(User)
     .findOne({ where: { id: targetUserId } });
-  if (target?.role === 'admin') return true;
+  // Level order platform-owner > admin > delegated/none: the owner
+  // is every non-owner's manager (incl. a second admin); an admin
+  // is a non-admin's manager. Equal admins are not each other's
+  // manager — assertCanActOnUser denies admin-on-admin separately.
+  if (isPlatformOwnerRow(target)) return true;
+  if (target?.role === 'admin') return actor.role !== 'admin';
+  if (actor.role === 'admin') return false;
   // موظف تاجر -> صاحب النشاط مديره.
   const teamRows = (
     await ds.getRepository(VendorTeamMember).find({
@@ -2112,8 +2278,10 @@ export async function isManagerOf(
  *  فوقه. قبل الإصلاح ده كان الموظف الممنوح يقدر يعيد ضبط كلمة
  *  مرور مالك المنصة نفسه ويسجل دخول كمالك، ويعلّق مديره ويغيّر
  *  هاتفه/بريده، ويستولي على حساب موظف بصلاحيات أعلى منه.
- *  القاعدة لغير مالك المنصة (دور admin في قاعدة البيانات):
- *  - الهدف مالك منصة -> 403 دايمًا.
+ *  القاعدة لغير مالك المنصة بهويته (admin + بريد المالك،
+ *  2026-12-21): الأدمن التاني يتصرف في غير الأدمن بس — لا في
+ *  المالك ولا في أدمن زيه.
+ *  - الهدف مالك منصة -> 403 دايمًا لغير المالك.
  *  - الهدف مدير الفاعل (isManagerOf: سلسلة managerId / صاحب
  *    النشاط / المالك) -> 403.
  *  - الهدف عنده صلاحية «مميزة» الفاعل ما عندوش -> 403. المميزة =
@@ -2143,14 +2311,32 @@ export async function assertCanActOnUser(
   targetUserId: string,
 ): Promise<void> {
   if (!actor?.id || !targetUserId || actor.id === targetUserId) return;
+  // Self-action stays allowed here (no escalation); deciding his
+  // OWN money/status is assertNotSelfDealing's job at the call site.
   const actorDb = await ds
     .getRepository(User)
     .findOne({ where: { id: actor.id } });
-  if (actorDb?.role === 'admin') return;
+  const actorLevel = platformAuthorityLevel(actorDb);
+  if (actorLevel === 'platform-owner') return;
   const targetDb = await ds
     .getRepository(User)
     .findOne({ where: { id: targetUserId } });
   if (!targetDb) return; // caller 404s on the missing row itself
+  if (isPlatformOwnerRow(targetDb)) {
+    throw new ForbiddenException(
+      'ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل',
+    );
+  }
+  if (actorLevel === 'admin') {
+    // Admin level acts on ordinary users only — never another
+    // admin (equal authority; only the owner acts on admins).
+    if (targetDb.role === 'admin') {
+      throw new ForbiddenException(
+        'ممنوع تتصرف في حساب أدمن تاني — ده لمالك المنصة بس',
+      );
+    }
+    return;
+  }
   if (targetDb.role === 'admin') {
     throw new ForbiddenException(
       'ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل',
@@ -2222,16 +2408,23 @@ export class PermissionsGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<PermissionsRequest>();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
-    const { permissions, scopeVendorId, customRolePermissions } =
-      await effectivePermissions(this.ds, user);
+    const {
+      permissions,
+      scopeVendorId,
+      customRolePermissions,
+      authorityLevel,
+    } = await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
     req.scopeVendorId = scopeVendorId;
     // Timed option toggles (Ahmed 2026-12-15): a global/user disable
     // vetoes the option for everyone it covers, team grants
     // included — checked BEFORE the permission/team paths so no
-    // lower scope can re-open it. The platform owner ('*') is
-    // exempt: a kill-switch must never lock Ahmed out of his panel.
-    if (!permissions.includes('*')) {
+    // lower scope can re-open it. Only the Platform Owner identity
+    // (admin + owner email) is exempt: a kill-switch must never
+    // lock Ahmed out of his panel, but a second admin's '*' is
+    // still vetoed (2026-12-21). A toggle-read DB failure
+    // propagates out of platformOptionVeto = request denied.
+    if (authorityLevel !== 'platform-owner') {
       const veto = await platformOptionVeto(this.ds, user.id, required);
       if (veto) {
         throw new ForbiddenException(
@@ -2321,32 +2514,42 @@ export class PermissionsGuard implements CanActivate {
       typeof rawBodyVendorId === 'string' && UUID_RE.test(rawBodyVendorId)
         ? rawBodyVendorId
         : null;
-    // Phase4 perm/reports: target precedence is params.vendorId >
-    // the :id ROW's vendor > query.vendorId > body.vendorId. The
-    // query/body values are caller-supplied and must NEVER override
-    // the row the route actually acts on — a scoped employee
-    // approved ANOTHER vendor's refund by appending
-    // ?vendorId=<his scope> to POST /refunds/:id/approve (guard
-    // trusted the query, service never re-checked scope). Query/body
-    // only name the target when no :id row resolves one
-    // (payments/vendor?vendorId=, POST /settlements {vendorId}).
-    vendorId = vendorIdParam;
+    // Phase4 perm/reports: target precedence is the :id ROW's
+    // vendor > params.vendorId > query.vendorId > body.vendorId.
+    // Caller-supplied values must NEVER override the row the route
+    // actually acts on — a scoped employee approved ANOTHER
+    // vendor's refund by appending ?vendorId=<his scope> to
+    // POST /refunds/:id/approve (guard trusted the query, service
+    // never re-checked scope). Query/body only name the target
+    // when NO :id row exists at all (payments/vendor?vendorId=,
+    // POST /settlements {vendorId}).
+    // Fail-closed (Hassan batch 2 + Claude, 2026-12-21): a DB
+    // error during row resolution is NOT "row not found"
+    // (findScopeRow denies; only proven 42P01 reads as absent),
+    // and a row that EXISTS but whose vendor cannot be resolved
+    // denies outright — no caller-supplied fallback, no searching
+    // other entity tables for a friendlier answer. The only
+    // vendor-less rows that still pass are the designed ones
+    // (open order / vendor-less booking / broadcast service
+    // request / own courier task / own customer row, non-strict).
     const id =
       typeof params.id === 'string' && UUID_RE.test(params.id)
         ? params.id
         : null;
-    if (!vendorId && id) {
+    if (id) {
       const find = async (
         e: EntityTarget<ScopeTargetRow>,
         select: FindOptionsSelect<ScopeTargetRow>,
       ): Promise<ScopeTargetRow | null> =>
-        this.ds
-          .getRepository(e)
-          .findOne({ where: { id }, select })
-          .catch(() => null);
+        findScopeRow<ScopeTargetRow>(
+          this.ds,
+          e,
+          { id },
+          select as Record<string, boolean>,
+        );
       const vendor = await find(Vendor, { id: true, ownerId: true });
       if (vendor) {
-        vendorId = vendor.id ?? null;
+        vendorId = vendor.id ?? id;
         selfRow = vendor.ownerId === userId;
       }
       if (!vendorId) {
@@ -2370,13 +2573,12 @@ export class PermissionsGuard implements CanActivate {
           selfRow = booking.userId === userId;
           vendorId = booking.vendorId ?? null;
           if (!vendorId && booking.resourceId) {
-            const res = await this.ds
-              .getRepository(BookableResource)
-              .findOne({
-                where: { id: booking.resourceId },
-                select: { vendorId: true },
-              })
-              .catch(() => null);
+            const res = await findScopeRow<ScopeTargetRow>(
+              this.ds,
+              BookableResource,
+              { id: booking.resourceId },
+              { vendorId: true },
+            );
             vendorId = res?.vendorId ?? null;
           }
           if (!vendorId) {
@@ -2407,6 +2609,13 @@ export class PermissionsGuard implements CanActivate {
           if (row) {
             vendorId = row.vendorId ?? null;
             if (row.userId === userId) selfRow = true;
+            if (!vendorId) {
+              // Row exists, vendor unresolved: deny (own customer
+              // row, non-strict, excepted) — never fall through
+              // to refund/SR/… tables or a caller-supplied vendor.
+              if (!strictNoTarget && selfRow) return;
+              deny();
+            }
             break;
           }
         }
@@ -2419,6 +2628,10 @@ export class PermissionsGuard implements CanActivate {
         if (refund) {
           vendorId = refund.vendorId ?? null;
           selfRow = refund.userId === userId;
+          if (!vendorId) {
+            if (!strictNoTarget && selfRow) return;
+            deny();
+          }
         }
       }
       if (!vendorId) {
@@ -2439,15 +2652,18 @@ export class PermissionsGuard implements CanActivate {
         if (app) {
           selfRow = app.userId === userId;
           const job = app.jobId
-            ? await this.ds
-                .getRepository(Job)
-                .findOne({
-                  where: { id: app.jobId },
-                  select: { vendorId: true },
-                })
-                .catch(() => null)
+            ? await findScopeRow<ScopeTargetRow>(
+                this.ds,
+                Job,
+                { id: app.jobId },
+                { vendorId: true },
+              )
             : null;
           vendorId = job?.vendorId ?? null;
+          if (!vendorId) {
+            if (!strictNoTarget && selfRow) return;
+            deny();
+          }
         }
       }
       if (!vendorId) {
@@ -2457,28 +2673,30 @@ export class PermissionsGuard implements CanActivate {
         });
         if (delivery) {
           if (delivery.courierId) {
-            const cour = await this.ds
-              .getRepository(Courier)
-              .findOne({
-                where: { id: delivery.courierId },
-                select: { userId: true },
-              })
-              .catch(() => null);
+            const cour = await findScopeRow<ScopeTargetRow>(
+              this.ds,
+              Courier,
+              { id: delivery.courierId },
+              { userId: true },
+            );
             if (cour?.userId === userId) {
               if (strictNoTarget) deny();
               return;
             } // his own courier task
           }
           const anchor = delivery.orderId
-            ? await this.ds
-                .getRepository(Order)
-                .findOne({
-                  where: { id: delivery.orderId },
-                  select: { vendorId: true },
-                })
-                .catch(() => null)
+            ? await findScopeRow<ScopeTargetRow>(
+                this.ds,
+                Order,
+                { id: delivery.orderId },
+                { vendorId: true },
+              )
             : null;
           vendorId = anchor?.vendorId ?? null;
+          // Delivery exists but its anchor vendor is unresolved
+          // (vendor-less open order / missing anchor): deny, no
+          // caller-supplied fallback.
+          if (!vendorId) deny();
         }
       }
       if (!vendorId) {
@@ -2512,6 +2730,10 @@ export class PermissionsGuard implements CanActivate {
     // could edit/delete plans, set the commission delegate, or run
     // platform sweeps. The one exception is /settlements, whose
     // service scope-checks create and filters list to the scope.
+    // A :vendorId route param naming a DIFFERENT vendor than the
+    // resolved :id row is a spoof shape — deny, never prefer it.
+    if (vendorId && vendorIdParam && vendorId !== vendorIdParam) deny();
+    if (!vendorId) vendorId = vendorIdParam;
     const callerSuppliedTarget = !vendorId && !!(vendorIdQuery ?? bodyVendorId);
     if (!vendorId) vendorId = vendorIdQuery ?? bodyVendorId;
     if (vendorId === scopeVendorId) {
@@ -2551,15 +2773,18 @@ export class PermissionsGuard implements CanActivate {
     // قدرات مكتسبة لا يحبسها النطاق: نشاطه هو أو عضوية فريق نشطة
     // عند الهدف. صف العميل نفسه لا يكفي لكود صارم (حذف طلبك أنت
     // بـ orders.delete شغل مالك لا موظف مقيّد).
-    const target = await this.ds
-      .getRepository(Vendor)
-      .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } })
-      .catch(() => null);
+    const target = await findScopeRow<ScopeTargetRow>(
+      this.ds,
+      Vendor,
+      { id: vendorId },
+      { id: true, ownerId: true },
+    );
     if (target?.ownerId === userId) return;
-    const team = await this.ds
-      .getRepository(VendorTeamMember)
-      .findOne({ where: { userId, vendorId } })
-      .catch(() => null);
+    const team = await findScopeRow<VendorTeamMember>(
+      this.ds,
+      VendorTeamMember,
+      { userId, vendorId },
+    );
     // Mere team membership at the target vendor is NOT a bypass: the
     // target activity's own team row must grant EVERY required code
     // (explicit grant, unexpired, no deny window, option toggles
@@ -2645,118 +2870,152 @@ export class PermissionsGuard implements CanActivate {
     let vendorId: string | null = null;
     let broadcastRow = false;
     if (id && UUID_RE.test(id)) {
-      const order = await this.ds
-        .getRepository(Order)
-        .findOne({ where: { id }, select: { vendorId: true } });
-      if (order?.vendorId) vendorId = order.vendorId;
-      if (!vendorId) {
-        const booking = await this.ds.getRepository(Booking).findOne({
-          where: { id },
-          select: { vendorId: true, resourceId: true },
-        });
-        if (booking?.vendorId) vendorId = booking.vendorId;
-        else if (booking?.resourceId) {
-          const res = await this.ds.getRepository(BookableResource).findOne({
-            where: { id: booking.resourceId },
-            select: { vendorId: true },
-          });
-          if (res?.vendorId) vendorId = res.vendorId;
+      // Fail-closed (Hassan batch 2 + Claude, 2026-12-21): every
+      // resolution read goes through findScopeRow — a DB error is
+      // NOT "row not found" (only proven 42P01 reads as absent)
+      // and denies the team path outright; a row that EXISTS but
+      // whose vendor cannot be resolved likewise denies, with no
+      // vendorIdParam/?vendorId= fallback and no searching other
+      // entity tables for a friendlier answer. The designed
+      // exception is a broadcast service request (quoting it FOR
+      // a team vendor is the service's call; own-activity codes
+      // still deny on it).
+      const find = async (
+        e: EntityTarget<ScopeTargetRow>,
+        select: FindOptionsSelect<ScopeTargetRow>,
+        rowId: string = id,
+      ): Promise<ScopeTargetRow | null> =>
+        findScopeRow<ScopeTargetRow>(
+          this.ds,
+          e,
+          { id: rowId },
+          select as Record<string, boolean>,
+        );
+      try {
+        const order = await find(Order, { vendorId: true });
+        if (order) {
+          if (!order.vendorId) return false; // vendor-less open order
+          vendorId = order.vendorId;
         }
-      }
-      if (!vendorId) {
-        const resource = await this.ds
-          .getRepository(BookableResource)
-          .findOne({ where: { id }, select: { vendorId: true } });
-        if (resource?.vendorId) vendorId = resource.vendorId;
-      }
-      if (!vendorId) {
-        // فكرة 1: PATCH/DELETE /products/:id — نشاط المنتج هو النطاق.
-        const product = await this.ds
-          .getRepository(Product)
-          .findOne({ where: { id }, select: { vendorId: true } });
-        if (product?.vendorId) vendorId = product.vendorId;
-      }
-      if (!vendorId) {
-        // فكرة 1 (تحقق مالي 2026-12-10): مسارات تسوية الاسترداد
-        // (/refunds/:id/cash-hold|payout-proof) — نشاط طلب الاسترداد
-        // هو النطاق، وصلاحية refunds.cash_proof في صف الفريق تفتحها.
-        const refund = await this.ds
-          .getRepository(RefundRequest)
-          .findOne({ where: { id }, select: { vendorId: true } });
-        if (refund?.vendorId) vendorId = refund.vendorId;
-      }
-      if (!vendorId) {
-        // فريق ٤ جولة ١: POST /deliveries/:id/assign — :id مهمة
-        // توصيل، ونشاطها نشاط طلبها الأساسي (المهمة المجمّعة تخص
-        // كل تجارها والخدمة تعيد فحص عضوية أيٍّ منهم).
-        const delivery = await this.ds
-          .getRepository(Delivery)
-          .findOne({ where: { id }, select: { orderId: true } });
-        if (delivery?.orderId) {
-          const anchor = await this.ds.getRepository(Order).findOne({
-            where: { id: delivery.orderId },
-            select: { vendorId: true },
+        if (!vendorId) {
+          const booking = await find(Booking, {
+            vendorId: true,
+            resourceId: true,
           });
-          if (anchor?.vendorId) vendorId = anchor.vendorId;
-        }
-      }
-      if (!vendorId) {
-        // viewing.manage / jobs.create team grants: the viewing
-        // request's / job's vendor is the scope (previously only a
-        // spoofable ?vendorId= could open these for team members).
-        for (const e of [ViewingRequest, Job]) {
-          const row = await this.ds
-            .getRepository(e)
-            .findOne({ where: { id }, select: { vendorId: true } })
-            .catch(() => null);
-          if (row?.vendorId) {
-            vendorId = row.vendorId;
-            break;
+          if (booking) {
+            vendorId = booking.vendorId ?? null;
+            if (!vendorId && booking.resourceId) {
+              const res = await find(
+                BookableResource,
+                { vendorId: true },
+                booking.resourceId,
+              );
+              vendorId = res?.vendorId ?? null;
+            }
+            if (!vendorId) return false;
           }
         }
-      }
-      if (!vendorId) {
-        const sr = await this.ds
-          .getRepository(ServiceRequest)
-          .findOne({ where: { id }, select: { vendorId: true } })
-          .catch(() => null);
-        if (sr) {
-          if (sr.vendorId) vendorId = sr.vendorId;
-          // Quoting a broadcast request FOR a team vendor is the
-          // service's call — but deleting/acting destructively on a
-          // vendor-less request is nobody's own activity: deny.
-          else if (ownActivity) return false;
-          else broadcastRow = true;
-        }
-      }
-      if (!vendorId) {
-        // Own-activity rows: coupon / review / ad campaign. A
-        // platform-wide coupon (vendorId null), a courier review
-        // (vendorId null) or a vendor-less ad is NOT any activity's
-        // own row — a team grant never reaches it, and the caller
-        // cannot re-scope it with ?vendorId= either.
-        for (const e of [Coupon, Review, AdCampaign]) {
-          const row = await this.ds
-            .getRepository(e)
-            .findOne({ where: { id }, select: { vendorId: true } })
-            .catch(() => null);
-          if (row) {
-            if (!row.vendorId) return false;
-            vendorId = row.vendorId;
-            break;
+        if (!vendorId) {
+          const resource = await find(BookableResource, { vendorId: true });
+          if (resource) {
+            if (!resource.vendorId) return false;
+            vendorId = resource.vendorId;
           }
         }
-      }
-      if (!vendorId) {
-        const vendor = await this.ds
-          .getRepository(Vendor)
-          .findOne({ where: { id }, select: { id: true } });
-        if (vendor) vendorId = vendor.id;
+        if (!vendorId) {
+          // فكرة 1: PATCH/DELETE /products/:id — نشاط المنتج هو النطاق.
+          const product = await find(Product, { vendorId: true });
+          if (product) {
+            if (!product.vendorId) return false;
+            vendorId = product.vendorId;
+          }
+        }
+        if (!vendorId) {
+          // فكرة 1 (تحقق مالي 2026-12-10): مسارات تسوية الاسترداد
+          // (/refunds/:id/cash-hold|payout-proof) — نشاط طلب الاسترداد
+          // هو النطاق، وصلاحية refunds.cash_proof في صف الفريق تفتحها.
+          const refund = await find(RefundRequest, { vendorId: true });
+          if (refund) {
+            if (!refund.vendorId) return false;
+            vendorId = refund.vendorId;
+          }
+        }
+        if (!vendorId) {
+          // فريق ٤ جولة ١: POST /deliveries/:id/assign — :id مهمة
+          // توصيل، ونشاطها نشاط طلبها الأساسي (المهمة المجمّعة تخص
+          // كل تجارها والخدمة تعيد فحص عضوية أيٍّ منهم).
+          const delivery = await find(Delivery, { orderId: true });
+          if (delivery) {
+            const anchor = delivery.orderId
+              ? await find(Order, { vendorId: true }, delivery.orderId)
+              : null;
+            if (!anchor?.vendorId) return false;
+            vendorId = anchor.vendorId;
+          }
+        }
+        if (!vendorId) {
+          // viewing.manage / jobs.create team grants: the viewing
+          // request's / job's vendor is the scope (previously only a
+          // spoofable ?vendorId= could open these for team members).
+          for (const e of [ViewingRequest, Job]) {
+            const row = await find(e, { vendorId: true });
+            if (row) {
+              if (!row.vendorId) return false;
+              vendorId = row.vendorId;
+              break;
+            }
+          }
+        }
+        if (!vendorId) {
+          const sr = await find(ServiceRequest, { vendorId: true });
+          if (sr) {
+            if (sr.vendorId) vendorId = sr.vendorId;
+            // Quoting a broadcast request FOR a team vendor is the
+            // service's call — but deleting/acting destructively on a
+            // vendor-less request is nobody's own activity: deny.
+            else if (ownActivity) return false;
+            else broadcastRow = true;
+          }
+        }
+        if (!vendorId && !broadcastRow) {
+          // Own-activity rows: coupon / review / ad campaign. A
+          // platform-wide coupon (vendorId null), a courier review
+          // (vendorId null) or a vendor-less ad is NOT any activity's
+          // own row — a team grant never reaches it, and the caller
+          // cannot re-scope it with ?vendorId= either.
+          for (const e of [Coupon, Review, AdCampaign]) {
+            const row = await find(e, { vendorId: true });
+            if (row) {
+              if (!row.vendorId) return false;
+              vendorId = row.vendorId;
+              break;
+            }
+          }
+        }
+        if (!vendorId && !broadcastRow) {
+          const vendor = await find(Vendor, { id: true });
+          if (vendor) vendorId = vendor.id ?? id;
+        }
+      } catch (e) {
+        // Scope-resolution DB failure: deny the team path (the
+        // guard then 403s) instead of falling back to a
+        // caller-supplied vendorId.
+        if (e instanceof ForbiddenException) return false;
+        throw e;
       }
       // An :id that resolves to no vendor-owned row never falls
       // back to a caller-supplied vendorId (broadcast SR excepted).
       if (!vendorId && !broadcastRow) return false;
     }
+    // A non-UUID :id ('mine', 'stale', a literal platform segment
+    // captured as :id) likewise never falls back to a
+    // caller-supplied vendorId — fallback exists only for routes
+    // designed for it: no :id at all, where a :vendorId route
+    // param names the target, or a GET list/read route naming it
+    // in ?vendorId= (deliveries/available-couriers,
+    // payments/vendor), or the broadcast-quote exception above.
+    if (id && !UUID_RE.test(id)) return false;
+    if (vendorIdParam && !UUID_RE.test(vendorIdParam)) return false;
     if (!vendorId && ownActivity) {
       // No resolved row: an own-activity code may target ONLY a
       // :vendorId route param, or the vendor a coupon-create body
@@ -2781,7 +3040,15 @@ export class PermissionsGuard implements CanActivate {
         vendorId = req.body.vendorId;
       }
     }
-    if (!vendorId && !ownActivity) vendorId = vendorIdParam ?? vendorIdQuery;
+    if (!vendorId && !ownActivity) {
+      const method = String(req?.method ?? 'GET').toUpperCase();
+      vendorId =
+        vendorIdParam && UUID_RE.test(vendorIdParam)
+          ? vendorIdParam
+          : broadcastRow || method === 'GET'
+            ? vendorIdQuery
+            : null;
+    }
     if (!vendorId) {
       // فريق ٤ جولة ١: GET /deliveries/vendor بلا أي معرّف نشاط —
       // الخدمة نفسها تنطّق الصفوف بأنشطة الموظف (readableVendorIds
