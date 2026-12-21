@@ -34,7 +34,15 @@ import {
 import { AppConfig, AuditLog, User } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  platformOwnerEmail,
+} from '../rbac';
+
+// Owner identity lives in rbac.ts (shared with the destructive-route
+// guard); re-exported here so existing imports keep working.
+export { platformOwnerEmail, DEFAULT_PLATFORM_OWNER_EMAIL } from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { fetchPinnedPublicUrl } from '../ssrf-guard';
 import { isLocalDevEnv } from '../prod-env';
@@ -42,19 +50,6 @@ import { cardGatewayMasterKey } from '../card-gateway/card-gateway-credentials';
 
 export const EXPANSION_CENTER_KEY = 'expansion_center_v1';
 export const EXPANSION_CENTER_FETCH = Symbol('EXPANSION_CENTER_FETCH');
-// Platform Owner identity (Hassan condition 2026-12-18): the servers
-// control centre is Ahmed alone, not any admin. The seed owner account
-// is role=admin with this email; PLATFORM_OWNER_EMAIL may override it
-// server-side (e.g. if the owner account email ever changes) — unset
-// or blank falls back to the seed identity, and a non-matching value
-// fails closed (nobody passes) rather than opening the centre.
-export const DEFAULT_PLATFORM_OWNER_EMAIL = 'ahmed99220022@gmail.com';
-export function platformOwnerEmail(): string {
-  return (
-    (process.env.PLATFORM_OWNER_EMAIL ?? '').trim().toLowerCase() ||
-    DEFAULT_PLATFORM_OWNER_EMAIL
-  );
-}
 const AAD = Buffer.from('diarb-negm:expansion-center:v1', 'utf8');
 
 export interface ExpansionField {

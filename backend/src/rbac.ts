@@ -1877,6 +1877,48 @@ export async function assertPlatformOwnerOnly(
   throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
 }
 
+// Platform Owner identity (Hassan condition 2026-12-18): Ahmed alone,
+// not any admin. The seed owner account is role=admin with this email;
+// PLATFORM_OWNER_EMAIL may override it server-side — unset or blank
+// falls back to the seed identity, and a non-matching value fails
+// closed (nobody passes) rather than opening owner-only surfaces.
+export const DEFAULT_PLATFORM_OWNER_EMAIL = 'ahmed99220022@gmail.com';
+export function platformOwnerEmail(): string {
+  return (
+    (process.env.PLATFORM_OWNER_EMAIL ?? '').trim().toLowerCase() ||
+    DEFAULT_PLATFORM_OWNER_EMAIL
+  );
+}
+
+export const DESTRUCTIVE_OWNER_ONLY =
+  'الإجراء المدمر ده لمالك المنصة بس — الصلاحية الممنوحة تحضير ومعاينة بس، مش تنفيذ';
+
+/** P0 (Hassan, 2026-12-21) — legacy destructive EXECUTION is the
+ *  Platform Owner alone: DB role admin AND the owner email, re-read
+ *  from the DB on every call. A granted permission (admin.reset /
+ *  admin.storage / admin.users), the wildcard '*', another admin
+ *  account, or a JWT claim never executes a destructive legacy
+ *  route; grants stay valid for preparation/preview and for every
+ *  non-destructive area. This does NOT enable any destructive
+ *  action through the Action Registry — the three legacy routes
+ *  stay inventoried enabled:false pending migration; it only closes
+ *  the grantable-execution hole in the handlers that remain mounted.
+ *  Fail-closed: a missing DB row refuses. */
+export async function assertDestructiveOwnerOnly(
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+): Promise<void> {
+  const db = user?.id
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
+  if (
+    db?.role === 'admin' &&
+    (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
+  )
+    return;
+  throw new ForbiddenException(DESTRUCTIVE_OWNER_ONLY);
+}
+
 /** منح صلاحيات موظفي نشاط (تاجر أو شركة توصيل): صاحب النشاط نفسه
  *  بس — موظف النشاط/الشركة وموظف المنصة ومالك المنصة بره نطاقه،
  *  أي حد غير صاحب النشاط 403. */

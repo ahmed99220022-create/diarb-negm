@@ -951,11 +951,13 @@ describe('admin route classification gate', () => {
     expect(byKey.get('POST /admin/reset')?.justification).toContain(
       'not fingerprint-bound',
     );
+    // P0 (2026-12-21): execution owner-only in the backend, storage
+    // step-up + fail-closed pre-audit; phrase/bound preview still gap.
     expect(byKey.get('DELETE /admin/storage/*path')?.justification).toContain(
-      'no step-up, typed phrase, bound preview or fail-closed pre-audit',
+      'fail-closed pre-audit before deletion',
     );
     expect(byKey.get('DELETE /admin/users/:id')?.justification).toContain(
-      'grantable rather than true owner-only',
+      'true owner-only in the backend',
     );
     for (const key of [
       'POST /admin/reset',

@@ -9,12 +9,14 @@
 // خدمة وهمية كاملة (لا قاعدة بيانات، لا شبكة).
 import { HttpException, Logger, UnauthorizedException } from '@nestjs/common';
 import { ResetService } from './reset.module';
+import { DEFAULT_PLATFORM_OWNER_EMAIL } from '../rbac';
 
 const ADMIN_ROW = {
   id: 'u-admin',
   role: 'admin',
   phone: '01000000000',
-  email: null,
+  // P0: reset execution is the Platform Owner alone (admin + owner email)
+  email: DEFAULT_PLATFORM_OWNER_EMAIL,
   fullName: 'المالك',
 };
 // صفوف محذوفة في الخطة (ليست مستثناة): مستخدم + طلب + حجز +

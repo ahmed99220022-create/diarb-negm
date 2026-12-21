@@ -75,7 +75,7 @@ import {
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { assertOwnerOrGranted } from '../rbac';
+import { assertOwnerOrGranted, assertDestructiveOwnerOnly } from '../rbac';
 import {
   isSparedUserRow,
   RESET_SPARE,
@@ -1308,7 +1308,10 @@ export class ResetService {
       requestId: string;
     },
   ) {
-    await this.assertOwner(admin, 'admin.reset');
+    // P0: destructive execution is the Platform Owner alone, checked
+    // BEFORE validation/replay — a granted admin.reset (or '*') can
+    // preview (prepare) but never execute or replay a reset.
+    await assertDestructiveOwnerOnly(this.ds, admin);
     const mode = dto.mode;
     if (mode !== 'demo' && mode !== 'factory')
       throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
@@ -1800,11 +1803,25 @@ export class ResetService {
 
   // ---------- حذف كائن تخزين واحد (D19) ----------
   async deleteStorageObject(path: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.storage');
+    // P0: owner-only execution (granted admin.storage/'*' refused),
+    // fresh step-up proof, and a fail-closed pre-audit BEFORE the
+    // delete — if the started row cannot be written, nothing is
+    // removed. Still legacy: no typed phrase / bound preview yet,
+    // and not enabled through the Action Registry.
+    await assertDestructiveOwnerOnly(this.ds, admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
+    await this.audit(
+      admin,
+      'admin.storage_delete_started',
+      'storage_object',
+      null,
+      clean,
+      { path: clean },
+    );
     await this.uploads.removeObject(clean);
     await this.audit(
       admin,

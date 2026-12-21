@@ -167,6 +167,7 @@ import {
   effectivePermissions,
   assertOwnerOrGranted,
   assertPlatformOwnerOnly,
+  assertDestructiveOwnerOnly,
   isManagerOf,
   assertCanActOnUser,
   isAdminOnlyPermission,
@@ -2288,7 +2289,9 @@ export class AdminService {
    *  S11-D-14 — the column is nullable since R35, so no creator id
    *  dangles at a deleted user). */
   async deleteUser(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+    // P0: destructive execution is the Platform Owner alone — a
+    // granted admin.users (or '*') prepares, never executes.
+    await assertDestructiveOwnerOnly(this.ds, admin);
     // Tier-1 step-up (Phase2 track B): fresh password proof required.
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
 
