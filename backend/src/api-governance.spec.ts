@@ -56,8 +56,11 @@ interface Route {
 
 // Adv3 merge: +2 reviewed routes (POST /admin/backups/restore-cancel,
 // POST orders/:id/courier-cash-settled) — 568 -> 570 routes.
+// Services-extra: +2 reviewed routes (DELETE/PATCH
+// /service-requests/:id/quotes/:quoteId withdraw/edit quote, both
+// service_requests.manage) — 570 -> 572 routes.
 const SURFACE_SHA256 =
-  '31e1bc40ba00c177611d8bf97818883bb4624a49654d001b1e495f1b06312938';
+  'b4856818a199f91fb24c61739086205489c641eae7736f2c8209eca243bdb303';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes

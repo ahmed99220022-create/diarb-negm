@@ -745,6 +745,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
       area: 'ديرب نجم',
       date: datePlus(7),
       timeHour: 10,
+      description: 'تسريب حوض',
       vendorId: v.id,
     });
     expect([200, 201]).toContain(sr.status);
@@ -755,6 +756,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
         area: 'ديرب نجم',
         date: datePlus(8),
         timeHour: 10,
+        description: 'تسريب حوض',
         vendorId: v.id,
       }),
     );

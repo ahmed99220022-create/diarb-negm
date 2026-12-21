@@ -1754,6 +1754,11 @@ export class CreateServiceBookingDto {
    *  confirmed with this booking. The quote's product must match
    *  productId. */
   @IsOptional() @IsString() @MaxLength(128) quoteId?: string;
+  /** Services-extra P1-8: choosing a CATALOG offer on a service
+   *  request — the request is claimed confirmed+pinned in the same
+   *  transaction as the booking (was: booking, then a separate
+   *  PATCH whose error was swallowed; two chooses = two bookings). */
+  @IsOptional() @IsString() @MaxLength(128) serviceRequestId?: string;
   /** Sections audit (offline): same contract as CreateBookingDto. */
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
@@ -22295,6 +22300,33 @@ export class CommerceService {
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('المنتج غير موجود عند النشاط ده');
     }
+    // P0-1: a physical good is never bookable as a "service hour" —
+    // that bypassed stock, cart, delivery and commission. Only a
+    // real, available kind='service' product books here.
+    if (product.kind !== 'service') {
+      throw new BadRequestException(
+        'المنتج ده منتج مادي للشراء بس — الحجز للخدمات القابلة للحجز بس',
+      );
+    }
+    if (!product.isAvailable) {
+      throw new BadRequestException('الخدمة دي غير متاحة حاليًا عند النشاط');
+    }
+    // P1-9: no booking your own activity (owner or scoped employee)
+    // — fake sales/ratings + self payment loop. Admin exempt like
+    // createOrder/createBooking.
+    if (user.role !== 'admin' && vendor.ownerId === user.id) {
+      throw new ForbiddenException(
+        'ده نشاطك — ماينفعش تحجز من نشاطك بنفس حسابك. احجز من أي نشاط تاني، أو افتح إدارة نشاطك.',
+      );
+    }
+    if (user.role !== 'admin') {
+      const effSelf = await effectivePermissions(this.ds, user);
+      if (effSelf.scopeVendorId && effSelf.scopeVendorId === vendor.id) {
+        throw new ForbiddenException(
+          'ده نشاطك — ماينفعش تحجز من نشاطك بنفس حسابك.',
+        );
+      }
+    }
     // R35 (D-46): choosing a vendor quote — validate the quote and
     // price the booking at the QUOTED price, not the catalog price.
     // The request must still be quotable and belong to the chooser.
@@ -22333,6 +22365,72 @@ export class CommerceService {
         );
       }
       quotedPrice = Number(quote.price);
+      // P2-2: the booking must be for the request's own date+hour —
+      // a quote for Tuesday 10:00 cannot be chosen as a booking on
+      // another day entirely.
+      if (
+        dto.date !== String(quoteRequest.date).slice(0, 10) ||
+        Number(
+          (SERVICE_TIME_SLOTS[dto.timeSlot] ?? dto.timeSlot).slice(0, 2),
+        ) !== quoteRequest.timeHour
+      ) {
+        throw new BadRequestException(
+          'حجز عرض السعر لازم يكون في نفس تاريخ وساعة طلب الخدمة',
+        );
+      }
+    }
+    // P1-8: catalog-offer choice carries the request id; validate it
+    // here and claim it atomically with the booking below.
+    let catalogRequest: ServiceRequest | null = null;
+    if (dto.serviceRequestId && !quote) {
+      if (!UUID_RE.test(dto.serviceRequestId))
+        throw new NotFoundException('طلب الخدمة غير موجود');
+      catalogRequest = await this.svcRequests.findOne({
+        where: { id: dto.serviceRequestId },
+      });
+      if (!catalogRequest) throw new NotFoundException('طلب الخدمة غير موجود');
+      if (catalogRequest.userId !== user.id) {
+        throw new ForbiddenException('اختيار العرض لصاحب الطلب بس');
+      }
+      if (
+        !['open', 'accepted', 'assigned'].includes(catalogRequest.status) ||
+        (catalogRequest.vendorId && catalogRequest.vendorId !== vendor.id)
+      ) {
+        throw new BadRequestException(
+          'طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى',
+        );
+      }
+      const reqCats = await this.categories.find({
+        where: (catalogRequest.type === 'نقل أثاث'
+          ? ['home-services', 'transport']
+          : ['توصيل طلبات', 'نقل بضائع'].includes(catalogRequest.type)
+            ? ['transport']
+            : ['home-services']
+        ).map((slug) => ({ slug })),
+      });
+      const hay = `${product.nameAr} ${product.description ?? ''}`;
+      const namesType =
+        catalogRequest.type === 'كهرباء'
+          ? hay.split('كهرباء سيارات').join(' ').includes('كهرباء')
+          : hay.includes(catalogRequest.type);
+      if (
+        !reqCats.some((c) => c.id === vendor.categoryId && c.isActive) ||
+        !namesType
+      ) {
+        throw new BadRequestException(
+          'العرض ده مش من نوع الخدمة المطلوب في الطلب',
+        );
+      }
+      if (
+        dto.date !== String(catalogRequest.date).slice(0, 10) ||
+        Number(
+          (SERVICE_TIME_SLOTS[dto.timeSlot] ?? dto.timeSlot).slice(0, 2),
+        ) !== catalogRequest.timeHour
+      ) {
+        throw new BadRequestException(
+          'حجز العرض لازم يكون في نفس تاريخ وساعة طلب الخدمة',
+        );
+      }
     }
     await assertCreationMethod(this.config, dto.paymentMethod);
     // Owner options: pay_* pauses cover new service bookings too.
@@ -22540,7 +22638,7 @@ export class CommerceService {
       // transaction — its claim must commit atomically with the
       // booking (see below), never as a plain save afterwards.
       created =
-        isLesson || svcIdemKey || quote
+        isLesson || svcIdemKey || quote || catalogRequest
           ? await this.ds.transaction(async (tx) => {
               // Serialise concurrent lesson bookings for this vendor+date.
               // Concurrency audit 2026-12-15: lock/read the neighbouring
@@ -22637,7 +22735,7 @@ export class CommerceService {
                       vendorId: IsNull(),
                     },
                   ],
-                  { status: 'confirmed' },
+                  { status: 'confirmed', vendorId: quote.vendorId },
                 );
                 if (!rClaim.affected) {
                   throw new ConflictException(
@@ -22654,6 +22752,42 @@ export class CommerceService {
                   { status: 'withdrawn' },
                 );
               }
+              // P1-8: catalog-offer choice claims the request in the
+              // same transaction — a second concurrent choose loses
+              // here and its booking rolls back (no double booking).
+              if (catalogRequest) {
+                const cClaim = await tx.update(
+                  ServiceRequest,
+                  [
+                    {
+                      id: catalogRequest.id,
+                      status: 'open' as const,
+                      vendorId: IsNull(),
+                    },
+                    {
+                      id: catalogRequest.id,
+                      status: In(['open', 'accepted', 'assigned']),
+                      vendorId: vendor.id,
+                    },
+                    {
+                      id: catalogRequest.id,
+                      status: In(['accepted', 'assigned']),
+                      vendorId: IsNull(),
+                    },
+                  ],
+                  { status: 'confirmed', vendorId: vendor.id },
+                );
+                if (!cClaim.affected) {
+                  throw new ConflictException(
+                    'طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى',
+                  );
+                }
+                await tx.update(
+                  ServiceRequestQuote,
+                  { requestId: catalogRequest.id, status: 'open' },
+                  { status: 'withdrawn' },
+                );
+              }
               const b = tx.create(
                 Booking,
                 isLesson ? { ...row, resourceType: 'lesson' } : row,
@@ -22663,6 +22797,13 @@ export class CommerceService {
                 await tx.update(
                   ServiceRequest,
                   { id: quoteRequest.id },
+                  { bookingId: b.id },
+                );
+              }
+              if (catalogRequest) {
+                await tx.update(
+                  ServiceRequest,
+                  { id: catalogRequest.id },
                   { bookingId: b.id },
                 );
               }
@@ -24758,6 +24899,61 @@ export class CommerceService {
     return this.presentBookingLoaded(b);
   }
 
+  /** P1-7: keep a linked service request in sync when its booking
+   *  dies — reopen it (booking unlinked, chosen quote withdrawn) if
+   *  the appointment is still ahead so the customer can choose an
+   *  alternative, else cancel it. Runs inside the caller's tx when
+   *  given one. Returns the request id touched, if any. */
+  private async syncServiceRequestOnBookingCancel(
+    bookingId: string,
+    tx?: {
+      findOne: (
+        e: typeof ServiceRequest,
+        q: Record<string, unknown>,
+      ) => Promise<ServiceRequest | null>;
+      update: (
+        e: typeof ServiceRequest | typeof ServiceRequestQuote,
+        where: Record<string, unknown>,
+        patch: Record<string, unknown>,
+      ) => Promise<{ affected?: number }>;
+    },
+  ): Promise<string | null> {
+    const findOne = tx
+      ? (q: Record<string, unknown>) => tx.findOne(ServiceRequest, q)
+      : (q: Record<string, unknown>) => this.svcRequests.findOne(q);
+    const req = await findOne({ where: { bookingId } });
+    if (!req || req.status !== 'confirmed') return null;
+    const today = cairoTodayStr();
+    const d = String(req.date).slice(0, 10);
+    const stillAhead =
+      d > today || (d === today && req.timeHour > cairoNowMinutes() / 60);
+    const patch = stillAhead
+      ? { status: 'open' as const, bookingId: null }
+      : { status: 'cancelled' as const };
+    if (tx) {
+      await tx.update(
+        ServiceRequest,
+        { id: req.id, status: 'confirmed', bookingId },
+        patch,
+      );
+      await tx.update(
+        ServiceRequestQuote,
+        { requestId: req.id, status: 'chosen' },
+        { status: 'withdrawn' },
+      );
+    } else {
+      await this.svcRequests.update(
+        { id: req.id, status: 'confirmed', bookingId },
+        patch,
+      );
+      await this.svcQuotes.update(
+        { requestId: req.id, status: 'chosen' },
+        { status: 'withdrawn' },
+      );
+    }
+    return req.id;
+  }
+
   async cancelBooking(bookingId: string, user: AuthedUser, reason?: string) {
     return runReceiptSerialized([`booking:${bookingId}`], (contended) =>
       this.cancelBookingLocked(contended, bookingId, user, reason),
@@ -24872,6 +25068,9 @@ export class CommerceService {
         refundRequest = res.request;
         refundCreated = res.created;
       }
+      // P1-7: linked service request follows the booking in the
+      // same transaction (reopen for an alternative / cancel).
+      await this.syncServiceRequestOnBookingCancel(b.id, tx);
     });
     if (refundCreated && refundRequest && vendorId) {
       await this.notifyRefundCreated(refundRequest, {
@@ -25073,6 +25272,11 @@ export class CommerceService {
       );
     }
     b.status = 'completed';
+    // P1-7: a linked confirmed service request closes as done with
+    // its booking.
+    await this.svcRequests
+      .update({ bookingId: b.id, status: 'confirmed' }, { status: 'done' })
+      .catch(() => undefined);
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -25532,6 +25736,12 @@ export class CommerceService {
       [cutoff],
     );
     const claimed = claimedRows ?? [];
+    // P1-7: linked service requests follow their expired bookings.
+    for (const row of claimed) {
+      await this.syncServiceRequestOnBookingCancel(row.id).catch(
+        () => undefined,
+      );
+    }
     let errors = 0;
     for (const row of claimed) {
       // Gap-ops B (2026-12-17): per-row isolation — one row's audit/

@@ -136,6 +136,9 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Services-extra P2-3: service request/quote idempotency columns +
+  # partial unique indexes (no new table; RLS sweep below covers both).
+  services-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

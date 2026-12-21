@@ -6232,6 +6232,18 @@ export class CatalogService {
       if (!actor || actor.role !== 'admin')
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
+    // Services-extra P2-2: open quotes on this product are withdrawn
+    // with it — an orphan open quote blocked the vendor from ever
+    // quoting that request again.
+    try {
+      await this.ds.query(
+        `UPDATE service_request_quotes SET status = 'withdrawn'
+          WHERE "productId" = $1 AND status = 'open'`,
+        [p.id],
+      );
+    } catch {
+      /* best effort — submitQuote also self-heals orphan quotes */
+    }
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
     // (best-effort: فشل التخزين لا يمنع حذف الصف).

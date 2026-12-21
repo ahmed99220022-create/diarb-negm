@@ -532,6 +532,7 @@ describe('F32 — notifications matrix', () => {
       area: 'ديرب نجم',
       date,
       timeHour: 10,
+      description: 'تسريب حوض',
       vendorId: vendor.id,
     });
     expect([200, 201]).toContain(sr.status);
@@ -568,6 +569,7 @@ describe('F32 — notifications matrix', () => {
       area: 'ديرب نجم',
       date,
       timeHour: 11,
+      description: 'عطل كهرباء',
       vendorId: vendor.id,
     });
     expect([200, 201]).toContain(sr2.status);
