@@ -336,6 +336,9 @@ export interface BookingMoneyInput {
    *  confirmCashBooking) — مصدر التقسيمة الأول. */
   paidOnlineAmount?: number | null;
   paidCashAmount?: number | null;
+  /** Wallet-extra P2-4: refund-wallet portion of paidAmount —
+   *  vendor-held money, counted with online (never cash). */
+  walletCreditApplied?: number | null;
   /** طريقة تحصيل الباقي الفعلية بعد دفعه (للمدفوع الكامل). */
   balancePaidMethod?: string | null;
   /** العربون الفعلي للحجز (لقطة التاجر أو عربون مورد القاعة) —
@@ -394,8 +397,12 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   const cod = isCodPaymentMethod(b.paymentMethod);
   let paidOnline: number;
   let paidCash: number;
-  if (trackedOnline + trackedCash > 0) {
-    paidOnline = Math.min(Math.max(0, trackedOnline), paid);
+  const walletPaid = Math.min(
+    paid,
+    Math.max(0, round2(b.walletCreditApplied ?? 0)),
+  );
+  if (trackedOnline + trackedCash + walletPaid > 0) {
+    paidOnline = Math.min(paid, Math.max(0, trackedOnline) + walletPaid);
     paidCash = round2(paid - paidOnline);
   } else if (cod) {
     paidOnline = 0;
@@ -600,6 +607,7 @@ export function bookingPaymentParts(b: {
   paidAmount?: number | null;
   paidOnlineAmount?: number | null;
   paidCashAmount?: number | null;
+  walletCreditApplied?: number | null;
   paidAt?: Date | null;
   balancePaidAt?: Date | null;
 }): BookingPaymentPart[] {
@@ -607,7 +615,8 @@ export function bookingPaymentParts(b: {
   if (totalPaid <= 0) return [];
   const online = Math.min(
     totalPaid,
-    Math.max(0, round2(b.paidOnlineAmount ?? 0)),
+    Math.max(0, round2(b.paidOnlineAmount ?? 0)) +
+      Math.max(0, round2(b.walletCreditApplied ?? 0)),
   );
   const cash = round2(b.paidCashAmount ?? 0);
   if (online + cash <= 0) {

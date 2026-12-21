@@ -461,6 +461,7 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
       mockDs(),
     );
     const rows = await svc.listAll({ id: 'u-staff' } as AuthedUser);

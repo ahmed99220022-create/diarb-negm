@@ -470,6 +470,11 @@ function coupons(actor: Actor, couponVendor: string | null) {
     vendors as never,
     users as never,
     auditRepo() as never,
+    {
+      findOne: () => Promise.resolve(null),
+      save: (x: unknown) => Promise.resolve(x),
+      create: (x: unknown) => x,
+    } as never,
     mockDs(actor) as never,
   );
 }

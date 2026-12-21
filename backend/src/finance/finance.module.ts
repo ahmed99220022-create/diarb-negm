@@ -1307,6 +1307,7 @@ export class FinanceService {
           bookingPaymentParts({
             paidAmount: Number(b.paidAmount ?? 0),
             paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+            walletCreditApplied: Number(b.walletCreditApplied ?? 0),
             paidCashAmount: Number(b.paidCashAmount ?? 0),
             paidAt: b.paidAt ?? null,
             balancePaidAt: b.balancePaidAt ?? null,
@@ -2285,6 +2286,7 @@ export class FinanceService {
           paymentMethod: b.paymentMethod ?? null,
           balanceMethod: b.balanceMethod ?? null,
           paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+          walletCreditApplied: Number(b.walletCreditApplied ?? 0),
           paidCashAmount: Number(b.paidCashAmount ?? 0),
           balancePaidMethod: b.balancePaidMethod ?? null,
           // اللقطة أولًا — تعديل عربون المورد بعد الحجز لا
@@ -6873,6 +6875,7 @@ export class FinanceService {
                   bookingPaymentParts({
                     paidAmount: Number(b.paidAmount ?? 0),
                     paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+                    walletCreditApplied: Number(b.walletCreditApplied ?? 0),
                     paidCashAmount: Number(b.paidCashAmount ?? 0),
                     paidAt: b.paidAt ?? null,
                     balancePaidAt: b.balancePaidAt ?? null,
@@ -7425,6 +7428,7 @@ export class FinanceService {
         'w.vendorId',
         'w.refundRequestId',
         'w.orderId',
+        'w.bookingId',
         'w.kind',
         'w.amount',
         'w.balanceAfter',
@@ -7441,7 +7445,15 @@ export class FinanceService {
     } else if (scope.kind === 'customer') {
       qb.where('w.userId = :uid', { uid: user.id });
     }
-    const rows = await qb.getMany();
+    // Wallet-extra P2-6: scan in bounded 1000-row batches (the
+    // integrity audit must see the whole scoped ledger, but never
+    // as one unbounded query/result).
+    const rows: WalletLedgerEntry[] = [];
+    for (let skip = 0; ; skip += 1000) {
+      const batch = await qb.clone().take(1000).skip(skip).getMany();
+      rows.push(...batch);
+      if (batch.length < 1000) break;
+    }
     return { scope: scope.kind, ...reconcileWalletLedger(rows) };
   }
 
@@ -7451,47 +7463,96 @@ export class FinanceService {
    *  vendor his activities, customer his own, courier 403,
    *  scoped employee confined to his activity). Names only — no
    *  phone/payment details. Totals reconcile with the ledger. */
-  async walletAccounts(user: AuthedUser) {
+  async walletAccounts(
+    user: AuthedUser,
+    page?: { limit?: number; offset?: number },
+  ) {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'courier') {
       throw new ForbiddenException('حسابات المحفظة مش متاحة لحساب المندوب');
     }
     const eff = await effectivePermissions(this.ds, user);
-    const repo = this.ds.getRepository(WalletLedgerEntry);
-    const qb = repo
-      .createQueryBuilder('w')
-      .select([
-        'w.id',
-        'w.userId',
-        'w.vendorId',
-        'w.vendorName',
-        'w.refundRequestId',
-        'w.orderId',
-        'w.kind',
-        'w.amount',
-        'w.balanceAfter',
-        'w.createdAt',
-      ])
-      .orderBy('w.createdAt', 'ASC')
-      .addOrderBy('w.id', 'ASC');
+    // Wallet-extra P2-6: SQL aggregation per (customer, vendor) +
+    // a bounded accounts page; totals still cover the full scope.
+    const limit = Math.min(
+      1000,
+      Math.max(1, Math.floor(Number(page?.limit ?? 500)) || 500),
+    );
+    const offset = Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0);
+    let where = 'TRUE';
+    const params: unknown[] = [];
     if (eff.scopeVendorId) {
-      qb.where('w.vendorId = :vid', { vid: eff.scopeVendorId });
+      params.push(eff.scopeVendorId);
+      where = `"vendorId" = $1`;
     } else if (scope.kind === 'vendor') {
       if (!scope.vendorIds?.length) {
         return {
           scope: scope.kind,
           accounts: [],
           totals: walletAccountsOverview([]).totals,
+          accountsTotal: 0,
+          limit,
+          offset,
+          hasMore: false,
         };
       }
-      qb.where('w.vendorId IN (:...vids)', { vids: scope.vendorIds });
+      params.push(scope.vendorIds);
+      where = `"vendorId" = ANY($1)`;
     } else if (scope.kind === 'customer') {
-      qb.where('w.userId = :uid', { uid: user.id });
+      params.push(user.id);
+      where = `"userId" = $1`;
     }
-    const rows = await qb.getMany();
-    const overview = walletAccountsOverview(rows);
-    const userIds = [...new Set(overview.accounts.map((a) => a.userId))];
-    const vendorIds = [...new Set(overview.accounts.map((a) => a.vendorId))];
+    const agg = `
+      SELECT "userId", "vendorId", SUM(amount) AS balance,
+             SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS credits,
+             SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS debits,
+             count(*)::int AS entries, MAX("createdAt") AS "lastEntryAt",
+             (ARRAY_AGG("vendorName" ORDER BY "createdAt" DESC)
+                FILTER (WHERE "vendorName" IS NOT NULL))[1] AS "vendorName"
+        FROM wallet_ledger WHERE ${where}
+       GROUP BY "userId", "vendorId"`;
+    const totalsRows = await this.ds.query<
+      Array<Record<string, string | number>>
+    >(
+      `SELECT count(*)::int AS accounts,
+              COALESCE(SUM(entries),0)::int AS entries,
+              COALESCE(SUM(credits),0) AS "totalCredit",
+              COALESCE(SUM(debits),0) AS "totalDebit",
+              COALESCE(SUM(balance),0) AS "totalBalance",
+              count(*) FILTER (WHERE balance < 0)::int AS "negativeAccounts"
+         FROM (${agg}) t`,
+      params,
+    );
+    const t = totalsRows?.[0] ?? {};
+    const totals = {
+      accounts: Number(t.accounts ?? 0),
+      entries: Number(t.entries ?? 0),
+      totalCredit: round2(Number(t.totalCredit ?? 0)),
+      totalDebit: round2(Number(t.totalDebit ?? 0)),
+      totalBalance: round2(Number(t.totalBalance ?? 0)),
+      negativeAccounts: Number(t.negativeAccounts ?? 0),
+    };
+    const rows = await this.ds.query<Array<Record<string, unknown>>>(
+      `${agg} ORDER BY balance DESC, "userId", "vendorId"
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset],
+    );
+    const accounts = rows.map((r) => ({
+      userId: String(r.userId),
+      vendorId: String(r.vendorId),
+      balance: round2(Number(r.balance ?? 0)),
+      credits: round2(Number(r.credits ?? 0)),
+      debits: round2(Number(r.debits ?? 0)),
+      entries: Number(r.entries ?? 0),
+      lastEntryAt:
+        r.lastEntryAt instanceof Date
+          ? r.lastEntryAt.toISOString()
+          : ((r.lastEntryAt as string | null) ?? null),
+      negative: Number(r.balance ?? 0) < 0,
+      vendorNameSnapshot: (r.vendorName as string | null) ?? null,
+    }));
+    const userIds = [...new Set(accounts.map((a) => a.userId))];
+    const vendorIds = [...new Set(accounts.map((a) => a.vendorId))];
     const [users, vendors] = await Promise.all([
       userIds.length
         ? this.users.find({ where: userIds.map((id) => ({ id })) })
@@ -7506,18 +7567,17 @@ export class FinanceService {
     const vendorName = new Map<string, string>(
       vendors.map((v: Vendor): [string, string] => [v.id, v.nameAr]),
     );
-    const snapshot = new Map<string, string>();
-    for (const r of rows) {
-      if (r.vendorName) snapshot.set(r.vendorId, r.vendorName);
-    }
     return {
       scope: scope.kind,
-      totals: overview.totals,
-      accounts: overview.accounts.map((a) => ({
+      totals,
+      accountsTotal: totals.accounts,
+      limit,
+      offset,
+      hasMore: offset + accounts.length < totals.accounts,
+      accounts: accounts.map(({ vendorNameSnapshot, ...a }) => ({
         ...a,
         customerName: userName.get(a.userId) ?? null,
-        vendorName:
-          vendorName.get(a.vendorId) ?? snapshot.get(a.vendorId) ?? null,
+        vendorName: vendorName.get(a.vendorId) ?? vendorNameSnapshot ?? null,
       })),
     };
   }
@@ -7843,8 +7903,15 @@ export class FinanceController {
 
   @UseGuards(JwtAuthGuard)
   @Get('wallet-accounts')
-  walletAccounts(@CurrentUser() u: AuthedUser) {
-    return this.svc.walletAccounts(u);
+  walletAccounts(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.walletAccounts(u, {
+      limit: limit === undefined ? undefined : Number(limit),
+      offset: offset === undefined ? undefined : Number(offset),
+    });
   }
 
   @UseGuards(JwtAuthGuard)

@@ -4962,6 +4962,28 @@ export class CatalogService {
       count(Settlement, { vendorId: v.id, status: 'review' }),
       count(RefundRequest, { vendorId: v.id }),
     ]);
+    // Wallet-extra P2-3: fingerprint also covers vendor coupons and
+    // other customers' approved/disputed refunds + wallet balances,
+    // so the preview the owner approved cannot go stale on money.
+    const [couponRows, walletRows] = await Promise.all([
+      this.ds
+        .query<Array<{ n: number }>>(
+          'SELECT count(*)::int AS n FROM coupons WHERE "vendorId" = $1',
+          [v.id],
+        )
+        .catch(() => [{ n: 0 }]),
+      this.ds
+        .query<Array<{ n: number }>>(
+          `SELECT count(*)::int AS n FROM (
+           SELECT "userId" FROM wallet_ledger
+            WHERE "vendorId" = $1 AND "userId" <> $2
+            GROUP BY "userId" HAVING ABS(SUM(amount)) > 0.004) t`,
+          [v.id, v.ownerId],
+        )
+        .catch(() => [{ n: 0 }]),
+    ]);
+    const couponsCount = Number(couponRows?.[0]?.n ?? 0);
+    const walletBalancesOther = Number(walletRows?.[0]?.n ?? 0);
     return {
       vendorId: v.id,
       nameAr: v.nameAr,
@@ -4984,6 +5006,8 @@ export class CatalogService {
         violations,
         settlementsInReview,
         refunds,
+        coupons: couponsCount,
+        walletBalancesOther,
       },
     };
   }
@@ -5184,6 +5208,31 @@ export class CatalogService {
           `ماينفعش تمسح النشاط «${nameAr}»: عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
         );
       }
+      // Wallet-extra P2-3: 'approved' is NOT settled money the
+      // customer can still use once the vendor is gone — the wallet
+      // balance stays visible but can never be spent (no vendor to
+      // order from) and never settles. Block the delete while other
+      // customers hold approved/disputed refunds or any non-zero
+      // per-customer wallet balance at this vendor; settle/cash-pay
+      // first. (Owner's own rows are his data, as above.)
+      const approvedOther = await tx.getRepository(RefundRequest).count({
+        where: {
+          vendorId: id,
+          userId: Not(ownerId),
+          status: In(['approved', 'disputed']),
+        },
+      });
+      const walletRows = await tx.query<Array<{ bal: string }>>(
+        `SELECT SUM(amount) AS bal FROM wallet_ledger
+          WHERE "vendorId" = $1 AND "userId" <> $2
+          GROUP BY "userId" HAVING ABS(SUM(amount)) > 0.004`,
+        [id, ownerId],
+      );
+      if (approvedOther > 0 || walletRows.length > 0) {
+        throw new ConflictException(
+          `ماينفعش تمسح النشاط «${nameAr}»: في عملاء ليهم رصيد محفظة/استرداد معتمد عنده (${walletRows.length} عميل برصيد) — سوّي الأرصدة دي الأول (دفع نقدي معتمد) وبعدين امسح`,
+        );
+      }
       // R64 (D3) — القاعدة المتماثلة للحجوزات (نفس تعريف deleteUser):
       // حجز مؤكد أو بانتظار تأكيد الدفع لعميل آخر على هذا النشاط يمنع
       // الحذف؛ حجوزات صاحب النشاط نفسه لا تمنع. حجز المورد يصل عبر
@@ -5272,6 +5321,7 @@ export class CatalogService {
         'DELETE FROM vendor_verifications WHERE "vendorId" = $1',
         'DELETE FROM verification_documents WHERE "vendorId" = $1',
         'DELETE FROM vendor_violations WHERE "vendorId" = $1',
+        'DELETE FROM coupons WHERE "vendorId" = $1',
         'DELETE FROM vendors WHERE id = $1',
         // Clearing scope alone would un-confine the custom role
         // platform-wide — the scoped role goes with its vendor.

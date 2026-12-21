@@ -178,6 +178,10 @@ FILES=(
   # Catalog-extra AI-image states (generating/failed reservation rows;
   # no new table, RLS re-asserted in-file) before the deny-all sweep.
   catalog-extra-ai-image-states.sql
+  # Wallet-extra (2026-12-21): coupon caps + DIARB10 tombstone +
+  # points per-user idempotency + booking wallet credit (no new
+  # table; existing tables keep their RLS, sweep below re-asserts).
+  wallet-extra-coupons-points-booking.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
