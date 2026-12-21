@@ -207,6 +207,8 @@ FILES=(
   # Money-adv6 (2026-12-21): bookings.originalAppointmentAt
   # (cancel-band anchor; no new table, RLS sweep re-asserts).
   money-adv6-20261221.sql
+  # Coverage-card P2-12: per-provider uniques + FKs (no new table).
+  card-coverage-fix-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

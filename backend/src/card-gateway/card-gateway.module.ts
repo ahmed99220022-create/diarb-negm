@@ -84,9 +84,12 @@ import {
   CARD_GATEWAY_TRANSACTIONS_INTEGRATED,
   CARD_GATEWAY_PROVIDERS,
   cardGatewayEnvReady,
+  cardGatewayEnvCredentials,
   cardGatewayCredentialsComplete,
   cardGatewayAdapterReady,
 } from './card-gateway-state';
+import { expansionCardPaymentFrozen } from '../expansion-center/expansion-center.module';
+import { assertProbeRateLimit } from '../probe-rate-limit';
 import {
   encryptCardGatewayCredentials,
   decryptCardGatewayCredentials,
@@ -107,7 +110,12 @@ import {
   rollbackAfterMoneyCommit,
   type AuditLike,
 } from '../money-locks';
-import { fetchPinnedPublicUrl, type DnsLookupFn } from '../ssrf-guard';
+import {
+  fetchPinnedPublicUrl,
+  isPrivateOrReservedIp,
+  readResponseBodyCapped,
+  type DnsLookupFn,
+} from '../ssrf-guard';
 export {
   CARD_GATEWAY_SETTINGS_KEY,
   CARD_GATEWAY_PROVIDER_GENERIC,
@@ -141,6 +149,15 @@ export interface CardGatewaySettings {
     fingerprint: string;
     messageAr: string;
   } | null;
+  /** P1-5: previous credential sets (encrypted, never returned)
+   *  so refunds/reconciliation/webhooks for sessions created
+   *  under an older provider/key keep using THAT gateway. */
+  credentialArchive?: Array<{
+    provider: string;
+    fingerprint: string;
+    credentialsEncrypted: string;
+    archivedAt: string;
+  }> | null;
 }
 
 export const CARD_GATEWAY_DEFAULT_SETTINGS: CardGatewaySettings = {
@@ -252,9 +269,84 @@ const numberValue = (v: unknown): number =>
     ? Number(v)
     : NaN;
 const recordValue = (v: unknown): UnknownRecord => (isRecord(v) ? v : {});
-async function jsonRecord(res: Response): Promise<UnknownRecord> {
-  const data: unknown = await res.json().catch(() => null);
-  return recordValue(data);
+/** P2-3: a provider-returned hosted checkout URL must be a
+ *  public https URL — no embedded credentials, no private/
+ *  reserved IP literal, no localhost/internal host. */
+export function hostedCheckoutUrlOk(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || u.username || u.password) return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host.includes('.') ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    )
+      return false;
+    if (/^[0-9.]+$/.test(host) || host.includes(':'))
+      return !isPrivateOrReservedIp(host);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** P2-4: exact event-type classification. Substring matching
+ *  settled 'checkout.unpaid' as paid; unknown types are ignored,
+ *  never guessed. */
+export function classifyCardEvent(
+  eventType: string,
+): 'paid' | 'failed' | 'expired' | 'cancelled' | 'refund' | 'dispute' | null {
+  const t = eventType.trim().toLowerCase();
+  if (
+    [
+      'checkout.paid',
+      'payment.paid',
+      'checkout.succeeded',
+      'payment.succeeded',
+      'checkout.completed',
+      'payment.completed',
+      'checkout.session.completed',
+      'paid',
+      'succeeded',
+      'success',
+      'completed',
+    ].includes(t)
+  )
+    return 'paid';
+  if (
+    [
+      'checkout.failed',
+      'payment.failed',
+      'checkout.declined',
+      'payment.declined',
+      'failed',
+      'declined',
+    ].includes(t)
+  )
+    return 'failed';
+  if (['checkout.expired', 'payment.expired', 'expired'].includes(t))
+    return 'expired';
+  if (
+    [
+      'checkout.cancelled',
+      'checkout.canceled',
+      'payment.cancelled',
+      'cancelled',
+      'canceled',
+    ].includes(t)
+  )
+    return 'cancelled';
+  if (t.startsWith('refund.') || t === 'refund') return 'refund';
+  if (
+    t.startsWith('dispute.') ||
+    t.startsWith('chargeback.') ||
+    t === 'dispute'
+  )
+    return 'dispute';
+  return null;
 }
 
 /** Adapter عام لصفحة دفع مستضافة: POST {base}/checkout/sessions.
@@ -328,7 +420,7 @@ export class GenericHostedCheckoutAdapter implements CardGatewayAdapter {
     const hostedCheckoutUrl = textValue(
       data.url ?? data.checkoutUrl ?? data.hostedCheckoutUrl,
     ).trim();
-    if (!providerSessionId || !/^https:\/\//i.test(hostedCheckoutUrl)) {
+    if (!providerSessionId || !hostedCheckoutUrlOk(hostedCheckoutUrl)) {
       throw new Error('provider-invalid-response');
     }
     return {
@@ -425,10 +517,36 @@ export class KashierCheckoutAdapter implements CardGatewayAdapter {
       ? 'https://api.kashier.io'
       : 'https://test-api.kashier.io';
   }
+  /** P2-2: fixed provider host, but still timeout + body cap +
+   *  no redirects (the api-key header must never ride a 302 to
+   *  another host). */
+  private async call(
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string },
+  ): Promise<{ status: number; data: UnknownRecord }> {
+    const res = await this.fetchFn(this.base() + path, {
+      method: init.method ?? 'GET',
+      headers: init.headers,
+      body: init.body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status >= 300 && res.status < 400)
+      throw new Error('provider-redirect-refused');
+    const buf = await readResponseBodyCapped(res, 256 * 1024);
+    if (buf === null) throw new Error('provider-response-too-large');
+    let data: UnknownRecord = {};
+    try {
+      data = recordValue(JSON.parse(buf.toString('utf8')) as unknown);
+    } catch {
+      data = {};
+    }
+    return { status: res.status, data };
+  }
   async createHostedCheckout(
     input: HostedCheckoutInput,
   ): Promise<HostedCheckoutResult> {
-    const res = await this.fetchFn(this.base() + '/v3/payment/sessions', {
+    const res = await this.call('/v3/payment/sessions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -453,29 +571,46 @@ export class KashierCheckoutAdapter implements CardGatewayAdapter {
         metaData: { purpose: input.purpose, referenceId: input.referenceId },
       }),
     });
-    if (!res.ok) throw new Error('provider-http-' + res.status);
-    const data = await jsonRecord(res);
+    if (res.status < 200 || res.status >= 300)
+      throw new Error('provider-http-' + res.status);
+    const data = res.data;
     const nested = recordValue(data.data);
     const url = textValue(data.sessionUrl ?? nested.sessionUrl).trim();
     const id = textValue(data.sessionId ?? nested.sessionId ?? data._id).trim();
-    if (!url || !/^https:\/\//i.test(url))
+    if (!url || !hostedCheckoutUrlOk(url))
       throw new Error('provider-invalid-response');
     return { providerSessionId: id || input.sessionId, hostedCheckoutUrl: url };
   }
   async getPaymentStatus(providerSessionId: string) {
-    const res = await this.fetchFn(
-      this.base() +
-        '/v3/payment/sessions/' +
+    const res = await this.call(
+      '/v3/payment/sessions/' +
         encodeURIComponent(providerSessionId) +
         '/payment',
-      { headers: { Authorization: String(this.creds.secretKey ?? '') } },
+      {
+        headers: {
+          Authorization: String(this.creds.secretKey ?? ''),
+          'api-key': String(this.creds.apiKey ?? ''),
+        },
+      },
     );
-    if (!res.ok) throw new Error('provider-http-' + res.status);
-    const data = await jsonRecord(res);
+    if (res.status < 200 || res.status >= 300)
+      throw new Error('provider-http-' + res.status);
+    const data = res.data;
     const nested = recordValue(data.data);
     const st = textValue(data.status ?? nested.status, 'unknown').toUpperCase();
     return {
-      status: st === 'SUCCESS' || st === 'PAID' ? 'paid' : st.toLowerCase(),
+      // P2-4: unknown/in-flight Kashier statuses stay unknown —
+      // never translated to failed.
+      status:
+        st === 'SUCCESS' || st === 'PAID' || st === 'COMPLETED'
+          ? 'paid'
+          : st === 'FAILED' || st === 'DECLINED'
+            ? 'failed'
+            : st === 'EXPIRED'
+              ? 'expired'
+              : st === 'CANCELLED' || st === 'CANCELED'
+                ? 'cancelled'
+                : 'unknown',
       amountMinor:
         data.amount != null
           ? Math.round(numberValue(data.amount) * 100)
@@ -502,6 +637,18 @@ function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object')
+    return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(',')}}`;
+}
+
 @Injectable()
 export class CardGatewayService {
   constructor(
@@ -520,11 +667,22 @@ export class CardGatewayService {
   ) {}
 
   private async readSettings(): Promise<CardGatewaySettings> {
+    return (await this.readSettingsCas()).settings;
+  }
+
+  /** P1-3: settings + the exact stored value as CAS token.
+   *  Every mutator reads through this pair and writes with the
+   *  token, so a slow connection test can no longer resurrect
+   *  enabled:true / old credentials over a concurrent save. */
+  private async readSettingsCas(): Promise<{
+    settings: CardGatewaySettings;
+    expected: string;
+  }> {
     const row = await this.config.findOne({
       where: { key: CARD_GATEWAY_SETTINGS_KEY },
     });
     const v = recordValue(row?.value) as Partial<CardGatewaySettings>;
-    return {
+    const settings: CardGatewaySettings = {
       ...CARD_GATEWAY_DEFAULT_SETTINGS,
       ...v,
       enabled: v.enabled === true,
@@ -537,19 +695,137 @@ export class CardGatewayService {
           : null,
       credentialMeta: v.credentialMeta ?? null,
       lastTest: v.lastTest ?? null,
+      credentialArchive: Array.isArray(v.credentialArchive)
+        ? v.credentialArchive
+        : null,
     };
+    return { settings, expected: canonicalJson(row?.value ?? null) };
   }
 
-  private async writeSettings(s: CardGatewaySettings): Promise<void> {
+  private async writeSettings(
+    s: CardGatewaySettings,
+    expected: string,
+  ): Promise<void> {
+    const conflict = () =>
+      new ConflictException(
+        'إعدادات بوابة البطاقة اتغيرت من مكان تاني — حدّث الصفحة وحاول تاني، ومفيش حاجة اتفعّلت',
+      );
+    const ds = this.ds as DataSource & {
+      transaction?: DataSource['transaction'];
+    };
+    if (ds && typeof ds.transaction === 'function') {
+      await ds.transaction(async (mgr) => {
+        await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          'card_gateway_settings',
+        ]);
+        const locked = await mgr.query<Array<{ id: string; value: unknown }>>(
+          'SELECT id, value FROM app_config WHERE key = $1 FOR UPDATE',
+          [CARD_GATEWAY_SETTINGS_KEY],
+        );
+        if (canonicalJson(locked[0]?.value ?? null) !== expected)
+          throw conflict();
+        const repo = mgr.getRepository(AppConfig);
+        if (locked.length) {
+          for (const row of locked)
+            await repo.update({ id: row.id }, { value: s });
+        } else {
+          await repo.save(
+            repo.create({ key: CARD_GATEWAY_SETTINGS_KEY, value: s }),
+          );
+        }
+      });
+      return;
+    }
+    // Legacy unit fakes without a transaction: still CAS-check
+    // against the current row before saving.
     const existing = await this.config.findOne({
       where: { key: CARD_GATEWAY_SETTINGS_KEY },
     });
+    if (canonicalJson(existing?.value ?? null) !== expected) throw conflict();
     if (existing) await this.config.save(Object.assign(existing, { value: s }));
     else {
       await this.config.save(
         this.config.create({ key: CARD_GATEWAY_SETTINGS_KEY, value: s }),
       );
     }
+  }
+
+  /** Archive a credential set being replaced (P1-5), deduped by
+   *  fingerprint, capped at the 5 most recent. */
+  private archiveCredentials(
+    s: CardGatewaySettings,
+    creds: CardGatewayCredentials | null,
+    encrypted: string | null,
+  ): CardGatewaySettings['credentialArchive'] {
+    const archive = [...(s.credentialArchive ?? [])];
+    if (creds && encrypted) {
+      const fingerprint = cardGatewayCredentialsFingerprint(creds);
+      if (!archive.some((a) => a.fingerprint === fingerprint)) {
+        archive.unshift({
+          provider: creds.provider,
+          fingerprint,
+          credentialsEncrypted: encrypted,
+          archivedAt: new Date().toISOString(),
+        });
+      }
+    }
+    return archive.slice(0, 5);
+  }
+
+  /** Every credential set that may still own live sessions:
+   *  current stored, archived previous, env. */
+  private allCredentialSets(s: CardGatewaySettings): CardGatewayCredentials[] {
+    const out: CardGatewayCredentials[] = [];
+    const seen = new Set<string>();
+    const push = (c: CardGatewayCredentials | null) => {
+      if (!c) return;
+      const fp = cardGatewayCredentialsFingerprint(c);
+      if (seen.has(fp)) return;
+      seen.add(fp);
+      out.push(c);
+    };
+    push(this.storedCredentials(s));
+    for (const a of s.credentialArchive ?? [])
+      push(decryptCardGatewayCredentials(a.credentialsEncrypted));
+    push(cardGatewayEnvCredentials());
+    return out;
+  }
+
+  private adapterForCreds(
+    creds: CardGatewayCredentials,
+  ): CardGatewayAdapter | null {
+    if (!cardGatewayCredentialsComplete(creds)) return null;
+    if (creds.provider === 'kashier') return new KashierCheckoutAdapter(creds);
+    if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC)
+      return new GenericHostedCheckoutAdapter(
+        String(creds.checkoutBaseUrl),
+        String(creds.apiKey),
+      );
+    return null;
+  }
+
+  /** P1-5: the adapter for a SESSION's own gateway — matched by
+   *  the credential fingerprint stamped at mint, else by
+   *  provider among current+archived sets. Null when the
+   *  session's gateway credentials are gone (manual path). */
+  private adapterForSession(
+    s: CardGatewaySettings,
+    session: { provider: string; metadata?: Record<string, unknown> | null },
+  ): CardGatewayAdapter | null {
+    if (this.injectedAdapter)
+      return this.injectedAdapter.provider === session.provider
+        ? this.injectedAdapter
+        : null;
+    const sets = this.allCredentialSets(s).filter(
+      (c) => c.provider === session.provider,
+    );
+    const rawFp = session.metadata?.credentialFingerprint;
+    const fp = typeof rawFp === 'string' ? rawFp : '';
+    const exact = fp
+      ? sets.find((c) => cardGatewayCredentialsFingerprint(c) === fp)
+      : undefined;
+    const creds = exact ?? (fp ? undefined : sets[0]);
+    return creds ? this.adapterForCreds(creds) : null;
   }
 
   /** المالك نفسه بهويته بس (admin + بريد المالك، 2026-12-21) —
@@ -591,9 +867,14 @@ export class CardGatewayService {
     const complete = !!creds && cardGatewayCredentialsComplete(creds);
     const adapterReady =
       !!this.injectedAdapter || cardGatewayAdapterReady(provider);
-    const fingerprint = creds ? cardGatewayCredentialsFingerprint(creds) : null;
+    const envCreds = creds ? null : cardGatewayEnvCredentials();
+    const effectiveCreds = creds ?? envCreds;
+    const fingerprint = effectiveCreds
+      ? cardGatewayCredentialsFingerprint(effectiveCreds)
+      : null;
+    // P1-7: env credentials need the same fingerprint-bound
+    // passing test as pasted ones — no env exemption.
     const tested =
-      envReady ||
       !!this.injectedAdapter ||
       (!!fingerprint &&
         s?.lastTest?.ok === true &&
@@ -643,23 +924,8 @@ export class CardGatewayService {
 
   private adapter(s?: CardGatewaySettings): CardGatewayAdapter | null {
     if (this.injectedAdapter) return this.injectedAdapter;
-    const creds = this.storedCredentials(s);
-    if (creds && cardGatewayCredentialsComplete(creds)) {
-      if (creds.provider === 'kashier')
-        return new KashierCheckoutAdapter(creds);
-      if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC) {
-        return new GenericHostedCheckoutAdapter(
-          String(creds.checkoutBaseUrl),
-          String(creds.apiKey),
-        );
-      }
-      return null;
-    }
-    if (!cardGatewayEnvReady()) return null;
-    return new GenericHostedCheckoutAdapter(
-      envValue('CARD_GATEWAY_CHECKOUT_BASE_URL'),
-      envValue('CARD_GATEWAY_API_KEY'),
-    );
+    const creds = this.storedCredentials(s) ?? cardGatewayEnvCredentials();
+    return creds ? this.adapterForCreds(creds) : null;
   }
 
   private async log(
@@ -687,12 +953,14 @@ export class CardGatewayService {
     return s.enabled && this.readiness(s).ready && !!this.adapter(s);
   }
 
-  private statusView(s: CardGatewaySettings) {
+  private statusView(s: CardGatewaySettings, frozen = false) {
     const r = this.readiness(s);
+    const credentialsReadable =
+      !s.credentialsEncrypted || !!this.storedCredentials(s);
     return {
-      enabled: this.effectivelyEnabled(s),
+      enabled: !frozen && this.effectivelyEnabled(s),
       configuredEnabled: s.enabled,
-      visibleToCustomers: this.effectivelyEnabled(s),
+      visibleToCustomers: !frozen && this.effectivelyEnabled(s),
       ready: r.ready,
       canActivate: r.ready && r.mode === 'live' && !!this.adapter(s),
       provider: s.provider ?? r.provider,
@@ -700,28 +968,62 @@ export class CardGatewayService {
       checklist: r.checklist,
       webhookPath: '/card-gateway/webhook',
       providers: [...CARD_GATEWAY_PROVIDERS],
-      credentialMeta: s.credentialMeta ?? null,
+      // P2-14: publicKey + credential fingerprint stay server-
+      // side (offline verification oracle); the panel needs
+      // provider/mode/ids only.
+      credentialMeta: s.credentialMeta
+        ? {
+            provider: s.credentialMeta.provider,
+            mode: s.credentialMeta.mode,
+            merchantId: s.credentialMeta.merchantId ?? null,
+            integrationId: s.credentialMeta.integrationId ?? null,
+            checkoutBaseUrl: s.credentialMeta.checkoutBaseUrl ?? null,
+            fieldsPresent: s.credentialMeta.fieldsPresent,
+            savedAt: s.credentialMeta.savedAt,
+          }
+        : null,
       lastTest: s.lastTest ?? null,
       credentialsSaved: !!s.credentialsEncrypted,
+      credentialsReadable,
+      expansionFrozen: frozen,
       hostedCheckoutOnly: true,
       cardDataStored: false,
       activatedAt: s.activatedAt ?? null,
-      messageAr: this.effectivelyEnabled(s)
-        ? 'الدفع بالبطاقة مفعّل من المالك.'
-        : 'الدفع بالبطاقة مقفل ومخفي عن كل المستخدمين لحد ما تفعّله بنفسك بعد تجهيز البوابة.',
+      messageAr: frozen
+        ? 'الدفع بالبطاقة مجمّد من سيرفرات التحكم — صفحات دفع جديدة واقفة لحد ما تفك التجميد من هناك.'
+        : !credentialsReadable
+          ? 'بيانات البوابة المحفوظة مش قابلة للفك (مفتاح التشفير اتغير غالبًا) — الصقها من جديد واحفظ واختبر، والطريقة مقفلة ومخفية لحد كده.'
+          : this.effectivelyEnabled(s)
+            ? 'الدفع بالبطاقة مفعّل من المالك.'
+            : 'الدفع بالبطاقة مقفل ومخفي عن كل المستخدمين لحد ما تفعّله بنفسك بعد تجهيز البوابة.',
     };
   }
 
   async getStatus(user: AuthedUser) {
     await this.assertOwner(user);
-    return this.statusView(await this.readSettings());
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    const frozen = await expansionCardPaymentFrozen(this.config).catch(
+      () => false,
+    );
+    return this.statusView(await this.readSettings(), frozen);
   }
 
   async enable(user: AuthedUser) {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
-    const s = await this.readSettings();
+    const { settings: s, expected } = await this.readSettingsCas();
     const r = this.readiness(s);
+    const frozen = await expansionCardPaymentFrozen(this.config).catch(
+      () => false,
+    );
+    if (frozen) {
+      return {
+        ...this.statusView({ ...s, enabled: false }, true),
+        needsConnection: true,
+        messageAr:
+          'الدفع بالبطاقة مجمّد من سيرفرات التحكم — فك التجميد من هناك الأول، وبعدها فعّل. الطريقة فضلت مقفولة ومخفية.',
+      };
+    }
     if (!r.ready || !this.adapter(s)) {
       return {
         ...this.statusView({ ...s, enabled: false }),
@@ -733,6 +1035,11 @@ export class CardGatewayService {
       };
     }
     if (!s.enabled) {
+      // P1-5: archive env credentials (encrypted) at activation
+      // so a later env rotation cannot orphan live sessions.
+      const envCreds = this.storedCredentials(s)
+        ? null
+        : cardGatewayEnvCredentials();
       const next: CardGatewaySettings = {
         ...s,
         enabled: true,
@@ -740,8 +1047,16 @@ export class CardGatewayService {
         mode: r.mode,
         activatedAt: new Date().toISOString(),
         activatedBy: user.id,
+        credentialArchive:
+          envCreds && cardGatewayMasterKey()
+            ? this.archiveCredentials(
+                s,
+                envCreds,
+                encryptCardGatewayCredentials(envCreds),
+              )
+            : s.credentialArchive,
       };
-      await this.writeSettings(next);
+      await this.writeSettings(next, expected);
       await this.log(user.id, 'card_gateway.enabled', {
         provider: next.provider,
         mode: next.mode,
@@ -754,10 +1069,10 @@ export class CardGatewayService {
   async disable(user: AuthedUser) {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
-    const s = await this.readSettings();
+    const { settings: s, expected } = await this.readSettingsCas();
     if (s.enabled) {
       const next = { ...s, enabled: false };
-      await this.writeSettings(next);
+      await this.writeSettings(next, expected);
       await this.log(user.id, 'card_gateway.disabled', {
         provider: s.provider,
         mode: s.mode,
@@ -769,21 +1084,35 @@ export class CardGatewayService {
 
   private normalizeCredentials(
     dto: SaveCardGatewayCredentialsDto,
+    existing?: CardGatewayCredentials | null,
   ): CardGatewayCredentials {
     const clean = (v?: string) => {
       const t = String(v ?? '').trim();
       return t ? t.slice(0, 1024) : undefined;
     };
+    // P2-10: blank secret fields keep the saved value ONLY for
+    // the same provider+mode (the panel placeholder promises
+    // exactly that); a provider/mode change with blank secrets
+    // is refused below as incomplete instead of silently
+    // reusing the old gateway's secrets.
+    const keep =
+      existing &&
+      existing.provider === dto.provider &&
+      existing.mode === (dto.mode === 'live' ? 'live' : 'test')
+        ? existing
+        : null;
     const creds: CardGatewayCredentials = {
       provider: dto.provider,
       mode: dto.mode === 'live' ? 'live' : 'test',
-      merchantId: clean(dto.merchantId),
-      integrationId: clean(dto.integrationId),
-      publicKey: clean(dto.publicKey),
-      apiKey: clean(dto.apiKey),
-      secretKey: clean(dto.secretKey),
-      webhookSecret: clean(dto.webhookSecret),
-      checkoutBaseUrl: clean(dto.checkoutBaseUrl)?.replace(/\/+$/, ''),
+      merchantId: clean(dto.merchantId) ?? keep?.merchantId,
+      integrationId: clean(dto.integrationId) ?? keep?.integrationId,
+      publicKey: clean(dto.publicKey) ?? keep?.publicKey,
+      apiKey: clean(dto.apiKey) ?? keep?.apiKey,
+      secretKey: clean(dto.secretKey) ?? keep?.secretKey,
+      webhookSecret: clean(dto.webhookSecret) ?? keep?.webhookSecret,
+      checkoutBaseUrl:
+        clean(dto.checkoutBaseUrl)?.replace(/\/+$/, '') ??
+        keep?.checkoutBaseUrl,
     };
     if (!cardGatewayCredentialsComplete(creds)) {
       throw new BadRequestException(
@@ -798,13 +1127,13 @@ export class CardGatewayService {
   async saveCredentials(user: AuthedUser, dto: SaveCardGatewayCredentialsDto) {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
-    const creds = this.normalizeCredentials(dto);
+    const { settings: s, expected } = await this.readSettingsCas();
+    const creds = this.normalizeCredentials(dto, this.storedCredentials(s));
     if (!cardGatewayMasterKey()) {
       throw new ServiceUnavailableException(
         'مفتاح تشفير الخادم مش مضبوط — البيانات ما اتحفظتش',
       );
     }
-    const s = await this.readSettings();
     const fields: string[] = (
       [
         'merchantId',
@@ -834,8 +1163,19 @@ export class CardGatewayService {
         savedAt: new Date().toISOString(),
       },
       lastTest: null,
+      // P1-5: the replaced set stays available (encrypted) for
+      // sessions created under it.
+      credentialArchive: this.archiveCredentials(
+        s,
+        this.storedCredentials(s) ??
+          (s.credentialsEncrypted ? null : cardGatewayEnvCredentials()),
+        s.credentialsEncrypted ??
+          (cardGatewayEnvCredentials()
+            ? encryptCardGatewayCredentials(cardGatewayEnvCredentials()!)
+            : null),
+      ),
     };
-    await this.writeSettings(next);
+    await this.writeSettings(next, expected);
     await this.log(user.id, 'card_gateway.credentials_saved', {
       provider: creds.provider,
       mode: creds.mode,
@@ -848,14 +1188,31 @@ export class CardGatewayService {
   async testConnection(user: AuthedUser, dto?: SaveCardGatewayCredentialsDto) {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
-    const s = await this.readSettings();
+    assertProbeRateLimit('card-test-connection', user.id);
+    const { settings: s, expected } = await this.readSettingsCas();
+    const stored = this.storedCredentials(s);
     const hasDraft =
       !!dto?.provider &&
-      (['apiKey', 'secretKey', 'webhookSecret'] as const).some((k) => !!dto[k]);
+      (['apiKey', 'secretKey', 'webhookSecret', 'publicKey'] as const).some(
+        (k) => !!dto[k],
+      );
+    // P2-10: changing the provider/mode selector without new
+    // secrets must not silently test the OLD saved gateway.
+    if (
+      dto?.provider &&
+      !hasDraft &&
+      stored &&
+      (dto.provider !== stored.provider ||
+        (dto.mode === 'live' ? 'live' : 'test') !== stored.mode)
+    ) {
+      throw new BadRequestException(
+        'غيّرت البوابة أو الوضع من غير ما تلصق بيانات جديدة — الاختبار كان هيجرب البوابة المحفوظة القديمة. الصق بيانات الاختيار الجديد واحفظها الأول',
+      );
+    }
     const creds =
       hasDraft && dto
-        ? this.normalizeCredentials(dto)
-        : this.storedCredentials(s);
+        ? this.normalizeCredentials(dto, stored)
+        : (stored ?? cardGatewayEnvCredentials());
     if (!creds) {
       throw new BadRequestException(
         'الصق بيانات البوابة واحفظها الأول، وبعدها اختبر الاتصال',
@@ -872,17 +1229,31 @@ export class CardGatewayService {
           creds.mode === 'live'
             ? 'https://api.kashier.io'
             : 'https://test-api.kashier.io';
+        // P1-7: send BOTH keys (secret + payment api-key, the
+        // webhook signing key) and accept only the authenticated
+        // "session not found" answer. 401/403 = rejected keys,
+        // 429/5xx/redirect = NOT a pass (they used to pass).
+        // merchantId shape + ksk_ prefix/mode are validated in
+        // completeness; a wrong merchantId still needs the real
+        // gateway check at activation (NOT RUN here).
         const res = await fetch(
           base + '/v3/payment/sessions/connection-test/payment',
           {
-            headers: { Authorization: String(creds.secretKey ?? '') },
+            headers: {
+              Authorization: String(creds.secretKey ?? ''),
+              'api-key': String(creds.apiKey ?? ''),
+            },
+            redirect: 'manual',
             signal: AbortSignal.timeout(10000),
           },
         );
-        ok = res.status !== 401 && res.status !== 403;
+        await readResponseBodyCapped(res, 64 * 1024).catch(() => null);
+        ok = res.status === 404 || res.status === 200;
         messageAr = ok
-          ? 'البوابة ردت وقبلت المفتاح السري.'
-          : 'البوابة رفضت المفتاح السري — راجع البيانات والوضع (تجريبي/حقيقي).';
+          ? 'البوابة ردت وقبلت المفاتيح (جلسة الاختبار غير موجودة زي المتوقع).'
+          : res.status === 401 || res.status === 403
+            ? 'البوابة رفضت المفاتيح — راجع Secret Key وPayment API Key والوضع (تجريبي/حقيقي).'
+            : `البوابة ردت بحالة ${res.status} — ده مش نجاح اختبار، حاول تاني بعد شوية. الطريقة فضلت مقفلة.`;
       } else if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC) {
         // Audit3 P2-4: owner-supplied base URL — pinned SSRF guard,
         // no redirects, Bearer key never leaves to a private host.
@@ -896,10 +1267,22 @@ export class CardGatewayService {
             },
           },
         );
-        ok = res.ok;
+        // P1-7: any 2xx is not proof (an SPA answers 200 to
+        // every path). The generic gateway contract is
+        // GET /health -> JSON {status:'ok'} with the Bearer key.
+        let healthy = false;
+        try {
+          const body = JSON.parse(res.body.toString('utf8')) as {
+            status?: unknown;
+          };
+          healthy = body?.status === 'ok';
+        } catch {
+          healthy = false;
+        }
+        ok = res.ok && healthy;
         messageAr = ok
-          ? 'البوابة ردت بنجاح.'
-          : 'البوابة ما ردتش بنجاح على اختبار الاتصال.';
+          ? 'البوابة ردت بصحة سليمة وقبلت مفتاح الربط.'
+          : 'البوابة ما ردتش بصحة سليمة ({status: ok}) على اختبار الاتصال — راجع الرابط والمفتاح.';
       } else {
         messageAr =
           'بيانات Paymob اتحفظت، وربطها بالدفع والإشعارات لسه بيكمل — التفعيل هيفتح بعد اكتماله واختباره.';
@@ -909,7 +1292,11 @@ export class CardGatewayService {
       messageAr = 'ماقدرناش نوصل للبوابة دلوقتي — راجع البيانات وحاول تاني.';
     }
     const fingerprint = cardGatewayCredentialsFingerprint(creds);
-    const savedFingerprint = s.credentialMeta?.fingerprint;
+    const savedFingerprint = stored
+      ? cardGatewayCredentialsFingerprint(stored)
+      : cardGatewayEnvCredentials()
+        ? cardGatewayCredentialsFingerprint(cardGatewayEnvCredentials()!)
+        : undefined;
     if (!hasDraft || savedFingerprint === fingerprint) {
       const next = {
         ...s,
@@ -920,7 +1307,7 @@ export class CardGatewayService {
           messageAr,
         },
       };
-      await this.writeSettings(next);
+      await this.writeSettings(next, expected);
       await this.log(user.id, 'card_gateway.connection_tested', {
         provider: creds.provider,
         mode: creds.mode,
@@ -941,8 +1328,30 @@ export class CardGatewayService {
           'ممنوع إرسال بيانات بطاقة أو أسرار للمنصة',
         );
       }
-      if (typeof v === 'string') out[k.slice(0, 64)] = v.slice(0, 255);
-      else if (typeof v === 'number' && Number.isFinite(v))
+      if (typeof v === 'string') {
+        // P2-3: a card number in a VALUE (note=4111...) was
+        // stored and forwarded — scan digit runs, Luhn-checked.
+        const digits = v.replace(/[\s-]/g, '');
+        const pan = digits.match(/\d{13,19}/)?.[0];
+        if (pan) {
+          let sum = 0;
+          let dbl = false;
+          for (let i = pan.length - 1; i >= 0; i--) {
+            let d = pan.charCodeAt(i) - 48;
+            if (dbl) {
+              d *= 2;
+              if (d > 9) d -= 9;
+            }
+            sum += d;
+            dbl = !dbl;
+          }
+          if (sum % 10 === 0)
+            throw new BadRequestException(
+              'ممنوع إرسال بيانات بطاقة أو أسرار للمنصة',
+            );
+        }
+        out[k.slice(0, 64)] = v.slice(0, 255);
+      } else if (typeof v === 'number' && Number.isFinite(v))
         out[k.slice(0, 64)] = v;
       else if (typeof v === 'boolean') out[k.slice(0, 64)] = v;
     }
@@ -1169,6 +1578,8 @@ export class CardGatewayService {
       if (!r || r.kind !== dto.purpose) throw new NotFoundException();
       const v = await this.repo(Vendor).findOne({ where: { id: r.vendorId } });
       if (!v || v.ownerId !== user.id) throw new NotFoundException();
+      if (!v.enabledPaymentMethods?.includes('card_gateway'))
+        bad('النشاط ده مش بيوفّر الدفع بالبطاقة');
       if (r.status !== 'pending' || r.method !== 'card_gateway')
         bad('المستحق ده مش مستني دفع بالبطاقة');
       return {
@@ -1189,6 +1600,10 @@ export class CardGatewayService {
       // ad used to take card money and book a ledger row for an ad
       // that can never serve, with no automatic refund.
       if (!this.adCardPayable(a)) bad('الإعلان ده مش مستني دفع');
+      if (v && !v.enabledPaymentMethods?.includes('card_gateway'))
+        bad('النشاط ده مش بيوفّر الدفع بالبطاقة');
+      if (a.paymentStatus !== 'unpaid' || !(Number(a.price) > 0))
+        bad('الإعلان ده مش مستني دفع');
       return {
         amountMinor: this.minor(a.price),
         meta: { vendorId: a.vendorId },
@@ -1204,13 +1619,21 @@ export class CardGatewayService {
         );
       const kind =
         dto.purpose === 'company_subscription' ? 'subscription' : 'commission';
-      const amountMinor = await this.people.cardGatewayCompanyCheckout(
+      const due = await this.people.cardGatewayCompanyCheckout(
         dto.referenceId,
         user.id,
         kind,
         dto.amountMinor,
       );
-      return { amountMinor, meta: { companyId: dto.referenceId, kind } };
+      // P1-6: stage names the actual obligation (month /
+      // cumulative commission counters), so next month's due is
+      // a NEW stage instead of colliding with the first settled
+      // session forever. P2-15: linked vendor exclusion applies.
+      if (!due.cardAllowed) bad('نشاط الشركة مش بيوفّر الدفع بالبطاقة');
+      return {
+        amountMinor: due.amountMinor,
+        meta: { companyId: dto.referenceId, kind, stage: due.stage },
+      };
     }
     return bad('نوع معاملة غير معروف');
   }
@@ -1253,6 +1676,9 @@ export class CardGatewayService {
         x.referenceId === session.referenceId &&
         x.id !== session.id &&
         x.settlementStatus === 'settled' &&
+        // A fully-refunded settled sibling no longer blocks a
+        // fresh payment for the same obligation (ad re-pay).
+        (x.refundedMinor || 0) < x.amountMinor &&
         String(x.metadata?.stage ?? '') === stage,
     );
     if (settledSibling) {
@@ -1336,6 +1762,22 @@ export class CardGatewayService {
         // accepts it; reconciliation lists paidNotSettled).
         if (o.status === 'cancelled' || o.paymentStatus === 'refunded')
           throw new Error('order-cancelled-card-exception');
+        // P1-4: paid by another method while the hosted page
+        // was open — this card money is a duplicate charge for
+        // owner refund (exception), never a second settlement
+        // overwriting the first receipt.
+        if (session.metadata.stage === 'balance') {
+          if (o.paymentStatus === 'paid' || o.balancePaidAt)
+            throw new Error('order-already-paid-card-exception');
+        } else if (
+          o.paymentStatus === 'paid' ||
+          o.paymentStatus === 'partially_paid' ||
+          (o.receiptStatus === 'confirmed' &&
+            o.receiptMethod &&
+            o.receiptMethod !== 'card_gateway')
+        ) {
+          throw new Error('order-already-paid-card-exception');
+        }
         if (session.metadata.stage === 'balance') {
           o.balancePaidMethod = 'online';
           o.balancePaidAt = now;
@@ -1364,6 +1806,26 @@ export class CardGatewayService {
           b.paymentStatus === 'refunded'
         )
           throw new Error('booking-cancelled-card-exception');
+        // P1-4: remaining due re-checked at settle time — a
+        // booking already paid (cash/wallet) or with less
+        // remaining than this card amount is a duplicate charge
+        // exception, not a capped silent credit.
+        const remainingDue =
+          Math.round(
+            (Number(b.totalPrice || 0) - Number(b.paidAmount || 0)) * 100,
+          ) / 100;
+        if (
+          b.paymentStatus === 'paid' ||
+          remainingDue + 0.005 < amount ||
+          (session.metadata.stage === 'balance' && b.balancePaidAt) ||
+          (session.metadata.stage === 'deposit' &&
+            Number(b.depositPaid || 0) > 0) ||
+          (session.metadata.stage !== 'balance' &&
+            b.receiptStatus === 'confirmed' &&
+            b.receiptMethod &&
+            b.receiptMethod !== 'card_gateway')
+        )
+          throw new Error('booking-already-paid-card-exception');
         // Cap at the booking total: a legacy reclaim whose first
         // credit already landed must not push paidAmount past
         // what was ever due (refund/commission caps read it).
@@ -1407,6 +1869,18 @@ export class CardGatewayService {
         session.purpose === 'subscription' ||
         session.purpose === 'commission'
       ) {
+        // P1-4: a receipt no longer pending card payment (paid
+        // cash / confirmed manually while the page was open) is
+        // a duplicate charge — exception for owner refund.
+        const receiptRow = await this.repo(SubscriptionPaymentReceipt).findOne({
+          where: { id: session.referenceId },
+        });
+        if (
+          receiptRow &&
+          (receiptRow.status !== 'pending' ||
+            receiptRow.method !== 'card_gateway')
+        )
+          throw new Error('receipt-already-paid-card-exception');
         // التسوية عبر finalize الأصلية في PeopleService (نافذة متدحرجة،
         // شروط معلّقة، فك إيقاف/تجميد، كشوف عمولة، إشعارات) — لا نسخة موازية.
         if (this.people)
@@ -1437,6 +1911,18 @@ export class CardGatewayService {
         session.purpose === 'company_commission'
       ) {
         if (!this.people) throw new Error('people-missing');
+        // P1-4: re-validate against CURRENT company due — cash
+        // recorded while the page was open shrinks it; over-due
+        // card money becomes an exception, not a second credit.
+        // (recordDeliveryCompanyPayment also caps, defence in depth.)
+        await this.people.cardGatewayCompanyCheckout(
+          session.referenceId,
+          session.userId,
+          session.purpose === 'company_subscription'
+            ? 'subscription'
+            : 'commission',
+          session.amountMinor,
+        );
         await this.people.settleCardGatewayCompanyPayment(
           session.referenceId,
           session.purpose === 'company_subscription'
@@ -1460,6 +1946,13 @@ export class CardGatewayService {
           throw new Error('ad-not-payable-card-exception');
         if (Math.abs(amount - Number(a.price)) > 0.005)
           throw new Error('ad-amount-mismatch-card-exception');
+        // P1-4: already verified/paid by another method.
+        if (
+          a.paymentStatus === 'verified' ||
+          a.paymentStatus === 'paid' ||
+          Number(a.paidAmount || 0) > 0
+        )
+          throw new Error('ad-already-paid-card-exception');
         a.paymentStatus = 'verified';
         a.paidAmount = amount;
         a.paidAt = now;
@@ -1511,9 +2004,20 @@ export class CardGatewayService {
       else await effect();
       session.settlementStatus = 'settled';
       session.settledAt = now;
-    } catch {
+    } catch (e) {
       rollbackAfterMoneyCommit(afterSnapshot);
       session.settlementStatus = 'exception';
+      // P1-4: duplicate-charge exceptions are audited loudly so
+      // reconciliation/owner refund is not left to chance.
+      const reason = (e as Error)?.message ?? '';
+      if (reason.includes('already-paid') || reason.includes('cancelled'))
+        await this.log(session.userId, 'card_gateway.duplicate_charge', {
+          sessionId: session.id,
+          amountMinor: session.amountMinor,
+          purpose: session.purpose,
+          referenceId: session.referenceId,
+          reason,
+        }).catch(() => undefined);
     }
     await this.sessionsRepo().save(session);
   }
@@ -1949,16 +2453,19 @@ export class CardGatewayService {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const settings = await this.readSettings();
-    // Money-adversarial-4 P2-10: disabling the gateway must not
-    // freeze money already held — refunds of existing paid
-    // sessions keep draining (owner + step-up still required);
-    // only new checkouts hide. No adapter (credentials removed)
-    // still refuses: there is nothing to refund through.
-    const adapter = this.adapter(settings);
-    if (!adapter)
-      throw new ServiceUnavailableException(
-        'بيانات بوابة الدفع مش موجودة — ماينفعش نبدأ استرداد بطاقة',
-      );
+    const preSessionForAdapter = await this.sessionsRepo().findOne({
+      where: { id: sessionId },
+    });
+    // P1-5: refund through the SESSION's gateway (current or
+    // archived credentials), never whatever gateway is current
+    // now. When that gateway's credentials are gone, fall to a
+    // manual reserve instead of sending a foreign
+    // providerSessionId to another provider/merchant.
+    const adapter = preSessionForAdapter
+      ? this.adapterForSession(settings, preSessionForAdapter)
+      : this.adapter(settings);
+    const sessionProvider =
+      preSessionForAdapter?.provider ?? adapter?.provider ?? 'unknown';
     // Money-adversarial-4 P1-6: Kashier has no documented refund
     // API in this tree (activation must verify the real one).
     // Instead of refusing outright — which left manual dashboard
@@ -1967,7 +2474,7 @@ export class CardGatewayService {
     // reserve: the requested row holds every cap from now, the
     // owner executes the refund in the provider dashboard, and
     // the signed webhook matches this in-flight row to settle it.
-    const manualReserve = !adapter.createRefund;
+    const manualReserve = !adapter?.createRefund;
     const preSession = await this.sessionsRepo().findOne({
       where: { id: sessionId },
     });
@@ -1978,6 +2485,24 @@ export class CardGatewayService {
       const session = await this.sessionsRepo().findOne({
         where: { id: sessionId },
       });
+      // P1-8 heal: a settled/paidAt session downgraded to
+      // failed by a racing webhook is still refundable money.
+      if (
+        session &&
+        ['failed', 'expired', 'cancelled'].includes(session.status) &&
+        (session.paidAt ||
+          session.settlementStatus === 'settled' ||
+          session.settlementStatus === 'exception')
+      ) {
+        session.status =
+          (session.refundedMinor || 0) >= session.amountMinor
+            ? 'refunded'
+            : (session.refundedMinor || 0) > 0
+              ? 'partially_refunded'
+              : 'paid';
+        if (!session.paidAt) session.paidAt = new Date();
+        await this.sessionsRepo().save(session);
+      }
       if (
         !session ||
         // P2-10: a disputed session may still refund its
@@ -2044,7 +2569,7 @@ export class CardGatewayService {
           amountMinor,
           currency: session.currency,
           status: 'requested',
-          provider: adapter.provider,
+          provider: sessionProvider,
           providerRefundId: null,
           idempotencyKey: dto.idempotencyKey,
           reason: dto.reason?.slice(0, 255) ?? null,
@@ -2066,7 +2591,7 @@ export class CardGatewayService {
       await this.log(user.id, 'card_gateway.refund_manual_reserved', {
         sessionId,
         amountMinor: row.amountMinor,
-        provider: adapter.provider,
+        provider: sessionProvider,
       });
       return Object.assign(row, {
         manual: true,
@@ -2106,6 +2631,7 @@ export class CardGatewayService {
   /** مطابقة للمالك: إجماليات + استثناءات تحتاج متابعة. */
   async reconciliation(user: AuthedUser) {
     await this.assertOwner(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const sessions = await this.sessionsRepo().find({
       order: { createdAt: 'DESC' },
       take: 1000,
@@ -2169,6 +2695,12 @@ export class CardGatewayService {
             { settlementStatus: 'pending', status: 'refunded' },
             { settlementStatus: 'pending', status: 'disputed' },
             { settlementStatus: 'settling' },
+            // P1-8: settled money downgraded to failed/expired
+            // by a racing webhook must surface, not vanish.
+            { settlementStatus: 'settled', status: 'failed' },
+            { settlementStatus: 'settled', status: 'expired' },
+            { settlementStatus: 'settled', status: 'cancelled' },
+            { settlementStatus: 'exception', status: 'failed' },
           ],
           order: { createdAt: 'ASC' },
           take: 1000,
@@ -2221,6 +2753,12 @@ export class CardGatewayService {
             { settlementStatus: 'pending', status: 'refunded' },
             { settlementStatus: 'pending', status: 'disputed' },
             { settlementStatus: 'settling' },
+            // P1-8: settled money downgraded to failed/expired
+            // by a racing webhook must surface, not vanish.
+            { settlementStatus: 'settled', status: 'failed' },
+            { settlementStatus: 'settled', status: 'expired' },
+            { settlementStatus: 'settled', status: 'cancelled' },
+            { settlementStatus: 'exception', status: 'failed' },
           ],
           exceptionSessions.length,
         ),
@@ -2292,7 +2830,12 @@ export class CardGatewayService {
       })),
       exceptions: {
         paidNotSettled: exceptionSessions
-          .filter((s) => s.paidAt && s.settlementStatus !== 'settled')
+          .filter(
+            (s) =>
+              (s.paidAt && s.settlementStatus !== 'settled') ||
+              (s.settlementStatus === 'settled' &&
+                ['failed', 'expired', 'cancelled'].includes(s.status)),
+          )
           .map((s) => s.id),
         stalePending: sessions
           .filter(
@@ -2327,11 +2870,13 @@ export class CardGatewayService {
   /** استعلام حالة من البوابة لجلسة واحدة (مطابقة يدوية للمالك). */
   async reconcileOne(user: AuthedUser, sessionId: string) {
     await this.assertOwner(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const session = await this.sessionsRepo().findOne({
       where: { id: sessionId },
     });
     if (!session) throw new NotFoundException();
-    const adapter = this.adapter(await this.readSettings());
+    // P1-5: query the session's own gateway, not the current one.
+    const adapter = this.adapterForSession(await this.readSettings(), session);
     if (!adapter?.getPaymentStatus || !session.providerSessionId) {
       return {
         id: sessionId,
@@ -2341,7 +2886,8 @@ export class CardGatewayService {
       };
     }
     const remote = await adapter.getPaymentStatus(session.providerSessionId);
-    const remotePaid = /paid|succeed|complete/i.test(remote.status);
+    const remotePaid =
+      classifyCardEvent(remote.status) === 'paid' || remote.status === 'paid';
     return {
       id: sessionId,
       localStatus: session.status,
@@ -2377,8 +2923,12 @@ export class CardGatewayService {
         const verdicts = await Promise.all(
           phase.zombies.map(async (z) => {
             let remoteStatus: string | null = null;
-            if (phase.adapter.getPaymentStatus && z.providerSessionId) {
-              const remote = await phase.adapter
+            // P1-5: ask the zombie session's OWN gateway.
+            const zAdapter =
+              this.adapterForSession(await this.readSettings(), z) ??
+              phase.adapter;
+            if (zAdapter.getPaymentStatus && z.providerSessionId) {
+              const remote = await zAdapter
                 .getPaymentStatus(z.providerSessionId)
                 .catch(() => null);
               remoteStatus = remote?.status ?? null;
@@ -2392,17 +2942,17 @@ export class CardGatewayService {
               where: { id: v.id },
             });
             if (!z || !['created', 'pending'].includes(z.status)) continue;
-            if (v.remoteStatus && /paid|succeed|complete/i.test(v.remoteStatus))
+            const remoteClass = v.remoteStatus
+              ? classifyCardEvent(v.remoteStatus)
+              : null;
+            if (remoteClass === 'paid')
               throw new ConflictException('المعاملة دي اتدفعت بالفعل');
             if (
-              v.remoteStatus &&
-              /expir|fail|declin|cancel/i.test(v.remoteStatus)
+              remoteClass === 'expired' ||
+              remoteClass === 'failed' ||
+              remoteClass === 'cancelled'
             ) {
-              z.status = /expir/i.test(v.remoteStatus)
-                ? 'expired'
-                : /cancel/i.test(v.remoteStatus)
-                  ? 'cancelled'
-                  : 'failed';
+              z.status = remoteClass;
               await this.sessionsRepo().save(z);
               continue;
             }
@@ -2490,6 +3040,10 @@ export class CardGatewayService {
   > {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
+    // P1-1: expansion freeze stops new card pages even while
+    // the gateway itself is enabled.
+    if (await expansionCardPaymentFrozen(this.config).catch(() => true))
+      throw new NotFoundException();
     const adapter = this.adapter(settings);
     if (!adapter) {
       throw new ServiceUnavailableException('بوابة الدفع مش جاهزة دلوقتي');
@@ -2500,6 +3054,29 @@ export class CardGatewayService {
     }
     if (!httpsUrlReady(dto.successUrl) || !httpsUrlReady(dto.cancelUrl)) {
       throw new BadRequestException('روابط الرجوع بعد الدفع لازم تكون https');
+    }
+    // P2-3: return URLs go to the provider — no private/
+    // internal hosts, no embedded credentials, no secret-
+    // bearing query params (open-redirect/query leak).
+    for (const raw of [dto.successUrl, dto.cancelUrl]) {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      const secretParam = [...u.searchParams.keys()].some((k) =>
+        /token|secret|password|card|cvv/i.test(k),
+      );
+      if (
+        u.username ||
+        u.password ||
+        secretParam ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        ((/^[0-9.]+$/.test(host) || host.includes(':')) &&
+          isPrivateOrReservedIp(host.replace(/^\[|\]$/g, '')))
+      )
+        throw new BadRequestException(
+          'روابط الرجوع بعد الدفع لازم تكون روابط عامة آمنة من غير أسرار',
+        );
     }
     const idempotencyKey = dto.idempotencyKey.trim();
     if (idempotencyKey.length < 8) {
@@ -2514,10 +3091,22 @@ export class CardGatewayService {
       );
     }
     const amountMinor = due.amountMinor;
+    const activeCreds =
+      this.storedCredentials(settings) ?? cardGatewayEnvCredentials();
     const metadata: Record<string, string | number | boolean> = {
       ...this.sanitizeMetadata(dto.metadata),
       ...due.meta,
+      // P1-5: stamp which credential set minted this session
+      // (fingerprint only; stripped before sending to provider).
+      ...(activeCreds
+        ? {
+            credentialFingerprint:
+              cardGatewayCredentialsFingerprint(activeCreds),
+          }
+        : {}),
     };
+    const providerMetadata = { ...metadata };
+    delete providerMetadata.credentialFingerprint;
     const requestHash = sha256(
       JSON.stringify({
         purpose: dto.purpose,
@@ -2539,7 +3128,7 @@ export class CardGatewayService {
       successUrl: dto.successUrl,
       cancelUrl: dto.cancelUrl,
       idempotencyKey,
-      metadata,
+      metadata: providerMetadata,
     });
 
     const existing = await this.sessionsRepo().findOne({
@@ -2571,7 +3160,13 @@ export class CardGatewayService {
         x.referenceId === dto.referenceId &&
         String(x.metadata?.stage ?? '') === stage,
     );
-    if (sameStage.some((x) => x.settlementStatus === 'settled')) {
+    if (
+      sameStage.some(
+        (x) =>
+          x.settlementStatus === 'settled' &&
+          (x.refundedMinor || 0) < x.amountMinor,
+      )
+    ) {
       throw new ConflictException('المعاملة دي اتدفعت بالفعل');
     }
     const live = sameStage.find(
@@ -2627,14 +3222,48 @@ export class CardGatewayService {
     return this.sessionView(session);
   }
 
+  /** P1-5: verify against EVERY credential set that may own
+   *  live sessions (current + archived + env); the matched set
+   *  determines the provider, so a webhook for an old gateway
+   *  still verifies after a provider/key switch. */
   private verifySignature(
     settings: CardGatewaySettings,
     body: unknown,
     rawBody: Buffer | undefined,
     header: string | undefined,
+  ): { provider: string } | null {
+    if (!header) return null;
+    for (const creds of this.allCredentialSets(settings)) {
+      if (this.verifySignatureFor(creds, body, rawBody, header))
+        return { provider: creds.provider };
+    }
+    // Legacy env-only secret without full env credentials.
+    const envSecret = envValue('CARD_GATEWAY_WEBHOOK_SECRET');
+    if (envSecret && rawBody) {
+      const given = header
+        .replace(/^sha256=/i, '')
+        .trim()
+        .toLowerCase();
+      const expected = createHmac('sha256', envSecret)
+        .update(rawBody)
+        .digest('hex');
+      const a = Buffer.from(given);
+      const b = Buffer.from(expected);
+      if (a.length === b.length && timingSafeEqual(a, b))
+        return {
+          provider: this.providerFromEnv() ?? CARD_GATEWAY_PROVIDER_GENERIC,
+        };
+    }
+    return null;
+  }
+
+  private verifySignatureFor(
+    creds: CardGatewayCredentials,
+    body: unknown,
+    rawBody: Buffer | undefined,
+    header: string,
   ): boolean {
     if (!header) return false;
-    const creds = this.storedCredentials(settings);
     const given = header
       .replace(/^sha256=/i, '')
       .trim()
@@ -2679,8 +3308,7 @@ export class CardGatewayService {
           .digest('hex'),
       );
     }
-    const secret =
-      creds?.webhookSecret ?? envValue('CARD_GATEWAY_WEBHOOK_SECRET');
+    const secret = creds.webhookSecret;
     if (!secret || secret.length < 16 || !rawBody) return false;
     return eq(createHmac('sha256', secret).update(rawBody).digest('hex'));
   }
@@ -2698,10 +3326,11 @@ export class CardGatewayService {
     // drains (paid/refund/dispute). Unknown sessions while
     // disabled keep the 404 (checked after parsing below).
     const gatewayEnabled = this.effectivelyEnabled(settings);
-    if (!this.verifySignature(settings, body, rawBody, signature)) {
+    const verified = this.verifySignature(settings, body, rawBody, signature);
+    if (!verified) {
       throw new ForbiddenException('توقيع webhook غير صالح');
     }
-    const provider = settings.provider ?? this.providerFromEnv() ?? '';
+    const provider = verified.provider;
     const bodyRecord = recordValue(body);
     const rawData: UnknownRecord = isRecord(bodyRecord.data)
       ? bodyRecord.data
@@ -2778,11 +3407,15 @@ export class CardGatewayService {
             : 'refund.succeeded'
           : st === 'SUCCESS' || st === 'PAID' || st === 'COMPLETED'
             ? 'checkout.paid'
-            : /EXPIR/.test(st)
-              ? 'checkout.expired'
-              : /CANCEL/.test(st)
-                ? 'checkout.cancelled'
-                : 'checkout.failed';
+            : st === 'FAILED' || st === 'DECLINED'
+              ? 'checkout.failed'
+              : st === 'EXPIRED'
+                ? 'checkout.expired'
+                : st === 'CANCELLED' || st === 'CANCELED'
+                  ? 'checkout.cancelled'
+                  : // P2-4: PENDING/PROCESSING/CAPTURED/unknown
+                    // must not fail a live session.
+                    'checkout.unknown';
     } else {
       // Generic provider: the whole raw body is HMAC-signed, so
       // its fields are trusted as sent.
@@ -2799,6 +3432,16 @@ export class CardGatewayService {
     if (!provider || !providerEventId || !eventType || !providerSessionId) {
       throw new BadRequestException('حدث webhook ناقص');
     }
+    // P2-5: column-length-safe ids — an over-long event id/type
+    // used to fail the claim insert with a 500 retry loop.
+    // Truncation keeps a hash suffix so distinct long ids stay
+    // distinct for dedupe.
+    const capId = (v: string, max: number) =>
+      v.length <= max ? v : v.slice(0, max - 17) + ':' + sha256(v).slice(0, 16);
+    providerEventId = capId(providerEventId, 191);
+    eventType = capId(eventType, 64);
+    if (providerSessionId.length > 191)
+      throw new BadRequestException('حدث webhook ناقص');
 
     const duplicate = await this.eventsRepo().findOne({
       where: { provider, providerEventId },
@@ -2849,7 +3492,7 @@ export class CardGatewayService {
 
     const session =
       (await this.sessionsRepo().findOne({
-        where: { providerSessionId },
+        where: { provider, providerSessionId },
       })) ??
       (await this.sessionsRepo().findOne({ where: { id: providerSessionId } }));
     if (!gatewayEnabled && !session) throw new NotFoundException();
@@ -2936,13 +3579,13 @@ export class CardGatewayService {
     const amountMinor = numberValue(data.amountMinor ?? data.amount_minor);
     const currency = textValue(data.currency).toUpperCase();
     const normalized = eventType.toLowerCase();
-    const isRefund = /refund/.test(normalized);
-    const isDispute = /dispute|chargeback/.test(normalized);
+    const eventClass = classifyCardEvent(normalized);
+    const isRefund = eventClass === 'refund';
+    const isDispute = eventClass === 'dispute';
     if (
       !isRefund &&
       !isDispute &&
-      ((!Number.isFinite(amountMinor) &&
-        /paid|succeed|success|complete/.test(normalized)) ||
+      ((!Number.isFinite(amountMinor) && eventClass === 'paid') ||
         (Number.isFinite(amountMinor) && amountMinor !== session.amountMinor) ||
         (currency && currency !== session.currency))
     ) {
@@ -2974,8 +3617,18 @@ export class CardGatewayService {
           const providerRefundId = textValue(
             data.providerRefundId ?? data.refundId,
           ).trim();
+          // P2-5: refund row matched within THIS session +
+          // amount + provider — a global providerRefundId match
+          // marked another session's row succeeded.
           let row = providerRefundId
-            ? await refunds.findOne({ where: { providerRefundId } })
+            ? await refunds.findOne({
+                where: {
+                  providerRefundId,
+                  checkoutSessionId: session.id,
+                  provider,
+                  amountMinor: amt,
+                },
+              })
             : null;
           if (!row && !providerRefundId) {
             // Kashier: providerRefundId is unsigned and stripped;
@@ -2990,7 +3643,14 @@ export class CardGatewayService {
                   r.amountMinor === amt,
               ) ?? null;
           }
-          if (/succeed|complete|paid/.test(normalized)) {
+          if (
+            [
+              'refund.succeeded',
+              'refund.completed',
+              'refund.paid',
+              'refund.success',
+            ].includes(normalized)
+          ) {
             // Money-adversarial-4 P1-1: marker + effect + session
             // + refund row commit in this ONE transaction, and a
             // legacy crash state (refundedMinor counted, marker
@@ -3024,7 +3684,9 @@ export class CardGatewayService {
               sessionId: session.id,
               amountMinor: amt,
             });
-          } else if (/fail|declin/.test(normalized)) {
+          } else if (
+            ['refund.failed', 'refund.declined'].includes(normalized)
+          ) {
             const wasInFlight =
               row && (row.status === 'requested' || row.status === 'pending');
             if (row && row.status !== 'succeeded') {
@@ -3103,13 +3765,16 @@ export class CardGatewayService {
               await disputes.save(d);
             }
           }
-          const wanted = /won/.test(normalized)
-            ? 'won'
-            : /lost/.test(normalized)
-              ? 'lost'
-              : /closed/.test(normalized)
-                ? 'closed'
-                : 'open';
+          const wanted =
+            normalized === 'dispute.won' || normalized === 'chargeback.won'
+              ? 'won'
+              : normalized === 'dispute.lost' ||
+                  normalized === 'chargeback.lost'
+                ? 'lost'
+                : normalized === 'dispute.closed' ||
+                    normalized === 'chargeback.closed'
+                  ? 'closed'
+                  : 'open';
           if (d && d.status !== 'open' && d.status !== wanted) {
             await this.log(session.userId, 'card_gateway.dispute_ignored', {
               sessionId: session.id,
@@ -3215,48 +3880,85 @@ export class CardGatewayService {
       });
     }
 
-    let next: CardGatewayCheckoutSession['status'] | null = null;
-    if (/paid|succeeded|success|completed/.test(normalized)) next = 'paid';
-    else if (/failed|declined/.test(normalized)) next = 'failed';
-    else if (/expired/.test(normalized)) next = 'expired';
-    else if (/cancel/.test(normalized)) next = 'cancelled';
-
+    const next: CardGatewayCheckoutSession['status'] | null =
+      eventClass === 'paid' ||
+      eventClass === 'failed' ||
+      eventClass === 'expired' ||
+      eventClass === 'cancelled'
+        ? eventClass
+        : null;
     if (!next) {
       await record('ignored', 'unsupported-event');
       return { received: true, ignored: true };
     }
-    // المدفوع نهائي: حدث متأخر أو مكرر لا ينزّل الحالة أبدًا.
-    if (
-      !['paid', 'partially_refunded', 'refunded', 'disputed'].includes(
-        session.status,
-      ) &&
-      session.status !== next
-    ) {
-      session.status = next;
-      if (next === 'paid') session.paidAt = new Date();
-      await this.sessionsRepo().save(session);
-      await this.log(
-        session.userId,
-        next === 'paid'
-          ? 'card_gateway.checkout_paid'
-          : next === 'failed'
-            ? 'card_gateway.checkout_failed'
-            : next === 'expired'
-              ? 'card_gateway.checkout_expired'
-              : 'card_gateway.checkout_cancelled',
-        {
-          sessionId: session.id,
-          purpose: session.purpose,
-          referenceId: session.referenceId,
-          amountMinor: session.amountMinor,
-          currency: session.currency,
-          provider,
-        },
-      );
-    }
-    if (next === 'paid') await this.settlePaid(session);
-    await record('processed', null);
-    return { received: true, duplicate: false, status: session.status };
+    // P1-8: paid/failed race — the whole transition + settle
+    // runs under the per-transaction lock with a RE-READ inside
+    // it (like refund/dispute). A failed event that loses the
+    // race sees the settled paid session and cannot downgrade
+    // it with a stale copy; settlePaidLocked is called directly
+    // because the lock is already held here.
+    return this.withMoneyLock(
+      `card-settle:${session.purpose}:${session.referenceId}`,
+      async () => {
+        const fresh =
+          (await this.sessionsRepo().findOne({ where: { id: session.id } })) ??
+          session;
+        Object.assign(session, fresh);
+        const alreadyPaid =
+          ['paid', 'partially_refunded', 'refunded', 'disputed'].includes(
+            session.status,
+          ) ||
+          !!session.paidAt ||
+          session.settlementStatus === 'settled' ||
+          session.settlementStatus === 'exception';
+        if (!alreadyPaid && session.status !== next) {
+          session.status = next;
+          if (next === 'paid') session.paidAt = new Date();
+          await this.sessionsRepo().save(session);
+          await this.log(
+            session.userId,
+            next === 'paid'
+              ? 'card_gateway.checkout_paid'
+              : next === 'failed'
+                ? 'card_gateway.checkout_failed'
+                : next === 'expired'
+                  ? 'card_gateway.checkout_expired'
+                  : 'card_gateway.checkout_cancelled',
+            {
+              sessionId: session.id,
+              purpose: session.purpose,
+              referenceId: session.referenceId,
+              amountMinor: session.amountMinor,
+              currency: session.currency,
+              provider,
+            },
+          );
+        } else if (
+          alreadyPaid &&
+          ['failed', 'expired', 'cancelled'].includes(session.status)
+        ) {
+          // Heal a pre-fix downgrade.
+          session.status =
+            (session.refundedMinor || 0) >= session.amountMinor
+              ? 'refunded'
+              : (session.refundedMinor || 0) > 0
+                ? 'partially_refunded'
+                : 'paid';
+          if (!session.paidAt) session.paidAt = new Date();
+          await this.sessionsRepo().save(session);
+        }
+        if (next === 'paid') await this.settlePaidLocked(session);
+        await record('processed', null);
+        const final = await this.sessionsRepo().findOne({
+          where: { id: session.id },
+        });
+        return {
+          received: true,
+          duplicate: false,
+          status: final?.status ?? session.status,
+        };
+      },
+    );
   }
 }
 

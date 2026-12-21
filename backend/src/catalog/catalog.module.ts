@@ -3273,20 +3273,20 @@ export class CatalogService {
     // Fix round 14 — normalize on write (trim + drop blanks), so no
     // blank string ever counts as a registered method.
     const details = sanitizePaymentDetails(dto.paymentDetails);
-    const enabled =
-      dto.enabledPaymentMethods === undefined
-        ? (v.enabledPaymentMethods ?? null)
-        : dto.enabledPaymentMethods;
     const cardGatewayActive = await cardGatewayEffectivelyActive(
       this.ds.getRepository(AppConfig),
     );
-    if (
-      !cardGatewayActive &&
-      enabled?.includes('card_gateway') &&
-      !v.enabledPaymentMethods?.includes('card_gateway')
-    ) {
-      throw new BadRequestException('طريقة دفع غير متاحة حاليًا');
-    }
+    // Coverage-card P2-15: a card_gateway choice saved before
+    // deactivation does not survive a payment-methods save
+    // while OFF — reactivation requires a fresh vendor choice.
+    const rawEnabled =
+      dto.enabledPaymentMethods === undefined
+        ? (v.enabledPaymentMethods ?? null)
+        : dto.enabledPaymentMethods;
+    const enabled =
+      !cardGatewayActive && rawEnabled?.includes('card_gateway')
+        ? rawEnabled.filter((m) => m !== 'card_gateway')
+        : rawEnabled;
     const problem = validateVendorPaymentSave(details, enabled);
     if (problem) throw new BadRequestException(problem);
     // سياسة الدفع: تُدمج مع الحالية (غياب الحقل = زي ما هي) وتتحقق
@@ -3325,8 +3325,8 @@ export class CatalogService {
     };
     const oldDetails = v.paymentDetails ?? {};
     v.paymentDetails = details;
-    if (dto.enabledPaymentMethods !== undefined) {
-      v.enabledPaymentMethods = dto.enabledPaymentMethods;
+    if (dto.enabledPaymentMethods !== undefined || enabled !== rawEnabled) {
+      v.enabledPaymentMethods = enabled;
     }
     if (dto.paymentMode !== undefined) {
       v.paymentMode = dto.paymentMode as VendorPaymentMode | null;

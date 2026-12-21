@@ -24,7 +24,13 @@ import {
   InjectDataSource,
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, MaxLength, IsObject } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  MaxLength,
+  IsObject,
+  IsBoolean,
+} from 'class-validator';
 import {
   createCipheriv,
   createDecipheriv,
@@ -46,6 +52,7 @@ import {
 export { platformOwnerEmail, DEFAULT_PLATFORM_OWNER_EMAIL } from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { fetchPinnedPublicUrl, loopbackEscapeAllowed } from '../ssrf-guard';
+import { assertProbeRateLimit } from '../probe-rate-limit';
 import { isLocalDevEnv } from '../prod-env';
 import { cardGatewayMasterKey } from '../card-gateway/card-gateway-credentials';
 
@@ -313,7 +320,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التجميد يوقف إشعارات Push الجديدة ويخلي إشعارات داخل التطبيق شغالة.',
+      'تسجيل وتجهيز بس: التفعيل والتجميد هنا لا يغيّران إرسال Push الفعلي (مفاتيح VAPID على الخادم هي الشغالة) — إيقاف Push فعليًا يتم من متغيرات الخادم.',
     fields: [
       providerField('اكتب مزود الإشعارات الجديد.'),
       accountField(
@@ -362,7 +369,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التفعيل هنا يجهز بيانات واتساب؛ تشغيل الإرسال نفسه من خانة واتساب بعد ربط Meta، والتجميد يوقف الجديد.',
+      'التفعيل هنا يجهز بيانات واتساب بس؛ تشغيل/إيقاف الإرسال نفسه من خانة واتساب بعد ربط Meta — التجميد هنا تسجيل حالة ولا يوقف إرسالًا شغالًا.',
     fields: [
       providerField('اكتب مزود واتساب، غالبًا Meta WhatsApp Business.'),
       accountField(
@@ -387,7 +394,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة نفسها؛ هنا تسجيل المزود والتجميد بس، ومش هيظهر للعملاء من هنا.',
+      'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة نفسها ومش هيظهر للعملاء من هنا؛ لكن التجميد هنا فعلي: بيوقف فتح صفحات دفع بطاقة جديدة فورًا حتى لو البوابة مفعّلة، وفك التجميد يرجّعها.',
     fields: [
       providerField('اكتب اسم بوابة البطاقة، مثال Kashier.'),
       linkField(
@@ -468,7 +475,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التفعيل يجهز التحليلات من غير إرسال بيانات حساسة؛ التجميد يوقف القياس الجديد.',
+      'تسجيل وتجهيز بس: لا قياس شغال من الخانة دي، والتجميد لا يوقف أي قياس خارجي — ربط كود القياس خطوة خارجية.',
     fields: [
       providerField('اكتب مزود التحليلات أو المراقبة.'),
       linkField(
@@ -676,7 +683,8 @@ export const EXPANSION_SERVICE_META: Record<
       'Namecheap',
     ],
     envVars: [],
-    autoApplyAr: 'روابط المشاركة والعنوان الأساسي داخل التطبيق تتحدث من الخانة',
+    autoApplyAr:
+      'الرابط يتحفظ ويظهر في اللوحة والروابط العامة بس — الواجهة لا تستهلكه كعنوان أساسي لحد نشر يربطه',
     externalStepAr:
       'ربط DNS وشهادة HTTPS عند مزود الدومين — خطوة خارجية لا تتم من هنا',
   },
@@ -704,7 +712,7 @@ export const EXPANSION_SERVICE_META: Record<
     alternativesAr: ['Render', 'Koyeb', 'Fly.io'],
     envVars: ['DATABASE_URL', 'JWT_SECRET', 'NODE_ENV'],
     autoApplyAr:
-      'رابط الخادم الجديد يتحفظ ويتطبق على التطبيق من أول فتح جاي بعد نجاح فحص الصحة',
+      'الرابط يتحفظ في اللوحة والروابط العامة بس — الواجهة ترفض أي خادم خارج قائمة سماح نسخة منشورة، فالتطبيق لا يتبدل لحد نشر يضيف الرابط الدقيق للقائمة',
     externalStepAr:
       'تشغيل الخادم الجديد ومتغيراته عند المزود — خطوة خارجية قبل التفعيل',
   },
@@ -752,7 +760,8 @@ export const EXPANSION_SERVICE_META: Record<
     dashboardLink: null,
     alternativesAr: ['Firebase Cloud Messaging', 'OneSignal'],
     envVars: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'],
-    autoApplyAr: 'التجميد يوقف الاعتماد على الخدمة في اللوحة',
+    autoApplyAr:
+      'تسجيل حالة في اللوحة بس — التجميد لا يوقف إشعارات Push الفعلية',
     externalStepAr: 'مفاتيح VAPID على الخادم واشتراكات الأجهزة — خطوة خارجية',
   },
   maps: {
@@ -768,7 +777,8 @@ export const EXPANSION_SERVICE_META: Record<
     dashboardLink: 'https://business.facebook.com/wa/manage',
     alternativesAr: ['Twilio WhatsApp', 'رسائل SMS'],
     envVars: ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID'],
-    autoApplyAr: 'التجميد والحالة يظهران في اللوحة',
+    autoApplyAr:
+      'تسجيل حالة في اللوحة بس — التجميد لا يوقف إرسال واتساب الفعلي',
     externalStepAr: 'ربط Meta وتشغيل الإرسال من خانة واتساب — خطوة خارجية',
   },
   card_payment: {
@@ -776,7 +786,8 @@ export const EXPANSION_SERVICE_META: Record<
     dashboardLink: null,
     alternativesAr: ['Kashier', 'Paymob', 'بوابة مستضافة عامة'],
     envVars: [],
-    autoApplyAr: 'تسجيل المزود والحالة في اللوحة',
+    autoApplyAr:
+      'تسجيل المزود في اللوحة، والتجميد فعلي: يوقف صفحات دفع بطاقة جديدة',
     externalStepAr:
       'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة — خطوة خارجية عند البوابة',
   },
@@ -801,7 +812,7 @@ export const EXPANSION_SERVICE_META: Record<
     dashboardLink: null,
     alternativesAr: ['Plausible', 'Umami', 'Google Analytics'],
     envVars: [],
-    autoApplyAr: 'الحالة والتجميد في اللوحة',
+    autoApplyAr: 'تسجيل حالة في اللوحة بس — لا قياس فعلي يتوقف بالتجميد',
     externalStepAr: 'ربط كود القياس عند المزود — خطوة خارجية',
   },
   sms: {
@@ -871,6 +882,36 @@ export const EXPANSION_SERVICE_META: Record<
     externalStepAr: 'ضبط متغيرات مزود الترجمة على الخادم — خطوة خارجية',
   },
 };
+/* Coverage-card P1-1: honest effect per service — which freeze/
+   activate actually changes runtime behaviour vs registration
+   only (secret stored encrypted, never consumed). Shown in the
+   owner view so no claim exceeds the wiring. */
+export const EXPANSION_EFFECT_AR: Record<string, string> = {
+  domain: 'تسجيل رابط عام ولوحة بس — لا تبديل عنوان فعلي من هنا',
+  frontend: 'تسجيل رابط عام ولوحة بس — النشر خطوة خارجية',
+  frontend_mirror: 'تسجيل رابط عام ولوحة بس — لا مستهلك فعلي للمرآة',
+  backend:
+    'تسجيل رابط وفحص صحة بس — التبديل يحتاج نشرًا يضيف المضيف لقائمة السماح',
+  database: 'تسجيل سر مشفر بس — لا نقل ولا تبديل فعلي من هنا',
+  database_fallback: 'تسجيل سر مشفر بس — لا تبديل فعلي من هنا',
+  storage: 'تسجيل سر مشفر بس — التخزين الفعلي لا يتبدل من هنا',
+  email: 'تسجيل سر مشفر بس — الإرسال الفعلي لا يتبدل من هنا',
+  push: 'تسجيل حالة بس — التجميد لا يوقف Push الفعلي',
+  maps: 'فعلي: رابط الخرائط العام يتبدل والتجميد يخلي الخرائط الداخلية بس',
+  whatsapp: 'تسجيل حالة بس — التجميد لا يوقف إرسال واتساب الفعلي',
+  card_payment:
+    'فعلي: التجميد يوقف صفحات دفع بطاقة جديدة فورًا؛ التفعيل نفسه من خانة البطاقة',
+  ai: 'فعلي جزئيًا: التجميد يوقف توليد الصور؛ السر المسجل لا يُستخدم والتشغيل من متغيرات الخادم',
+  backup: 'تسجيل سر مشفر بس — النسخ الفعلي لا يتبدل من هنا',
+  analytics: 'تسجيل حالة بس — لا قياس فعلي',
+  sms: 'تسجيل سر مشفر بس — لا إرسال فعلي من هنا',
+  code: 'تسجيل رابط عام ولوحة بس',
+  offsite_backup: 'تسجيل سر مشفر بس — النسخ الخارجي الفعلي من متغيرات الخادم',
+  monitoring: 'تسجيل رابط عام ولوحة بس',
+  redis_cache: 'تسجيل سر مشفر بس — Redis الفعلي من متغيرات الخادم',
+  ci_tests: 'تسجيل رابط عام ولوحة بس',
+  translation: 'تسجيل حالة بس — الترجمة الفعلية لا تتبدل من هنا',
+};
 const ACCOUNT_FIELDS: ExpansionField[] = [
   {
     key: 'accountEmail',
@@ -928,10 +969,15 @@ export class ExpansionDraftDto {
   @IsOptional() @IsString() @MaxLength(254) accountEmail?: string;
   @IsOptional() @IsString() @MaxLength(32) accountMobile?: string;
   @IsOptional() @IsString() @MaxLength(4096) secret?: string;
+  @IsOptional() @IsBoolean() clearAccount?: boolean;
 }
 export class ExpansionActionDto {
   @IsString() @MaxLength(64) serviceId!: string;
   @IsOptional() @IsObject() draft?: Record<string, unknown>;
+  // Coverage-card P1-2: without the decorator the global
+  // whitelist ValidationPipe stripped frozen:false, so unfreeze
+  // always arrived as freeze.
+  @IsOptional() @IsBoolean() frozen?: boolean;
 }
 
 function clean(v: unknown, max = 2048): string | null {
@@ -1030,7 +1076,11 @@ function publicConfig(cfg?: ExpansionConfig | null) {
     accountEmail: cfg.accountEmail ?? null,
     accountMobile: cfg.accountMobile ?? null,
     secretPresent: cfg.secretPresent,
-    fingerprint: cfg.fingerprint,
+    // P2-7: a rotated encryption key leaves secretPresent true
+    // but the blob undecryptable — surface that honestly.
+    secretReadable: cfg.secretPresent
+      ? decryptSecret(cfg.secretEncrypted) !== null
+      : false,
     savedAt: cfg.savedAt,
     activatedAt: cfg.activatedAt ?? null,
   };
@@ -1192,6 +1242,8 @@ export class ExpansionCenterService {
       alternativesAr: EXPANSION_SERVICE_META[def.id]?.alternativesAr ?? [],
       envVars: EXPANSION_SERVICE_META[def.id]?.envVars ?? [],
       autoApplyAr: EXPANSION_SERVICE_META[def.id]?.autoApplyAr ?? '',
+      effectAr: EXPANSION_EFFECT_AR[def.id] ?? 'تسجيل حالة في اللوحة بس',
+      frozen: state.frozen === true,
       externalStepAr: EXPANSION_SERVICE_META[def.id]?.externalStepAr ?? '',
       fields: [...ACCOUNT_FIELDS, ...def.fields],
       accountEmail: state.account?.email ?? active?.accountEmail ?? null,
@@ -1216,7 +1268,7 @@ export class ExpansionCenterService {
     };
   }
   async getStatus(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, true);
     return this.statusView();
   }
   /** Action-registry preview for provider.activate / provider.rollback:
@@ -1243,7 +1295,7 @@ export class ExpansionCenterService {
     if (preparePermission) {
       await assertExplicitPrepare(this.ds, user, preparePermission);
     } else {
-      await this.assertOwner(user);
+      await this.assertOwner(user, true);
     }
     const def = this.def(serviceId);
     const store = await this.readStore();
@@ -1271,6 +1323,23 @@ export class ExpansionCenterService {
             previous: view.previous,
             canRollback: !!state.previous,
           };
+    if (preparePermission) {
+      // P2-1: delegate preview must not leak provider-account
+      // recovery data (account email/mobile, link, fingerprint).
+      const redact = (cfg: unknown) =>
+        cfg && typeof cfg === 'object'
+          ? {
+              provider: (cfg as { provider?: unknown }).provider ?? null,
+              secretPresent:
+                (cfg as { secretPresent?: unknown }).secretPresent === true,
+              savedAt: (cfg as { savedAt?: unknown }).savedAt ?? null,
+            }
+          : null;
+      if ('draft' in data) data.draft = redact(data.draft);
+      if ('active' in data) data.active = redact(data.active);
+      if ('previous' in data) data.previous = redact(data.previous);
+      data.currentLink = null;
+    }
     return {
       data,
       state: {
@@ -1311,12 +1380,26 @@ export class ExpansionCenterService {
         'رقم موبايل حساب الخدمة شكله مش مظبوط — اكتبه بأرقام بس مع كود الدولة لو بره مصر',
       );
     const secret = clean(dto.secret, 4096);
+    // P2-6: a blank secret may only carry over for the SAME
+    // provider — changing provider with a blank secret used to
+    // silently attach the previous provider's secret to the new
+    // one. A provider change requires a fresh secret (or none,
+    // when the field is optional).
+    const sameProvider =
+      !!existing &&
+      existing.provider.trim().toLowerCase() === provider.toLowerCase();
+    const carriedSecret =
+      !secret && sameProvider ? (existing?.secretEncrypted ?? null) : null;
     for (const field of def.fields) {
       if (!field.required) continue;
       if (field.key === 'link' && !link)
         throw new BadRequestException(`خانة «${field.labelAr}» مطلوبة`);
-      if (field.key === 'secret' && !secret && !existing?.secretEncrypted) {
-        throw new BadRequestException(`خانة «${field.labelAr}» مطلوبة`);
+      if (field.key === 'secret' && !secret && !carriedSecret) {
+        throw new BadRequestException(
+          existing && !sameProvider
+            ? `غيّرت المزود — الصق سر المزود الجديد في خانة «${field.labelAr}» (سر المزود السابق لا ينتقل)`
+            : `خانة «${field.labelAr}» مطلوبة`,
+        );
       }
     }
     const base = {
@@ -1325,10 +1408,8 @@ export class ExpansionCenterService {
       accountId,
       accountEmail,
       accountMobile,
-      secretEncrypted: secret
-        ? encryptSecret(secret)
-        : (existing?.secretEncrypted ?? null),
-      secretPresent: !!(secret || existing?.secretPresent),
+      secretEncrypted: secret ? encryptSecret(secret) : carriedSecret,
+      secretPresent: !!(secret || carriedSecret),
     };
     return {
       ...base,
@@ -1352,15 +1433,25 @@ export class ExpansionCenterService {
       );
     const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
+    // P2-6: blank fields preserve the saved account (a save with
+    // empty boxes used to wipe recovery email/mobile); clearing
+    // requires the explicit clearAccount flag.
+    const nextAccount = dto.clearAccount
+      ? { email: null, mobile: null }
+      : {
+          email: email ?? state.account?.email ?? null,
+          mobile: mobile ?? state.account?.mobile ?? null,
+        };
     store.services[def.id] = {
       ...state,
-      account: { email, mobile },
+      account: nextAccount,
       version: (state.version ?? 0) + 1,
     };
     await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.account_saved', def.id, {
-      hasEmail: !!email,
-      hasMobile: !!mobile,
+      hasEmail: !!nextAccount.email,
+      hasMobile: !!nextAccount.mobile,
+      cleared: dto.clearAccount === true,
     });
     return this.statusView(store);
   }
@@ -1395,17 +1486,41 @@ export class ExpansionCenterService {
           ((f.key === 'link' && !cfg.link) ||
             (f.key === 'secret' && !cfg.secretPresent)),
       );
-      return missing.length
-        ? {
+      if (missing.length)
+        return {
+          ok: false,
+          messageAr: 'البيانات المطلوبة ناقصة — راجع الخانات اللي جنبها مطلوب.',
+        };
+      // P2-7/P2-9: presence is not validity. The stored secret
+      // must actually decrypt (key rotation) and match the
+      // service's expected shape — a database secret of "x" or a
+      // random Redis string used to pass and activate.
+      if (cfg.secretPresent) {
+        const plain = decryptSecret(cfg.secretEncrypted);
+        if (plain === null)
+          return {
             ok: false,
             messageAr:
-              'البيانات المطلوبة ناقصة — راجع الخانات اللي جنبها مطلوب.',
-          }
-        : {
-            ok: true,
-            messageAr:
-              'البيانات كاملة ومحفوظة مشفرة. ده اختبار إعداد، والتشغيل الفعلي يتبع ملحوظة الخدمة.',
+              'السر المحفوظ مش قابل للفك (مفتاح التشفير اتغير غالبًا) — الصقه من جديد واحفظ واختبر.',
           };
+        const shapeOk =
+          def.id === 'database' || def.id === 'database_fallback'
+            ? /^postgres(ql)?:\/\/.+/.test(plain)
+            : def.id === 'redis_cache'
+              ? /^rediss?:\/\/.+/.test(plain)
+              : plain.trim().length >= 8;
+        if (!shapeOk)
+          return {
+            ok: false,
+            messageAr:
+              'شكل السر مش مطابق للخدمة دي — انسخه كاملًا من لوحة المزود واحفظ واختبر تاني.',
+          };
+      }
+      return {
+        ok: true,
+        messageAr:
+          'البيانات كاملة الشكل ومحفوظة مشفرة وقابلة للفك. ده اختبار إعداد بس — لا اتصال فعلي بالمزود — والتشغيل الفعلي يتبع ملحوظة الخدمة.',
+      };
     }
     if (!cfg.link)
       return { ok: false, messageAr: 'الصق الرابط الجديد الأول وبعدها اختبر.' };
@@ -1444,7 +1559,15 @@ export class ExpansionCenterService {
                 'الخادم الجديد ما ردش بصحة سليمة — الشغال الحالي ما اتغيرش.',
             };
       }
-      return result.status >= 200 && result.status < 400
+      // P2-9: a 3xx is NOT success — redirects are never
+      // followed, so a link bouncing anywhere used to pass.
+      if (result.status >= 300 && result.status < 400)
+        return {
+          ok: false,
+          messageAr:
+            'الرابط الجديد بيحوّل لمكان تاني (redirect) — الصق الرابط النهائي المباشر واختبره، والشغال الحالي ما اتغيرش.',
+        };
+      return result.status >= 200 && result.status < 300
         ? { ok: true, messageAr: 'الرابط الجديد فتح ورد بنجاح.' }
         : {
             ok: false,
@@ -1460,6 +1583,7 @@ export class ExpansionCenterService {
   }
   async test(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
+    assertProbeRateLimit('expansion-test', user.id);
     const def = this.def(dto.serviceId);
     const { store, expected } = await this.readStoreCas();
     const state = store.services[def.id] ?? {};
@@ -1516,20 +1640,20 @@ export class ExpansionCenterService {
       previous,
       active: { ...state.draft, activatedAt: new Date().toISOString() },
       draft: null,
-      frozen: false,
+      // P2-6: activation no longer silently unfreezes — a frozen
+      // service stays frozen until the owner unfreezes it.
+      frozen: state.frozen === true,
       version: (state.version ?? 0) + 1,
     };
     await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.activated', def.id, {
       provider: state.draft.provider,
       hasLink: !!state.draft.link,
+      frozenPreserved: state.frozen === true,
     });
     return this.statusView(store);
   }
-  async freeze(
-    user: AuthedUser,
-    dto: ExpansionActionDto & { frozen?: boolean },
-  ) {
+  async freeze(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
     if (!def.freezeAllowed) {
@@ -1567,12 +1691,13 @@ export class ExpansionCenterService {
         ? null
         : state.previous,
       previous: state.active ?? null,
-      frozen: false,
+      frozen: state.frozen === true,
       version: (state.version ?? 0) + 1,
     };
     await this.writeStore(store, expected);
     await this.log(user.id, 'expansion_center.rolled_back', def.id, {
       provider: state.previous.provider,
+      frozenPreserved: state.frozen === true,
     });
     return this.statusView(store);
   }
@@ -1641,6 +1766,18 @@ export async function expansionAiFrozen(
   return services['ai']?.frozen === true;
 }
 
+/** Coverage-card P1-1: freezing card_payment in the expansion
+ *  centre ACTUALLY stops new card checkouts (the card gateway
+ *  consults this), instead of being a panel-only flag while
+ *  checkout kept running. */
+export async function expansionCardPaymentFrozen(
+  config: Repository<AppConfig>,
+): Promise<boolean> {
+  const row = await config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+  const services = (row?.value as ExpansionStore | undefined)?.services ?? {};
+  return services['card_payment']?.frozen === true;
+}
+
 /* Phase 1 action registry: status/draft/activate/rollback legacy
    routes are REMOVED — they run only through POST
    /admin/actions/:id/preview|execute (provider.status,
@@ -1667,10 +1804,7 @@ export class ExpansionCenterController {
   @RequirePermissions('admin.config')
   @HttpCode(200)
   @Post('freeze')
-  freeze(
-    @CurrentUser() u: AuthedUser,
-    @Body() dto: ExpansionActionDto & { frozen?: boolean },
-  ) {
+  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) {
     return this.svc.freeze(u, dto);
   }
 }

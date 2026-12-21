@@ -161,6 +161,8 @@ FILES=(
   subs-wallet-adv5-20261221.sql
   money-adv5-20261221.sql
   money-adv6-20261221.sql
+  # Coverage-card P2-12: per-provider uniques + FKs (no new table).
+  card-coverage-fix-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

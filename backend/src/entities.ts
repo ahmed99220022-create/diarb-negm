@@ -5105,6 +5105,11 @@ export class AiProductImageVariant {
 @Index('IDX_card_gateway_session_user', ['userId', 'createdAt'])
 @Index('IDX_card_gateway_session_reference', ['purpose', 'referenceId'])
 @Unique('UQ_card_gateway_session_idempotency', ['userId', 'idempotencyKey'])
+// Coverage-card P2-12: provider ids are unique PER PROVIDER.
+@Unique('UQ_card_gateway_session_provider_session', [
+  'provider',
+  'providerSessionId',
+])
 export class CardGatewayCheckoutSession {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'uuid' }) userId!: string;
@@ -5126,7 +5131,7 @@ export class CardGatewayCheckoutSession {
     | 'refunded'
     | 'disputed';
   @Column({ type: 'varchar', length: 64 }) provider!: string;
-  @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
+  @Column({ type: 'varchar', length: 191, nullable: true })
   providerSessionId?: string | null;
   @Column({ type: 'text', nullable: true }) hostedCheckoutUrl?: string | null;
   @Column({ type: 'varchar', length: 191 }) idempotencyKey!: string;
@@ -5159,6 +5164,10 @@ export class CardGatewayCheckoutSession {
   'checkoutSessionId',
   'idempotencyKey',
 ])
+@Unique('UQ_card_gateway_refund_provider_refund', [
+  'provider',
+  'providerRefundId',
+])
 @Index('IDX_card_gateway_refund_session', ['checkoutSessionId'])
 export class CardGatewayRefund {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -5169,7 +5178,7 @@ export class CardGatewayRefund {
   @Column({ type: 'varchar', length: 16, default: 'requested' })
   status!: 'requested' | 'pending' | 'succeeded' | 'failed';
   @Column({ type: 'varchar', length: 64 }) provider!: string;
-  @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
+  @Column({ type: 'varchar', length: 191, nullable: true })
   providerRefundId?: string | null;
   @Column({ type: 'varchar', length: 191 }) idempotencyKey!: string;
   @Column({ type: 'varchar', length: 255, nullable: true }) reason?:
