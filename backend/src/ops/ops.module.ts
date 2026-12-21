@@ -159,6 +159,7 @@ import {
   cairoDayStartInstant,
   addCalendarDays,
   calendarDayDiff,
+  escapeLikePattern,
 } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
@@ -7122,9 +7123,55 @@ export class OpsService {
   /** Fix round 14, B6 (note 47) — employee search: `q` matches the
    *  employee's name, phone, or job title; `from`/`to` (YYYY-MM-DD,
    *  inclusive) filter by hire date. */
-  async listEmployees(opts: { q?: string; from?: string; to?: string } = {}) {
-    const list = await this.employees.find({ order: { createdAt: 'DESC' } });
-    const users = await this.users.find();
+  async listEmployees(
+    opts: {
+      q?: string;
+      from?: string;
+      to?: string;
+      limit?: unknown;
+      offset?: unknown;
+    } = {},
+  ) {
+    // GEO-EXTRA P2-6: filter + page in SQL — the old path loaded
+    // EVERY employee and EVERY user row into memory and filtered
+    // in JS, scaling inversely with platform growth. Default page
+    // stays generous (500) so the panel list shape is unchanged.
+    const pg = parsePagination(opts, 500, 500);
+    const qb = this.employees
+      .createQueryBuilder('e')
+      .leftJoin('users', 'u', 'u.id = e."userId"');
+    if (opts.q?.trim()) {
+      const like = `%${escapeLikePattern(opts.q.trim().slice(0, 200))}%`; // R4-D463 search ceiling
+      qb.andWhere(
+        '(u."fullName" ILIKE :like OR u.phone ILIKE :like OR e."jobTitle" ILIKE :like)',
+        { like },
+      );
+    }
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    if (opts.from && DATE_RE.test(opts.from))
+      qb.andWhere('e."hireDate" >= :fromDay', { fromDay: opts.from });
+    if (opts.to && DATE_RE.test(opts.to))
+      qb.andWhere('e."hireDate" <= :toDay', { toDay: opts.to });
+    const list = await qb
+      .orderBy('e."createdAt"', 'DESC')
+      .addOrderBy('e.id', 'DESC')
+      .take(pg.take)
+      .skip(pg.skip)
+      .getMany();
+    const users = list.length
+      ? await this.users.find({
+          where: list.map((e) => ({ id: e.userId })),
+          select: {
+            id: true,
+            phone: true,
+            fullName: true,
+            role: true,
+            status: true,
+            customRoleId: true,
+            customRoleExpiresAt: true,
+          },
+        })
+      : [];
     const uById = new Map(
       users.map((u) => [
         u.id,
@@ -7138,9 +7185,16 @@ export class OpsService {
         },
       ]),
     );
-    const deps = await this.departments.find();
+    const depIds = [
+      ...new Set(list.map((e) => e.departmentId).filter(Boolean)),
+    ] as string[];
+    const deps = depIds.length
+      ? await this.departments.find({
+          where: depIds.map((id) => ({ id })),
+        })
+      : [];
     const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
-    let out = list.map((e) => ({
+    return list.map((e) => ({
       ...e,
       customRoleId: uById.get(e.userId)?.customRoleId ?? null,
       customRoleExpiresAt: uById.get(e.userId)?.customRoleExpiresAt ?? null,
@@ -7149,25 +7203,6 @@ export class OpsService {
         ? (dById.get(e.departmentId) ?? null)
         : null,
     }));
-    if (opts.q?.trim()) {
-      const needle = opts.q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
-      out = out.filter(
-        (e) =>
-          (e.user?.fullName ?? '').toLowerCase().includes(needle) ||
-          (e.user?.phone ?? '').includes(needle) ||
-          e.jobTitle.toLowerCase().includes(needle),
-      );
-    }
-    if (opts.from || opts.to) {
-      out = out.filter((e) => {
-        const day = e.hireDate ?? null;
-        if (!day) return false;
-        if (opts.from && day < opts.from) return false;
-        if (opts.to && day > opts.to) return false;
-        return true;
-      });
-    }
-    return out;
   }
   async getEmployee(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -9084,8 +9119,10 @@ export class OpsAdminController {
     @Query('q') q?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
-    return this.svc.listEmployees({ q, from, to });
+    return this.svc.listEmployees({ q, from, to, limit, offset });
   }
   @RequirePermissions('employees.manage')
   @Post('employees')

@@ -5525,12 +5525,12 @@ function topVoiceSearch(btn){
 function doSearch(){
   try{ closeModal(); }catch(e){}
   var inp = document.getElementById('searchInput');
-  var q = inp ? inp.value.trim() : '';
+  var q = inp ? inp.value.trim().slice(0,200) : ''; /* GEO-EXTRA P2-8 */
   saveRecentSearch(q);
   view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState();
   var anchor = document.getElementById('resultsAnchor'); if(anchor) anchor.scrollIntoView({behavior:'smooth'});
 }
-function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
+function quickSearch(q){ q = String(q||'').slice(0,200); saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
 /* D6 + قاعدة الريفريش (أحمد 2026-12-11): الهاش يمثل الشاشة الحالية
    كلها، لا صفحات العميل بس — كل تنقّل يدفع حالة للمتصفح فيرجع زر
    «رجوع» بين شاشات التطبيق بدل الخروج منه، وكل رسم يزامن الهاش
@@ -5613,7 +5613,7 @@ function parseNavHash(h){
     m = h.match(/^product\/(.+)$/);
     if(m) return {page:'product', prod:decodeURIComponent(m[1]), cat:null, biz:null, q:''};
     m = h.match(/^search\?q=(.*)$/);
-    if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
+    if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1]).slice(0,200)}; /* GEO-EXTRA P2-8: deep-link q capped like the server */
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
     if(h === 'offers' || h === 'deals') return {page:'offers', cat:null, biz:null, q:''};
     if(h === 'guest-gate' || h === 'guest' || h === 'sign-in') return {page:'guest-gate', cat:null, biz:null, q:''};
@@ -6058,7 +6058,8 @@ function renderMapPage(){
      + w3ExtraCoverageRowsHTML()
      + '</tbody></table></section>';
   /* قائمة الأماكن — مرتبة «الأقرب الأول» بالنسبة لمنطقة المستخدم، ومفلترة بالمنطقة/القسم */
-  var list = S.businesses.filter(function(b){ return b.active; });
+  /* GEO-EXTRA P2-7: map list uses the public gates — active + approved + enabled section (owner/staff mirrors must not leak pending/disabled rows into a public-shaped view). */
+  var list = S.businesses.filter(function(b){ var c = catOf(b.cat); return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); });
   if(mapCatFilter !== 'all') list = list.filter(function(b){ return b.cat === mapCatFilter; });
   if(mapZoneFilter !== 'all') list = list.filter(function(b){ return bizZoneId(b) === mapZoneFilter; });
   list = sortBizNearest(list, origin);
@@ -6087,7 +6088,7 @@ function withColor(b){
   copy.colorFor = c ? c.color : '#4b3ca3'; return copy;
 }
 function renderSearchPage(){
-  var q = (view.q||'').trim();
+  var q = (view.q||'').trim().slice(0,200); /* GEO-EXTRA P2-8 */
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>نتائج البحث</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:18px" onsubmit="doSearch();return false" role="search">'
      + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>'
@@ -17474,7 +17475,7 @@ function matchAr(hay, q){
   if(!Q) return false;
   Q = Q.split(/\s+/).map(function(w){ return SEARCH_EN_AR[w] || w; }).join(' ');
   if(H.indexOf(Q)>-1) return true;
-  var words = Q.split(/\s+/);
+  var words = Q.split(/\s+/).slice(0,10); /* GEO-EXTRA P2-8: bounded fuzzy work */
   var H2 = H.replace(/ال/g,' ');
   var hwords = H.split(/\s+/).concat(H2.split(/\s+/));
   return words.every(function(w){
@@ -17531,23 +17532,36 @@ function renderSearchPage(){
      therefore returned the whole cheap catalog (27 for «123», 79 for
      «xyz999») instead of the 0-result empty state. Search is text-only
      now: a term matches only by name/description/area/specialty text. */
-  var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.nameEn,q) || matchAr(b.desc,q) || matchAr(b.descEn,q) || matchAr(b.area,q) || matchAr(b.areaEn,q) || (catOf(b.cat)&&(matchAr(catOf(b.cat).name,q) || matchAr(catOf(b.cat).nameEn,q)))); });
+  /* GEO-EXTRA P2-7: same public gates as the section pages inside
+     global search — approved activity + enabled section for
+     businesses/products/doctors/jobs, news only while visible. A
+     doctor/job whose activity is not in the mirror keeps the
+     server-gated row; one present-but-pending/disabled is hidden. */
+  var dnBizPublic = function(b){ if(!b) return false; var c = catOf(b.cat); return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); };
+  var dnCatOn = function(id){ var c = catOf(id); return !c || c.enabled!==false; };
+  var bizRes = S.businesses.filter(function(b){ return dnBizPublic(b) && (matchAr(b.name,q) || matchAr(b.nameEn,q) || matchAr(b.desc,q) || matchAr(b.descEn,q) || matchAr(b.area,q) || matchAr(b.areaEn,q) || (catOf(b.cat)&&(matchAr(catOf(b.cat).name,q) || matchAr(catOf(b.cat).nameEn,q)))); });
   /* Design216 ease (g): cars + education products render ONLY under
      their own headings (vehRes/tchRes) — including them here too
      duplicated every car/lesson and double-counted the total. */
-  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
-  var docRes = S.doctors.filter(function(d){ return matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q); });
-  var jobRes = S.jobsList.filter(function(j){ return matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q); });
+  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!dnBizPublic(b)) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
+  var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q)); });
+  var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q)); });
   var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
-  var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
+  var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
      بنفس بوابة الاعتماد، وبلا تكرار بالعنوان مع نتائج المنتجات. */
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
   (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
-  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
-  var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
+  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
+  var newsRes = (S.settings && S.settings.newsVisible) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); }) : []; /* GEO-EXTRA P2-7: hidden news never surfaces in global search */
   var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
+  /* GEO-EXTRA P2-8: hard cap per section — a crafted common-word
+     link must not freeze the tab or render an unbounded DOM. */
+  var dnCap50 = function(a){ return a.length > 50 ? a.slice(0,50) : a; };
+  var dnTruncated = [bizRes,prodRes,docRes,jobRes,lstRes,vehRes,tchRes,newsRes,adRes].some(function(a){ return a.length > 50; });
+  bizRes = dnCap50(bizRes); prodRes = dnCap50(prodRes); docRes = dnCap50(docRes); jobRes = dnCap50(jobRes);
+  lstRes = dnCap50(lstRes); vehRes = dnCap50(vehRes); tchRes = dnCap50(tchRes); newsRes = dnCap50(newsRes); adRes = dnCap50(adRes);
   var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
   /* R56 NEW-6: the header used to show the bare cross-section total, which
      reads as the count of the أنشطة section directly beneath it — «3 نتيجة»
@@ -17567,6 +17581,7 @@ function renderSearchPage(){
   if(adRes.length) secParts.push(adRes.length+' إعلانات ممولة');
   if(tchRes.length) secParts.push(tchRes.length+' تعليم ودورات');
   h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة'+(secParts.length ? ' ('+secParts.join('، ')+')' : '')+'</p></div>';
+  if(dnTruncated) h += '<p class="small muted">عرض أول 50 نتيجة في كل قسم — ضيّق كلمة البحث عشان توصل أسرع.</p>';
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
@@ -20960,7 +20975,11 @@ function w4SyncNews(force){
       return {id: n.id, serverId: n.id, title: n.title, body: n.body, source: n.source, cat: n.cat || 'أخبار المدينة', date: w3FmtCairoDate(n.createdAt), time: n.createdAt || ''};
     });
     W4_NEWS_SYNCED = true;
-    saveState();
+    /* GEO-EXTRA P2-7: the admin read (hidden news included) lives
+       in memory for this session only — persisting it into the
+       general saved state leaked hidden items into global search
+       on shared devices after the manager session. */
+    if(!_adminNews) saveState();
     return S.newsItems;
   }).catch(function(){ return S.newsItems; });
 }
@@ -31533,16 +31552,28 @@ function dnPagedGet(path, onPage){
 function refreshServerVendors(){
   /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
      with the same sort so distanceKm / inMyZone annotations arrive on
-     the mirror rows (the category page re-sorts from them). */
-  var qs = '/vendors?withSubs=1';
+     the mirror rows (the category page re-sorts from them).
+     GEO-EXTRA P1-4/P2-3: nearest refresh is ONE page (limit=100)
+     with coordinates rounded to 3 decimals (~100 m) — the old path
+     paged the WHOLE catalog (up to 100 requests) with precise GPS
+     in every URL, each re-sorting the full catalog server-side.
+     The nearest page merges into the mirror WITHOUT pruning the
+     rest of the catalog. */
+  var nearQs = null;
   try{
     if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='gps' && NEAR_SORT.lat!=null && NEAR_SORT.lng!=null){
-      qs += '&sort=nearest&lat='+encodeURIComponent(NEAR_SORT.lat)+'&lng='+encodeURIComponent(NEAR_SORT.lng);
+      nearQs = '/vendors?withSubs=1&sort=nearest&lat='+encodeURIComponent(Number(NEAR_SORT.lat).toFixed(3))+'&lng='+encodeURIComponent(Number(NEAR_SORT.lng).toFixed(3))+'&limit=100&offset=0';
     } else if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='zone' && NEAR_SORT.area){
-      qs += '&sort=nearest&area='+encodeURIComponent(NEAR_SORT.area);
+      nearQs = '/vendors?withSubs=1&sort=nearest&area='+encodeURIComponent(NEAR_SORT.area)+'&limit=100&offset=0';
     }
   }catch(e){}
-  return dnPagedGet(qs, function(page){
+  if(nearQs){
+    return apiGet(nearQs).then(function(list){
+      if(Array.isArray(list)) list.forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });
+      return list;
+    });
+  }
+  return dnPagedGet('/vendors?withSubs=1', function(page){
     page.forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });
   }).then(function(list){
     if(Array.isArray(list)){
@@ -36293,9 +36324,11 @@ function w3CourierTaskActions(d, mineTask){
    حي»). الصياغة القديمة «ماينفعش تصبح متاحًا ولا قبول المهام» كانت
    تدّعي حظرًا غير موجود في القبول. */
 var W3_GEO_DENIED_MSG = 'الموقع (GPS) إلزامي للعمل في التوصيل: لازم تفعّل إذن الموقع من المتصفح عشان صاحب النشاط يشوف مكانك ويبعت لك أقرب الطلبات. فعّل الموقع من إعدادات المتصفح وبعدين حاول مرة أخرى — بدون الموقع ماينفعش تصبح «متاحًا»، ولو قبلت مهمة بدونه هتظهر عند صاحب النشاط بلا موقع حي.';
-function w3GeoSend(lat, lng){
+function w3GeoSend(lat, lng, accuracy){
   W3.geo.lat = lat; W3.geo.lng = lng; W3.geo.lastAt = Date.now(); W3.geo.status = 'on';
-  return apiPost('/couriers/me/location', {lat:lat, lng:lng}).catch(function(){});
+  var body = {lat:lat, lng:lng};
+  if(typeof accuracy === 'number' && isFinite(accuracy)) body.accuracy = accuracy;
+  return apiPost('/couriers/me/location', body).catch(function(){});
 }
 /* R15: best-effort location for an action that must not die when the
    browser denies geolocation at that moment (cloud/headless browsers deny
@@ -36317,7 +36350,7 @@ function w3GeoRequest(){
       return;
     }
     navigator.geolocation.getCurrentPosition(function(pos){
-      w3GeoSend(pos.coords.latitude, pos.coords.longitude).then(function(){ resolve(true); });
+      w3GeoSend(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy).then(function(){ resolve(true); });
     }, function(){
       W3.geo.status = 'denied';
       resolve(false);
@@ -36347,7 +36380,7 @@ function w3GeoWatchStart(){
   try{
     W3.geo.watchId = navigator.geolocation.watchPosition(function(pos){
       var now = Date.now();
-      W3.geo.lat = pos.coords.latitude; W3.geo.lng = pos.coords.longitude; W3.geo.lastAt = now;
+      W3.geo.lat = pos.coords.latitude; W3.geo.lng = pos.coords.longitude; W3.geo.accuracy = pos.coords.accuracy; W3.geo.lastAt = now;
       if(now - W3.geo.lastSent < 20000){
         /* R35: a move inside the 20 s throttle used to be silently
            DROPPED — the local coords updated but the server never learned
@@ -36360,12 +36393,12 @@ function w3GeoWatchStart(){
         W3.geo._flushT = setTimeout(function(){
           W3.geo._flushT = null;
           W3.geo.lastSent = Date.now();
-          w3GeoSend(W3.geo.lat, W3.geo.lng);
+          w3GeoSend(W3.geo.lat, W3.geo.lng, W3.geo.accuracy);
         }, 20000 - (now - W3.geo.lastSent));
         return;
       }
       W3.geo.lastSent = now;
-      w3GeoSend(pos.coords.latitude, pos.coords.longitude);
+      w3GeoSend(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
     }, function(){ W3.geo.status = 'denied'; }, {enableHighAccuracy:true, maximumAge:30000});
   }catch(e){}
 }

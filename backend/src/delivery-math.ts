@@ -343,7 +343,10 @@ export function haversineKm(
   const a =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 2 * 6371 * Math.asin(Math.sqrt(a));
+  // GEO-EXTRA P2-9: floating point can push `a` a hair past 1 for
+  // (near-)antipodal points — asin(sqrt(a>1)) is NaN, which then
+  // poisons sort comparators and rounds to null. Clamp to [0,1].
+  return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
 }
 
 /** Are two merchants near each other (one trip) or far (one leg each)?
@@ -351,6 +354,26 @@ export function haversineKm(
  *  registered area name decides — same delivery zone (keyword), else
  *  the same normalised base area; no data at all means far. */
 // هل النشاطان في المنطقة نفسها (أو قريبان جغرافيًا)؟
+/** GEO-EXTRA P2-2: service-city centre (Diarb Negm, same point the
+ *  frontend CITY_CONFIG.mapCenter uses) and the plausibility radius
+ *  for a vendor pin. The markaz villages sit well inside 50 km; a
+ *  pin beyond it is a different city — moving there after approval
+ *  games nearest-ordering, merchant-proximity fees and courier
+ *  distance, so the write path refuses it. */
+export const SERVICE_CITY_CENTER = { lat: 30.751545, lng: 31.457491 };
+export const SERVICE_AREA_RADIUS_KM = 50;
+export function isWithinServiceArea(
+  lat: number,
+  lng: number,
+  radiusKm: number = SERVICE_AREA_RADIUS_KM,
+): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return (
+    haversineKm(SERVICE_CITY_CENTER.lat, SERVICE_CITY_CENTER.lng, lat, lng) <=
+    radiusKm
+  );
+}
+
 export function merchantsAreNear(
   a: MerchantPoint,
   b: MerchantPoint,

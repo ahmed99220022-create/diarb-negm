@@ -27,7 +27,6 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import {
   Repository,
   QueryFailedError,
-  ILike,
   DataSource,
   In,
   MoreThanOrEqual,
@@ -38,6 +37,7 @@ import {
   JobApplication,
   SeekerProfile,
   Vendor,
+  Category,
   User,
   Notification,
   AuditLog,
@@ -80,6 +80,7 @@ import {
 } from '../vendor-activation';
 import { dayStr } from '../common';
 import { HttpException } from '@nestjs/common';
+import { isCategoryActive } from '../category-gates';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -541,6 +542,30 @@ export class JobsService {
     return { seeded: true, inserted };
   }
 
+  /** GEO-EXTRA P1-1: one public-visibility gate for jobs — the
+   *  employer activity must be APPROVED, its own section enabled,
+   *  and the jobs section itself enabled. A pending/rejected/
+   *  suspended activity (or a disabled section) must not publish,
+   *  list, expose or harvest applications (name/phone/CV) — the
+   *  same rule drugs/price-compare already apply. Missing category
+   *  rows fail CLOSED (category-gates philosophy). */
+  private async jobVendorEligible(v: Vendor | null): Promise<boolean> {
+    if (!v || v.status !== 'approved') return false;
+    const cats = this.ds.getRepository(Category);
+    const [jobsCat, vendorCat] = await Promise.all([
+      cats.findOne({ where: { slug: 'jobs' } }),
+      cats.findOne({ where: { id: v.categoryId } }),
+    ]);
+    return isCategoryActive(jobsCat) && isCategoryActive(vendorCat);
+  }
+  private async assertJobVendorEligible(v: Vendor | null): Promise<void> {
+    if (!(await this.jobVendorEligible(v))) {
+      throw new ForbiddenException(
+        'الوظائف متاحة للأنشطة المعتمدة في قسم مفعّل بس — النشاط ده لسه مش معتمد أو القسم معطّل',
+      );
+    }
+  }
+
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(
     specialization?: string,
@@ -549,37 +574,44 @@ export class JobsService {
   ) {
     const pg = parsePagination(page);
     await this.healJobsSeed();
-    // Classifieds-extra P1-3/P2-5: مرشحات محدودة ثم فلترة حالة
-    // النشاط مجمّعة، والصفحة بعد الفلترة.
-    const fetchTake = Math.min(1000, pg.skip + pg.take + 500);
-    const where: Record<string, unknown> = {};
-    if (specialization) where.specialization = specialization;
-    let list: Job[];
+    // GEO-EXTRA P1-1: public board only — approved employer +
+    // enabled sections, enforced in SQL (EXISTS gates) so paging
+    // stays exact and ineligible rows never load.
+    const qb = this.jobs
+      .createQueryBuilder('j')
+      .where(
+        `EXISTS (SELECT 1 FROM vendors v WHERE v.id = j."vendorId"
+           AND v.status = 'approved'
+           AND EXISTS (SELECT 1 FROM categories c
+             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+      )
+      .andWhere(
+        `EXISTS (SELECT 1 FROM categories jc
+           WHERE jc.slug = 'jobs' AND jc."isActive" IS NOT FALSE)`,
+      );
+    if (specialization)
+      qb.andWhere('j.specialization = :spec', { spec: specialization });
     if (q) {
       const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
       // R35 (S4-D05): the area search sends the area as q= — location
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's
       // area filter ever runs.
-      list = await this.jobs.find({
-        where: [
-          { ...where, title: ILike(like) },
-          { ...where, companyName: ILike(like) },
-          { ...where, description: ILike(like) },
-          { ...where, location: ILike(like) },
-        ],
-        order: { createdAt: 'DESC' },
-        take: fetchTake,
-        skip: 0,
-      });
-    } else {
-      list = await this.jobs.find({
-        where,
-        order: { createdAt: 'DESC' },
-        take: fetchTake,
-        skip: 0,
-      });
+      qb.andWhere(
+        '(j.title ILIKE :like OR j."companyName" ILIKE :like OR j.description ILIKE :like OR j.location ILIKE :like)',
+        { like },
+      );
     }
+    // Classifieds-extra P1-3/P2-5 on top of the SQL gates:
+    // bounded candidates, then the frozen/activation-powers
+    // filter (not expressible in the EXISTS gates), page last.
+    const fetchTake = Math.min(1000, pg.skip + pg.take + 500);
+    const list = await qb
+      .orderBy('j."createdAt"', 'DESC')
+      .addOrderBy('j.id', 'DESC')
+      .take(fetchTake)
+      .skip(0)
+      .getMany();
     const vendorIds = [...new Set(list.map((j) => j.vendorId))];
     const jobVendors = vendorIds.length
       ? await this.vendors.find({ where: { id: In(vendorIds) } })
@@ -608,8 +640,11 @@ export class JobsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الوظيفة غير موجودة');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
+    // GEO-EXTRA P1-1 + classifieds-extra P1-3: same gates as
+    // the board — an ineligible employer's job answers exactly
+    // like a missing one.
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
-    if (!this.vendorMayPublishJobs(v))
+    if (!this.vendorMayPublishJobs(v) || !(await this.jobVendorEligible(v)))
       throw new NotFoundException('الوظيفة غير موجودة');
     return presentJob(j);
   }
@@ -710,6 +745,12 @@ export class JobsService {
     // تجميد/اعتماد/تفعيل: إنشاء وظيفة نشر عام — نشاط غير معتمَد
     // أو موقوف أو غير مفعَّل ممنوع (P1-3).
     this.assertVendorMayPublishJobs(v, user);
+    // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
+    assertActivityNotFrozen(v, user.role === 'admin');
+    // GEO-EXTRA P1-1: no publishing for a non-approved activity or
+    // into a disabled section (admin included — the row would be
+    // public the moment it lands).
+    await this.assertJobVendorEligible(v);
     const saved = await this.jobs.save(
       this.jobs.create({
         vendorId: v.id,
@@ -777,6 +818,10 @@ export class JobsService {
     ) {
       dto.name = applicant.fullName;
     }
+    // GEO-EXTRA P1-1: never harvest applicant name/phone/CV for a
+    // non-approved activity or a disabled section — including a
+    // job posted while approved whose activity was later suspended.
+    await this.assertJobVendorEligible(jobVendor);
     // F32 api-contract (F6): the application phone goes to the employer —
     // same Egyptian-mobile rule as the seeker profile.
     if (!isEgyptianMobile(dto.phone)) {

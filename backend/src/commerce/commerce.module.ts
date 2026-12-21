@@ -28384,15 +28384,14 @@ export class CommerceService {
         }
       }
     }
-    const all = await this.couriers.find({ where: { status: 'approved' } });
-    const eff = await this.people.effectiveAvailability(all);
-    const users = all.length
-      ? await this.users.find({ where: all.map((c) => ({ id: c.userId })) })
-      : [];
-    const byId: Record<string, (typeof users)[number]> = {};
-    users.forEach((u) => {
-      byId[u.id] = u;
+    // GEO-EXTRA P1-2: bounded candidate load (nearest-first sort
+    // needs the pool, but never an unbounded table scan into JS).
+    const all = await this.couriers.find({
+      where: { status: 'approved' },
+      order: { createdAt: 'ASC' },
+      take: 1000,
     });
+    const eff = await this.people.effectiveAvailability(all);
     const freshCutoff = Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000;
     // Fix round 4: strip a leading «شركة» before labelling (a name
     // typed as «شركة X» used to render «شركة شركة X»).
@@ -28403,54 +28402,95 @@ export class CommerceService {
         .trim();
       return name ? `شركة ${name}` : 'حر';
     };
-    const rows = all
+    const eligible = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
       // Finish-line onboarding: a courier whose delivery profile is
       // still empty (no vehicle / no coverage areas) cannot take a job
       // yet — never offer him to a vendor.
       .filter((c) => !courierProfileIncomplete(c))
-      .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id))
-      .map((c) => ({
-        // P2-1: حقول صريحة بس — لا licenseNo ولا note طلب الانضمام
-        // ولا gpsAckAt ولا affiliationSource تصل للتاجر. lat/lng
-        // داخليان لحساب المسافة هنا ويُحذفان قبل الرد (المسافة
-        // distanceKm تكفي، لا إحداثيات دقيقة لكل تاجر).
-        id: c.id,
-        userId: c.userId,
-        status: c.status,
-        vehicleType: c.vehicleType ?? null,
-        coverageAreas: c.coverageAreas ?? [],
-        ratingAvg: Number(c.ratingAvg ?? 0),
-        lat: c.lat != null ? Number(c.lat) : null,
-        lng: c.lng != null ? Number(c.lng) : null,
-        lastLocationAt: c.lastLocationAt ?? null,
-        createdAt: c.createdAt,
-        availability: 'available' as const,
-        hasActiveDelivery: false,
-        name: byId[c.userId]?.fullName ?? '',
-        phone: byId[c.userId]?.phone ?? null,
-        company: c.company ?? null,
-        companyId: c.companyId ?? null,
-        affiliationLabel: affiliationLabel(c),
-        hasFreshLocation: !!(
-          c.lat != null &&
-          c.lng != null &&
-          c.lastLocationAt &&
-          new Date(c.lastLocationAt).getTime() >= freshCutoff
-        ),
-        hasLocation: c.lat != null && c.lng != null,
-      }));
+      .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id));
+    const users = eligible.length
+      ? await this.users.find({
+          where: eligible.map((c) => ({ id: c.userId })),
+          select: { id: true, fullName: true },
+        })
+      : [];
+    const byId: Record<string, (typeof users)[number]> = {};
+    users.forEach((u) => {
+      byId[u.id] = u;
+    });
+    // Internal sort rows keep coordinates ONLY for the distance
+    // computation; the wire shape below is an explicit allowlist —
+    // never the raw courier row (licenseNo, join note, GPS ack,
+    // exact/stale lat-lng and the personal phone stay server-side;
+    // the vendor gets name/vehicle/company/coverage + distanceKm
+    // and location freshness, which is all the assign UI reads).
+    const rows = eligible.map((c) => ({
+      id: c.id,
+      userId: c.userId,
+      name: byId[c.userId]?.fullName ?? '',
+      vehicleType: c.vehicleType ?? null,
+      company: c.company ?? null,
+      companyId: c.companyId ?? null,
+      affiliationLabel: affiliationLabel(c),
+      coverageAreas: c.coverageAreas ?? [],
+      status: c.status,
+      availability: 'available' as const,
+      hasActiveDelivery: false,
+      ratingAvg: Number(c.ratingAvg ?? 0),
+      hasFreshLocation: !!(
+        c.lat != null &&
+        c.lng != null &&
+        c.lastLocationAt &&
+        new Date(c.lastLocationAt).getTime() >= freshCutoff
+      ),
+      // GEO-EXTRA P2-1: a fix older than 60 minutes is expired —
+      // treated as no location for sorting/output (never a stale
+      // last-known pin, possibly home, shown to vendors forever).
+      hasLocation:
+        c.lat != null &&
+        c.lng != null &&
+        !!c.lastLocationAt &&
+        new Date(c.lastLocationAt).getTime() >= Date.now() - 60 * 60 * 1000,
+      lastLocationAt:
+        c.lastLocationAt &&
+        new Date(c.lastLocationAt).getTime() >= Date.now() - 60 * 60 * 1000
+          ? c.lastLocationAt
+          : null,
+      lat:
+        c.lastLocationAt &&
+        new Date(c.lastLocationAt).getTime() >= Date.now() - 60 * 60 * 1000
+          ? (c.lat ?? null)
+          : null,
+      lng:
+        c.lastLocationAt &&
+        new Date(c.lastLocationAt).getTime() >= Date.now() - 60 * 60 * 1000
+          ? (c.lng ?? null)
+          : null,
+      createdAt: c.createdAt,
+    }));
     const sorted = sortCouriersForVendor(
       vendor ? { lat: vendor.lat ?? null, lng: vendor.lng ?? null } : null,
       rows,
     );
-    return sorted.map((row) =>
-      Object.fromEntries(
-        Object.entries(row).filter(
-          ([key]) => key !== 'lat' && key !== 'lng' && key !== 'createdAt',
-        ),
-      ),
-    );
+    return sorted.slice(0, 100).map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      name: r.name,
+      vehicleType: r.vehicleType,
+      company: r.company,
+      companyId: r.companyId,
+      affiliationLabel: r.affiliationLabel,
+      coverageAreas: r.coverageAreas,
+      status: r.status,
+      availability: r.availability,
+      hasActiveDelivery: r.hasActiveDelivery,
+      ratingAvg: r.ratingAvg,
+      hasFreshLocation: r.hasFreshLocation,
+      hasLocation: r.hasLocation,
+      lastLocationAt: r.lastLocationAt,
+      distanceKm: r.distanceKm,
+    }));
   }
 
   /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online.

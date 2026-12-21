@@ -113,6 +113,7 @@ import {
   numCoord,
   courierNearDestination,
   etaMinutesAr,
+  haversineKm,
 } from '../delivery-math';
 import {
   normalizeReceiptRef,
@@ -672,6 +673,10 @@ export class TeamInvitationDto {
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
   @IsNumber() @Min(-180) @Max(180) lng!: number;
+  /** GEO-EXTRA P2-1: browser-reported accuracy (metres), optional
+   *  for older clients; a fix worse than the service threshold is
+   *  refused server-side instead of pinning a fake nearest spot. */
+  @IsOptional() @IsNumber() @Min(0) @Max(100000) accuracy?: number;
 }
 export class PlanDto {
   @IsString() @MaxLength(255) nameAr!: string;
@@ -4205,6 +4210,13 @@ export class PeopleService {
     }
     c.availability = availability;
     c.availabilitySource = 'manual';
+    // GEO-EXTRA P2-1: going off duty clears the live position —
+    // last-known (possibly home) must not linger for vendors.
+    if (availability === 'busy') {
+      c.lat = null;
+      c.lng = null;
+      c.lastLocationAt = null;
+    }
     const saved = await this.couriers.save(c);
     await this.audit.save(
       this.audit.create({
@@ -4240,6 +4252,11 @@ export class PeopleService {
     }
     c.availability = availability;
     c.availabilitySource = 'manual';
+    if (availability === 'busy') {
+      c.lat = null;
+      c.lng = null;
+      c.lastLocationAt = null;
+    }
     const saved = await this.couriers.save(c);
     await this.audit.save(
       this.audit.create({
@@ -4256,7 +4273,12 @@ export class PeopleService {
    *  no key, no card). Auth: the courier himself (userId from the JWT).
    *  Stored on the courier row and surfaced in the available-couriers
    *  and team lists so the vendor sees the nearest courier. */
-  async updateLocation(userId: string, lat: number, lng: number) {
+  async updateLocation(
+    userId: string,
+    lat: number,
+    lng: number,
+    accuracy?: number,
+  ) {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
     if (c.status !== 'approved') {
@@ -4277,6 +4299,50 @@ export class PeopleService {
             })
           : null;
       if (!active) throw new ForbiddenException('المندوب لسه مش معتمد');
+    }
+    // GEO-EXTRA P2-1: broadcast only while on duty — effectively
+    // available, or carrying an active delivery. A manually-busy
+    // (off-duty) courier with no job may not keep streaming (and
+    // may not fake proximity / trigger the nearby notice).
+    const eff = await this.effectiveAvailability([c]);
+    const effRow = eff.get(c.id);
+    if (effRow?.availability !== 'available' && !effRow?.hasActiveDelivery) {
+      throw new ForbiddenException(
+        'الموقع الحي بيتبعت وانت متاح أو في مهمة توصيل بس — فعّل حالتك «متاح» الأول',
+      );
+    }
+    if (accuracy != null && accuracy > 1000) {
+      throw new BadRequestException(
+        'دقة الموقع ضعيفة جدًا — فعّل GPS وانتظر إشارة أدق وحاول تاني',
+      );
+    }
+    const nowMs = Date.now();
+    const prevAt = c.lastLocationAt
+      ? new Date(c.lastLocationAt).getTime()
+      : null;
+    // Rate bound: the client throttles to 20 s; anything inside
+    // 5 s is coalesced (current view returned, no write, no
+    // nearby-notice scan) instead of amplifying DB writes.
+    if (prevAt !== null && nowMs - prevAt < 5000) {
+      return this.courierView(c);
+    }
+    // Plausibility: an impossible jump from the last accepted fix
+    // (>200 km/h sustained, >2 km, inside 10 minutes) is refused —
+    // teleporting next to the vendor/customer no longer tops the
+    // nearest list or fires «المندوب قرب منك».
+    if (
+      prevAt !== null &&
+      c.lat != null &&
+      c.lng != null &&
+      nowMs - prevAt < 10 * 60 * 1000
+    ) {
+      const jumpKm = haversineKm(Number(c.lat), Number(c.lng), lat, lng);
+      const hours = Math.max((nowMs - prevAt) / 3600000, 1 / 3600);
+      if (jumpKm > 2 && jumpKm / hours > 200) {
+        throw new BadRequestException(
+          'الموقع الجديد بعيد جدًا عن آخر موقع معروف في وقت قصير — تأكد من GPS وحاول تاني',
+        );
+      }
     }
     c.lat = lat;
     c.lng = lng;
@@ -15565,7 +15631,7 @@ export class CouriersController {
     @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: CourierLocationDto,
   ) {
-    return this.svc.updateLocation(u.id, dto.lat, dto.lng);
+    return this.svc.updateLocation(u.id, dto.lat, dto.lng, dto.accuracy);
   }
   @UseGuards(PermissionsGuard)
   @RequirePermissions('couriers.manage')

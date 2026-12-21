@@ -177,7 +177,11 @@ import {
   paginateArray,
   slimProductForList,
 } from '../pagination';
-import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
+import {
+  vendorLocationComplete,
+  vendorDirectionsUrl,
+  isWithinServiceArea,
+} from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
@@ -2287,8 +2291,17 @@ export class CatalogService {
       opts?.sort === 'nearest' &&
       (opts.lat !== undefined || opts.lng !== undefined)
     ) {
-      const lat = Number(opts.lat);
-      const lng = Number(opts.lng);
+      // GEO-EXTRA P2-9: strict decimal only — Number('')===0 used
+      // to accept lat=&lng= as (0,0) in the Gulf of Guinea, and
+      // hex/scientific forms slipped through. Empty, missing or
+      // non-decimal is the same honest 400 as out-of-range.
+      const DECIMAL_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
+      const parseCoord = (raw: string | undefined): number =>
+        typeof raw === 'string' && DECIMAL_RE.test(raw.trim())
+          ? Number(raw.trim())
+          : NaN;
+      const lat = parseCoord(opts.lat);
+      const lng = parseCoord(opts.lng);
       if (
         !Number.isFinite(lat) ||
         !Number.isFinite(lng) ||
@@ -2355,22 +2368,36 @@ export class CatalogService {
     // EXISTS gate is inactiveCategoryIds in SQL (missing category =
     // inactive; isActive NULL counts active, as isCategoryActive).
     const pg = parsePagination(opts);
-    const dbPage =
-      !from &&
-      !to &&
-      !openNow &&
-      opts?.sort !== 'nearest' &&
-      !(opts?.favoritesFirst && requester);
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
       WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
-    let out: Vendor[];
+    // GEO-EXTRA P1-4: ONE query builder for every path. Distance
+    // ordering and favorites-first are pushed into SQL, so the
+    // nearest/favorites page is exact with LIMIT/OFFSET in the DB
+    // instead of loading + JS-sorting the whole catalog per page.
+    // The remaining JS-only filters (openNow, zone fallback, exact
+    // Cairo-day range) run over a hard-capped candidate window
+    // (1000 rows, newest / nearest first) — never the full table.
+    const JS_CANDIDATE_CAP = 1000;
+    let favIdsForSort: string[] = [];
+    if (requester && opts?.favoritesFirst) {
+      const ids = await this.favorites.favoriteIds(requester.id);
+      favIdsForSort = ids.vendors;
+    }
+    const zoneFallback =
+      opts?.sort === 'nearest' && !gps && !!opts.area?.trim();
+    const exactPage = !openNow && !from && !to && !zoneFallback;
+    const qb = this.vendors.createQueryBuilder('v');
+    if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
+    if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
+    if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
+    if (publicOnly) qb.andWhere(activeCategoryGate);
     if (q?.trim()) {
       // PERF — the search used to load EVERY vendor AND every user and
       // filter in JS. Push it to the DB: vendor name/phone ILIKE, or the
-      // owner's name/phone via EXISTS. Same match semantics
+      // owner's name via EXISTS. Same match semantics
       // (case-insensitive substring on the name fields, plain substring
-      // on phones); % and _ in the query are escaped so they match
-      // literally.
+      // on the BUSINESS phone); % and _ in the query are escaped so
+      // they match literally.
       // Arabic search normalization: users type «اعلانات» for
       // «الإعلانات» — fold hamza/alef/ة/ى variants on BOTH sides
       // (SQL translate mirrors the JS fold below).
@@ -2385,73 +2412,79 @@ export class CatalogService {
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const nameArFold = `translate(v."nameAr", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const ownerNameFold = `translate(u."fullName", 'إأآٱةىؤئ', 'ااااهيوي')`;
-      const qb = this.vendors.createQueryBuilder('v');
-      if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
-      if (effectiveStatus)
-        qb.andWhere('v.status = :st', { st: effectiveStatus });
-      if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
       // أحمد 2026-12-09 (أرقام للمسجلين بس): بحث الضيف مبيطابقش
       // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
       // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
       // يبحث بالرقم زي قبل كده.
+      // GEO-EXTRA P1-3: the owner's PERSONAL phone is not shown in
+      // the row, so partial matching on it was a digit-by-digit
+      // oracle for any registered account. Non-privileged search
+      // now matches the owner phone only on an EXACT full number
+      // (the searcher already knows it); partial owner-phone search
+      // stays for privileged staff. The business phone (shown to
+      // registered users anyway) keeps partial matching.
       // بحث باللغتين (أحمد 2026-12-15): الاسم/الوصف عربي وإنجليزي.
       const i18nLike =
         ` OR COALESCE(v."nameEn",'') ILIKE :like` +
         ` OR COALESCE(v.description,'') ILIKE :like` +
         ` OR COALESCE(v."descriptionEn",'') ILIKE :like`;
+      const exactOwnerPhone = /^01\d{9}$/.test(needle) ? needle : null;
+      const ownerPhoneClause = privileged
+        ? ' OR u.phone LIKE :like'
+        : exactOwnerPhone
+          ? ' OR u.phone = :exactOwnerPhone'
+          : '';
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND (${ownerNameFold} ILIKE :like OR u.phone LIKE :like)))`
+             AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike} OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND ${ownerNameFold} ILIKE :like))`,
-        { like },
+        exactOwnerPhone && !privileged && requester
+          ? { like, exactOwnerPhone }
+          : { like },
       );
-      if (dbPage && publicOnly) qb.andWhere(activeCategoryGate);
-      // PHASE3-PERF: id tie-breaker — createdAt ties (seed/clone
-      // batches share timestamps) made page boundaries nondeterministic:
-      // the same vendor could repeat or vanish between limit/offset
-      // pages. (createdAt DESC, id DESC) is a total order on all paths.
-      qb.orderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC');
-      if (dbPage) qb.limit(pg.take).offset(pg.skip);
-      out = await qb.getMany();
-    } else if (dbPage) {
-      const qb = this.vendors.createQueryBuilder('v');
-      if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
-      if (effectiveStatus)
-        qb.andWhere('v.status = :st', { st: effectiveStatus });
-      if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
-      if (publicOnly) qb.andWhere(activeCategoryGate);
-      out = await qb
-        .orderBy('v."createdAt"', 'DESC')
-        .addOrderBy('v.id', 'DESC')
-        .limit(pg.take)
-        .offset(pg.skip)
-        .getMany();
-    } else {
-      out = await this.vendors.find({
-        where: {
-          ...(categoryId ? { categoryId } : {}),
-          ...(effectiveStatus
-            ? { status: effectiveStatus as Vendor['status'] }
-            : {}),
-          ...(ownerId ? { ownerId } : {}),
-        },
-        order: { createdAt: 'DESC', id: 'DESC' },
+    }
+    // Coarse SQL bounds for the exact Cairo-day JS filter below
+    // (±2 days absorbs any timezone offset; JS decides the day).
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(from))
+      qb.andWhere(`v."createdAt" >= (:fromDay::date - interval '2 days')`, {
+        fromDay: from,
       });
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to))
+      qb.andWhere(`v."createdAt" < (:toDay::date + interval '3 days')`, {
+        toDay: to,
+      });
+    if (opts?.favoritesFirst && requester && favIdsForSort.length) {
+      qb.orderBy(
+        'CASE WHEN v.id IN (:...favIds) THEN 0 ELSE 1 END',
+        'ASC',
+      ).setParameter('favIds', favIdsForSort);
     }
-    // بوابات الأقسام: بحث/قائمة العامة لا تُظهر أنشطة قسم معطّل
-    // (كانت الرئيسية بس اللي تخفيه). المالك/الموظف المخول وصاحب
-    // النشاط (ownScope) يشوفوا زي قبل كده.
-    // (ULTIMATE-PERF: على مسار dbPage البوابة اتطبقت في SQL خلاص.)
-    if (!dbPage && publicOnly && out.length) {
-      const inactive = await this.inactiveCategoryIds(
-        out.map((v) => v.categoryId),
-      );
-      if (inactive.size) out = out.filter((v) => !inactive.has(v.categoryId));
+    if (opts?.sort === 'nearest' && gps) {
+      // Haversine `a` is monotonic in distance — order by it
+      // directly (no asin/sqrt needed), coord-less vendors last,
+      // matching sortVendorsNearest's grouping exactly.
+      const distA = `(sin(radians((v.lat::float8 - :gpsLat) / 2)) ^ 2
+        + cos(radians(:gpsLat)) * cos(radians(v.lat::float8))
+          * sin(radians((v.lng::float8 - :gpsLng) / 2)) ^ 2)`;
+      qb.addOrderBy(
+        'CASE WHEN v.lat IS NULL OR v.lng IS NULL THEN 1 ELSE 0 END',
+        'ASC',
+      )
+        .addOrderBy(distA, 'ASC')
+        .setParameters({ gpsLat: gps.lat, gpsLng: gps.lng });
     }
+    // PHASE3-PERF: id tie-breaker — createdAt ties (seed/clone
+    // batches share timestamps) made page boundaries nondeterministic:
+    // the same vendor could repeat or vanish between limit/offset
+    // pages. (createdAt DESC, id DESC) is a total order on all paths.
+    qb.addOrderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC');
+    if (exactPage) qb.limit(pg.take).offset(pg.skip);
+    else qb.limit(JS_CANDIDATE_CAP);
+    let out: Vendor[] = await qb.getMany();
     if (from || to) {
       out = out.filter((v) => {
         const day = dayStr(new Date(v.createdAt)) ?? '';
@@ -2493,7 +2526,9 @@ export class CatalogService {
       );
       inZoneById = new Map(sorted.map((r) => [r.id, r.inMyZone]));
     }
-    if (opts?.favoritesFirst && requester) {
+    if (opts?.favoritesFirst && requester && !exactPage) {
+      // Exact pages arrive favorites-first from SQL; capped JS
+      // paths (openNow/zone/date) partition here instead.
       const favs = out.filter((v) => favVendorIds.has(v.id));
       const rest = out.filter((v) => !favVendorIds.has(v.id));
       out = [...favs, ...rest];
@@ -2505,9 +2540,9 @@ export class CatalogService {
     // ترقيم صفحات حقيقي: القصّ بعد كل المرشحات والترتيب وقبل
     // الإثراء — ملخصات الاشتراكات والإثراء لصفحة واحدة بس، لا
     // للكتالوج كله في كل طلب. الافتراضي 100 (سقف 500).
-    // (ULTIMATE-PERF: مسار dbPage قصّ في SQL؛ القصّ هنا للمسارات
-    // اللي فيها مرشحات/ترتيب JS بس.)
-    if (!dbPage) out = paginateArray(out, pg);
+    // (GEO-EXTRA P1-4: exactPage قصّ في SQL؛ القصّ هنا لمسارات
+    // المرشحات JS المحدودة السقف بس.)
+    if (!exactPage) out = paginateArray(out, pg);
     // Phase1A.2: the scoped merchant employee's OWN activity must be
     // in his catalog even while pending/suspended (his panel reads
     // it from here) — appended for him alone, never other vendors.
@@ -3125,6 +3160,13 @@ export class CatalogService {
      * The coordinates feed the vendor's Google Maps directions link, the
      * schematic-map pin, and the true-distance courier order — never a
      * demo pin: null means «no registered place location». */
+    // GEO-EXTRA P2-2: old pin captured for the audit row below.
+    let pinAudit: {
+      oldLat: number | null;
+      oldLng: number | null;
+      newLat: number | null;
+      newLng: number | null;
+    } | null = null;
     if (b.lat !== undefined || b.lng !== undefined) {
       const asCoord = (key: string, val: unknown): number | null => {
         if (val === null) return null;
@@ -3144,6 +3186,27 @@ export class CatalogService {
       if (lng !== null && (lng < -180 || lng > 180)) {
         throw new BadRequestException('خط الطول لازم يكون بين -180 و180');
       }
+      // GEO-EXTRA P2-2: an APPROVED activity may not clear its pin
+      // (location is mandatory at registration and feeds nearest
+      // ordering / proximity fees / directions), and any pin must
+      // stay inside the service-city plausibility radius — no
+      // teleporting the shop to a busier city after approval.
+      if (lat === null && v.status === 'approved') {
+        throw new BadRequestException(
+          'ماينفعش تمسح موقع نشاط معتمد — حدّد الموقع الصح على الخريطة بدل المسح',
+        );
+      }
+      if (lat !== null && lng !== null && !isWithinServiceArea(lat, lng)) {
+        throw new BadRequestException(
+          'الموقع ده برّه نطاق مدينة الخدمة — حدّد دبوس النشاط في مكانه الحقيقي داخل ديرب نجم وقراها',
+        );
+      }
+      pinAudit = {
+        oldLat: v.lat != null ? Number(v.lat) : null,
+        oldLng: v.lng != null ? Number(v.lng) : null,
+        newLat: lat,
+        newLng: lng,
+      };
       v.lat = lat;
       v.lng = lng;
     }
@@ -3223,7 +3286,11 @@ export class CatalogService {
         action: 'vendor.profile_updated',
         resourceType: 'vendor',
         resourceId: id,
-        details: { nameAr: saved.nameAr },
+        // GEO-EXTRA P2-2: pin moves are auditable old -> new, not
+        // just the activity name.
+        details: pinAudit
+          ? { nameAr: saved.nameAr, pin: pinAudit }
+          : { nameAr: saved.nameAr },
       }),
     );
     return this.getVendor(id, u);
@@ -6361,15 +6428,15 @@ export class CatalogService {
     const pharmCat = await this.cats.findOne({ where: { slug: 'pharmacies' } });
     // بوابات الأقسام: قسم الصيدليات معطّل = بحث الأدوية فاضي.
     if (!isCategoryActive(pharmCat)) return [];
-    const pharmacies = await this.vendors.find({
-      where: { categoryId: pharmCat!.id, status: 'approved' },
-    });
-    const ids = pharmacies.map((v) => v.id);
-    if (!ids.length) return [];
     const like = q ? `%${escapeLikePattern(q.slice(0, 200))}%` : null; // R4-D463 search ceiling
+    // GEO-EXTRA P2-5: ONE joined query (approved pharmacy in the
+    // pharmacies section) instead of loading every approved
+    // pharmacy + an unbounded IN (:...ids) on every request.
     const rows = await this.products
       .createQueryBuilder('p')
-      .where('p.vendorId IN (:...ids)', { ids })
+      .leftJoinAndSelect('p.vendor', 'v')
+      .where('v."categoryId" = :catId', { catId: pharmCat!.id })
+      .andWhere('v.status = :approved', { approved: 'approved' })
       .andWhere(
         like ? '(p.nameAr ILIKE :q OR p.description ILIKE :q)' : '1=1',
         like ? { q: like } : {},
@@ -6377,17 +6444,17 @@ export class CatalogService {
       .orderBy('p.nameAr', 'ASC')
       .take(50)
       .getMany();
-    const byId = new Map(pharmacies.map((v) => [v.id, v]));
     return rows.map((p) => ({
       id: p.id,
       name: p.nameAr,
       price: Number(p.price),
       oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
-      pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
+      pharmacyName: (p as Product & { vendor: Vendor }).vendor?.nameAr ?? null,
       vendorId: p.vendorId,
       inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
       quantityType: p.quantityType ?? 'limited',
-      stock: p.stock,
+      // GEO-EXTRA P2-5: exact stock is competitive data the public
+      // shape does not need beside inStock — removed.
       description: p.description ?? null,
       /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */

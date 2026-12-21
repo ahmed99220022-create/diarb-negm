@@ -355,10 +355,18 @@ describe('courier live GPS (R53)', () => {
     );
     expect(status).toBe(200);
     const rows = rowsOf(body);
+    // GEO-EXTRA P1-2: the vendor list is an allowlist — no raw
+    // coordinates/license/note/phone. Find the near courier by its
+    // distance instead of the old leaked lat field.
     const seedRow = mustRow(
-      rows.find((c) => c.lat != null && Number(c.lat) === 30.7515),
+      rows.find((c) => c.distanceKm != null && Number(c.distanceKm) < 0.5),
       'seed courier row',
     );
+    expect(seedRow.lat).toBeUndefined();
+    expect(seedRow.lng).toBeUndefined();
+    expect(seedRow.licenseNo).toBeUndefined();
+    expect(seedRow.note).toBeUndefined();
+    expect(seedRow.phone).toBeUndefined();
     const farRow = mustRow(
       rows.find((c) => c.id === reg.body.id),
       'far courier row',
