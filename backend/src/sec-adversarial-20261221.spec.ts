@@ -399,7 +399,8 @@ describe('complete backup: Platform Owner identity only', () => {
         }),
       ).toBeNull();
     }
-    // …but may read metadata.
+    // Adv7-backup P2-11: …and may NOT read metadata by role
+    // alone either — explicit admin.backup grant only.
     expect(
       backupAccessAllowed({
         ...base,
@@ -407,7 +408,7 @@ describe('complete backup: Platform Owner identity only', () => {
         userEmail: 'second-admin@example.com',
         action: 'metadata',
       }),
-    ).toBe('granted');
+    ).toBeNull();
   });
 
   it('explicit admin.backup grant: metadata only, never full', () => {

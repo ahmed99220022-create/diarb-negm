@@ -38,6 +38,7 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
+import { effectiveAccountStatus } from '../grant-duration';
 import { BackupActor, BackupRow, BackupService } from './backup.service';
 import {
   canonicalRow,
@@ -114,9 +115,15 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
  *  fencing tokens must stay monotonic (rewinding one could let
  *  a stale leader write), and recruiter history keeps the
  *  current attribution record. Neither table has FKs, so
- *  preserved rows cannot block the restore; history rows naming
- *  vendors absent from the restored state are inert. A backup
- *  that DOES carry them replaces them like normal app data. */
+ *  preserved rows cannot block the restore. Adv7-backup P2-6:
+ *  preserved recruiter history is NOT inert — the commission
+ *  report builds scope/attribution from it, so keeping current
+ *  history over restored orders changes who sees/is credited
+ *  for what; the preview warning names that explicitly. A
+ *  backup that DOES carry recruiter history replaces it; a
+ *  backup carrying fencing tokens replaces the rows but the
+ *  execute path re-applies GREATEST(current, restored) per
+ *  lock name so a token can never rewind. */
 export const RESTORE_OPTIONAL_TABLES: readonly string[] = [
   'booking_waitlist',
   'job_application_attempts',
@@ -441,6 +448,50 @@ export function restoreManifestProblems(doc: RestoreDoc): string[] {
     if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
       problems.push(`table ${t.name}: content_sha256 missing/malformed`);
     }
+    // Adv7-backup P2-2: bind the manifest to the row keys. A row
+    // key outside the manifest would be silently dropped at
+    // insert (insert names manifest columns only) while the
+    // content hash still verified; a duplicated manifest column
+    // previewed clean then died mid-execute; a key missing from
+    // a row inserted NULL even when the manifest says NOT NULL.
+    // All three refuse here, named, before any preview verdict.
+    const colNames = (t.columns ?? []).map((c) => c.name);
+    const colSet = new Set<string>();
+    for (const name of colNames) {
+      if (colSet.has(name))
+        problems.push(`table ${t.name}: duplicate manifest column ${name}`);
+      colSet.add(name);
+    }
+    if (colNames.length && Array.isArray(rowsByTable[t.name])) {
+      const notNullCols = (t.columns ?? []).filter(
+        (c) => c.nullable === false && !c.generated,
+      );
+      let extraKeys = 0;
+      let missingKeys = 0;
+      for (const row of rowsByTable[t.name]) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) {
+          problems.push(`table ${t.name}: row is not an object`);
+          break;
+        }
+        for (const key of Object.keys(row)) {
+          if (!colSet.has(key) && extraKeys < 5) {
+            problems.push(
+              `table ${t.name}: row key ${key} is not in the manifest columns — refusing to silently drop it`,
+            );
+            extraKeys++;
+          }
+        }
+        for (const c of notNullCols) {
+          if (!(c.name in row) && missingKeys < 5) {
+            problems.push(
+              `table ${t.name}: row is missing NOT NULL column ${c.name} declared in the manifest`,
+            );
+            missingKeys++;
+          }
+        }
+        if (extraKeys >= 5 && missingKeys >= 5) break;
+      }
+    }
   }
   for (const name of Object.keys(rowsByTable)) {
     if (!seen.has(name))
@@ -702,6 +753,40 @@ export interface RestoreToleratedColumn {
   table: string;
   column: string;
   fill: 'null' | 'default' | 'generated' | 'identity';
+  /** Adv7-backup P2-1: the exact fill expression the owner is
+   *  approving (default/generated), null for NULL/identity. The
+   *  preview shows it — approving a fill sight-unseen is how a
+   *  positive default gets attributed to every old row. */
+  expression: string | null;
+}
+
+/** Adv7-backup P2-1: a DEFAULT is only a safe fill when it is a
+ *  constant literal — the same value the migration itself wrote
+ *  into pre-existing rows when the column was added. Volatile /
+ *  function defaults (now(), gen_random_uuid(), nextval(...),
+ *  random()) would invent a fresh value per restored row at
+ *  restore time (an event timestamp becomes the restore moment
+ *  and can fire/extend expiry logic), so they REJECT, naming the
+ *  expression, instead of previewing as a safe fill. Constant
+ *  literals (false, 0, 'pending', '{}'::jsonb) pass but the
+ *  preview now displays the exact expression (see
+ *  RestoreToleratedColumn.expression); a migration that later
+ *  backfilled a different value cannot be detected from the
+ *  schema alone — that limit is named in the preview warning. */
+const VOLATILE_DEFAULT_RE =
+  /\b(now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday|gen_random_uuid|uuid_generate_v[14]|nextval|random|txid_current)\s*\(|\bcurrent_(timestamp|date|time|role|user)\b/i;
+
+export function restoreDefaultIsConstantLiteral(
+  expr: string | null | undefined,
+): boolean {
+  if (typeof expr !== 'string' || !expr.trim()) return false;
+  const e = expr.trim();
+  if (VOLATILE_DEFAULT_RE.test(e)) return false;
+  // Constant literals only: boolean/null, number, quoted string
+  // (optionally cast), negative number, empty array literal.
+  return /^(true|false|null|-?[0-9]+(\.[0-9]+)?|'(?:[^']|'')*'(::[a-z][a-z0-9_ ]*(\([0-9]+(,[0-9]+)?\))?(\[\])?)?|\(\s*-?[0-9]+(\.[0-9]+)?\s*\)|'\{\}'::jsonb|'\[\]'::jsonb)$/i.test(
+    e,
+  );
 }
 
 function toleratedFill(
@@ -709,13 +794,17 @@ function toleratedFill(
 ): RestoreToleratedColumn['fill'] | null {
   if (c.generated) return 'generated';
   if (c.identity) return 'identity';
-  if (typeof c.default === 'string' && c.default.trim()) return 'default';
+  if (restoreDefaultIsConstantLiteral(c.default)) return 'default';
+  // A non-constant default applies on insert even when the
+  // column is nullable (omitting the column fires the default,
+  // not NULL), so nullable does not rescue a volatile default.
+  if (typeof c.default === 'string' && c.default.trim()) return null;
   if (c.nullable === true) return 'null';
   return null;
 }
 
 /** Current columns absent from the backup that will be filled by
- *  NULL/default/generated/identity on restore (preview warning). */
+ *  NULL/constant-default/generated/identity on restore. */
 export function restoreToleratedColumns(
   doc: RestoreDoc,
   current: Map<string, RestoreColumn[]>,
@@ -728,10 +817,119 @@ export function restoreToleratedColumns(
     for (const c of cur) {
       if (bakNames.has(c.name)) continue;
       const fill = toleratedFill(c);
-      if (fill) out.push({ table: t.name, column: c.name, fill });
+      if (fill)
+        out.push({
+          table: t.name,
+          column: c.name,
+          fill,
+          expression:
+            fill === 'default'
+              ? (c.default ?? null)
+              : fill === 'generated'
+                ? (c.generated ?? null)
+                : null,
+        });
     }
   }
   return out;
+}
+
+/** Adv7-backup P2-3: safe type WIDENING between backup era and
+ *  current schema. A shared column whose type only widened
+ *  (varchar(80)->varchar(255)/text, int->bigint, int->
+ *  numeric(12,3)) holds every backup value losslessly, so it
+ *  no longer rejects an otherwise-restorable older backup.
+ *  Value-checked conversions (varchar/text->uuid, unbounded
+ *  varchar/text->varchar(n)) pass only when every non-null
+ *  backup value actually fits — checked against the rows, so
+ *  the preview verdict is exact, and execute re-checks before
+ *  any write. Anything else still rejects naming both types.
+ *  This also covers the vendor_recruiter_history /
+ *  scheduler_fencing_tokens entity-vs-migration shape split
+ *  (uuid vs varchar(255), varchar vs varchar(255)) in both
+ *  directions until the entities converge (done alongside). */
+const UUID_VALUE_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseVarcharLen(type: string): number | null | undefined {
+  // undefined = not varchar/char; null = unbounded.
+  const m =
+    /^(?:character varying|varchar|character|char)(?:\(([0-9]+)\))?$/.exec(
+      type.trim().toLowerCase(),
+    );
+  if (!m) return undefined;
+  return m[1] ? Number(m[1]) : null;
+}
+
+export function restoreTypeChangeSafe(
+  backupType: string,
+  currentType: string,
+  values: unknown[],
+): boolean {
+  const b = backupType.trim().toLowerCase();
+  const c = currentType.trim().toLowerCase();
+  if (b === c) return true;
+  const bLen = parseVarcharLen(b);
+  const cLen = parseVarcharLen(c);
+  if (bLen !== undefined && (cLen !== undefined || c === 'text')) {
+    if (c === 'text' || cLen === null) return true;
+    if (bLen !== null && bLen <= (cLen as number)) return true;
+    // Unbounded/longer backup varchar into varchar(n): exact
+    // value check.
+    return values.every(
+      (v) =>
+        v === null || v === undefined || String(v).length <= (cLen as number),
+    );
+  }
+  if (b === 'text' && cLen !== undefined) {
+    if (cLen === null) return true;
+    return values.every(
+      (v) => v === null || v === undefined || String(v).length <= cLen,
+    );
+  }
+  if ((bLen !== undefined || b === 'text') && c === 'uuid') {
+    return values.every(
+      (v) => v === null || v === undefined || UUID_VALUE_RE.test(String(v)),
+    );
+  }
+  if (b === 'uuid' && (cLen !== undefined || c === 'text')) return true;
+  const intRank: Record<string, number> = {
+    smallint: 1,
+    integer: 2,
+    bigint: 3,
+  };
+  if (intRank[b] && intRank[c]) return intRank[c] >= intRank[b];
+  const numeric = (t: string) => {
+    const m = /^numeric(?:\(([0-9]+)(?:,([0-9]+))?\))?$/.exec(t);
+    if (!m) return null;
+    return m[1]
+      ? { precision: Number(m[1]), scale: Number(m[2] ?? 0) }
+      : { precision: Number.POSITIVE_INFINITY, scale: 0 };
+  };
+  const bNum = numeric(b);
+  const cNum = numeric(c);
+  if (intRank[b] && cNum) {
+    const intDigits = b === 'smallint' ? 5 : b === 'integer' ? 10 : 19;
+    if (cNum.precision - cNum.scale >= intDigits) return true;
+    // e.g. products.stock integer -> numeric(12,3): 9 integer
+    // digits cannot hold every int, but can hold every value
+    // actually in this backup — exact value check.
+    const limit = 10 ** (cNum.precision - cNum.scale);
+    return values.every((v) => {
+      if (v === null || v === undefined) return true;
+      const n = Number(v);
+      return Number.isFinite(n) && Math.abs(n) < limit;
+    });
+  }
+  if (bNum && cNum) {
+    return (
+      cNum.scale >= bNum.scale &&
+      cNum.precision - cNum.scale >= bNum.precision - bNum.scale
+    );
+  }
+  if (b === 'real' && c === 'double precision') return true;
+  if (b === 'json' && c === 'jsonb') return true;
+  return false;
 }
 
 export function restoreCompatibilityProblems(
@@ -750,6 +948,12 @@ export function restoreCompatibilityProblems(
     const curByName = new Map(cur.map((c) => [c.name, c]));
     const bakNames = new Set<string>();
     for (const bc of t.columns) {
+      if (bakNames.has(bc.name)) {
+        problems.push(
+          `table ${t.name} column ${bc.name} duplicated in backup manifest`,
+        );
+        continue;
+      }
       bakNames.add(bc.name);
       const cc = curByName.get(bc.name);
       if (!cc) {
@@ -757,16 +961,21 @@ export function restoreCompatibilityProblems(
           `table ${t.name} column ${bc.name} in backup but not in current schema — refusing to silently drop it`,
         );
       } else if (cc.type !== bc.type) {
-        problems.push(
-          `table ${t.name} column ${bc.name} type ${bc.type} in backup != ${cc.type} in current schema`,
-        );
+        const values = (doc.tables[t.name] ?? []).map((r) => r[bc.name]);
+        if (!restoreTypeChangeSafe(bc.type, cc.type, values)) {
+          problems.push(
+            `table ${t.name} column ${bc.name} type ${bc.type} in backup != ${cc.type} in current schema (not a safe widening for the backup values)`,
+          );
+        }
       }
     }
     for (const cc of cur) {
       if (bakNames.has(cc.name)) continue;
       if (!toleratedFill(cc)) {
         problems.push(
-          `table ${t.name} column ${cc.name} (${cc.type}) is NOT NULL with no default in current schema but absent from backup — cannot fill it safely`,
+          typeof cc.default === 'string' && cc.default.trim()
+            ? `table ${t.name} column ${cc.name} (${cc.type}) is absent from backup and its current default ${cc.default} is volatile/non-constant — restoring would invent a fresh value per row, refusing`
+            : `table ${t.name} column ${cc.name} (${cc.type}) is NOT NULL with no default in current schema but absent from backup — cannot fill it safely`,
         );
       }
     }
@@ -931,57 +1140,66 @@ const SQL_NON_COLUMN_WORDS = new Set([
   'then',
   'else',
   'end',
-  'lower',
-  'btrim',
-  'trim',
-  'coalesce',
-  'length',
-  'char_length',
-  'abs',
-  'round',
-  'cast',
-  'text',
-  'varchar',
-  'numeric',
-  'integer',
-  'bigint',
-  'boolean',
-  'date',
-  'timestamp',
-  'timestamptz',
-  'uuid',
-  'jsonb',
-  'array',
   'any',
   'all',
   'like',
   'ilike',
   'similar',
   'escape',
-  'check',
   'valid',
-  'current_timestamp',
-  'now',
 ]);
 
 /** Identifiers in a SQL fragment that are not columns the backup
- *  carries (empty when the backup column list is unknown). */
+ *  carries (empty when the backup column list is unknown).
+ *  Adv7-backup P2-8: the old blanket word list hid real columns
+ *  named date/text/uuid/check/now (a filled column with such a
+ *  name previewed as validated) and invented missing columns
+ *  from public. qualifiers and unlisted functions. Now context
+ *  decides: quoted identifiers are always columns, function
+ *  names (identifier followed by '(') and schema qualifiers
+ *  (identifier followed by '.') are never columns, cast targets
+ *  (::type) and CAST(... AS type) are types, the leading CHECK
+ *  keyword is syntax — everything else that is not a carried
+ *  column or a pure SQL keyword is a missing column, including
+ *  one literally named date/text/uuid/now. */
 function missingReferencedColumns(
   fragment: string | null,
   carried: Set<string> | null | undefined,
 ): string[] {
   if (!fragment || !carried) return [];
-  const words =
-    stripSqlNoise(fragment)
-      .replace(/'[^']*'/g, "''")
-      .match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
-  return [
-    ...new Set(
-      words.filter(
-        (w) => !SQL_NON_COLUMN_WORDS.has(w.toLowerCase()) && !carried.has(w),
-      ),
-    ),
-  ];
+  let sql = stripSqlNoise(fragment).replace(/'[^']*'/g, "''");
+  const missing = new Set<string>();
+  // Quoted identifiers: always column references.
+  sql = sql.replace(/"((?:[^"]|"")+)"(\s*\.)?/g, (_m, name: string, dot) => {
+    const col = name.replace(/""/g, '"');
+    if (!dot && !carried.has(col)) missing.add(col);
+    return ' ';
+  });
+  // Cast targets ::type[(n[,m])] and CAST(x AS type).
+  sql = sql.replace(
+    /::\s*[A-Za-z_][A-Za-z0-9_]*(\s+[A-Za-z_][A-Za-z0-9_]*)?(\s*\([0-9]+(\s*,\s*[0-9]+)?\))?(\s*\[\])?/g,
+    ' ',
+  );
+  sql = sql.replace(
+    /\bAS\s+[A-Za-z_][A-Za-z0-9_]*(\s+[A-Za-z_][A-Za-z0-9_]*)?(\s*\([0-9]+(\s*,\s*[0-9]+)?\))?(\s*\[\])?/gi,
+    ' ',
+  );
+  // Leading CHECK keyword of a constraint definition.
+  sql = sql.replace(/^\s*CHECK\b/i, ' ');
+  const words = sql.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  // Positions matter for function/schema detection: re-scan with
+  // offsets so `regexp_replace(` and `public.` are syntax.
+  for (const m of sql.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    const w = m[0];
+    const after = sql.slice((m.index ?? 0) + w.length);
+    if (/^\s*\(/.test(after)) continue; // function name
+    if (/^\s*\./.test(after)) continue; // schema qualifier
+    if (carried.has(w)) continue;
+    if (SQL_NON_COLUMN_WORDS.has(w.toLowerCase())) continue;
+    missing.add(w);
+  }
+  void words;
+  return [...missing];
 }
 
 export function restoreUniqueConstraintProblems(
@@ -1220,14 +1438,37 @@ export function restoreCheckConstraintProblems(
 }
 
 /** حماية قفل المالك: حساب أحمد نفسه لازم يكون داخل النسخة admin
- *  بإيميل المالك — غير كده الاستعادة تقفله بره تطبيقه. */
+ *  بإيميل المالك ونشطًا فعلًا — غير كده الاستعادة تقفله بره
+ *  تطبيقه. Adv7-backup P1-1: existence+admin+email was not
+ *  enough — a backup whose owner row is suspended/banned (or
+ *  has an empty password hash) restored "successfully", wiped
+ *  every session, and the request guard + password reset both
+ *  refuse a non-active account, so Ahmed could neither sign in
+ *  nor recover. The effective status (suspension expiry
+ *  honoured, exactly like the guard) and a non-empty
+ *  passwordHash are now required in preview AND execute.
+ *  actorId null = delegate-prepare preview: the owner account
+ *  is located by owner email (the preparer is not the owner,
+ *  so checking the preparer's id was a false lockout). A status
+ *  column absent from an older backup fills 'active' (constant
+ *  default), so undefined status stays acceptable here; the
+ *  compatibility check owns the fill verdict. */
 export function restoreOwnerLockoutProblem(
   doc: RestoreDoc,
-  actorId: string,
+  actorId: string | null,
   ownerEmail: string,
+  now: number = Date.now(),
 ): string | null {
   const users = doc.tables['users'] ?? [];
-  const me = users.find((u) => String(u.id) === actorId);
+  const me =
+    actorId !== null
+      ? users.find((u) => String(u.id) === actorId)
+      : users.find(
+          (u) =>
+            (typeof u.email === 'string' ? u.email : '')
+              .trim()
+              .toLowerCase() === ownerEmail,
+        );
   if (!me) return 'owner account missing from backup';
   if (me.role !== 'admin') return 'owner account in backup is not admin';
   if (
@@ -1235,7 +1476,120 @@ export function restoreOwnerLockoutProblem(
     ownerEmail
   )
     return 'owner email in backup does not match platform owner';
+  const status = effectiveAccountStatus(
+    typeof me.status === 'string' ? me.status : undefined,
+    typeof me.statusExpiresAt === 'string' || me.statusExpiresAt instanceof Date
+      ? (me.statusExpiresAt as string | Date)
+      : null,
+    now,
+  );
+  if (status !== 'active')
+    return `owner account in backup is ${status} — restoring it would lock the platform owner out (guard and password reset refuse a non-active account)`;
+  if (
+    'passwordHash' in me &&
+    (typeof me.passwordHash !== 'string' || !me.passwordHash.trim())
+  )
+    return 'owner account in backup has an empty password hash — restoring it would lock the platform owner out';
   return null;
+}
+
+/** Adv7-backup P2-5: FK orphan pre-validation. Execute inserts
+ *  under DISABLE TRIGGER ALL (RI triggers included) and
+ *  re-enabling triggers does not re-validate existing rows, so
+ *  orphans committed silently — widened by tolerance (a backup
+ *  older than a new FK). Preview now counts orphans for every
+ *  FK whose child AND parent rows are both in the backup:
+ *  orphans against a VALIDATED FK are a compatibility problem
+ *  (refuse before any write); orphans against a NOT VALID FK
+ *  are named as a warning with the count (historical orphans
+ *  are accepted by design there, but no longer invisible).
+ *  FKs whose parent is preserved/optional-absent cannot be
+ *  counted from the backup alone — they are named unvalidated
+ *  here and checked authoritatively inside the execute
+ *  transaction against the live parent (see
+ *  restoreInTransaction), rolling back on validated orphans. */
+export interface RestoreForeignKey {
+  table: string;
+  constraint: string;
+  columns: string[];
+  refTable: string;
+  refColumns: string[];
+  validated: boolean;
+}
+
+export function restoreForeignKeyOrphans(
+  doc: RestoreDoc,
+  fks: RestoreForeignKey[],
+): { problems: string[]; warnings: string[]; unvalidated: string[] } {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  const unvalidated: string[] = [];
+  const replaceNames = new Set(restoreReplaceTables(doc).map((t) => t.name));
+  const keyOf = (row: Record<string, unknown>, cols: string[]) =>
+    cols
+      .map((c) => {
+        const v = row[c];
+        return v === null || v === undefined ? null : String(v);
+      })
+      .join('\u0001');
+  for (const fk of fks) {
+    if (!replaceNames.has(fk.table)) continue;
+    if (!replaceNames.has(fk.refTable)) {
+      unvalidated.push(`${fk.table}.${fk.constraint}`);
+      continue;
+    }
+    const parentKeys = new Set(
+      (doc.tables[fk.refTable] ?? []).map((r) => keyOf(r, fk.refColumns)),
+    );
+    let orphans = 0;
+    for (const row of doc.tables[fk.table] ?? []) {
+      // Any NULL component: FK passes in Postgres.
+      if (fk.columns.some((c) => row[c] === null || row[c] === undefined))
+        continue;
+      if (!parentKeys.has(keyOf(row, fk.columns))) orphans++;
+    }
+    if (!orphans) continue;
+    const line = `table ${fk.table} backup rows orphan foreign key ${fk.constraint} -> ${fk.refTable} (${orphans} orphan row(s))`;
+    if (fk.validated)
+      problems.push(
+        `${line} — restore would commit orphans under disabled RI triggers`,
+      );
+    else
+      warnings.push(
+        `${line} (NOT VALID constraint: historical orphans accepted by design, named here)`,
+      );
+  }
+  return { problems, warnings, unvalidated };
+}
+
+/** Adv7-backup P2-7: schema fingerprint binding a preview to
+ *  the exact current schema (tables, columns, types,
+ *  nullability, defaults, generated/identity) it was computed
+ *  against. Schema drift between preview and execute changes
+ *  the fill/preserve set the owner approved; the action
+ *  preview hash now covers this fingerprint, so drift forces
+ *  a fresh preview instead of silently restoring under a
+ *  different picture. */
+export function restoreSchemaFingerprint(
+  current: Map<string, RestoreColumn[]>,
+): string {
+  const lines: string[] = [];
+  for (const table of [...current.keys()].sort()) {
+    for (const c of current.get(table) ?? []) {
+      lines.push(
+        [
+          table,
+          c.name,
+          c.type,
+          c.nullable === true ? 'null' : 'notnull',
+          c.default ?? '',
+          c.generated ?? '',
+          c.identity ?? '',
+        ].join('|'),
+      );
+    }
+  }
+  return createHash('sha256').update(lines.join('\n')).digest('hex');
 }
 
 /** عكس تطبيع النسخة عند الإدخال — مرآة denormalize في أداة الاستعادة. */
@@ -1605,6 +1959,47 @@ export class OwnerRestoreService {
     }));
   }
 
+  /** Adv7-backup P2-5: current FKs for orphan pre-validation. */
+  private async currentForeignKeys(): Promise<RestoreForeignKey[]> {
+    const rows = await this.ds.query<
+      Array<{
+        table: string;
+        constraint: string;
+        columns: string[];
+        ref_table: string;
+        ref_columns: string[];
+        validated: boolean;
+      }>
+    >(
+      `SELECT t.relname AS table, c.conname AS constraint,
+              (SELECT array_agg(a.attname ORDER BY k.ord)
+                 FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute a
+                   ON a.attrelid = c.conrelid AND a.attnum = k.attnum)
+                AS columns,
+              rt.relname AS ref_table,
+              (SELECT array_agg(a.attname ORDER BY k.ord)
+                 FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute a
+                   ON a.attrelid = c.confrelid AND a.attnum = k.attnum)
+                AS ref_columns,
+              c.convalidated AS validated
+         FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+         JOIN pg_class rt ON rt.oid = c.confrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public' AND c.contype = 'f'`,
+    );
+    return rows.map((r) => ({
+      table: r.table,
+      constraint: r.constraint,
+      columns: r.columns ?? [],
+      refTable: r.ref_table,
+      refColumns: r.ref_columns ?? [],
+      validated: r.validated === true,
+    }));
+  }
+
   /** Read-only reconcile against the ACTUAL storage listing:
    *  names missing/extra/corrupt (empty) objects, deletes nothing.
    *  Storage unreachable/unconfigured is `unknown` with a problem
@@ -1724,11 +2119,19 @@ export class OwnerRestoreService {
       doc,
       await this.currentCheckConstraints(),
     );
+    // Adv7-backup P2-5: FK orphans counted/named in preview.
+    const fkCheck = restoreForeignKeyOrphans(
+      doc,
+      await this.currentForeignKeys(),
+    );
     const lockout = restoreOwnerLockoutProblem(
       doc,
-      actor.id as string,
+      // Delegate-prepare: locate the owner by email, not by the
+      // preparer's own id (false lockout / wrong account).
+      actor.role === 'preparer' ? null : (actor.id as string),
       platformOwnerEmail(),
     );
+    const schemaFingerprint = restoreSchemaFingerprint(current);
     const replace = restoreReplaceTables(doc);
     let currentRows = 0;
     for (const t of replace) {
@@ -1745,7 +2148,7 @@ export class OwnerRestoreService {
     const dbRows = await this.ds.query<Array<{ db: string }>>(
       'SELECT current_database() AS db',
     );
-    return {
+    const previewResult: Record<string, unknown> = {
       id: row.id,
       kind: row.kind,
       fileName: row.fileName,
@@ -1767,17 +2170,25 @@ export class OwnerRestoreService {
       externalMediaStorage,
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
+      // Adv7-backup P2-7: bind this preview to the exact schema.
+      schemaFingerprint,
       compatible:
         compat.length === 0 &&
         uniqueCheck.problems.length === 0 &&
         checkCheck.problems.length === 0 &&
+        fkCheck.problems.length === 0 &&
         !lockout,
       problems: [
         ...compat,
         ...uniqueCheck.problems,
         ...checkCheck.problems,
+        ...fkCheck.problems,
         ...(lockout ? [lockout] : []),
       ],
+      // Adv7-backup P2-5: NOT VALID FK orphans + FKs whose parent
+      // is preserved (checked inside the execute transaction).
+      foreignKeyOrphanWarnings: fkCheck.warnings,
+      foreignKeysNotPrevalidated: fkCheck.unvalidated,
       // Adv5-backup P2-5: unique indexes the preview could not
       // evaluate exactly — named, never silently assumed clean.
       uniqueIndexesNotPrevalidated: uniqueCheck.unvalidated,
@@ -1834,7 +2245,7 @@ export class OwnerRestoreService {
         ...(!replace.some((t) => t.name === 'vendor_recruiter_history') &&
         current.has('vendor_recruiter_history')
           ? [
-              'النسخة دي أقدم من جدول سجل مسؤولي التوظيف (vendor_recruiter_history) فمش موجود فيها — سجل التوظيف الحالي هيفضل زي ما هو ومش هيتمسح بالاستعادة دي.',
+              'النسخة دي أقدم من جدول سجل مسؤولي التوظيف (vendor_recruiter_history) فمش موجود فيها — سجل التوظيف الحالي هيفضل زي ما هو ومش هيتمسح. خلي بالك: السجل ده مش خامل، تقرير العمولات بيبني النطاق والإسناد منه، فحفظه فوق بيانات مرتجعة ممكن يغيّر مين يشوف/يتحسب له إيه.',
             ]
           : []),
         ...(!replace.some((t) => t.name === 'scheduler_fencing_tokens') &&
@@ -1845,7 +2256,23 @@ export class OwnerRestoreService {
           : []),
         ...(toleratedColumns.length
           ? [
-              `النسخة دي أقدم من ${toleratedColumns.length} عمود اتضاف بعدها (${toleratedColumns.map((c) => `${c.table}.${c.column}`).join('، ')}) — الأعمدة دي هتتملى بقيمتها الافتراضية أو فاضية عند الاستعادة، وباقي البيانات هترجع زي ما في النسخة بالظبط.`,
+              `النسخة دي أقدم من ${toleratedColumns.length} عمود اتضاف بعدها (${toleratedColumns.map((c) => `${c.table}.${c.column}=${c.expression ?? (c.fill === 'null' ? 'NULL' : c.fill)}`).join('، ')}) — دي القيمة/التعبير اللي هيتكتب في كل صف قديم عند الاستعادة، وباقي البيانات هترجع زي ما في النسخة بالظبط. لو هجرة عملت تعبئة مختلفة للصفوف القائمة بعد إضافة العمود، التعبئة دي مش هتتكرر.`,
+            ]
+          : []),
+        ...(replace.some((t) => t.name === 'scheduler_fencing_tokens')
+          ? [
+              'النسخة دي فيها عدّادات قفل المجدول (scheduler_fencing_tokens) — هترجع صفوفها لكن كل عدّاد هيبقى الأكبر بين الحالي والنسخة، فمفيش عدّاد هيرجع لورا أبدًا.',
+            ]
+          : []),
+        ...(replace.some((t) => t.name === 'vendor_recruiter_history')
+          ? [
+              'النسخة دي فيها سجل مسؤولي التوظيف (vendor_recruiter_history) وهيستبدل الحالي — تقرير العمولات بيبني النطاق والإسناد من السجل ده، فراجع أثره على مين يشوف/يتحسب له إيه.',
+            ]
+          : []),
+        ...fkCheck.warnings.map((w) => `يتامى مفاتيح خارجية في النسخة: ${w}`),
+        ...(fkCheck.unvalidated.length
+          ? [
+              `فيه ${fkCheck.unvalidated.length} مفتاح خارجي لأب محفوظ المعاينة ما قدرتش تعدّ يتاماه (${fkCheck.unvalidated.join('، ')}) — هيتفحص جوه معاملة التنفيذ قبل التثبيت، ولو فيه يتامى لقيد مُتحقق منه التنفيذ هيرجع بالكامل.`,
             ]
           : []),
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
@@ -1896,7 +2323,7 @@ export class OwnerRestoreService {
         ...(!replace.some((t) => t.name === 'vendor_recruiter_history') &&
         current.has('vendor_recruiter_history')
           ? [
-              'This backup predates the vendor recruiter history table, so it does not carry it — current vendor_recruiter_history rows are preserved untouched by this restore.',
+              'This backup predates the vendor recruiter history table, so it does not carry it — current vendor_recruiter_history rows are preserved. Note: that history is not inert; the commission report builds scope and attribution from it, so preserving it over restored data can change who sees/is credited for what.',
             ]
           : []),
         ...(!replace.some((t) => t.name === 'scheduler_fencing_tokens') &&
@@ -1907,13 +2334,69 @@ export class OwnerRestoreService {
           : []),
         ...(toleratedColumns.length
           ? [
-              `This backup predates ${toleratedColumns.length} column(s) added after it (${toleratedColumns.map((c) => `${c.table}.${c.column}`).join(', ')}) — those columns will be filled with their default or NULL on restore; every other value returns exactly as in the backup.`,
+              `This backup predates ${toleratedColumns.length} column(s) added after it (${toleratedColumns.map((c) => `${c.table}.${c.column}=${c.expression ?? (c.fill === 'null' ? 'NULL' : c.fill)}`).join(', ')}) — that is the exact value/expression written into every old row on restore; every other value returns exactly as in the backup. If a migration later backfilled existing rows differently, that backfill is not replayed.`,
+            ]
+          : []),
+        ...(replace.some((t) => t.name === 'scheduler_fencing_tokens')
+          ? [
+              'This backup carries scheduler_fencing_tokens — its rows return, but each token keeps the greater of current and backup, so no token ever rewinds.',
+            ]
+          : []),
+        ...(replace.some((t) => t.name === 'vendor_recruiter_history')
+          ? [
+              'This backup carries vendor_recruiter_history and it will replace the current history — the commission report builds scope and attribution from it, so review who will see/be credited for what.',
+            ]
+          : []),
+        ...fkCheck.warnings.map((w) => `Foreign-key orphans in backup: ${w}`),
+        ...(fkCheck.unvalidated.length
+          ? [
+              `${fkCheck.unvalidated.length} foreign key(s) to a preserved parent could not be orphan-counted in preview (${fkCheck.unvalidated.join(', ')}) — they are checked inside the execute transaction before commit; validated orphans roll everything back.`,
             ]
           : []),
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
       ],
     };
+    // Adv7-backup P2-11: delegate-prepare preview is redacted to
+    // what preparation needs — no storage object paths, no
+    // target database name, no per-bucket path fingerprint.
+    // Counts/status/verdict/warnings stay so the preparer can
+    // still do the job; the owner preview is unchanged.
+    if (actor.role === 'preparer') {
+      const storage = previewResult.externalMediaStorage as
+        Record<string, unknown> | undefined;
+      if (storage) {
+        previewResult.externalMediaStorage = {
+          status: storage.status,
+          expectedCount: storage.expectedCount,
+          actualCount: storage.actualCount,
+          missingCount: Array.isArray(storage.missing)
+            ? storage.missing.length
+            : 0,
+          corruptCount: Array.isArray(storage.corrupt)
+            ? storage.corrupt.length
+            : 0,
+          extraCount: Array.isArray(storage.extra) ? storage.extra.length : 0,
+          unverifiedCount: storage.unverifiedCount,
+          truncated: storage.truncated,
+          problems: storage.problems,
+          redacted: true,
+        };
+      }
+      const media = previewResult.externalMedia as
+        Record<string, unknown> | undefined;
+      if (media) {
+        previewResult.externalMedia = {
+          ...media,
+          byBucket: null,
+          pathsSha256: null,
+          redacted: true,
+        };
+      }
+      previewResult.targetDatabase = null;
+      previewResult.redactedForPreparer = true;
+    }
+    return previewResult;
   }
 
   /** Action-registry preview fingerprint state: binds the preview to
@@ -1932,11 +2415,18 @@ export class OwnerRestoreService {
       await this.assertOwner(user);
     }
     const row = await this.backups.getRow(id).catch(() => null);
+    // Adv7-backup P2-7: schema drift between preview and
+    // execute must invalidate the preview hash (fill/preserve
+    // set the owner approved), not just backup-row drift.
+    const schemaFingerprint = restoreSchemaFingerprint(
+      await this.currentSchema(),
+    );
     return {
       backupId: id,
       sha256: row?.sha256 ?? null,
       status: row?.status ?? null,
       sizeBytes: row ? Number(row.sizeBytes) : null,
+      schemaFingerprint,
     };
   }
 
@@ -2107,6 +2597,8 @@ export class OwnerRestoreService {
       doc,
       await this.currentCheckConstraints(),
     );
+    const foreignKeys = await this.currentForeignKeys();
+    const fkCheck = restoreForeignKeyOrphans(doc, foreignKeys);
     const lockout = restoreOwnerLockoutProblem(
       doc,
       actor.id as string,
@@ -2116,6 +2608,7 @@ export class OwnerRestoreService {
       compat.length ||
       uniqueCheck.problems.length ||
       checkCheck.problems.length ||
+      fkCheck.problems.length ||
       lockout
     ) {
       throw new HttpException(
@@ -2239,6 +2732,7 @@ export class OwnerRestoreService {
             actor,
             row,
             doc,
+            foreignKeys,
             safety,
             safetyManifest.tables as Array<{
               name: string;
@@ -2343,6 +2837,7 @@ export class OwnerRestoreService {
     actor: BackupActor,
     row: BackupRow,
     doc: RestoreDoc,
+    foreignKeys: RestoreForeignKey[],
     safety: BackupRow,
     safetyTables: Array<{
       name: string;
@@ -2441,6 +2936,18 @@ export class OwnerRestoreService {
         }
       }
       await checkpoint();
+      // Adv7-backup P2-6: capture current fencing tokens under
+      // the exclusive locks; after the insert they are re-applied
+      // as GREATEST(current, restored) so restoring a backup
+      // that carries scheduler_fencing_tokens can never rewind
+      // a token (stale-leader protection), while a backup that
+      // predates the table leaves current rows untouched.
+      let fencingBefore: Array<{ name: string; token: string }> = [];
+      if (replace.some((t) => t.name === 'scheduler_fencing_tokens')) {
+        fencingBefore = (await runner.query(
+          'SELECT name, token::text AS token FROM public.scheduler_fencing_tokens',
+        )) as Array<{ name: string; token: string }>;
+      }
       for (const t of replace) {
         await runner.query(
           `ALTER TABLE public.${quoteIdent(t.name)} DISABLE TRIGGER ALL`,
@@ -2483,6 +2990,46 @@ export class OwnerRestoreService {
           );
         }
         rowsRestored += rows.length;
+      }
+      for (const f of fencingBefore) {
+        await runner.query(
+          `INSERT INTO public.scheduler_fencing_tokens (name, token, "updatedAt")
+           VALUES ($1, $2::bigint, now())
+           ON CONFLICT (name) DO UPDATE
+             SET token = GREATEST(public.scheduler_fencing_tokens.token, EXCLUDED.token)`,
+          [f.name, f.token],
+        );
+      }
+      // Adv7-backup P2-5: authoritative FK orphan check inside
+      // the transaction (RI triggers are disabled, so Postgres
+      // will not check for us). Covers preserved-parent FKs the
+      // preview could only name unvalidated. Validated FK with
+      // orphans = full rollback before COMMIT; NOT VALID
+      // orphans are historical-by-design and already named in
+      // the preview warnings.
+      for (const fk of foreignKeys) {
+        if (!fk.validated) continue;
+        if (!replace.some((t) => t.name === fk.table)) continue;
+        await checkpoint();
+        const notNull = fk.columns
+          .map((c) => `c.${quoteIdent(c)} IS NOT NULL`)
+          .join(' AND ');
+        const match = fk.columns
+          .map(
+            (c, i) => `p.${quoteIdent(fk.refColumns[i])} = c.${quoteIdent(c)}`,
+          )
+          .join(' AND ');
+        const orphans = (await runner.query(
+          `SELECT count(*)::bigint AS n FROM public.${quoteIdent(fk.table)} c
+            WHERE ${notNull}
+              AND NOT EXISTS (SELECT 1 FROM public.${quoteIdent(fk.refTable)} p WHERE ${match})`,
+        )) as Array<{ n: string }>;
+        if (Number(orphans[0]?.n ?? 0) > 0) {
+          throw new HttpException(
+            `تحقق الاستعادة فشل: يتامى مفتاح خارجي ${fk.table}.${fk.constraint} — اتراجع بكل شيء والحي زي ما كان`,
+            422,
+          );
+        }
       }
       for (const seq of doc.manifest.sequences ?? []) {
         await checkpoint();

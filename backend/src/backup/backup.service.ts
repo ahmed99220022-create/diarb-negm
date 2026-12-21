@@ -53,6 +53,7 @@ import {
   loadBackupKeysFromEnv,
   encryptionRequiredFromEnv,
   keyFingerprint,
+  parseEncryptedBackupHeader,
 } from './backup-crypto';
 import { envBool } from '../env-bool';
 import { isProductionLike } from '../prod-env';
@@ -276,6 +277,18 @@ export const EXCLUDED_TABLE_REASONS: Record<string, string> = {
   auth_lockout_counters:
     'auth runtime state (login lockout counters; recreated empty)',
 };
+/** Adv7-backup P2-9: the three offsite object keys belonging
+ *  to one backup file under a prefix (object + sha256 sidecar
+ *  + manifest). Pure; deletion execution is gated on the
+ *  offsite config actually being enabled/configured. */
+export function offsiteObjectKeysForBackup(
+  fileName: string,
+  prefix: string,
+): string[] {
+  const objectKey = `${prefix}/database/${fileName}`;
+  return [objectKey, `${objectKey}.sha256`, `${objectKey}.manifest.json`];
+}
+
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
 // Adv5-backup P2-4: EVERY documented env var name (mirrors
@@ -1091,7 +1104,10 @@ export class BackupService {
         fileName,
         result.sha256,
         result.sizeBytes,
-        encryptionKey,
+        {
+          encrypted: !!encryptionKey,
+          keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+        },
       );
       // BACKUP_OFFSITE_REQUIRED actually requires (audit
       // 2026-12-21), but adv3 P1-4: a required-offsite failure must
@@ -1695,6 +1711,51 @@ export class BackupService {
   }
 
   // ---------- احتفاظ ----------
+  /** Adv7-backup P2-9: deleting a backup locally must not
+   *  silently leave a complete encrypted copy in B2. When
+   *  offsite is enabled+configured, delete the object set too
+   *  and audit the outcome either way; when offsite is OFF the
+   *  result says so explicitly ('offsite-disabled' — a copy
+   *  uploaded while it was on may still exist and needs the
+   *  operator/offsite-retention route). Best-effort by design:
+   *  a B2 outage must not make local retention/quota pruning
+   *  impossible, but the failure is audited + returned, never
+   *  silent. No real B2 call happens unless the owner enabled
+   *  and configured offsite. */
+  private async deleteOffsiteCopy(
+    row: BackupRow,
+    reason: string,
+  ): Promise<{ status: string; deletedObjects: number }> {
+    const cfg = parseBackupAutomationConfig(process.env);
+    if (!cfg.offsite.enabled)
+      return { status: 'offsite-disabled', deletedObjects: 0 };
+    if (cfg.errors.length)
+      return { status: 'offsite-config-invalid', deletedObjects: 0 };
+    try {
+      const uploader = new OffsiteUploader(
+        parseOffsiteDestination(process.env),
+      );
+      const keys = offsiteObjectKeysForBackup(row.fileName, cfg.offsite.prefix);
+      for (const key of keys) await uploader.deleteObject(key);
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_deleted',
+        row.id,
+        { reason, deletedObjects: keys.length },
+      );
+      return { status: 'deleted', deletedObjects: keys.length };
+    } catch (e) {
+      const code = (e as Error).message.split(':').slice(0, 2).join(':');
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_delete_failed',
+        row.id,
+        { reason, code },
+      ).catch(() => undefined);
+      return { status: 'delete-failed', deletedObjects: 0 };
+    }
+  }
+
   /** Delete one backup row + chunks, audited. Shared by retention
    *  and the safety-quota emergency prune. */
   private async deleteBackupRow(id: string, reason: string): Promise<boolean> {
@@ -1720,11 +1781,14 @@ export class BackupService {
       return del.length > 0;
     });
     if (!deleted) return false;
+    const offsite = await this.deleteOffsiteCopy(row, reason);
     await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
       kind: row.kind,
       reason,
       createdAt: row.createdAt,
       sizeBytes: Number(row.sizeBytes ?? 0),
+      offsiteDelete: offsite.status,
+      offsiteDeletedObjects: offsite.deletedObjects,
     });
     return true;
   }
@@ -1948,7 +2012,11 @@ export class BackupService {
     id: string,
     ip?: string,
     ua?: string,
-  ): Promise<{ deleted: true }> {
+  ): Promise<{
+    deleted: true;
+    offsiteDelete: string;
+    offsiteDeletedObjects: number;
+  }> {
     this.assertBackupOwner(actor);
     this.assertEnabled();
     await this.ensureSchema();
@@ -1980,6 +2048,7 @@ export class BackupService {
     if (deleted === 'running') {
       throw new ConflictException('النسخة دي شغالة دلوقتي — استنى لما تخلص');
     }
+    const offsite = await this.deleteOffsiteCopy(row, 'manual');
     await this.audit(
       actor,
       'backup.deleted',
@@ -1989,11 +2058,17 @@ export class BackupService {
         reason: 'manual',
         createdAt: row.createdAt,
         sizeBytes: Number(row.sizeBytes),
+        offsiteDelete: offsite.status,
+        offsiteDeletedObjects: offsite.deletedObjects,
       },
       ip,
       ua,
     );
-    return { deleted: true };
+    return {
+      deleted: true,
+      offsiteDelete: offsite.status,
+      offsiteDeletedObjects: offsite.deletedObjects,
+    };
   }
 
   /** بثّ التنزيل من القطع بترتيبها — بلا رابط عام ولا موقّع.
@@ -2177,7 +2252,13 @@ export class BackupService {
     fileName: string,
     sha256: string,
     sizeBytes: number,
-    encryptionKey: Buffer | null,
+    // Adv7-backup P2-10: encryption state OF THE FILE (header
+    // key_id for an existing backup, the encrypting key for a
+    // fresh one) — never "a current key happens to be
+    // configured", which mislabelled pre-rotation exports with
+    // the current keyId and refused encrypted files as
+    // plaintext when no current key was set.
+    encryption: { encrypted: boolean; keyId: string | null },
   ): Promise<{ ok: boolean; required: boolean; reason?: string }> {
     const cfg = parseBackupAutomationConfig(process.env);
     const plan = offsiteExportPlan(
@@ -2186,8 +2267,8 @@ export class BackupService {
         fileName,
         sha256,
         sizeBytes,
-        encrypted: !!encryptionKey,
-        keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+        encrypted: encryption.encrypted,
+        keyId: encryption.keyId,
       },
       cfg,
     );
@@ -2267,7 +2348,7 @@ export class BackupService {
           fileName,
           sizeBytes,
           encrypted: true,
-          keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+          keyId: encryption.keyId,
           uploadedAt: new Date().toISOString(),
         },
       );
@@ -2374,20 +2455,25 @@ export class BackupService {
   async exportExistingBackup(id: string): Promise<boolean> {
     const row = await this.getRow(id);
     if (!row || !['ready', 'local-only'].includes(row.status)) return false;
-    let encryptionKey: Buffer | null = null;
-    try {
-      encryptionKey = loadBackupKeysFromEnv(process.env, {
-        required: encryptionRequiredFromEnv(process.env),
-      }).current;
-    } catch {
-      return false;
-    }
+    // Adv7-backup P2-10: the file's own envelope header decides
+    // encrypted/keyId. A pre-rotation backup exports with the
+    // OLD key's id in the offsite manifest (the key an external
+    // restore actually needs), and an encrypted file is never
+    // refused as plaintext because the current key is absent.
+    // A genuinely plaintext/malformed file still refuses via
+    // the plan's plaintext-backup verdict, accurately.
+    const first = await this.ds.query<ChunkRow[]>(
+      `SELECT seq, data FROM platform_backup_chunks
+        WHERE "backupId" = $1 AND seq = 0`,
+      [id],
+    );
+    const header = first[0] ? parseEncryptedBackupHeader(first[0].data) : null;
     const offsite = await this.executeOffsiteExport(
       id,
       row.fileName,
       row.sha256 ?? '',
       Number(row.sizeBytes),
-      encryptionKey,
+      { encrypted: !!header, keyId: header?.keyId ?? null },
     );
     if (offsite.ok) {
       await this.ds.query(
