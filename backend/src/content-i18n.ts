@@ -2180,6 +2180,50 @@ export function staleFieldsMatchingRow(
   return fields;
 }
 
+/**
+ * i18n8 stale-rest: one wiring helper for every remaining entity
+ * read path. Fetches stale/failed/pending fields for the page,
+ * masks twins that still match the row for ordinary readers
+ * (original + language label, stored manual text untouched), and
+ * keeps text + stale marker for a privileged reader (the author /
+ * owner / full manager reviewing his own content). Returns filled
+ * shallow copies; stored rows are never modified.
+ */
+export async function fillRowsWithStaleMask<T extends { id?: unknown }>(
+  ds:
+    | { query: (sql: string, params?: unknown[]) => Promise<unknown> }
+    | null
+    | undefined,
+  entityTable: string,
+  rows: T[],
+  privileged?: boolean | ((row: T) => boolean),
+): Promise<Array<T & Record<string, unknown>>> {
+  if (!rows.length) return [];
+  const staleById = ds
+    ? await fetchStaleTranslationFields(
+        ds,
+        entityTable,
+        rows.map((r) => String(r.id ?? '')),
+      )
+    : new Map<string, Map<string, string>>();
+  return rows.map((r) => {
+    const row = r as unknown as Record<string, unknown>;
+    const stale = staleFieldsMatchingRow(row, staleById.get(String(r.id)));
+    const own =
+      typeof privileged === 'function' ? privileged(r) : !!privileged;
+    const filled = (
+      own
+        ? fillContentI18nOnRead(row)
+        : fillContentI18nOnRead(row, stale)
+    ) as Record<string, unknown>;
+    if (own && stale.length) {
+      for (const f of stale) filled[`${f}TranslationStale`] = true;
+      filled.translationStaleFields = stale;
+    }
+    return filled as T & Record<string, unknown>;
+  });
+}
+
 export function fillContentI18nOnRead<T extends Record<string, unknown>>(
   row: T,
   staleFields?: Iterable<string>,

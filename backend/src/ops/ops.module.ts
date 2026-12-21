@@ -59,6 +59,7 @@ import { prepareNotification, roleAr } from '../notification-copy';
 import {
   fetchStaleTranslationFields,
   fillContentI18nOnRead,
+  fillRowsWithStaleMask,
   staleFieldsMatchingRow,
 } from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
@@ -2191,7 +2192,15 @@ export class OpsService {
     const sById = new Map(senders.map((u) => [u.id, u]));
     const bById = new Map(bookings.map((b) => [b.id, b]));
     const oById = new Map(orders.map((o) => [o.id, o]));
-    return list.map((t) => ({
+    // i18n8 stale-rest: ticket readers are the author or tickets
+    // staff (full reader) — manual text kept + stale marker.
+    const filled = await fillRowsWithStaleMask(
+      this.ds,
+      'support_tickets',
+      list,
+      true,
+    );
+    return filled.map((t) => ({
       ...t,
       senderName: sById.get(t.createdById)?.fullName ?? null,
       // P2-7: the creator's email is staff-only data — it used to
@@ -2240,7 +2249,15 @@ export class OpsService {
       take: 501,
     });
     const repliesTruncated = recent.length > 500;
-    const replies = recent.slice(0, 500).reverse();
+    // i18n8 stale-rest: a stale manual reply twin is masked for
+    // the counterpart (original + label); its author keeps text
+    // + stale marker.
+    const replies = await fillRowsWithStaleMask(
+      this.ds,
+      'ticket_replies',
+      recent.slice(0, 500).reverse(),
+      (r) => r.authorId === user.id,
+    );
     const repliesTotal = await this.replies
       .count({ where })
       .catch(() => replies.length);
@@ -4267,14 +4284,27 @@ export class OpsService {
   }
   async listTasks(user: AuthedUser) {
     if (await this.hasPerm(user, 'tasks.manage')) {
-      return this.tasks.find({ order: { createdAt: 'DESC' }, take: 500 });
+      const rows = await this.tasks.find({
+        order: { createdAt: 'DESC' },
+        take: 500,
+      });
+      // Full manager keeps manual text + stale marker.
+      return fillRowsWithStaleMask(this.ds, 'company_tasks', rows, true);
     }
     const mine = await this.tasks.find({
       where: { assigneeId: user.id },
       order: { createdAt: 'DESC' },
       take: 500,
     });
-    if (mine.length) return mine;
+    // i18n8 stale-rest: stale task twins masked for the assignee
+    // (original + label) unless he authored the task himself.
+    if (mine.length)
+      return fillRowsWithStaleMask(
+        this.ds,
+        'company_tasks',
+        mine,
+        (t) => t.createdById === user.id,
+      );
     throw new ForbiddenException('مفيش مهام مُسندة ليك');
   }
   async updateTask(id: string, user: AuthedUser, rawDto: UpdateTaskDto) {

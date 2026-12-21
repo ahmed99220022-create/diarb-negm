@@ -118,6 +118,7 @@ import {
   paymentMethodValueValid,
 } from '../entities';
 import { platformOwnerEmail } from '../platform-owner';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import {
   ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
   assertActivityNotFrozen,
@@ -1176,11 +1177,15 @@ export class PeopleService {
     return fn(this.addresses);
   }
   async listAddresses(userId: string) {
-    return this.addresses.find({
+    const rows = await this.addresses.find({
       where: { userId },
       order: { isDefault: 'DESC', createdAt: 'DESC' },
       take: 100,
     });
+    // i18n8 stale-rest: the address owner keeps his manual label
+    // text plus the stale marker (counterparts get it masked in
+    // the order/delivery presenters).
+    return fillRowsWithStaleMask(this.ds, 'addresses', rows, true);
   }
   /** ADV5-GEO P1-4/P1-5: an address pin is a pair inside the
    *  service area, or absent — never half a pin or another city. */
@@ -1902,10 +1907,23 @@ export class PeopleService {
       where: { isActive: true },
       order: { name: 'ASC' },
     });
-    return rows.map((c) => ({
+    // i18n8 stale-rest: stale manual company nameEn masked in the
+    // public registration list (original + label).
+    const filled = await fillRowsWithStaleMask(
+      this.ds,
+      'delivery_companies',
+      rows,
+    );
+    return filled.map((c) => ({
       id: c.id,
       name: c.name,
       nameEn: c.nameEn ?? null,
+      ...(Array.isArray(c.translationStaleFields)
+        ? {
+            translationStaleFields: c.translationStaleFields,
+            nameEnTranslationStale: true,
+          }
+        : {}),
     }));
   }
   /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
@@ -1918,7 +1936,16 @@ export class PeopleService {
     // terms out of his list entirely.
     await this.assertOwner(admin, 'couriers.manage', 'subscriptions.manage');
     const effCompanies = await effectivePermissions(this.ds, admin);
-    const allRows = await this.companies.find({ order: { createdAt: 'DESC' } });
+    const allRowsRaw = await this.companies.find({
+      order: { createdAt: 'DESC' },
+    });
+    // Owner/full reader keeps manual text + stale marker.
+    const allRows = await fillRowsWithStaleMask(
+      this.ds,
+      'delivery_companies',
+      allRowsRaw,
+      true,
+    );
     const rows = effCompanies.scopeVendorId
       ? allRows.filter((c) => c.vendorId === effCompanies.scopeVendorId)
       : allRows;
@@ -5971,8 +5998,16 @@ export class PeopleService {
     }
     return out;
   }
-  listPlans() {
-    return this.plans.find({ where: { isActive: true } });
+  async listPlans(user?: AuthedUser) {
+    const rows = await this.plans.find({ where: { isActive: true } });
+    // i18n8 stale-rest: stale manual plan name/features masked for
+    // vendors choosing a plan; platform owner keeps text + marker.
+    return fillRowsWithStaleMask(
+      this.ds,
+      'subscription_plans',
+      rows,
+      user?.role === 'admin',
+    );
   }
   /** Finish-line DATA (duplicate package names) — active plan names
    *  are UNIQUE (normalised: trimmed, case-insensitive). The live
@@ -17043,11 +17078,20 @@ export class PeopleService {
         qb.andWhere('n.createdAt < :before', { before });
       }
     }
-    const rows = await qb
+    const rawRows = await qb
       .orderBy('n.createdAt', 'DESC')
       .addOrderBy('n.id', 'DESC')
       .take(limit)
       .getMany();
+    // i18n8 stale-rest: a stale manual notification twin is masked
+    // for the recipient (original + label); the platform owner
+    // keeps text + marker for review.
+    const rows = await fillRowsWithStaleMask(
+      this.ds,
+      'notifications',
+      rawRows,
+      isOwner,
+    );
     if (isOwner) return rows;
     // R35 (item 29): the recipient's OWN actions survive the strip —
     // viewing, receipts, orders, bookings and deliveries are the
@@ -17487,8 +17531,8 @@ export class SubscriptionsController {
     private svc: PeopleService,
     private scheduler: SubscriptionSchedulerService,
   ) {}
-  @Get('plans') plans() {
-    return this.svc.listPlans();
+  @Get('plans') plans(@CurrentUser() u: AuthedUser) {
+    return this.svc.listPlans(u);
   }
   @UseGuards(PermissionsGuard)
   @RequirePermissions('subscriptions.manage')

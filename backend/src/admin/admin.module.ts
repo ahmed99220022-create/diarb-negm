@@ -31,6 +31,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import {
   redactLogString,
   redactAuditDetails,
@@ -623,6 +624,13 @@ export class AdminService {
         'createdAt',
         'updatedAt',
       ]),
+      ...((r as unknown as Record<string, unknown>).translationStaleFields
+        ? {
+            translationStaleFields: (
+              r as unknown as Record<string, unknown>
+            ).translationStaleFields,
+          }
+        : {}),
       permissionsMap: rolePermissionsToMap(r.permissions ?? []),
       matrixTickCount: roleMatrixTickCount(r.permissions ?? []),
     };
@@ -782,7 +790,11 @@ export class AdminService {
     await this.ensureVendorReceptionistRole();
     await this.ensureStaffRoles();
     const rows = await this.roles.find({ order: { createdAt: 'ASC' } });
-    return rows.map((r) => this.presentRole(r));
+    // i18n8 stale-rest: roles are read only by admin.roles full
+    // readers — manual text kept + stale marker, never masked
+    // away from the manager who must fix it.
+    const filled = await fillRowsWithStaleMask(this.ds, 'roles', rows, true);
+    return filled.map((r) => this.presentRole(r));
   }
   /** ChatGPT roles plan (2026-12-15): the 8 principal roles + every
    *  template (platform presets and vendor-team employee templates)
@@ -3867,8 +3879,11 @@ export class AdminService {
   }
 
   // ---- delivery fees (fixed per place) ----
-  listFees() {
-    return this.fees.find({ order: { placeName: 'ASC' } });
+  async listFees() {
+    const rows = await this.fees.find({ order: { placeName: 'ASC' } });
+    // Admin/full reader keeps manual placeNameEn + stale marker
+    // (public/checkout reads mask it in commerce).
+    return fillRowsWithStaleMask(this.ds, 'delivery_fees', rows, true);
   }
   /** Fee/matrix writes are money config a delegate
    *  (admin.delivery_fees) may now exercise — every write leaves an

@@ -49,6 +49,7 @@ import {
   assertOwnerOrGranted,
 } from '../rbac';
 import { pickAllowed } from '../update-whitelist';
+import { fillRowsWithStaleMask } from '../content-i18n';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -126,7 +127,19 @@ function assertBannerWindow(
 }
 
 function presentBanner(b: Banner) {
+  const rec = b as unknown as Record<string, unknown>;
   return {
+    ...(Array.isArray(rec.translationStaleFields)
+      ? {
+          translationStaleFields: rec.translationStaleFields,
+          ...(rec.titleEnTranslationStale
+            ? { titleEnTranslationStale: true }
+            : {}),
+          ...(rec.textEnTranslationStale
+            ? { textEnTranslationStale: true }
+            : {}),
+        }
+      : {}),
     id: b.id,
     title: b.title,
     titleAr: b.titleAr ?? null,
@@ -168,8 +181,15 @@ export class BannersService {
         (!b.startsAt || new Date(b.startsAt).getTime() <= now.getTime()) &&
         (!b.endsAt || new Date(b.endsAt).getTime() >= now.getTime()),
     );
+    // i18n8 stale-rest: stale manual banner twins masked for the
+    // public home read (original + label); stored text untouched.
+    const filled = await fillRowsWithStaleMask(
+      this.ds,
+      'banners',
+      live.slice(0, 50),
+    );
     return {
-      items: live.slice(0, 50).map(presentBanner),
+      items: filled.map(presentBanner),
       truncated: live.length > 50 || rows.length > 200,
     };
   }
@@ -183,8 +203,15 @@ export class BannersService {
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
       take: 501,
     });
+    // Owner/full reader keeps the manual text plus the stale marker.
+    const filled = await fillRowsWithStaleMask(
+      this.ds,
+      'banners',
+      rows.slice(0, 500),
+      true,
+    );
     return {
-      items: rows.slice(0, 500).map(presentBanner),
+      items: filled.map(presentBanner),
       truncated: rows.length > 500,
     };
   }
