@@ -266,9 +266,10 @@ describe('Milestone 1 slice', () => {
     // assert the envelope + checksum and stop — manifest/row content
     // is proven by the restore/backup unit+evidence suites, and a
     // plaintext download would now be the failure.
-    let envelope: any = null;
-    try { envelope = JSON.parse(buf.toString('utf8')); } catch { /* gzip */ }
-    if (envelope?.format === 'diarb-negm-encrypted-backup') {
+    if (
+      buf.subarray(0, 6).toString('utf8') === 'DNENC1' &&
+      buf.includes('diarb-negm-encrypted-backup')
+    ) {
       expect(b.body.rowsTotal).toBeGreaterThan(0);
       log('backup is encrypted envelope, sha256 OK, rows', b.body.rowsTotal);
       return;
