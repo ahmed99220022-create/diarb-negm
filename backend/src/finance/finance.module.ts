@@ -681,26 +681,65 @@ export class FinanceService {
     const weekly = cashflowWeeklySeries(daily);
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
     // الاستحقاق = endsAt، والمبلغ = سعر الباقة الشهري الحالي.
-    const subs = await this.ds
-      .getRepository(Subscription)
-      .find({ order: { createdAt: 'ASC' } });
+    /* Capacity-adv5 P1-2 (partial): narrow column selects on the
+     * whole-table reads below (full entities incl. image data URLs
+     * were loaded to use 2-4 fields) and a single-pass per-vendor
+     * last-paid map instead of filter+sort per vendor
+     * (O(vendors x payments)). Output values are unchanged; the
+     * unbounded owner reports themselves remain (truncating a
+     * financial report would corrupt it — SQL aggregation is the
+     * remaining fix, documented in the adv5 fix report). */
+    const subs = await this.ds.getRepository(Subscription).find({
+      select: {
+        vendorId: true,
+        planId: true,
+        endsAt: true,
+        status: true,
+        createdAt: true,
+      },
+      order: { createdAt: 'ASC' },
+    });
     // تدقيق 2026-12-10: الاستحقاق القادم من نهاية التغطية المدفوعة
     // (أبعد periodEnd في دفتر الاشتراك — النموذج المتدحرج) لا من
     // endsAt صف الاشتراك التقويمي، وإلا ظهر المدفوع مستحقًا بدري.
     const subPayRows = await this.subPayments.find({
       where: { kind: 'subscription' },
+      select: { vendorId: true, amount: true, paidAt: true, periodEnd: true },
     });
     const paidUntilByVendor = new Map<string, Date>();
+    // Last positive payment per vendor (forecast price): first row
+    // wins ties on paidAt, matching the previous stable sort desc.
+    const lastPaidByVendor = new Map<
+      string,
+      { paidAtMs: number; amount: number }
+    >();
     for (const p of subPayRows) {
+      if (Number(p.amount) > 0) {
+        const paidAtMs = new Date(p.paidAt).getTime();
+        const cur = lastPaidByVendor.get(p.vendorId);
+        if (!cur || paidAtMs > cur.paidAtMs)
+          lastPaidByVendor.set(p.vendorId, {
+            paidAtMs: isNaN(paidAtMs) ? -Infinity : paidAtMs,
+            amount: Number(p.amount),
+          });
+      }
       if (!p.periodEnd) continue;
       const d = new Date(p.periodEnd);
       if (isNaN(d.getTime())) continue;
       const prev = paidUntilByVendor.get(p.vendorId);
       if (!prev || d > prev) paidUntilByVendor.set(p.vendorId, d);
     }
-    const planById = new Map((await this.plans.find()).map((p) => [p.id, p]));
+    const planById = new Map(
+      (await this.plans.find({ select: { id: true, priceMonthly: true } })).map(
+        (p) => [p.id, p],
+      ),
+    );
     const vendorById = new Map(
-      (await this.vendors.find()).map((v) => [v.id, v]),
+      (
+        await this.vendors.find({
+          select: { id: true, nameAr: true, revenueModel: true },
+        })
+      ).map((v) => [v.id, v]),
     );
     const latestByVendor = new Map<string, Subscription>();
     for (const s of subs) latestByVendor.set(s.vendorId, s);
@@ -717,19 +756,11 @@ export class FinanceService {
         status: s.status,
         // Finance audit #32: forecast at the vendor's own last
         // paid subscription amount when known, else plan price.
-        priceMonthly: (() => {
-          const mine = subPayRows
-            .filter((p) => p.vendorId === s.vendorId && Number(p.amount) > 0)
-            .sort(
-              (a, b) =>
-                new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime(),
-            );
-          return mine.length
-            ? Number(mine[0].amount)
-            : plan
-              ? Number(plan.priceMonthly)
-              : null;
-        })(),
+        priceMonthly: lastPaidByVendor.has(s.vendorId)
+          ? lastPaidByVendor.get(s.vendorId)!.amount
+          : plan
+            ? Number(plan.priceMonthly)
+            : null,
         // عمولة-فقط: لا اشتراك مستحق — لا يُخترع له توقع بسعر الباقة.
         revenueModel: v?.revenueModel ?? null,
       });

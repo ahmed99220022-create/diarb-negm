@@ -16,3 +16,7 @@ id_ed25519*
 *.enc
 credentials*.json
 service-account*.json
+
+# Python bytecode (supply-adv5 P2-7: committed .pyc removed)
+__pycache__/
+*.pyc

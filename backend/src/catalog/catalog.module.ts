@@ -2419,11 +2419,18 @@ export class CatalogService {
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const nameArFold = `translate(v."nameAr", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const ownerNameFold = `translate(u."fullName", 'إأآٱةىؤئ', 'ااااهيوي')`;
+      /* Capacity-adv5 P1-4: no COALESCE(...) wrapper — it hid the
+       * raw-column trigram indexes from the planner (NULL ILIKE is
+       * simply not-true in this OR chain, same matches), and
+       * descriptionAr is folded like nameAr (the needle is folded,
+       * so an unfolded column missed hamza/ة/ى variants). Index
+       * expressions in capacity-adv5-search-indexes.sql match these
+       * expressions verbatim. */
       const i18nLike =
-        ` OR COALESCE(v."nameEn",'') ILIKE :like` +
-        ` OR COALESCE(v.description,'') ILIKE :like` +
-        ` OR COALESCE(v."descriptionEn",'') ILIKE :like` +
-        ` OR COALESCE(v."descriptionAr",'') ILIKE :like`;
+        ` OR v."nameEn" ILIKE :like` +
+        ` OR v.description ILIKE :like` +
+        ` OR v."descriptionEn" ILIKE :like` +
+        ` OR translate(v."descriptionAr", 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :like`;
       /* CATALOG-EXTRA P2-2: owner-phone substring search was a
        * digit-by-digit oracle for any signed-in user. The vendor's
        * own published phone stays substring-searchable for signed-in
@@ -6998,8 +7005,10 @@ export class CatalogService {
       .replace(/ؤ/g, 'و')
       .replace(/ئ/g, 'ي');
     const like = `%${escapeLikePattern(needle)}%`;
+    /* Capacity-adv5 P1-4: translate(col) without COALESCE so the
+     * folded expression indexes match verbatim (NULL -> not-true). */
     const fold = (col: string) =>
-      `translate(COALESCE(${col},''), 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :n`;
+      `translate(${col}, 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :n`;
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
@@ -7063,7 +7072,7 @@ export class CatalogService {
       .replace(/ئ/g, 'ي');
     const like = needle ? `%${escapeLikePattern(needle)}%` : null;
     const fold = (col: string) =>
-      `translate(COALESCE(${col},''), 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :q`;
+      `translate(${col}, 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :q`;
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')

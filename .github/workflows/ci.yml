@@ -4,9 +4,10 @@ name: CI heavy suites
 # so local machines are not the bottleneck. Triggers (supplychain
 # 2026-12-21): pull requests to main and pushes to main run the LIGHT
 # gate only (lint + unit + frontend + supplychain: audit/secret-scan/
-# SBOM/pin-check) so Dependabot PRs get checks before merge; the heavy
-# jobs (e2e shards, Python FULL, summary) stay on manual dispatch and
-# pushes to ci-github-actions / ci-verify-* (see the job-level if:).
+# SBOM/pin-check); the heavy jobs (e2e shards, Python FULL, summary)
+# run on manual dispatch, pushes to ci-github-actions / ci-verify-*,
+# AND Dependabot PRs (supply-adv5 P1-2: a dependency bump must pass
+# e2e + Python FULL before merge, not after it lands on main).
 # Every gate run
 # includes lint (fails on any eslint error) and Python FULL as its own
 # parallel job (test-stack rate-limit ceilings, see that job) — both
@@ -115,7 +116,7 @@ jobs:
       - name: Unit tests
         run: >-
           NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
-          npx jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
+          ./node_modules/.bin/jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
       - name: Summary
         if: always()
         run: |
@@ -174,6 +175,14 @@ jobs:
       - name: npm audit — production deps (hard gate, high+)
         working-directory: backend
         run: npm audit --package-lock-only --omit=dev --audit-level=high
+      # Supply-adv5 P2-1: moderate prod findings were invisible
+      # behind --audit-level=high; report them (non-blocking until
+      # the current moderate set is triaged — flipping this to a
+      # hard gate is a reviewed decision, not a silent red CI).
+      - name: npm audit — production deps moderate+ (report only)
+        working-directory: backend
+        continue-on-error: true
+        run: npm audit --package-lock-only --omit=dev --audit-level=moderate
       - name: npm audit — all deps incl. dev (report only)
         working-directory: backend
         continue-on-error: true
@@ -205,7 +214,7 @@ jobs:
           exit-code: '1'
 
   e2e:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Jest e2e shard ${{ matrix.shard }}/16
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -326,7 +335,7 @@ jobs:
   summary:
     name: Gate summary (all jobs + e2e coverage)
     needs: [lint, unit, frontend, e2e, python-full, supplychain]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -370,7 +379,7 @@ jobs:
   # ON by default since adv2 (run-python-full defaults true) — cite
   # which system a number came from.
   python-full:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Python FULL (test-e2e.py)
     runs-on: ubuntu-24.04
     timeout-minutes: 120

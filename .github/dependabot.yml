@@ -5,8 +5,11 @@
 # digest-pinned; Dependabot bumps tag+digest). CircleCI executor
 # images (.circleci/config.yml) have no Dependabot ecosystem — bump
 # those digests manually. Every PR gets the CI light gate
-# (lint/unit/frontend/supplychain) via the pull_request trigger;
+# (lint/unit/frontend/supplychain) plus, for Dependabot PRs, the
+# heavy e2e + Python FULL jobs (supply-adv5 P1-2, ci.yml job if:);
 # merging is always a human decision — nothing auto-merges.
+# cooldown (supply-adv5 P2-5): a freshly published (possibly
+# compromised) release waits 7 days before it is proposed.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -14,6 +17,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       backend-patch:
@@ -27,6 +32,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'deps(ci)'
@@ -35,6 +42,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: 'deps(docker)'
@@ -43,6 +52,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: 'deps(docker)'
@@ -51,6 +62,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: 'deps(compose)'
@@ -59,6 +72,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: 'deps(compose)'
