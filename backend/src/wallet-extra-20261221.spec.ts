@@ -95,7 +95,12 @@ describe('wallet-extra P2-7 points redeem + coupon expiry', () => {
   it('redeem deducts only whole hundreds (199 -> -100, 99 stay)', () => {
     expect(redeemEntry(199, 199, cfg)).toEqual({ points: -100, egp: 5 });
     expect(redeemEntry(500, 300, cfg)).toEqual({ points: -300, egp: 15 });
-    expect(redeemEntry(150, 150, { ...cfg, redeemMin: 150 })).toBeNull();
+    // Subs-wallet adv5: min is a threshold on want — want=150
+    // meets min=150, deducts the whole 100, 50 stays in balance.
+    expect(redeemEntry(150, 150, { ...cfg, redeemMin: 150 })).toEqual({
+      points: -100,
+      egp: 5,
+    });
   });
   it('date-only expiry is end of Cairo day (winter UTC+2, summer UTC+3)', () => {
     expect(cairoEndOfDayUtc('2026-12-31')?.toISOString()).toBe(

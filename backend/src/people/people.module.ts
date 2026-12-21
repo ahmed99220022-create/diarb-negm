@@ -43,6 +43,7 @@ import {
   EntityManager,
   In,
   IsNull,
+  LessThan,
   Not,
   Brackets,
   QueryFailedError,
@@ -238,7 +239,10 @@ import {
   paidWithinDays,
   commissionSettlementDuePeriod,
   subscriptionMonthAccrues,
+  legacyPaidUntil,
+  trialEndAfterGrant,
 } from './subscription-math';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { computeCompanyBilling } from './delivery-company-math';
 import {
   vendorSubscriptionDueForMonth,
@@ -728,7 +732,10 @@ export class UpdatePlanDto {
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   @IsOptional()
   @IsNumber(
-    {},
+    // Subs-wallet adv5 P2-8: same 2-decimal cap as create — a
+    // 3-decimal price used to round in the DB away from the
+    // audit/response value.
+    { maxDecimalPlaces: 2 },
     {
       message:
         'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
@@ -5714,11 +5721,19 @@ export class PeopleService {
   /** R35 (D-17) — ensure a plan has at least one price-history row
    *  (seeded from its current price at its creation time), so
    *  priceAtMonth can price past months for legacy plans. */
-  private async ensurePlanPriceHistory(plan: SubscriptionPlan) {
-    const count = await this.priceHistory.count({ where: { planId: plan.id } });
+  private async ensurePlanPriceHistory(
+    plan: SubscriptionPlan,
+    em?: EntityManager | null,
+  ) {
+    const repo = this.moneyRepo(
+      em ?? null,
+      PlanPriceHistory,
+      this.priceHistory,
+    );
+    const count = await repo.count({ where: { planId: plan.id } });
     if (count > 0) return;
-    await this.priceHistory.save(
-      this.priceHistory.create({
+    await repo.save(
+      repo.create({
         planId: plan.id,
         priceMonthly: Number(plan.priceMonthly),
         validFrom: plan.createdAt ?? new Date(),
@@ -5746,6 +5761,19 @@ export class PeopleService {
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
   async updatePlan(id: string, rawDto: UpdatePlanDto, admin: AuthedUser) {
+    // Subs-wallet adv5 P2-8/P2-9: plan lock serialises against
+    // create/delete/update of the same plan.
+    return runReceiptSerialized([`plan:${id}`], () =>
+      this.withVendorMoneyLock(`plan:${id}`, () =>
+        this.updatePlanLocked(id, rawDto, admin),
+      ),
+    );
+  }
+  private async updatePlanLocked(
+    id: string,
+    rawDto: UpdatePlanDto,
+    admin: AuthedUser,
+  ) {
     const dto = pickAllowed(rawDto, [
       'nameAr',
       'categoryId',
@@ -5768,58 +5796,80 @@ export class PeopleService {
     ) {
       throw new BadRequestException('السعر الشهري لازم يكون رقمًا صفر أو أكتر');
     }
-    if (dto.priceMonthly !== undefined)
+    if (dto.priceMonthly !== undefined) {
       assertMoneyCap(dto.priceMonthly, 'سعر الباقة الشهري'); // R4-D462 ceiling on update too
+      // Subs-wallet adv5 P2-8: piastre-exact at the service layer
+      // too (direct callers bypass the DTO).
+      if (fromPiasters(toPiasters(dto.priceMonthly)) !== dto.priceMonthly)
+        throw new BadRequestException(
+          'السعر الشهري لازم يكون بالقرش (خانتين عشريتين كحد أقصى)',
+        );
+    }
     // Finish-line DATA — renaming a package onto a live name is the
     // same duplicate the createPlan guard blocks (see
     // assertPlanNameFree); the plan itself is excluded from the check.
     if (dto.nameAr !== undefined) await this.assertPlanNameFree(dto.nameAr, id);
     const before = Number(plan.priceMonthly);
-    // R35 (D-17): the history work runs BEFORE the plan row is
-    // mutated — ensurePlanPriceHistory seeds the first row from the
-    // plan's CURRENT (old) price, so the old price stays attached to
-    // the months it was in effect. (Seeding after the save would
-    // record the NEW price as the original one and reprice the past.)
-    if (dto.priceMonthly !== undefined && Number(dto.priceMonthly) !== before) {
-      await this.ensurePlanPriceHistory(plan);
-      const now = new Date();
-      await this.priceHistory
-        .createQueryBuilder()
-        .update(PlanPriceHistory)
-        .set({ validTo: now })
-        .where('"planId" = :planId', { planId: plan.id })
-        .andWhere('"validTo" IS NULL')
-        .execute();
-      await this.priceHistory.save(
-        this.priceHistory.create({
-          planId: plan.id,
-          priceMonthly: Number(dto.priceMonthly),
-          validFrom: now,
-          validTo: null,
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    // Subs-wallet adv5 P2-8: history + plan + audit in ONE
+    // transaction (two concurrent updates used to leave two open
+    // history rows; an audit failure left the price changed with
+    // a 500). The new price takes effect from the FIRST of next
+    // month: a raise on the 31st no longer reprices the whole
+    // current month retroactively (priceAtMonth picks the row
+    // covering the month, so validFrom=next-month-1st keeps the
+    // current month at the old price).
+    const priceChanged =
+      dto.priceMonthly !== undefined && Number(dto.priceMonthly) !== before;
+    const effectiveFrom = priceChanged
+      ? new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1)
+      : null;
+    const saved = await this.moneyTx(async (em) => {
+      if (priceChanged && effectiveFrom) {
+        // R35 (D-17): seed history from the OLD price first.
+        await this.ensurePlanPriceHistory(plan, em);
+        const hist = this.moneyRepo(em, PlanPriceHistory, this.priceHistory);
+        await hist
+          .createQueryBuilder()
+          .update(PlanPriceHistory)
+          .set({ validTo: effectiveFrom })
+          .where('"planId" = :planId', { planId: plan.id })
+          .andWhere('"validTo" IS NULL')
+          .execute();
+        await hist.save(
+          hist.create({
+            planId: plan.id,
+            priceMonthly: Number(dto.priceMonthly),
+            validFrom: effectiveFrom,
+            validTo: null,
+          }),
+        );
+      }
+      if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr.trim();
+      if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
+      if (dto.priceMonthly !== undefined) plan.priceMonthly = dto.priceMonthly;
+      if (dto.features !== undefined) plan.features = dto.features;
+      const plans = this.moneyRepo(em, SubscriptionPlan, this.plans);
+      const out = await plans.save(plan);
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'plan.price_updated',
+          resourceType: 'subscription_plan',
+          resourceId: plan.id,
+          resourceName: plan.nameAr,
+          details: {
+            nameAr: plan.nameAr,
+            priceMonthlyBefore: before,
+            priceMonthlyAfter: Number(plan.priceMonthly),
+            priceEffectiveFrom: effectiveFrom ? dayStr(effectiveFrom) : null,
+          },
         }),
       );
-    }
-    if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr.trim();
-    if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
-    if (dto.priceMonthly !== undefined) plan.priceMonthly = dto.priceMonthly;
-    if (dto.features !== undefined) plan.features = dto.features;
-    const saved = await this.plans.save(plan);
-    const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'plan.price_updated',
-        resourceType: 'subscription_plan',
-        resourceId: plan.id,
-        resourceName: plan.nameAr,
-        details: {
-          nameAr: plan.nameAr,
-          priceMonthlyBefore: before,
-          priceMonthlyAfter: Number(plan.priceMonthly),
-        },
-      }),
-    );
+      return out;
+    });
     return saved;
   }
 
@@ -5840,6 +5890,13 @@ export class PeopleService {
    *  subscriptions table (entities.ts), so the subscription count is
    *  the complete reference check. */
   async deletePlan(id: string, admin: AuthedUser) {
+    return runReceiptSerialized([`plan:${id}`], () =>
+      this.withVendorMoneyLock(`plan:${id}`, () =>
+        this.deletePlanLocked(id, admin),
+      ),
+    );
+  }
+  private async deletePlanLocked(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -5847,29 +5904,39 @@ export class PeopleService {
 
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('الباقة غير موجودة');
-    const refs = await this.subs.count({ where: { planId: id } });
-    if (refs > 0) {
-      throw new ConflictException(
-        `الباقة «${plan.nameAr}» مستخدمة في ${refs} اشتراك — انقل الاشتراكات دي أو شيلها الأول`,
-      );
-    }
-    await this.plans.remove(plan);
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'plan.deleted',
-        resourceType: 'subscription_plan',
-        resourceId: id,
-        resourceName: plan.nameAr,
-        details: {
-          nameAr: plan.nameAr,
-          priceMonthly: Number(plan.priceMonthly),
-          categoryId: plan.categoryId ?? null,
-        },
-      }),
-    );
+    // Subs-wallet adv5 P2-9: ref-count re-checked and the delete
+    // + audit committed in ONE transaction under the plan lock
+    // (createSubscription takes the same lock, so no subscription
+    // can land between the count and the delete; an audit
+    // failure no longer reports 500 after a real delete).
+    await this.moneyTx(async (em) => {
+      const subs = this.moneyRepo(em, Subscription, this.subs);
+      const refs = await subs.count({ where: { planId: id } });
+      if (refs > 0) {
+        throw new ConflictException(
+          `الباقة «${plan.nameAr}» مستخدمة في ${refs} اشتراك — انقل الاشتراكات دي أو شيلها الأول`,
+        );
+      }
+      const plans = this.moneyRepo(em, SubscriptionPlan, this.plans);
+      await plans.remove(plan);
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'plan.deleted',
+          resourceType: 'subscription_plan',
+          resourceId: id,
+          resourceName: plan.nameAr,
+          details: {
+            nameAr: plan.nameAr,
+            priceMonthly: Number(plan.priceMonthly),
+            categoryId: plan.categoryId ?? null,
+          },
+        }),
+      );
+    });
     return {
       deleted: true,
       planId: id,
@@ -5891,27 +5958,66 @@ export class PeopleService {
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     const { vendorId, planId, status } = s;
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    const vendorRow = await this.vendors.findOne({ where: { id: vendorId } });
+    // Subs-wallet adv5 P2-9: audit inside the delete transaction
+    // (no 500-after-delete), and when this was the vendor's LAST
+    // subscription row, his orphan subscription-kind ledger rows
+    // (subscriptionId NULL — they used to resurrect as paid
+    // months on any later subscription) and orphan receipts go
+    // with it. Commission rows are never touched. A vendor
+    // suspended for this subscription stays suspended (deleting
+    // the record is not a payment); reactivateVendor is the
+    // explicit path back, and the audit records the state.
     await this.ds.transaction(async (tx) => {
+      const others = await tx
+        .getRepository(Subscription)
+        .count({ where: { vendorId } });
       await tx
         .getRepository(SubscriptionPayment)
         .delete({ subscriptionId: id });
       await tx
         .getRepository(SubscriptionPaymentReceipt)
         .delete({ subscriptionId: id });
+      if (others <= 1) {
+        await tx
+          .createQueryBuilder()
+          .delete()
+          .from(SubscriptionPayment)
+          .where(
+            '"vendorId" = :vendorId AND kind = :kind AND "subscriptionId" IS NULL',
+            { vendorId, kind: 'subscription' },
+          )
+          .execute();
+        await tx
+          .createQueryBuilder()
+          .delete()
+          .from(SubscriptionPaymentReceipt)
+          .where(
+            '"vendorId" = :vendorId AND kind = :kind AND "subscriptionId" IS NULL',
+            { vendorId, kind: 'subscription' },
+          )
+          .execute();
+      }
       await tx.getRepository(Subscription).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'subscription.deleted',
+          resourceType: 'subscription',
+          resourceId: id,
+          resourceName: null,
+          details: {
+            vendorId,
+            planId,
+            status,
+            vendorStatus: vendorRow?.status ?? null,
+            lastSubscriptionRow: others <= 1,
+          },
+        }),
+      );
     });
-    const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'subscription.deleted',
-        resourceType: 'subscription',
-        resourceId: id,
-        resourceName: null,
-        details: { vendorId, planId, status },
-      }),
-    );
     return { deleted: true, subscriptionId: id, vendorId };
   }
 
@@ -6019,8 +6125,10 @@ export class PeopleService {
         paidThisMonth: 0,
         owedMonths: 0,
         owedAmount: 0,
-        pendingRefundDeductions: 0,
-        pendingRefundDeductionCount: 0,
+        // Subs-wallet adv5 P2-13: same truth as the batch view —
+        // a vendor with no subscription row still owes refunds.
+        pendingRefundDeductions: s0.pendingRefundDeductions ?? 0,
+        pendingRefundDeductionCount: s0.pendingRefundDeductionCount ?? 0,
         lastPaidAt: null,
         lastPaymentMethod: null,
         revenueModel: s0.revenueModel ?? 'subscription',
@@ -6159,9 +6267,12 @@ export class PeopleService {
         if (!allowed.length) return [];
       }
     }
-    const [vendors, summaries] = await Promise.all([
+    const [vendors, summaries, graceDays] = await Promise.all([
       this.vendors.find({ where: allowed.map((id) => ({ id })) }),
       this.subscriptionSummariesFor(allowed),
+      // Subs-wallet adv5 P2-13: batch shape carries the grace
+      // window like the single view (was missing entirely).
+      this.subscriptionGraceDays(),
     ]);
     const subs = await this.subs.find({
       where: allowed.map((id) => ({ vendorId: id })),
@@ -6221,6 +6332,7 @@ export class PeopleService {
           pendingTerms: s.pendingTerms ?? null,
           activationPowersOn: s.activationPowersOn ?? true,
           subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
+          subscriptionGraceDays: graceDays,
         };
       }
       const plan = planById.get(raw.planId);
@@ -6263,6 +6375,8 @@ export class PeopleService {
         pendingTerms: s.pendingTerms ?? null,
         activationPowersOn: s.activationPowersOn ?? true,
         subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
+        graceUntil: raw.graceUntil ?? null,
+        subscriptionGraceDays: graceDays,
       };
     });
   }
@@ -6753,6 +6867,11 @@ export class PeopleService {
                 paymentModeSnapshot: true,
                 amountDueNow: true,
                 balanceDue: true,
+                // Subs-wallet adv5 P1-3: orderMoney reads balancePaidAt
+                // (split_online balance actually paid, then refunded);
+                // without the column it arrived null and commission
+                // accrued on the deposit only.
+                balancePaidAt: true,
                 createdAt: true,
               },
             }),
@@ -7343,7 +7462,10 @@ export class PeopleService {
       const d = pe ? dayStr(pe) : null;
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
-    if (!paidUntil && subPayments.length && endsAt) paidUntil = endsAt;
+    // Subs-wallet adv5 P1-6: legacy fallback capped by the latest
+    // PAID month — a free endsAt extension invents no coverage.
+    if (!paidUntil && subPayments.length)
+      paidUntil = legacyPaidUntil(paidMonths, endsAt);
     // P2-4: نفس حارس currentPaidUntil — استرداد بطاقة قلّص
     // endsAt، فأبعد periodEnd في الدفتر لا يفضل «مدفوع» بعد
     // رجوع الدين؛ التغطية تقف عند endsAt المقلّص.
@@ -8710,6 +8832,24 @@ export class PeopleService {
     planId: string,
     admin: AuthedUser,
   ) {
+    // Subs-wallet adv5 P2-9/P2-10: serialise against plan
+    // update/delete (plan lock) and every other sub-pay door for
+    // this vendor (sub-pay lock) — two concurrent creates used
+    // to mint two rows, and a create racing deletePlan orphaned
+    // the new row on a deleted plan.
+    return runReceiptSerialized([`plan:${planId}`, `sub-pay:${vendorId}`], () =>
+      this.withVendorMoneyLock(`plan:${planId}`, () =>
+        this.withVendorMoneyLock(`sub-pay:${vendorId}`, () =>
+          this.createSubscriptionLocked(vendorId, planId, admin),
+        ),
+      ),
+    );
+  }
+  private async createSubscriptionLocked(
+    vendorId: string,
+    planId: string,
+    admin: AuthedUser,
+  ) {
     // R35 (D-65) — creating a subscription row is a money setter:
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -8733,6 +8873,30 @@ export class PeopleService {
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     await assertNotSelfDealing(this.ds, admin, vendor.ownerId);
+    // Subs-wallet adv5 P2-10: a disabled plan, a plan for another
+    // category, or a commission-only vendor must not acquire a
+    // subscription row through the API (listPlans hides disabled
+    // plans, so the panel could never explain the row). A pending
+    // vendor may be prepared (activation gate zeroes his dues);
+    // a rejected one may not.
+    if (plan.isActive === false)
+      throw new BadRequestException(
+        'الباقة دي معطّلة — فعّلها الأول أو اختر باقة تانية',
+      );
+    if (
+      plan.categoryId &&
+      vendor.categoryId &&
+      plan.categoryId !== vendor.categoryId
+    )
+      throw new BadRequestException(
+        'الباقة دي لقسم تاني غير قسم النشاط — اختر باقة قسمه',
+      );
+    if (vendor.revenueModel === 'commission')
+      throw new BadRequestException(
+        'النشاط ده عمولة بس — غيّر نموذج الإيراد الأول لو عايز اشتراك',
+      );
+    if (vendor.status === 'rejected')
+      throw new BadRequestException('النشاط ده مرفوض — ماينفعش يتعمله اشتراك');
     const existing = await this.subs.findOne({
       where: { vendorId },
       order: { createdAt: 'DESC' },
@@ -8753,22 +8917,33 @@ export class PeopleService {
       // والنشاط الموقوف بسبب الإلغاء يرجع، بتدقيق وإشعار تحت.
       // الموقوف لعدم الدفع يفضل موقوفًا (تغيير الخطة مش دفع).
       const wasCancelled = existing.status === 'cancelled';
-      existing.planId = planId;
+      const previousStartsAt = existing.startsAt;
+      let savedExisting: Subscription;
       if (wasCancelled) {
-        existing.status = 'active';
-        existing.graceUntil = null;
-        existing.startsAt = dayStr(now)!;
-        existing.endsAt = endsAt;
-      } else if (existing.status !== 'suspended') {
-        existing.status = 'active';
-        existing.graceUntil = null;
-        if (existing.endsAt < dayStr(now)!) {
-          existing.endsAt = endsAt;
-        }
-      } else if (existing.endsAt < dayStr(now)!) {
-        existing.endsAt = endsAt;
+        // Subs-wallet adv5 P1-4: a NEW row, the cancelled row
+        // stays cancelled history. Reusing the row and resetting
+        // startsAt erased every pre-cancel month from owedByMonth
+        // (silent arrears waiver, no decision, no audit amount).
+        // subscriptionMonthAccrues already prices the gap between
+        // cancellation and restart at zero and keeps the old
+        // arrears — the vendor restarts, the debt stays visible.
+        savedExisting = await this.subs.save(
+          this.subs.create({
+            vendorId,
+            planId,
+            startsAt: dayStr(now)!,
+            endsAt,
+            status: 'active',
+          }),
+        );
+      } else {
+        // Subs-wallet adv5 P1-6: reassigning a plan (even the
+        // same one) is a price/terms change ONLY. It must not
+        // clear an owner-granted grace, flip grace/past_due/
+        // suspended standing, or extend endsAt for free.
+        existing.planId = planId;
+        savedExisting = await this.subs.save(existing);
       }
-      const savedExisting = await this.subs.save(existing);
       // P1-6: الشروط المعلّقة لا تتجاوزها الخطة الجديدة —
       // fee_change معلّقة تُلغى (المباشر هو قصد المالك الأخير)،
       // وأولية/تجربة تُزامَن بالمبلغ الجديد مع تصفير الموافقة
@@ -8811,14 +8986,21 @@ export class PeopleService {
             resourceType: 'subscription',
             resourceId: savedExisting.id,
             resourceName: vendor.nameAr,
-            details: { vendorId, planId, startsAt: existing.startsAt },
+            details: {
+              vendorId,
+              planId,
+              startsAt: savedExisting.startsAt,
+              previousSubscriptionId: existing.id,
+              previousStartsAt,
+              arrearsPreserved: true,
+            },
           }),
         );
         await this.notify(
           vendor.ownerId,
           'subscription',
           'اشتراك جديد لنشاطك',
-          `عمل مالك المنصة اشتراكًا جديدًا لنشاط «${vendor.nameAr}» بعد إلغاء الاشتراك القديم — النشاط رجع يشتغل.`,
+          `عمل مالك المنصة اشتراكًا جديدًا لنشاط «${vendor.nameAr}» بعد إلغاء الاشتراك القديم — النشاط رجع يشتغل، وأي متأخرات قديمة لسه مسجلة في حسابك.`,
           { vendorId, senderName: 'مالك المنصة' },
         );
       }
@@ -8835,7 +9017,7 @@ export class PeopleService {
           amountMonthly: Number(plan.priceMonthly),
           commissionPercent: Number(vendor.commissionPercent ?? 0),
         },
-        baselineFrom: existing.startsAt,
+        baselineFrom: previousStartsAt,
       });
       return savedExisting;
     }
@@ -9945,9 +10127,17 @@ export class PeopleService {
       );
     }
     const today = dayStr(new Date())!;
-    const end = new Date(today + 'T12:00:00Z');
-    end.setUTCDate(end.getUTCDate() + days - 1);
-    const trialEndsAt = end.toISOString().slice(0, 10);
+    // Subs-wallet adv5 P2-14: a grant during a running trial
+    // extends from its current end — it never shortens it.
+    const extending =
+      v.activationState === 'trial' &&
+      !!v.trialEndsAt &&
+      String(v.trialEndsAt).slice(0, 10) >= today;
+    const trialEndsAt = trialEndAfterGrant(
+      today,
+      extending ? v.trialEndsAt : null,
+      days,
+    );
     let p = normalizePendingTerms(v.pendingTerms);
     if (!p) {
       const s = await this.subscriptionSummary(v, null, null, tx);
@@ -9965,7 +10155,7 @@ export class PeopleService {
       p = { ...p, kind: 'trial' };
     }
     v.activationState = 'trial';
-    v.trialDays = days;
+    v.trialDays = extending ? Number(v.trialDays ?? 0) + days : days;
     v.trialEndsAt = trialEndsAt;
     v.pendingTerms = p as unknown as Record<string, unknown>;
     await this.patchVendorFields(vendors, v, [
@@ -10633,7 +10823,10 @@ export class PeopleService {
       explicit = true;
       const months = [...new Set(opts.periods.map((p) => String(p).trim()))];
       for (const mm of months) {
-        if (!/^\d{4}-\d{2}$/.test(mm))
+        // Subs-wallet adv5 P2-11: 2026-13 matched the shape regex
+        // and monthBoundsOf rolled it into Jan 2027 — a payment
+        // tagged to a month that does not exist.
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mm))
           throw new BadRequestException(
             `فترة غير صحيحة: ${mm} (المطلوب بصيغة YYYY-MM)`,
           );
@@ -10738,6 +10931,14 @@ export class PeopleService {
         ? !paidPeriodMonths.has(r.month)
         : !paidStarts.has(r.periodStart),
     );
+    // Subs-wallet adv5 P2-11: every window already in the ledger
+    // = nothing to record. The old path still flipped the row
+    // active, unsuspended the vendor and audited cash_paid 0.
+    if (!fresh.length) {
+      throw new ConflictException(
+        'الشهور دي مسجلة مدفوعة أصلًا في الدفتر — ما اتسجلش حاجة',
+      );
+    }
     const paidAt = new Date();
     const freshTotal = sumMoney(fresh.map((r) => r.amount));
     s.status = 'active';
@@ -10876,8 +11077,18 @@ export class PeopleService {
       const d = pe ? dayStr(pe) : null;
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
-    if (!paidUntil && rows.length && sub?.endsAt)
-      paidUntil = dayStr(sub.endsAt);
+    if (!paidUntil && rows.length) {
+      // Subs-wallet adv5 P1-6: same money-capped legacy fallback
+      // as the summary (never endsAt alone).
+      const paidMonths = rows.map((p) => {
+        const ps = p.periodStart ? dayStr(p.periodStart) : null;
+        return ps ? ps.slice(0, 7) : this.monthOf(new Date(p.paidAt));
+      });
+      paidUntil = legacyPaidUntil(
+        paidMonths,
+        sub?.endsAt ? dayStr(sub.endsAt) : null,
+      );
+    }
     // Money-adversarial-3 P1-4: after a card refund shrank
     // endsAt, the ledger's max periodEnd still names the
     // refunded window — stacking the next payment after it
@@ -10909,6 +11120,11 @@ export class PeopleService {
       auditDetails?: Record<string, unknown>;
       /** Finance audit #22: ledger amount = receipt amount when given. */
       amount?: number;
+      /** Subs-wallet adv5 P1-7: claim this receipt INSIDE the
+       *  finalize transaction (was: claim committed separately,
+       *  a crash before finalize left a confirmed receipt with
+       *  no ledger row and a 409 on retry). */
+      claimReceipt?: SubscriptionPaymentReceipt;
       // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
       // التاجر مرجع الإيصال نفسه.
       receiptId?: string;
@@ -10965,6 +11181,14 @@ export class PeopleService {
     // ledger, so a crash extended coverage with no money recorded
     // and the next payment extended again from the phantom end).
     await this.moneyTx(async (em) => {
+      if (opts.claimReceipt) {
+        await this.claimSubReceipt(
+          opts.claimReceipt,
+          'confirmed',
+          { confirmedBy: opts.admin.id, confirmedAt: now },
+          em,
+        );
+      }
       await this.moneyRepo(em, Subscription, this.subs).save(s);
       await this.recordPayment(
         {
@@ -12919,13 +13143,22 @@ export class PeopleService {
       confirmedAt?: Date;
       rejectReason?: string | null;
     } = {},
+    em?: EntityManager | null,
   ): Promise<void> {
-    const claim = await this.subReceipts.update(
+    // Subs-wallet adv5 P1-7: with em the claim joins the caller's
+    // money transaction — claim + ledger + statements + audit
+    // commit or roll back together.
+    const repo = this.moneyRepo(
+      em ?? null,
+      SubscriptionPaymentReceipt,
+      this.subReceipts,
+    );
+    const claim = await repo.update(
       { id: r.id, status: 'pending' },
       { status, ...extra },
     );
     if (!claim.affected) {
-      const fresh = await this.subReceipts.findOne({ where: { id: r.id } });
+      const fresh = await repo.findOne({ where: { id: r.id } });
       const statusAr =
         fresh?.status === 'confirmed'
           ? 'مؤكد'
@@ -12944,18 +13177,9 @@ export class PeopleService {
   /** Finance audit #7: if the money write after a confirm claim
    *  fails, revert the claim to pending so the owner can retry —
    *  never a confirmed receipt with no ledger row. */
-  private async revertSubReceiptClaim(
-    r: SubscriptionPaymentReceipt,
-  ): Promise<void> {
-    await this.subReceipts
-      .update({ id: r.id, status: 'confirmed' }, {
-        status: 'pending',
-        confirmedBy: null,
-        confirmedAt: null,
-      } as never)
-      .catch(() => undefined);
-    r.status = 'pending';
-  }
+  // (revertSubReceiptClaim removed in subs-wallet adv5 P1-7:
+  // claims now ride inside the money transaction, so a failure
+  // rolls the claim back — no manual revert path remains.)
 
   /** R3-D126 — the live-reference partial unique index is the DB
    *  backstop for duplicate submits; its 23505 maps to the same
@@ -13000,6 +13224,48 @@ export class PeopleService {
    *  (confirmSubscriptionReceipt is the only writer). Amount must equal
    *  the plan price exactly (±0.005); a non-cash method needs a receipt
    *  number; one pending receipt per vendor at a time. */
+  /** Subs-wallet adv5 P2-12: who may submit a dues receipt —
+   *  admin, the vendor owner, or an activity team member /
+   *  scoped staff holding payments.view (the same grant that
+   *  already lets them READ the dues ledger and receive its
+   *  notifications; before, they could read but never submit). */
+  private async assertCanSubmitDuesReceipt(
+    user: AuthedUser,
+    v: Vendor,
+  ): Promise<void> {
+    if (user.role === 'admin' || v.ownerId === user.id) return;
+    const eff = await effectivePermissions(this.ds, user).catch(() => null);
+    if (eff && staffMayAccessVendor(eff, v.id, 'payments.view')) return;
+    const teamRow = await this.team
+      .findOne({ where: { vendorId: v.id, userId: user.id } })
+      .catch(() => null);
+    if (await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view'))
+      return;
+    throw new ForbiddenException('النشاط ده مش بتاعك');
+  }
+  /** Subs-wallet adv5 P2-12: receipt-submit spam brake — 10
+   *  submits/hour per user+vendor+kind (each submit notifies
+   *  every admin; reject/resubmit loops were unbounded). */
+  private receiptSubmitLimiter?: SharedLimiter;
+  private async assertReceiptSubmitRate(
+    user: AuthedUser,
+    vendorId: string,
+    kind: string,
+  ): Promise<void> {
+    this.receiptSubmitLimiter ??= sharedLimiter();
+    const ok = await this.receiptSubmitLimiter
+      .reserve(
+        `sub-receipt-submit:${user.id}:${vendorId}:${kind}`,
+        10,
+        60 * 60 * 1000,
+      )
+      .catch(() => true);
+    if (!ok)
+      throw new HttpException(
+        'أرسلت إيصالات كتير في وقت قصير — استنى شوية وحاول تاني',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+  }
   async submitSubscriptionReceipt(
     user: AuthedUser,
     vendorId: string,
@@ -13025,9 +13291,8 @@ export class PeopleService {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('النشاط ده مش بتاعك');
-    }
+    await this.assertCanSubmitDuesReceipt(user, v);
+    await this.assertReceiptSubmitRate(user, vendorId, 'subscription');
     const method = String(dto?.method ?? '');
     if (
       !(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method) ||
@@ -13046,6 +13311,19 @@ export class PeopleService {
     // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
     // لو فيه (رسوم جديدة لسه ما اتطبقتش على الخطة)، وإلا سعر الخطة.
     const pendingTerms = normalizePendingTerms(v.pendingTerms);
+    // Subs-wallet adv5 P2-12: a commission-only vendor has no
+    // subscription to pay — a legacy subscription row must not
+    // let him submit (and the owner confirm) subscription money
+    // the model does not charge. Transitional pending terms for
+    // a subscription stay submittable (activation flow).
+    if (
+      !subscriptionAccrues(v.revenueModel ?? 'subscription') &&
+      !(pendingTerms && pendingTerms.amountMonthly > 0)
+    ) {
+      throw new BadRequestException(
+        'النشاط ده عمولة بس — مفيش اشتراك شهري يتدفع',
+      );
+    }
     const planAmount = Number(s?.amountMonthly ?? 0);
     const amountMonthly =
       pendingTerms && pendingTerms.amountMonthly > 0
@@ -13202,9 +13480,8 @@ export class PeopleService {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('النشاط ده مش بتاعك');
-    }
+    await this.assertCanSubmitDuesReceipt(user, v);
+    await this.assertReceiptSubmitRate(user, vendorId, 'commission');
     const method = String(dto?.method ?? '');
     if (
       !(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method) ||
@@ -13353,26 +13630,32 @@ export class PeopleService {
     // Capacity-debt (capacity-adv5 P1-2): only the referenced
     // vendors/owners, narrow columns — was EVERY user row.
     const vendors = await this.vendors.find({
-      where: [...new Set(rows.map((r) => r.vendorId))].map((id) => ({ id })),
+      where: { id: In([...new Set(rows.map((r) => r.vendorId))]) },
       select: { id: true, nameAr: true, ownerId: true, categoryId: true },
     });
     const venById = new Map(vendors.map((x) => [x.id, x]));
-    const _rcOwnerIds = [...new Set(vendors.map((v) => v.ownerId))].filter(
+    const ownerIds = [...new Set(vendors.map((x) => x.ownerId))].filter(
       Boolean,
     );
-    const users = _rcOwnerIds.length
+    const users = ownerIds.length
       ? await this.users.find({
-          where: _rcOwnerIds.map((id) => ({ id })),
+          where: { id: In(ownerIds) },
           select: { id: true, fullName: true, phone: true, gender: true },
         })
       : [];
     const userById = new Map(users.map((u) => [u.id, u]));
-    // V5 receipt rows carry no category — resolve the slug here so the
-    // row can carry the computed ownerTitle.
-    const _rcCats = await this.vendors.manager
-      .getRepository(Category)
-      .find({ select: { id: true, slug: true } })
-      .catch(() => [] as Category[]);
+    const catIds = [
+      ...new Set(vendors.map((x) => x.categoryId).filter(Boolean)),
+    ] as string[];
+    const _rcCats = catIds.length
+      ? await this.vendors.manager
+          .getRepository(Category)
+          .find({
+            where: { id: In(catIds) },
+            select: { id: true, slug: true },
+          })
+          .catch(() => [] as Category[])
+      : [];
     const _rcSlugById = new Map(_rcCats.map((c) => [c.id, c.slug]));
     return rows.map((r) => {
       const _rv = venById.get(r.vendorId);
@@ -13454,12 +13737,12 @@ export class PeopleService {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('النشاط ده مش بتاعك');
-    }
+    await this.assertCanSubmitDuesReceipt(user, v);
     const rows = await this.subReceipts.find({
       where: { vendorId },
       order: { createdAt: 'DESC' },
+      // Subs-wallet adv5 P2-13: bounded read (newest 500).
+      take: 500,
     });
     return rows.map((r) => ({ ...r, vendorName: v.nameAr }));
   }
@@ -13951,7 +14234,25 @@ export class PeopleService {
       if (!v) throw new NotFoundException('النشاط غير موجود');
       const summary = await this.subscriptionSummary(v, null, null);
       const owed = Number(summary.commissionOwed ?? 0);
-      if (Number(r.amount) > owed + 0.009) {
+      // Subs-wallet adv5 P1-2: the confirm cap is the SAME cap
+      // submit used — max(summary owed, open-statement remaining).
+      // A subscription-only vendor with a historical open
+      // statement could submit but never confirm (owed=0), so
+      // the receipt stranded pending although money arrived.
+      const openStatements = await this.commissionStatements
+        .find({
+          where: { vendorId: r.vendorId, status: In(['pending', 'partial']) },
+        })
+        .catch(() => [] as CommissionStatement[]);
+      const openRemaining = round2(
+        openStatements.reduce(
+          (a, st) =>
+            a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))),
+          0,
+        ),
+      );
+      const owedCap = Math.max(owed, openRemaining);
+      if (Number(r.amount) > owedCap + 0.009) {
         // Revenue-followup-2 W1 — ALREADY-SETTLED confirm: the
         // receipt's money may already have arrived through the MANUAL
         // path (markCommissionCashPaid) after the vendor submitted
@@ -13987,39 +14288,39 @@ export class PeopleService {
         const pool = await this.alreadySettledPool(r, poolPayments);
         if (Number(r.amount) > pool.available + 0.009) {
           throw new ConflictException(
-            `مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owed}) — يمكن جزء منها اتدفع أصلًا`,
+            `مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owedCap}) — يمكن جزء منها اتدفع أصلًا`,
           );
         }
-        await this.claimSubReceipt(r, 'confirmed', {
-          confirmedBy: admin.id,
-          confirmedAt: new Date(),
+        const actorName = await this.auditActorName(admin.id);
+        await this.moneyTx(async (em) => {
+          await this.claimSubReceipt(
+            r,
+            'confirmed',
+            { confirmedBy: admin.id, confirmedAt: new Date() },
+            em,
+          );
+          const audit = this.moneyRepo(em, AuditLog, this.audit);
+          await audit.save(
+            audit.create({
+              actorId: admin.id,
+              actorName,
+              action: 'commission.receipt_already_settled',
+              resourceType: 'subscription_payment_receipt',
+              resourceId: r.id,
+              resourceName: v?.nameAr ?? null,
+              details: {
+                vendorId: r.vendorId,
+                reason: reason ?? null,
+                amount: Number(r.amount),
+                method: r.method,
+                receiptNumber: r.receiptNumber ?? null,
+                settledVia: 'commission.cash_paid',
+                paidSinceSubmit: round2(paidSinceSubmit),
+                consumedAllocations: pool.allocations,
+              },
+            }),
+          );
         });
-        // Revenue-followup-2 W2 (audit guidance) — this confirm moves
-        // NO money, so it must NOT write 'commission.receipt_confirmed'
-        // (that action denotes the confirm that settled the money) and
-        // must NOT use 'commission.receipt_rejected' (that would
-        // mislabel a genuinely-paid receipt). The resolution gets its
-        // own distinct action: 'commission.receipt_already_settled'.
-        await this.audit.save(
-          this.audit.create({
-            actorId: admin.id,
-            actorName: await this.auditActorName(admin.id),
-            action: 'commission.receipt_already_settled',
-            resourceType: 'subscription_payment_receipt',
-            resourceId: r.id,
-            resourceName: v?.nameAr ?? null,
-            details: {
-              vendorId: r.vendorId,
-              reason: reason ?? null,
-              amount: Number(r.amount),
-              method: r.method,
-              receiptNumber: r.receiptNumber ?? null,
-              settledVia: 'commission.cash_paid',
-              paidSinceSubmit: round2(paidSinceSubmit),
-              consumedAllocations: pool.allocations,
-            },
-          }),
-        );
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(
           v.ownerId,
@@ -14050,48 +14351,66 @@ export class PeopleService {
         );
         return { ...r, alreadySettled: true };
       }
-      await this.claimSubReceipt(r, 'confirmed', {
-        confirmedBy: admin.id,
-        confirmedAt: new Date(),
-      });
+      // Subs-wallet adv5 P1-7: claim + ledger + statement apply +
+      // audit in ONE money transaction. Before, a statement-apply
+      // failure reverted the claim to pending but the ledger row
+      // stayed written, and the retry fell into already-settled
+      // with the statements never applied.
+      const actorName = await this.auditActorName(admin.id);
       try {
-        await this.recordPayment({
-          vendorId: r.vendorId,
-          subscriptionId: null,
-          kind: 'commission',
-          amount: Number(r.amount),
-          method: r.method,
-          paidAt: new Date(),
+        await this.moneyTx(async (em) => {
+          await this.claimSubReceipt(
+            r,
+            'confirmed',
+            { confirmedBy: admin.id, confirmedAt: new Date() },
+            em,
+          );
+          await this.recordPayment(
+            {
+              vendorId: r.vendorId,
+              subscriptionId: null,
+              kind: 'commission',
+              amount: Number(r.amount),
+              method: r.method,
+              paidAt: new Date(),
+            },
+            em,
+          );
+          await this.applyCommissionPaymentToStatements(
+            r.vendorId,
+            Number(r.amount),
+            em,
+          );
+          const audit = this.moneyRepo(em, AuditLog, this.audit);
+          await audit.save(
+            audit.create({
+              actorId: admin.id,
+              actorName,
+              action: 'commission.receipt_confirmed',
+              resourceType: 'subscription_payment_receipt',
+              resourceId: r.id,
+              resourceName: v?.nameAr ?? null,
+              details: {
+                vendorId: r.vendorId,
+                amount: Number(r.amount),
+                method: r.method,
+                receiptNumber: r.receiptNumber ?? null,
+                reason: reason ?? null,
+              },
+            }),
+          );
         });
-        // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المؤكدة تُخصم
-        // من أقدم الكشوف المعلّقة أولًا — فالكشف يتحول «مدفوع» حين
-        // يغطيه ما سُدد. تأكيد العمولة لا يمس تفعيل الشهر إطلاقًا
-        // (التفعيل بالاشتراك بس — الحالة أ/ج من المصفوفة).
-        await this.applyCommissionPaymentToStatements(
-          r.vendorId,
-          Number(r.amount),
-        );
       } catch (e) {
-        await this.revertSubReceiptClaim(r);
+        r.status = 'pending';
         throw e;
       }
-      await this.audit.save(
-        this.audit.create({
-          actorId: admin.id,
-          actorName: await this.auditActorName(admin.id),
-          action: 'commission.receipt_confirmed',
-          resourceType: 'subscription_payment_receipt',
-          resourceId: r.id,
-          resourceName: v?.nameAr ?? null,
-          details: {
-            vendorId: r.vendorId,
-            amount: Number(r.amount),
-            method: r.method,
-            receiptNumber: r.receiptNumber ?? null,
-            reason: reason ?? null,
-          },
-        }),
-      );
+      // Unfreeze reads the committed ledger (statement apply
+      // inside the tx defers it, same as markCommissionCashPaid).
+      try {
+        await this.maybeUnfreezeAfterCommissionPayment(r.vendorId);
+      } catch {
+        /* الدفعة اتسجلت — الفك اليدوي موجود */
+      }
       // F32: via notify() — adds sender + best-effort push.
       await this.notify(
         v.ownerId,
@@ -14154,33 +14473,35 @@ export class PeopleService {
     const receiptMonth = this.monthOf(new Date(r.createdAt));
     if (Number(r.amount) <= pool.available + 0.009) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-      await this.claimSubReceipt(r, 'confirmed', {
-        confirmedBy: admin.id,
-        confirmedAt: new Date(),
+      const actorName = await this.auditActorName(admin.id);
+      await this.moneyTx(async (em) => {
+        await this.claimSubReceipt(
+          r,
+          'confirmed',
+          { confirmedBy: admin.id, confirmedAt: new Date() },
+          em,
+        );
+        const audit = this.moneyRepo(em, AuditLog, this.audit);
+        await audit.save(
+          audit.create({
+            actorId: admin.id,
+            actorName,
+            action: 'subscription.receipt_already_settled',
+            resourceType: 'subscription_payment_receipt',
+            resourceId: r.id,
+            resourceName: v?.nameAr ?? null,
+            details: {
+              vendorId: r.vendorId,
+              amount: Number(r.amount),
+              method: r.method,
+              receiptNumber: r.receiptNumber ?? null,
+              receiptMonth,
+              settledVia: 'manual',
+              consumedAllocations: pool.allocations,
+            },
+          }),
+        );
       });
-      // Revenue-followup-2 W2 (audit guidance) — same as the commission
-      // branch: no money moves here, so the resolution gets its own
-      // distinct action, never 'subscription.receipt_confirmed' (the
-      // money-settling confirm) and never 'subscription.receipt_rejected'.
-      await this.audit.save(
-        this.audit.create({
-          actorId: admin.id,
-          actorName: await this.auditActorName(admin.id),
-          action: 'subscription.receipt_already_settled',
-          resourceType: 'subscription_payment_receipt',
-          resourceId: r.id,
-          resourceName: v?.nameAr ?? null,
-          details: {
-            vendorId: r.vendorId,
-            amount: Number(r.amount),
-            method: r.method,
-            receiptNumber: r.receiptNumber ?? null,
-            receiptMonth,
-            settledVia: 'manual',
-            consumedAllocations: pool.allocations,
-          },
-        }),
-      );
       if (v) {
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(
@@ -14237,54 +14558,65 @@ export class PeopleService {
           p.effectiveDate &&
           today < p.effectiveDate
         ) {
-          await this.claimSubReceipt(r, 'confirmed', {
-            confirmedBy: admin.id,
-            confirmedAt: new Date(),
-          });
+          // Subs-wallet adv5 P1-7: claim + ledger + audit atomic
+          // (was claim, then ledger, then audit outside — a late
+          // failure left a confirmed receipt + 500 + 409 retry).
+          const actorName = await this.auditActorName(admin.id);
           try {
-            await this.recordPayment({
-              vendorId: r.vendorId,
-              subscriptionId: s.id,
-              kind: 'subscription',
-              amount: Number(r.amount),
-              method: r.method,
-              paidAt: new Date(),
-              period: {
-                first: p.effectiveDate,
-                last: addCalendarMonth(p.effectiveDate, 1),
-              },
+            await this.moneyTx(async (em) => {
+              await this.claimSubReceipt(
+                r,
+                'confirmed',
+                { confirmedBy: admin.id, confirmedAt: new Date() },
+                em,
+              );
+              await this.recordPayment(
+                {
+                  vendorId: r.vendorId,
+                  subscriptionId: s.id,
+                  kind: 'subscription',
+                  amount: Number(r.amount),
+                  method: r.method,
+                  paidAt: new Date(),
+                  period: {
+                    first: p.effectiveDate!,
+                    last: addCalendarMonth(p.effectiveDate!, 1),
+                  },
+                },
+                em,
+              );
+              const audit = this.moneyRepo(em, AuditLog, this.audit);
+              await audit.save(
+                audit.create({
+                  actorId: admin.id,
+                  actorName,
+                  action: 'subscription.receipt_confirmed',
+                  resourceType: 'subscription_payment_receipt',
+                  resourceId: r.id,
+                  resourceName: vrow.nameAr,
+                  details: {
+                    vendorId: r.vendorId,
+                    amount: Number(r.amount),
+                    method: r.method,
+                    receiptNumber: r.receiptNumber ?? null,
+                    feeChangeEffectiveDate: p.effectiveDate,
+                  },
+                }),
+              );
             });
           } catch (e) {
-            await this.revertSubReceiptClaim(r);
+            r.status = 'pending';
             throw e;
           }
-          await this.audit.save(
-            this.audit.create({
-              actorId: admin.id,
-              actorName: await this.auditActorName(admin.id),
-              action: 'subscription.receipt_confirmed',
-              resourceType: 'subscription_payment_receipt',
-              resourceId: r.id,
-              resourceName: vrow.nameAr,
-              details: {
-                vendorId: r.vendorId,
-                amount: Number(r.amount),
-                method: r.method,
-                receiptNumber: r.receiptNumber ?? null,
-                feeChangeEffectiveDate: p.effectiveDate,
-              },
-            }),
-          );
           await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
           return { ...r };
         }
         await this.applyPendingTerms(vrow, p);
       }
     }
-    await this.claimSubReceipt(r, 'confirmed', {
-      confirmedBy: admin.id,
-      confirmedAt: new Date(),
-    });
+    // Subs-wallet adv5 P1-7: the receipt claim rides INSIDE
+    // finalize's money transaction (claimReceipt) — no separate
+    // committed claim to strand on a crash.
     try {
       await this.finalizeSubscriptionPayment(s, {
         method: r.method,
@@ -14297,9 +14629,10 @@ export class PeopleService {
           reason: reason ?? null,
         },
         receiptId: r.id,
+        claimReceipt: r,
       });
     } catch (e) {
-      await this.revertSubReceiptClaim(r);
+      r.status = 'pending';
       throw e;
     }
     return { ...r };
@@ -14486,7 +14819,11 @@ export class PeopleService {
         s.status = 'active';
       }
       s.graceUntil = null;
-      if (s.endsAt < today) {
+      // Subs-wallet adv5 P1-6: only a payment-suspension
+      // reactivation (which grants grace) may roll endsAt to the
+      // current month end — reactivating an already-active vendor
+      // must not extend endsAt for free.
+      if (wasPaymentSuspended && s.endsAt < today) {
         // R35 (D-06/D-16): endsAt is the last day of the CURRENT
         // calendar month. F2 — startsAt is the FIRST subscription
         // date and is NEVER moved by a reactivation (the old code set
@@ -14810,7 +15147,10 @@ export class PeopleService {
     if (vendor.status === 'suspended' || vendor.manuallySuspended) {
       return { pastDue: false, ...base };
     }
-    if (mode === 'daily' && vendor.status !== 'approved') {
+    // Subs-wallet adv5 P1-5: BOTH modes require approved — the
+    // due-sweep used to suspend pending/rejected vendors, and
+    // reactivate then flipped them to approved with no approval.
+    if (vendor.status !== 'approved') {
       return { pastDue: false, ...base };
     }
     if (vendor.revenueModel === 'commission') {
@@ -14948,6 +15288,18 @@ export class PeopleService {
       if (!v) throw new NotFoundException('النشاط غير موجود');
       s = await this.vendorSubscription(vendorId);
     }
+    // Subs-wallet adv5 P1-5: payment suspension applies to an
+    // APPROVED vendor only. Suspending a pending/rejected vendor
+    // overwrote his approval state, and reactivate then restored
+    // him as 'approved' — approval by suspend+reactivate.
+    if (v.status === 'pending' || v.status === 'rejected') {
+      if (opts.recheck) {
+        return { skipped: true, vendorId, reason: 'not_approved' };
+      }
+      throw new ConflictException(
+        'النشاط ده لسه مش معتمد — الإيقاف لعدم الدفع للنشاط المعتمد بس',
+      );
+    }
     // Partial CAS write: only the suspension fields, only while
     // the vendor still stands in the status just read — a
     // concurrent toggle/cancel is never overwritten wholesale.
@@ -15051,6 +15403,27 @@ export class PeopleService {
       order: { createdAt: 'DESC' },
     });
     if (!sub) return { sent: false, reason: 'no_subscription', vendorId };
+    // Subs-wallet adv5 P2-14: never remind a cancelled
+    // subscription, a not-yet-approved vendor, a vendor inside
+    // his trial, or one still completing activation — force
+    // included (the owner button must not dun a trial vendor).
+    if (sub.status === 'cancelled')
+      return { sent: false, reason: 'cancelled', vendorId };
+    if (v.status === 'pending' || v.status === 'rejected')
+      return { sent: false, reason: 'not_approved', vendorId };
+    const today0 = dayStr(new Date())!;
+    if (
+      v.activationState === 'trial' &&
+      v.trialEndsAt &&
+      String(v.trialEndsAt).slice(0, 10) >= today0
+    )
+      return { sent: false, reason: 'trial', vendorId };
+    if (
+      v.activationState === 'pending_agreement' ||
+      v.activationState === 'pending_payment' ||
+      v.activationState === 'paused_terms'
+    )
+      return { sent: false, reason: 'pending_activation', vendorId };
     // R65 — a commission-only vendor gets no subscription reminders
     // (no dues exist to remind about). A legacy subscription row does
     // not change that — the model, not the row, decides.
@@ -15088,23 +15461,39 @@ export class PeopleService {
         owedAmount,
       };
     }
-    if (!opts.force) {
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      const recent = await this.notifications
-        .createQueryBuilder('n')
-        .where('n."userId" = :userId', { userId: v.ownerId })
-        .andWhere('n.type = :type', { type: 'subscription_due_reminder' })
-        .andWhere('n."createdAt" >= :since', { since: startOfDay })
-        .getMany();
-      if (recent.some((n) => n.data?.vendorId === vendorId)) {
-        return {
-          sent: false,
-          reason: 'already_sent_today',
-          vendorId,
-          owedMonths,
-          owedAmount,
-        };
+    // Subs-wallet adv5 P1-8: claim the daily slot with a CAS on
+    // lastReminderAt BEFORE notifying — the old read-then-notify
+    // dedupe let the daily job and the sweep both send, and the
+    // trailing full-row save(sub) stomped concurrent payment /
+    // grace / cancel writes from this stale snapshot.
+    {
+      const now = new Date();
+      if (typeof this.subs.update === 'function') {
+        if (!opts.force) {
+          const startOfDay = new Date();
+          startOfDay.setHours(0, 0, 0, 0);
+          const claim = await this.subs.update(
+            [
+              { id: sub.id, lastReminderAt: IsNull() },
+              { id: sub.id, lastReminderAt: LessThan(startOfDay) },
+            ] as never,
+            { lastReminderAt: now },
+          );
+          if (!claim.affected) {
+            return {
+              sent: false,
+              reason: 'already_sent_today',
+              vendorId,
+              owedMonths,
+              owedAmount,
+            };
+          }
+        } else {
+          await this.subs.update({ id: sub.id }, { lastReminderAt: now });
+        }
+      } else {
+        sub.lastReminderAt = now;
+        await this.subs.save(sub);
       }
     }
     const graceUntil = sub.graceUntil ?? null;
@@ -15115,7 +15504,7 @@ export class PeopleService {
     // انتهائه فقط. بلا paidUntil (لم يدفع أبدًا) يبقى النص التقويمي.
     const covered = !!paidUntil && today < paidUntil;
     const body = covered
-      ? `اشتراك نشاط «${v.nameAr}» ينتهي ${paidUntil} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.`
+      ? `اشتراك نشاط «${v.nameAr}» ينتهي ${paidUntil} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.${owedAmount > 0 ? ` ملحوظة: عليك متأخرات سابقة ${owedAmount} جنيه عن ${owedMonths} شهر لسه ما اتسددتش.` : ''}`
       : paidUntil
         ? `اشتراك نشاط «${v.nameAr}» انتهى ${paidUntil} — جدّد شهرًا جديدًا (${amountMonthly} جنيه) قبل التعليق المؤقت — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي).`
         : owedMonths > 0
@@ -15152,13 +15541,8 @@ export class PeopleService {
         senderName: 'مالك المنصة',
       },
     );
-    // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
-    // the last time ANY due reminder went out for this vendor (daily
-    // job or sweep — both go through here now). It is a record, not
-    // a second dedup marker; the already-sent-today check above is
-    // the only dedup.
-    sub.lastReminderAt = new Date();
-    await this.subs.save(sub);
+    // lastReminderAt was claimed by targeted CAS update above —
+    // no full-row save here (adv5 P1-8).
     await this.audit.save(
       this.audit.create({
         actorId: opts.actorId ?? undefined,

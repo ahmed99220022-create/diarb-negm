@@ -198,6 +198,9 @@ FILES=(
   # Delivery/geo ADV5: address pin columns + delivery-list indexes
   # (CONCURRENTLY; no new table, RLS re-asserted in-file).
   delivery-geo-adv5-20261221.sql
+  # Subs-wallet adv5 (58Z): wallet spend/reversal uniques ->
+  # non-unique lookups + coupon/wallet CHECKs (NOT VALID).
+  subs-wallet-adv5-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

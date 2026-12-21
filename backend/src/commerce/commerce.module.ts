@@ -7406,8 +7406,15 @@ export class CommerceService {
     let rxNet = price;
     const claim = await this.ds.transaction(async (tx) => {
       if (o.couponCode) {
+        // Subs-wallet adv5 wallet P1-2: exclude THIS order (and
+        // scope to its user) — without it the reprice counted
+        // the order against its own coupon caps and a capped
+        // coupon became un-repriceable.
         rxDiscount = (
-          await this.coupons.resolveForOrder(o.couponCode, price, v.id, tx)
+          await this.coupons.resolveForOrder(o.couponCode, price, v.id, tx, {
+            userId: o.userId,
+            excludeOrderId: o.id,
+          })
         ).discount;
         rxNet = round2(price - rxDiscount);
       }
@@ -7597,6 +7604,7 @@ export class CommerceService {
             Number(o.subtotal),
             v.id,
             tx,
+            { userId: o.userId, excludeOrderId: o.id },
           );
           rxDiscount = resolved.discount;
           rxNet = round2(Number(o.subtotal) - rxDiscount);
@@ -14064,6 +14072,28 @@ export class CommerceService {
     if (!receipt) throw new NotFoundException('لسه مفيش تأكيد دفع للسجل ده');
     if (receipt.userId !== user.id)
       throw new ForbiddenException('فتح النزاع للعميل اللي دفع بس');
+    // Subs-wallet adv5 P2-4: reason is bounded, only a pending/
+    // rejected receipt is disputable, and a receipt whose dispute
+    // was already decided cannot be disputed again.
+    if (reason && String(reason).length > 2000)
+      throw new BadRequestException('سبب النزاع طويل أوي — الحد 2000 حرف');
+    if (receipt.status !== 'pending' && receipt.status !== 'rejected')
+      throw new ConflictException(
+        'تأكيد الدفع ده محسوم أصلًا — مفيش نزاع يتفتح عليه',
+      );
+    if (typeof this.ds?.query === 'function') {
+      const verdict = await this.ds
+        .query<Array<Record<string, number>>>(
+          `SELECT 1 FROM audit_log
+            WHERE action IN ('receipt.dispute_upheld', 'receipt.dispute_rejected')
+              AND "resourceId" = $1
+            LIMIT 1`,
+          [receipt.id],
+        )
+        .catch(() => []);
+      if (verdict?.length)
+        throw new ConflictException('النزاع على تأكيد الدفع ده اتحسم قبل كده');
+    }
     // Reviews-extra P1-1: only a real RECEIPT-dispute ticket for
     // THIS receipt blocks a duplicate. An ordinary type='payment'
     // support ticket (whoever opened it — including the vendor
@@ -14206,30 +14236,24 @@ export class CommerceService {
         throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
       legacyReceiptId = rows[0].receiptId;
     }
-    const openStatuses = [
-      'new',
-      'under_review',
-      'in_progress',
-      'waiting_customer',
-    ];
-    if (!openStatuses.includes(ticket.status)) {
-      // P1-2 recovery: a dispute ticket closed/resolved through
-      // the generic path before that guard existed can still be
-      // decided here — unless a verdict audit row already exists.
-      const verdict =
-        typeof this.ds?.query === 'function'
-          ? await this.ds
-              .query<Array<{ '?column?': number }>>(
-                `SELECT 1 FROM audit_log
-                WHERE action IN ('receipt.dispute_upheld', 'receipt.dispute_rejected')
-                  AND details->>'ticketId' = $1
-                LIMIT 1`,
-                [ticket.id],
-              )
-              .catch(() => [])
-          : [];
+    // Subs-wallet adv5 P1-1: the verdict check is UNCONDITIONAL.
+    // It used to run only when the ticket was not open, so a
+    // decided dispute ticket reopened generically (or by a
+    // creator reply) could be decided a second time with the
+    // opposite verdict. A ticket closed generically with NO
+    // verdict yet stays decidable here (P1-2 recovery).
+    if (typeof this.ds?.query === 'function') {
+      const verdict = await this.ds
+        .query<Array<Record<string, number>>>(
+          `SELECT 1 FROM audit_log
+            WHERE action IN ('receipt.dispute_upheld', 'receipt.dispute_rejected')
+              AND details->>'ticketId' = $1
+            LIMIT 1`,
+          [ticket.id],
+        )
+        .catch(() => []);
       if (verdict?.length)
-        throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
+        throw new BadRequestException('الاعتراض ده اتحسم قبل كده.');
     }
     const receiptRefId = ticket.disputeRefId ?? legacyReceiptId;
     const receipt = receiptRefId
@@ -16162,7 +16186,12 @@ export class CommerceService {
       500,
       Math.max(1, Math.floor(Number(page?.limit ?? 200)) || 200),
     );
-    const offset = Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0);
+    // Subs-wallet adv5 wallet P2-6: cap the offset — an unbounded
+    // skip is a free deep-scan per request.
+    const offset = Math.min(
+      100000,
+      Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0),
+    );
     const [entries, entriesTotal] = await this.ledger.findAndCount({
       where: { userId: user.id },
       order: { createdAt: 'DESC' },
@@ -17863,18 +17892,25 @@ export class CommerceService {
       }),
     );
     const _ppMn = await this.merchantNameOf(r.vendorId);
+    // Subs-wallet adv5 wallet P2-7: notify the REMAINING amount
+    // (credit minus wallet spends), not the original full amount
+    // — a partially-spent refund's payout is only the remainder.
+    const _ppRemaining = await this.remainingForRequest(r.id).catch(() =>
+      Number(r.amount),
+    );
+    const _ppAmount = _ppRemaining > 0 ? _ppRemaining : Number(r.amount);
     await this.notify(
       r.userId,
       'refund',
       'التاجر أرفق إثبات تحويل الاسترداد',
-      `النشاط «${_ppMn ?? ''}» أرفق إثبات تحويل ${Number(r.amount)} جنيه للاسترداد ${r.requestNumber}${receiptNumber ? ` — رقم الإيصال: ${receiptNumber}` : ''} — شيّك إن الفلوس وصلتك واضغط «تم الاستلام»، أو «مستلمتش» لو موصلتش`,
+      `النشاط «${_ppMn ?? ''}» أرفق إثبات تحويل ${_ppAmount} جنيه للاسترداد ${r.requestNumber}${receiptNumber ? ` — رقم الإيصال: ${receiptNumber}` : ''} — شيّك إن الفلوس وصلتك واضغط «تم الاستلام»، أو «مستلمتش» لو موصلتش`,
       { refundRequestId: r.id, merchantName: _ppMn, vendorId: r.vendorId },
     );
     await this.notifyVendorOwnerOfSettlement(
       v,
       user,
       'أُرفق إثبات تحويل استرداد',
-      `أرفق موظفك إثبات تحويل ${Number(r.amount)} جنيه للاسترداد ${r.requestNumber} — بانتظار تأكيد العميل الاستلام`,
+      `أرفق موظفك إثبات تحويل ${_ppAmount} جنيه للاسترداد ${r.requestNumber} — بانتظار تأكيد العميل الاستلام`,
       { refundRequestId: r.id },
     );
     return this.presentRefund(r);
@@ -18064,6 +18100,8 @@ export class CommerceService {
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (r.userId !== user.id)
       throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
+    if (reason && String(reason).length > 2000)
+      throw new BadRequestException('سبب النزاع طويل أوي — الحد 2000 حرف');
     // P1-2 recovery: a refund already 'disputed' whose dispute
     // ticket was deleted (pre-guard) may open a replacement ticket
     // so the verdict path exists again; with a live ticket it is

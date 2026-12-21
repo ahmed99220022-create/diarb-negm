@@ -450,6 +450,42 @@ const spanMonth = (v: string | Date | null | undefined): string | null => {
   const d = v instanceof Date ? dayKeyLocal(v) : String(v).slice(0, 10);
   return /^\d{4}-\d{2}/.test(d) ? d.slice(0, 7) : null;
 };
+/** Subs-wallet adv5 P1-6 — legacy paidUntil fallback, capped by
+ *  the money: ledger rows without periodEnd used to fall back to
+ *  the subscription row's endsAt, so ANY free endsAt extension
+ *  (plan reassign, reactivation, recreate-after-cancel) invented
+ *  paid coverage. The fallback is now the earlier of endsAt and
+ *  the first day after the latest paid month — coverage can
+ *  never extend past a month somebody actually paid for. */
+export function legacyPaidUntil(
+  paidMonths: string[],
+  endsAt: string | null | undefined,
+): string | null {
+  if (!paidMonths.length) return null;
+  const latest = [...paidMonths].sort()[paidMonths.length - 1];
+  if (!/^\d{4}-\d{2}$/.test(latest)) return endsAt ?? null;
+  const afterPaidMonth = `${shiftMonthKey(latest, 1)}-01`;
+  const end = endsAt ? String(endsAt).slice(0, 10) : null;
+  return end && end < afterPaidMonth ? end : afterPaidMonth;
+}
+
+/** Subs-wallet adv5 P2-14 — granting trial days during a running
+ *  trial EXTENDS it (from the current end), never shortens it:
+ *  a 1-day grant inside a 30-day trial used to end it tomorrow. */
+export function trialEndAfterGrant(
+  today: string,
+  currentTrialEndsAt: string | null | undefined,
+  days: number,
+): string {
+  const cur = currentTrialEndsAt
+    ? String(currentTrialEndsAt).slice(0, 10)
+    : null;
+  const base = cur && cur >= today ? cur : null;
+  const start = new Date((base ?? today) + 'T12:00:00Z');
+  start.setUTCDate(start.getUTCDate() + (base ? days : days - 1));
+  return start.toISOString().slice(0, 10);
+}
+
 export function subscriptionMonthAccrues(
   subs: SubscriptionSpan[],
   month: string,

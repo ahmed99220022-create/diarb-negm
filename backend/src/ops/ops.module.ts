@@ -481,8 +481,10 @@ export class CreateTicketDto {
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 export class TicketReplyDto {
-  @IsString() @MaxLength(10000) body!: string;
-  @IsOptional() visibleToCustomer?: boolean;
+  @IsString() @IsNotEmpty() @MaxLength(10000) body!: string;
+  // Subs-wallet adv5 P2-1: a string "false" is truthy — without
+  // @IsBoolean a staff reply meant to be hidden was shown.
+  @IsOptional() @IsBoolean() visibleToCustomer?: boolean;
 }
 export class TeamMemberDto {
   // فكرة 1 (تحقق مالي 2026-12-10): الدعوة بالاسم + الموبايل بس
@@ -2046,28 +2048,42 @@ export class OpsService {
     if (t.createdById !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
-    // P2-6: latest 500 replies, presented oldest-first.
+    // P2-6 + subs-wallet adv5 P2-2: latest 500 VISIBLE replies
+    // for a customer (filter in the query, not after the cap —
+    // 500 hidden staff replies used to crowd out every visible
+    // one), presented oldest-first, with a truncation marker.
+    const where = staff
+      ? { ticketId: id }
+      : { ticketId: id, visibleToCustomer: true };
     const recent = await this.replies.find({
-      where: { ticketId: id },
+      where,
       order: { createdAt: 'DESC' },
       take: 500,
     });
     const replies = recent.reverse();
-    const visible = staff
-      ? replies
-      : replies.filter((r) => r.visibleToCustomer);
+    const repliesTotal = await this.replies
+      .count({ where })
+      .catch(() => replies.length);
     const [enriched] = await this.enrichTickets([t], staff);
-    return { ...enriched, replies: visible };
+    return {
+      ...enriched,
+      replies,
+      repliesTotal,
+      repliesHasMore: repliesTotal > replies.length,
+    };
   }
   async listInternalNotes(id: string, user: AuthedUser) {
     await this.ticketOr404(id);
     if (!(await this.hasPerm(user, 'tickets.manage'))) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
     }
-    return this.notes.find({
+    // Subs-wallet adv5 P2-2: bounded — newest 500, oldest-first.
+    const recent = await this.notes.find({
       where: { ticketId: id },
-      order: { createdAt: 'ASC' },
+      order: { createdAt: 'DESC' },
+      take: 500,
     });
+    return recent.reverse();
   }
   async addInternalNote(id: string, user: AuthedUser, body: string) {
     if (typeof body !== 'string' || !body.trim())
@@ -2094,6 +2110,9 @@ export class OpsService {
     }
     if (pre.status === 'closed')
       throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+    // Subs-wallet adv5 P2-1: whitespace-only body is no reply.
+    const body = String(dto?.body ?? '').trim();
+    if (!body) throw new BadRequestException('نص الرد مطلوب');
     // P2-4: per-user reply budget.
     await this.reserveTicketBudget(
       `ticket-reply:${user.id}`,
@@ -2102,7 +2121,13 @@ export class OpsService {
     );
     // P2-5: only staff may hide a reply from the customer; a
     // customer's own reply is always visible to himself.
-    const visibleToCustomer = staff ? (dto.visibleToCustomer ?? true) : true;
+    const visibleToCustomer = staff ? dto.visibleToCustomer !== false : true;
+    // Subs-wallet adv5 P1-1: a creator reply must not auto-reopen
+    // a DECIDED financial-dispute ticket (that reopened the door
+    // to a second, contradictory verdict). The reply still lands;
+    // the ticket stays resolved.
+    const dispute = await this.financialDispute(pre).catch(() => null);
+    const mayAutoReopen = !dispute || dispute.refundDisputed;
     // Gap ops G (2026-12-17): reply under the ticket row lock.
     // Before, the closed-check was check-then-insert (a reply could
     // land after a concurrent close) and the staff first-response
@@ -2126,7 +2151,7 @@ export class OpsService {
         tx.create(TicketReply, {
           ticketId: id,
           authorId: user.id,
-          body: dto.body,
+          body,
           visibleToCustomer,
         }),
       );
@@ -2143,7 +2168,7 @@ export class OpsService {
       // P2-5: the creator answering a RESOLVED ticket («لم تُحل»)
       // reopens it — otherwise the reply sat in a resolved ticket
       // outside every open KPI/escalation and was lost in practice.
-      if (!staff && locked.status === 'resolved') {
+      if (!staff && locked.status === 'resolved' && mayAutoReopen) {
         await tx.update(SupportTicket, { id }, {
           status: 'in_progress',
           resolvedAt: null,
@@ -2353,6 +2378,17 @@ export class OpsService {
     if (!['resolved', 'closed'].includes(t.status)) {
       throw new BadRequestException(
         `التذكرة حالتها «${t.status}» — إعادة الفتح للتذاكر المحلولة أو المقفولة بس`,
+      );
+    }
+    // Subs-wallet adv5 P1-1: a decided financial-dispute ticket
+    // cannot be reopened generically — reopening let a second
+    // verdict contradict the first (money moved twice). The one
+    // exception is a refund still 'disputed' (recovery path for
+    // a ticket closed generically before the guards existed).
+    const dispute0 = await this.financialDispute(t).catch(() => null);
+    if (dispute0 && !dispute0.refundDisputed) {
+      throw new ConflictException(
+        'دي تذكرة نزاع مالي اتحسمت — ماينفعش تتفتح تاني، افتح تذكرة جديدة لو فيه مشكلة جديدة',
       );
     }
     // P2-4: per-user reopen budget.
@@ -7323,6 +7359,45 @@ export class OpsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
+      // Subs-wallet adv5 P2-3: re-check the dispute guard INSIDE
+      // the transaction on the locked row (the pre-check raced a
+      // dispute opening between check and delete), then null the
+      // dangling links instead of leaving them pointing at a
+      // deleted ticket.
+      const linkedRefund = await tx
+        .findOne(RefundRequest, { where: { disputeTicketId: id } })
+        .catch(() => null);
+      const refRefund =
+        locked.disputeKind === 'refund' && locked.disputeRefId
+          ? await tx
+              .findOne(RefundRequest, {
+                where: { id: locked.disputeRefId },
+              })
+              .catch(() => null)
+          : null;
+      const refundDisputed =
+        linkedRefund?.status === 'disputed' || refRefund?.status === 'disputed';
+      const isDispute =
+        locked.disputeKind === 'receipt' ||
+        locked.disputeKind === 'refund' ||
+        !!linkedRefund;
+      if (
+        isDispute &&
+        (OpsService.OPEN_TICKET_STATUSES.includes(locked.status) ||
+          refundDisputed)
+      ) {
+        throw new ConflictException(
+          'دي تذكرة نزاع مالي لسه ما اتحسمش — ماينفعش تتمسح قبل حسم النزاع',
+        );
+      }
+      await tx.update(
+        RefundRequest,
+        { disputeTicketId: id },
+        { disputeTicketId: null },
+      );
+      await tx.update(VendorViolation, { ticketId: id }, {
+        ticketId: null,
+      } as never);
       await tx.delete(TicketReply, { ticketId: id });
       await tx.delete(TicketInternalNote, { ticketId: id });
       await tx

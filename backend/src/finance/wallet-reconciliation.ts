@@ -140,20 +140,17 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
       add({ ...base, kind: 'missing_request_link', amount: fromPiasters(amt) });
 
     // Idempotency keys that must be unique by construction:
-    // one refund_credit per request (DB partial unique already),
-    // one wallet_spend / spend_reversal per (order, request) —
-    // applyWalletCreditTx plans one row per request per order and
-    // reverseWalletSpend reverses each spend once. Payout kinds are
-    // deliberately NOT unique: a reversal can reopen a settled
-    // request and a second payout is then legitimate.
+    // one refund_credit per request (DB partial unique already).
+    // Subs-wallet adv5 wallet P1-3: wallet_spend/spend_reversal
+    // are NOT unique per (order/booking, request) any more — a
+    // second spend after a reprice is legitimate, each with its
+    // own reversal — so they are no longer duplicate findings
+    // (the issue kinds stay in the union for API compatibility).
+    // Payout kinds were always non-unique for the same reason.
     const dupKind =
       r.kind === 'refund_credit' && r.refundRequestId
         ? `duplicate_refund_credit:${r.refundRequestId}`
-        : (r.kind === 'wallet_spend' || r.kind === 'spend_reversal') &&
-            (r.orderId || r.bookingId) &&
-            r.refundRequestId
-          ? `duplicate_${r.kind}:${r.orderId ?? r.bookingId}:${r.refundRequestId}`
-          : null;
+        : null;
     if (dupKind) {
       const list = dupKeys.get(dupKind) ?? [];
       list.push(r);

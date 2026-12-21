@@ -4263,18 +4263,28 @@ export class PartialOffer {
   unique: true,
   where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL`,
 })
-// Global money (2026-12-15): idempotency backstops — one wallet
-// spend and one spend reversal per (order, refund request), ever.
-// Payout kinds stay non-unique (a reversal can reopen a settled
-// request; a second payout is then legitimate). Migration twin:
-// migrations/global-money-wallet-ledger-immutable.sql.
-@Index('UQ_wallet_ledger_wallet_spend', ['orderId', 'refundRequestId'], {
-  unique: true,
+// Subs-wallet adv5 wallet P1-3: spend/reversal indexes are
+// NON-unique lookups. A second wallet spend on the same
+// (order, refund request) is legitimate after a reprice (Rx
+// price up / order edit), and each spend gets its own reversal;
+// the old partial uniques turned that into a 500. Safety comes
+// from the wallet lock + remaining recomputed inside the
+// transaction, and reversal is all-or-nothing under the same
+// lock with an already-reversed check. Migration twin:
+// migrations/subs-wallet-adv5-20261221.sql (58Z).
+@Index('IDX_wallet_ledger_wallet_spend', ['orderId', 'refundRequestId'], {
   where: `"kind" = 'wallet_spend' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
 })
-@Index('UQ_wallet_ledger_spend_reversal', ['orderId', 'refundRequestId'], {
-  unique: true,
+@Index('IDX_wallet_ledger_spend_reversal', ['orderId', 'refundRequestId'], {
   where: `"kind" = 'spend_reversal' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
+})
+// Wallet P2-5: booking twins declared here too (they lived only
+// in the wallet-extra migration — synchronize drift).
+@Index('IDX_wallet_ledger_booking_spend', ['bookingId', 'refundRequestId'], {
+  where: `"kind" = 'wallet_spend' AND "bookingId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
+})
+@Index('IDX_wallet_ledger_booking_reversal', ['bookingId', 'refundRequestId'], {
+  where: `"kind" = 'spend_reversal' AND "bookingId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
 })
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;

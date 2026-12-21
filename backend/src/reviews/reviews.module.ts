@@ -36,7 +36,7 @@ import {
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, In, DataSource } from 'typeorm';
+import { Repository, In, Not, DataSource } from 'typeorm';
 import {
   IsString,
   IsOptional,
@@ -280,7 +280,7 @@ export class ReviewsService {
         await assertNotSelfDealing(this.ds, admin, admin.id);
       }
     }
-    const { vendorId, userId, stars } = r;
+    const { vendorId, courierId, userId, stars } = r;
     // P2-3: serialize with concurrent submits/recomputes for this
     // vendor (advisory xact lock) so the aggregate can never be
     // left stale by a racing write. Fake-DS unit mocks without a
@@ -288,6 +288,9 @@ export class ReviewsService {
     const doDelete = async () => {
       await this.reviews.remove(r);
       if (vendorId) await this.recomputeVendorRating(vendorId);
+      // Subs-wallet adv5 P2-5: a deleted courier review must
+      // stop counting in Courier.ratingAvg at once.
+      if (courierId) await this.recomputeCourierRating(courierId);
     };
     if (vendorId && typeof this.ds.transaction === 'function') {
       await this.ds.transaction(async (tx) => {
@@ -327,8 +330,18 @@ export class ReviewsService {
     userId: string,
     vendorId: string,
   ): Promise<boolean> {
+    // Subs-wallet adv5 P2-7: a delivered order later FULLY
+    // refunded (paymentStatus='refunded') no longer counts as a
+    // completed transaction — order, receive, full refund, then
+    // review was a free fake-review mint. (Bookings already
+    // require paymentStatus='paid', which excludes refunded.)
     const deliveredOrder = await this.orders.findOne({
-      where: { userId, vendorId, status: 'delivered' },
+      where: {
+        userId,
+        vendorId,
+        status: 'delivered',
+        paymentStatus: Not('refunded' as never),
+      },
     });
     if (deliveredOrder) return true;
     const paidBooking = await this.bookings
@@ -477,6 +490,37 @@ export class ReviewsService {
    *  مندوب مسند. تقييم واحد لكل طلب: التقييم التاني يحدّث نفس الصف
    *  (زي تقييم التاجر — تحديث مش تكرار). بلا إعادة حساب متوسط تاجر
    *  (مفيش تاجر هنا أصلًا). */
+  /** Subs-wallet adv5 P2-5: Courier.ratingAvg recomputed from
+   *  the reviews table on every courier-review write/delete
+   *  (it was never recomputed — the displayed courier average
+   *  was whatever seed/legacy value sat in the row). Courier
+   *  has no ratingCount column; avg only, 0 when no reviews. */
+  async recomputeCourierRating(courierId: string): Promise<number> {
+    let avg = 0;
+    try {
+      const row = await this.reviews
+        .createQueryBuilder('r')
+        .select('COALESCE(AVG(r.stars), 0)', 'avg')
+        .where('r.courierId = :courierId', { courierId })
+        .getRawOne<{ avg: string }>();
+      avg = Math.round(Number(row?.avg ?? 0) * 100) / 100;
+    } catch {
+      const rows = await this.reviews
+        .find({ where: { courierId }, select: { stars: true } })
+        .catch(() => [] as Review[]);
+      avg = rows.length
+        ? Math.round(
+            (rows.reduce((a, x) => a + Number(x.stars), 0) / rows.length) * 100,
+          ) / 100
+        : 0;
+    }
+    await this.ds
+      .getRepository(Courier)
+      .update({ id: courierId }, { ratingAvg: avg })
+      .catch(() => undefined);
+    return avg;
+  }
+
   private async submitCourierReview(
     user: User,
     orderId: string,
@@ -496,8 +540,12 @@ export class ReviewsService {
         message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
+    // Subs-wallet adv5 P2-5: deterministic pick — newest
+    // delivery row for the order (deliveries.orderId is unique
+    // today, but the read must not depend on that).
     const delivery = await this.deliveries.findOne({
       where: { orderId: order.id },
+      order: { createdAt: 'DESC' },
     });
     if (!delivery?.courierId) {
       throw new ForbiddenException({
@@ -574,10 +622,33 @@ export class ReviewsService {
         (x) => this.reviews.create(x),
       ));
     }
+    const courierRatingAvg = await this.recomputeCourierRating(
+      delivery.courierId,
+    );
+    // Subs-wallet adv5 P2-5: a NEW courier review notifies the
+    // courier (edits stay silent, same rule as vendor reviews).
+    if (created && courierRow?.userId) {
+      await this.notify(
+        courierRow.userId,
+        'review',
+        'تقييم جديد ليك كمندوب',
+        `قيّمك «${user.fullName}» بـ ${stars} من 5 نجوم${text ? ` — «${text}»` : ''}`,
+        {
+          courierId: delivery.courierId,
+          orderId: order.id,
+          customerId: user.id,
+          customerName: user.fullName,
+          stars,
+          reviewId: review.id,
+          actorId: user.id,
+        },
+      ).catch(() => undefined);
+    }
     return {
       created,
       review: presentReview(review, user.fullName),
       courierId: delivery.courierId,
+      courierRatingAvg,
       orderId: order.id,
     };
   }
@@ -629,6 +700,12 @@ export class ReviewsService {
       throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // Subs-wallet adv5 P2-6: a pending/rejected activity is not
+    // public — its reviews must not leak by direct id. A
+    // suspended (previously approved) activity keeps its public
+    // review history readable.
+    if (vendor.status === 'pending' || vendor.status === 'rejected')
+      throw new NotFoundException('النشاط غير موجود');
     // P2-6: bounded public list (default 100, max 500) — the whole
     // reviews table never rides in one unauthenticated response.
     const { take, skip } = parsePagination(page, 100, 500);
@@ -647,7 +724,10 @@ export class ReviewsService {
     }
     return {
       vendorId,
-      ratingAvg: Number(vendor.ratingAvg) || 0,
+      // Subs-wallet adv5 P2-6: never show a raw average with
+      // zero reviews (stale seed 4.6/0 read as a real rating).
+      ratingAvg:
+        (vendor.ratingCount || 0) === 0 ? null : Number(vendor.ratingAvg) || 0,
       ratingCount: vendor.ratingCount || 0,
       reviews: rows.map((r) =>
         presentReview(r, names.get(r.userId) ?? 'مستخدم'),
@@ -708,6 +788,13 @@ export class ReviewsService {
     // «اطلب أي حاجة» — تقييم المندوب عن طلب مفتوح مسلَّم: vendorId
     // أو orderId، مش الاتنين. بوابة إتمام المعاملة هنا هي الطلب
     // المفتوح نفسه (مسلَّم + ملك العميل) — بلا تاجر أصلًا.
+    // Subs-wallet adv5 P2-7: promptOrderId with orderId was
+    // silently ignored — refuse the ambiguous combination.
+    if (dto.orderId && dto.promptOrderId) {
+      throw new BadRequestException(
+        'ابعت معرّف الطلب أو طلب التقييم التلقائي، مش الاتنين',
+      );
+    }
     if (dto.orderId) {
       if (dto.vendorId) {
         throw new BadRequestException(
