@@ -2,12 +2,5 @@
   "i18n-harness.html": [
     "screen-preserved",
     "exception"
-  ],
-  "r3-txid-harness.html": [
-    "cus034-slot-available",
-    "cus034-slot-starts-booking"
-  ],
-  "r5-outings-pay-harness.html": [
-    "en-cus076-slot-first-screen"
   ]
 }

@@ -163,3 +163,47 @@ describe('chromium-ux enter() waits for splash enable/hide', () => {
     expect(s).toContain('!b.disabled');
   });
 });
+
+describe('overlap over-cast: vendors.ownerId is uuid, not varchar', () => {
+  // Proven on the isolated seeded stack 2026-12-21: boot heal
+  // [seed-arrears-reset] failed with `text = uuid` because
+  // abdaa000 cast u.id::text against vendors."ownerId", which is
+  // uuid in fresh-schema-convergence.sql and the synchronize
+  // schema. Both sides ::text works for either column type.
+  it('all four ownerId joins cast both sides', () => {
+    for (const rel of [
+      'admin/admin.module.ts',
+      'catalog/catalog.module.ts',
+      'people/people.module.ts',
+    ]) {
+      const body = fs.readFileSync(path.join(__dirname, rel), 'utf-8');
+      expect(body).not.toContain('u.id::text = v."ownerId" AND');
+      expect(body).not.toContain('u.id::text = v."ownerId"\n');
+      expect(body).not.toContain('v."ownerId" = u.id::text');
+      expect(body).toContain('"ownerId"::text');
+    }
+  });
+});
+
+describe('P2-2/P2-3 evening + overlay follow-ups (harness-proven)', () => {
+  it('field/outings booking defaults to first day with a slot', () => {
+    expect(HTML).toContain('function dnBkFirstAvailDate(b){');
+    expect(HTML).toContain('dnBkFirstAvailDate(b) : dateISO(0)');
+    expect(HTML).not.toContain('BK = {biz:b.id, date:dateISO(0)');
+  });
+
+  it('toast zone is a fixed overlay, not in-flow', () => {
+    expect(HTML).toContain('.toast-zone{position:fixed;z-index:420;');
+    expect(HTML).not.toContain('.toast-zone{position:static');
+  });
+
+  it('baseline shrunk to i18n only (r3/r5/r6 now pass)', () => {
+    const baseline = JSON.parse(
+      fs.readFileSync(
+        path.join(root, 'tools', 'frontend-harness-baseline.json'),
+        'utf-8',
+      ),
+    ) as Record<string, string[]>;
+    expect(Object.keys(baseline)).toEqual(['i18n-harness.html']);
+  });
+});

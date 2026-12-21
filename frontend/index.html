@@ -267,9 +267,15 @@
       .empty{padding:34px 18px;text-align:center;color:var(--ink-3);border:1.5px dashed var(--line);border-radius:var(--radius);background:var(--surface)}
       .grid{display:grid;gap:14px}
       /* كل التنبيهات (toast) في تدفق الصفحة تحت الهيدر: بتزق المحتوى لتحت ومش بتعوم فوق أي كرت أو محدد (مراجعة الصور: تنبيهان أحمران كانا بيغطيا محدد القسم) */
-      .toast-zone{position:static;display:flex;flex-direction:column;gap:8px}
+      /* screens-ux2 P2-3: toasts are a fixed overlay (above the
+         mobile dock), not in-flow — the static zone pushed booking/
+         inquiry actions below the first mobile screen whenever an
+         offline/error toast appeared (r5 estate cus043/cus046
+         inview failures, identical on stage3 base). Dismissible
+         and auto-expiring, so covering content briefly is safe. */
+      .toast-zone{position:fixed;z-index:420;inset-inline:16px;bottom:calc(88px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;display:flex;flex-direction:column;gap:8px}
+      @media (min-width:641px){.toast-zone{bottom:16px}}
       .toast-zone:empty{display:none}
-      .toast-zone .toast{margin-top:12px}
       .toast{overflow-wrap:anywhere;background:#1f5c40;color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#7a2e28}
       .toast .toast-x{margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
@@ -7954,6 +7960,30 @@ function refreshBkZone(){
       dnAnnounce('اخترت فترة تبدأ ' + fmtHour(BK.start) + ' لمدة ' + BK.hours + (BK.hours === 1 ? ' ساعة' : ' ساعات') + ' بتاريخ ' + BK.date + '.');
     }
   }
+}
+/* screens-ux2 P2-2 (same evening pattern as doctors hero, proven
+   2026-12-21 22:45 Cairo by r4/r5 cus076 harness failures): field/
+   outings booking opened on today even when every slot had passed.
+   First day (today..+30, the bk-date range) with a bookable hour. */
+function dnBkDayHasAvail(b, date){
+  var f = (S.outings && S.outings[b.id]) ? S.outings[b.id] : (S.fields && S.fields[b.id]);
+  if(!f || f.openHour==null || f.closeHour==null) return false;
+  var res = null;
+  try{ (W3.resources||[]).forEach(function(r){ if(r.vendorId===b.id && (r.type==='field' || r.type==='outings')) res = r; }); }catch(e){}
+  var av = (res && typeof w6ClosedEntry==='function') ? w6ClosedEntry(res.id, date) : null;
+  if(av && av.vendorClosed) return false;
+  for(var hr=f.openHour; hr<f.closeHour; hr++){
+    if((f.disabledSlots||[]).indexOf(hr)>-1) continue;
+    if(date===dateISO(0) && bookingDateTime(date, hr) <= new Date()) continue;
+    if(typeof w6HourOutsideWH==='function' && w6HourOutsideWH(av, hr)) continue;
+    if(typeof slotBooked==='function' && slotBooked(b.id, date, hr)) continue;
+    return true;
+  }
+  return false;
+}
+function dnBkFirstAvailDate(b){
+  for(var i=0;i<=30;i++){ var dt = dateISO(i); if(dnBkDayHasAvail(b, dt)) return dt; }
+  return dateISO(0);
 }
 function bookingHTML(b){
   /* قسم الخروجات والألعاب (2026-12-09): نفس شبكة الملعب بالظبط —
@@ -19619,7 +19649,7 @@ function dnOutingsTxHeroHTML(){
   var cur = venues.filter(function(b){ return b.id===DN_OUT_TX.biz; })[0] || venues[0];
   DN_OUT_TX.biz = cur.id;
   var o = (S.outings && S.outings[cur.id]) || null;
-  var date = DN_OUT_TX.date || dateISO(0);
+  var date = DN_OUT_TX.date || ((typeof dnBkFirstAvailDate==='function') ? dnBkFirstAvailDate(cur) : dateISO(0));
   var body = '<div class="form-grid">'
     + '<div class="field"><label for="out-tx-biz">'+dnPick('مكان الألعاب','Games venue')+'</label><select id="out-tx-biz" onchange="DN_OUT_TX.biz=this.value;render()">'
     + venues.map(function(b){ return '<option value="'+esc(b.id)+'"'+(b.id===cur.id?' selected':'')+'>'+esc(b.name)+' — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</option>'; }).join('') + '</select></div>'
@@ -29757,7 +29787,7 @@ function dnProductTxHTML(p, b){
       [dnPick('الموعد', 'Day & time'), dnPick('الدفع الكامل مقدّمًا', 'Full prepayment'), dnPick('التأكيد', 'Confirmation')], ebody);
   }
   if(b.cat === 'outings' && S.outings && S.outings[b.id] && typeof bookingHTML === 'function'){
-    if(BK.biz !== b.id){ BK = {biz:b.id, date:dateISO(0), start:null, hours:1}; }
+    if(BK.biz !== b.id){ BK = {biz:b.id, date:(typeof dnBkFirstAvailDate==='function' ? dnBkFirstAvailDate(b) : dateISO(0)), start:null, hours:1}; }
     return '<div class="sec-head"><h2>' + dnPick('حجز مكان الألعاب — اختر اليوم والفترة', 'Book this games venue — pick day & slot') + '</h2><span class="line"></span><p>' + dnPick('اختر التاريخ وبعدين الفترة المتاحة', 'Pick the date, then an available slot') + '</p></div>'
       + '<section class="card form-card dn-out-book" id="bkZone" data-tx-hero="outings-product">' + bookingHTML(b) + '</section>';
   }
@@ -29857,7 +29887,7 @@ function renderBizPage(){
   /* حجز الملعب / حجز مكان الألعاب: نفس الشبكة (bookingHTML) — العنوان
      بس يتبدل حسب نوع المكان. */
   if((S.fields[b.id] || (S.outings && S.outings[b.id])) && b.active){
-    if(BK.biz!==b.id){ BK = {biz:b.id, date:dateISO(0), start:null, hours:1}; }
+    if(BK.biz!==b.id){ BK = {biz:b.id, date:(typeof dnBkFirstAvailDate==='function' ? dnBkFirstAvailDate(b) : dateISO(0)), start:null, hours:1}; }
     var _isOutBiz = !!(S.outings && S.outings[b.id]);
     h += '<div class="sec-head"><h2>'+(_isOutBiz ? 'حجز مكان الألعاب' : 'حجز الملعب')+'</h2><span class="line"></span><p>اختر التاريخ وبعدين الفترة المتاحة</p></div>'
        + '<section class="card form-card" id="bkZone">'+bookingHTML(b)+'</section>';
