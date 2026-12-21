@@ -6,6 +6,19 @@ set -euo pipefail
 PG_BIN="${PG_BIN:-$HOME/workspace/pg-w4/bin}"
 PORT="${PORT:-5599}"
 WORK="${WORK:-/var/tmp/aiven-shaped-trial-$$}"
+# Coverage-infra P2-13: validate every env-supplied path/value
+# before chown/su — a wrong WORK must never chown a whole tree and
+# no value may inject shell into the su -c strings below.
+case "$WORK" in
+  /var/tmp/aiven-shaped-trial-*|/tmp/aiven-shaped-trial-*) ;;
+  *) echo "WORK must be /var/tmp/aiven-shaped-trial-* or /tmp/aiven-shaped-trial-*, got $WORK" >&2; exit 2 ;;
+esac
+case "$WORK" in *[!A-Za-z0-9_./-]*) echo "WORK has unsafe characters" >&2; exit 2 ;; esac
+case "$PG_BIN" in /*) ;; *) echo "PG_BIN must be absolute" >&2; exit 2 ;; esac
+case "$PG_BIN" in *[!A-Za-z0-9_./-]*) echo "PG_BIN has unsafe characters" >&2; exit 2 ;; esac
+[ -x "$PG_BIN/initdb" ] && [ -x "$PG_BIN/pg_ctl" ] || { echo "PG_BIN lacks initdb/pg_ctl: $PG_BIN" >&2; exit 2; }
+case "$PORT" in ''|*[!0-9]*) echo "PORT must be numeric" >&2; exit 2 ;; esac
+[ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || { echo "PORT out of range" >&2; exit 2; }
 export LD_LIBRARY_PATH="$(dirname "$PG_BIN")/lib:${LD_LIBRARY_PATH:-}"
 mkdir -p "$WORK/data" "$WORK/run"
 chmod 700 "$WORK/data"

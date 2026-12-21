@@ -29,7 +29,9 @@ services:
     branch: main
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
-    healthCheckPath: /health
+    # Readiness (DB ping), not liveness (coverage-infra P2-3): a
+    # deploy whose database is dead must not look healthy.
+    healthCheckPath: /health/ready
     # Supplychain P1-7: no auto-deploy race — a push to main must pass
     # the CI light gate (lint/unit/frontend/supplychain) + CircleCI
     # heavy gate first; deploy manually from the Render dashboard (or
@@ -84,17 +86,25 @@ services:
       # safe values first; secrets stay sync:false (dashboard only).
       - key: DB_SYNCHRONIZE
         value: 'false'
+      # OFF on the Render fallback while Railway is live
+      # (coverage-infra P2-3): do not rely solely on the leader lock
+      # across two live hosts. Flip to 'true' only at cutover, after
+      # the old host's scheduler is stopped. Migrations likewise are
+      # a deliberate manual gated step BEFORE deploy (run-all.sh +
+      # schema-drift, see docs) — no preDeploy auto-migration here,
+      # the image carries no psql/migration runner by design.
       - key: SCHEDULER_ENABLED
-        value: 'true'
-      # Adv5-backup P2-3: production boot now REFUSES to start
-      # without backups ON + encryption REQUIRED + a valid key
-      # (prod-env.ts gate). This fallback must therefore carry
-      # the same values as Railway: set BACKUP_ENCRYPTION_KEY in
-      # the dashboard (same key custody as production) BEFORE
-      # deploying here, or the service fails closed at boot —
-      # by design, never silently backup-less. Metrics stay OFF
-      # until their owner-approved activation. WhatsApp
-      # likewise: leave WHATSAPP_* unset here.
+        value: 'false'
+      # Scheduler OFF on the fallback (coverage-infra): a second
+      # scheduler beside Railway would double-fire jobs. Backup:
+      # production boot REFUSES to start without backups ON +
+      # encryption REQUIRED + a valid key (prod-env.ts gate), so
+      # set BACKUP_ENCRYPTION_KEY in the dashboard (same key
+      # custody as production) BEFORE deploying here, or the
+      # service fails closed at boot — by design. Metrics stay
+      # OFF until owner-approved activation. WhatsApp likewise:
+      # leave WHATSAPP_* unset here; enabling needs token +
+      # phone id + WHATSAPP_APP_SECRET together (Phase8-C gate).
       - key: PLATFORM_BACKUP_ENABLED
         value: 'true'
       - key: BACKUP_ENCRYPTION_REQUIRED

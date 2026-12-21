@@ -47,16 +47,6 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: 'deps(docker)'
-  - package-ecosystem: docker
-    directory: /hf-space
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: 'deps(docker)'
   - package-ecosystem: docker-compose
     directory: /backend
     schedule:

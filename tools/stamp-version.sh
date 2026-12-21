@@ -70,6 +70,23 @@ SHA="$(git -C "$MAIN" rev-parse --short HEAD)"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 [ -f "$MAIN/frontend/index.html" ] || { echo "missing $MAIN/frontend/index.html" >&2; exit 1; }
 [ -d "$PAGES" ] || { echo "missing gh-pages worktree $PAGES" >&2; exit 1; }
+# Provenance honesty (coverage-infra P1-6/P2-16): refuse to stamp a
+# dirty source tree (uncommitted bytes would ship under a commit SHA
+# that does not contain them) and refuse a publish dir that is not
+# the gh-pages branch of its repo.
+if [ -n "$(git -C "$MAIN" status --porcelain)" ]; then
+  echo "refusing to stamp: source worktree $MAIN is dirty — commit or stash first (provenance must match HEAD $SHA)" >&2
+  git -C "$MAIN" status --porcelain >&2
+  exit 1
+fi
+PAGES_BRANCH="$(git -C "$PAGES" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
+if [ "$PAGES_BRANCH" != "gh-pages" ]; then
+  echo "refusing to publish into $PAGES: branch is '${PAGES_BRANCH:-not-a-git-worktree}', expected gh-pages" >&2
+  exit 1
+fi
+case "${DN_MIN_BUILD:-}" in
+  ''|*[!0-9a-f]*) [ -z "${DN_MIN_BUILD:-}" ] || { echo "DN_MIN_BUILD must be a hex build stamp, got: $DN_MIN_BUILD" >&2; exit 1; } ;;
+esac
 ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.html" || true)"
 [ "$ASSIGN_COUNT" = "1" ] || { echo "expected exactly 1 DN_BUILD assignment line in source, found $ASSIGN_COUNT" >&2; exit 1; }
 # R4-D431 preflight: every relative companion asset must exist and be
@@ -133,6 +150,36 @@ CSP_LOOPBACK_FINAL="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_FINAL"
 LOCALHOST_ENDPOINTS="$(grep -oE 'https?://localhost:[0-9]+' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$LOCALHOST_ENDPOINTS" = "0" ] || { echo "found $LOCALHOST_ENDPOINTS localhost:<port> endpoints — refusing to publish" >&2; exit 1; }
 chmod 644 "$TMP_FINAL"
+# Stage every publish file in a temp dir inside PAGES first, then
+# rename them into place (coverage-infra P2-16): a failure while
+# preparing assets leaves the current publish untouched instead of
+# a half-updated site. Renames on the same filesystem are atomic
+# per file; index/version/provenance move last.
+STAGE_DIR="$(mktemp -d "$PAGES/.stamp-stage.XXXXXX")"
+trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"; rm -rf "$STAGE_DIR"' EXIT INT TERM
+cp "$TMP_FINAL" "$STAGE_DIR/index.html"
+cp "$STAGE_DIR/index.html" "$STAGE_DIR/404.html"
+for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+  cp "$MAIN/frontend/$asset" "$STAGE_DIR/$asset"
+done
+[ -f "$MAIN/frontend/_headers" ] && cp "$MAIN/frontend/_headers" "$STAGE_DIR/_headers"
+if [ -n "${DN_MIN_BUILD:-}" ]; then
+  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s"\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" > "$STAGE_DIR/version.json"
+else
+  printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$STAGE_DIR/version.json"
+fi
+cmp -s "$STAGE_DIR/index.html" "$STAGE_DIR/404.html" || { echo "index.html and 404.html differ — do not publish" >&2; exit 1; }
+for f in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+  mv "$STAGE_DIR/$f" "$PAGES/$f"
+done
+[ -f "$STAGE_DIR/_headers" ] && mv "$STAGE_DIR/_headers" "$PAGES/_headers"
+mv "$STAGE_DIR/404.html" "$PAGES/404.html"
+mv "$STAGE_DIR/index.html" "$PAGES/index.html"
+mv "$STAGE_DIR/version.json" "$PAGES/version.json"
+rmdir "$STAGE_DIR"
+# (Legacy direct-copy block below is now unreachable for the files
+# above; kept variables/checks after it verify the published dir.)
+if false; then
 mv "$TMP_FINAL" "$PAGES/index.html"
 # SPA fallback: 404.html is ALWAYS a verbatim copy of the stamped index.html
 # just produced, so deep links serve the current app, never a stale one.

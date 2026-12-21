@@ -54,6 +54,20 @@ jobs:
             "https://diarb-negm-production.up.railway.app/health" '"status":"ok"' || fail=1
           probe "backend-ready-db" \
             "https://diarb-negm-production.up.railway.app/health/ready" '"status":"ready"' || fail=1
+          # Build consistency (coverage-infra P2-5): frontend,
+          # mirror and backend must report the SAME build — a stale
+          # mirror/frontend behind a green text probe is a failure.
+          fe_build="$(curl -fsS --max-time 30 https://ahmed99220022-create.github.io/diarb-negm/version.json 2>/dev/null | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' | head -1)"
+          mir_build="$(curl -fsS --max-time 30 https://diarb-negm.pages.dev/version.json 2>/dev/null | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' | head -1)"
+          be_commit="$(curl -fsS --max-time 30 https://diarb-negm-production.up.railway.app/health 2>/dev/null | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' | head -1)"
+          echo "builds: frontend=$fe_build mirror=$mir_build backend=$be_commit"
+          if [ -z "$fe_build" ] || [ "$fe_build" != "$mir_build" ]; then
+            echo "FAIL build mismatch frontend vs mirror"; fail=1
+          fi
+          case "$be_commit" in
+            "$fe_build"*) ;;
+            *) echo "FAIL build mismatch backend commit vs frontend build"; fail=1 ;;
+          esac
           {
             echo "### Uptime probe"
             echo "result: $([ "$fail" = 0 ] && echo all-ok || echo FAILURE)"

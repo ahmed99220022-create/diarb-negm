@@ -12,7 +12,73 @@ if (!m) {
   console.error('DICT not found');
   process.exit(2);
 }
-const DICT = eval('(' + m[1] + ')');
+// Safe DICT parser (coverage-infra P1-9): never eval code extracted
+// from the frontend file. DICT is a flat string->string literal;
+// parse entries with a strict scanner and refuse anything else
+// (getters, expressions, nested objects) instead of executing it.
+function parseDictLiteral(src) {
+  const dict = {};
+  let i = 0;
+  const fail = (msg) => { console.error(`DICT parse refused: ${msg}`); process.exit(2); };
+  const skipWs = () => {
+    for (;;) {
+      while (i < src.length && /\s/.test(src[i])) i++;
+      if (src.startsWith('//', i)) { while (i < src.length && src[i] !== '\n') i++; continue; }
+      if (src.startsWith('/*', i)) {
+        const end = src.indexOf('*/', i + 2);
+        if (end === -1) fail('unterminated comment');
+        i = end + 2; continue;
+      }
+      return;
+    }
+  };
+  const parseString = () => {
+    const q = src[i];
+    if (q !== '"' && q !== "'") fail(`expected string at offset ${i}, got ${JSON.stringify(src.slice(i, i + 20))}`);
+    let out = '';
+    i++;
+    while (i < src.length && src[i] !== q) {
+      const ch = src[i];
+      if (ch === '\\') {
+        const n = src[i + 1];
+        if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+          out += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
+          i += 6;
+        } else if (n === 'n') { out += '\n'; i += 2; }
+        else if (n === 't') { out += '\t'; i += 2; }
+        else if (n === 'r') { out += '\r'; i += 2; }
+        else if (n !== undefined) { out += n; i += 2; }
+        else fail('unterminated escape');
+      } else if (ch === '\n') fail('unterminated string');
+      else { out += ch; i++; }
+    }
+    if (i >= src.length) fail('unterminated string');
+    i++; // closing quote
+    return out;
+  };
+  skipWs();
+  if (src[i] !== '{') fail('DICT is not an object literal');
+  i++;
+  for (;;) {
+    skipWs();
+    if (src[i] === '}') { i++; break; }
+    const key = parseString();
+    skipWs();
+    if (src[i] !== ':') fail(`expected ':' after key at offset ${i}`);
+    i++;
+    skipWs();
+    const val = parseString();
+    dict[key] = val; // duplicate keys: last wins, reported below
+    skipWs();
+    if (src[i] === ',') { i++; continue; }
+    if (src[i] === '}') { i++; break; }
+    fail(`expected ',' or '}' at offset ${i}`);
+  }
+  skipWs();
+  if (i !== src.length) fail('trailing content after DICT literal');
+  return dict;
+}
+const DICT = parseDictLiteral(m[1]);
 // P2-14: duplicate keys are silent last-wins in a JS object literal;
 // surface them (and value conflicts) instead of false certainty.
 const keyOccurrences = new Map();

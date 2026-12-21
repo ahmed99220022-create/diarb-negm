@@ -90,6 +90,17 @@ if [ "$TRANSLATION_DB_HOST" = "$E2E_DB_HOST" ] && [ "$TRANSLATION_DB_PORT" = "$E
   echo "translation Postgres ($TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT) must be a separate instance from the main e2e Postgres" >&2
   exit 1
 fi
+# SAFETY (coverage-infra P1-4): DROP DATABASE paths below (via
+# stack.sh and provision_translation_db) must only ever target a
+# loopback Postgres and diarbnegm_ci* throwaway names, whatever the
+# inherited environment carries.
+for _h in "$E2E_DB_HOST" "$TRANSLATION_DB_HOST"; do
+  case "$_h" in
+    127.0.0.1|localhost|::1) ;;
+    *) echo "run-e2e.sh REFUSING non-loopback DB host: $_h" >&2; exit 2 ;;
+  esac
+done
+case "$E2E_DB_PORT" in ''|*[!0-9]*) echo "bad DB_PORT: $E2E_DB_PORT" >&2; exit 2 ;; esac
 export LEGACY_EMAIL="${LEGACY_EMAIL:-legacy-ci@example.com}"
 export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
 export NODE_TLS_REJECT_UNAUTHORIZED=0
@@ -204,6 +215,11 @@ DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" n
 # failure instead of running the suite into a silent skip.
 provision_translation_db() {
   local db="$1" i
+  case "$db" in
+    diarbnegm_ci_*) ;;
+    *) echo "provision_translation_db REFUSING database name '$db'" >&2; return 1 ;;
+  esac
+  case "$db" in *[!A-Za-z0-9_]*) echo "provision_translation_db REFUSING database name '$db'" >&2; return 1 ;; esac
   for i in $(seq 1 30); do
     if psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
          -U "$TRANSLATION_DB_USER" -d postgres -tAc 'select 1' \
@@ -218,8 +234,8 @@ provision_translation_db() {
   done
   psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
     -U "$TRANSLATION_DB_USER" -v ON_ERROR_STOP=1 -d postgres -q \
-    -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" \
-    -c "CREATE DATABASE $db"
+    -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" \
+    -c "CREATE DATABASE \"$db\""
 }
 
 "$SCRIPT_DIR/stack.sh" start-storage

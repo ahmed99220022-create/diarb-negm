@@ -25,6 +25,15 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const [inputPath, outputPath] = process.argv.slice(2);
+if (
+  inputPath && outputPath &&
+  (path.resolve(inputPath) === path.resolve(outputPath) ||
+    !outputPath.endsWith('.html') ||
+    !fs.existsSync(path.dirname(path.resolve(outputPath))))
+) {
+  console.error('minify: output must be a .html path in an existing directory, different from input');
+  process.exit(2);
+}
 if (!inputPath || !outputPath) {
   console.error(
     'usage: node tools/minify-frontend.mjs <input.html> <output.html>',
@@ -37,12 +46,10 @@ if (!inputPath || !outputPath) {
 function loadTerser() {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const req = createRequire(import.meta.url);
-  const searchPaths = [
-    path.join(here, '..', 'backend'),
-    here,
-    path.join(process.cwd(), 'backend'),
-    process.cwd(),
-  ];
+  // Coverage-infra P2-15: resolve terser only beside this script —
+  // never from the caller's cwd (code execution from whatever
+  // directory the operator happened to run in).
+  const searchPaths = [path.join(here, '..', 'backend'), here];
   try {
     return req(req.resolve('terser', { paths: searchPaths }));
   } catch {

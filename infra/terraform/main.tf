@@ -4,7 +4,25 @@
 # real cloud resources so this template validates offline with
 # zero provider downloads and zero spend.
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.5, < 2.0"
+}
+
+# State (coverage-infra P2-4): before ANY real activation, configure
+# an encrypted, locked remote backend (e.g. S3+DynamoDB / GCS) in a
+# separate backend.tf — local state with secret refs must never be
+# the production record. Template-only until then.
+# backend "s3" { encrypt = true  # + bucket/key/region/lock table }
+
+check "no_placeholders_in_production" {
+  assert {
+    condition = var.environment != "production" || (
+      !strcontains(var.region, "CHANGE_ME") &&
+      !strcontains(var.domain, "CHANGE_ME") &&
+      !strcontains(var.api_image, "CHANGE_ME") &&
+      alltrue([for v in values(var.secret_refs) : !strcontains(v, "CHANGE_ME")])
+    )
+    error_message = "environment=production with CHANGE_ME placeholders is refused: fill region/domain/api_image/secret_refs first"
+  }
 }
 
 locals {

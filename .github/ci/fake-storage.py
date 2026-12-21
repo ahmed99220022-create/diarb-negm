@@ -9,7 +9,14 @@ PORT = int(os.environ.get("FAKE_STORAGE_PORT", "3865"))
 
 class H(http.server.BaseHTTPRequestHandler):
     def _ok(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        # Coverage-infra P2-14: bounded body — a huge/invalid
+        # Content-Length must not OOM the CI box.
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_response(400); self.end_headers(); return
+        if n < 0 or n > 10 * 1024 * 1024:
+            self.send_response(413); self.end_headers(); return
         if n:
             self.rfile.read(n)
         path = self.path.split("?")[0]

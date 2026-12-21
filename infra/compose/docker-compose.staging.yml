@@ -9,8 +9,17 @@
 #   docker compose -f docker-compose.staging.yml up --build
 name: diarb-negm-staging
 
+x-hardening: &hardening
+  security_opt: ['no-new-privileges:true']
+  cap_drop: ['ALL']
+  logging:
+    driver: json-file
+    options: { max-size: '10m', max-file: '3' }
+
 services:
   postgres:
+    <<: *hardening
+    restart: unless-stopped
     image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-diarbnegm}
@@ -27,6 +36,8 @@ services:
         limits: { cpus: '2', memory: 2G }
 
   redis:
+    <<: *hardening
+    restart: unless-stopped
     image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command:
       [
@@ -47,6 +58,8 @@ services:
         limits: { cpus: '1', memory: 512M }
 
   pgbouncer:
+    <<: *hardening
+    restart: unless-stopped
     image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-diarbnegm}
@@ -56,10 +69,11 @@ services:
       # statement_timeout is sent by the app as a startup param;
       # PgBouncer >=1.21 must track it in transaction mode.
       TRACK_EXTRA_PARAMETERS: statement_timeout
-      # trust = no password check INSIDE the private compose network
-      # only; pgbouncer publishes no host port. Never copy this stack
-      # to a public host without switching to md5/scram + userlist.
-      AUTH_TYPE: trust # staging-only, private compose network
+      # Coverage-infra P2-2: scram by default (credentials come from
+      # DATABASE_URL); trust only via explicit local override
+      # PGBOUNCER_AUTH_TYPE=trust on a private rehearsal network —
+      # never copy trust to a public host.
+      AUTH_TYPE: ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}
     depends_on:
       postgres: { condition: service_healthy }
     deploy:
@@ -67,11 +81,19 @@ services:
         limits: { cpus: '0.5', memory: 256M }
 
   api:
+    <<: *hardening
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ['/tmp']
     build:
       context: ../../backend
     environment:
       NODE_ENV: production
       PORT: '3000'
+      # Explicit (coverage-infra P2-2): the boot seed must never run
+      # against a staging DB copied from production.
+      SEED: 'false'
+      DB_SYNCHRONIZE: 'false'
       # Through PgBouncer (transaction) for app queries...
       DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@pgbouncer:5432/${POSTGRES_DB:-diarbnegm}
       # ...but the scheduler leader lock needs a DIRECT session.

@@ -39,15 +39,35 @@ const env = {
   ...process.env,
 };
 const CDP = process.env.CDP_PORT || '19241';
+// Coverage-infra P2-8: validate CDP port (it is interpolated into
+// pid/profile paths) and the frontend target (loopback only, no
+// userinfo trickery) before spawning anything.
+if (!/^\d+$/.test(CDP) || +CDP < 1024 || +CDP > 65535) {
+  console.error(`CDP_PORT must be 1024..65535, got ${CDP}`);
+  process.exit(2);
+}
+{
+  let fu;
+  try { fu = new URL(FRONTEND); } catch { console.error(`FRONTEND_URL invalid: ${FRONTEND}`); process.exit(2); }
+  if (!['127.0.0.1', 'localhost', '::1'].includes(fu.hostname) || fu.username || fu.password) {
+    console.error(`FRONTEND_URL must be loopback without credentials, got host ${fu.hostname}`);
+    process.exit(2);
+  }
+}
 const chrome = spawn(
   process.env.CHROME_BIN ||
     '/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome',
   [
     '--headless=new',
-    '--no-sandbox',
+    // Sandbox stays OFF only because headless Chrome in this VM
+    // cannot create user namespaces; UX_CHROME_SANDBOX=1 enables it
+    // where supported. CDP is loopback-bound by Chrome and origins
+    // are pinned to this harness (never '*').
+    ...(process.env.UX_CHROME_SANDBOX === '1' ? [] : ['--no-sandbox']),
     '--disable-gpu',
+    '--remote-debugging-address=127.0.0.1',
     '--remote-debugging-port=' + CDP,
-    '--remote-allow-origins=*',
+    '--remote-allow-origins=http://127.0.0.1:' + CDP,
     '--user-data-dir=/tmp/chromium-ux-profile-' + CDP,
     '--no-first-run',
     '--disable-dev-shm-usage',
@@ -56,6 +76,14 @@ const chrome = spawn(
   { stdio: ['ignore', 'pipe', 'pipe'] },
 );
 fs.writeFileSync('/tmp/chromium-ux-chrome-' + CDP + '.pid', String(chrome.pid));
+// Always reap OUR Chrome (specific pid only) — an exception must
+// not leave a CDP port open with seed credentials in the profile.
+const killChrome = () => { try { chrome.kill('SIGTERM'); } catch { /* already gone */ } };
+process.on('exit', killChrome);
+process.on('SIGINT', () => { killChrome(); process.exit(130); });
+process.on('SIGTERM', () => { killChrome(); process.exit(143); });
+process.on('uncaughtException', (e) => { console.error(e); killChrome(); process.exit(1); });
+process.on('unhandledRejection', (e) => { console.error(e); killChrome(); process.exit(1); });
 let chromeLog = '';
 chrome.stderr.on('data', (d) => (chromeLog += d));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -123,10 +151,18 @@ ws.onmessage = (e) => {
     });
   if (m.method === 'Fetch.requestPaused') {
     const url = m.params.request.url;
-    const local =
-      /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(url) ||
-      url.startsWith('data:') ||
-      url.startsWith('blob:');
+    // Parse, never regex (coverage-infra P2-8): the old regex
+    // accepted http://localhost:80@evil.com (userinfo) as local.
+    let local = url.startsWith('data:') || url.startsWith('blob:');
+    if (!local) {
+      try {
+        const ru = new URL(url);
+        local =
+          (ru.protocol === 'http:' || ru.protocol === 'https:') &&
+          ['127.0.0.1', 'localhost', '::1'].includes(ru.hostname) &&
+          !ru.username && !ru.password;
+      } catch { local = false; }
+    }
     if (!local) {
       blocked.push(url.slice(0, 200));
       send('Fetch.failRequest', {

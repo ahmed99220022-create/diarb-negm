@@ -1,13 +1,11 @@
 name: CI heavy suites
 
 # Heavy test suites on GitHub-hosted runners (free for this public repo)
-# so local machines are not the bottleneck. Triggers (supplychain
-# 2026-12-21): pull requests to main and pushes to main run the LIGHT
-# gate only (lint + unit + frontend + supplychain: audit/secret-scan/
-# SBOM/pin-check); the heavy jobs (e2e shards, Python FULL, summary)
-# run on manual dispatch, pushes to ci-github-actions / ci-verify-*,
-# AND Dependabot PRs (supply-adv5 P1-2: a dependency bump must pass
-# e2e + Python FULL before merge, not after it lands on main).
+# so local machines are not the bottleneck. Triggers (coverage-infra
+# P1-8): pull requests to main AND pushes to main run the FULL gate
+# (light jobs + e2e shards + Python FULL + summary) — a green PR can
+# no longer merge to main on the light gate alone. Manual dispatch
+# and pushes to ci-github-actions / ci-verify-* run it too.
 # Every gate run
 # includes lint (fails on any eslint error) and Python FULL as its own
 # parallel job (test-stack rate-limit ceilings, see that job) — both
@@ -217,6 +215,10 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
           image-ref: diarb-negm-backend:ci
+          # Pin the Trivy binary itself (coverage-infra P2-6), not
+          # only the action SHA: v0.69.3 is the known-safe release
+          # (GHSA-69fq-xp46-6x23: v0.69.4 was compromised).
+          version: v0.69.3
           format: table
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -262,7 +264,6 @@ jobs:
           exit-code: '0'
 
   e2e:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Jest e2e shard ${{ matrix.shard }}/16
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -316,7 +317,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
-        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends postgresql-client-16); psql --version
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
       - name: Install + build backend
         working-directory: backend
         run: |
@@ -383,7 +384,7 @@ jobs:
   summary:
     name: Gate summary (all jobs + e2e coverage)
     needs: [lint, unit, frontend, e2e, python-full, supplychain]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'))
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -427,7 +428,6 @@ jobs:
   # ON by default since adv2 (run-python-full defaults true) — cite
   # which system a number came from.
   python-full:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-') || (github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     name: Python FULL (test-e2e.py)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -455,7 +455,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
-        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends postgresql-client-16); psql --version
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
       - name: Install + build backend
         working-directory: backend
         run: |

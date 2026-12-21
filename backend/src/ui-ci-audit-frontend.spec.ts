@@ -289,8 +289,8 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     noSwallow(block(gh, 'frontend', 2));
     noSwallow(block(gh, 'e2e', 2), [
       [
-        '          if [ -n "${ONLY_SUITE:-}" ] && [ "${{ matrix.shard }}" != "0" ]; then',
-        '            echo "PARTIAL: skipping shard ${{ matrix.shard }} (partial mode, shard 0 only)"',
+        '          if [ -n "${ONLY_SUITE:-}" ] && [ "$SHARD" != "0" ]; then',
+        '            echo "PARTIAL: skipping shard $SHARD (partial mode, shard 0 only)"',
         '            exit 0',
         '          fi',
       ].join('\n'),
@@ -341,7 +341,10 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // log-excerpt grep counts above; a new one anywhere fails.
     expect(gh.match(/\|\| true/g)).toHaveLength(3);
     expect(cc.match(/\|\| true/g)).toHaveLength(3);
-    expect(gh).not.toContain('continue-on-error');
+    // Exactly one pinned report-only step (dev-inclusive npm audit;
+    // the production-deps audit above it is the hard gate).
+    expect(gh.match(/continue-on-error/g)).toHaveLength(1);
+    expect(gh).toContain('npm audit — all deps incl. dev (report only)');
     expect(cc).not.toContain('continue-on-error');
   });
 
@@ -379,7 +382,7 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
   it('gate summary needs every job, so it cannot go green over a red job', () => {
     const summary = block(gh, 'summary', 2);
     expect(summary).toContain(
-      'needs: [lint, unit, frontend, e2e, python-full]',
+      'needs: [lint, unit, frontend, e2e, python-full, supplychain]',
     );
     for (const v of [
       'LINT_RESULT',
@@ -387,6 +390,7 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
       'FRONTEND_RESULT',
       'PYTHON_FULL_RESULT',
       'E2E_RESULT',
+      'SUPPLYCHAIN_RESULT',
     ]) {
       expect(summary).toContain(v);
     }
@@ -421,7 +425,8 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // GitHub: exact push branches + manual dispatch, no path/tag/
     // ignore filters that could skip the gate on a gate branch,
     // and no conditional (job or step) other than always().
-    expect(gh).toContain("branches: [ci-github-actions, 'ci-verify-*']");
+    expect(gh).toContain("branches: [main, ci-github-actions, 'ci-verify-*']");
+    expect(gh).toContain('pull_request:');
     expect(gh).toContain('workflow_dispatch:');
     expect(gh).not.toMatch(/^\s*paths(-ignore)?:/m);
     expect(gh).not.toMatch(/^\s*branches-ignore:/m);
@@ -437,11 +442,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.
     const workflows = cc.slice(cc.indexOf('\nworkflows:'));
-    expect(workflows.match(/- main/g)).toHaveLength(5);
-    expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(5);
-    expect(workflows.match(/^\s*filters:/gm)).toHaveLength(5);
-    expect(workflows.match(/^\s*branches:/gm)).toHaveLength(5);
-    expect(workflows.match(/^\s*only:/gm)).toHaveLength(5);
+    expect(workflows.match(/- main/g)).toHaveLength(7);
+    expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(7);
+    expect(workflows.match(/^\s*filters:/gm)).toHaveLength(7);
+    expect(workflows.match(/^\s*branches:/gm)).toHaveLength(7);
+    expect(workflows.match(/^\s*only:/gm)).toHaveLength(7);
     expect(workflows).not.toContain('ignore:');
     expect(cc).not.toContain('ignore:');
     expect(cc).not.toContain('when: on_fail');

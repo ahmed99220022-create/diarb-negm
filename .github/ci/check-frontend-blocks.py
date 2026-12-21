@@ -13,8 +13,14 @@ for i, b in enumerate(blocks):
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
         f.write(b)
         p = f.name
-    r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
-    os.unlink(p)
+    try:
+        r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
+    finally:
+        # Coverage-infra P2-14: temp file removed even on exception.
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
     if r.returncode != 0:
         fails.append((i, r.stderr[:300]))
 print("ok", len(blocks) - len(fails), "fails", fails)

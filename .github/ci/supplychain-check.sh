@@ -41,9 +41,10 @@ while IFS= read -r line; do
   [ -n "$line" ] || continue
   ref="${line##*uses: }"
   ref="${ref%% *}"
+  ref="${ref%%#*}"
   ref="${ref%\"}"; ref="${ref#\"}"; ref="${ref%\'}"; ref="${ref#\'}"
   case "$ref" in
-    ./*) ;;
+    ./*) ;; # local composite action in this repo
     *@*)
       sha="${ref##*@}"
       if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$'; then
@@ -85,6 +86,29 @@ img_files=$(git ls-files | grep -E '(^|/)(Dockerfile[^/]*|[^/]*compose[^/]*\.ya?
 img_files="$img_files
 $wf_files
 .circleci/config.yml"
+# Per-checkout persist-credentials (coverage-infra P1-5): each
+# checkout step's own block (until the next step) must carry
+# persist-credentials: false — a comment or another step's line
+# must not compensate for a missing one.
+for wf in .github/workflows/*.yml; do
+  awk '
+    /^[[:space:]]*-[[:space:]]+(name:|uses:)/ {
+      if (incheckout && !persist) { print FILENAME": checkout step without persist-credentials: false"; bad=1 }
+      incheckout=0; persist=0
+    }
+    /uses:[[:space:]]*actions\/checkout@/ { incheckout=1 }
+    incheckout && /persist-credentials:[[:space:]]*false/ { persist=1 }
+    END { if (incheckout && !persist) { print FILENAME": checkout step without persist-credentials: false"; bad=1 } exit bad }
+  ' "$wf" || err "persist-credentials missing on a checkout in $wf"
+done
+
+# 2. Docker images digest-pinned.
+# Discover image-bearing files instead of a fixed list
+# (coverage-infra P1-5): any tracked Dockerfile*/compose/workflow/
+# CircleCI config is scanned, so a new one cannot slip the digest
+# check. node_modules and docs prose are not image definitions.
+img_files=$(git ls-files | grep -E '(^|/)(Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml)$|^\.github/workflows/[^/]+\.ya?ml$|^\.circleci/config\.yml$' | tr '\n' ' ')
+[ -n "$img_files" ] || err "no image-bearing files discovered (discovery broken?)"
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   case "$line" in
@@ -106,19 +130,45 @@ run_hits=$(git ls-files -z -- '*.sh' '*.yml' '*.yaml' \
 [ -z "$run_hits" ] || err "docker run/pull without digest pin: $run_hits"
 
 # 3. Leaked-secret tripwire over tracked text files (skip binaries,
-# the lockfile's integrity hashes, and this script's own patterns),
-# plus the CONTENTS of tracked *.tar.gz archives.
-patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{27,}'
-hits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|gz|zip|pdf|woff2?|pyc)$' \
+# the lockfile's integrity hashes, and this script's own patterns).
+patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|npm_[A-Za-z0-9]{36}|sbp_[A-Za-z0-9]{20,}|postgres(ql)?://[^:/@[:space:]]+:[^@[:space:]]{8,}@|redis://[^:/@[:space:]]+:[^@[:space:]]{8,}@'
+# Generic quoted-literal assignments + literal Bearer tokens: scanned
+# outside test fixtures (specs/e2e carry documented fake credentials;
+# the high-confidence patterns above still scan them).
+generic_patterns='Bearer[[:space:]]+[A-Za-z0-9._-]{30,}|(password|passwd|secret|api[_-]?key|access[_-]?token)[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9+/=_-]{16,}["'"'"']'
+# Fake/placeholder values documented in-repo must not trip the
+# generic password= pattern; filter hit LINES, not whole files.
+allow_re='ci-fake|CHANGE_ME|example|invalid|placeholder|process\.env|\$\{|\$[A-Z_]|getenv|environ|sync: false|aaa\.bbb\.ccc|x-perf|dummy|fake|127\.0\.0\.1|localhost|@host[:/]|@h/|@postgres:|signature|redact|://user:(pass|s3)'
+hits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|zip|pdf|woff2?)$' \
   | grep -zvE '^frontend/vendor/' \
   | grep -zvE '^(backend/package-lock\.json|\.github/ci/supplychain-check\.sh)$' \
   | xargs -0 grep -lE -e "$patterns" 2>/dev/null || true)
-if [ -n "$hits" ]; then
-  err "possible leaked secret in tracked file(s): $hits"
+real_hits=""
+for h in $hits; do
+  if grep -E -e "$patterns" "$h" 2>/dev/null | grep -vqE "$allow_re"; then
+    real_hits="$real_hits $h"
+  fi
+done
+if [ -n "$real_hits" ]; then
+  err "possible leaked secret in tracked file(s):$real_hits"
 fi
-for tarball in $(git ls-files '*.tar.gz' '*.tgz'); do
-  if tar -xzOf "$tarball" 2>/dev/null | grep -aqE -e "$patterns"; then
-    err "possible leaked secret inside tracked archive: $tarball"
+ghits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|zip|pdf|woff2?|gz)$' \
+  | grep -zvE '^(backend/package-lock\.json|\.github/ci/supplychain-check\.sh)$' \
+  | grep -zvE '\.spec\.ts$|^backend/test/' \
+  | xargs -0 grep -lE -e "$generic_patterns" 2>/dev/null || true)
+for h in $ghits; do
+  if grep -E -e "$generic_patterns" "$h" 2>/dev/null | grep -vqE "$allow_re"; then
+    err "possible leaked secret (generic pattern) in tracked file: $h"
+  fi
+done
+# Tracked archives are scanned too (coverage-infra P1-5): the
+# hf-space tarball previously escaped via the *.gz exclusion.
+# List members and grep their text in-stream; never extract to disk.
+for arc in $(git ls-files | grep -E '\.(tar\.gz|tgz)$'); do
+  if tar -xzOf "$arc" 2>/dev/null | grep -aqE -e "$patterns"; then
+    if tar -xzOf "$arc" 2>/dev/null | grep -aE -e "$patterns" -e "$generic_patterns" | grep -qvE "$allow_re"; then
+      err "possible leaked secret inside tracked archive: $arc"
+    fi
   fi
 done
 

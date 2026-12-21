@@ -4,8 +4,20 @@
 #   POSTGRES_PASSWORD=... JWT_SECRET=... docker compose up --build
 # SEED / DB_SYNCHRONIZE default OFF; enable explicitly for a throwaway
 # local database only (SEED=true DB_SYNCHRONIZE=true).
+# Coverage-infra P2-2 hardening: no-new-privileges + cap_drop +
+# bounded logs on every service; api read-only rootfs with tmpfs
+# scratch (uploads go to object storage, not local disk).
+x-hardening: &hardening
+  security_opt: ['no-new-privileges:true']
+  cap_drop: ['ALL']
+  logging:
+    driver: json-file
+    options: { max-size: '10m', max-file: '3' }
+
 services:
   db:
+    <<: *hardening
+    restart: unless-stopped
     image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: diarbnegm
@@ -15,7 +27,19 @@ services:
       - '127.0.0.1:5432:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U diarbnegm -d diarbnegm']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    deploy:
+      resources:
+        limits: { cpus: '2', memory: 2G }
   api:
+    <<: *hardening
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ['/tmp']
     build: .
     environment:
       # Adv5-backup P2-3: the image bakes NODE_ENV=production,
@@ -36,7 +60,10 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     depends_on:
-      - db
+      db: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { cpus: '2', memory: 1G }
 
 volumes:
   pgdata:
