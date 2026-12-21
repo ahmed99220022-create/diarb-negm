@@ -883,7 +883,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.reset',
     justification:
-      'POST /admin/reset remains a legacy destructive route below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.reset or the wildcard may only preview/prepare, and replay is refused for non-owners), with a password check and a separate reset-preview, but the preview is not fingerprint-bound to execution and there is no typed phrase. It is disabled in the registry pending migration; this entry does not enable it.',
+      'POST /admin/reset remains a legacy destructive route below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.reset or the wildcard may only preview/prepare, and replay is refused for non-owners), with a password check, a typed phrase re-proven before replay, and a fingerprint-bound reset-preview (drift 409). It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'GET',
@@ -974,6 +974,17 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
       'GET /admin/session-policy is a pre-registry read guarded by grantable permission admin.config. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
   },
   {
+    method: 'GET',
+    path: '/admin/storage-preview',
+    kind: 'legacy',
+    risk: 'read',
+    status: 'legacy-pending-migration',
+    enabled: false,
+    permission: 'admin.storage',
+    justification:
+      'GET /admin/storage-preview is the bound-preview preparation read for the legacy storage delete, guarded by grantable permission admin.storage; it only reports object existence and a fingerprint, and does not enable execution through the registry.',
+  },
+  {
     method: 'DELETE',
     path: '/admin/storage/*path',
     kind: 'legacy',
@@ -982,7 +993,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.storage',
     justification:
-      'DELETE /admin/storage/*path remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.storage or the wildcard refused), with step-up and a fail-closed pre-audit before deletion, but still no typed phrase or fingerprint-bound preview. It is disabled in the registry pending migration; this entry does not enable it.',
+      'DELETE /admin/storage/*path remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.storage or the wildcard refused), with step-up, a typed phrase, a fingerprint-bound storage-preview (drift 409), and a fail-closed pre-audit before deletion. It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'DELETE',
@@ -1007,6 +1018,17 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
       'GET /admin/users is a pre-registry read guarded by grantable permission admin.users. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
   },
   {
+    method: 'GET',
+    path: '/admin/users/:id/delete-preview',
+    kind: 'legacy',
+    risk: 'read',
+    status: 'legacy-pending-migration',
+    enabled: false,
+    permission: 'admin.users',
+    justification:
+      'GET /admin/users/:id/delete-preview is the bound-preview preparation read for the legacy user hard-delete, guarded by grantable permission admin.users; it only reports identity, cascade counts and a fingerprint, and does not enable execution through the registry.',
+  },
+  {
     method: 'DELETE',
     path: '/admin/users/:id',
     kind: 'legacy',
@@ -1015,7 +1037,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'DELETE /admin/users/:id remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.users or the wildcard refused), with step-up and account protections, but there is no typed phrase or fingerprint-bound preview. It is disabled in the registry pending migration; this entry does not enable it.',
+      'DELETE /admin/users/:id remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.users or the wildcard refused), with step-up, account protections, a typed phrase, and a fingerprint-bound delete-preview (drift 409). It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'PATCH',

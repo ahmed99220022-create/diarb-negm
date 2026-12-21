@@ -257,6 +257,31 @@ def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
     print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""))
 
+# Legacy destructive-confirm contract: DELETE /admin/users/:id (and
+# POST /admin/reset, see _r64_reset) require {confirmText: 'احذف',
+# previewHash} where previewHash comes from the matching preview GET
+# with the same token (wrong phrase -> 400, stale/wrong hash -> 409
+# PREVIEW_STALE). Check order: owner-only -> step-up -> phrase ->
+# uuid/existence/protection -> hash. So non-owner probes stay
+# phrase-less (403 fires first), while owner self/protected/unknown
+# probes send the correct phrase with a dummy hash (existence/
+# protection refuse before the hash is compared, and a real preview
+# may itself refuse those targets). Business-guard 409s (live order,
+# wallet balance, unsettled refund) go through the previewed helper
+# so they reach the guard whether the hash is compared before or
+# after it.
+def _user_delete_confirm(uid, token):
+    """Preview body for a user delete; split out so timed/concurrent
+    checks can fetch it BEFORE the clock/thread starts."""
+    s, pv = call("GET", f"/admin/users/{uid}/delete-preview", token)
+    assert s == 200 and isinstance(pv, dict) and pv.get("previewHash"), \
+        f"delete-preview {uid} -> {s} {pv}"
+    return {"confirmText": "احذف", "previewHash": pv["previewHash"]}
+
+def delete_user_previewed(uid, token):
+    return call("DELETE", f"/admin/users/{uid}", token,
+                _user_delete_confirm(uid, token))
+
 # Fix round 15 (R-30): a vendor payment confirmation now REQUIRES a
 # pending receipt — the customer submits {method, receiptNumber, amount}
 # first, then the vendor confirms. Every legacy direct-confirm call in
@@ -1130,7 +1155,7 @@ s, _u1_del = call("DELETE", f"/vendors/{_u1_v['id']}", admin)
 check("R31 U1 vendor deleted", s == 200 and _u1_del.get("deleted") is True, _u1_del)
 s, _u1_dues2 = call("GET", "/admin/reports/dues", admin)
 check("R31 U1 dues back to pre-approve after delete", s == 200 and float(_u1_dues2.get("totalOwed") or 0) == _u1_owed0 and int(_u1_dues2.get("overdueCount") or 0) == _u1_over0, _u1_dues2)
-s, _u1_cu = call("DELETE", f"/admin/users/{_s2_uid_u1}", admin)
+s, _u1_cu = delete_user_previewed(_s2_uid_u1, admin)
 check("R31 U1 fixture user deleted", s == 200 and _u1_cu.get("deleted") is True, _u1_cu)
 
 # R32 U1 — the dues read must stay FAST after a mutation: the old code
@@ -1163,7 +1188,7 @@ s, _u1b_del = call("DELETE", f"/vendors/{_u1b_v['id']}", admin)
 check("R32 U1 second-cycle vendor deleted", s == 200 and _u1b_del.get("deleted") is True, _u1b_del)
 _t32 = time.time(); s, _u1b_dues2 = call("GET", "/admin/reports/dues", admin); _u1b_t4 = time.time() - _t32
 check("R32 U1 dues back to baseline AND fast after delete (<2s)", s == 200 and _u1b_t4 < 2 and float(_u1b_dues2.get("totalOwed") or 0) == _u1b_owed0, f"{_u1b_t4:.2f}s owed={_u1b_dues2.get('totalOwed')}")
-s, _u1b_cu = call("DELETE", f"/admin/users/{_s2_uid_u1b}", admin)
+s, _u1b_cu = delete_user_previewed(_s2_uid_u1b, admin)
 check("R32 U1 second-cycle fixture user deleted", s == 200 and _u1b_cu.get("deleted") is True, _u1b_cu)
 
 # R33 U1 — the DIRECT owner create (POST /vendors/owner, the R32 live-test
@@ -1194,7 +1219,7 @@ _t33 = time.time(); s, _u1c_dues2 = call("GET", "/admin/reports/dues", admin); _
 check("R33 U1 dues back to baseline AND fast after delete (<2s)", s == 200 and _u1c_t2 < 2 and float(_u1c_dues2.get("totalOwed") or 0) == _u1c_owed0 and int(_u1c_dues2.get("overdueCount") or 0) == _u1c_over0, f"{_u1c_t2:.2f}s owed={_u1c_dues2.get('totalOwed')}")
 s, _u1c_subs = call("GET", "/subscriptions/admin/subscribers", admin)
 check("R33 U1 no orphan subscriber row survives the batched delete", s == 200 and not any((r.get("vendorId") == _u1c_vid) for r in (_u1c_subs.get("subscribers") or [])), f"rows={len(_u1c_subs.get('subscribers') or [])}")
-s, _u1c_cu = call("DELETE", f"/admin/users/{_s2_uid_u1c}", admin)
+s, _u1c_cu = delete_user_previewed(_s2_uid_u1c, admin)
 check("R33 U1 fixture user deleted", s == 200 and _u1c_cu.get("deleted") is True, _u1c_cu)
 
 # R34 A — overview activity count stale one read after DELETE (frontend):
@@ -1256,7 +1281,7 @@ _r34_approve = "apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeo
 check("R34 B both approve call sites use {timeoutMs: 60000, retries: 0}", _r34_fe.count(_r34_approve) == 2, f"occurrences={_r34_fe.count(_r34_approve)}")
 check("R34 B no bare approve POST (defaults) remains", "apiPost('/vendors/' + vendorId + '/approve', approveBody)" not in _r34_fe.replace(_r34_approve, ""), "")
 check("R34 B api() wrapper still forwards opts to apiAttempt", "return apiAttempt(path, method, body, 0, opts)" in _r34_fe and "function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }" in _r34_fe, "")
-s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
+s, _r34_cu = delete_user_previewed(_s2_uid_u1d, admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
 # R35 — create-path hardening (R34 follow-up + S1 D5 + S4 scope flags):
@@ -1790,11 +1815,11 @@ s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": ge
 check("F6 delete-test user verified", s in (200, 201) and dver.get("token"), dver)
 del_uid = dver["id"]
 expect403("F6 customer cannot delete a user", "DELETE", f"/admin/users/{del_uid}", mail_token)
-s, b = call("DELETE", f"/admin/users/{del_uid}", admin)
+s, b = delete_user_previewed(del_uid, admin)
 check("F6 owner hard-deletes the user", s == 200 and b.get("deleted") is True, b)
 s, b = call("POST", "/auth/login-email", body={"email": DEL_MAIL, "password": "secret123"})
 check("F6 deleted user can no longer log in", s == 401, f"got {s}")
-s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
+s, b = call("DELETE", f"/admin/users/{admin_id}", admin, {"confirmText": "احذف", "previewHash": "0" * 64})
 check("F6 owner account itself cannot be deleted (403)", s == 403, f"got {s}: {str(b)[:120]}")
 # user delete cascades to a business he owns
 DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
@@ -1804,7 +1829,7 @@ biz_token = dver2["token"]
 biz_uid = dver2["id"]
 s, dbv = call("POST", "/vendors", biz_token, {"nameAr": "نشاط حذف مع صاحبه — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("F6 business owned by delete-test user created", s in (200, 201) and dbv.get("id"), dbv)
-s, b = call("DELETE", f"/admin/users/{biz_uid}", admin)
+s, b = delete_user_previewed(biz_uid, admin)
 check("F6 owner deletes the business owner user", s == 200 and b.get("deleted") is True, b)
 s, b = call("GET", f"/vendors/{dbv['id']}")
 check("F6 the deleted user's business is gone with him", s == 404, b)
@@ -2133,8 +2158,9 @@ s, _w2_live = call("POST", "/orders", customer,
                     "useWalletCredit": False})
 check("W2 refused-delete live order placed (other customer, not settled)",
       s in (200, 201) and _w2_live.get("id"), _w2_live)
+_w2_ref_confirm = _user_delete_confirm(_w2_ref_uid, admin)
 _w2_t0 = time.time()
-s, _w2_ref = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin)
+s, _w2_ref = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin, _w2_ref_confirm)
 _w2_ref_elapsed = time.time() - _w2_t0
 check("W2 refused delete is still 409 fast (<1s, plain guard — no DELETE_IN_PROGRESS)",
       s == 409 and _w2_ref_elapsed < 1 and _w2_ref.get("code") != "DELETE_IN_PROGRESS"
@@ -2145,7 +2171,7 @@ check("W2 refused delete leaves the user in place (no queue/registry entry)",
 s, _w2_cx = call("POST", f"/orders/{_w2_live['id']}/cancel", customer, {"reason": "W2 cleanup"}) if _w2_live.get("id") else (None, {})
 check("W2 refused-delete live order cancelled for cleanup",
       s in (200, 201) and _w2_cx.get("status") == "cancelled", _w2_cx)
-s, _w2_del = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin)
+s, _w2_del = delete_user_previewed(_w2_ref_uid, admin)
 check("W2 refused-delete merchant deletes cleanly once the order settles",
       s == 200 and _w2_del.get("deleted") is True, _w2_del)
 
@@ -2172,11 +2198,19 @@ psql(f"""INSERT INTO notifications (id, "userId", type, "titleAr", "bodyAr", dat
         jsonb_build_object('vendorId', '{_w2_heavy_vid}', 'orderId', uuid_generate_v4()::text), false, now()
         FROM generate_series(1, {_w2_nn}) g;""")
 _w2_heavy_result = {}
+# One preview BEFORE the first delete starts; BOTH attempts send that
+# same phrase+hash. If the in-flight lock is checked before the hash,
+# the second attempt gets DELETE_IN_PROGRESS outright; if the hash is
+# compared first, it still matches the pre-delete state the preview
+# captured (the cascade is uncommitted while in flight), so the
+# attempt reaches the lock either way. Re-previewing mid-flight would
+# race the cascade and could also break the <1s refusal bound.
+_w2_heavy_confirm = _user_delete_confirm(_w2_heavy_uid, admin)
 _w2_first_started = _w2_threading.Event()
 def _w2_first_delete():
     _t = time.time()
     _w2_first_started.set()
-    _s, _b = w2_call_long("DELETE", f"/admin/users/{_w2_heavy_uid}", admin, timeout=120)
+    _s, _b = w2_call_long("DELETE", f"/admin/users/{_w2_heavy_uid}", admin, _w2_heavy_confirm, timeout=120)
     _w2_heavy_result.update(status=_s, body=_b, elapsed=time.time() - _t)
 _w2_thread = _w2_threading.Thread(target=_w2_first_delete, daemon=True)
 _w2_thread.start()
@@ -2187,7 +2221,7 @@ _w2_thread.start()
 _w2_first_started.wait(timeout=10)
 time.sleep(0.05)
 _w2_t0 = time.time()
-s, _w2_second = call("DELETE", f"/admin/users/{_w2_heavy_uid}", admin)
+s, _w2_second = call("DELETE", f"/admin/users/{_w2_heavy_uid}", admin, _w2_heavy_confirm)
 _w2_second_elapsed = time.time() - _w2_t0
 _w2_thread.join(timeout=130)
 check("W2 second delete while one is in flight gets 409 DELETE_IN_PROGRESS with the in-flight name",
@@ -2252,7 +2286,7 @@ check("W2 placing orders reserves stock (creation decrements it)",
       _w2_stock_mid == _w2_stock_before - 2 * _w2_k,
       f"before={_w2_stock_before} after-orders={_w2_stock_mid}")
 _w2_t0 = time.time()
-s, _w2_stock_del = call("DELETE", f"/admin/users/{_w2_stock_uid}", admin)
+s, _w2_stock_del = delete_user_previewed(_w2_stock_uid, admin)
 _w2_stock_elapsed = time.time() - _w2_t0
 check("W2 light delete of the stock-test user succeeds",
       s == 200 and _w2_stock_del.get("deleted") is True, _w2_stock_del)
@@ -2480,7 +2514,7 @@ psql(f"INSERT INTO employee_activity (\"id\", \"employeeId\", \"action\", \"deta
      f"VALUES (gen_random_uuid(), '{_g2_emp_id}', 'shift.start', '{{}}', NOW());")
 check("G2 employee activity row exists before the delete",
       psql(f"SELECT COUNT(*) FROM employee_activity WHERE \"employeeId\"='{_g2_emp_id}'").strip() == "2")
-s, _b = call("DELETE", f"/admin/users/{_g2_user_id}", admin)
+s, _b = delete_user_previewed(_g2_user_id, admin)
 check("G2 owner deletes the employee's user account", s == 200 and _b.get("deleted") is True, _b)
 s, _emps = call("GET", "/admin/employees", admin)
 check("G2 no employee record survives the user delete",
@@ -2746,7 +2780,7 @@ check("H6 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _
 s, _b = call("DELETE", f"/ads/{_ad6['id']}", admin)
 check("H6 fixture ad cleaned up (already gone with its vendor — 404 acceptable)", s in (200, 404), _b)
 for _uid in (_h9_uid, _h9p_uid):
-    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+    s, _b = delete_user_previewed(_uid, admin)
 check("H9 fixture users cleaned up (employee rows cascade)", s == 200 and _b.get("deleted") is True, _b)
 for _bid in (_h7bk["id"], _h7db["id"]):
     s, _b = call("DELETE", f"/bookings/{_bid}", admin)
@@ -3072,7 +3106,7 @@ for _tid in (_tk1.get("id"), _tk6.get("id")):
     s, _b = call("DELETE", f"/tickets/{_tid}", admin)
     check("R6 fixture tickets cleaned up", s in (200, 404), _b)
 for _uid in (_r6_uid, _r6tk_uid, _r7_uid, _r7c_uid):
-    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+    s, _b = delete_user_previewed(_uid, admin)
     check("R6 fixture users cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # --- ROUND 8: jobs board, drugs search, ratings honesty, hall deposit,
@@ -3526,7 +3560,8 @@ check("R9 D1 DELETE /vendors/:id is fast (<1s server-side)",
 _s, _b, _el = _timed("DELETE", f"/bookings/{_r9bk['id']}", admin)
 check("R9 D1 DELETE /bookings/:id is fast (<1s server-side)",
       _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
-_s, _b, _el = _timed("DELETE", f"/admin/users/{_r9_uid}", admin)
+_r9_confirm = _user_delete_confirm(_r9_uid, admin)
+_s, _b, _el = _timed("DELETE", f"/admin/users/{_r9_uid}", admin, _r9_confirm)
 check("R9 D1 DELETE /admin/users/:id is fast (<1s server-side)",
       _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
 
@@ -3577,7 +3612,7 @@ if _r10pend_id:
     check("R10 /admin/users includes the pending (unverified) user", s == 200 and _r10row is not None and _r10row.get("emailVerified") is False and _r10row.get("activationStatus") == "pending", _r10row)
     s, _r10up = call("GET", "/admin/users?pending=true", admin)
     check("R10 /admin/users?pending=true lists the pending user", s == 200 and any(u.get("id") == _r10pend_id for u in _r10up), f"count={len(_r10up) if isinstance(_r10up, list) else _r10up}")
-    s, _r10udel = call("DELETE", f"/admin/users/{_r10pend_id}", admin)
+    s, _r10udel = delete_user_previewed(_r10pend_id, admin)
     check("R10 pending user deletable from /admin/users", s == 200 and _r10udel.get("deleted") is True, _r10udel)
 
 # applications DELETE: applicant withdraws, owner deletes
@@ -5078,13 +5113,13 @@ expect403("B6 customer cannot run cleanup-orphans", "POST", "/notifications/clea
 # B6 cleanup (test fixtures only; the owner-linked employee row stays — no delete route exists for it)
 s, _b6cu4 = call("DELETE", f"/vendors/{_b6_vid}", admin)
 check("B6 approved test vendor deleted", s == 200 and _b6cu4.get("deleted") is True, _b6cu4)
-s, _b6cu = call("DELETE", f"/admin/users/{_b6_2a_uid}", admin)
+s, _b6cu = delete_user_previewed(_b6_2a_uid, admin)
 check("B6 two-activity merchant user deleted (cascade)", s == 200 and _b6cu.get("deleted") is True, _b6cu)
-s, _b6cu2 = call("DELETE", f"/admin/users/{_b6_uid}", admin)
+s, _b6cu2 = delete_user_previewed(_b6_uid, admin)
 check("B6 ticket-test user deleted (cascade)", s == 200 and _b6cu2.get("deleted") is True, _b6cu2)
 _b6_emp_user = _b6_emp.get("userId")
 if _b6_emp_user:
-    s, _b6cu3 = call("DELETE", f"/admin/users/{_b6_emp_user}", admin)
+    s, _b6cu3 = delete_user_previewed(_b6_emp_user, admin)
     check("B6 employee-test user deleted (cascade removes the employee row)", s == 200 and _b6cu3.get("deleted") is True, _b6cu3)
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
@@ -7761,7 +7796,7 @@ _R17_PRICE = 700 + (int(time.time()) % 89)  # unique per run: 700-788
 # --- R17 user delete: plain user, 200 + summary + counts + audit + gone ---
 _r17_tok, _r17_uid, _r17_mail = _mk_email_user("r17plain", "مستخدم حذف R17")
 expect403("R17 customer cannot delete a user", "DELETE", f"/admin/users/{_r17_uid}", mail_token)
-s, _r17_del = call("DELETE", f"/admin/users/{_r17_uid}", admin)
+s, _r17_del = delete_user_previewed(_r17_uid, admin)
 check("R17 owner deletes a plain user (summary + counts)", s == 200 and _r17_del.get("deleted") is True
       and _r17_del.get("email") == _r17_mail and isinstance(_r17_del.get("counts"), dict)
       and _r17_del.get("counts", {}).get("users") == 1, _r17_del)
@@ -7777,13 +7812,13 @@ check("R17 user.deleted audit row carries id + name, email redacted on read", _r
 _r17s_tok, _r17s_uid, _r17s_mail = _mk_email_user("r17susp", "مستخدم موقوف R17")
 s, _b = call("PATCH", f"/admin/users/{_r17s_uid}/status", admin, {"status": "suspended"})
 check("R17 scratch user suspended first", s == 200 and _b.get("status") == "suspended", _b)
-s, _b = call("DELETE", f"/admin/users/{_r17s_uid}", admin)
+s, _b = delete_user_previewed(_r17s_uid, admin)
 check("R17 owner deletes a suspended account", s == 200 and _b.get("deleted") is True, _b)
 
 # --- R17 user-delete guards: unknown user 404, owner self-delete 403 ---
-s, _b = call("DELETE", "/admin/users/00000000-0000-0000-0000-000000000000", admin)
+s, _b = call("DELETE", "/admin/users/00000000-0000-0000-0000-000000000000", admin, {"confirmText": "احذف", "previewHash": "0" * 64})
 check("R17 unknown user delete is 404", s == 404, f"got {s}")
-s, _b = call("DELETE", f"/admin/users/{admin_id}", admin)
+s, _b = call("DELETE", f"/admin/users/{admin_id}", admin, {"confirmText": "احذف", "previewHash": "0" * 64})
 check("R17 owner self-delete is 403", s == 403, f"got {s}: {str(_b)[:120]}")
 
 # --- R17 user delete: user with a cancelled PAID order (live case:
@@ -7801,7 +7836,7 @@ s, _r17c_cx = call("POST", f"/orders/{_r17c_oid}/cancel", _r17c_tok, {"reason": 
 check("R17 paid order cancelled", s in (200, 201) and _r17c_cx.get("status") == "cancelled", _r17c_cx)
 _r17c_refid = (_r17c_cx.get("refund") or {}).get("refundRequestId")
 check("R17 cancelled paid order created a refund request", _r17c_refid is not None, _r17c_cx.get("refund"))
-s, _r17c_del = call("DELETE", f"/admin/users/{_r17c_uid}", admin)
+s, _r17c_del = delete_user_previewed(_r17c_uid, admin)
 check("R17 delete with an unsettled own refund is 409 UNSETTLED_OWN_REFUND",
       s == 409 and _r17c_del.get("code") == "UNSETTLED_OWN_REFUND", _r17c_del)
 s, _b = call("GET", f"/orders/{_r17c_oid}", admin)
@@ -7812,7 +7847,7 @@ check("R17 no wallet ledger rows for the refused-delete user",
       psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
 s, _b = call("POST", f"/refunds/{_r17c_refid}/reject", admin, {"reason": "اختبار R17 — رفض لتمكين الحذف"})
 check("R17 own pending refund rejected (settled)", s in (200, 201), _b)
-s, _r17c_del = call("DELETE", f"/admin/users/{_r17c_uid}", admin)
+s, _r17c_del = delete_user_previewed(_r17c_uid, admin)
 check("R17 owner deletes the user once the refund is settled", s == 200 and _r17c_del.get("deleted") is True
       and _r17c_del.get("counts", {}).get("orders", 0) >= 1
       and _r17c_del.get("counts", {}).get("refundRequests", 0) >= 1, _r17c_del)
@@ -7831,7 +7866,7 @@ psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"
      f"VALUES (gen_random_uuid(), '{_r17w_uid}', '{rest['id']}', 'refund_credit', 50, 50, NOW());")
 check("R17 wallet fixture row exists before the delete",
       psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "1")
-s, _r17w_del = call("DELETE", f"/admin/users/{_r17w_uid}", admin)
+s, _r17w_del = delete_user_previewed(_r17w_uid, admin)
 check("R17 delete with a wallet balance is 409 WALLET_BALANCE_NOT_ZERO",
       s == 409 and _r17w_del.get("code") == "WALLET_BALANCE_NOT_ZERO", _r17w_del)
 check("R17 refused delete leaves the wallet ledger row in place",
@@ -7839,7 +7874,7 @@ check("R17 refused delete leaves the wallet ledger row in place",
 # Zero the balance (the fixture's own spend row), then delete.
 psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
      f"VALUES (gen_random_uuid(), '{_r17w_uid}', '{rest['id']}', 'wallet_spend', -50, 0, NOW());")
-s, _r17w_del = call("DELETE", f"/admin/users/{_r17w_uid}", admin)
+s, _r17w_del = delete_user_previewed(_r17w_uid, admin)
 check("R17 owner deletes the wallet user once the balance is zero", s == 200 and _r17w_del.get("deleted") is True
       and _r17w_del.get("counts", {}).get("walletLedger", 0) >= 2, _r17w_del)
 check("R17 wallet ledger rows are gone with their user",
@@ -7862,13 +7897,13 @@ check("R17 product on scratch merchant vendor", s in (200, 201) and _r17m_p.get(
 s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": [{"productId": _r17m_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
 check("R17 live order from another customer created", s in (200, 201) and _r17m_o.get("id"), _r17m_o)
 _r17m_oid = _r17m_o["id"]
-s, _b = call("DELETE", f"/admin/users/{_r17m_uid}", admin)
+s, _b = delete_user_previewed(_r17m_uid, admin)
 check("R17 merchant with a live order from another customer is 409", s == 409 and "طلب نشط من عملاء تانيين" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
 s, _b = call("GET", f"/vendors/{_r17m_vid}")
 check("R17 refused delete leaves the business untouched", s == 200 and _b.get("id") == _r17m_vid, f"got {s}")
 s, _b = call("POST", f"/orders/{_r17m_oid}/cancel", customer, {"reason": "اختبار R17 — إلغاء الطلب الحي"})
 check("R17 live order cancelled", s in (200, 201) and _b.get("status") == "cancelled", _b)
-s, _r17m_del = call("DELETE", f"/admin/users/{_r17m_uid}", admin)
+s, _r17m_del = delete_user_previewed(_r17m_uid, admin)
 check("R17 merchant deletes once the order is cancelled", s == 200 and _r17m_del.get("deleted") is True
       and _r17m_del.get("counts", {}).get("vendors", 0) == 1
       and _r17m_del.get("counts", {}).get("orders", 0) >= 1, _r17m_del)
@@ -7902,11 +7937,11 @@ s, _r17r_cx = call("POST", f"/orders/{_r17r_oid}/cancel", _r17q_tok, {"reason": 
 check("R17 refund-test paid order cancelled", s in (200, 201) and _r17r_cx.get("status") == "cancelled", _r17r_cx)
 _r17r_refid = (_r17r_cx.get("refund") or {}).get("refundRequestId")
 check("R17 cancelled paid order left a pending refund", _r17r_refid is not None, _r17r_cx.get("refund"))
-s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
+s, _b = delete_user_previewed(_r17r_uid, admin)
 check("R17 merchant with an unsettled refund is 409", s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
 s, _b = call("POST", f"/refunds/{_r17r_refid}/reject", admin, {"reason": "اختبار R17 — رفض لتمكين الحذف"})
 check("R17 pending refund rejected", s in (200, 201), _b)
-s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
+s, _b = delete_user_previewed(_r17r_uid, admin)
 check("R17 merchant deletes once the refund is settled", s == 200 and _b.get("deleted") is True, _b)
 check("R17 rejected refund row is gone with the vendor",
       psql(f"SELECT COUNT(*) FROM refund_requests WHERE \"vendorId\"='{_r17r_vid}'").strip() == "0")
@@ -7957,7 +7992,7 @@ s, _b = call("DELETE", f"/vendors/{_r17v_vid}", admin)
 check("R17 plan-test vendor deleted (subscription goes with it)", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
 check("R17 plan deletes once its subscriber is gone", s == 200 and _b.get("deleted") is True, _b)
-s, _b = call("DELETE", f"/admin/users/{_r17v_uid}", admin)
+s, _b = delete_user_previewed(_r17v_uid, admin)
 check("R17 plan-test user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # --- Round 18 (B-01..B-08) ---
@@ -8350,7 +8385,7 @@ s, _r19a_ap = call("POST", f"/refunds/{_r19a_req}/approve", admin)
 check("R19 B-02 setup: refund approved, wallet credited (+50)",
       s in (200, 201) and _r19a_ap.get("status") == "approved" and _r19_wallet_bal(_r19a_vid, _r19a_cust) == 50, _r19a_ap)
 _r19a_bal_before = _r19_wallet_bal(_r19a_vid, _r19a_cust)
-s, _r19a_del = call("DELETE", f"/admin/users/{_r19a_uid}", admin)
+s, _r19a_del = delete_user_previewed(_r19a_uid, admin)
 check("R19 B-02 merchant with ONLY approved refunds deletes -> 200",
       s == 200 and _r19a_del.get("deleted") is True, _r19a_del)
 check("R19 B-02 customer wallet balance unchanged by the merchant delete",
@@ -8360,7 +8395,7 @@ _r19b_tok, _r19b_uid, _r19b_vid, _r19b_prod = _r19_mk_merchant("b")
 _r19b_cust, _r19b_cuid, _ = _mk_email_user("r19custB", "عميل R19 ب")
 _r19b_o = _r19_paid_order(_r19b_vid, _r19b_prod, _r19b_cust, _r19b_tok)
 _r19b_req = _r19_cancel_refund(_r19b_o["id"], _r19b_cust)
-s, _r19b_del = call("DELETE", f"/admin/users/{_r19b_uid}", admin)
+s, _r19b_del = delete_user_previewed(_r19b_uid, admin)
 check("R19 B-02 merchant with a PENDING refund still -> 409 with the existing message",
       s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_r19b_del.get("message", "")), _r19b_del)
 
@@ -8373,7 +8408,7 @@ assert s in (200, 201) and _r19c_ap.get("status") == "approved", f"r19c approve 
 s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": "https://example.invalid/cash-proof-r19.jpg", "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
 check("R19 B-02 setup: cash proof -> cash_pending_admin",
       s in (200, 201) and _r19c_cp.get("status") == "cash_pending_admin", _r19c_cp)
-s, _r19c_del = call("DELETE", f"/admin/users/{_r19c_uid}", admin)
+s, _r19c_del = delete_user_previewed(_r19c_uid, admin)
 check("R19 B-02 merchant with a cash_pending_admin refund still -> 409",
       s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_r19c_del.get("message", "")), _r19c_del)
 
@@ -8381,7 +8416,7 @@ _r19d_tok, _r19d_uid, _r19d_vid, _r19d_prod = _r19_mk_merchant("d")
 _r19d_cust, _r19d_cuid, _ = _mk_email_user("r19custD", "عميل R19 د")
 s, _r19d_o = call("POST", "/orders", _r19d_cust, {"vendorId": _r19d_vid, "items": [{"productId": _r19d_prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
 assert s in (200, 201), f"r19d live order -> {s} {_r19d_o}"
-s, _r19d_del = call("DELETE", f"/admin/users/{_r19d_uid}", admin)
+s, _r19d_del = delete_user_previewed(_r19d_uid, admin)
 check("R19 B-02 regression: merchant with a LIVE order still -> 409 (live-order guard untouched)",
       s == 409 and "طلب نشط من عملاء تانيين" in str(_r19d_del.get("message", "")), _r19d_del)
 
@@ -8391,7 +8426,7 @@ _r19e_o = _r19_paid_order(_r19e_vid, _r19e_prod, _r19e_cust, _r19e_tok)
 _r19e_req = _r19_cancel_refund(_r19e_o["id"], _r19e_cust)
 s, _r19e_ap = call("POST", f"/refunds/{_r19e_req}/approve", admin)
 assert s in (200, 201) and _r19e_ap.get("status") == "approved", f"r19e approve -> {s} {_r19e_ap}"
-s, _r19e_del = call("DELETE", f"/admin/users/{_r19e_cuid}", admin)
+s, _r19e_del = delete_user_previewed(_r19e_cuid, admin)
 # Gap 2026-12-17: the approved refund already credited his wallet
 # (+50), and a non-zero balance blocks the delete (409, no 500) —
 # the money must be spent/paid out first, never silently destroyed.
@@ -8402,7 +8437,7 @@ check("R19 B-02 refused delete leaves the customer wallet balance at 50",
 # Zero the fixture balance, then the delete cascades as before.
 psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
      f"VALUES (gen_random_uuid(), '{_r19e_cuid}', '{_r19e_vid}', 'wallet_spend', -50, 0, NOW());")
-s, _r19e_del = call("DELETE", f"/admin/users/{_r19e_cuid}", admin)
+s, _r19e_del = delete_user_previewed(_r19e_cuid, admin)
 check("R19 B-02 customer deletes once the wallet balance is zero -> 200 (no 500)",
       s == 200 and _r19e_del.get("deleted") is True, _r19e_del)
 
@@ -8463,12 +8498,12 @@ check("R26 W1 (ex-R20 Y1) customer cancels a COD order -> cancelled, rejected ze
 _r20a2_tok, _r20a2_uid, _r20a2_vid, _r20a2_prod = _r19_mk_merchant("r20a2")
 _r20a2_cust, _r20a2_cuid, _ = _mk_email_user("r20custA2", "عميل R20 أ2")
 _r20a2_o = _r20_cod_order(_r20a2_vid, _r20a2_prod, _r20a2_cust)
-s, _r20a2_del1 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
+s, _r20a2_del1 = delete_user_previewed(_r20a2_uid, admin)
 check("R20 Y1 merchant with a LIVE COD order still -> 409 (live-order guard)",
       s == 409 and "طلب نشط من عملاء تانيين" in str(_r20a2_del1.get("message", "")), _r20a2_del1)
 s, _r20a2_cx = call("POST", f"/orders/{_r20a2_o['id']}/cancel", _r20a2_cust, {"reason": "غيرت رأيي"})
 assert s in (200, 201) and _r20a2_cx.get("status") == "cancelled", f"r20a2 COD cancel -> {s} {_r20a2_cx}"
-s, _r20a2_del2 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
+s, _r20a2_del2 = delete_user_previewed(_r20a2_uid, admin)
 check("R20 Y1 merchant delete succeeds once his COD order is cancelled (round-19 chain)",
       s == 200 and _r20a2_del2.get("deleted") is True, _r20a2_del2)
 
@@ -8577,7 +8612,7 @@ assert s in (200, 201) and _r21b_ap.get("status") == "approved", f"r21b approve 
 _r21b_w, _r21b_ents = _r21_wallet_entries(_r21b_vid, _r21b_cust)
 check("R21 Z4 wallet entry carries the vendor name before delete",
       len(_r21b_ents) == 1 and _r21b_ents[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w.get("totalBalance") == 50, _r21b_ents)
-s, _r21b_del = call("DELETE", f"/admin/users/{_r21b_uid}", admin)
+s, _r21b_del = delete_user_previewed(_r21b_uid, admin)
 assert s == 200 and _r21b_del.get("deleted") is True, f"r21b merchant delete -> {s} {_r21b_del}"
 _r21b_w2, _r21b_ents2 = _r21_wallet_entries(_r21b_vid, _r21b_cust)
 check("R21 Z4 wallet entry KEEPS the vendor name after the business is deleted (snapshot)",
@@ -8913,7 +8948,7 @@ check("R25 Z4-A merchant fixture ready (approved refund credited, wallet entry c
       str(_r25a_rn or "").startswith("RF-"), _r25a_rn)
 s, _r25a_wpre = call("GET", "/wallet/mine", customer)
 _r25a_bal_pre = float(next((p.get("balance") for p in (_r25a_wpre.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0))
-s, _r25a_del = call("DELETE", f"/admin/users/{_r25a_muid}", admin)
+s, _r25a_del = delete_user_previewed(_r25a_muid, admin)
 check("R25 Z4-A merchant user deleted (200)",
       s == 200 and _r25a_del.get("deleted") is True, (_r25a_del, s))
 _r25a_ent, _r25a_wpost = _r25_wallet_entry(_r25a_req)
@@ -8951,7 +8986,7 @@ check("R25 Z4-B wallet entry amount unchanged after the vendor is hard-deleted",
       _r25b_ent is not None and float(_r25b_ent.get("amount") or 0) == 60, _r25b_ent)
 # Cleanup: the path-B merchant user no longer owns a vendor; remove the
 # account so the run leaves no stray users behind.
-s, _r25b_cudel = call("DELETE", f"/admin/users/{_r25b_muid}", admin)
+s, _r25b_cudel = delete_user_previewed(_r25b_muid, admin)
 check("R25 Z4-B merchant user deleted in cleanup (200)",
       s == 200 and _r25b_cudel.get("deleted") is True, (_r25b_cudel, s))
 
@@ -9092,7 +9127,7 @@ check("R26 W1 paid-cancel fixture: refund approved in cleanup",
 s, _w1c_del = call("DELETE", f"/vendors/{_w1c_vid}", admin)
 check("R26 W1 paid-cancel fixture: vendor deleted in cleanup",
       s == 200 and _w1c_del.get("deleted") is True, (_w1c_del, s))
-s, _w1c_udel = call("DELETE", f"/admin/users/{_w1c_muid}", admin)
+s, _w1c_udel = delete_user_previewed(_w1c_muid, admin)
 check("R26 W1 paid-cancel fixture: merchant user deleted in cleanup",
       s == 200 and _w1c_udel.get("deleted") is True, (_w1c_udel, s))
 
@@ -9176,7 +9211,7 @@ if _w2b_urid:
     check("R26 W2-B the zero-amount rejected row also keeps the vendor NAME after the business is deleted",
           _w2b_urow is not None and _w2b_urow.get("vendorName") == _w2b_name
           and _w2b_urow.get("status") == "rejected", _w2b_urow)
-s, _w2b_udel = call("DELETE", f"/admin/users/{_w2b_muid}", admin)
+s, _w2b_udel = delete_user_previewed(_w2b_muid, admin)
 check("R26 W2-B merchant user deleted in cleanup",
       s == 200 and _w2b_udel.get("deleted") is True, (_w2b_udel, s))
 
@@ -9187,7 +9222,7 @@ _w2a_ent_pre, _w2a_wpre = _r25_wallet_entry(_w2a_req)
 check("R26 W2-A fixture ready (wallet entry carries the vendor name before delete)",
       _w2a_ent_pre is not None and _w2a_ent_pre.get("vendorName") == _w2a_name
       and _w2a_ent_pre.get("requestNumber") == _w2a_rn, _w2a_ent_pre)
-s, _w2a_del = call("DELETE", f"/admin/users/{_w2a_muid}", admin)
+s, _w2a_del = delete_user_previewed(_w2a_muid, admin)
 check("R26 W2-A merchant user deleted (200)",
       s == 200 and _w2a_del.get("deleted") is True, (_w2a_del, s))
 _w2a_ent, _w2a_wpost = _r25_wallet_entry(_w2a_req)
@@ -9222,7 +9257,7 @@ check("R26 W3 business delete succeeds after the order is cancelled",
 s, _w3a_vget2 = call("GET", f"/vendors/{_w3a_vid}", admin)
 check("R26 W3 business is gone after the allowed delete",
       s == 404, (_w3a_vget2, s))
-s, _w3a_udel = call("DELETE", f"/admin/users/{_w3a_muid}", admin)
+s, _w3a_udel = delete_user_previewed(_w3a_muid, admin)
 check("R26 W3-A merchant user deleted in cleanup",
       s == 200 and _w3a_udel.get("deleted") is True, (_w3a_udel, s))
 
@@ -9248,7 +9283,7 @@ check("R26 W3-B fixture: refund approved (approved is NOT unsettled, R19)",
 s, _w3b_del2 = call("DELETE", f"/vendors/{_w3b_vid}", admin)
 check("R26 W3 business delete succeeds once the refund is approved",
       s == 200 and _w3b_del2.get("deleted") is True, (_w3b_del2, s))
-s, _w3b_udel = call("DELETE", f"/admin/users/{_w3b_muid}", admin)
+s, _w3b_udel = delete_user_previewed(_w3b_muid, admin)
 check("R26 W3-B merchant user deleted in cleanup",
       s == 200 and _w3b_udel.get("deleted") is True, (_w3b_udel, s))
 
@@ -9272,7 +9307,7 @@ check("R26 W3-C fixture: legacy own live order exists on his business (SQL fixtu
 s, _w3c_del = call("DELETE", f"/vendors/{_w3c_vid}", admin)
 check("R26 W3 business delete with only the owner's own live order succeeds (own orders never block)",
       s == 200 and _w3c_del.get("deleted") is True, (_w3c_del, s))
-s, _w3c_udel = call("DELETE", f"/admin/users/{_w3c_muid}", admin)
+s, _w3c_udel = delete_user_previewed(_w3c_muid, admin)
 check("R26 W3-C merchant user deleted in cleanup",
       s == 200 and _w3c_udel.get("deleted") is True, (_w3c_udel, s))
 
@@ -9305,7 +9340,7 @@ if _w7_ra:
     s, _w7_rev = call("POST", f"/admin/users/{_w7_uid}/assign-role", admin, {"customRoleId": None})
     check("R26 W7 probe role revoked in cleanup",
           s in (200, 201) and _w7_rev.get("customRoleId") is None, (_w7_rev, s))
-    s, _w7_del = call("DELETE", f"/admin/users/{_w7_uid}", admin)
+    s, _w7_del = delete_user_previewed(_w7_uid, admin)
     check("R26 W7 probe user deleted in cleanup",
           s == 200 and _w7_del.get("deleted") is True, (_w7_del, s))
 
@@ -9363,7 +9398,7 @@ if _w7f_emp_id:
     check("R26 W7-fix the user account itself survives the record-delete (same phone, still listed)",
           _w7f_row2 is not None and _w7f_row2.get("phone") == _w7f_phone, _w7f_row2)
     # Cleanup: remove the probe account (no live orders, no record left).
-    s, _w7f_udel = call("DELETE", f"/admin/users/{_w7f_uid}", admin)
+    s, _w7f_udel = delete_user_previewed(_w7f_uid, admin)
     check("R26 W7-fix probe user deleted in cleanup",
           s == 200 and _w7f_udel.get("deleted") is True, (_w7f_udel, s))
     # Second probe — the record-delete path still clears a role of its
@@ -9387,7 +9422,7 @@ if _w7f_emp_id:
         s, _w7f2_del = call("DELETE", f"/admin/employees/{_w7f2_emp_id}", admin)
         check("R26 W7-fix record-delete clears a role assigned after termination (roleCleared True)",
               s == 200 and _w7f2_del.get("deleted") is True and _w7f2_del.get("roleCleared") is True, (_w7f2_del, s))
-        s, _w7f2_udel = call("DELETE", f"/admin/users/{_w7f2_uid}", admin)
+        s, _w7f2_udel = delete_user_previewed(_w7f2_uid, admin)
         check("R26 W7-fix second probe user deleted in cleanup",
               s == 200 and _w7f2_udel.get("deleted") is True, (_w7f2_udel, s))
 
@@ -9484,7 +9519,7 @@ if _r28_z_emp_id:
     s, _r28_z_del = call("DELETE", f"/admin/employees/{_r28_z_emp_id}", admin)
     check("R28 Z1 terminated probe employee record deleted in cleanup",
           s == 200 and _r28_z_del.get("deleted") is True, (_r28_z_del, s))
-    s, _r28_z_udel = call("DELETE", f"/admin/users/{_r28_z_uid}", admin)
+    s, _r28_z_udel = delete_user_previewed(_r28_z_uid, admin)
     check("R28 Z1 probe user deleted in cleanup",
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
 # ================= FIX ROUND 35 — R15 duplicate receipt pair (DB backstop) =================
@@ -9760,9 +9795,9 @@ s, _r35_n46all = call("GET", "/vendors", admin)
 check("R35 N46 no sibling vendor created in the 2nd section", s == 200 and len([v for v in (_r35_n46all or []) if v.get("nameAr") == "نشاط اختبار R35 N46"]) == 1, _r35_n46all)
 s, _b = call("DELETE", f"/vendors/{_r35_n46v['id']}", admin)
 check("R35 N46 probe vendor cleaned up", s == 200 and _b.get("deleted") is True, _b)
-s, _b = call("DELETE", f"/admin/users/{_r35_n46_uid}", admin)
+s, _b = delete_user_previewed(_r35_n46_uid, admin)
 check("R35 N46 probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
-s, _b = call("DELETE", f"/admin/users/{_r35_uid}", admin)
+s, _b = delete_user_previewed(_r35_uid, admin)
 check("R35 listing probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # Gov directory seed (S6-D11): 8 directory entries
@@ -9795,7 +9830,7 @@ s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "monthly", "titleA
 check("R35 user with canAds=true posts again (201)", s in (200, 201) and _r35_ca_ad.get("id"), _r35_ca_ad)
 s, _b = call("DELETE", f"/ads/{_r35_ca_ad['id']}", admin)
 check("R35 canAds probe ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
-s, _b = call("DELETE", f"/admin/users/{_r35_ca_uid}", admin)
+s, _b = delete_user_previewed(_r35_ca_uid, admin)
 check("R35 canAds probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # Reports / moderation (D-75): report submit + owner review actions hit the server
@@ -9874,7 +9909,7 @@ for _ad in (_r35_rep_ad1, _r35_rep_ad2, _r35_rep_ad3):
 s, _b = call("DELETE", f"/vendors/{_r35_cv['id']}", admin)
 check("R35 content-report probe vendor cleaned up", s == 200 and _b.get("deleted") is True, _b)
 for _uid, _lbl in ((_r35_rp_uid, "reporter"), (_r35_rv_uid, "advertiser"), (_r35_rv2_uid, "advertiser2"), (_r35_cv_uid, "vendor")):
-    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+    s, _b = delete_user_previewed(_uid, admin)
     check(f"R35 reports probe user ({_lbl}) cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # ================= FIX ROUND 35 — live GPS verify + D1/D2/D3/D4/D5 =================
@@ -11187,14 +11222,14 @@ if _r64_rep_id:
 # --- (b) protected identities -> 403 ---
 s, _r64_admin_id = call("POST", "/auth/login", body={"phone": "01000000000", "password": OWNER_PW})
 _r64_admin_id = _r64_admin_id.get("id")
-s, _r64_self = call("DELETE", f"/admin/users/{_r64_admin_id}", admin)
+s, _r64_self = call("DELETE", f"/admin/users/{_r64_admin_id}", admin, {"confirmText": "احذف", "previewHash": "0" * 64})
 check("R64 (b) owner cannot delete himself -> 403", s == 403, _r64_self)
 s, _r64_users = call("GET", "/admin/users", admin)
 _r64_ulist = (_r64_users.get("users") if isinstance(_r64_users, dict) else _r64_users) or []
 _r64_courier_row = next((u for u in _r64_ulist if u.get("phone") == "01000000004"), None)
 check("R64 (b) courier 01000000004 listed", _r64_courier_row is not None)
 if _r64_courier_row:
-    s, _r64_cdel = call("DELETE", f"/admin/users/{_r64_courier_row['id']}", admin)
+    s, _r64_cdel = call("DELETE", f"/admin/users/{_r64_courier_row['id']}", admin, {"confirmText": "احذف", "previewHash": "0" * 64})
     check("R64 (b) owner cannot delete courier 01000000004 -> 403", s == 403, _r64_cdel)
 # R64-followup W1: 01000000007 never existed as a live account — a
 # fresh account on that phone is ORDINARY and the owner CAN delete it.
@@ -11210,7 +11245,7 @@ else:
     _r64_seven_id = _r64_seven_row["id"] if _r64_seven_row else None
 check("R64 (b) 01000000007 account found for the delete check", _r64_seven_id is not None)
 if _r64_seven_id:
-    s, _r64_seven_del = call("DELETE", f"/admin/users/{_r64_seven_id}", admin)
+    s, _r64_seven_del = delete_user_previewed(_r64_seven_id, admin)
     check("R64 (b) owner CAN delete a 01000000007 account -> 200 (not protected)", s == 200 and _r64_seven_del.get("deleted") is True, _r64_seven_del)
 
 # --- (b2) R64-followup W1: protected courier via the delivery-team path; vendor owned by a named protected identity ---
@@ -11370,6 +11405,20 @@ def _r64_preview(mode):
 def _r64_reset(body):
     # S4: the demo/factory reset wipes + reseeds the whole DB; on the
     # slow throwaway disk that takes well over the 10 s default.
+    # Legacy destructive-confirm contract: inject confirmText +
+    # previewHash (fresh preview for a valid mode) so every probe
+    # reaches the validation it targets — wrong password still 401s,
+    # missing password/requestId still 400. A bogus mode cannot
+    # preview; the correct phrase + dummy hash let mode validation
+    # refuse it. Replay (same requestId) requires the phrase but not
+    # a matching hash, so the fresh hash injected here is fine.
+    body = dict(body)
+    body.setdefault("confirmText", "احذف")
+    if "previewHash" not in body:
+        if body.get("mode") in ("demo", "factory"):
+            body["previewHash"] = _r64_preview(body["mode"])["previewHash"]
+        else:
+            body["previewHash"] = "0" * 64
     return call("POST", "/admin/reset", admin, body, timeout=120)
 _r64_req_n = [0]
 def _r64_reqid(tag):

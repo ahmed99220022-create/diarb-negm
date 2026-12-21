@@ -175,8 +175,18 @@ function makeHarness(
 }
 
 const ADMIN = { id: 'u-admin', role: 'admin', sid: 's-admin' } as never;
-const REQ = (mode: 'demo' | 'factory', requestId: string) =>
-  ({ mode, password: 'correct-password', requestId }) as never;
+// Bound preview: fetch a fresh previewHash for the mode, then build
+// the execute body with the typed phrase (replay re-proves phrase).
+const REQ = async (h: Harness, mode: 'demo' | 'factory', requestId: string) => {
+  const pv = await h.svc.preview(ADMIN, mode);
+  return {
+    mode,
+    password: 'correct-password',
+    requestId,
+    confirmText: 'احذف',
+    previewHash: pv.previewHash,
+  } as never;
+};
 
 describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
   it('bucket failure no longer aborts the wipe: DB commits, storage failure is recorded, nothing dangles (WGF2 GAP-3)', async () => {
@@ -189,7 +199,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
     jest.spyOn(h.svc, 'demoSeed').mockResolvedValue({ seeded: true } as never);
     const out = (await h.svc.reset(
       ADMIN,
-      REQ('demo', 'req-bucket-1'),
+      await REQ(h, 'demo', 'req-bucket-1'),
     )) as unknown as Record<string, unknown>;
     expect(h.txCalls).toBe(1);
     expect(out.reset).toBe(true);
@@ -222,7 +232,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
     jest.spyOn(h.svc, 'demoSeed').mockResolvedValue({ seeded: true } as never);
     const out = (await h.svc.reset(
       ADMIN,
-      REQ('demo', 'req-audit-1'),
+      await REQ(h, 'demo', 'req-audit-1'),
     )) as unknown as Record<string, unknown>;
     expect(out.reset).toBe(true);
     const actions = h.auditRows.map((r) => r.action);
@@ -245,7 +255,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
       .mockResolvedValue({ seeded: true } as never);
     let caught: unknown;
     try {
-      await h.svc.reset(ADMIN, REQ('demo', 'req-db-1'));
+      await h.svc.reset(ADMIN, await REQ(h, 'demo', 'req-db-1'));
     } catch (e) {
       caught = e;
     }
@@ -279,7 +289,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
       .mockImplementation(() => undefined);
     let out: Record<string, unknown>;
     try {
-      out = await h.svc.reset(ADMIN, REQ('demo', 'req-seed-1'));
+      out = await h.svc.reset(ADMIN, await REQ(h, 'demo', 'req-seed-1'));
     } finally {
       expect(logSpy.mock.calls.flat().join(' ')).toContain('seed boom');
       logSpy.mockRestore();
@@ -311,11 +321,11 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
       .mockResolvedValue({ seeded: true, vendors: 1 } as never);
     const first = (await h.svc.reset(
       ADMIN,
-      REQ('demo', 'req-dup-1'),
+      await REQ(h, 'demo', 'req-dup-1'),
     )) as unknown as Record<string, unknown>;
     const second = (await h.svc.reset(
       ADMIN,
-      REQ('demo', 'req-dup-1'),
+      await REQ(h, 'demo', 'req-dup-1'),
     )) as unknown as Record<string, unknown>;
     expect(h.txCalls).toBe(1);
     expect(second.idempotentReplay).toBe(true);
@@ -328,7 +338,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
       return Promise.reject(new UnauthorizedException('Invalid password'));
     }) as never;
     await expect(
-      h.svc.reset(ADMIN, REQ('factory', 'req-pw-1')),
+      h.svc.reset(ADMIN, await REQ(h, 'factory', 'req-pw-1')),
     ).rejects.toThrow('Invalid password');
     expect(h.txCalls).toBe(0);
     expect(h.uploads.removeObjects).not.toHaveBeenCalled();
@@ -347,7 +357,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
       return Promise.reject(new UnauthorizedException('Invalid password'));
     }) as never;
     await expect(
-      h.svc.reset(ADMIN, REQ('factory', 'req-retry-1')),
+      h.svc.reset(ADMIN, await REQ(h, 'factory', 'req-retry-1')),
     ).rejects.toThrow('Invalid password');
     expect(h.txCalls).toBe(0);
     // الواجهة تُبقي مفتاح النافذة المفتوحة بعد الرفض — إعادة
@@ -358,7 +368,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
     ) as never;
     const out = (await h.svc.reset(
       ADMIN,
-      REQ('factory', 'req-retry-1'),
+      await REQ(h, 'factory', 'req-retry-1'),
     )) as unknown as Record<string, unknown>;
     expect(out.reset).toBe(true);
     expect(out.idempotentReplay).toBeUndefined();

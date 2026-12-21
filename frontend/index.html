@@ -2049,7 +2049,7 @@ function apiPut(path, body, opts){ return dnBumpGetGen(api(path, 'PUT', body || 
    returns 409 DELETE_IN_PROGRESS for any concurrent attempt instead
    of running a duplicate cascade. Callers may still pass an explicit
    opts object to override the default. */
-function apiDelete(path, opts){ return dnBumpGetGen(api(path, 'DELETE', undefined, opts || { timeoutMs: 120000, retries: 0 })); }
+function apiDelete(path, opts){ var o = opts || { timeoutMs: 120000, retries: 0 }; return dnBumpGetGen(api(path, 'DELETE', o.body, o)); }
 /* R4-D443: dedupe in-flight لطلبات GET المكررة صراحة عند الإقلاع فقط
    (/delivery-fees و/resources و/news وطلبات الانضمام) — المفتاح هو
    الرابط الكامل، فلا تندمج أشكال مختلفة أبدًا (/vendors مقابل
@@ -45852,12 +45852,15 @@ function w6ConfirmDo(title, textHtml, btnLabel, spec){
   __w6confirmRegistry[token] = entry;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + esc(title) + '</h3>'
     + '<div class="notice notice-red">' + icon('x') + '<span>' + textHtml + '</span></div>'
+    + (entry.phrase ? '<div class="field"><label for="w6-confirm-phrase">اكتب «احذف» للتأكيد</label><input id="w6-confirm-phrase" autocomplete="off" placeholder="احذف" oninput="w6ConfirmPhraseCheck(this)" /></div>' : '')
     + '<div class="form-actions"><button class="btn btn-danger" data-del-token="' + token + '"'
     + (entry.kind ? ' data-del-kind="' + esc(entry.kind) + '"' : '')
     + (entry.id ? ' data-del-id="' + esc(entry.id) + '"' : '')
     + (entry.name ? ' data-del-name="' + esc(entry.name) + '"' : '')
+    + (entry.phrase ? ' disabled' : '')
     + ' onclick="w6ConfirmRun(this)">' + esc(btnLabel) + '</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
+function w6ConfirmPhraseCheck(inp){ var b = document.querySelector('#modalZone [data-del-token]'); if(b) b.disabled = !(inp && String(inp.value || '').trim() === 'احذف'); }
 function w6ConfirmRun(btn){
   if(!btn) return;
   var token = btn.getAttribute('data-del-token');
@@ -46521,7 +46524,7 @@ function w45DoServerReset(){
   var go = document.getElementById('w45-reset-go');
   if(go) go.disabled = true;
   w45ResetState.inFlight = true;
-  var body = {mode: w45ResetState.mode, password: password, keepIds: keepIds, requestId: w45ResetState.requestId || w45NewRequestId()};
+  var body = {mode: w45ResetState.mode, password: password, keepIds: keepIds, requestId: w45ResetState.requestId || w45NewRequestId(), confirmText: String(inp.value || '').trim(), previewHash: (w45ResetState.preview && w45ResetState.preview.previewHash) || ''};
   apiPost('/admin/reset', body, {timeoutMs: 300000, retries: 0}).then(function(res){
     w45ResetState.inFlight = false;
     password = '';
@@ -47968,8 +47971,9 @@ function w7AskDeleteUser(userId){
   if(!meId && u && u.role === 'admin'){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
   if(u && u.role === 'admin'){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
   if(meId && String(userId) === String(meId)){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
-  w6ConfirmDo('مسح الحساب نهائي', 'هيتمسح حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائي من المنصة بكل بياناته. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
-    apiDelete('/admin/users/' + userId).then(function(){
+  apiGet('/admin/users/' + userId + '/delete-preview').then(function(preview){
+  w6ConfirmDo('مسح الحساب نهائي', 'هيتمسح حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائي من المنصة بكل بياناته. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {phrase: true, run: function(){
+    apiDelete('/admin/users/' + userId, {body: {confirmText: 'احذف', previewHash: (preview && preview.previewHash) || ''}}).then(function(){
       if(typeof W4 !== 'undefined' && W4 && W4.users) delete W4.users[userId];
       toast('اتمسح الحساب نهائي.');
       w7AfterDeleteRefresh().then(function(){ render(); });
@@ -47977,7 +47981,8 @@ function w7AskDeleteUser(userId){
       if(e && e.status === 403){ toast('ماينفعش مسح حساب مالك المنصة', true); return; }
       if(typeof w4Err === 'function') w4Err(e);
     });
-  });
+  }});
+  }).catch(function(){ toast('ماقدرناش نجيب معاينة المسح — اتأكد من الاتصال وحاول مرة أخرى.', true); });
 }
 try{ window.w7AskDeleteOrder = w7AskDeleteOrder; window.w7AskDeleteBooking = w7AskDeleteBooking; window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
 function w7ServerIdFor(kind, id){
@@ -49570,8 +49575,8 @@ w7AskDeleteUser = function(userId){
      وحجوزاته وتذاكره وإعلاناته وأنشطته). يُفتح الحوار بعد وصول الرد؛
      وإن فشل الجلب يُفتح بالنص الحالي بلا أعداد — لا أعداد مخترعة ولا
      نقطة معاينة جديدة. */
-  var w64OpenUserDeleteConfirm = function(w17CountsLine){
-    w6ConfirmDo('مسح الحساب نهائي', w17DelTextBase + (w17CountsLine ? '<br />' + w17CountsLine : ''), 'امسح نهائي', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', run: function(){
+  var w64OpenUserDeleteConfirm = function(w17CountsLine, preview){
+    w6ConfirmDo('مسح الحساب نهائي', w17DelTextBase + (w17CountsLine ? '<br />' + w17CountsLine : ''), 'امسح نهائي', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', phrase: true, run: function(){
     /* إزالة فورية من الدليل وسجل الموظفين + عرض الآن — طلب الخادم في
        الخلفية، وإن فشل يُعاد الحساب مع رسالة خطأ */
     var snapUser = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : undefined;
@@ -49601,7 +49606,7 @@ w7AskDeleteUser = function(userId){
     /* علم كتم «User not found» يُضبط حول استدعاء المسح هذا بس ويُمسح
        عند انتهائه نجاحًا أو فشلًا — لا يكتم الخطأ في أي سياق آخر */
     window.__w10suppressUserNotFound = true;
-    apiDelete('/admin/users/' + userId, { timeoutMs: 120000, retries: 0 }).then(function(res){
+    apiDelete('/admin/users/' + userId, { timeoutMs: 120000, retries: 0, body: {confirmText: 'احذف', previewHash: (preview && preview.previewHash) || ''} }).then(function(res){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
       /* R22 (W2): start the confirm-poller so the queue drains even if
@@ -49701,9 +49706,12 @@ w7AskDeleteUser = function(userId){
   /* R64 (F2): اجلب تفاصيل المستخدم الأول وبعدين افتح الحوار — الأعداد من
      نشاطه على الخادم (w64UserCountsLine)، والفشل يفتح الحوار بلا أعداد. */
   if(typeof apiGet === 'function' && typeof getToken === 'function' && getToken()){
-    apiGet('/admin/users/' + userId + '/details').then(function(d){ w64OpenUserDeleteConfirm(w64UserCountsLine(d)); }).catch(function(){ w64OpenUserDeleteConfirm(''); });
+    /* معاينة مربوطة أولًا: بلا previewHash لا يُفتح حوار المسح أصلًا. */
+    apiGet('/admin/users/' + userId + '/delete-preview').then(function(preview){
+      apiGet('/admin/users/' + userId + '/details').then(function(d){ w64OpenUserDeleteConfirm(w64UserCountsLine(d), preview); }).catch(function(){ w64OpenUserDeleteConfirm('', preview); });
+    }).catch(function(){ toast('ماقدرناش نجيب معاينة المسح — اتأكد من الاتصال وحاول مرة أخرى.', true); });
   } else {
-    w64OpenUserDeleteConfirm('');
+    toast('ماقدرناش نجيب معاينة المسح — اتأكد من الاتصال وحاول مرة أخرى.', true);
   }
 };
 try{ window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
@@ -60670,6 +60678,7 @@ var DICT = {
 'تأكيد نهائي — إعادة تعيين بيانات المنصة':'Final confirmation — reset platform data',
 'كلمة سر حساب المالك':'Owner account password',
 'اكتب «احذف» للتأكيد':'Type «Delete» to confirm',
+'ماقدرناش نجيب معاينة المسح — اتأكد من الاتصال وحاول مرة أخرى.':'Could not load the delete preview — check the connection and try again.',
 'نعم، احذف كل البيانات القديمة':'Yes, delete all old data',
 'تمت إعادة تعيين بيانات المنصة':'Platform data reset',
 'تم — تحديث الصفحة':'Done — refresh the page',

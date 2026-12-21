@@ -37,6 +37,36 @@ async function req(
   return { status: res.status, body };
 }
 
+// Legacy destructive-confirm contract: DELETE /admin/users/:id and
+// POST /admin/reset require {confirmText: 'احذف', previewHash} where
+// previewHash comes from the matching preview GET with the same token
+// (wrong phrase -> 400, stale/wrong hash -> 409 PREVIEW_STALE).
+// Check order: owner-only -> step-up -> phrase ->
+// uuid/existence/protection -> hash. So non-owner probes stay
+// phrase-less (403 fires first), while owner self/protected/unknown
+// probes send the correct phrase with a dummy hash (existence/
+// protection refuse before the hash is compared, and a real preview
+// may itself refuse those targets).
+const CONFIRM_PHRASE_ONLY = {
+  confirmText: 'احذف',
+  previewHash: '0'.repeat(64),
+};
+type ReqFn = (
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) => Promise<{ status: number; body: ApiRow }>;
+async function deleteUserPreviewed(call: ReqFn, id: string, token: string) {
+  const pv = await call('GET', `/admin/users/${id}/delete-preview`, token);
+  expect(pv.status).toBe(200);
+  expect(pv.body.previewHash).toBeTruthy();
+  return call('DELETE', `/admin/users/${id}`, token, {
+    confirmText: 'احذف',
+    previewHash: pv.body.previewHash,
+  });
+}
+
 // R35 (D-40) — the seed fallback is gone: OWNER_PASSWORD must be set
 // (same value the backend was started with); fail fast instead of
 // guessing a published password.
@@ -272,7 +302,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
       vendorId,
       productId,
     );
-    const del = await req('DELETE', `/admin/users/${user.id}`, admin);
+    const del = await deleteUserPreviewed(req, user.id, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
     const { status, body } = await req('GET', '/bookings', admin);
@@ -300,7 +330,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     const gone = await req('GET', `/bookings/${bookingId}`, admin);
     expect(gone.status).toBe(404);
     // Tidy up the probe account (the booking is already gone).
-    const delUser = await req('DELETE', `/admin/users/${user.id}`, admin);
+    const delUser = await deleteUserPreviewed(req, user.id, admin);
     expect(delUser.status).toBe(200);
   });
 });
@@ -1368,11 +1398,7 @@ describe('Round 14 — doctors: follow-up defaults, availability settings, booki
     });
     expect(status).toBe(400);
     expect(body.reason).toBe('patient_name_four_parts_required');
-    const delUser = await req(
-      'DELETE',
-      `/admin/users/${user.id}`,
-      await ownerToken(),
-    );
+    const delUser = await deleteUserPreviewed(req, user.id, await ownerToken());
     expect(delUser.status).toBe(200);
   });
 
@@ -1388,11 +1414,7 @@ describe('Round 14 — doctors: follow-up defaults, availability settings, booki
       visitReason: 'bogus',
     });
     expect(status).toBe(400);
-    const delUser = await req(
-      'DELETE',
-      `/admin/users/${user.id}`,
-      await ownerToken(),
-    );
+    const delUser = await deleteUserPreviewed(req, user.id, await ownerToken());
     expect(delUser.status).toBe(200);
   });
 
@@ -1615,7 +1637,12 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     const admin = await ownerToken();
     const me = await req('GET', '/auth/me', admin);
     expect(me.status).toBe(200);
-    const { status } = await req('DELETE', `/admin/users/${me.body.id}`, admin);
+    const { status } = await req(
+      'DELETE',
+      `/admin/users/${me.body.id}`,
+      admin,
+      CONFIRM_PHRASE_ONLY,
+    );
     expect(status).toBe(403);
   });
 
@@ -3283,7 +3310,14 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       })
     ).body.id;
     expect(
-      (await reqB('DELETE', `/admin/users/${adminId}`, admin)).status,
+      (
+        await reqB(
+          'DELETE',
+          `/admin/users/${adminId}`,
+          admin,
+          CONFIRM_PHRASE_ONLY,
+        )
+      ).status,
     ).toBe(403);
     // Seed courier 01000000004: find his user id via the admin users list.
     const users = await reqB('GET', '/admin/users', admin);
@@ -3294,7 +3328,14 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     );
     expect(courier).toBeTruthy();
     expect(
-      (await reqB('DELETE', `/admin/users/${courier.id}`, admin)).status,
+      (
+        await reqB(
+          'DELETE',
+          `/admin/users/${courier.id}`,
+          admin,
+          CONFIRM_PHRASE_ONLY,
+        )
+      ).status,
     ).toBe(403);
     // R64-followup W1: 01000000007 never existed as a live account —
     // a fresh account on that phone is an ORDINARY account and the
@@ -3321,7 +3362,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       expect(found).toBeTruthy();
       sevenId = found.id;
     }
-    const delSeven = await reqB('DELETE', `/admin/users/${sevenId}`, admin);
+    const delSeven = await deleteUserPreviewed(reqB, sevenId, admin);
     expect(delSeven.status).toBe(200);
     expect(delSeven.body.deleted).toBe(true);
   });
@@ -3712,9 +3753,16 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const admin = await ownerTokenB();
     const victim = await freshCustomerB();
     expect(
-      (await reqB('DELETE', '/admin/users/not-a-uuid', admin)).status,
+      (
+        await reqB(
+          'DELETE',
+          '/admin/users/not-a-uuid',
+          admin,
+          CONFIRM_PHRASE_ONLY,
+        )
+      ).status,
     ).toBe(404);
-    const del = await reqB('DELETE', `/admin/users/${victim.id}`, admin);
+    const del = await deleteUserPreviewed(reqB, victim.id, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
     expect(
@@ -3835,7 +3883,28 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     return r.body;
   }
   async function reset(admin: string, body: Record<string, unknown>) {
-    return reqB('POST', '/admin/reset', admin, body);
+    // Legacy destructive-confirm contract: inject confirmText +
+    // previewHash (fresh preview for a valid mode) so every probe
+    // reaches the validation it targets — wrong password still 401s,
+    // missing password/requestId still 400. A bogus mode or a
+    // non-owner token cannot preview; the correct phrase + dummy
+    // hash let mode/owner validation refuse it (owner check fires
+    // before the phrase anyway). Replay (same requestId) requires
+    // the phrase but not a matching hash, so the fresh hash
+    // injected here is fine.
+    const full: Record<string, unknown> = {
+      confirmText: 'احذف',
+      ...body,
+    };
+    if (full.previewHash === undefined) {
+      const pv =
+        full.mode === 'demo' || full.mode === 'factory'
+          ? await reqB('GET', `/admin/reset-preview?mode=${full.mode}`, admin)
+          : null;
+      full.previewHash =
+        pv && pv.status === 200 ? pv.body.previewHash : '0'.repeat(64);
+    }
+    return reqB('POST', '/admin/reset', admin, full);
   }
   let resetSeq = 0;
   const reqId = (tag: string) => `r64-${tag}-${Date.now()}-${resetSeq++}`;
@@ -4198,6 +4267,20 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     const body = (await res.json().catch(() => ({}))) as ApiRow;
     return { status: res.status, body };
   }
+  async function resetPreviewed(admin: string, body: Record<string, unknown>) {
+    const pv = await freq(
+      'GET',
+      `/admin/reset-preview?mode=${String(body.mode)}`,
+      admin,
+    );
+    expect(pv.status).toBe(200);
+    expect(pv.body.previewHash).toBeTruthy();
+    return freq('POST', '/admin/reset', admin, {
+      ...body,
+      confirmText: 'احذف',
+      previewHash: pv.body.previewHash,
+    });
+  }
   async function failOwnerToken(): Promise<string> {
     const pw = process.env.OWNER_PASSWORD;
     if (!pw) throw new Error('OWNER_PASSWORD env var is required');
@@ -4284,7 +4367,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     // row as a durable pending-deletes log — no dangling row survives.
     const f1 = await makeBucketFixture('fail');
     fakeStorageFail = true;
-    const failed = await freq('POST', '/admin/reset', admin, {
+    const failed = await resetPreviewed(admin, {
       mode: 'demo',
       password: pw,
       requestId: `r64-bucket-fail-${Date.now()}`,
@@ -4321,7 +4404,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     // OK mode: a fresh fixture's object is deleted after the commit.
     fakeStorageFail = false;
     const f2 = await makeBucketFixture('ok');
-    const ok = await freq('POST', '/admin/reset', admin, {
+    const ok = await resetPreviewed(admin, {
       mode: 'demo',
       password: pw,
       requestId: `r64-bucket-ok-${Date.now()}`,
