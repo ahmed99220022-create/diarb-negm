@@ -171,9 +171,15 @@ describe('owner-control — تبويبات المالك لحامل الكود، 
 });
 
 describe('owner-control — أفعال المال والرسوم والشركات بالأكواد', () => {
-  it('لا نداء guardOwnerOnly باقيًا (التعريف بس) وأفعال الاشتراك بـsubscriptions.manage', () => {
+  it('لا نداء guardOwnerOnly باقيًا إلا مسح النشاط المدمر وأفعال الاشتراك بـsubscriptions.manage', () => {
     const calls = [...html.matchAll(/guardOwnerOnly\(/g)].length;
-    expect(calls).toBe(1); // function guardOwnerOnly definition
+    // definition + w6AskDeleteVendor and its G3 override: DELETE
+    // /vendors/:id became true owner-only destructive (2026-12-21),
+    // so its UI entry is owner-guarded; nothing else may call it.
+    expect(calls).toBe(3);
+    expect(
+      [...html.matchAll(/guardOwnerOnly\('([^']+)'\)/g)].map((m) => m[1]),
+    ).toEqual(['مسح الأنشطة', 'مسح الأنشطة']);
     for (const fn of [
       'w4CreatePlan',
       'w4SubCashPaid',

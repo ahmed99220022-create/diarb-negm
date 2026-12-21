@@ -143,7 +143,12 @@ function financeSvc(over: Record<string, unknown>) {
     settlements: empty,
     employees: empty,
     audit: qbRepo([]),
-    ds: { query: jest.fn(() => Promise.resolve([])) },
+    ds: {
+      query: jest.fn(() => Promise.resolve([])),
+      // receivables reads VendorTermsHistory via ds.getRepository
+      // (terms-history allocation, 2026-12-21); empty history here.
+      getRepository: () => ({ find: () => Promise.resolve([]) }),
+    },
     ...over,
   });
   return svc;
