@@ -25,6 +25,12 @@
 # them (microphone=() silently broke voice on the mirror).
 # NOTE: GitHub Pages (the primary) serves none of this — platform
 # limitation, tracked in the audit report.
+# Security8 (2026-12-22): upgrade-insecure-requests added HERE only
+# (mirror is https-only; the source meta keeps loopback http for the
+# local gate, so it must not upgrade there). The residual CSP bound
+# above is an OPEN exception needing explicit Hassan/Ahmed approval
+# or the nonce/build + custom-domain decision — see
+# docs/security-csp-exception.md. Not claimed closed.
 /*
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
@@ -33,7 +39,7 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: geolocation=(self), camera=(self), microphone=(self), payment=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://diarb-negm-production.up.railway.app; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://diarb-negm-production.up.railway.app; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; upgrade-insecure-requests
 # Capacity P2-8: index.html is one huge file; never serve stale
 # code — max-age=0 + must-revalidate keeps ETag/304 revalidation.
 /index.html

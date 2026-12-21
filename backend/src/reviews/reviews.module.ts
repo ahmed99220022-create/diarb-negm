@@ -108,16 +108,26 @@ export class CreateReviewDto {
   @IsOptional() @IsString() @MaxLength(1000) comment?: string;
 }
 
-function presentReview(r: Review, customerName: string) {
+/** Security8 P2-2: the PUBLIC shape (guest GET /reviews) carries no
+ *  orderId/courierId — no display need, and the pair links a public
+ *  review to one order + one courier for anyone harvesting the list.
+ *  Only the review author's own create/edit response opts in. */
+export function presentReview(
+  r: Review,
+  customerName: string,
+  opts?: { includeIds?: boolean },
+) {
   return {
     id: r.id,
     vendorId: r.vendorId ?? null,
     stars: r.stars,
     comment: r.comment ?? null,
     customerName,
-    // «اطلب أي حاجة» — تقييم المندوب: المندوب المقيَّم والطلب.
-    courierId: r.courierId ?? null,
-    orderId: r.orderId ?? null,
+    // «اطلب أي حاجة» — تقييم المندوب: المندوب المقيَّم والطلب
+    // (لصاحب التقييم فقط، لا في القائمة العامة).
+    ...(opts?.includeIds
+      ? { courierId: r.courierId ?? null, orderId: r.orderId ?? null }
+      : {}),
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -646,7 +656,7 @@ export class ReviewsService {
     }
     return {
       created,
-      review: presentReview(review, user.fullName),
+      review: presentReview(review, user.fullName, { includeIds: true }),
       courierId: delivery.courierId,
       courierRatingAvg,
       orderId: order.id,
@@ -998,7 +1008,7 @@ export class ReviewsService {
     }
     return {
       created,
-      review: presentReview(review, user.fullName),
+      review: presentReview(review, user.fullName, { includeIds: true }),
       reviewedOrderId: promptOrder ? promptOrder.id : null,
       ...rating,
     };
