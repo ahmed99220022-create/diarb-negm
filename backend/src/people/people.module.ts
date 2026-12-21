@@ -2,6 +2,21 @@
 // approval, vendor subscriptions (plans, cash-paid marking, grace extension,
 // suspension), notifications.
 import {
+  CategoryTiersBodyDto,
+  CommissionCashPaidBodyDto,
+  CourierPermissionsBodyDto,
+  DateBodyDto,
+  DaysBodyDto,
+  DelegateBodyDto,
+  ExtendDeadlineBodyDto,
+  FrozenBodyDto,
+  MarkCashPaidBodyDto,
+  PeriodBodyDto,
+  SweepBodyDto,
+  TzBodyDto,
+  VendorFeesBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -904,6 +919,30 @@ export class PeopleService {
   private async auditActorName(userId: string): Promise<string | null> {
     const u = await this.users.findOne({ where: { id: userId } });
     return u?.fullName ?? null;
+  }
+
+  /** Coverage-API P2-3: audit rows for money/admin writes that had
+   *  none (plan create, subscription/commission receipt submit).
+   *  Amounts/method/receipt number only — never payment values. */
+  private async writeAudit(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    resourceName: string | null,
+    details: Record<string, unknown> = {},
+  ) {
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: await this.auditActorName(actorId),
+        action,
+        resourceType,
+        resourceId,
+        resourceName,
+        details,
+      }),
+    );
   }
 
   /** R35 (D-56/D8) — the backend read of the city.* settings keys: the
@@ -5525,9 +5564,21 @@ export class PeopleService {
     // assertPlanNameFree): the same name at a different price used
     // to be creatable from the owner panel with no check at all.
     await this.assertPlanNameFree(dto.nameAr);
-    return this.plans.save(
+    const savedPlan = await this.plans.save(
       this.plans.create({ ...dto, nameAr: dto.nameAr.trim() }),
     );
+    await this.writeAudit(
+      admin.id,
+      'subscription_plan.created',
+      'subscription_plan',
+      savedPlan.id,
+      savedPlan.nameAr,
+      {
+        priceMonthly: Number(savedPlan.priceMonthly),
+        categoryId: savedPlan.categoryId ?? null,
+      },
+    );
+    return savedPlan;
   }
 
   /** R35 (D-17) — ensure a plan has at least one price-history row
@@ -9800,12 +9851,7 @@ export class PeopleService {
   async changeVendorFees(
     admin: AuthedUser,
     vendorId: string,
-    dto: {
-      amountMonthly?: number;
-      commissionPercent?: number;
-      revenueModel?: string;
-      effectiveDate?: string;
-    },
+    dto: VendorFeesBodyDto,
   ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
@@ -9820,12 +9866,7 @@ export class PeopleService {
   private async changeVendorFeesLocked(
     admin: AuthedUser,
     vendorId: string,
-    dto: {
-      amountMonthly?: number;
-      commissionPercent?: number;
-      revenueModel?: string;
-      effectiveDate?: string;
-    },
+    dto: VendorFeesBodyDto,
     tx: TermsTx,
   ) {
     await this.assertOwnerTx(
@@ -12905,6 +12946,20 @@ export class PeopleService {
       await subRefClaim?.release();
       throw e;
     }
+    await this.writeAudit(
+      user.id,
+      'subscription_receipt.submitted',
+      'subscription_payment_receipt',
+      saved.id,
+      v.nameAr,
+      {
+        vendorId,
+        kind: 'subscription',
+        amount: amountMonthly,
+        method,
+        receiptNumber: receiptNumber || null,
+      },
+    );
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
@@ -13079,6 +13134,20 @@ export class PeopleService {
       await commRefClaim?.release();
       throw e;
     }
+    await this.writeAudit(
+      user.id,
+      'commission_receipt.submitted',
+      'subscription_payment_receipt',
+      saved.id,
+      v.nameAr,
+      {
+        vendorId,
+        kind: 'commission',
+        amount,
+        method,
+        receiptNumber: receiptNumber || null,
+      },
+    );
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
@@ -16001,11 +16070,7 @@ export class VendorDeliveryCompanyController {
     @Param('courierId') courierId: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      permissions?: string[];
-      permissionWindows?: unknown;
-      expiresAt?: string | null;
-    },
+    b: CourierPermissionsBodyDto,
   ) {
     return this.svc.setCompanyCourierPermissions(
       vendorId,
@@ -16145,7 +16210,7 @@ export class SubscriptionsController {
   @Patch('tiers')
   updateTiers(
     @Body()
-    b: { tiers?: { category: string; size?: string; amount: number }[] },
+    b: CategoryTiersBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.setCategoryTiers(b?.tiers ?? [], u);
@@ -16157,7 +16222,7 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard)
   @RequirePermissions('subscriptions.manage')
   @Post('admin/run-daily-job')
-  runDailyJob(@Body() b?: { date?: string }) {
+  runDailyJob(@Body() b?: DateBodyDto) {
     // P2-2: تاريخ مستقبلي على زر يدوي كان يعلّق تجارًا وينهي
     // تجارب/رسومًا قبل أوانها — السقف النهاردة (القاهرة).
     if (b?.date && !isRealDateStr(b.date)) {
@@ -16209,7 +16274,7 @@ export class SubscriptionsController {
   grantTrial(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() dto: { days?: number },
+    @Body() dto: DaysBodyDto,
   ) {
     return this.svc.grantVendorTrial(u, id, dto ?? {});
   }
@@ -16220,12 +16285,7 @@ export class SubscriptionsController {
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    dto: {
-      amountMonthly?: number;
-      commissionPercent?: number;
-      revenueModel?: string;
-      effectiveDate?: string;
-    },
+    dto: VendorFeesBodyDto,
   ) {
     return this.svc.changeVendorFees(u, id, dto ?? {});
   }
@@ -16238,7 +16298,7 @@ export class SubscriptionsController {
   @Post('admin/run-commission-settlement')
   runCommissionSettlement(
     @CurrentUser() u: AuthedUser,
-    @Body() b: { period?: string },
+    @Body() b: PeriodBodyDto,
   ) {
     // P2-2: لا تسوية لفترة مستقبلية من الزر اليدوي.
     if (b?.period && b.period > dayStr(new Date())!.slice(0, 7)) {
@@ -16255,7 +16315,7 @@ export class SubscriptionsController {
   @Post('admin/run-commission-reminders')
   runCommissionReminders(
     @CurrentUser() u: AuthedUser,
-    @Body() b: { date?: string },
+    @Body() b: DateBodyDto,
   ) {
     // P2-2: سويب بتاريخ مستقبلي يصعّد كشوفًا قبل مهلتها.
     if (b?.date && !isRealDateStr(b.date)) {
@@ -16293,7 +16353,7 @@ export class SubscriptionsController {
   @Patch('admin/commission-escalation-delegate')
   setCommissionDelegate(
     @CurrentUser() u: AuthedUser,
-    @Body() b: { userId?: string | null },
+    @Body() b: DelegateBodyDto,
   ) {
     return this.svc.setCommissionEscalationDelegate(u, b ?? {});
   }
@@ -16306,7 +16366,7 @@ export class SubscriptionsController {
   commissionExtend(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { days?: unknown; until?: unknown; statementId?: string },
+    @Body() b: ExtendDeadlineBodyDto,
   ) {
     return this.svc.extendCommissionDeadline(u, id, b ?? {});
   }
@@ -16318,7 +16378,7 @@ export class SubscriptionsController {
   vendorFreeze(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { frozen?: unknown; reason?: unknown },
+    @Body() b: FrozenBodyDto,
   ) {
     return this.svc.setVendorActivityFrozen(u, id, b ?? {});
   }
@@ -16463,13 +16523,7 @@ export class SubscriptionsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      months?: number;
-      periods?: string[];
-      amount?: number;
-      method?: string;
-      idempotencyKey?: string;
-    },
+    b: MarkCashPaidBodyDto,
   ) {
     return this.svc.markCashPaid(id, u, {
       months: b?.months !== undefined ? Number(b.months) : undefined,
@@ -16597,7 +16651,7 @@ export class SubscriptionsController {
   @Post('admin/due-sweep')
   dueSweep(
     @CurrentUser() u: AuthedUser,
-    @Body() b: { vendorId?: string; force?: boolean },
+    @Body() b: SweepBodyDto,
   ) {
     return this.svc.runDueSubscriptionSweep({
       vendorId: b?.vendorId,
@@ -16656,7 +16710,7 @@ export class SubscriptionsController {
   reactivate(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body?: { tz?: string },
+    @Body() body?: TzBodyDto,
   ) {
     return this.svc.reactivateVendor(id, u, body?.tz ?? null);
   }
@@ -16668,7 +16722,7 @@ export class SubscriptionsController {
   commissionCashPaid(
     @Param('vendorId') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { amount?: number; method?: string; idempotencyKey?: string },
+    @Body() b: CommissionCashPaidBodyDto,
   ) {
     return this.svc.markCommissionCashPaid(
       id,

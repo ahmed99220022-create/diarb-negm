@@ -46,7 +46,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { PermissionsGuard } from '../rbac';
-import { effectivePermissions } from '../rbac';
+import { effectivePermissions, platformVetoBlocksAll } from '../rbac';
 import {
   HOSTING_CREDIT_LIMIT_USD,
   HOSTING_PROVIDERS,
@@ -126,8 +126,16 @@ export class HostingService {
       eff.permissions.includes('*') &&
       (eff.authorityLevel === 'admin' ||
         eff.authorityLevel === 'platform-owner')
-    )
-      return true;
+    ) {
+      // Coverage-API P1-1: hosting routes carry no
+      // RequirePermissions metadata, so the guard's kill-switch
+      // never runs here — a second admin must still be vetoed when
+      // the owner disabled this hosting code. Owner identity only
+      // is exempt. (canView ORs view/pay, so disabling one code
+      // leaves the other open, matching delegated holders.)
+      if (eff.authorityLevel === 'platform-owner') return true;
+      return !(await platformVetoBlocksAll(this.ds, user.id, [perm]));
+    }
     return eff.permissions.includes(perm);
   }
   /** المتابعة: hosting.view أو hosting.pay (الثانية تضم الأولى). */

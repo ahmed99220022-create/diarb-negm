@@ -59,6 +59,7 @@ import {
   assertOwnerOrGrantedForVendor,
   effectivePermissions,
 } from '../rbac';
+import { parsePagination } from '../pagination';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 import { fillContentI18nOnRead } from '../content-i18n';
@@ -298,30 +299,49 @@ export class CouponsService {
    *  path, and vendor-scoped coupons are private to that activity —
    *  listing them here handed every visitor the merchant's code. */
   // الكوبونات العامة المفعّلة بس — كوبون نشاط معين خاص بيه ومبيظهرش للعامة، والقراءة دي مبتكتبش حاجة.
-  async listActive() {
-    const rows = await this.coupons.find({
-      where: { active: true },
-      order: { createdAt: 'ASC' },
-    });
-    return rows
-      .filter((c) => !c.vendorId && !this.isExpired(c))
-      .map(presentCoupon);
+  async listActive(page?: {
+    limit?: unknown;
+    offset?: unknown;
+    page?: unknown;
+  }) {
+    // Coverage-API P2-4: platform/active/unexpired in SQL + bounded
+    // page (default/max 500) — vendor/expired rows can no longer
+    // crowd the public list out of its own cap.
+    const pg = parsePagination(page, 500, 500);
+    const rows = await this.coupons
+      .createQueryBuilder('c')
+      .where('c.active = true')
+      .andWhere('c."vendorId" IS NULL')
+      .andWhere('(c."expiresAt" IS NULL OR c."expiresAt" > :now)', {
+        now: new Date(),
+      })
+      .orderBy('c.createdAt', 'ASC')
+      .take(pg.take)
+      .skip(pg.skip)
+      .getMany();
+    return rows.map(presentCoupon);
   }
 
   /** Owner admin list: everything, including inactive/expired. */
   // كل الكوبونات (للمالك في لوحة الإدارة)، مفعّلة وموقوفة.
-  async listAll(user?: AuthedUser) {
-    const rows = await this.coupons.find({ order: { createdAt: 'DESC' } });
-    // Phase1A.2: scoped coupons.manage holder lists ONLY his
-    // vendor's coupons (platform coupons are not his activity).
+  async listAll(
+    user?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    // Coverage-API P2-4: bounded page (default/max 500); the scoped
+    // holder's vendor filter is a DB condition, not a post-filter.
+    const pg = parsePagination(page, 500, 500);
+    let scopeVendorId: string | null = null;
     if (user) {
       const eff = await effectivePermissions(this.ds, user);
-      if (eff.scopeVendorId) {
-        return rows
-          .filter((r) => r.vendorId === eff.scopeVendorId)
-          .map(presentCoupon);
-      }
+      scopeVendorId = eff.scopeVendorId ?? null;
     }
+    const rows = await this.coupons.find({
+      ...(scopeVendorId ? { where: { vendorId: scopeVendorId } } : {}),
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
     return rows.map(presentCoupon);
   }
   /** Own-activity delegation (coupons.manage): the platform owner and
@@ -815,8 +835,12 @@ export class CouponsService {
 export class CouponsController {
   constructor(private svc: CouponsService) {}
 
-  @Get() list() {
-    return this.svc.listActive();
+  @Get() list(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listActive({ limit, offset, page });
   }
 
   /** Cart preview (any signed-in user): ?code=DIARB10&subtotal=240
@@ -840,8 +864,13 @@ export class CouponsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('coupons.manage')
   @Get('admin')
-  listAdmin(@CurrentUser() u: AuthedUser) {
-    return this.svc.listAll(u);
+  listAdmin(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listAll(u, { limit, offset, page });
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)

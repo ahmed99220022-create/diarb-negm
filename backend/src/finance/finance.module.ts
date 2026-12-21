@@ -108,7 +108,10 @@ import {
   PermissionsGuard,
   RequirePermissions,
   teamRowGrantsWithToggles,
+  assertNoPlatformVeto,
+  platformAuthorityLevel,
 } from '../rbac';
+import { parsePagination } from '../pagination';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import {
   computeCourierStatement,
@@ -765,6 +768,18 @@ export class FinanceService {
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     // المالك: كل شيء.
     if (dbUser.role === 'admin') {
+      // Coverage-API P1-1: finance routes are Jwt-only (no
+      // RequirePermissions), so the guard's kill-switch never ran
+      // and a second admin kept the full platform scope even when
+      // the owner disabled the finance codes. Owner identity is
+      // exempt; a second admin is vetoed when every code that
+      // opens this scope is disabled.
+      await assertNoPlatformVeto(
+        this.ds,
+        user,
+        ['admin.reports', 'budget.view', 'budget.manage'],
+        platformAuthorityLevel(dbUser),
+      );
       return {
         kind: 'all',
         vendorIds: null,
@@ -1619,7 +1634,15 @@ export class FinanceService {
    *  المرتجع). قبل التأكيد لا خصم: الإيصالات المعلقة لا تظهر هنا
    *  إطلاقًا. التاجر يرى أنشطته فقط؛ المالك/الموظف (admin.reports)
    *  يرى الكل أو نشاطًا واحدًا عبر vendorId. العميل/المندوب 403. */
-  async vendorAccount(user: AuthedUser, q: { vendorId?: string }) {
+  async vendorAccount(
+    user: AuthedUser,
+    q: {
+      vendorId?: string;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    },
+  ) {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'customer' || scope.kind === 'courier') {
       throw new ForbiddenException('عرض حساب النشاط للتجار ومالك المنصة بس');
@@ -1636,7 +1659,19 @@ export class FinanceService {
       if (!v) throw new NotFoundException('النشاط غير موجود');
       vendorIds = [q.vendorId];
     } else {
-      vendorIds = (await this.vendors.find()).map((v) => v.id);
+      // Coverage-API P2-4: the no-vendorId platform read pages the
+      // VENDORS (default 100, max 500) instead of loading every
+      // activity plus all its orders/bookings into memory. A named
+      // vendorId (the frontend's path) is unchanged.
+      const pg = parsePagination(q, 100, 500);
+      vendorIds = (
+        await this.vendors.find({
+          order: { createdAt: 'ASC' },
+          take: pg.take,
+          skip: pg.skip,
+          select: { id: true },
+        })
+      ).map((v) => v.id);
     }
     if (!vendorIds.length) return { vendors: [] };
     const refunds = await this.approvedRefundMap(
@@ -1658,9 +1693,20 @@ export class FinanceService {
     // الحجوزات اليتيمة (vendorId null — G1) تُنسب عبر المورد، كما
     // يفعل التقرير، حتى لا تضيع مبيعاتها من الحساب.
     const resolvedVendorByBooking = new Map<string, string>();
-    const orphanBookings = await this.bookings.find({
-      where: { vendorId: IsNull() },
+    // Coverage-API P2-4: only orphans on THIS page's resources —
+    // the old read loaded every vendor-less booking in the system.
+    const pageResources = await this.resources.find({
+      where: vendorIds.map((id) => ({ vendorId: id })),
+      select: { id: true, vendorId: true },
     });
+    const orphanBookings = pageResources.length
+      ? await this.bookings.find({
+          where: pageResources.map((r) => ({
+            vendorId: IsNull(),
+            resourceId: r.id,
+          })),
+        })
+      : [];
     if (orphanBookings.length) {
       const resIds = [
         ...new Set(
@@ -7936,8 +7982,11 @@ export class FinanceController {
   vendorAccount(
     @CurrentUser() u: AuthedUser,
     @Query('vendorId') vendorId?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
-    return this.svc.vendorAccount(u, { vendorId });
+    return this.svc.vendorAccount(u, { vendorId, limit, offset, page });
   }
 
   @UseGuards(JwtAuthGuard)

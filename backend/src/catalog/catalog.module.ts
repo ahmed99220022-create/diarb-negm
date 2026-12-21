@@ -21,6 +21,16 @@
 // (bankAccountName) DOES reach the live customer with the bank name +
 // account number — he writes the first two names when transferring.
 import {
+  AiImageBodyDto,
+  ConfirmTextBodyDto,
+  EmergencyClosureBodyDto,
+  ImportOptionsBodyDto,
+  ProductIdsBodyDto,
+  VendorPrepBodyDto,
+  VendorProfileBodyDto,
+  VendorStatusBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -1496,6 +1506,32 @@ export class CatalogService {
     await assertOwnerOrGranted(this.ds, { id: adminId } as AuthedUser, granted);
   }
 
+  /** Coverage-API P2-3: one audit-row writer for catalog money/admin
+   *  writes that had none (category/vendor/product create+update,
+   *  product import). Names/ids/amounts only — never payment values. */
+  private async writeAudit(
+    actorId: string | null | undefined,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    resourceName: string | null,
+    details: Record<string, unknown> = {},
+  ) {
+    if (!actorId) return;
+    const actor = await this.users.findOne({ where: { id: actorId } });
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId,
+        resourceName,
+        details,
+      }),
+    );
+  }
+
   /** Vendor titles: category slug by UUID (one query for the set),
    *  then the single-row enrich with the slug preloaded so `ownerTitle`
    *  is computed. Every single-vendor read goes through here. */
@@ -1825,16 +1861,42 @@ export class CatalogService {
   // any owner-disabled section) must not leak through the API while
   // the UI hides it. Signed-in reads keep the full list (owner panel
   // toggles disabled sections; FE filters by isActive for display).
-  async listCategories(requester?: AuthedUser) {
-    const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
+  async listCategories(
+    requester?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    // Coverage-API P2-1: disabled/hidden sections were returned to
+    // ANY signed-in account (only guests were filtered) — existence
+    // and names of owner-disabled sections leaked to every customer.
+    // Full list = Platform Owner or an UNSCOPED categories.manage
+    // holder (veto-filtered by effectivePermissions; a second
+    // admin's '*' is still kill-switch vetoed, P1-1). Everyone else
+    // gets active sections only, exactly like a guest.
+    let full = false;
+    if (requester?.id) {
+      const eff = await effectivePermissions(this.ds, requester);
+      if (eff.authorityLevel === 'platform-owner') full = true;
+      else if (!eff.scopeVendorId && eff.permissions.includes('*'))
+        full = !(await platformOptionVeto(this.ds, requester.id, [
+          'categories.manage',
+        ]));
+      else if (!eff.scopeVendorId)
+        full = eff.permissions.includes('categories.manage');
+    }
+    // Coverage-API P2-4: bounded page (default/max 500, array shape
+    // unchanged) instead of the whole table on every boot.
+    const pg = parsePagination(page, 500, 500);
+    const rows = await this.cats.find({
+      ...(full ? {} : { where: { isActive: true } }),
+      order: { sortOrder: 'ASC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
     // R3 EN residue: legacy category rows without nameEn get their
     // translation filled on read (stored row untouched).
-    const filled = rows.map((c) =>
+    return rows.map((c) =>
       fillContentI18nOnRead(c as unknown as Record<string, unknown>),
     );
-    return requester
-      ? filled
-      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -1865,14 +1927,23 @@ export class CatalogService {
     if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
     return (await qb.getCount()) > 0;
   }
-  async createCategory(dto: CategoryDto) {
+  async createCategory(dto: CategoryDto, actorId?: string | null) {
     const nameAr = (dto.nameAr ?? '').trim();
     if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
     if (await this.categoryNameTaken(nameAr))
       throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
     if (await this.categorySlugTaken(dto.slug))
       throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
-    return this.cats.save(this.cats.create({ ...dto, nameAr }));
+    const saved = await this.cats.save(this.cats.create({ ...dto, nameAr }));
+    await this.writeAudit(
+      actorId,
+      'category.created',
+      'category',
+      saved.id,
+      saved.nameAr,
+      { slug: saved.slug, isActive: saved.isActive },
+    );
+    return saved;
   }
   async updateCategory(
     id: string,
@@ -1913,6 +1984,12 @@ export class CatalogService {
     ) {
       throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     }
+    const beforeCat = {
+      nameAr: c.nameAr,
+      slug: c.slug,
+      isActive: c.isActive,
+      sortOrder: c.sortOrder,
+    };
     Object.assign(c, dto);
     const saved = await this.cats.save(c);
     // F21 (role-audit): the news category's isActive and the
@@ -1938,6 +2015,22 @@ export class CatalogService {
         );
       await syncNewsSectionBase(cfg, value.visible, actorId ?? null);
     }
+    await this.writeAudit(
+      actorId,
+      'category.updated',
+      'category',
+      saved.id,
+      saved.nameAr,
+      {
+        before: beforeCat,
+        after: {
+          nameAr: saved.nameAr,
+          slug: saved.slug,
+          isActive: saved.isActive,
+          sortOrder: saved.sortOrder,
+        },
+      },
+    );
     return saved;
   }
   /** R64 (D4) — حذف التصنيف للمالك وحده (DB role، لا يكفي إذن
@@ -2209,6 +2302,14 @@ export class CatalogService {
       carsKind,
     });
     const saved = await this.vendors.save(v);
+    await this.writeAudit(
+      ownerId,
+      'vendor.created',
+      'vendor',
+      saved.id,
+      saved.nameAr,
+      { categoryId: saved.categoryId, status: saved.status },
+    );
     // Owner must act: a join request lands in his bell with an action.
     // Fix round 18 (B-01, R-33 pattern): the notification carries the
     // applicant's real name + userId in the body AND in `data`, so the
@@ -3224,24 +3325,7 @@ export class CatalogService {
   async updateVendorProfile(
     id: string,
     u: AuthedUser,
-    b: {
-      nameAr?: unknown;
-      description?: unknown;
-      hours?: unknown;
-      area?: unknown;
-      city?: unknown;
-      phone?: unknown;
-      lat?: unknown;
-      lng?: unknown;
-      categoryId?: unknown;
-      imageUrl?: unknown;
-      workingDays?: unknown;
-      workingHours?: unknown;
-      closedFrom?: unknown;
-      closedUntil?: unknown;
-      closedReason?: unknown;
-      carsKind?: unknown;
-    },
+    b: VendorProfileBodyDto,
   ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
@@ -5873,7 +5957,7 @@ export class CatalogService {
   async generateAiProductImage(
     vendorId: string,
     userId: string,
-    body: { nameAr?: unknown; description?: unknown; productId?: unknown },
+    body: AiImageBodyDto,
     isAdmin = false,
   ) {
     const v = await this.assertAiImageVendor(
@@ -6339,7 +6423,7 @@ export class CatalogService {
       vendorId,
       rest.imageUrl,
     );
-    return this.products.save(
+    const savedProduct = await this.products.save(
       this.products.create({
         ...rest,
         menuSection: rest.menuSection?.trim() || null,
@@ -6367,6 +6451,19 @@ export class CatalogService {
         imageAiGenerated,
       }),
     );
+    await this.writeAudit(
+      ownerId,
+      'product.created',
+      'product',
+      savedProduct.id,
+      savedProduct.nameAr,
+      {
+        vendorId,
+        price: Number(savedProduct.price),
+        stock: Number(savedProduct.stock ?? 0),
+      },
+    );
+    return savedProduct;
   }
 
   /** Ahmed 2026-12-15 — نسخ منتج: نسخة جديدة في نفس النشاط بنفس
@@ -6744,6 +6841,21 @@ export class CatalogService {
           id: prod.id,
           name: prod.nameAr,
         }),
+      );
+    }
+    if (created.length) {
+      await this.writeAudit(
+        ownerId,
+        'product.imported',
+        'vendor',
+        vendorId,
+        v.nameAr,
+        {
+          createdCount: created.length,
+          productIds: created.map((c) => c.id).slice(0, 500),
+          skippedCount: skipped.length,
+          failedCount: result.errors.length,
+        },
       );
     }
     return {
@@ -7263,6 +7375,20 @@ export class CatalogService {
     } catch {
       /* best effort — the stock write already succeeded */
     }
+    await this.writeAudit(
+      ownerId,
+      'product.updated',
+      'product',
+      saved.id,
+      saved.nameAr,
+      {
+        vendorId: saved.vendorId,
+        fields: Object.keys(dto),
+        price: Number(saved.price),
+        stock: Number(saved.stock ?? 0),
+        isAvailable: saved.isAvailable,
+      },
+    );
     return saved;
   }
   /** P1-2/P2-7: delete a replaced/removed product photo object
@@ -7972,14 +8098,22 @@ export class CategoriesController {
   constructor(private svc: CatalogService) {}
   @UseGuards(OptionalJwtGuard)
   @Get()
-  list(@CurrentUser() u?: AuthedUser) {
-    return this.svc.listCategories(u);
+  list(
+    @CurrentUser() u?: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listCategories(u, { limit, offset, page });
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('categories.manage')
   @Post()
-  create(@Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto) {
-    return this.svc.createCategory(dto);
+  create(
+    @Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.createCategory(dto, u?.id ?? null);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('categories.manage')
@@ -8040,12 +8174,17 @@ export class CreateProductGuard implements CanActivate {
       .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
-    const { permissions } = await effectivePermissions(this.ds, user);
+    const { permissions, authorityLevel } = await effectivePermissions(
+      this.ds,
+      user,
+    );
     // Timed option toggles: a global/user disable vetoes THIS
     // operation's permission here too (this custom guard bypasses
-    // PermissionsGuard); platform owner ('*') exempt.
+    // PermissionsGuard). Coverage-API P1-1: only the Platform
+    // Owner identity is exempt — a second admin's '*' is vetoed
+    // exactly as on a RequirePermissions route.
     if (
-      !permissions.includes('*') &&
+      authorityLevel !== 'platform-owner' &&
       (await platformOptionVeto(this.ds, user.id, [perm]))
     ) {
       throw new ForbiddenException(`الخيار ده معطّل حاليًا (${perm})`);
@@ -8287,24 +8426,7 @@ export class VendorsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      nameAr?: unknown;
-      description?: unknown;
-      hours?: unknown;
-      area?: unknown;
-      city?: unknown;
-      phone?: unknown;
-      lat?: unknown;
-      lng?: unknown;
-      categoryId?: unknown;
-      imageUrl?: unknown;
-      workingDays?: unknown;
-      workingHours?: unknown;
-      closedFrom?: unknown;
-      closedUntil?: unknown;
-      closedReason?: unknown;
-      carsKind?: unknown;
-    },
+    b: VendorProfileBodyDto,
   ) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }
@@ -8317,11 +8439,7 @@ export class VendorsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: {
-      closedFrom?: unknown;
-      closedUntil?: unknown;
-      closedReason?: unknown;
-    },
+    b: EmergencyClosureBodyDto,
   ) {
     return this.svc.setEmergencyClosure(id, u, b ?? {});
   }
@@ -8330,7 +8448,7 @@ export class VendorsController {
   setPrep(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown },
+    @Body() b: VendorPrepBodyDto,
   ) {
     return this.svc.setVendorPrep(id, u, b ?? {});
   }
@@ -8341,7 +8459,7 @@ export class VendorsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    b: { status: Vendor['status']; ownerId?: string; categoryId?: string },
+    b: VendorStatusBodyDto,
   ) {
     return this.svc.setVendorStatus(
       id,
@@ -8404,7 +8522,7 @@ export class VendorsController {
   remove(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body?: { confirmText?: unknown; previewHash?: unknown },
+    @Body() body?: ConfirmTextBodyDto,
   ) {
     return this.svc.deleteVendor(id, u, body ?? {});
   }
@@ -8450,7 +8568,7 @@ export class VendorsController {
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @Body()
-    body: { nameAr?: unknown; description?: unknown; productId?: unknown },
+    body: AiImageBodyDto,
   ) {
     return this.svc.generateAiProductImage(
       id,
@@ -8596,13 +8714,13 @@ export class VendorsController {
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body: Record<string, unknown>,
+    @Body() body: ImportOptionsBodyDto,
   ) {
     return this.svc.previewImportProducts(
       id,
       u.id,
       file,
-      this.parseImportOptions(body).mapping,
+      this.parseImportOptions(body as unknown as Record<string, unknown>).mapping,
       u.role === 'admin',
     );
   }
@@ -8628,7 +8746,7 @@ export class VendorsController {
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body: Record<string, unknown>,
+    @Body() body: ImportOptionsBodyDto,
   ) {
     const allow =
       body?.allowDuplicates === true ||
@@ -8640,7 +8758,7 @@ export class VendorsController {
       file,
       allow,
       u.role === 'admin',
-      this.parseImportOptions(body),
+      this.parseImportOptions(body as unknown as Record<string, unknown>),
     );
   }
   /** تراجع عن دفعة الاستيراد بمعرّفات منتجاتها. */
@@ -8650,7 +8768,7 @@ export class VendorsController {
   undoImport(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body: { productIds?: unknown },
+    @Body() body: ProductIdsBodyDto,
   ) {
     return this.svc.undoImportProducts(
       id,

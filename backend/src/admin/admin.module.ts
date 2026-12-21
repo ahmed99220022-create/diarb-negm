@@ -3,6 +3,10 @@
 // the single source of truth the PermissionsGuard enforces (see rbac.ts).
 // Also: users, delivery fees, app config, audit log, reports.
 import {
+  AdminUserProfileBodyDto,
+  ConfirmTextBodyDto,
+} from '../body-dtos';
+import {
   Module,
   Injectable,
   Controller,
@@ -79,6 +83,7 @@ import {
   clampOffset,
   isRealDateStr,
 } from '../input-limits';
+import { parsePagination } from '../pagination';
 import {
   RoleEntity,
   User,
@@ -1478,29 +1483,45 @@ export class AdminService {
    *  find and delete a pending account from the panel. */
   async listUsers(
     admin: AuthedUser,
-    opts: { status?: string; pending?: string } = {},
+    opts: {
+      status?: string;
+      pending?: string;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    } = {},
   ) {
     // R35 (S7-D8): the member directory is OWNER-ONLY — a staff account
     // holding 'admin.users' must not browse the full member list.
     await this.assertOwner(admin, 'admin.users');
-    const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    const withStatus = list.map(
-      ({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => {
-        void _h;
-        void _lo;
-        return {
-          ...rest,
-          activationStatus: userActivationStatus(rest),
-        };
-      },
-    );
-    let out = withStatus;
-    if (opts.status) out = out.filter((u) => u.status === opts.status);
+    // Coverage-API P2-4: filters + bounded page in SQL (default/max
+    // 500, array shape unchanged) instead of loading every user.
+    // pending = neither verified flag (userActivationStatus), pushed
+    // into the query so the cap cannot crowd out pending rows.
+    const pg = parsePagination(opts, 500, 500);
+    const qb = this.users.createQueryBuilder('u');
+    if (opts.status) qb.andWhere('u.status = :status', { status: opts.status });
     if (opts.pending === 'true')
-      out = out.filter((u) => u.activationStatus === 'pending');
+      qb.andWhere(
+        'u."emailVerified" IS NOT TRUE AND u."phoneVerified" IS NOT TRUE',
+      );
     if (opts.pending === 'false')
-      out = out.filter((u) => u.activationStatus === 'active');
-    return out;
+      qb.andWhere(
+        '(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)',
+      );
+    const list = await qb
+      .orderBy('u.createdAt', 'DESC')
+      .take(pg.take)
+      .skip(pg.skip)
+      .getMany();
+    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => {
+      void _h;
+      void _lo;
+      return {
+        ...rest,
+        activationStatus: userActivationStatus(rest),
+      };
+    });
   }
 
   /** Owner directory search (Ahmed 2026-11-27): find people by name, email
@@ -1982,13 +2003,7 @@ export class AdminService {
    *  a phone/email already held by another account is a 409. */
   async updateUserProfile(
     id: string,
-    dto: {
-      fullName?: unknown;
-      phone?: unknown;
-      email?: unknown;
-      city?: unknown;
-      gender?: unknown;
-    },
+    dto: AdminUserProfileBodyDto,
     admin: AuthedUser,
   ) {
     await this.assertOwner(admin, 'admin.users');
@@ -6752,9 +6767,11 @@ export class AdminService {
     // @RequirePermissions, so the PermissionsGuard's timed
     // option-toggle veto never ran here — a global/user disable of
     // admin.reports/orders.view/bookings.view still leaked the
-    // counter. Apply the same veto per counter (owner '*' exempt,
-    // exactly like the guard); a vetoed counter reads null.
-    if (!eff.permissions.includes('*')) {
+    // counter. Apply the same veto per counter (Coverage-API
+    // P1-1: only the Platform Owner identity is exempt — a second
+    // admin's '*' is vetoed like the guard); a vetoed counter
+    // reads null.
+    if (eff.authorityLevel !== 'platform-owner') {
       const codes: Array<[keyof typeof vis, string]> = [
         ['users', 'admin.reports'],
         ['orders', 'orders.view'],
@@ -7389,8 +7406,11 @@ export class AdminController {
     @CurrentUser() u: AuthedUser,
     @Query('status') status?: string,
     @Query('pending') pending?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
   ) {
-    return this.svc.listUsers(u, { status, pending });
+    return this.svc.listUsers(u, { status, pending, limit, offset, page });
   }
   /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
    *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only
@@ -7437,13 +7457,7 @@ export class AdminController {
   updateUserProfile(
     @Param('id') id: string,
     @Body()
-    dto: {
-      fullName?: unknown;
-      phone?: unknown;
-      email?: unknown;
-      city?: unknown;
-      gender?: unknown;
-    },
+    dto: AdminUserProfileBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.updateUserProfile(id, dto ?? {}, u);
@@ -7538,7 +7552,7 @@ export class AdminController {
   @Delete('users/:id')
   deleteUser(
     @Param('id') id: string,
-    @Body() body: { confirmText?: unknown; previewHash?: unknown },
+    @Body() body: ConfirmTextBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.deleteUser(id, u, body ?? {});
@@ -7613,7 +7627,7 @@ export class AdminController {
   @Delete('storage/*path')
   deleteStorageObject(
     @Param('path') path: unknown,
-    @Body() body: { confirmText?: unknown; previewHash?: unknown },
+    @Body() body: ConfirmTextBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
     const raw = Array.isArray(path)

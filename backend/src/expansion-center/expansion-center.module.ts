@@ -24,7 +24,8 @@ import {
   InjectDataSource,
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, MaxLength, IsObject } from 'class-validator';
+import { IsBoolean,
+  IsString, IsOptional, MaxLength, IsObject } from 'class-validator';
 import {
   createCipheriv,
   createDecipheriv,
@@ -933,6 +934,11 @@ export class ExpansionActionDto {
   @IsString() @MaxLength(64) serviceId!: string;
   @IsOptional() @IsObject() draft?: Record<string, unknown>;
 }
+/** Coverage-API P2-6: freeze body as a real DTO class (was an
+ *  intersection type the global whitelist pipe could not see). */
+export class ExpansionFreezeDto extends ExpansionActionDto {
+  @IsOptional() @IsBoolean() frozen?: boolean;
+}
 
 function clean(v: unknown, max = 2048): string | null {
   const s = (
@@ -1665,7 +1671,7 @@ export class ExpansionCenterController {
   @Post('freeze')
   freeze(
     @CurrentUser() u: AuthedUser,
-    @Body() dto: ExpansionActionDto & { frozen?: boolean },
+    @Body() dto: ExpansionFreezeDto,
   ) {
     return this.svc.freeze(u, dto);
   }

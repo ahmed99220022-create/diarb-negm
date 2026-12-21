@@ -30,6 +30,10 @@ import {
 } from '../commission-freeze';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { assertOwnerOrGranted } from '../rbac';
+import {
+  CATEGORY_DISABLED_MESSAGE_AR,
+  isCategoryActive,
+} from '../category-gates';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository, Not, IsNull, DataSource } from 'typeorm';
 import {
@@ -49,6 +53,7 @@ import {
   RecurringOrder,
   RecurringOrderDraft,
   Vendor,
+  Category,
   Product,
   Address,
   Notification,
@@ -257,6 +262,18 @@ export class RecurringService {
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (vendor.status !== 'approved')
       throw new BadRequestException('النشاط لسه مش معتمد');
+    // Coverage-API P2-2: a disabled section closes new recurring
+    // subscriptions too (draft confirmation already re-enters the
+    // gated createOrder; the live subscription row itself was the
+    // ungated remainder). Missing category row fails closed, same
+    // as assertVendorCategoryActive in commerce.
+    const cat = vendor.categoryId
+      ? await this.vendors.manager
+          .getRepository(Category)
+          .findOne({ where: { id: vendor.categoryId } })
+      : null;
+    if (!isCategoryActive(cat))
+      throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
     if (v.addressId) {
       if (!UUID_RE.test(v.addressId))
         throw new NotFoundException('العنوان غير موجود');

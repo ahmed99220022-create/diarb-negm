@@ -4,6 +4,10 @@
 // whose own owner/step-up/safety checks stay in place underneath the
 // registry contract (defence in depth, not duplication).
 import {
+  ActionExecuteBodyDto,
+  ActionPreviewBodyDto,
+} from '../body-dtos';
+import {
   Body,
   Controller,
   Get,
@@ -30,7 +34,6 @@ import {
 import { BackupModule } from '../backup/backup.module';
 import { OwnerRestoreService } from '../backup/backup-restore';
 import { ActionExecutorService } from './action-executor.service';
-import type { ExecuteEnvelope } from './action-executor.service';
 
 @Controller('admin/actions')
 @UseGuards(JwtAuthGuard)
@@ -48,7 +51,7 @@ export class ActionRegistryController {
   preview(
     @CurrentUser() u: AuthedUser,
     @Param('id') id: string,
-    @Body() body: { input?: unknown },
+    @Body() body: ActionPreviewBodyDto,
   ) {
     return this.executor.preview(u, id, body ?? {});
   }
@@ -58,7 +61,7 @@ export class ActionRegistryController {
   execute(
     @CurrentUser() u: AuthedUser,
     @Param('id') id: string,
-    @Body() body: ExecuteEnvelope,
+    @Body() body: ActionExecuteBodyDto,
     @Req() req: Request,
   ) {
     return this.executor.execute(u, id, body ?? {}, {
