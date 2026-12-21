@@ -218,6 +218,7 @@ cp "$MAIN/frontend/manifest-en.webmanifest" "$PAGES/manifest-en.webmanifest"
 for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   cp "$MAIN/frontend/$asset" "$PAGES/$asset"
 done
+fi
 # Self-hosted OCR vendor tree (versioned path; _headers caches it
 # immutable on the mirror). Replace wholesale so a removed version
 # never lingers next to the new index.html.
