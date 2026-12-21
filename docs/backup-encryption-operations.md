@@ -1,10 +1,17 @@
 # Backup encryption operations — key rotation, access, RPO/RTO
 
-Status: **implemented and locally proven, NOT activated.** No real key
-exists, no environment sets `BACKUP_ENCRYPTION_KEY` /
-`BACKUP_ENCRYPTION_KEY_FILE` / `BACKUP_ENCRYPTION_REQUIRED`, and no
-offsite destination is active. Every activation step below needs the
-owner's separate explicit approval. Envelope design and CLI behaviour:
+Status (updated 2026-12-21): **activated in production.** Encrypted
+backups are created nightly/manual and uploaded offsite to Backblaze
+B2 (private bucket, bucket-restricted key, Railway variables set,
+`DB_SYNCHRONIZE=false`); manual + nightly encrypted `.enc` sets were
+verified inside B2 on 2026-12-19. What is still NOT proven: an
+isolated external restore from B2 with measured RTO, and
+failure-alert delivery. Key custody: the owner confirmed saving his
+password-manager copy on 2026-12-19 but on 2026-12-20 could not
+recall where it is — custody is therefore UNVERIFIED, old `.enc`
+backups still need that old key, and a key rotation + fresh backup
+must happen before relying on external restore. Never send or
+request either key itself. Envelope design and CLI behaviour:
 `docs/offsite-media-backup.md` (Encryption section). Independent
 validation: `diarb-negm-backup-encrypted-restore-validation-2026-12-14.md`.
 

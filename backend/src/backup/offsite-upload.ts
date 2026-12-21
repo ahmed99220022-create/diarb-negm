@@ -230,9 +230,73 @@ export class OffsiteUploader {
     return res;
   }
 
+  /** DELETE one object (retention + partial-upload rollback). */
+  async deleteObject(key: string): Promise<void> {
+    await this.request('DELETE', key, null);
+  }
+
+  /** List keys under a prefix (S3 ListObjectsV2, paginated). */
+  async listKeys(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let token: string | null = null;
+    for (let page = 0; page < 100; page++) {
+      const url = this.dest.forcePathStyle
+        ? new URL(`${this.dest.endpoint}/${this.dest.bucket}`)
+        : new URL(
+            `${new URL(this.dest.endpoint).protocol}//${this.dest.bucket}.${new URL(this.dest.endpoint).host}`,
+          );
+      url.searchParams.set('list-type', '2');
+      url.searchParams.set('prefix', prefix);
+      if (token) url.searchParams.set('continuation-token', token);
+      const signed = signS3Request({
+        method: 'GET',
+        url,
+        bodyHash: sha256Hex(Buffer.alloc(0)),
+        region: this.dest.region,
+        accessKeyId: this.dest.accessKeyId,
+        secretAccessKey: this.dest.secretAccessKey,
+        date: this.now(),
+      });
+      delete signed.host;
+      let res: Response;
+      try {
+        res = await this.fetchFn(url.toString(), {
+          method: 'GET',
+          headers: signed,
+          signal: AbortSignal.timeout(120_000),
+          redirect: 'error',
+        });
+      } catch {
+        throw new Error('offsite-upload-failed:list-network');
+      }
+      if (!res.ok) {
+        await res.text().catch(() => undefined);
+        throw new Error(`offsite-upload-failed:list-http-${res.status}`);
+      }
+      const xml = await res.text();
+      for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g))
+        keys.push(
+          m[1]
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+            .replace(/&amp;/g, '&'),
+        );
+      const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(
+        xml,
+      );
+      if (!next) break;
+      token = next[1];
+    }
+    return keys;
+  }
+
   /** PUT the encrypted backup + sidecar + manifest, then HEAD-verify
-   *  size and sha256 metadata. Any mismatch throws a code-only error
-   *  and success is never claimed. */
+   *  size and sha256 metadata. Any failure rolls back every object
+   *  already PUT (best-effort DELETE, reverse order) so a partial
+   *  upload leaves no orphans; the original code-only error is
+   *  rethrown and success is never claimed. */
   async uploadBackup(
     plan: Extract<OffsiteExportPlan, { action: 'export' }>,
     body: Buffer,
@@ -242,26 +306,40 @@ export class OffsiteUploader {
       throw new Error('offsite-upload-invalid:empty-body');
     }
     const sha256 = sha256Hex(body);
-    await this.request('PUT', plan.objectKey, body, {
-      'content-type': 'application/octet-stream',
-      'x-amz-meta-sha256': sha256,
-    });
-    const sidecar = Buffer.from(`${sha256}  ${plan.objectKey}\n`, 'utf8');
-    await this.request('PUT', plan.sha256SidecarKey, sidecar, {
-      'content-type': 'text/plain',
-    });
-    const manifestBody = Buffer.from(
-      JSON.stringify({ ...manifest, objectKey: plan.objectKey, sha256 }),
-      'utf8',
-    );
-    await this.request('PUT', plan.manifestKey, manifestBody, {
-      'content-type': 'application/json',
-    });
-    const head = await this.request('HEAD', plan.objectKey, null);
-    const headSize = Number(head.headers.get('content-length') ?? NaN);
-    const headSha = head.headers.get('x-amz-meta-sha256');
-    if (headSize !== body.length || headSha !== sha256) {
-      throw new Error('offsite-upload-failed:verify-mismatch');
+    const putKeys: string[] = [];
+    try {
+      await this.request('PUT', plan.objectKey, body, {
+        'content-type': 'application/octet-stream',
+        'x-amz-meta-sha256': sha256,
+      });
+      putKeys.push(plan.objectKey);
+      const sidecar = Buffer.from(`${sha256}  ${plan.objectKey}\n`, 'utf8');
+      await this.request('PUT', plan.sha256SidecarKey, sidecar, {
+        'content-type': 'text/plain',
+      });
+      putKeys.push(plan.sha256SidecarKey);
+      const manifestBody = Buffer.from(
+        JSON.stringify({ ...manifest, objectKey: plan.objectKey, sha256 }),
+        'utf8',
+      );
+      await this.request('PUT', plan.manifestKey, manifestBody, {
+        'content-type': 'application/json',
+      });
+      putKeys.push(plan.manifestKey);
+      const head = await this.request('HEAD', plan.objectKey, null);
+      const headSize = Number(head.headers.get('content-length') ?? NaN);
+      const headSha = head.headers.get('x-amz-meta-sha256');
+      if (headSize !== body.length || headSha !== sha256) {
+        throw new Error('offsite-upload-failed:verify-mismatch');
+      }
+    } catch (e) {
+      // Partial-upload orphan cleanup: delete what landed, newest
+      // first. Cleanup failure never masks the original error; any
+      // leftover is a partial set the retention planner names.
+      for (const key of [...putKeys].reverse()) {
+        await this.deleteObject(key).catch(() => undefined);
+      }
+      throw e;
     }
     return {
       objectKey: plan.objectKey,

@@ -57,6 +57,7 @@ import {
   backupAutomationStatus,
   dispatchBackupAlert,
   offsiteExportPlan,
+  offsiteRetentionPlan,
   parseBackupAutomationConfig,
   scheduledNightlyDecision,
   tieredRetentionPlan,
@@ -1647,6 +1648,55 @@ export class BackupService {
       console.log(
         `[backup] offsite uploaded size=${uploaded.sizeBytes} sha256=${uploaded.sha256.slice(0, 12)} verified=true`,
       );
+      // Offsite lifecycle (owner-gated, OFF by default): only when
+      // BACKUP_OFFSITE_RETENTION_ENABLED=true does anything delete
+      // offsite objects — newest BACKUP_OFFSITE_RETENTION_KEEP
+      // complete sets stay, older sets + orphaned partial sets go
+      // (newest partial spared: possibly in flight). A retention
+      // failure never un-readies the local backup or the verified
+      // upload above; it audits and alerts instead.
+      if (cfg.offsite.retentionEnabled) {
+        try {
+          const keys = await uploader.listKeys(
+            `${cfg.offsite.prefix}/database/`,
+          );
+          const retention = offsiteRetentionPlan(
+            keys,
+            cfg.offsite.retentionKeep,
+          );
+          for (const key of retention.victimKeys)
+            await uploader.deleteObject(key);
+          await this.audit(
+            { id: null, label: 'system' },
+            'backup.offsite_retention',
+            id,
+            {
+              keep: cfg.offsite.retentionKeep,
+              keptSets: retention.keptSets.length,
+              deletedObjects: retention.victimKeys.length,
+              orphanSets: retention.orphanSets.length,
+            },
+          );
+        } catch (e) {
+          const reason = (e as Error).message.split(':').slice(0, 2).join(':');
+          await this.audit(
+            { id: null, label: 'system' },
+            'backup.offsite_retention_failed',
+            id,
+            { reason },
+          ).catch(() => undefined);
+          await this.dispatchAlert(
+            {
+              type: 'backup_offsite_failed',
+              dedupeKey: `offsite-retention-failed-${id}`,
+              backupId: id,
+              reasonCode: reason,
+            },
+            'تنظيف النسخ الخارجية القديمة فشل',
+            'النسخة الخارجية اترفعت واتأكدت، بس تنظيف النسخ الأقدم من حد الاحتفاظ فشل — راجع إعدادات التخزين الخارجي.',
+          );
+        }
+      }
     } catch (e) {
       const reason = (e as Error).message.split(':').slice(0, 2).join(':');
       await this.audit(

@@ -3931,6 +3931,10 @@ export class PartialOffer {
  *  by an off-system transfer on the original method and the customer
  *  confirmed receiving it — refund loop, 2026-12-08). */
 @Entity('wallet_ledger')
+// balanceAfter >= 0 — entity twin of the migration constraint
+// CK_dbh_wallet_ledger_balanceAfter (ultimate-db-hardening.sql), so
+// schema sync and the migration describe the same check.
+@Check('CK_dbh_wallet_ledger_balanceAfter', '"balanceAfter" >= 0')
 @Index(['userId'])
 @Index(['vendorId'])
 @Index(['refundRequestId'])
