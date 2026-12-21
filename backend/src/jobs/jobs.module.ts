@@ -865,7 +865,7 @@ export class JobsService {
     const qb = this.jobs
       .createQueryBuilder('j')
       .where(
-        `EXISTS (SELECT 1 FROM vendors v WHERE v.id = j."vendorId"
+        `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = j."vendorId"
            AND v.status = 'approved'
            AND v."activityFrozen" IS NOT TRUE
            AND ${JOB_VENDOR_POWERS_SQL}

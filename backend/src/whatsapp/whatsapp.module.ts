@@ -54,7 +54,11 @@ import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, assertOwnerOrGranted } from '../rbac';
+import {
+  PermissionsGuard,
+  assertOwnerOrGranted,
+  isPlatformOwnerRow,
+} from '../rbac';
 import {
   WHATSAPP_SETTINGS_KEY,
   WHATSAPP_DEFAULT_SENDER,
@@ -249,6 +253,27 @@ export class WhatsappService {
     );
   }
 
+  private async activationPackageFor(user: AuthedUser, s: WhatsappSettings) {
+    const pkg = this.activationPackage(s);
+    const db = user?.id
+      ? await this.users.findOne({ where: { id: user.id } }).catch(() => null)
+      : null;
+    if (isPlatformOwnerRow(db)) return pkg;
+    // Dynamic-API audit P1-3 (2026-12-21): a delegate holding
+    // admin.config could read the webhook verifyToken (and the
+    // sender number) from status/check/disable responses. The
+    // activation package is the owner's Meta setup material —
+    // non-owners see connection state only, never the token.
+    return {
+      ...pkg,
+      verifyToken: '',
+      senderNumber: '',
+      checklist: pkg.checklist.map((c) =>
+        c.key === 'number' ? { ...c, noteAr: undefined } : c,
+      ),
+    };
+  }
+
   private activationPackage(s: WhatsappSettings) {
     return buildActivationPackage({
       senderNumber: s.senderNumber,
@@ -268,7 +293,7 @@ export class WhatsappService {
     const s = await this.ensureVerifyToken(await this.readSettings());
     return {
       enabled: s.enabled,
-      ...this.activationPackage(s),
+      ...(await this.activationPackageFor(user, s)),
       caps: whatsappCaps(),
       metricsSinceBoot: { ...this.metrics },
     };
@@ -289,7 +314,7 @@ export class WhatsappService {
       });
       return {
         enabled: false,
-        ...pkg,
+        ...(await this.activationPackageFor(user, s)),
         needsConnection: true,
         messageAr: !pkg.connected
           ? 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل على طول.'
@@ -302,7 +327,11 @@ export class WhatsappService {
         senderNumber: s.senderNumber,
       });
     }
-    return { enabled: true, ...pkg, needsConnection: false };
+    return {
+      enabled: true,
+      ...(await this.activationPackageFor(user, s)),
+      needsConnection: false,
+    };
   }
 
   /** POST /admin/whatsapp/disable — عدم تفعيل فورًا. */
@@ -315,7 +344,10 @@ export class WhatsappService {
         senderNumber: s.senderNumber,
       });
     }
-    const pkg = this.activationPackage({ ...s, enabled: false });
+    const pkg = await this.activationPackageFor(user, {
+      ...s,
+      enabled: false,
+    });
     return { enabled: false, ...pkg, needsConnection: !pkg.connected };
   }
 
@@ -337,7 +369,10 @@ export class WhatsappService {
     });
     return {
       enabled: s.enabled,
-      ...this.activationPackage({ ...s, senderNumber: clean }),
+      ...(await this.activationPackageFor(user, {
+        ...s,
+        senderNumber: clean,
+      })),
     };
   }
 
@@ -345,7 +380,10 @@ export class WhatsappService {
   async checkConnection(user: AuthedUser) {
     await this.assertOwner(user);
     const s = await this.ensureVerifyToken(await this.readSettings());
-    return { enabled: s.enabled, ...this.activationPackage(s) };
+    return {
+      enabled: s.enabled,
+      ...(await this.activationPackageFor(user, s)),
+    };
   }
 
   /** تحقق الـ webhook: يرد التحدي فقط لو الوضع والتوكن صحيحان. */

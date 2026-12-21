@@ -167,6 +167,7 @@ import {
   teamOptionEnabled,
   platformOptionVeto,
   teamMembershipActive,
+  assertPlatformOwnerOnly,
 } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
@@ -200,10 +201,14 @@ export { scalarQueryParam };
 import {
   syncNewsSectionBase,
   newsSectionEffectivelyVisible,
+  loadOwnerOptionsStore,
+  effectiveOption,
 } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
+  paginateArray,
+  paginationQueryError,
   slimProductForList,
 } from '../pagination';
 import {
@@ -1965,6 +1970,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     requester?: AuthedUser,
     page?: { limit?: unknown; offset?: unknown; page?: unknown },
   ) {
+    const pgErr = paginationQueryError(page);
+    if (pgErr) throw new BadRequestException(pgErr);
     // Coverage-API P2-1: disabled/hidden sections were returned to
     // ANY signed-in account (only guests were filtered) — existence
     // and names of owner-disabled sections leaked to every customer.
@@ -2095,6 +2102,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         const repo = tx.getRepository(Category);
         const row = await repo.findOne({ where: { id } });
         if (!row) throw new NotFoundException('القسم غير موجود');
+        // Dynamic-API P1-2: enabling/disabling a section is the
+        // platform owner's decision alone; echoing current isActive
+        // in a form save stays a no-op.
+        if (
+          typeof dto.isActive === 'boolean' &&
+          dto.isActive !== (row.isActive !== false)
+        ) {
+          await assertPlatformOwnerOnly(
+            this.ds,
+            { id: actorId ?? '' } as AuthedUser,
+            'تفعيل أو تعطيل قسم قرار مالك المنصة بس — الصلاحية الممنوحة تعديل بيانات القسم، مش تشغيله أو إيقافه',
+          );
+        }
         // OWNER-24: renaming onto another category's name (or slug) is
         // the same duplicate the create path refuses.
         if (dto.nameAr !== undefined) {
@@ -2780,6 +2800,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       limit?: unknown;
       offset?: unknown;
       page?: unknown;
+      category?: string;
     },
   ) {
     // ADV5 catalog P1-1: duplicated/bracket query params arrive as
@@ -2797,7 +2818,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         lat: scalarQueryParam(opts.lat, 'خط العرض'),
         lng: scalarQueryParam(opts.lng, 'خط الطول'),
         area: scalarQueryParam(opts.area, 'المنطقة'),
+        category: scalarQueryParam(opts.category, 'القسم'),
       };
+    const pgErr = paginationQueryError(opts);
+    if (pgErr) throw new BadRequestException(pgErr);
+    // Dynamic-API P2-11: ?category=outings alias of categoryId,
+    // slug/Arabic name accepted; unresolvable matches nothing.
+    const rawCategory = categoryId ?? opts?.category;
+    if (rawCategory && !UUID_RE.test(rawCategory)) {
+      const cat = await this.cats
+        .createQueryBuilder('c')
+        .where('LOWER(c.slug) = LOWER(:v) OR c."nameAr" = :v', {
+          v: rawCategory.trim(),
+        })
+        .getOne();
+      if (!cat) return [];
+      categoryId = cat.id;
     }
     // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
     let gps: { lat: number; lng: number } | null = null;
@@ -2951,7 +2987,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike})`,
         { like },
@@ -5948,8 +5984,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       for (const sql of [
         'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',
@@ -8254,6 +8290,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       page?: unknown;
     },
   ) {
+    const pgErr = paginationQueryError(opts);
+    if (pgErr) throw new BadRequestException(pgErr);
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
@@ -9632,6 +9670,7 @@ export class VendorsController {
   @Get()
   list(
     @Query('categoryId') categoryId?: string,
+    @Query('category') category?: string,
     @Query('status') status?: string,
     @Query('ownerId') ownerId?: string,
     @Query('withSubs') withSubs?: string,
@@ -9677,6 +9716,7 @@ export class VendorsController {
         limit: sp(limit, 'عدد النتائج'),
         offset: sp(offset, 'الإزاحة'),
         page: sp(page, 'الصفحة'),
+        category: sp(category, 'القسم'),
       },
     );
   }

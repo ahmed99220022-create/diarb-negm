@@ -6195,7 +6195,7 @@ export class CommerceService {
             `SELECT COUNT(*)::text AS n FROM orders o
               WHERE o."userId" = $1 AND o."vendorId" = $2
                 AND o.status = 'awaiting_payment_confirmation'
-                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i."orderId" = o.id)`,
+                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i."orderId" = o.id::text)`,
             [user.id, vendor.id],
           );
           if (Number(rows[0]?.n ?? 0) >= MAX_PENDING_RX_PER_VENDOR) {
@@ -20249,8 +20249,8 @@ export class CommerceService {
     }
     const qb = this.resources
       .createQueryBuilder('r')
-      .leftJoin(Vendor, 'v', 'v.id = r."vendorId"')
-      .leftJoin(Category, 'c', 'c.id = v."categoryId"')
+      .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
+      .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
       .orderBy('r."createdAt"', 'ASC')
       .addOrderBy('r.id', 'ASC')
       .take(take)

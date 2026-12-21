@@ -2338,6 +2338,27 @@ export class AuthService {
     }));
   }
 
+  /** Dynamic-API audit P2-9 (2026-12-21): a plain resend issued a
+   *  code WITHOUT the pending credential, silently discarding the
+   *  password set at re-registration — the user then verified into
+   *  the OLD password (or a mismatch loop). Resends carry the
+   *  latest code's pending credential forward unchanged. */
+  private async pendingCarry(where: { email?: string; phone?: string }) {
+    const latest = await this.otps
+      .findOne({
+        where: { ...where, purpose: 'activation' },
+        order: { createdAt: 'DESC' },
+      })
+      .catch(() => null);
+    if (!latest?.pendingPasswordHash) return undefined;
+    return {
+      pendingPasswordHash: latest.pendingPasswordHash,
+      pendingFullName: latest.pendingFullName ?? '',
+      pendingPhone: latest.pendingPhone ?? '',
+      pendingGender: latest.pendingGender ?? null,
+    };
+  }
+
   /** Auth-extra P1-1 (2026-12-21) — phone holding tiers. No SMS
    *  provider is connected (no paid SMS), so an email-verified holder
    *  can never become phoneVerified, and verifying YOUR OWN email
@@ -2914,12 +2935,25 @@ export class AuthService {
         // vouches — his account is never re-registrable by a stranger.
         !(await this.hasPlatformRelation(existing.id))
       ) {
-        const pending = await this.pendingOf({
-          password: dto.password,
-          fullName: dto.fullName,
-          phone,
-          gender: dto.gender,
-        });
+        // Dynamic-API audit P2-9 (2026-12-21): re-registering with
+        // the SAME password (and name) planted a pending credential
+        // identical to the account's, so verify then demanded the
+        // password again and a client that does not resend it (the
+        // first-register flow never needed it) hit a dead-end 400
+        // loop. An identical credential needs no pending binding —
+        // issue a plain code; a DIFFERENT password/name still rides
+        // pending and must be proven at verify (pre-hijack intact).
+        const sameCredential =
+          dto.fullName === existing.fullName &&
+          (await bcrypt.compare(dto.password, existing.passwordHash));
+        const pending = sameCredential
+          ? undefined
+          : await this.pendingOf({
+              password: dto.password,
+              fullName: dto.fullName,
+              phone,
+              gender: dto.gender,
+            });
         const code = await this.issuePhoneCode(phone, 'activation', pending);
         return {
           id: existing.id,
@@ -3473,12 +3507,21 @@ export class AuthService {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       await this.notifyPhoneClaimAttempt(phone);
-      const pending = await this.pendingOf({
-        password: dto.password,
-        fullName: dto.fullName,
-        phone,
-        gender: dto.gender,
-      });
+      // P2-9 (phone twin above): identical password+name+phone
+      // needs no pending credential, so verify works with or
+      // without resending the password.
+      const sameCredential =
+        dto.fullName === existing.fullName &&
+        phone === existing.phone &&
+        (await bcrypt.compare(dto.password, existing.passwordHash));
+      const pending = sameCredential
+        ? undefined
+        : await this.pendingOf({
+            password: dto.password,
+            fullName: dto.fullName,
+            phone,
+            gender: dto.gender,
+          });
       const code = await this.issueEmailCode(
         email,
         'activation',
@@ -3620,10 +3663,11 @@ export class AuthService {
             u.email!,
             'activation',
             u.fullName,
-            undefined,
+            await this.pendingCarry({ email: em }),
             {
               skipInboxCap: true,
             },
+          );
           );
         } catch (e) {
           // Any residual DB-budget 429 is swallowed into the generic
@@ -4785,7 +4829,11 @@ export class AuthService {
     const u = await this.users.findOne({ where: { phone: normalized } });
     if (u && !u.phoneVerified && !u.emailVerified) {
       try {
-        await this.issuePhoneCode(normalized, 'activation');
+        await this.issuePhoneCode(
+          normalized,
+          'activation',
+          await this.pendingCarry({ phone: normalized }),
+        );
       } catch (e) {
         if ((e as { status?: number })?.status !== 429) throw e;
       }

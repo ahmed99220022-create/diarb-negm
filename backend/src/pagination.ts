@@ -25,6 +25,29 @@ export const CATALOG_MAX_LIMIT = 500;
 
 /** تحليل ?limit/?offset/?page: قيم فاسدة/ضخمة تُقصّ ولا تُرفض —
  *  القائمة العامة لا يجب أن تنكسر برقم مكتوب غلط في الرابط. */
+/** Dynamic-API audit P2-8 (2026-12-21): an explicitly supplied
+ *  limit/offset/page that is not a plain non-negative integer (or a
+ *  zero limit/page) is a client error, not a silent default — the
+ *  caller asked for a page shape the API cannot honour and must not
+ *  quietly receive the whole first page instead. Absent values keep
+ *  the defaults; an over-max limit is still capped (existing
+ *  contract), never an error. Returns an Arabic message or null. */
+export function paginationQueryError(raw?: {
+  limit?: unknown;
+  offset?: unknown;
+  page?: unknown;
+}): string | null {
+  const check = (v: unknown, min: number): boolean => {
+    if (v === undefined || v === null || v === '') return true;
+    if (typeof v !== 'string' && typeof v !== 'number') return false;
+    const s = String(v).trim();
+    return /^\d+$/.test(s) && Number(s) >= min;
+  };
+  if (!check(raw?.limit, 1) || !check(raw?.offset, 0) || !check(raw?.page, 1))
+    return 'معاملات الترقيم غير صحيحة — limit وpage أرقام صحيحة من 1، وoffset من 0';
+  return null;
+}
+
 export function parsePagination(
   raw?: { limit?: unknown; offset?: unknown; page?: unknown },
   defaultLimit = CATALOG_DEFAULT_LIMIT,

@@ -562,7 +562,17 @@ export async function healCategories(
     const [slug, nameAr, nameEn] = CATEGORIES_19[i];
     const existing = await cats.findOne({ where: { slug } });
     if (!existing) {
-      await cats.save(cats.create({ slug, nameAr, nameEn, sortOrder: i + 1 }));
+      await cats.save(
+        cats.create({
+          slug,
+          nameAr,
+          nameEn,
+          sortOrder: i + 1,
+          // Dynamic-API audit P2-4: news is owner-hidden by default
+          // (18 visible sections) — never plant it active.
+          isActive: slug !== 'news',
+        }),
+      );
       created.push(slug);
     }
   }
@@ -827,7 +837,13 @@ async function seedInner(ds: DataSource) {
   for (let i = 0; i < CATEGORIES_19.length; i++) {
     const [slug, nameAr, nameEn] = CATEGORIES_19[i];
     const c = await cats.save(
-      cats.create({ slug, nameAr, nameEn, sortOrder: i + 1 }),
+      cats.create({
+        slug,
+        nameAr,
+        nameEn,
+        sortOrder: i + 1,
+        isActive: slug !== 'news',
+      }),
     );
     catBySlug.set(slug, c);
   }

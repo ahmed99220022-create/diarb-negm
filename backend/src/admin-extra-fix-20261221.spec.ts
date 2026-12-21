@@ -357,7 +357,8 @@ describe('P2-1 config owner-only rows', () => {
       'commission_escalation_delegate',
     ])
       expect(isOwnerOnlyConfigKey(k)).toBe(true);
-    expect(isOwnerOnlyConfigKey('news_visible')).toBe(false);
+    expect(isOwnerOnlyConfigKey('news_visible')).toBe(true);
+    expect(isOwnerOnlyConfigKey('whatsapp')).toBe(true);
     expect(isOwnerOnlyConfigKey('loyalty')).toBe(false);
   });
 
@@ -367,7 +368,7 @@ describe('P2-1 config owner-only rows', () => {
       key: string;
       value: Record<string, unknown>;
     }>;
-    expect(rows.map((r) => r.key).sort()).toEqual(['loyalty', 'news_visible']);
+    expect(rows.map((r) => r.key).sort()).toEqual(['loyalty']); // news_visible owner-only since dynamic-api P1-2
     expect(rows.find((r) => r.key === 'loyalty')?.value.audienceIds).toBe(
       '••••••••',
     );

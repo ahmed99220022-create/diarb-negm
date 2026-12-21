@@ -6381,7 +6381,7 @@ export class FinanceService {
       const roleNames = new Map<string, string>();
       if (roleIds.length) {
         const roleRows = await this.ds.query<{ id: string; name: string }[]>(
-          'SELECT id, name FROM roles WHERE id = ANY($1)',
+          'SELECT id, name FROM roles WHERE id::text = ANY($1)',
           [roleIds],
         );
         for (const r of roleRows) roleNames.set(r.id, r.name);
