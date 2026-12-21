@@ -1209,6 +1209,9 @@ export class Product {
    *  ungrouped; sortOrder 0 = legacy createdAt order within section. */
   @Column({ type: 'varchar', length: 80, nullable: true })
   menuSection?: string | null;
+  /** ADV6 P2-26: English twin of menuSection. */
+  @Column({ type: 'varchar', nullable: true })
+  menuSectionEn?: string | null;
   @Column({ type: 'int', default: 0 }) sortOrder!: number;
   /** Food-extra F-15: per-size prices [{size, price}] — «صغير/كبير»
    *  no longer share one price. Null = sizes (if any) at base price. */
@@ -1218,7 +1221,7 @@ export class Product {
    *  [{code, nameAr, price}]. Null = platform catalogue fallback
    *  (restaurants only); [] = no extras offered on this item. */
   @Column({ type: 'jsonb', nullable: true }) extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   /** Food-extra F-14: grocery expiry + batch. An expired product
    *  (expiryDate before today, Cairo) cannot be ordered/booked. */
   @Column({ type: 'date', nullable: true }) expiryDate?: string | null;

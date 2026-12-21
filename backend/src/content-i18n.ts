@@ -203,6 +203,25 @@ const PHRASES: Array<[string, string]> = [
   ['متر مربع', 'Square Meters'],
   ['قريب من الخدمات', 'close to services'],
   ['بضمان سنة', 'with one-year warranty'],
+  // ADV5 catalog P1-2: dosage/safety phrases — never transliterated.
+  ['لا يصلح', 'not suitable'],
+  ['قرص صلب', 'hard disk'],
+  ['قرص دواء', 'tablet'],
+  ['مضاد حيوي', 'antibiotic'],
+  ['خافض حرارة', 'antipyretic'],
+  ['مكمل غذائي', 'dietary supplement'],
+  ['قبل الأكل', 'before meals'],
+  ['بعد الأكل', 'after meals'],
+  ['على الريق', 'on an empty stomach'],
+  ['عند اللزوم', 'as needed'],
+  ['استشارة الطبيب', 'consult a doctor'],
+  ['ثلاث مرات', 'three times'],
+  ['مرتين يوميا', 'twice daily'],
+  ['مرة يوميا', 'once daily'],
+  ['مرة واحدة', 'once'],
+  ['يحفظ بعيدا عن متناول الأطفال', 'keep out of reach of children'],
+  ['شراب دواء', 'syrup'],
+  ['بعيدا عن متناول الأطفال', 'out of reach of children'],
 ];
 
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
@@ -424,7 +443,7 @@ const WORDS: Record<string, string> = {
   طابعة: 'Printer',
   كاميرا: 'Camera',
   ذاكرة: 'Memory',
-  قرص: 'Disk',
+  قرص: 'Tablet',
   لوحة: 'Board',
   // صحة
   دواء: 'Medicine',
@@ -834,6 +853,63 @@ const WORDS: Record<string, string> = {
   اكتب: 'enter',
   أكبر: 'greater than',
   صفر: 'zero',
+  // ADV5 catalog P1-2: dosage/safety dictionary expansion.
+  ساعات: 'hours',
+  أقراص: 'tablets',
+  كبسولة: 'capsule',
+  كبسولات: 'capsules',
+  جرعة: 'dose',
+  جرعات: 'doses',
+  يصلح: 'suitable',
+  حوامل: 'pregnant women',
+  رضاعة: 'breastfeeding',
+  مرضعة: 'breastfeeding mother',
+  كلى: 'kidney',
+  كبد: 'liver',
+  ضغط: 'blood pressure',
+  يوميا: 'daily',
+  يوميًا: 'daily',
+  مرتين: 'twice',
+  مرات: 'times',
+  صيدلي: 'pharmacist',
+  وصفة: 'prescription',
+  روشتة: 'prescription',
+  ملعقة: 'spoon',
+  قطرة: 'drop',
+  نقاط: 'drops',
+  مرهم: 'ointment',
+  حقنة: 'injection',
+  بخاخ: 'inhaler',
+  تحميلة: 'suppository',
+  لاصقة: 'patch',
+  مطهر: 'antiseptic',
+  انتهاء: 'expiry',
+  شهور: 'months',
+  أشهر: 'months',
+  يستخدم: 'use',
+  استخدام: 'use',
+  يحفظ: 'keep',
+  تخزين: 'storage',
+  حرارة: 'temperature',
+  متناول: 'reach',
+  بعيدا: 'away',
+  متناولة: 'reach',
+  تناوله: 'taking it',
+  يتناول: 'take',
+  تناول: 'take',
+  فوار: 'effervescent',
+  علاج: 'treatment',
+  ألم: 'pain',
+  صداع: 'headache',
+  حمي: 'fever',
+  حمى: 'fever',
+  سعال: 'cough',
+  برد: 'cold',
+  إنفلونزا: 'flu',
+  التهاب: 'inflammation',
+  عدوى: 'infection',
+  بكتيريا: 'bacteria',
+  فيروس: 'virus',
 };
 
 function normKey(s: string): string {
@@ -879,6 +955,52 @@ const EN_TO_AR_OVERRIDES: Record<string, string> = {
   nuts: 'مكسرات',
   allergy: 'حساسية',
   warning: 'تحذير',
+  // ADV5 catalog P1-2: EN safety/dosage/expiry vocabulary.
+  'best before': 'يفضل استخدامه قبل',
+  best: 'الأفضل',
+  before: 'قبل',
+  after: 'بعد',
+  months: 'شهور',
+  month: 'شهر',
+  production: 'الإنتاج',
+  expiry: 'انتهاء الصلاحية',
+  expires: 'تنتهي صلاحيته',
+  expire: 'تنتهي صلاحيته',
+  dosage: 'الجرعة',
+  dose: 'جرعة',
+  tablet: 'قرص',
+  tablets: 'أقراص',
+  capsule: 'كبسولة',
+  capsules: 'كبسولات',
+  hours: 'ساعات',
+  hour: 'ساعة',
+  daily: 'يوميًا',
+  twice: 'مرتين',
+  once: 'مرة واحدة',
+  meals: 'الأكل',
+  meal: 'وجبة',
+  pregnant: 'حوامل',
+  breastfeeding: 'الرضاعة',
+  allergic: 'حساسية',
+  children: 'الأطفال',
+  child: 'طفل',
+  kidney: 'الكلى',
+  liver: 'الكبد',
+  consult: 'استشارة',
+  doctor: 'الطبيب',
+  prescription: 'وصفة طبية',
+  caution: 'تنبيه',
+  keep: 'يحفظ',
+  reach: 'متناول',
+  storage: 'التخزين',
+  temperature: 'الحرارة',
+  suitable: 'يصلح',
+  from: 'من',
+  every: 'كل',
+  use: 'يستخدم',
+  used: 'يستخدم',
+  pharmacist: 'الصيدلي',
+  pharmacy: 'الصيدلية',
 };
 for (const [en, ar] of Object.entries(EN_TO_AR_OVERRIDES)) EN_TO_AR.set(en, ar);
 EN_PHRASES.length = 0;
@@ -1271,10 +1393,19 @@ export function assessTranslationQuality(
     const unknown = toks.filter((t) => !knownArWord(t));
     const safetyUnknown = unknown.some((t) => SAFETY_AR.has(normKey(t)));
     const ratio = toks.length ? unknown.length / toks.length : 0;
+    // ADV5 catalog P1-2: in a safety/dosage context ANY unknown
+    // word makes the translation incomplete — transliterated
+    // «Yslh»/«Sa'at» must never present as complete medical text.
+    const safetyContext =
+      /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
+        src,
+      );
     const incomplete =
       safetyUnknown ||
-      (unknown.length >= 2 && ratio > 0.34) ||
-      (unknown.length >= 3 && ratio > 0.25);
+      (safetyContext && unknown.length > 0) ||
+      (unknown.length >= 2 && ratio > 0.3) ||
+      (unknown.length >= 3 && ratio > 0.25) ||
+      (unknown.length >= 4 && ratio > 0.2);
     return done(
       !incomplete,
       unknown,
@@ -1300,10 +1431,18 @@ export function assessTranslationQuality(
     ),
   );
   const ratio = toks.length ? unknown.length / toks.length : 0;
+  // ADV5 catalog P1-2: safety/dosage/expiry context + any unknown
+  // word = incomplete (original shows with its language label).
+  const safetyContext =
+    /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
+      src,
+    );
   const incomplete =
     safetyUnknown ||
-    (unknown.length >= 2 && ratio > 0.34) ||
-    (unknown.length >= 3 && ratio > 0.25);
+    (safetyContext && unknown.length > 0) ||
+    (unknown.length >= 2 && ratio > 0.3) ||
+    (unknown.length >= 3 && ratio > 0.25) ||
+    (unknown.length >= 4 && ratio > 0.2);
   return done(
     !incomplete,
     unknown,
@@ -1517,6 +1656,8 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['placeName', 'placeNameEn'],
   ['source', 'sourceEn'],
   ['cat', 'catEn'],
+  // ADV6 P2-26: menu section twin.
+  ['menuSection', 'menuSectionEn'],
 ];
 
 function arabicTwinKey(primaryKey: string): string {
@@ -1530,6 +1671,28 @@ function arabicTwinKey(primaryKey: string): string {
  * الأصل غير *Ar لا يُكتب فوقه أبدًا؛ الأصل *Ar الإنجليزي يتنقل
  * حرفيًا لحقل الإنجليزي وترجمته العربية تحل في *Ar.
  */
+/** ADV5 catalog P2-11: word-boundary cap for GENERATED twins. */
+export function truncateAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const at = cut.lastIndexOf(' ');
+  return (at > max * 0.6 ? cut.slice(0, at) : cut).trimEnd();
+}
+const GENERATED_TWIN_CAPS: Array<[RegExp, number]> = [
+  [/(description|body|text|features|comment|experience|notes|details)/i, 2000],
+  [
+    /(name|title|specialization|companyName|location|type|area|subtype|label|placeName|subject|source|unit|category)/i,
+    255,
+  ],
+];
+function capGeneratedTwin(key: string, value: string, manual: string): string {
+  if (value === manual) return value;
+  for (const [re, max] of GENERATED_TWIN_CAPS) {
+    if (re.test(key)) return truncateAtWord(value, max);
+  }
+  return value;
+}
+
 export function applyContentI18n(
   entity: Record<string, unknown>,
   old?: Record<string, unknown> | null,
@@ -1638,7 +1801,7 @@ export function applyContentI18n(
         arOut === scalarText(old[arKey]).trim()
       )
     ) {
-      entity[arKey] = arOut;
+      entity[arKey] = capGeneratedTwin(arKey, arOut, arIn);
     }
     let enOut = pair.en || (primary ? englishVersionOf(primary) : '');
     if (
@@ -1659,7 +1822,7 @@ export function applyContentI18n(
         enOut === scalarText(old[enKey]).trim()
       )
     ) {
-      entity[enKey] = enOut;
+      entity[enKey] = capGeneratedTwin(enKey, enOut, enIn);
     } else if (
       !enOut &&
       enIn &&

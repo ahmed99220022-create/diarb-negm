@@ -197,7 +197,9 @@ describe('catalog service contracts (source pins)', () => {
     );
     expect(seg).toContain('isCategoryActive(cat)');
     expect(seg).toContain('scopedStaffMayAccessVendor');
-    expect(seg).toContain("order: { createdAt: 'DESC', id: 'DESC' }");
+    expect(seg).toContain(
+      "order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' }",
+    );
   });
   it('P1-6 no JS full-catalog path remains in vendor/product lists', () => {
     expect(catalog).not.toContain('const dbPage');
@@ -221,9 +223,11 @@ describe('catalog service contracts (source pins)', () => {
     expect(catalog).toContain("{ id: row.id, state: 'preview' }");
     expect(catalog).toContain('assertAiImageDataUrl(imageUrl)');
   });
-  it('P2-1/2/6 orphan 404, owner-phone exact, compare/drugs folded', () => {
+  it('P2-1/2/6 orphan 404, owner-phone oracle removed (adv5), compare/drugs folded', () => {
     expect(catalog).toContain("if (!v && caller?.role !== 'admin')");
-    expect(catalog).toContain('u.phone = :phoneExact');
+    // ADV5 catalog P2-2 supersedes the exact-phone confirmation:
+    // no owner-phone match for strangers at all.
+    expect(catalog).not.toContain('phoneExact');
     expect(catalog).not.toContain('u.phone LIKE :like)))`');
     expect(catalog).toContain('c."isActive" IS NOT FALSE');
     expect(catalog).not.toContain('c."isActive" = true');

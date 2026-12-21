@@ -76,6 +76,7 @@ import {
   shouldSuppressFrozenNotification,
 } from '../commission-freeze';
 import { parsePagination } from '../pagination';
+import { scalarQueryParam } from '../input-limits';
 import {
   activationPowersOn,
   normalizePendingTerms,
@@ -407,6 +408,38 @@ function scalarIdText(x: unknown): string {
       : '';
 }
 
+/** ADV5 catalog P2-7: SQL mirror of activationPowersOn for the
+ *  vendor alias `v` (approved is checked beside it; frozen too).
+ *  fee_change_pause = due fee_change, not during a running trial,
+ *  not zero terms, not completed (agreed + paid-or-free).
+ *  Numeric jsonb reads are regex-guarded so a malformed value can
+ *  never 500 the board. Param: :jobsToday (Cairo YYYY-MM-DD). */
+const JOB_VENDOR_POWERS_SQL = `(
+  (COALESCE(v."activationState", 'active') = 'active'
+   OR (v."activationState" = 'trial'
+       AND v."trialEndsAt" IS NOT NULL
+       AND v."trialEndsAt"::text >= :jobsToday))
+  AND NOT (
+    COALESCE(v."activationState", 'active') IN ('active', 'trial')
+    AND v."pendingTerms"->>'kind' = 'fee_change'
+    AND COALESCE(v."pendingTerms"->>'effectiveDate', '') <> ''
+    AND left(v."pendingTerms"->>'effectiveDate', 10) <= :jobsToday
+    AND NOT (v."activationState" = 'trial'
+             AND v."trialEndsAt" IS NOT NULL
+             AND v."trialEndsAt"::text >= :jobsToday)
+    AND NOT (
+      (CASE WHEN v."pendingTerms"->>'amountMonthly' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (v."pendingTerms"->>'amountMonthly')::numeric ELSE 0 END) <= 0
+      AND (CASE WHEN v."pendingTerms"->>'commissionPercent' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (v."pendingTerms"->>'commissionPercent')::numeric ELSE 0 END) <= 0)
+    AND NOT (
+      COALESCE(v."pendingTerms"->>'agreedAt', '') <> ''
+      AND ((CASE WHEN v."pendingTerms"->>'amountMonthly' ~ '^-?[0-9]+([.][0-9]+)?$'
+            THEN (v."pendingTerms"->>'amountMonthly')::numeric ELSE 0 END) <= 0
+           OR COALESCE(v."pendingTerms"->>'paidConfirmedAt', '') <> ''))
+  )
+)`;
+
 @Injectable()
 export class JobsService {
   constructor(
@@ -697,11 +730,14 @@ export class JobsService {
 
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(
-    specialization?: string,
-    q?: string,
+    specialization?: unknown,
+    q?: unknown,
     page?: { limit?: unknown; offset?: unknown },
   ) {
+    const specFilter = scalarQueryParam(specialization, 'التخصص');
+    const qFilter = scalarQueryParam(q);
     const pg = parsePagination(page);
+    const today = dayStr(new Date())!;
     await this.healJobsSeed();
     // GEO-EXTRA P1-1: public board only — approved employer +
     // enabled sections, enforced in SQL (EXISTS gates) so paging
@@ -727,8 +763,11 @@ export class JobsService {
       .where(
         `EXISTS (SELECT 1 FROM vendors v WHERE v.id = j."vendorId"
            AND v.status = 'approved'
+           AND v."activityFrozen" IS NOT TRUE
+           AND ${JOB_VENDOR_POWERS_SQL}
            AND EXISTS (SELECT 1 FROM categories c
              WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+        { jobsToday: today },
       )
       .andWhere(
         `EXISTS (SELECT 1 FROM categories jc
@@ -742,46 +781,64 @@ export class JobsService {
       );
     // I18N-EXTRA P1-4: specialization filter accepts either
     // language (original or twin).
-    if (specialization)
+    if (specFilter)
       qb.andWhere(
         '(j.specialization = :spec OR j."specializationAr" = :spec OR j."specializationEn" = :spec)',
-        { spec: specialization },
+        { spec: specFilter },
       );
-    if (q) {
-      const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
+    if (qFilter) {
+      // ADV5 catalog P2-7: Arabic fold both sides («اعلانات» finds
+      // «الإعلانات») like vendor/product search.
+      const folded = qFilter
+        .slice(0, 200)
+        .toLowerCase()
+        .replace(/[إأآٱ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/ؤ/g, 'و')
+        .replace(/ئ/g, 'ي');
+      const like = `%${escapeLikePattern(folded)}%`;
+      const fold = (col: string) =>
+        `translate(COALESCE(${col},''), 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :like`;
       // R35 (S4-D05): the area search sends the area as q= — location
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's
       // area filter ever runs.
       // I18N-EXTRA: search original + both twins of every field.
       qb.andWhere(
-        '(j.title ILIKE :like OR j."titleAr" ILIKE :like OR j."titleEn" ILIKE :like' +
-          ' OR j."companyName" ILIKE :like OR j."companyNameAr" ILIKE :like OR j."companyNameEn" ILIKE :like' +
-          ' OR j.description ILIKE :like OR j."descriptionAr" ILIKE :like OR j."descriptionEn" ILIKE :like' +
-          ' OR j.location ILIKE :like OR j."locationAr" ILIKE :like OR j."locationEn" ILIKE :like' +
-          ' OR j.specialization ILIKE :like OR j."specializationAr" ILIKE :like OR j."specializationEn" ILIKE :like)',
+        `(${[
+          'title',
+          'titleAr',
+          'titleEn',
+          'companyName',
+          'companyNameAr',
+          'companyNameEn',
+          'description',
+          'descriptionAr',
+          'descriptionEn',
+          'location',
+          'locationAr',
+          'locationEn',
+          'specialization',
+          'specializationAr',
+          'specializationEn',
+        ]
+          .map((f) => fold(`j."${f}"`))
+          .join(' OR ')})`,
         { like },
       );
     }
-    // Classifieds-extra P1-3/P2-5 on top of the SQL gates:
-    // bounded candidates, then the frozen/activation-powers
-    // filter (not expressible in the EXISTS gates), page last.
-    const fetchTake = Math.min(1000, pg.skip + pg.take + 500);
+    // ADV5 catalog P2-7: frozen/activation gate lives in SQL now
+    // (JOB_VENDOR_POWERS_SQL mirrors vendorMayPublishJobs), so
+    // LIMIT/OFFSET are exact — no silent 1000-candidate ceiling
+    // starving later pages.
     const list = await qb
       .orderBy('j."createdAt"', 'DESC')
       .addOrderBy('j.id', 'DESC')
-      .take(fetchTake)
-      .skip(0)
+      .take(pg.take)
+      .skip(pg.skip)
       .getMany();
-    const vendorIds = [...new Set(list.map((j) => j.vendorId))];
-    const jobVendors = vendorIds.length
-      ? await this.vendors.find({ where: { id: In(vendorIds) } })
-      : [];
-    const vendorById = new Map(jobVendors.map((v) => [v.id, v]));
-    return list
-      .filter((j) => this.vendorMayPublishJobs(vendorById.get(j.vendorId)))
-      .slice(pg.skip, pg.skip + pg.take)
-      .map(presentJob);
+    return list.map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
@@ -1707,7 +1764,14 @@ export class JobsController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    return this.svc.listJobs(specialization, q, { limit, offset });
+    return this.svc.listJobs(
+      scalarQueryParam(specialization, 'التخصص'),
+      scalarQueryParam(q),
+      {
+        limit: scalarQueryParam(limit, 'عدد النتائج'),
+        offset: scalarQueryParam(offset, 'الإزاحة'),
+      },
+    );
   }
   /** Public seeker list (?specialization= filter). Registered BEFORE
    *  :id so 'seekers' is never read as a job id. أحمد 2026-12-09

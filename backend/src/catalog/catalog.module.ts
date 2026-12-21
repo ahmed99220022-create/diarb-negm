@@ -176,8 +176,12 @@ import {
   validateVendorClosedInput,
   assertWholeVacationRange,
 } from '../open-now';
-import { assertMoneyCap } from '../input-limits';
-import { syncNewsSectionBase } from '../owner-options';
+import { assertMoneyCap, scalarQueryParam } from '../input-limits';
+export { scalarQueryParam };
+import {
+  syncNewsSectionBase,
+  newsSectionEffectivelyVisible,
+} from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
@@ -195,7 +199,11 @@ import {
   isOfficialTrustSlug,
   normalizeVendorPhone,
 } from '../news-events-extra';
-import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
+import {
+  bilingualPair,
+  fillContentI18nOnRead,
+  truncateAtWord,
+} from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import {
   UploadsModule,
@@ -653,10 +661,11 @@ export class ProductDto {
   /** Food-extra F-15: menu section + display order + per-size prices
    *  + vendor extras for this item. */
   @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) menuSectionEn?: string | null;
   @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
   @IsOptional() sizePrices?: { size: string; price: number }[] | null;
   @IsOptional() extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   /** Food-extra F-14: grocery expiry/batch. */
   @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
   @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
@@ -716,10 +725,11 @@ export class UpdateProductDto {
   /** Food-extra F-15: menu section + display order + per-size prices
    *  + vendor extras for this item. */
   @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) menuSectionEn?: string | null;
   @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
   @IsOptional() sizePrices?: { size: string; price: number }[] | null;
   @IsOptional() extras?:
-    { code: string; nameAr: string; price: number }[] | null;
+    { code: string; nameAr: string; nameEn?: string; price: number }[] | null;
   /** Food-extra F-14: grocery expiry/batch. */
   @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
   @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
@@ -791,21 +801,32 @@ export function normalizeSizePrices(
  *  the platform catalogue fallback. */
 export function normalizeProductExtras(
   input: unknown,
-): { code: string; nameAr: string; price: number }[] | null {
+): { code: string; nameAr: string; nameEn: string; price: number }[] | null {
   if (input == null) return null;
   if (!Array.isArray(input))
     throw new BadRequestException('إضافات المنتج لازم تكون قائمة');
   if (input.length > 20)
     throw new BadRequestException('الإضافات كتيرة أوي — أقصاها 20');
-  const out: { code: string; nameAr: string; price: number }[] = [];
+  const out: {
+    code: string;
+    nameAr: string;
+    nameEn: string;
+    price: number;
+  }[] = [];
   for (const raw of input) {
     const r = (raw ?? {}) as {
       code?: unknown;
       nameAr?: unknown;
+      nameEn?: unknown;
       price?: unknown;
     };
     const code = typeof r.code === 'string' ? r.code.trim() : '';
     const nameAr = typeof r.nameAr === 'string' ? r.nameAr.trim() : '';
+    // ADV6 P2-26: keep vendor-entered English; generate twin otherwise.
+    const nameEnIn = typeof r.nameEn === 'string' ? r.nameEn.trim() : '';
+    if (nameEnIn.length > 80 || /[<>"'=]/.test(nameEnIn))
+      throw new BadRequestException('اسم الإضافة بالإنجليزية غير صحيح');
+    const nameEn = nameEnIn || bilingualPair(nameAr, null).en || '';
     const price = Number(r.price);
     if (!/^[a-z0-9_]{1,64}$/.test(code))
       throw new BadRequestException(
@@ -818,7 +839,7 @@ export function normalizeProductExtras(
     assertMoneyCap(price, 'سعر الإضافة');
     if (out.some((x) => x.code === code))
       throw new BadRequestException(`الإضافة «${nameAr}» مكررة`);
-    out.push({ code, nameAr, price: roundPrice(price) });
+    out.push({ code, nameAr, nameEn, price: roundPrice(price) });
   }
   return out;
 }
@@ -1516,6 +1537,38 @@ export class CatalogService {
       throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
     return cat;
   }
+  /** adv5-sections P1-3: moving a vendor INTO government/news
+   *  (directory/read-only, product publishing banned there) must
+   *  not carry its published products/bookable resources along —
+   *  they stayed publicly listed and editable after the transfer.
+   *  Refuse the move while any exist; the owner deletes/hides them
+   *  first, then moves a clean directory entry. */
+  private async assertTransferToDirectorySectionClean(
+    vendorId: string,
+    targetCat: Category,
+  ): Promise<void> {
+    if (!isNoProductPublishCategorySlug(targetCat.slug)) return;
+    const [products, resources] = await Promise.all([
+      this.products.count({ where: { vendorId } }),
+      this.resources.count({ where: { vendorId } }),
+    ]);
+    if (products > 0 || resources > 0) {
+      throw new BadRequestException(
+        `النشاط عنده ${products} منتج و${resources} مورد قابل للحجز — قسم «${targetCat.nameAr}» دليل وقراءة بس ومفيهوش نشر منتجات ولا موارد. احذف المنتجات والموارد الأول وبعدين انقل النشاط`,
+      );
+    }
+  }
+  /** adv5-sections P2-1: public visibility of the news category
+   *  follows the EFFECTIVE owner option (timed override included),
+   *  not just Category.isActive, which only permanent toggles sync. */
+  private async categoryPubliclyActive(
+    cat: Category | null | undefined,
+  ): Promise<boolean> {
+    if (!cat) return false;
+    if (cat.slug === 'news')
+      return newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig));
+    return isCategoryActive(cat);
+  }
   private async inactiveCategoryIds(ids: string[]): Promise<Set<string>> {
     const uniq = [...new Set(ids.filter(Boolean))];
     if (!uniq.length) return new Set();
@@ -1825,15 +1878,36 @@ export class CatalogService {
   // the UI hides it. Signed-in reads keep the full list (owner panel
   // toggles disabled sections; FE filters by isActive for display).
   async listCategories(requester?: AuthedUser) {
+    // ADV5 catalog P2-1: the FULL list (hidden news + disabled
+    // sections) is for the owner panel / categories.manage
+    // delegates only — any other signed-in user sees active only,
+    // exactly like a guest.
+    let full = false;
+    if (requester) {
+      if (requester.role === 'admin') full = true;
+      else {
+        const eff = await effectivePermissions(this.ds, requester);
+        full = (eff.permissions ?? []).includes('categories.manage');
+      }
+    }
     const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
     // R3 EN residue: legacy category rows without nameEn get their
     // translation filled on read (stored row untouched).
     const filled = rows.map((c) =>
       fillContentI18nOnRead(c as unknown as Record<string, unknown>),
     );
-    return requester
-      ? filled
-      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
+    if (full) return filled;
+    // adv5-sections P2-1: a timed news toggle must move the
+    // public/restricted category list too (hide on timed-off,
+    // show on timed-on) — full list stays owner/categories.manage.
+    const newsVisible = await newsSectionEffectivelyVisible(
+      this.ds.getRepository(AppConfig),
+    );
+    return filled.filter((c) => {
+      const row = c as { isActive?: boolean; slug?: string };
+      if (row.slug === 'news') return newsVisible;
+      return row.isActive !== false;
+    });
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -1847,8 +1921,9 @@ export class CatalogService {
   private async categoryNameTaken(
     name: string,
     excludeId?: string,
+    repo: Repository<Category> = this.cats,
   ): Promise<boolean> {
-    const qb = this.cats
+    const qb = repo
       .createQueryBuilder('c')
       .where('LOWER(TRIM(c."nameAr")) = LOWER(:n)', { n: name.trim() });
     if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
@@ -1857,21 +1932,36 @@ export class CatalogService {
   private async categorySlugTaken(
     slug: string,
     excludeId?: string,
+    repo: Repository<Category> = this.cats,
   ): Promise<boolean> {
-    const qb = this.cats
-      .createQueryBuilder('c')
-      .where('c.slug = :s', { s: slug });
+    const qb = repo.createQueryBuilder('c').where('c.slug = :s', { s: slug });
     if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
     return (await qb.getCount()) > 0;
   }
   async createCategory(dto: CategoryDto) {
     const nameAr = (dto.nameAr ?? '').trim();
     if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
-    if (await this.categoryNameTaken(nameAr))
-      throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
-    if (await this.categorySlugTaken(dto.slug))
-      throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
-    return this.cats.save(this.cats.create({ ...dto, nameAr }));
+    // ADV5 catalog P2-12: check-then-save raced — two creates with
+    // the same name both passed (no DB constraint on the name) or
+    // 500'd on the slug unique index. Serialise under an advisory
+    // lock; a 23505 still maps to the Arabic 409.
+    try {
+      return await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          'category-name-slug',
+        ]);
+        const repo = tx.getRepository(Category);
+        if (await this.categoryNameTaken(nameAr, undefined, repo))
+          throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+        if (await this.categorySlugTaken(dto.slug, undefined, repo))
+          throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+        return repo.save(repo.create({ ...dto, nameAr }));
+      });
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505')
+        throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+      throw e;
+    }
   }
   async updateCategory(
     id: string,
@@ -1889,31 +1979,49 @@ export class CatalogService {
     ]);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
-    const c = await this.cats.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('القسم غير موجود');
-    // OWNER-24: renaming onto another category's name (or slug) is
-    // the same duplicate the create path refuses.
-    if (dto.nameAr !== undefined) {
-      const nameAr = dto.nameAr.trim();
-      if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
-      if (await this.categoryNameTaken(nameAr, id))
-        throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
-      dto = { ...dto, nameAr };
+    // ADV5 catalog P2-12: rename checks + save under the same
+    // advisory lock as create — concurrent renames cannot both
+    // pass onto one name/slug.
+    let c: Category;
+    let saved: Category;
+    try {
+      ({ c, saved } = await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          'category-name-slug',
+        ]);
+        const repo = tx.getRepository(Category);
+        const row = await repo.findOne({ where: { id } });
+        if (!row) throw new NotFoundException('القسم غير موجود');
+        // OWNER-24: renaming onto another category's name (or slug) is
+        // the same duplicate the create path refuses.
+        if (dto.nameAr !== undefined) {
+          const nameAr = dto.nameAr.trim();
+          if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
+          if (await this.categoryNameTaken(nameAr, id, repo))
+            throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+          dto = { ...dto, nameAr };
+        }
+        // بوابات الأقسام: slug قسم «بلا دفع» ثابت في الاتجاهين — تغييره
+        // (ولو بيد المالك) يحوّل قسمًا محظور الدفع لمدفوع أو العكس.
+        if (!categorySlugChangeAllowed(row.slug, dto.slug)) {
+          throw new BadRequestException(PROTECTED_CATEGORY_SLUG_MESSAGE_AR);
+        }
+        if (
+          dto.slug !== undefined &&
+          dto.slug !== row.slug &&
+          (await this.categorySlugTaken(dto.slug, id, repo))
+        ) {
+          throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+        }
+        Object.assign(row, dto);
+        const savedRow = await repo.save(row);
+        return { c: row, saved: savedRow };
+      }));
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505')
+        throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+      throw e;
     }
-    // بوابات الأقسام: slug قسم «بلا دفع» ثابت في الاتجاهين — تغييره
-    // (ولو بيد المالك) يحوّل قسمًا محظور الدفع لمدفوع أو العكس.
-    if (!categorySlugChangeAllowed(c.slug, dto.slug)) {
-      throw new BadRequestException(PROTECTED_CATEGORY_SLUG_MESSAGE_AR);
-    }
-    if (
-      dto.slug !== undefined &&
-      dto.slug !== c.slug &&
-      (await this.categorySlugTaken(dto.slug, id))
-    ) {
-      throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
-    }
-    Object.assign(c, dto);
-    const saved = await this.cats.save(c);
     // F21 (role-audit): the news category's isActive and the
     // news_visible config are ONE key — toggling the category must
     // move the config too, server-side, so they can never diverge
@@ -2476,6 +2584,23 @@ export class CatalogService {
       page?: unknown;
     },
   ) {
+    // ADV5 catalog P1-1: duplicated/bracket query params arrive as
+    // array/object — normalise before any .trim()/SQL use.
+    categoryId = scalarQueryParam(categoryId, 'القسم');
+    status = scalarQueryParam(status, 'الحالة');
+    ownerId = scalarQueryParam(ownerId, 'صاحب النشاط');
+    q = scalarQueryParam(q);
+    from = scalarQueryParam(from, 'تاريخ البداية');
+    to = scalarQueryParam(to, 'تاريخ النهاية');
+    if (opts) {
+      opts = {
+        ...opts,
+        sort: scalarQueryParam(opts.sort, 'الترتيب'),
+        lat: scalarQueryParam(opts.lat, 'خط العرض'),
+        lng: scalarQueryParam(opts.lng, 'خط الطول'),
+        area: scalarQueryParam(opts.area, 'المنطقة'),
+      };
+    }
     // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
     let gps: { lat: number; lng: number } | null = null;
     if (
@@ -2567,8 +2692,13 @@ export class CatalogService {
      * isActive NULL active), createdAt DESC + id DESC total order,
      * favorites partition first, nearest inside it, open-now by
      * Cairo wall clock, date range by Cairo calendar day. */
+    // adv5-sections P2-1: news vendors follow the effective
+    // (possibly timed) news visibility, not isActive alone.
+    const newsVisible = publicOnly
+      ? await newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig))
+      : false;
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
-      WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
+      WHERE c.id::text = v."categoryId" AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
     const qb = this.vendors.createQueryBuilder('v');
     if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -2613,24 +2743,20 @@ export class CatalogService {
        * callers (it is displayed to them); the OWNER's account phone
        * matches only on a full-number query, or for privileged
        * staff / the owner himself. */
-      const digits = needle.replace(/\D/g, '');
+      // ADV5 catalog P2-2: no identity oracle — guests cannot
+      // search by the account owner's name at all, and a signed-in
+      // stranger cannot confirm an owner's full phone number.
+      // Owner name stays searchable for signed-in callers; owner
+      // phone only for privileged staff / the owner himself.
       const ownerPhoneClause =
-        privileged || ownScope
-          ? ' OR u.phone LIKE :like'
-          : digits.length >= 10
-            ? ' OR u.phone = :phoneExact'
-            : '';
+        privileged || ownScope ? ' OR u.phone LIKE :like' : '';
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
-          : `(${nameArFold} ILIKE :like${i18nLike} OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND ${ownerNameFold} ILIKE :like))`,
-        digits.length >= 10 && !(privileged || ownScope)
-          ? { like, phoneExact: digits }
-          : { like },
+          : `(${nameArFold} ILIKE :like${i18nLike})`,
+        { like },
       );
     }
     if (from)
@@ -2770,7 +2896,14 @@ export class CatalogService {
     // Phase1A.2: the scoped merchant employee's OWN activity must be
     // in his catalog even while pending/suspended (his panel reads
     // it from here) — appended for him alone, never other vendors.
-    if (requester && publicOnly && !categoryId && !ownerId && !q?.trim()) {
+    if (
+      requester &&
+      publicOnly &&
+      !categoryId &&
+      !ownerId &&
+      !q?.trim() &&
+      pg.skip === 0
+    ) {
       // PHASE3-PERF: same resolution maySeeNonApproved already used.
       const effScope =
         effOnce ?? (await effectivePermissions(this.ds, requester, meRow));
@@ -2782,8 +2915,20 @@ export class CatalogService {
         const scopeRow = await this.vendors.findOne({
           where: { id: effScope.scopeVendorId },
         });
-        if (scopeRow && (!status || scopeRow.status === status))
-          out = [scopeRow, ...out];
+        // ADV5 catalog P2-3: the appended own-activity row obeys
+        // the same filters as the page (openNow, date range) and
+        // never pushes the page past its limit.
+        const scopeDay = scopeRow
+          ? cairoParts(new Date(scopeRow.createdAt)).date
+          : '';
+        if (
+          scopeRow &&
+          (!status || scopeRow.status === status) &&
+          (!openNow || !vendorClosedStatus(scopeRow, new Date()).closed) &&
+          (!from || scopeDay >= from) &&
+          (!to || scopeDay <= to)
+        )
+          out = [scopeRow, ...out].slice(0, pg.take);
       }
     }
     // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
@@ -2876,7 +3021,7 @@ export class CatalogService {
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (
-        !isCategoryActive(cat) &&
+        !(await this.categoryPubliclyActive(cat)) &&
         !(await maySee()) &&
         requester?.id !== v.ownerId &&
         !(
@@ -3489,6 +3634,7 @@ export class CatalogService {
           await this.assertClassifiedsSingleActivity(catId, v.nameAr, id);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
         }
+        await this.assertTransferToDirectorySectionClean(id, cat);
         v.categoryId = catId;
       }
     }
@@ -3917,6 +4063,7 @@ export class CatalogService {
         throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
+      await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = categoryId;
       await this.audit.save(
@@ -4348,6 +4495,16 @@ export class CatalogService {
       v.nameAr,
       id,
     );
+    // adv5-sections P1-3: approving INTO government/news with
+    // products/resources already attached is refused before any
+    // write (recruiter/category), leaving the request pending.
+    if (dto.categoryId && dto.categoryId !== v.categoryId) {
+      const targetCat = await this.cats.findOne({
+        where: { id: dto.categoryId },
+      });
+      if (targetCat)
+        await this.assertTransferToDirectorySectionClean(id, targetCat);
+    }
     // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
     // بعد اختيار المالك) — قبل أي نقل قسم أو قلب حالة.
     await this.assertCategoryActiveById(dto.categoryId ?? v.categoryId);
@@ -4866,6 +5023,7 @@ export class CatalogService {
           v.nameAr,
           id,
         );
+      await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       categoryChanged = true;
@@ -5687,6 +5845,39 @@ export class CatalogService {
         `الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`,
       );
     }
+    // ADV5 catalog P2-11: an over-long GENERATED twin (echoed back
+    // by the edit form) is capped, never a reason to refuse the
+    // edit; a manual over-long twin is refused in Arabic.
+    const capTwin = (
+      twin: string | null | undefined,
+      source: string | undefined,
+      max: number,
+      label: string,
+    ): string | undefined => {
+      if (typeof twin !== 'string' || twin.trim().length <= max)
+        return twin ?? undefined;
+      if (
+        source !== undefined &&
+        bilingualPair(source, null).en === twin.trim()
+      )
+        return truncateAtWord(twin.trim(), max);
+      if (source === undefined) return twin; // judged vs stored row
+      throw new BadRequestException(
+        `${label} طويل أوي (أكتر من ${max} حرف) — اختصره.`,
+      );
+    };
+    dto.nameEn = capTwin(
+      dto.nameEn,
+      dto.nameAr,
+      PRODUCT_NAME_MAX,
+      'اسم المنتج بالإنجليزية',
+    );
+    dto.descriptionEn = capTwin(
+      dto.descriptionEn,
+      dto.description ?? undefined,
+      PRODUCT_DESCRIPTION_MAX,
+      'الوصف بالإنجليزية',
+    );
     // R1 team7: نفس حدود Excel في اليدوي/التعديل — المقاسات كانت
     // بلا حد يدويًا (200 مقاس دخلت) ووحدة البيع أي نص («parsec»).
     const sizes = normalizeSizes(
@@ -6349,6 +6540,13 @@ export class CatalogService {
       this.products.create({
         ...rest,
         menuSection: rest.menuSection?.trim() || null,
+        // ADV6 P2-26: English twin entered or generated on write.
+        menuSectionEn:
+          rest.menuSectionEn?.trim() ||
+          (rest.menuSection?.trim()
+            ? bilingualPair(rest.menuSection.trim(), null).en
+            : null) ||
+          null,
         sortOrder: rest.sortOrder ?? 0,
         batchCode: rest.batchCode?.trim() || null,
         vendorId,
@@ -6414,7 +6612,9 @@ export class CatalogService {
         price: Number(src.price),
         oldPrice: src.oldPrice != null ? Number(src.oldPrice) : null,
         unit: src.unit,
-        stock: src.stock,
+        // ADV5 catalog P2-12: a copy starts at zero stock — the
+        // source's inventory must not double on paper.
+        stock: 0,
         quantityType: src.quantityType,
         // الصورة الافتراضية الداخلية لا تُنسخ كنص — createProduct
         // يعيد توليدها؛ صورة حقيقية https تُنسخ كما هي.
@@ -6430,6 +6630,7 @@ export class CatalogService {
           ? src.sizes.filter((x) => isValidProductSize(x))
           : null,
         menuSection: src.menuSection ?? null,
+        menuSectionEn: src.menuSectionEn ?? null,
         sortOrder: src.sortOrder ?? 0,
         sizePrices: src.sizePrices ?? null,
         extras: src.extras ?? null,
@@ -6682,7 +6883,17 @@ export class CatalogService {
     const result = this.parseAndValidateImport(file, cat, options?.mapping);
     /* P2-11: when the client echoes a preview fingerprint it must
      * match this file+mapping exactly; a stale/edited confirm is
-     * refused and must re-preview. (Absent = legacy client.) */
+     * refused and must re-preview. ADV5 catalog P2-9: the preview
+     * flow (onlyRows and/or mapping sent) REQUIRES the fingerprint
+     * — dropping the field no longer bypasses the binding. A bare
+     * legacy import (neither) stays allowed. */
+    const previewFlow =
+      options?.onlyRows !== undefined || options?.mapping !== undefined;
+    if (previewFlow && !options?.fingerprint?.trim()) {
+      throw new BadRequestException(
+        'لازم تعمل معاينة الأول وتأكد من نفس المعاينة — بصمة المعاينة مش موجودة.',
+      );
+    }
     if (options?.fingerprint !== undefined) {
       const effective = Object.fromEntries(
         Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
@@ -6698,6 +6909,13 @@ export class CatalogService {
     if (options?.onlyRows?.length) {
       const keep = new Set(options.onlyRows);
       valid = valid.filter(({ row }) => keep.has(row));
+      // ADV5 catalog P2-9: selecting only failed/unknown rows is
+      // an error the vendor must see, not a silent createdCount:0.
+      if (!valid.length) {
+        throw new BadRequestException(
+          'الصفوف المختارة كلها فيها أخطاء أو مش موجودة في الملف — راجع المعاينة واختر صفًا صالحًا على الأقل.',
+        );
+      }
     }
     const created: Array<{ row: number; id: string; name: string }> = [];
     if (valid.length) {
@@ -6810,6 +7028,7 @@ export class CatalogService {
         id,
         reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).',
       }));
+    const actor = await this.users.findOne({ where: { id: ownerId } });
     for (const prod of rows) {
       // P4 (2026-12-17): capture the id BEFORE remove() — TypeORM
       // clears the primary key on the removed entity, so the undo
@@ -6832,9 +7051,30 @@ export class CatalogService {
         });
         continue;
       }
+      const prodName = prod.nameAr;
+      const prodImage = prod.imageUrl;
       try {
         await this.products.remove(prod);
         deleted.push(prodId);
+        // ADV5 catalog P2-10: same photo cleanup + audit trail as
+        // a normal product delete — undo used to orphan the photo
+        // object and leave no record of who removed what.
+        await this.cleanupProductPhoto(prodImage, [v.ownerId, ownerId]);
+        await this.audit.save(
+          this.audit.create({
+            actorId: ownerId,
+            actorName: actor?.fullName ?? null,
+            action: 'product.import_undo',
+            resourceType: 'product',
+            resourceId: prodId,
+            resourceName: prodName,
+            details: {
+              nameAr: prodName,
+              vendorId,
+              editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
+            },
+          }),
+        );
       } catch {
         skipped.push({
           id: prodId,
@@ -6872,10 +7112,15 @@ export class CatalogService {
       // حقلها المنفصل (اختيار لغة المشاهد لا يدمر الأصل).
       const nm = bilingualPair(p.nameAr, p.nameEn);
       const ds = bilingualPair(p.description, p.descriptionEn);
+      const ms = bilingualPair(p.menuSection ?? '', p.menuSectionEn);
       return slimProductForList({
         ...p,
         nameAr: nm.ar || p.nameAr,
-        nameEn: p.nameEn?.trim() ? p.nameEn : nm.en || null,
+        nameEn: p.nameEn?.trim()
+          ? p.nameEn
+          : nm.en
+            ? truncateAtWord(nm.en, PRODUCT_NAME_MAX)
+            : null,
         description: p.description?.trim()
           ? p.description
           : ds.ar || p.description || null,
@@ -6884,7 +7129,21 @@ export class CatalogService {
           : ds.ar || null,
         descriptionEn: p.descriptionEn?.trim()
           ? p.descriptionEn
-          : ds.en || null,
+          : ds.en
+            ? truncateAtWord(ds.en, PRODUCT_DESCRIPTION_MAX)
+            : null,
+        menuSectionEn: p.menuSectionEn?.trim()
+          ? p.menuSectionEn
+          : ms.en || null,
+        // ADV6 P2-26: legacy extras without nameEn get the generated
+        // twin on read (stored row untouched).
+        extras: Array.isArray(p.extras)
+          ? p.extras.map((x) => ({
+              ...x,
+              nameEn:
+                x.nameEn?.trim() || bilingualPair(x.nameAr, null).en || '',
+            }))
+          : p.extras,
         imageUrl: presentProductImage({
           ...p,
           categorySlug: cat?.slug ?? null,
@@ -6917,6 +7176,19 @@ export class CatalogService {
     }));
   }
 
+  /** ADV5 catalog P2-4: who may read a non-approved vendor's
+   *  products — owner, admin, scoped staff (vendors.view) and
+   *  team members granted products.view on THIS vendor. */
+  private async mayReadVendorProducts(
+    caller: AuthedUser | undefined,
+    v: Vendor,
+  ): Promise<boolean> {
+    if (!caller) return false;
+    if (caller.id === v.ownerId || caller.role === 'admin') return true;
+    if (await scopedStaffMayAccessVendor(this.ds, caller, v.id, 'vendors.view'))
+      return true;
+    return this.teamHasProductPerm(caller.id, v.id, 'products.view');
+  }
   /** Fix round 23 (X3): a PENDING vendor's products leaked publicly
    *  through GET /vendors/:id/products (no auth, no status filter) —
    *  the shared mirror reads it. Owner-or-admin still reads
@@ -6933,8 +7205,7 @@ export class CatalogService {
     if (!UUID_RE.test(vendorId)) return [];
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) return [];
-    const privileged =
-      !!caller && (caller.id === v.ownerId || caller.role === 'admin');
+    const privileged = await this.mayReadVendorProducts(caller, v);
     if (!privileged && v.status !== 'approved') return [];
     /* CATALOG-EXTRA P1-2: same category gate as getVendor — a
      * disabled/hidden category's products leaked through this public
@@ -6944,7 +7215,9 @@ export class CatalogService {
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (
-        !isCategoryActive(cat) &&
+        (!isCategoryActive(cat) ||
+          // adv5-sections P1-3: directory sections publish no products.
+          isNoProductPublishCategorySlug(cat?.slug)) &&
         !(
           caller &&
           (await scopedStaffMayAccessVendor(
@@ -6960,7 +7233,12 @@ export class CatalogService {
     const pg = parsePagination(page);
     const rows = await this.products.find({
       where: { vendorId },
-      order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' },
+      order: {
+        menuSection: 'ASC',
+        sortOrder: 'ASC',
+        createdAt: 'DESC',
+        id: 'DESC',
+      },
       take: pg.take,
       skip: pg.skip,
     });
@@ -7003,7 +7281,10 @@ export class CatalogService {
     let ownVendor = false;
     if (vendorId && caller) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
-      ownVendor = !!v && v.ownerId === caller.id;
+      // ADV5 catalog P2-4: scoped staff / products.view team read
+      // their vendor's pending products here too (same rule as
+      // listVendorProducts/getProduct).
+      ownVendor = !!v && (await this.mayReadVendorProducts(caller, v));
     }
     const qb = this.products.createQueryBuilder('p').leftJoin('p.vendor', 'v');
     if (!ownVendor && !isAdmin)
@@ -7017,8 +7298,11 @@ export class CatalogService {
      * JS). The favorites partition is an EXISTS order in SQL and
      * LIMIT/OFFSET always apply; the category gate stays in SQL. */
     if (!ownVendor && !isAdmin) {
+      // adv5-sections P1-3: government/news publish no products —
+      // rows carried there by a transfer leave the public catalog.
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
-        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
+        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE
+          AND c.slug NOT IN ('government', 'news'))`);
       // adv5 P2-14: frozen / non-activated vendors' products stayed
       // public while their ads/jobs hid. SQL mirror of
       // activationPowersOn's state/trial core (pending-terms fee
@@ -7063,8 +7347,7 @@ export class CatalogService {
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    const privileged =
-      !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
+    const privileged = !!v && (await this.mayReadVendorProducts(caller, v));
     /* CATALOG-EXTRA P2-1: an orphan product (vendor row gone) used to
      * skip both gates and read publicly; listProducts hides it, so
      * the direct link 404s for everyone but the platform owner. */
@@ -7077,7 +7360,7 @@ export class CatalogService {
       const cat = v.categoryId
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
-      if (!isCategoryActive(cat))
+      if (!isCategoryActive(cat) || isNoProductPublishCategorySlug(cat?.slug))
         throw new NotFoundException('المنتج غير موجود');
       if (
         isActivityFrozen(v) ||
@@ -7116,6 +7399,7 @@ export class CatalogService {
       'kind',
       'sizes',
       'menuSection',
+      'menuSectionEn',
       'sortOrder',
       'sizePrices',
       'extras',
@@ -7173,6 +7457,55 @@ export class CatalogService {
       throw new BadRequestException(
         'المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
       );
+    }
+    // ADV5 catalog P2-11 (stored-source arm): the form echoed a
+    // generated twin without resending its Arabic source.
+    if (
+      typeof dto.nameEn === 'string' &&
+      dto.nameEn.trim().length > PRODUCT_NAME_MAX
+    ) {
+      if (bilingualPair(p.nameAr, null).en === dto.nameEn.trim())
+        dto.nameEn = truncateAtWord(dto.nameEn.trim(), PRODUCT_NAME_MAX);
+      else
+        throw new BadRequestException(
+          `اسم المنتج بالإنجليزية طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`,
+        );
+    }
+    if (
+      typeof dto.descriptionEn === 'string' &&
+      dto.descriptionEn.trim().length > PRODUCT_DESCRIPTION_MAX
+    ) {
+      if (
+        bilingualPair(p.description ?? '', null).en === dto.descriptionEn.trim()
+      )
+        dto.descriptionEn = truncateAtWord(
+          dto.descriptionEn.trim(),
+          PRODUCT_DESCRIPTION_MAX,
+        );
+      else
+        throw new BadRequestException(
+          `الوصف بالإنجليزية طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`,
+        );
+    }
+    // adv5-sections P1-3: a product carried into government/news
+    // by a transfer is not editable there (publishing is banned in
+    // directory sections) — hiding it (isAvailable=false alone)
+    // stays allowed so the owner can clean up before deleting.
+    {
+      const vendorCat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (isNoProductPublishCategorySlug(vendorCat?.slug)) {
+        const keys = Object.keys(dto).filter(
+          (k) => (dto as Record<string, unknown>)[k] !== undefined,
+        );
+        const hideOnly =
+          keys.length === 1 && keys[0] === 'isAvailable' && !dto.isAvailable;
+        if (!hideOnly)
+          throw new BadRequestException(
+            'قسم النشاط ده دليل وقراءة بس ومفيهوش نشر منتجات — المنتج ده مايتعدّلش هنا، اخفيه أو احذفه',
+          );
+      }
     }
     const oldAvailable = p.isAvailable;
     const oldImageUrl = p.imageUrl;
@@ -7247,8 +7580,17 @@ export class CatalogService {
     if (extras !== undefined) p.extras = normalizeProductExtras(extras);
     if (expiryDate !== undefined)
       p.expiryDate = normalizeExpiryDate(expiryDate);
-    if (rest.menuSection !== undefined)
+    if (rest.menuSection !== undefined) {
       p.menuSection = rest.menuSection?.trim() || null;
+      // ADV6 P2-26: a changed section regenerates its twin unless
+      // the vendor sent an explicit English name with it.
+      if (rest.menuSectionEn === undefined)
+        p.menuSectionEn = p.menuSection
+          ? bilingualPair(p.menuSection, null).en
+          : null;
+    }
+    if (rest.menuSectionEn !== undefined)
+      p.menuSectionEn = rest.menuSectionEn?.trim() || null;
     if (rest.batchCode !== undefined)
       p.batchCode = rest.batchCode?.trim() || null;
     // Food-extra F-09: save ONLY the fields this edit actually sets,
@@ -7264,6 +7606,7 @@ export class CatalogService {
       imageUrl: p.imageUrl,
       quantityType: p.quantityType,
       menuSection: p.menuSection,
+      menuSectionEn: p.menuSectionEn,
       batchCode: p.batchCode,
     };
     if (sizes !== undefined || sizePrices !== undefined) patch.sizes = p.sizes;
@@ -7391,14 +7734,18 @@ export class CatalogService {
     );
     return { deleted: true };
   }
-  async comparePrices(nameAr: string) {
-    if (!nameAr?.trim())
+  async comparePrices(
+    nameAr: unknown,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    const name = scalarQueryParam(nameAr) ?? '';
+    if (!name.trim())
       throw new BadRequestException('اكتب الاسم اللي بتدوّر عليه');
     /* CATALOG-EXTRA P2-6: bilingual + Arabic-folded like vendor
      * search (nameEn/descriptionEn were invisible; «اعلانات» missed
      * «الإعلانات»), and the category gate is IS NOT FALSE like the
      * rest of the system (NULL isActive = active). */
-    const needle = nameAr
+    const needle = name
       .trim()
       .slice(0, 200)
       .toLowerCase()
@@ -7412,7 +7759,7 @@ export class CatalogService {
      * folded expression indexes match verbatim (NULL -> not-true). */
     const fold = (col: string) =>
       `translate(${col}, 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :n`;
-    const rows = await this.products
+    const rows = this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
       .where(
@@ -7420,6 +7767,11 @@ export class CatalogService {
         { n: like },
       )
       .andWhere('p.isAvailable = true')
+      // ADV5 catalog P2-5: an out-of-stock limited product must
+      // not headline as «cheapest» — open-quantity always counts.
+      .andWhere('(p."quantityType" = :openQty OR p.stock > 0)', {
+        openQty: 'open',
+      })
       // Fix round 21, pass 2 (D1): no price comparison against a
       // vendor the public cannot buy from yet — pending vendors stay
       // out of public product discovery until approved.
@@ -7430,13 +7782,21 @@ export class CatalogService {
       // 500'd every compare call (uuid = character varying).
       // Cast like admin/people do (c.id::text = v."categoryId").
       .andWhere(
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)',
+        // adv5-sections P1-3: directory sections publish no products.
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
       )
       .orderBy('p.price', 'ASC')
-      .addOrderBy('p.id', 'ASC')
-      .take(100) // ultimate-security: unbounded public result set
+      .addOrderBy('p.id', 'ASC');
+    // ADV5 catalog P2-6: real pagination + truncation signal
+    // (hasMore rides the array; the controller mirrors it into
+    // the X-Has-More header, body stays a plain array).
+    const pg = parsePagination(page, 100, 100);
+    const fetched = await rows
+      .take(pg.take + 1)
+      .skip(pg.skip)
       .getMany();
-    return rows.map((p) => ({
+    const hasMore = fetched.length > pg.take;
+    const out = fetched.slice(0, pg.take).map((p) => ({
       productId: p.id,
       nameAr: p.nameAr,
       nameEn: p.nameEn ?? null,
@@ -7444,7 +7804,9 @@ export class CatalogService {
       vendorId: p.vendorId,
       vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
       vendorNameEn: (p as Product & { vendor: Vendor }).vendor?.nameEn ?? null,
+      inStock: true,
     }));
+    return Object.assign(out, { hasMore });
   }
 
   /** Fix round 8 — drug search (public). Searches the PRODUCTS of
@@ -7455,16 +7817,21 @@ export class CatalogService {
    *  it. inStock = stock > 0 AND isAvailable (an unavailable drug is
    *  still listed, with inStock:false — the customer can ask for an
    *  alternative instead of seeing a silent miss). */
-  async searchDrugs(q?: string) {
+  async searchDrugs(
+    q?: unknown,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    const qText = scalarQueryParam(q);
     // Fix round 21, pass 2 (D1): only APPROVED pharmacies are
     // searchable — a pending pharmacy's drugs must not leak publicly.
     const pharmCat = await this.cats.findOne({ where: { slug: 'pharmacies' } });
     // بوابات الأقسام: قسم الصيدليات معطّل = بحث الأدوية فاضي.
-    if (!isCategoryActive(pharmCat)) return [];
+    if (!isCategoryActive(pharmCat))
+      return Object.assign([], { hasMore: false });
     /* CATALOG-EXTRA P2-6: join vendors in SQL instead of loading
      * every approved pharmacy to build an IN list; whitespace-only q
      * browses (was a literal spaces search); bilingual + folded. */
-    const needle = (q ?? '')
+    const needle = (qText ?? '')
       .trim()
       .slice(0, 200)
       .toLowerCase()
@@ -7476,7 +7843,7 @@ export class CatalogService {
     const like = needle ? `%${escapeLikePattern(needle)}%` : null;
     const fold = (col: string) =>
       `translate(${col}, 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :q`;
-    const rows = await this.products
+    const rowsQb = this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
       .where('v."categoryId" = :pharmCat', { pharmCat: pharmCat!.id })
@@ -7488,37 +7855,45 @@ export class CatalogService {
         like ? { q: like } : {},
       )
       .orderBy('p.nameAr', 'ASC')
-      .addOrderBy('p.id', 'ASC')
-      .take(50)
+      .addOrderBy('p.id', 'ASC');
+    const pg = parsePagination(page, 50, 100);
+    const fetched = await rowsQb
+      .take(pg.take + 1)
+      .skip(pg.skip)
       .getMany();
+    const hasMore = fetched.length > pg.take;
+    const rows = fetched.slice(0, pg.take);
     const byId = new Map(
       rows.map((p) => [p.vendorId, (p as Product & { vendor: Vendor }).vendor]),
     );
-    return rows.map((p) => ({
-      id: p.id,
-      name: p.nameAr,
-      nameAr: p.nameAr,
-      nameEn: p.nameEn ?? null,
-      price: Number(p.price),
-      oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
-      pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
-      pharmacyNameEn: byId.get(p.vendorId)?.nameEn ?? null,
-      vendorId: p.vendorId,
-      inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
-      quantityType: p.quantityType ?? 'limited',
-      // GEO-EXTRA P2-5: exact stock is competitive data the public
-      // shape does not need beside inStock — removed.
-      description: p.description ?? null,
-      descriptionAr: p.descriptionAr ?? null,
-      descriptionEn: p.descriptionEn ?? null,
-      /* R35 (item 51) — drug search results carry the product image
+    return Object.assign(
+      rows.map((p) => ({
+        id: p.id,
+        name: p.nameAr,
+        nameAr: p.nameAr,
+        nameEn: p.nameEn ?? null,
+        price: Number(p.price),
+        oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
+        pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
+        pharmacyNameEn: byId.get(p.vendorId)?.nameEn ?? null,
+        vendorId: p.vendorId,
+        inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
+        quantityType: p.quantityType ?? 'limited',
+        // GEO-EXTRA P2-5: exact stock is competitive data the public
+        // shape does not need beside inStock — removed.
+        description: p.description ?? null,
+        descriptionAr: p.descriptionAr ?? null,
+        descriptionEn: p.descriptionEn ?? null,
+        /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */
-      imageUrl: presentProductImage({
-        ...p,
-        categorySlug: 'pharmacies',
-        categoryName: 'الصيدليات',
-      }),
-    }));
+        imageUrl: presentProductImage({
+          ...p,
+          categorySlug: 'pharmacies',
+          categoryName: 'الصيدليات',
+        }),
+      })),
+      { hasMore },
+    );
   }
 
   /** Round-8b trial-wording heal (2026-11-28): the round-8 ported seed
@@ -8234,25 +8609,28 @@ export class VendorsController {
     // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب.
     // F32 DISCOVERY — sort=nearest (+lat/lng, else +area zone
     // fallback) and favoritesFirst=1 are opt-in; default order kept.
+    // ADV5 catalog P1-1: scalar-normalise every query param.
+    const sp = scalarQueryParam;
     return this.svc.listVendors(
-      categoryId,
-      status,
-      ownerId,
-      withSubs === '1' || withSubs === 'true',
-      q ?? search,
-      from,
-      to,
+      sp(categoryId, 'القسم'),
+      sp(status, 'الحالة'),
+      sp(ownerId, 'صاحب النشاط'),
+      sp(withSubs) === '1' || sp(withSubs) === 'true',
+      sp(q) ?? sp(search),
+      sp(from, 'تاريخ البداية'),
+      sp(to, 'تاريخ النهاية'),
       u,
-      openNow === '1' || openNow === 'true',
+      sp(openNow) === '1' || sp(openNow) === 'true',
       {
-        sort,
-        lat,
-        lng,
-        area,
-        favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
-        limit,
-        offset,
-        page,
+        sort: sp(sort, 'الترتيب'),
+        lat: sp(lat, 'خط العرض'),
+        lng: sp(lng, 'خط الطول'),
+        area: sp(area, 'المنطقة'),
+        favoritesFirst:
+          sp(favoritesFirst) === '1' || sp(favoritesFirst) === 'true',
+        limit: sp(limit, 'عدد النتائج'),
+        offset: sp(offset, 'الإزاحة'),
+        page: sp(page, 'الصفحة'),
       },
     );
   }
@@ -8697,8 +9075,24 @@ export class DrugsController {
   constructor(private svc: CatalogService) {}
   /** Public drug search (fix round 8): GET /drugs?q= — empty q returns
    *  pharmacy products, limit 50. */
-  @Get() search(@Query('q') q?: string) {
-    return this.svc.searchDrugs(q);
+  @Get()
+  async search(
+    @Query('q') q?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    const out = await this.svc.searchDrugs(scalarQueryParam(q), {
+      limit: scalarQueryParam(limit, 'عدد النتائج'),
+      offset: scalarQueryParam(offset, 'الإزاحة'),
+      page: scalarQueryParam(page, 'الصفحة'),
+    });
+    res?.setHeader(
+      'X-Has-More',
+      String((out as { hasMore?: boolean }).hasMore ?? false),
+    );
+    return out;
   }
 }
 
@@ -8719,15 +9113,33 @@ export class ProductsController {
     @Query('page') page?: string,
     @CurrentUser() u?: AuthedUser,
   ) {
-    return this.svc.listProducts(vendorId, u, {
-      favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
-      limit,
-      offset,
-      page,
+    const sp = scalarQueryParam;
+    return this.svc.listProducts(sp(vendorId, 'النشاط'), u, {
+      favoritesFirst:
+        sp(favoritesFirst) === '1' || sp(favoritesFirst) === 'true',
+      limit: sp(limit, 'عدد النتائج'),
+      offset: sp(offset, 'الإزاحة'),
+      page: sp(page, 'الصفحة'),
     });
   }
-  @Get('compare') compare(@Query('nameAr') nameAr: string) {
-    return this.svc.comparePrices(nameAr ?? '');
+  @Get('compare')
+  async compare(
+    @Query('nameAr') nameAr: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    const out = await this.svc.comparePrices(scalarQueryParam(nameAr) ?? '', {
+      limit: scalarQueryParam(limit, 'عدد النتائج'),
+      offset: scalarQueryParam(offset, 'الإزاحة'),
+      page: scalarQueryParam(page, 'الصفحة'),
+    });
+    res?.setHeader(
+      'X-Has-More',
+      String((out as { hasMore?: boolean }).hasMore ?? false),
+    );
+    return out;
   }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
   // read a pending vendor's product by id; the public gets a 404.

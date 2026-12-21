@@ -1370,6 +1370,26 @@ export class ServiceRequestsService {
     if (serviceRequestExpired(r)) {
       throw new BadRequestException('موعد الطلب ده فات');
     }
+    // ADV6 P2-21: re-pricing carries submitQuote's gates — no quote
+    // edits (or customer notices) inside a disabled section or from
+    // a frozen activity. Withdraw stays allowed (cleanup).
+    {
+      const mine = await this.myServiceVendors(user.id, true);
+      const quoteVendor = mine.find((v) => v.id === quote.vendorId);
+      if (!quoteVendor)
+        throw new ForbiddenException('عرض السعر ده مش من نشاطك');
+      const catMap = await this.serviceCategoryMap();
+      const cat = catMap.get(quoteVendor.categoryId);
+      if (!cat || !this.categorySlugsForType(r.type).includes(cat.slug)) {
+        throw new ForbiddenException('الطلب ده مش لنوع خدمة من خدماتك');
+      }
+      if (!cat.isActive) {
+        throw new BadRequestException(
+          'قسم الخدمة دي موقوف مؤقتًا من إدارة المنصة',
+        );
+      }
+      assertActivityNotFrozen(quoteVendor);
+    }
     const patch: Partial<ServiceRequestQuote> = {};
     if (dto.price !== undefined) {
       if (!(dto.price > 0))

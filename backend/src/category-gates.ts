@@ -9,7 +9,11 @@
 //    باله — فالـslug ثابت في الاتجاهين.
 // 3) مورد قابل للحجز لا يظهر للعامة إلا ونشاطه معتمد وقسمه مفعّل.
 // Pure helpers — the services own the DB reads and the HTTP errors.
-import { isNoPaymentCategorySlug, isRentalCarsKind } from './commission';
+import {
+  isNoPaymentCategorySlug,
+  isNoProductPublishCategorySlug,
+  isRentalCarsKind,
+} from './commission';
 
 export const CATEGORY_DISABLED_MESSAGE_AR =
   'القسم ده معطّل حاليًا — مش متاح للطلب أو الحجز أو انضمام أنشطة جديدة دلوقتي';
@@ -114,6 +118,10 @@ export function resourcePubliclyVisible(
   vendorStatus: string | null | undefined,
   cat: CategoryGateRow | null | undefined,
 ): boolean {
+  // adv5-sections P1-3: government/news are directory/read-only —
+  // a bookable resource carried there by a category transfer must
+  // not stay publicly listed (creation there is already refused).
+  if (isNoProductPublishCategorySlug(cat?.slug)) return false;
   return vendorStatus === 'approved' && isCategoryActive(cat);
 }
 

@@ -64,6 +64,47 @@ export const MAX_LIVE_BOOKINGS_PER_CUSTOMER_VENDOR = 10;
 /** عدم حضور متكرر (P0-5): 3 مرات في 90 يومًا عند نفس النشاط توقف
  *  الحجز الكاش عنده (الدفع المقدم يفضل متاحًا حسب سياسة التاجر). */
 export const NO_SHOW_CASH_BLOCK_COUNT = 3;
+
+/** ADV6 P2-22: general-waitlist offer hold — the first matching
+ *  waiter gets the freed seat RESERVED for this window (status
+ *  'notified' + notifiedAt); capacity checks count it as occupied
+ *  for everyone else, and the sweep expires + escalates to the
+ *  next waiter when the window lapses without a booking. */
+export const WAITLIST_HOLD_MINUTES = 30;
+
+export function waitlistHoldActive(
+  notifiedAt: Date | string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!notifiedAt) return false;
+  const t = new Date(notifiedAt).getTime();
+  return (
+    Number.isFinite(t) &&
+    nowMs - t < WAITLIST_HOLD_MINUTES * 60000 &&
+    t - nowMs < WAITLIST_HOLD_MINUTES * 60000
+  );
+}
+
+/** ADV6 P2-22: true interval overlap (the old |diff| < max(duration)
+ *  notified waiters whose slot never overlapped the freed one). */
+export function intervalsOverlapMin(
+  aStart: number,
+  aDuration: number,
+  bStart: number,
+  bDuration: number,
+): boolean {
+  return aStart < bStart + bDuration && bStart < aStart + aDuration;
+}
+
+/** ADV6 P1-8: a course package is ONE intent of N sessions — the
+ *  per-vendor / per-user live caps rise to the package size for
+ *  that intent (never above it), so an 11-12 session package is
+ *  bookable while ordinary squatting caps stay put. The package
+ *  preflight still refuses when existing live bookings + the
+ *  package would exceed this limit, before creating anything. */
+export function packageCapLimit(base: number, sessions: number): number {
+  return Math.max(base, Math.floor(sessions) || 1);
+}
 export const NO_SHOW_WINDOW_DAYS = 90;
 
 /** أيام بين تاريخين YYYY-MM-DD (UTC — بلا انزلاق منطقة زمنية). */

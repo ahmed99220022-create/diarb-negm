@@ -545,7 +545,7 @@ describe('source pins (P0/P1-8/P2-1/P2-3 wiring)', () => {
   it('P0: service booking rejects physical + unavailable products', () => {
     const seg = commerce.slice(
       commerce.indexOf('async createServiceBooking'),
-      commerce.indexOf('async createServiceBooking') + 14000, // stage2 merge lengthened path
+      commerce.indexOf('async createServiceBooking') + 22000, // stage2+adv6 lengthened path
     );
     expect(seg).toContain("product.kind !== 'service'");
     expect(seg).toContain('!product.isAvailable');

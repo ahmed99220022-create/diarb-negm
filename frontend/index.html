@@ -3545,7 +3545,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       desc: p.description || '', descAr: p.descriptionAr || p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#4b3ca3', icon: seedCat.icon || 'box', orders: 0,
       img: p.imageUrl || '', imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : []), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
+      sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : []), menuSection: p.menuSection || null, menuSectionEn: p.menuSectionEn || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
     };
   });
   /* موارد الحجز: field ← ملاعب (S.fields)، outings ← أماكن ألعاب
@@ -3582,7 +3582,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       st.outings[r.vendorId] = {subtype: (r.subtype || null), dayPrice: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), nightPrice: (r.nightPricePerUnit != null ? parseFloat(r.nightPricePerUnit) : (r.hasNightRate ? null : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null))), nightFrom: (r.nightFromHour != null ? Number(r.nightFromHour) : 18), openHour: from, closeHour: to, disabledSlots: [], capHalf: (r.maxBookingsPerHalfHour != null ? Number(r.maxBookingsPerHalfHour) : 1), capHour: (r.maxBookingsPerHour != null ? Number(r.maxBookingsPerHour) : 1)};
     } else if(r.type === 'doctor'){
       var hrs = []; for(var h = from; h < to; h++) hrs.push(h);
-      st.doctors.push({id: r.id, biz: r.vendorId, name: r.nameAr || '', spec: w15DoctorSpec(r), quals: '', fee: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), workFrom: from, workTo: to, days: null, workDays: (Array.isArray(r.workingDays) ? r.workingDays.slice() : null), daysOff: (Array.isArray(r.daysOff) ? r.daysOff.slice() : []), followupCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followUpCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followupPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), followUpPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), slots: (function(){ var _dsl = (Array.isArray(r.disabledSlots) ? r.disabledSlots : ((r.doctorSettings && Array.isArray(r.doctorSettings.disabledSlots)) ? r.doctorSettings.disabledSlots : [])); var _ss = (typeof mkSlots === 'function' && hrs.length && r.workingHours) ? mkSlots(hrs, r.slotMinutes || r.durationMinutes) : []; _ss.forEach(function(s){ var _f = (s.from!==undefined ? s.from : s.h); if(_f!==undefined && _dsl.indexOf(_f)>-1) s.on = false; }); return _ss; })()});
+      st.doctors.push({id: r.id, biz: r.vendorId, name: r.nameAr || '', nameEn: r.nameEn || '', spec: w15DoctorSpec(r), specEn: r.specializationEn || '', quals: '', fee: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), workFrom: from, workTo: to, days: null, workDays: (Array.isArray(r.workingDays) ? r.workingDays.slice() : null), daysOff: (Array.isArray(r.daysOff) ? r.daysOff.slice() : []), followupCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followUpCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followupPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), followUpPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), slots: (function(){ var _dsl = (Array.isArray(r.disabledSlots) ? r.disabledSlots : ((r.doctorSettings && Array.isArray(r.doctorSettings.disabledSlots)) ? r.doctorSettings.disabledSlots : [])); var _ss = (typeof mkSlots === 'function' && hrs.length && r.workingHours) ? mkSlots(hrs, r.slotMinutes || r.durationMinutes) : []; _ss.forEach(function(s){ var _f = (s.from!==undefined ? s.from : s.h); if(_f!==undefined && _dsl.indexOf(_f)>-1) s.on = false; }); return _ss; })()});
     } else if(r.type === 'table'){
       /* سعر الطاولة لا يأتي من pricePerUnit المسطّح إطلاقًا — مصدره الوحيد رد
          التوافر (نهاري/ليلي) عبر w3ApplyTablePrices مثل الملعب تمام */
@@ -7062,16 +7062,16 @@ function renderSearchPage(){
    (backend order-extras.ts) — display prices here, server prices
    authoritatively at order creation and rejects a tampered total. */
 var FOOD_EXTRAS = [
-  {code:'extra_cheese', name:'جبنة إضافية', price:15},
-  {code:'extra_sauce', name:'صوص إضافي', price:10},
-  {code:'extra_bread', name:'خبز بلدي إضافي', price:5},
-  {code:'soft_drink', name:'مشروب غازي', price:20}
+  {code:'extra_cheese', name:'جبنة إضافية', nameEn:'Extra cheese', price:15},
+  {code:'extra_sauce', name:'صوص إضافي', nameEn:'Extra sauce', price:10},
+  {code:'extra_bread', name:'خبز بلدي إضافي', nameEn:'Extra baladi bread', price:5},
+  {code:'soft_drink', name:'مشروب غازي', nameEn:'Soft drink', price:20}
 ];
 function dnProductExtras(p){
   /* Food-extra F-15: vendor extras for this item; [] = none offered,
      null/undefined = platform catalogue fallback. */
   if(p && Array.isArray(p.extras))
-    return p.extras.map(function(x){ return {code:x.code, name:x.nameAr, price:Number(x.price)||0}; });
+    return p.extras.map(function(x){ var en=(typeof dnLang==='function'&&dnLang()==='en'); return {code:x.code, name:(en&&x.nameEn)?x.nameEn:x.nameAr, nameAr:x.nameAr, nameEn:x.nameEn||'', price:Number(x.price)||0}; });
   return FOOD_EXTRAS;
 }
 function dnExtraCodes(names, pid){
@@ -19051,18 +19051,22 @@ function renderSearchPage(){
      their own headings (vehRes/tchRes) — including them here too
      duplicated every car/lesson and double-counted the total. */
   var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!dnBizPublic(b)) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
-  var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q)); });
-  var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q)); });
-  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
+  var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.nameEn,q) || matchAr(d.spec,q) || matchAr(d.specEn,q) || matchAr('دكتور '+d.spec,q)); });
+  var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.titleEn,q) || matchAr(j.spec,q) || matchAr(j.specEn,q) || matchAr(j.area,q) || matchAr(j.areaEn,q) || matchAr(j.employer,q) || matchAr(j.employerEn,q) || matchAr(j.desc,q) || matchAr(j.descEn,q)); });
+  /* ADV5 catalog P1-3: listings obey their section gate too. */
+  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && dnCatOn(l.kind) && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q) || matchAr(l.type,q) || matchAr(l.typeEn,q) || matchAr(l.areaName,q) || matchAr(l.areaEn,q)); });
   var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
      بنفس بوابة الاعتماد، وبلا تكرار بالعنوان مع نتائج المنتجات. */
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
-  (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
+  (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && dnCatOn('cars') && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
   var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
-  var newsRes = (S.settings && S.settings.newsVisible) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); }) : []; /* GEO-EXTRA P2-7: hidden news never surfaces in global search */
-  var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
+  var newsRes = (S.settings && S.settings.newsVisible && dnCatOn('news')) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.titleEn,q) || matchAr(n.body,q) || matchAr(n.bodyEn,q) || matchAr(n.cat,q) || matchAr(n.catEn,q) || matchAr(n.source,q) || matchAr(n.sourceEn,q); }) : []; /* GEO-EXTRA P2-7 + ADV5 P1-3: hidden/disabled news never surfaces in global search */
+  /* ADV5 catalog P1-3: ads obey liveness (status + end date), the
+     target-section gate, and the advertiser's public gate when the
+     activity is in the mirror (server-gated row kept otherwise). */
+  var adRes = (S.adCampaigns||[]).filter(function(a){ if(a.kind==='listing') return false; if(typeof adIsLive === 'function' ? !adIsLive(a) : a.status!=='active') return false; if(a.cat && !dnCatOn(a.cat)) return false; var b = a.biz ? bizOf(a.biz) : null; if(b && !dnBizPublic(b)) return false; return (matchAr(a.title,q) || matchAr(a.titleEn,q) || matchAr(a.text,q) || matchAr(a.textEn,q) || matchAr(a.descriptionEn,q) || matchAr(a.type,q) || matchAr(a.typeEn,q)); });
   /* GEO-EXTRA P2-8: hard cap per section — a crafted common-word
      link must not freeze the tab or render an unbounded DOM. */
   var dnCap50 = function(a){ return a.length > 50 ? a.slice(0,50) : a; };
@@ -19599,7 +19603,10 @@ function medResultsHTML(){
     }
     var list = W8_DRUGS.list;
     if(!list.length) return '<div class="empty">لا توجد نتيجة مطابقة لدواء «'+esc(q)+'».</div>';
-    var h = '<div class="grid" style="gap:9px">';
+    var h = '';
+    /* ADV5 catalog P2-6: a full first page may be truncated. */
+    if(list.length >= 50) h += '<p class="small muted">عرض أول 50 نتيجة — ضيّق كلمة البحث عشان توصل للدواء أسرع.</p>';
+    h += '<div class="grid" style="gap:9px">';
     list.forEach(function(m){
       var b = bizOf(m.biz);
       h += '<div class="card row-card">' + (m.img ? '<img loading="lazy" decoding="async" src="'+safeHref(m.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(m.nameAr || m.name, m.nameEn) + ' style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
@@ -25929,7 +25936,7 @@ function recentSearchesHTML(){
   var items = S.recentSearches||[];
   if(!items.length) return '';
   return '<div class="hero-tags" style="margin-top:8px"><span style="align-self:center;font-size:.85rem;color:#ddd6ff">بحثت مؤخرًا عن:</span>'
-    + items.map(function(q){ return '<button onclick="quickSearch(\''+escJs(q).replace(/\'/g,'')+'\')">'+esc(q)+'</button>'; }).join('') + '</div>';
+    + items.map(function(q){ return '<button onclick="quickSearch(\''+escJs(q)+'\')">'+esc(q)+'</button>'; }).join('') + '</div>';
 }
 function searchSuggestOptions(){
   var opts = (S.recentSearches||[]).concat(['مشويات','صيدلية','ملعب','سماعات','طبيب أطفال','شقة للإيجار']);
@@ -32122,7 +32129,7 @@ function w8LoadJobs(){
     W8_JOBS = Array.isArray(list) ? list : [];
     W8_JOBS_AT = Date.now();
     S.jobsList = W8_JOBS.map(function(j){
-      return {id: j.id, biz: j.vendorId || '', employer: j.companyName || '', title: j.title || '', spec: j.specialization || '', area: j.location || '', salaryText: j.salaryText || '', salary: w8ParseSalary(j), desc: j.description || '', createdAt: j.createdAt || ''};
+      return {id: j.id, biz: j.vendorId || '', employer: j.companyName || '', employerEn: j.companyNameEn || '', title: j.title || '', titleEn: j.titleEn || '', spec: j.specialization || '', specEn: j.specializationEn || '', area: j.location || '', areaEn: j.locationEn || '', salaryText: j.salaryText || '', salary: w8ParseSalary(j), desc: j.description || '', descEn: j.descriptionEn || '', createdAt: j.createdAt || ''};
     });
     var sp = [];
     S.jobsList.forEach(function(j){ if(j.spec && sp.indexOf(j.spec)<0) sp.push(j.spec); });
@@ -33179,7 +33186,7 @@ function srvProductToLocal(p){
     quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
     color: (ex && ex.color) || (seedCat ? seedCat.color : '#4b3ca3'), icon: (seedCat ? seedCat.icon : 'box'), orders: (ex && ex.orders) || 0,
     img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
-    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : [])), menuSection: p.menuSection || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
+    sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : [])), menuSection: p.menuSection || null, menuSectionEn: p.menuSectionEn || null, sortOrder: p.sortOrder || 0, sizePrices: (Array.isArray(p.sizePrices) ? p.sizePrices : null), extras: (Array.isArray(p.extras) ? p.extras : null), expiryDate: p.expiryDate || null, batchCode: p.batchCode || null
   };
 }
 function upsertBizFromServer(v){
@@ -39671,12 +39678,12 @@ function w4MapAd(a){
   var days = pkgId === 'wk' ? 7 : 30;
   var fl = (typeof adFreeFlags === 'function') ? adFreeFlags(a) : {isFree: false, sponsored: true};
   return {
-    id: a.id, title: a.titleAr || '', text: (a.description || ''), img: a.imageUrl || '', type: (a.adType || ''),
+    id: a.id, title: a.titleAr || '', titleEn: a.titleEn || '', text: (a.description || ''), textEn: (a.descriptionEn || ''), img: a.imageUrl || '', type: (a.adType || ''), typeEn: (a.typeEn || a.adTypeEn || ''),
     isFree: fl.isFree, sponsored: fl.sponsored,
     /* R35 F-Ads (D2-D5/D15): the listing's own fields — never dropped. */
     kind: a.kind || 'campaign', itemPrice: a.itemPrice == null ? null : Number(a.itemPrice),
-    description: a.description || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
-    features: a.features || '', receiptNumber: a.receiptNumber || '', paymentMethod: a.paymentMethod || '',
+    description: a.description || '', descriptionEn: a.descriptionEn || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
+    features: a.features || '', featuresEn: a.featuresEn || '', receiptNumber: a.receiptNumber || '', paymentMethod: a.paymentMethod || '',
     paymentStatus: a.paymentStatus || 'unpaid', createdById: a.createdById || '',
     pkgId: pkgId, days: days, price: Number(a.price || 0),
     paidAmount: a.paidAmount == null ? null : Number(a.paidAmount), paidAt: a.paidAt || null,
@@ -39695,14 +39702,14 @@ function srvAdToPublic(a){
   var fl = (typeof adFreeFlags === 'function') ? adFreeFlags(a) : {isFree: false, sponsored: true};
   return {
     id: a.id, biz: a.vendorId, cat: w4UuidToLocal(a.targetSectionId),
-    title: a.titleAr || '', text: (a.description || ''), img: a.imageUrl || '', zone: (a.area || a.targetZone || ''), type: (a.adType || ''),
+    title: a.titleAr || '', titleEn: a.titleEn || '', text: (a.description || ''), textEn: (a.descriptionEn || ''), img: a.imageUrl || '', zone: (a.area || a.targetZone || ''), type: (a.adType || ''), typeEn: (a.typeEn || a.adTypeEn || ''),
     isFree: fl.isFree, sponsored: fl.sponsored,
     /* R35 F-Ads (D2-D5/D15): listing fields + kind — the public list
        must carry the item price/description/contact/size/features,
        and must know a sponsored campaign from a market listing. */
     kind: a.kind || 'campaign', itemPrice: a.itemPrice == null ? null : Number(a.itemPrice),
-    description: a.description || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
-    features: a.features || '', receiptNumber: a.receiptNumber || '', paymentStatus: a.paymentStatus || 'unpaid',
+    description: a.description || '', descriptionEn: a.descriptionEn || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
+    features: a.features || '', featuresEn: a.featuresEn || '', receiptNumber: a.receiptNumber || '', paymentStatus: a.paymentStatus || 'unpaid',
     status: 'active', price: Number(a.price || 0), pkg: a.package || '', pkgId: a.package === 'weekly' ? 'wk' : 'mo',
     days: a.package === 'monthly' ? 30 : 7, impressions: a.impressions || 0, clicks: a.clicks || 0,
     startDate: a.startsAt ? w3FmtCairoDate(a.startsAt) : '', endDate: a.endsAt ? w3FmtCairoDate(a.endsAt) : '',

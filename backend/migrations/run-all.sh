@@ -194,6 +194,7 @@ FILES=(
   beauty-salon-booking.sql
   sec-backup-adv6-20261221.sql
   classifieds-admin-adv5-20261221.sql
+  bookings-catalog-adv6-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
