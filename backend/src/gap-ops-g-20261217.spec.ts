@@ -435,7 +435,9 @@ describe('gap2: document/badge re-decision guard', () => {
     const svc = docSvc();
     const out = await svc.reviewDocument(VID, UUID, admin, 'approved');
     expect(out.status).toBe('approved');
-    expect(svc.verifs.rows[0].documentsComplete).toBe(true);
+    // Coverage P1-7: one trade-license doc without a file (and
+    // without national_id/tax_card) never completes documents.
+    expect(svc.verifs.rows[0].documentsComplete).toBe(false);
     expect(svc.notify).toHaveBeenCalledTimes(1);
     const err = await svc
       .reviewDocument(VID, UUID, admin, 'whatever')
@@ -455,6 +457,17 @@ describe('gap2: document/badge re-decision guard', () => {
       },
     );
     svc.refreshCompletedOrders = (v: Row) => Promise.resolve(v);
+    // Coverage P1-7: completeness recomputes from the required
+    // document set (approved + file), not the stored flag.
+    svc.docs = table(
+      ['national_id', 'trade_license', 'tax_card'].map((docType, i) => ({
+        id: `doc-${i}`,
+        vendorId: VID,
+        docType,
+        status: 'approved',
+        fileUrl: `photos-private/document/u/${i}.pdf`,
+      })),
+    );
     await svc.grantBadge(VID, admin, { status: 'verified' });
     expect(svc.notify).toHaveBeenCalledTimes(1);
     await svc.grantBadge(VID, admin, { status: 'verified' });
@@ -628,7 +641,7 @@ describe('gap3: pending escalation sweep', () => {
     expect(svc.notify).not.toHaveBeenCalled();
     expect(svc.notifyAdmins).not.toHaveBeenCalled();
   });
-  it('one notify failure releases its claim and does not silence the rest', async () => {
+  it('one notify failure keeps its claim (no duplicate bells) and does not silence the rest', async () => {
     const svc = sweepSvc();
     let failed = false;
     svc.notifyAdmins = jest.fn((): Promise<void> => {
@@ -641,8 +654,9 @@ describe('gap3: pending escalation sweep', () => {
     const out = await svc.escalatePendingOps(now);
     expect(out.errors).toBe(1);
     expect(out.escalated).toBe(5);
-    // the failed row is claimable again next run
+    // Coverage P2-11: stamp is NOT released — recipients already
+    // notified must not get duplicate bells on retry.
     const retry = await svc.escalatePendingOps(now);
-    expect(retry.escalated).toBe(1);
+    expect(retry.escalated).toBe(0);
   });
 });

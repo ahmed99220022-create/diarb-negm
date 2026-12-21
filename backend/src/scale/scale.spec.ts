@@ -40,7 +40,8 @@ describe('scale config (flag-off = candidate behaviour)', () => {
       idleTimeoutMillis: 30000,
       statement_timeout: 30000,
     });
-    expect(pool.warnings).toEqual([]);
+    // Coverage P2-14: unset DB_REPLICAS is an explicit assumption.
+    expect(pool.warnings.join(' ')).toMatch(/DB_REPLICAS/);
   });
   it('redis sub-flags need master flag + valid URL, else fallback + warning', () => {
     const cfg = resolveScaleConfig({ SCALE_CACHE_ENABLED: 'true' });
@@ -64,7 +65,7 @@ describe('scale config (flag-off = candidate behaviour)', () => {
       DB_POOL_MODE: 'transaction',
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://x/y',
     });
-    expect(ok.warnings).toEqual([]);
+    expect(ok.warnings.join(' ')).not.toMatch(/SCHEDULER_LOCK_DATABASE_URL/);
     const over = resolveDbPoolConfig({
       DB_POOL_MAX: '10',
       DB_REPLICAS: '4',
@@ -163,13 +164,13 @@ describe('rate limit store + middleware', () => {
     await run({ ipLimit: Number.POSITIVE_INFINITY, userLimit: 999_999_999 });
     expect(seen).toEqual([
       { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_MAX },
-      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_MAX },
+      { key: 'u:u1', limit: GLOBAL_RATE_LIMIT_USER_MAX },
     ]);
     seen.length = 0;
     await run({ ipLimit: 0, userLimit: NaN });
     expect(seen).toEqual([
       { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_DEFAULT },
-      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_DEFAULT },
+      { key: 'u:u1', limit: GLOBAL_RATE_LIMIT_USER_DEFAULT },
     ]);
   });
 });

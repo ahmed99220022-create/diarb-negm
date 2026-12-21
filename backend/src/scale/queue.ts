@@ -52,7 +52,7 @@ export interface JobQueue {
   /** In-process: resolves when the queue drains (tests/shutdown). */
   drain(): Promise<void>;
   deadLetters(): Array<{ job: Job; error: string }>;
-  close(): void;
+  close(): void | Promise<void>;
   /** Phase6 Team D metrics seam: counts only; null = unmeasured. */
   metricsSnapshot?():
     | Promise<{
@@ -68,6 +68,20 @@ export interface JobQueue {
 }
 
 const MAX_ATTEMPTS = 3;
+/** Coverage P2-15: payload size cap (JSON bytes) for both queues. */
+export const QUEUE_MAX_PAYLOAD_BYTES = 256 * 1024;
+function assertPayloadSize(payload: unknown): void {
+  let n = 0;
+  try {
+    n = JSON.stringify(payload)?.length ?? 0;
+  } catch {
+    throw new Error('queue payload is not JSON-serialisable');
+  }
+  if (n > QUEUE_MAX_PAYLOAD_BYTES)
+    throw new Error(
+      `queue payload too large (${n} > ${QUEUE_MAX_PAYLOAD_BYTES} bytes)`,
+    );
+}
 
 export class InProcessQueue implements JobQueue {
   private handlers = new Map<string, JobHandler>();
@@ -114,7 +128,11 @@ export class InProcessQueue implements JobQueue {
       // run jobs on a queue its owner believed shut down.
       if (this.closed)
         throw new Error('queue closed — enqueue refused after close()');
-      const key = opts?.idempotencyKey;
+      assertPayloadSize(payload);
+      // Coverage P2-15: dedupe is scoped by job type.
+      const key = opts?.idempotencyKey
+        ? `${type}:${opts.idempotencyKey}`
+        : undefined;
       // Dedupe hit first: it adds no work, so a full queue must not
       // reject (and thereby retry-amplify) an already-accepted job.
       // A NEW key is only consumed after the shed-load check below,
@@ -215,6 +233,10 @@ export class InProcessQueue implements JobQueue {
           redactLogString(e instanceof Error ? e.message : String(e)),
         );
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
+        // Dead-lettered: release the dedupe key so a fixed retry
+        // is not deduped away for the rest of the window.
+        if (job.idempotencyKey)
+          this.seenKeys.delete(`${job.type}:${job.idempotencyKey}`);
       }
     }
   }
@@ -225,11 +247,16 @@ export class InProcessQueue implements JobQueue {
   deadLetters() {
     return [...this.dead];
   }
-  close(): void {
+  /** Coverage P2-15: close refuses new work and resolves only
+   *  once in-flight handlers settle (pending is dropped, as
+   *  before — in-process jobs do not survive shutdown). */
+  async close(): Promise<void> {
     this.closed = true;
     for (const t of this.retryTimers) clearTimeout(t);
     this.retryTimers.clear();
     this.pending = [];
+    if (this.running > 0)
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
     for (const w of this.waiters.splice(0)) w();
   }
 }
@@ -283,6 +310,7 @@ export class RedisQueue implements JobQueue {
   private worker: RedisRespClient;
   private producer: RedisRespClient;
   private stopped = false;
+  private closedQueue = false;
   private seq = 0;
   private inflight = 0;
   private readonly maxPending: number;
@@ -328,6 +356,9 @@ export class RedisQueue implements JobQueue {
     payload: T,
     opts?: { idempotencyKey?: string },
   ) {
+    if (this.closedQueue)
+      throw new Error('queue closed — enqueue refused after close()');
+    assertPayloadSize(payload);
     const job: Job = {
       id: `job-${Date.now().toString(36)}-${++this.seq}-${Math.random().toString(36).slice(2, 6)}`,
       type,
@@ -337,7 +368,7 @@ export class RedisQueue implements JobQueue {
       enqueuedAt: Date.now(),
     };
     const dedupeKey = opts?.idempotencyKey
-      ? `dn:queue:dedupe:${opts.idempotencyKey}`
+      ? `dn:queue:dedupe:${type}:${opts.idempotencyKey}`
       : '';
     const res = await this.producer.command(
       'EVAL',
@@ -456,7 +487,38 @@ export class RedisQueue implements JobQueue {
     // requeued / DLQ listed). Otherwise leave the wrapper claimed:
     // the visibility sweeper redelivers instead of the job living
     // only in this process's memory.
-    if (await this.run(job)) await this.ack(wrapper);
+    // Coverage P2-15: heartbeat the claim while the handler runs
+    // so a long handler is not redelivered mid-flight at the
+    // visibility timeout (at-least-once remains for crashes).
+    let currentWrapper = wrapper;
+    const heartbeatMs = Math.max(1000, Math.floor(this.visibilityTimeoutMs / 3));
+    const timer = setInterval(() => {
+      const next = JSON.stringify({
+        job: raw,
+        claimedAt: Date.now(),
+        owner: this.instanceId,
+      });
+      void this.producer
+        .command(
+          'EVAL',
+          REQUEUE_CLAIMED_LUA,
+          2,
+          this.claimedKey,
+          this.claimedKey,
+          currentWrapper,
+          next,
+        )
+        .then((moved) => {
+          if (moved === 1) currentWrapper = next;
+        })
+        .catch(() => undefined);
+    }, heartbeatMs);
+    timer.unref?.();
+    try {
+      if (await this.run(job)) await this.ack(currentWrapper);
+    } finally {
+      clearInterval(timer);
+    }
   }
   private async ack(wrapper: string): Promise<void> {
     // Ack failure = visibility sweep redelivers later (at-least-once).
@@ -477,6 +539,13 @@ export class RedisQueue implements JobQueue {
   async sweepOnce(
     now = Date.now(),
   ): Promise<{ claimed: number; processing: number }> {
+    // Coverage P2-15: one sweeper at a time across replicas
+    // (best-effort Redis lock; the requeue Lua is atomic anyway).
+    const lockKey = `${this.listKey}:sweep-lock`;
+    const got = await this.producer
+      .command('SET', lockKey, this.instanceId, 'PX', Math.max(1000, this.sweepIntervalMs), 'NX')
+      .catch(() => null);
+    if (got !== 'OK') return { claimed: 0, processing: 0 };
     let claimed = 0;
     let processing = 0;
     // Oldest-first (tail): LPUSH puts newest at the head, orphans
@@ -560,6 +629,7 @@ export class RedisQueue implements JobQueue {
     for (const raw of [...this.processingSeen.keys()]) {
       if (!present.has(raw)) this.processingSeen.delete(raw);
     }
+    if (this.processingSeen.size > 10000) this.processingSeen.clear();
     if (claimed || processing) {
       console.error(
         `[queue] sweeper requeued ${claimed} claimed + ${processing} processing orphan(s)`,
@@ -617,6 +687,13 @@ export class RedisQueue implements JobQueue {
           redactLogString(e instanceof Error ? e.message : String(e)),
         );
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
+        if (job.idempotencyKey)
+          await this.producer
+            .command(
+              'DEL',
+              `dn:queue:dedupe:${job.type}:${job.idempotencyKey}`,
+            )
+            .catch(() => undefined);
         try {
           await this.pushDlq(JSON.stringify(job));
           return true;
@@ -664,10 +741,16 @@ export class RedisQueue implements JobQueue {
       dead_letters: num(dlq),
     };
   }
-  close(): void {
+  async close(): Promise<void> {
+    this.closedQueue = true;
     this.stopped = true;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
+    // Coverage P2-15: let in-flight handlers settle (bounded)
+    // before closing the clients under them.
+    const deadline = Date.now() + 30000;
+    while (this.inflight > 0 && Date.now() < deadline)
+      await new Promise((r) => setTimeout(r, 25));
     this.worker.close();
     this.producer.close();
   }

@@ -128,7 +128,8 @@ describe('RedisSharedLimiter (two replicas, one budget)', () => {
     for (const k of redis.seenKeys) {
       expect(k).not.toContain('01012345678');
       expect(k).not.toContain('1.2.3.4');
-      expect(k).toMatch(/^dn:lim:[0-9a-f]{64}$/);
+      // Coverage P1-12: claim keys live in their own namespace.
+      expect(k).toMatch(/^dn:lim:(claim:)?[0-9a-f]{64}$/);
     }
   });
 
@@ -178,6 +179,7 @@ describe('RedisQueue sweeper + DLQ cap (Phase6)', () => {
           return Promise.resolve([fresh, expired]);
         if (a[0] === 'LRANGE') return Promise.resolve([]);
         if (a[0] === 'EVAL') return Promise.resolve(1);
+        if (a[0] === 'SET') return Promise.resolve('OK');
         return Promise.resolve(0);
       },
       close: () => undefined,

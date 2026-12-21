@@ -189,6 +189,7 @@ FILES=(
   # duration/reminder stamp, general waitlist (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   beauty-salon-booking.sql
+  coverage-service-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

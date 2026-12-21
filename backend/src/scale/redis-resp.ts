@@ -59,7 +59,16 @@ export class RespParser {
     if (off >= buf.length) return null;
     const type = String.fromCharCode(buf[off]);
     const lineEnd = buf.indexOf('\r\n', off);
-    if (lineEnd === -1) return null;
+    if (lineEnd === -1) {
+      // Coverage P2-16: a header line (simple string / error /
+      // integer / length) is tiny — cap it instead of buffering
+      // toward the 64MiB bulk bound.
+      if (buf.length - off > 65536)
+        throw new Error('RESP: header line exceeds size bound');
+      return null;
+    }
+    if (lineEnd - off > 65536)
+      throw new Error('RESP: header line exceeds size bound');
     const line = buf.toString('utf8', off + 1, lineEnd);
     const after = lineEnd + 2;
     if (type === '+') return { value: line, next: after };
@@ -67,7 +76,8 @@ export class RespParser {
       return { value: new Error(line) as unknown as RespValue, next: after };
     if (type === ':') {
       const n = Number(line);
-      if (!Number.isFinite(n)) throw new Error('RESP: malformed integer reply');
+      if (!Number.isSafeInteger(n))
+        throw new Error('RESP: malformed/unsafe integer reply');
       return { value: n, next: after };
     }
     if (type === '$') {
@@ -77,6 +87,11 @@ export class RespParser {
       }
       if (len === -1) return { value: null, next: after };
       if (buf.length < after + len + 2) return null;
+      // Coverage P2-16: the trailing CRLF must actually be CRLF —
+      // otherwise the stream is desynced and later replies parse
+      // as garbage instead of failing loudly.
+      if (buf[after + len] !== 0x0d || buf[after + len + 1] !== 0x0a)
+        throw new Error('RESP: bulk string missing trailing CRLF');
       return {
         value: buf.toString('utf8', after, after + len),
         next: after + len + 2,
@@ -188,6 +203,10 @@ export class RedisRespClient {
       try {
         const password = u.password ? decodeURIComponent(u.password) : '';
         const username = u.username ? decodeURIComponent(u.username) : '';
+        if (username && !password)
+          throw new Error(
+            'REDIS_URL carries a username without a password — refusing to silently connect unauthenticated',
+          );
         if (password) {
           await this.rawCommand(
             username ? ['AUTH', username, password] : ['AUTH', password],
@@ -201,6 +220,12 @@ export class RedisRespClient {
         // connection (connect() early-returns on a live socket).
         this.failAll(e as Error);
         throw e;
+      }
+      // Coverage P2-16: close() during connect must not resurrect
+      // a live client afterwards.
+      if (this.closed) {
+        socket.destroy();
+        throw new Error('redis client closed');
       }
       this.established = true;
     })().finally(() => {
@@ -287,6 +312,11 @@ export class RedisRespClient {
           new Error('redis pending-command cap reached — shedding load'),
         );
       }
+      // Coverage P2-16: bound queued payload bytes too, not just
+      // the command count.
+      const encoded = encodeCommand(args);
+      if (encoded.length > 8 * 1024 * 1024)
+        return reject(new Error('redis command payload too large'));
       const timer =
         this.commandTimeoutMs > 0
           ? setTimeout(() => {
@@ -297,7 +327,7 @@ export class RedisRespClient {
           : (undefined as unknown as NodeJS.Timeout);
       timer.unref?.();
       this.pending.push({ resolve, reject, timer });
-      this.socket.write(encodeCommand(args), (err) => {
+      this.socket.write(encoded, (err) => {
         if (err) this.failAll(err);
       });
     });
