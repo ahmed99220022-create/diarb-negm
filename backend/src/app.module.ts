@@ -20,6 +20,7 @@ import { ALL_ENTITIES } from './entities';
 import { ContentI18nSubscriber } from './content-i18n.subscriber';
 import { resolveSynchronize, resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
+import { parseOpsBool } from './env-bool';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { CommerceModule } from './commerce/commerce.module';
@@ -120,7 +121,22 @@ export class HealthController {
   health() {
     // Team Q: minimal public disclosure — liveness + short commit
     // only (no version/db/branch/deployment/uptime/memory/counters).
-    return { status: 'ok', commit: healthBuildInfo().commit };
+    // Adv3 P1-1: scheduler state is included so an external uptime
+    // monitor can keyword-alert when NO replica runs the scheduler
+    // (nightly backup/sweeps dead behind a green health). A typo
+    // value reports 'invalid' (prod boot gate refuses it anyway);
+    // explicit false = API-only replica, status stays ok.
+    const sched = parseOpsBool(process.env.SCHEDULER_ENABLED);
+    return {
+      status: 'ok',
+      commit: healthBuildInfo().commit,
+      scheduler:
+        sched.state === 'invalid'
+          ? 'invalid'
+          : sched.state === 'value' && !sched.value
+            ? 'disabled'
+            : 'enabled',
+    };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it
    *  answered ok even with the DB unreachable, so no probe could
@@ -145,7 +161,12 @@ export class HealthController {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    return { status: 'ready', db: 'ok', commit: healthBuildInfo().commit };
+    return {
+      status: 'ready',
+      db: 'ok',
+      commit: healthBuildInfo().commit,
+      scheduler: this.health().scheduler,
+    };
   }
   /** Phase6 Team D: Prometheus exposition, OFF by default.
    *  OBSERVABILITY_METRICS_ENABLED must be on AND the scraper must

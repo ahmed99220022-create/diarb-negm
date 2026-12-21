@@ -76,6 +76,7 @@ import {
 } from './scale/pubsub';
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
+import { opsBool } from './env-bool';
 import { acquireBootLeaderLock } from './boot-leader';
 import { resolveDbSsl, resolveSynchronize } from './db-config';
 
@@ -798,7 +799,9 @@ async function bootstrap() {
   // SEED=false. D2: boot leader only — a non-leader replica serves
   // while the leader seeds; a leader seed failure is still fatal to
   // the leader and its restart retries.
-  if (runBootWork && process.env.SEED !== 'false') {
+  // SEED=FALSE (any case/spelling) disables seeding (adv3 P2-1:
+  // literal !== 'false' seeded anyway); typo throws / prod gate refuses.
+  if (runBootWork && opsBool(process.env, 'SEED', true)) {
     try {
       const ds = app.get(DataSource);
       const result = await seed(ds);
@@ -1407,6 +1410,27 @@ async function bootstrap() {
   // (unset) on — single-instance unchanged. Manual owner triggers
   // remain callable on an API-only replica but go through the same
   // lock/atomic claims (see docs/scheduler-backup-recovery-checklist.md).
+  // Adv3 P1-1/P2-4 independent backup watchdog: runs even on an
+  // API-only replica (SCHEDULER_ENABLED=false) so a dead/absent
+  // scheduler cannot silence the nightly-missing / chain-stale
+  // alarm. Advisory-locked + deduped inside watchdogTick.
+  {
+    const watchdogSvc = app.get(BackupService);
+    const watchdogTimer = setInterval(
+      () => {
+        void watchdogSvc.watchdogTick().catch(() => undefined);
+      },
+      15 * 60 * 1000,
+    );
+    watchdogTimer.unref?.();
+    const firstWatchdog = setTimeout(
+      () => {
+        void watchdogSvc.watchdogTick().catch(() => undefined);
+      },
+      5 * 60 * 1000,
+    );
+    firstWatchdog.unref?.();
+  }
   if (!schedulerEnabledFromEnv(process.env.SCHEDULER_ENABLED)) {
     console.log(
       `[daily-job] SCHEDULER_ENABLED=${process.env.SCHEDULER_ENABLED} — API-only replica, scheduler not started`,

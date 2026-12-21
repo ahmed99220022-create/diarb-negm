@@ -42,11 +42,21 @@ fi
 
 # Query helper: tuples-only, unaligned output (single scalar per call).
 q() { psql "$DB_URL" -v ON_ERROR_STOP=1 -q -t -A -c "$1"; }
-# File helper: full output, stop on first error. Each file gets its own
-# psql invocation — perf-report-indexes.sql uses CREATE INDEX
-# CONCURRENTLY, which cannot run inside a transaction block, so there
-# is no -1 anywhere here.
-run_file() { psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$1"; }
+# File helper: full output, stop on first error. Adv3 P2-7: each
+# file runs in ONE transaction (psql -1) so a mid-file failure
+# rolls the whole file back instead of leaving partial DDL that a
+# re-run may not converge from — except files using CREATE/REINDEX
+# INDEX CONCURRENTLY, which cannot run inside a transaction block
+# (their partial-failure mode is the invalid-index repair below).
+# Files with their own BEGIN/COMMIT: psql warns and their COMMIT
+# ends the wrapper transaction early — no worse than before.
+run_file() {
+  if grep -qiE 'create( unique)? index concurrently|reindex( index)? concurrently' "$1"; then
+    psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$1"
+  else
+    psql "$DB_URL" -v ON_ERROR_STOP=1 -1 -f "$1"
+  fi
+}
 checksum() { sha256sum "$1" | cut -d' ' -f1; }
 
 FILES=(
@@ -143,6 +153,35 @@ CONVERGENT=(
   platform-backup.sql
 )
 
+# Adv3 P2-7: one run-all at a time. A holder session keeps a
+# session advisory lock for the whole run (FIFO keeps its stdin
+# open); a second concurrent runner fails explicitly instead of
+# racing DDL/checksum writes. Released on exit via trap.
+LOCK_DIR="$(mktemp -d)"
+LOCK_FIFO="$LOCK_DIR/lock.fifo"
+LOCK_OUT="$LOCK_DIR/lock.out"
+mkfifo "$LOCK_FIFO"
+psql "$DB_URL" -v ON_ERROR_STOP=1 -q -t -A < "$LOCK_FIFO" > "$LOCK_OUT" 2>"$LOCK_DIR/lock.err" &
+LOCK_PID=$!
+exec 9>"$LOCK_FIFO"
+cleanup_lock() {
+  exec 9>&- 2>/dev/null || true
+  kill "$LOCK_PID" 2>/dev/null || true
+  rm -rf "$LOCK_DIR"
+}
+trap cleanup_lock EXIT
+echo "SELECT pg_try_advisory_lock(hashtext('dn-run-all-migrations'));" >&9
+_lock_wait=0
+while [ ! -s "$LOCK_OUT" ] && [ "$_lock_wait" -lt 100 ]; do
+  sleep 0.1
+  _lock_wait=$((_lock_wait + 1))
+done
+if ! grep -qx 't' "$LOCK_OUT"; then
+  echo "FAILED another run-all.sh holds the migration lock (or the lock session failed: $(cat "$LOCK_DIR/lock.err" 2>/dev/null)) — refusing to race migrations" >&2
+  exit 1
+fi
+echo "migration lock acquired (dn-run-all-migrations)"
+
 # Orphan guard (gap audit 2026-12-15): a migration file on disk that
 # is in neither FILES nor CONVERGENT would silently never reach a
 # synchronize-off deploy. Fail loudly; allowlist = rollback tool only.
@@ -219,9 +258,22 @@ for f in "${FILES[@]}"; do
 done
 
 for f in "${CONVERGENT[@]}"; do
+  sum="$(checksum "$DIR/$f")"
+  # Adv3 P2-7: convergent files re-run every time, but a CHANGED
+  # convergent file must be a reviewed decision, not a silent
+  # re-apply: checksum mismatch fails unless the operator sets
+  # ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 for this run after review.
+  recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$f';")"
+  if [ -n "$recorded" ] && [ "$recorded" != "$sum" ]; then
+    if [ "${ALLOW_CONVERGENT_CHECKSUM_CHANGE:-}" = "1" ]; then
+      echo "CONVERGE $f — checksum changed, applying under ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 (reviewed operator decision)"
+    else
+      echo "FAILED $f — convergent file changed since last apply (checksum mismatch). Review the diff, then re-run with ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 for this run only." >&2
+      exit 1
+    fi
+  fi
   echo "CONVERGE $f"
   run_file "$DIR/$f" || { echo "FAILED $f — fix the cause and re-run run-all.sh" >&2; exit 1; }
-  sum="$(checksum "$DIR/$f")"
   q "INSERT INTO schema_migrations (name, checksum) VALUES ('$f', '$sum') ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum, applied_at = now();" || exit 1
   echo "OK $f (convergent)"
 done

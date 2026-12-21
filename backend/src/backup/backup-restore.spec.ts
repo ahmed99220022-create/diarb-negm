@@ -261,14 +261,15 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
     safetyFails?: boolean;
   }) {
     const auditWrites: string[] = [];
-    const createManual = jest.fn(() =>
+    const createSafetyBackup = jest.fn(() =>
       opts.safetyFails
         ? Promise.reject(new Error(`boom ${SECRET}`))
         : Promise.resolve({ id: 'safety-1' }),
     );
     const backups = {
       auditAccessDenied: jest.fn(() => Promise.resolve()),
-      createManual,
+      createSafetyBackup,
+      exportExistingBackup: jest.fn(() => Promise.resolve(true)),
       getManifest: jest.fn(() =>
         Promise.resolve({ tables: makeDoc().manifest.tables }),
       ),
@@ -332,7 +333,7 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
       );
     (svc as unknown as Record<string, unknown>).restoreInTransaction = () =>
       Promise.resolve({ tablesRestored: 2, rowsRestored: 3 });
-    return { svc, auditWrites, createManual };
+    return { svc, auditWrites, createManual: createSafetyBackup };
   }
   const owner = {
     id: OWNER_ID,

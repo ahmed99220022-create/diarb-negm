@@ -4473,9 +4473,9 @@ export class BudgetAlert {
 @Index('IDX_platform_backups_kind_nightly', ['kind', 'nightlyDateCairo'])
 export class PlatformBackup {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  /** 'manual' | 'nightly' */
+  /** 'manual' | 'nightly' | 'safety' (restore safety, adv3) */
   @Column({ type: 'varchar', length: 10 }) kind!: string;
-  /** 'running' | 'ready' | 'failed' */
+  /** 'running' | 'ready' | 'local-only' | 'failed' */
   @Column({ type: 'varchar', length: 10, default: 'running' }) status!: string;
   /** تاريخ الليلة بتقويم القاهرة (لليلي فقط). */
   @Column({ type: 'date', nullable: true }) nightlyDateCairo?: string | null;

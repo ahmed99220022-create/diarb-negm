@@ -56,8 +56,10 @@ import {
   loadBackupKeysFromEnv,
 } from './backup-crypto';
 import {
+  assertRestoreGateWithinDeadline,
   beginRestoreWriteGate,
   endRestoreWriteGate,
+  restoreGateRemainingMs,
 } from './restore-write-gate';
 
 /** جداول لا تستبدلها الاستعادة من النسخة أبدًا. */
@@ -749,7 +751,9 @@ export class OwnerRestoreService {
     }
     await this.backups.ensureSchema();
     const row = await this.backups.getRow(id);
-    if (!row || row.status !== 'ready') {
+    // Adv3 P1-4: a local-only copy (required offsite failed, local
+    // file valid) is restorable by explicit owner action.
+    if (!row || !['ready', 'local-only'].includes(row.status)) {
       throw new HttpException('النسخة دي مش جاهزة للاستعادة', 404);
     }
     if (Number(row.sizeBytes) > RESTORE_MAX_BYTES) {
@@ -983,6 +987,11 @@ export class OwnerRestoreService {
       problems: [...compat, ...(lockout ? [lockout] : [])],
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
       warningsAr: [
+        ...(row.status === 'local-only'
+          ? [
+              'النسخة دي محلية فقط: رفعها الخارجي الإلزامي فشل فمفيش منها نسخة بره السيرفر، لكن ملفها المحلي سليم ومتحقق. الاستعادة منها قرارك الصريح.',
+            ]
+          : []),
         ...(!externalMedia.known
           ? [
               'النسخة دي قديمة ومفيهاش جرد للملفات الخارجية — عدد الصور والإيصالات المرتبطة غير معروف، مش صفر. اتأكد من التخزين الخارجي بنفسك قبل الاستعادة.',
@@ -1001,6 +1010,11 @@ export class OwnerRestoreService {
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
       warningsEn: [
+        ...(row.status === 'local-only'
+          ? [
+              'This backup is local-only: its required offsite upload failed, so no offsite copy exists, but the local file is valid and verified. Restoring it is your explicit decision.',
+            ]
+          : []),
         ...(!externalMedia.known
           ? [
               'This backup has no external-media inventory — the number of linked photos/receipts is unknown, not zero. Verify external storage yourself before restoring.',
@@ -1214,12 +1228,29 @@ export class OwnerRestoreService {
     // one automatic retry with a fresh safety backup then runs
     // while the gate is still held.
     beginRestoreWriteGate();
+    const safetyIdsForDeferredExport: string[] = [];
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
+        // Adv3 P1-3 deadline/cancel checkpoint before each attempt
+        // (incl. the watermark retry): abort explicitly, no wipe,
+        // gate released — never freeze writes unboundedly.
+        try {
+          assertRestoreGateWithinDeadline();
+        } catch (e) {
+          throw new HttpException(
+            (e as { code?: string }).code === 'restore-cancelled-by-owner'
+              ? 'الاستعادة اتلغت بطلبك قبل أي مسح — البيانات زي ما هي'
+              : 'الاستعادة عدّت مهلة بوابة الكتابة فاتوقفت قبل أي مسح حمايةً للإنتاج — البيانات زي ما هي، حاول في وقت هادي',
+            503,
+          );
+        }
         // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
+        // kind=safety, offsite deferred until after the restore,
+        // quota-emergency prune, no manual rate limit (adv3).
         let safety: BackupRow;
         try {
-          safety = await this.backups.createManual(actor, ip, ua);
+          safety = await this.backups.createSafetyBackup(actor, ip, ua, row.id);
+          safetyIdsForDeferredExport.push(safety.id);
         } catch {
           // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
           throw new HttpException(
@@ -1232,6 +1263,16 @@ export class OwnerRestoreService {
           throw new HttpException(
             'بيان نسخة الأمان مش متاح للتحقق — الاستعادة اتوقفت قبل أي مسح',
             500,
+          );
+        }
+        try {
+          assertRestoreGateWithinDeadline();
+        } catch (e) {
+          throw new HttpException(
+            (e as { code?: string }).code === 'restore-cancelled-by-owner'
+              ? 'الاستعادة اتلغت بطلبك قبل أي مسح — نسخة الأمان محفوظة والبيانات زي ما هي'
+              : 'الاستعادة عدّت مهلة بوابة الكتابة فاتوقفت قبل أي مسح — نسخة الأمان محفوظة والبيانات زي ما هي، حاول في وقت هادي',
+            503,
           );
         }
         try {
@@ -1270,6 +1311,13 @@ export class OwnerRestoreService {
       throw new HttpException('الاستعادة ما اكتملتش — حاول تاني', 500);
     } finally {
       endRestoreWriteGate();
+      // Deferred safety-backup offsite export AFTER the gate
+      // releases (adv3 P1-3): B2 never stretches the write freeze,
+      // and a B2 outage demotes the safety copy to local-only
+      // instead of blocking the restore.
+      for (const sid of safetyIdsForDeferredExport) {
+        void this.backups.exportExistingBackup(sid).catch(() => undefined);
+      }
     }
   }
 
@@ -1342,7 +1390,17 @@ export class OwnerRestoreService {
       // queue here means internal/other-replica writers — abort
       // clearly instead of freezing reads behind the lock queue.
       await runner.query(`SET LOCAL lock_timeout = '10s'`);
-      await runner.query(`SET LOCAL statement_timeout = 0`);
+      // Finite statement timeout bounded by the gate deadline
+      // (adv3 P1-3): a hung statement rolls the whole restore
+      // back instead of freezing reads behind ACCESS EXCLUSIVE.
+      const remaining = restoreGateRemainingMs();
+      const stmtMs =
+        remaining === null
+          ? 30 * 60_000
+          : Math.max(60_000, Math.min(remaining, 60 * 60_000));
+      await runner.query(
+        `SET LOCAL statement_timeout = '${Math.floor(stmtMs)}ms'`,
+      );
       const lockTables = [
         ...replace.map((t) => t.name),
         ...RESTORE_CLEAR_TABLES,

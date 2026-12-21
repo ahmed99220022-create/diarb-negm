@@ -244,6 +244,18 @@ CREATE TRIGGER trg_audit_chain_head_no_truncate
 -- into a fork. Any inconsistency (broken prevHash link, partial
 -- hash fields, head not matching the tail, extra head rows)
 -- raises explicitly and fails closed instead of reseeding.
+-- Partial-chain predicate index: makes the boot EXISTS check below
+-- O(bad rows), not O(log size) (adv3 P2-3).
+CREATE INDEX IF NOT EXISTS idx_audit_log_partial_chain
+  ON public.audit_log ((1))
+  WHERE ("seq" IS NULL
+         AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
+     OR ("seq" IS NOT NULL
+         AND ("seq" <= 0
+              OR "prevHash" IS NULL
+              OR "entryHash" IS NULL
+              OR "prevHash" !~ '^[0-9a-f]{64}$'
+              OR "entryHash" !~ '^[0-9a-f]{64}$'));
 DO $$
 DECLARE
   v_max_seq bigint;
@@ -255,41 +267,12 @@ DECLARE
   v_seq_last bigint;
   v_seq_called boolean;
   v_next_seq bigint;
+  v_head_ok boolean := false;
 BEGIN
   PERFORM pg_advisory_xact_lock(
     hashtext('public.audit_chain_head.init'));
   LOCK TABLE public.audit_log IN SHARE ROW EXCLUSIVE MODE;
   LOCK TABLE public.audit_chain_head IN EXCLUSIVE MODE;
-  SELECT count(*) INTO v_bad
-    FROM public.audit_log
-   WHERE ("seq" IS NULL
-          AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
-      OR ("seq" IS NOT NULL
-          AND ("seq" <= 0
-               OR "prevHash" IS NULL
-               OR "entryHash" IS NULL
-               OR "prevHash" !~ '^[0-9a-f]{64}$'
-               OR "entryHash" !~ '^[0-9a-f]{64}$'));
-  IF v_bad > 0 THEN
-    RAISE EXCEPTION
-      'audit chain inconsistent: % row(s) with partial/invalid chain fields; refusing to initialize head',
-      v_bad;
-  END IF;
-  WITH chained AS (
-    SELECT "seq", "prevHash",
-           lag("entryHash") OVER (ORDER BY "seq") AS prev_entry
-      FROM public.audit_log
-     WHERE "seq" IS NOT NULL
-  )
-  SELECT count(*) INTO v_bad
-    FROM chained
-   WHERE "prevHash" IS DISTINCT FROM
-         COALESCE(prev_entry, repeat('0', 64));
-  IF v_bad > 0 THEN
-    RAISE EXCEPTION
-      'audit chain inconsistent: % broken prevHash link(s); refusing to initialize head',
-      v_bad;
-  END IF;
   SELECT max("seq") INTO v_max_seq
     FROM public.audit_log WHERE "seq" IS NOT NULL;
   IF v_max_seq IS NOT NULL THEN
@@ -304,18 +287,62 @@ BEGIN
   END IF;
   SELECT last_hash, last_seq INTO v_head_hash, v_head_seq
     FROM public.audit_chain_head WHERE id = 1;
-  IF FOUND THEN
-    IF v_head_seq <> COALESCE(v_max_seq, 0)
-       OR v_head_hash <> COALESCE(v_tail_hash, repeat('0', 64)) THEN
+  v_head_ok := FOUND
+    AND v_head_seq = COALESCE(v_max_seq, 0)
+    AND v_head_hash = COALESCE(v_tail_hash, repeat('0', 64));
+  -- Partial/invalid chain fields: indexed EXISTS, stops at first.
+  SELECT count(*) INTO v_bad FROM (
+    SELECT 1 FROM public.audit_log
+     WHERE ("seq" IS NULL
+            AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
+        OR ("seq" IS NOT NULL
+            AND ("seq" <= 0
+                 OR "prevHash" IS NULL
+                 OR "entryHash" IS NULL
+                 OR "prevHash" !~ '^[0-9a-f]{64}$'
+                 OR "entryHash" !~ '^[0-9a-f]{64}$'))
+     LIMIT 1
+  ) bad;
+  IF v_bad > 0 THEN
+    RAISE EXCEPTION
+      'audit chain inconsistent: row(s) with partial/invalid chain fields; refusing to initialize head';
+  END IF;
+  -- Adv3 P2-3 fast path: head present and exactly anchoring the
+  -- tail (the normal every-boot case) skips the full lag() scan
+  -- under the writer-excluding lock — that scan grew with the log
+  -- until it could exceed the statement timeout / healthcheck and
+  -- crash-loop the deploy before listen. Full link verification
+  -- still runs async after listen + every 6h (verifyAuditChain,
+  -- anchor-checked); the full lag scan below still runs whenever
+  -- the head is missing/mismatched (init/recovery path).
+  IF NOT v_head_ok THEN
+    WITH chained AS (
+      SELECT "seq", "prevHash",
+             lag("entryHash") OVER (ORDER BY "seq") AS prev_entry
+        FROM public.audit_log
+       WHERE "seq" IS NOT NULL
+    )
+    SELECT count(*) INTO v_bad
+      FROM chained
+     WHERE "prevHash" IS DISTINCT FROM
+           COALESCE(prev_entry, repeat('0', 64));
+    IF v_bad > 0 THEN
       RAISE EXCEPTION
-        'audit chain inconsistent: head (seq=%) does not match tail (max seq=%); refusing to reseed or rewind',
-        v_head_seq, COALESCE(v_max_seq, 0);
+        'audit chain inconsistent: % broken prevHash link(s); refusing to initialize head',
+        v_bad;
     END IF;
-  ELSE
-    IF v_head_count = 1 THEN
+  END IF;
+  IF v_head_count = 1 AND NOT v_head_ok THEN
+    -- Head row exists but is not id=1 anchoring the tail.
+    IF v_head_seq IS NULL THEN
       RAISE EXCEPTION
         'audit chain inconsistent: head row id is not 1; refusing to initialize head';
     END IF;
+    RAISE EXCEPTION
+      'audit chain inconsistent: head (seq=%) does not match tail (max seq=%); refusing to reseed or rewind',
+      v_head_seq, COALESCE(v_max_seq, 0);
+  END IF;
+  IF v_head_count = 0 THEN
     INSERT INTO public.audit_chain_head (id, last_hash, last_seq)
     VALUES (1, COALESCE(v_tail_hash, repeat('0', 64)),
             COALESCE(v_max_seq, 0));
@@ -456,7 +483,28 @@ export interface AuditHashChainResult {
 export async function enforceAuditHashChain(
   ds: DataSource,
 ): Promise<AuditHashChainResult> {
-  await ds.query(AUDIT_HASH_CHAIN_SQL);
+  // Adv3 P2-3: bounded waits on a dedicated session — lock wait
+  // 10s (fail loud, retry on restart), statement 120s (the pool
+  // default 30s could kill the init-path scan on a large log and
+  // crash-loop before listen; the normal fast path is O(1)).
+  if (typeof ds.createQueryRunner === 'function') {
+    const runner = ds.createQueryRunner();
+    try {
+      await runner.connect();
+      await runner.query('BEGIN');
+      await runner.query(`SET LOCAL lock_timeout = '10s'`);
+      await runner.query(`SET LOCAL statement_timeout = '120s'`);
+      await runner.query(AUDIT_HASH_CHAIN_SQL);
+      await runner.query('COMMIT');
+    } catch (e) {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      await runner.release().catch(() => undefined);
+    }
+  } else {
+    await ds.query(AUDIT_HASH_CHAIN_SQL);
+  }
   const expected = [
     'trg_audit_log_hash_chain',
     'trg_audit_log_hash_chain_advance',
@@ -551,6 +599,9 @@ export interface AuditChainVerificationRun extends AuditChainVerification {
   checkedAt: string;
   lastSeq: number;
   lastHash: string;
+  /** True when another verifier held the shared lock (adv3 P2-2):
+   *  this run did not verify; status reflects the stored verdict. */
+  skipped?: boolean;
 }
 
 /** Recompute the chain in seq order, in bounded batches (never the
@@ -700,9 +751,7 @@ export async function verifyAuditChain(
       'audit chain anchor table missing: truncation cannot be ruled out',
     );
   }
-  const anchors = await ds.query<
-    Array<{ seq: string; last_hash: string }>
-  >(
+  const anchors = await ds.query<Array<{ seq: string; last_hash: string }>>(
     `SELECT seq::text AS seq, last_hash
        FROM public.audit_chain_anchor ORDER BY seq DESC LIMIT 1`,
   );
@@ -722,10 +771,7 @@ export async function verifyAuditChain(
         `SELECT "entryHash" FROM public.audit_log WHERE "seq" = $1`,
         [anchorSeq],
       );
-      if (
-        !atAnchor.length ||
-        atAnchor[0].entryHash !== anchors[0].last_hash
-      ) {
+      if (!atAnchor.length || atAnchor[0].entryHash !== anchors[0].last_hash) {
         return chainResult(
           false,
           chainedRows,
@@ -756,6 +802,64 @@ export async function runAuditChainVerification(
   ds: DataSource,
   now = new Date(),
 ): Promise<AuditChainVerificationRun> {
+  // Adv3 P2-2: ONE verifier at a time across boot-async, the 6h
+  // scheduler task, replicas and scheduler zombies — a session
+  // advisory lock; the loser skips explicitly instead of racing
+  // verdict writes. Fake DS in unit tests (no runner) runs direct.
+  if (typeof ds.createQueryRunner === 'function') {
+    const runner = ds.createQueryRunner();
+    let locked = false;
+    try {
+      await runner.connect();
+      const rows = (await runner.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+        ['dn-audit-chain-verify'],
+      )) as Array<{ locked?: unknown }>;
+      locked = rows?.[0]?.locked === true;
+      if (!locked) {
+        const st = await auditChainVerificationStatus(ds, now);
+        return {
+          ok: st.status === 'verified',
+          chainOk: st.status !== 'broken',
+          coverage:
+            st.status === 'incomplete-legacy'
+              ? 'incomplete-legacy'
+              : 'complete',
+          status:
+            st.status === 'broken' || st.status === 'incomplete-legacy'
+              ? st.status
+              : 'verified',
+          chainedRows: 0,
+          legacyRows: Number(st.legacyRows ?? 0),
+          brokenAtSeq:
+            typeof st.brokenAtSeq === 'number' ? st.brokenAtSeq : null,
+          reason: 'another verifier holds the lock — skipped',
+          mode: 'incremental',
+          checkedAt: now.toISOString(),
+          lastSeq: Number(st.lastVerifiedSeq ?? 0),
+          lastHash: AUDIT_GENESIS_HASH,
+          skipped: true,
+        };
+      }
+      return await runAuditChainVerificationLocked(ds, now);
+    } finally {
+      if (locked) {
+        await runner
+          .query('SELECT pg_advisory_unlock(hashtext($1))', [
+            'dn-audit-chain-verify',
+          ])
+          .catch(() => undefined);
+      }
+      await runner.release().catch(() => undefined);
+    }
+  }
+  return runAuditChainVerificationLocked(ds, now);
+}
+
+async function runAuditChainVerificationLocked(
+  ds: DataSource,
+  now: Date,
+): Promise<AuditChainVerificationRun> {
   const head = await ds.query<
     Array<{
       last_hash: string;
@@ -764,11 +868,14 @@ export async function runAuditChainVerification(
       verify_last_hash: string | null;
       verify_full_at: Date | string | null;
       verify_status: string | null;
+      verify_checked_at: Date | string | null;
+      verify_broken_at_seq: string | null;
     }>
   >(
     `SELECT last_hash, last_seq::text AS last_seq,
             verify_last_seq::text AS verify_last_seq, verify_last_hash,
-            verify_full_at, verify_status
+            verify_full_at, verify_status, verify_checked_at,
+            verify_broken_at_seq::text AS verify_broken_at_seq
        FROM public.audit_chain_head WHERE id = 1`,
   );
   const h = head[0];
@@ -803,23 +910,27 @@ export async function runAuditChainVerification(
   const lastHash = result.chainOk
     ? snapshotHash
     : (h?.verify_last_hash ?? AUDIT_GENESIS_HASH);
-  if (result.chainOk) {
-    // Append the insert-only anchor for this verified tail
-    // (idempotent on re-verifying the same tail).
-    await ds.query(
-      `INSERT INTO public.audit_chain_anchor (seq, last_hash, verified_at, mode)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (seq) DO NOTHING`,
-      [lastSeq, lastHash, now.toISOString(), incremental ? 'incremental' : 'full'],
-    );
-  }
-  await ds.query(
+  // Adv3 P2-2 conditional verdict write: a stale verifier must
+  // never overwrite a newer verdict, and a non-broken verdict must
+  // never erase a recorded broken one unless it is a FULL verify
+  // checked after the broken verdict covering its seq. The anchor
+  // is appended only when the verdict write is accepted.
+  const updated = await ds.query<Array<{ id: number }>>(
     `UPDATE public.audit_chain_head
         SET verify_status = $1, verify_checked_at = $2,
             verify_broken_at_seq = $3, verify_legacy_rows = $4,
             verify_last_seq = $5, verify_last_hash = $6,
             verify_full_at = CASE WHEN $7 THEN $2 ELSE verify_full_at END
-      WHERE id = 1`,
+      WHERE id = 1
+        AND COALESCE(verify_last_seq, 0) <= $5
+        AND (verify_checked_at IS NULL OR verify_checked_at <= $2)
+        AND (
+          verify_status IS DISTINCT FROM 'broken'
+          OR $1 = 'broken'
+          OR ($7 AND $5 >= COALESCE(verify_broken_at_seq, 0)
+              AND verify_checked_at < $2)
+        )
+      RETURNING id`,
     [
       result.status,
       now.toISOString(),
@@ -830,6 +941,59 @@ export async function runAuditChainVerification(
       !incremental && result.chainOk,
     ],
   );
+  const verdictAccepted = Array.isArray(updated) && updated.length > 0;
+  if (!verdictAccepted) {
+    console.error(
+      '[audit-chain] verdict write skipped — a newer/broken verdict stands (stale verifier)',
+    );
+  }
+  if (result.chainOk && verdictAccepted) {
+    // Append the insert-only anchor for this verified tail
+    // (idempotent on re-verifying the same tail).
+    await ds.query(
+      `INSERT INTO public.audit_chain_anchor (seq, last_hash, verified_at, mode)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (seq) DO NOTHING`,
+      [
+        lastSeq,
+        lastHash,
+        now.toISOString(),
+        incremental ? 'incremental' : 'full',
+      ],
+    );
+  }
+  // Adv3 P2-4: a verdict that was stale/unknown before this run
+  // notifies the owner (deduped per day) — stale was previously
+  // visible only if the owner opened the backup list. The
+  // independent watchdog covers a dead scheduler.
+  const prevCheckedMs = h?.verify_checked_at
+    ? new Date(h.verify_checked_at).getTime()
+    : NaN;
+  const wasStale =
+    !Number.isFinite(prevCheckedMs) ||
+    now.getTime() - prevCheckedMs > AUDIT_CHAIN_VERIFY_STALE_MS;
+  if (wasStale && result.chainOk && verdictAccepted) {
+    try {
+      const day = now.toISOString().slice(0, 10);
+      const dedupeKey = `audit-chain-stale-${day}`;
+      await ds.query(
+        `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
+         SELECT u.id, 'audit_chain_stale',
+                'تحقق سلسلة سجل التدقيق كان قديم',
+                'فحص سلسلة التدقيق كان متأخر أو واقف ورجع اشتغل — راجع إن المجدول شغال على نسخة واحدة على الأقل.',
+                jsonb_build_object('dedupeKey', $1::text)
+           FROM users u
+          WHERE u.role = 'admin' AND u.status = 'active'
+            AND NOT EXISTS (
+              SELECT 1 FROM notifications n
+               WHERE n."userId" = u.id AND n.type = 'audit_chain_stale'
+                 AND n.data->>'dedupeKey' = $1)`,
+        [dedupeKey],
+      );
+    } catch {
+      /* recorded status + log remain */
+    }
+  }
   if (!result.chainOk) {
     console.error(
       `[audit-chain] BROKEN at seq=${result.brokenAtSeq} reason=${result.reason} legacyRows=${result.legacyRows}`,
@@ -906,7 +1070,12 @@ export async function auditChainVerificationStatus(
     );
     const r = rows[0];
     if (!r?.verify_status)
-      return { status: 'unknown', checkedAt: null, stale: true, ageSeconds: null };
+      return {
+        status: 'unknown',
+        checkedAt: null,
+        stale: true,
+        ageSeconds: null,
+      };
     const checkedAtMs = r.verify_checked_at
       ? new Date(r.verify_checked_at).getTime()
       : NaN;
@@ -919,8 +1088,7 @@ export async function auditChainVerificationStatus(
         ? new Date(checkedAtMs).toISOString()
         : null,
       stale:
-        ageSeconds === null ||
-        ageSeconds * 1000 > AUDIT_CHAIN_VERIFY_STALE_MS,
+        ageSeconds === null || ageSeconds * 1000 > AUDIT_CHAIN_VERIFY_STALE_MS,
       ageSeconds,
       brokenAtSeq: r.verify_broken_at_seq
         ? Number(r.verify_broken_at_seq)
@@ -937,6 +1105,11 @@ export async function auditChainVerificationStatus(
           AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS + AUDIT_CHAIN_VERIFY_STALE_MS,
     };
   } catch {
-    return { status: 'unknown', checkedAt: null, stale: true, ageSeconds: null };
+    return {
+      status: 'unknown',
+      checkedAt: null,
+      stale: true,
+      ageSeconds: null,
+    };
   }
 }

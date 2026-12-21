@@ -239,6 +239,82 @@ function policyRolesSql(roles) {
     .join(', ');
 }
 
+/** Adv3 P2-8: connection config for the restore target. A remote
+ *  target without TLS would send credentials + the whole restored
+ *  database in cleartext. Loopback may stay plain (local trial);
+ *  remote requires sslmode=require/verify-ca/verify-full in the
+ *  URL, or the operator's explicit --allow-insecure-remote.
+ *  All TLS modes verify the certificate (repo policy: no
+ *  rejectUnauthorized=false anywhere); a provider CA goes in
+ *  NODE_EXTRA_CA_CERTS. */
+function restoreConnectionConfig(url, { allowInsecureRemote = false } = {}) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error('RESTORE_DATABASE_URL is not a valid URL');
+  }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const loopback =
+    host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  const sslmode = (u.searchParams.get('sslmode') || '').toLowerCase();
+  if (loopback) return { connectionString: url, ssl: false, loopback };
+  if (['verify-ca', 'verify-full'].includes(sslmode)) {
+    return {
+      connectionString: url,
+      ssl: { rejectUnauthorized: true },
+      loopback,
+    };
+  }
+  if (sslmode === 'require') {
+    return {
+      connectionString: url,
+      ssl: { rejectUnauthorized: true },
+      loopback,
+    };
+  }
+  if (allowInsecureRemote) {
+    return { connectionString: url, ssl: false, loopback, insecure: true };
+  }
+  throw new Error(
+    'remote restore target without TLS refused: add sslmode=verify-full (or require) to RESTORE_DATABASE_URL, or pass --allow-insecure-remote explicitly',
+  );
+}
+
+/** Adv3 P1-2: policy roles that may not exist on a non-Supabase
+ *  target (anon/authenticated on Aiven/self-hosted). Pure planner:
+ *  given manifest policies + existing roles, list missing roles and
+ *  which policies are deny-only (qual/with_check literally false),
+ *  for which skipping the policy is safe because RLS with no
+ *  permissive policy already denies non-owner roles. */
+function missingPolicyRoles(doc, existingRoles) {
+  const existing = new Set(existingRoles || []);
+  const missing = new Set();
+  for (const t of (doc && doc.manifest && doc.manifest.tables) || []) {
+    for (const pol of (t.rls && t.rls.policies) || []) {
+      for (const r of parsePgTextArray(pol.roles, 'policy roles')) {
+        if (r.toLowerCase() === 'public') continue;
+        if (!existing.has(r)) missing.add(r);
+      }
+    }
+  }
+  return [...missing].sort();
+}
+function isDenyOnlyPolicy(pol) {
+  const norm = (v) =>
+    String(v || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\(+|\)+$/g, '');
+  const qual = norm(pol && pol.qual);
+  const check = norm(pol && pol.with_check);
+  return (
+    (qual === 'false' || qual === '') &&
+    (check === 'false' || check === '') &&
+    (qual === 'false' || check === 'false')
+  );
+}
+
 // نفس التسلسل القانوني في src/backup/backup-math.ts حرفيًا.
 function normalizeValue(v) {
   if (v === null || v === undefined) return null;
@@ -326,6 +402,8 @@ async function main() {
   const shaIdx = process.argv.indexOf('--sha256');
   const expectedSha = shaIdx > -1 ? process.argv[shaIdx + 1] : null;
   const allowPlaintext = process.argv.includes('--allow-plaintext');
+  const allowInsecureRemote = process.argv.includes('--allow-insecure-remote');
+  const allowMissingObjects = process.argv.includes('--allow-missing-objects');
   const url = process.env.RESTORE_DATABASE_URL;
   if (!file || !url) {
     console.error(
@@ -412,15 +490,60 @@ async function main() {
     }
   }
 
-  const client = new Client({ connectionString: url });
+  let connCfg;
+  try {
+    connCfg = restoreConnectionConfig(url, { allowInsecureRemote });
+  } catch (e) {
+    console.error(`RESTORE TARGET REFUSED — ${e.message}`);
+    process.exit(1);
+  }
+  if (connCfg.insecure) {
+    console.warn(
+      'تحذير صريح: هدف استعادة بعيد من غير TLS بقرار --allow-insecure-remote من المشغّل.',
+    );
+  }
+  const client = new Client(connCfg);
   await client.connect();
   try {
+    // Adv3 P2-8: emptiness is more than tables — leftover
+    // sequences/views/types/functions (non-extension-owned) can
+    // fail the restore halfway or be silently replaced. Refuse
+    // unless the target public schema is truly clean.
     const existing = await client.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
+      `SELECT c.relkind, c.relname AS name
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+             WHERE d.objid = c.oid AND d.deptype = 'e')
+       UNION ALL
+       SELECT 'T', t.typname
+         FROM pg_type t
+         JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname = 'public'
+          AND t.typtype IN ('e', 'd', 'c')
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+             WHERE d.objid = t.oid AND d.deptype = 'e')
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_class c WHERE c.reltype = t.oid)
+       UNION ALL
+       SELECT 'F', p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+             WHERE d.objid = p.oid AND d.deptype = 'e')`,
     );
     if (existing.rows.length) {
       console.error(
-        'القاعدة الهدف مش فارغة (فيها جداول public) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.',
+        `القاعدة الهدف مش فارغة (فيها ${existing.rows.length} كائن public: ${existing.rows
+          .slice(0, 10)
+          .map((r) => r.name)
+          .join(', ')}) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.`,
       );
       process.exit(1);
     }
@@ -444,12 +567,17 @@ async function main() {
       }
     };
     const objs = doc.manifest.schema_objects || {};
+    // Adv3 P2-8: tolerant skips are collected and FAIL the restore
+    // (rollback) unless the operator passes --allow-missing-objects
+    // explicitly — never a silent 'RESTORE OK' missing a function.
+    const skippedObjects = [];
     // 1) امتدادات/enums/domains/تسلسلات/دوال
     for (const ext of objs.extensions || []) {
       if (ext.name === 'plpgsql') continue;
       await tolerant(
         `CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`,
         (e) => {
+          skippedObjects.push(`extension ${ext.name}`);
           console.warn(
             `extension ${ext.name}: ${e.message} (تابع — قد تكون غير متاحة في هذه البيئة)`,
           );
@@ -489,7 +617,10 @@ async function main() {
       );
     }
     for (const fn of objs.functions || []) {
-      await tolerant(fn, (e) => console.warn(`function skipped: ${e.message}`));
+      await tolerant(fn, (e) => {
+        skippedObjects.push('function');
+        console.warn(`function skipped: ${e.message}`);
+      });
     }
     // 2) جداول بأعمدتها (generated/identity/defaults كما في البيان)
     for (const t of doc.manifest.tables) {
@@ -513,7 +644,10 @@ async function main() {
         const [tbl, col] = seq.owned_by.split('.');
         await tolerant(
           `ALTER SEQUENCE public.${quoteIdent(seq.name)} OWNED BY public.${quoteIdent(tbl)}.${quoteIdent(col)}`,
-          (e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`),
+          (e) => {
+            skippedObjects.push(`sequence owned_by ${seq.name}`);
+            console.warn(`sequence owned_by ${seq.name}: ${e.message}`);
+          },
         );
       }
     }
@@ -556,6 +690,33 @@ async function main() {
         );
       }
     }
+    // Adv3 P1-2: policy roles (Supabase anon/authenticated) may
+    // not exist on a plain Postgres target (Aiven/self-hosted).
+    // Create missing ones NOLOGIN when permitted; record the rest
+    // so deny-only policies can be skipped safely and anything
+    // else fails explicitly — never widen a policy to PUBLIC.
+    const existingRoles = (
+      await client.query('SELECT rolname FROM pg_roles')
+    ).rows.map((r) => r.rolname);
+    const uncreatableRoles = new Set();
+    for (const role of missingPolicyRoles(doc, existingRoles)) {
+      try {
+        await client.query('SAVEPOINT restore_role');
+        await client.query(
+          `CREATE ROLE ${quoteIdent(role)} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`,
+        );
+        await client.query('RELEASE SAVEPOINT restore_role');
+        console.log(`policy role created on target: ${role} (NOLOGIN)`);
+      } catch (e) {
+        await client.query('ROLLBACK TO SAVEPOINT restore_role');
+        await client.query('RELEASE SAVEPOINT restore_role');
+        uncreatableRoles.add(role);
+        console.warn(
+          `policy role ${role} missing and uncreatable: ${e.message}`,
+        );
+      }
+    }
+    const rlsForcedOn = [];
     for (const t of doc.manifest.tables) {
       for (const con of t.constraints || []) {
         if (con.kind !== 'fk' && con.kind !== 'exclusion') continue;
@@ -570,16 +731,35 @@ async function main() {
         });
       }
       for (const trg of t.triggers || []) await client.query(trg);
+      // Adv3 P2-8: RLS on EVERY restored table, even one whose
+      // manifest said rls.enabled=false — the prod boot RLS gate
+      // would refuse that table on the target anyway.
+      await client.query(
+        `ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`,
+      );
+      if (!(t.rls && t.rls.enabled)) rlsForcedOn.push(t.name);
       if (t.rls && t.rls.enabled) {
-        await client.query(
-          `ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`,
-        );
         if (t.rls.force) {
           await client.query(
             `ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`,
           );
         }
         for (const p of t.rls.policies || []) {
+          const polRoles = parsePgTextArray(p.roles, 'policy roles');
+          const uncreatable = polRoles.filter((r) => uncreatableRoles.has(r));
+          if (uncreatable.length) {
+            if (isDenyOnlyPolicy(p)) {
+              // RLS on + no permissive policy = deny for non-owner:
+              // skipping a deny-only policy changes nothing.
+              console.log(
+                `deny-only policy ${p.name} on ${t.name} skipped safely (roles ${uncreatable.join(',')} unavailable; RLS deny-by-default covers it)`,
+              );
+              continue;
+            }
+            throw new Error(
+              `policy ${p.name} on ${t.name} needs role(s) ${uncreatable.join(', ')} which do not exist on the target and could not be created — refusing to widen it to PUBLIC; create the role(s) first (e.g. CREATE ROLE anon NOLOGIN) and retry`,
+            );
+          }
           const roles = policyRolesSql(p.roles);
           const cmd = String(p.cmd || 'ALL').toUpperCase();
           if (!['ALL', 'SELECT', 'INSERT', 'UPDATE', 'DELETE'].includes(cmd)) {
@@ -754,6 +934,27 @@ async function main() {
          FROM pg_tables WHERE schemaname = 'public'`,
     );
     console.log(`tables=${rls.rows[0].total} rls_on=${rls.rows[0].rls_on}`);
+    if (rlsForcedOn.length) {
+      console.log(
+        `RLS forced on ${rlsForcedOn.length} table(s) whose manifest had it disabled: ${rlsForcedOn.join(', ')}`,
+      );
+    }
+    if (rls.rows[0].rls_on !== rls.rows[0].total) {
+      failures++;
+      console.error(
+        `MISMATCH RLS: ${rls.rows[0].rls_on}/${rls.rows[0].total} tables have RLS — refusing RESTORE OK`,
+      );
+    }
+    if (skippedObjects.length && !allowMissingObjects) {
+      failures++;
+      console.error(
+        `MISSING OBJECTS skipped during restore: ${[...new Set(skippedObjects)].join('; ')} — refusing RESTORE OK (pass --allow-missing-objects only as an explicit operator decision)`,
+      );
+    } else if (skippedObjects.length) {
+      console.warn(
+        `تحذير صريح: كائنات متخطاة بقرار --allow-missing-objects: ${[...new Set(skippedObjects)].join('; ')}`,
+      );
+    }
     if (failures) {
       await client.query('ROLLBACK');
       console.error(
@@ -791,4 +992,7 @@ module.exports = {
   ACTION_IDEMPOTENCY_TABLE,
   ACTION_IDEMPOTENCY_DDL,
   idempotencyTableToCreate,
+  restoreConnectionConfig,
+  missingPolicyRoles,
+  isDenyOnlyPolicy,
 };

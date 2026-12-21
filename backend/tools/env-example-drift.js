@@ -21,7 +21,7 @@
  *  Read patterns recognised:
  *    process.env.NAME / env.NAME
  *    process.env['NAME'] / env['NAME']
- *    helper(env, 'NAME')  — flag/intIn/intEnv/boolEnv/present/
+ *    helper(env, 'NAME') / helper(process.env, 'NAME') — flag/intIn/intEnv/boolEnv/present/opsBool/
  *      observabilityFlag/parseBoolEnv and any other (env, 'NAME')
  *      call; sub('NAME') / p2('NAME') in scale/locale config
  *    named string arrays that enumerate env names:
@@ -97,7 +97,7 @@ const PATTERNS = [
   new RegExp(`(?:process\\.env|\\benv)\\.(${NAME})`, 'g'),
   new RegExp(`(?:process\\.env|\\benv)\\[\\s*['"](${NAME})['"]\\s*\\]`, 'g'),
   // helper(env, 'NAME') — flag/intIn/intEnv/boolEnv/present/...
-  new RegExp(`\\(\\s*env\\s*,\\s*['"](${NAME})['"]`, 'g'),
+  new RegExp(`\\(\\s*(?:process\\.env|env)\\s*,\\s*['"](${NAME})['"]`, 'g'),
   // sub('NAME') / p2('NAME') closures in scale-config/locale-config
   new RegExp(`\\b(?:sub|p2)\\(\\s*['"](${NAME})['"]\\s*\\)`, 'g'),
   // session-policy.ts role-picked keys

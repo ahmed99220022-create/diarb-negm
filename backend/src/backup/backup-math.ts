@@ -26,6 +26,53 @@ export const QUOTA_REFUSE_RATIO = 0.8;
 export const QUOTA_REFUSE_PROJECTED_RATIO = 0.85;
 export const QUOTA_ABORT_RATIO = 0.9;
 
+/** Numeric backup env, fail-closed (adv3 P2-1): a typo used to be
+ *  swallowed — BACKUP_MAX_MINUTES=abc/0/-5 timed every backup out
+ *  instantly, a huge value wrapped setTimeout to ~1ms, and
+ *  BACKUP_DB_QUOTA_BYTES=abc silently restored the 500MB default
+ *  while an extra zero disabled the quota guard. Unset/blank =
+ *  documented default; anything set must be an integer in range. */
+export const BACKUP_MAX_MINUTES_DEFAULT = 30;
+export const BACKUP_MAX_MINUTES_MAX = 120;
+export function parseBackupMaxMinutes(raw: string | undefined): number {
+  const v = (raw ?? '').trim();
+  if (v === '') return BACKUP_MAX_MINUTES_DEFAULT;
+  const n = /^\d+$/.test(v) ? Number(v) : NaN;
+  if (!Number.isSafeInteger(n) || n < 1 || n > BACKUP_MAX_MINUTES_MAX)
+    throw new Error(
+      `backup-env-invalid:BACKUP_MAX_MINUTES must be an integer 1..${BACKUP_MAX_MINUTES_MAX} when set`,
+    );
+  return n;
+}
+export const BACKUP_DB_QUOTA_BYTES_MIN = 50 * 1024 * 1024;
+export const BACKUP_DB_QUOTA_BYTES_MAX = 20 * 1024 * 1024 * 1024;
+export function parseBackupQuotaBytes(raw: string | undefined): number {
+  const v = (raw ?? '').trim();
+  if (v === '') return DEFAULT_DB_QUOTA_BYTES;
+  const n = /^\d+$/.test(v) ? Number(v) : NaN;
+  if (
+    !Number.isSafeInteger(n) ||
+    n < BACKUP_DB_QUOTA_BYTES_MIN ||
+    n > BACKUP_DB_QUOTA_BYTES_MAX
+  )
+    throw new Error(
+      'backup-env-invalid:BACKUP_DB_QUOTA_BYTES must be an integer byte count between 50MB and 20GB when set',
+    );
+  return n;
+}
+/** Restore write-gate deadline (adv3 P1-3): bounded, default 45m. */
+export const RESTORE_GATE_MAX_MINUTES_DEFAULT = 45;
+export function parseRestoreGateMaxMinutes(raw: string | undefined): number {
+  const v = (raw ?? '').trim();
+  if (v === '') return RESTORE_GATE_MAX_MINUTES_DEFAULT;
+  const n = /^\d+$/.test(v) ? Number(v) : NaN;
+  if (!Number.isSafeInteger(n) || n < 5 || n > 180)
+    throw new Error(
+      'backup-env-invalid:RESTORE_GATE_MAX_MINUTES must be an integer 5..180 when set',
+    );
+  return n;
+}
+
 export interface CairoParts {
   date: string; // YYYY-MM-DD بتقويم القاهرة
   hour: number;
@@ -86,7 +133,7 @@ export function cairoIso(now: Date): string {
 /** اسم ملف التنزيل: النوع والتوقيت القاهري بالثواني ومعرّف قصير —
  *  نسختان في الدقيقة نفسها لا تتصادمان. */
 export function backupFileName(
-  kind: 'manual' | 'nightly',
+  kind: 'manual' | 'nightly' | 'safety',
   now: Date,
   id: string,
 ): string {
