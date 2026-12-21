@@ -102,6 +102,7 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
     'payment_receipts_r35_backup_20261202',
     'schema_migrations',
   ];
+  const KNOWN_VIEWS: string[] = [];
   const NORMAL_TABLES = [
     'ad_campaigns',
     'ad_campaigns_estate_fee_archive',
@@ -198,24 +199,75 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
   ];
 
   it('every table is classified exactly once; no list typos/dupes', () => {
+    // Adv7-backup P2-4: the old gate was blind to multi-line /
+    // options-bearing @Entity(...), nested migration dirs,
+    // UNLOGGED/TEMP/TABLE AS/PARTITION shapes, views, and DDL
+    // embedded in TS/tools. All are scanned now; a new shape
+    // fails here until a human classifies it.
     const entityTables = [
-      ...src('entities.ts').matchAll(/@Entity\('([a-z0-9_]+)'\)/g),
-    ].map((m) => m[1]);
+      ...src('entities.ts').matchAll(
+        /@Entity\(\s*(?:'([a-z0-9_]+)'|\{[^}]*?name:\s*'([a-z0-9_]+)')/g,
+      ),
+    ].map((m) => m[1] ?? m[2]);
     expect(new Set(entityTables).size).toBe(entityTables.length);
+    expect(entityTables).toContain('departments');
     const known = new Set([...entityTables, ...NON_ENTITY_TABLES]);
 
-    // CREATE TABLE anywhere in the chain must be a known table.
-    const migDir = path.join(BACKEND, 'migrations');
     const created = new Set<string>();
-    for (const f of fs.readdirSync(migDir)) {
-      if (!f.endsWith('.sql')) continue;
-      for (const m of read(path.join(migDir, f)).matchAll(
-        /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?([a-z0-9_]+)"?/gi,
+    const views = new Set<string>();
+    const scanSql = (sql: string) => {
+      for (const m of sql.matchAll(
+        /CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+|GLOBAL\s+TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?(?=\s*\(|\s+AS\b|\s+PARTITION\b|\s*;)/gi,
       )) {
         created.add(m[1].toLowerCase());
       }
+      for (const m of sql.matchAll(
+        /CREATE\s+(?:OR REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF NOT EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?/gi,
+      )) {
+        // Dynamic `CREATE VIEW public.${name}` in the operator
+        // tool is not a concrete view.
+        if (m[1].toLowerCase() !== 'public') views.add(m[1].toLowerCase());
+      }
+      // Partitioned parents / partitions are tables too: the
+      // CREATE TABLE scan above catches the parent; PARTITION
+      // OF children must be known or classified as well.
+      for (const m of sql.matchAll(
+        /CREATE\s+TABLE\s+(?:IF NOT EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?[^;]*?PARTITION\s+OF/gi,
+      )) {
+        created.add(m[1].toLowerCase());
+      }
+    };
+    const walk = (dir: string, exts: string[]): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory())
+          return e.name === 'node_modules' ? [] : walk(full, exts);
+        return exts.some((x) => e.name.endsWith(x)) ? [full] : [];
+      });
+    // Recursive: migrations/manual + validation included.
+    for (const f of walk(path.join(BACKEND, 'migrations'), ['.sql'])) {
+      scanSql(read(f));
     }
-    expect([...created].filter((t) => !known.has(t))).toEqual([]);
+    // DDL embedded in TS/JS (audit-hash-chain, restore tool,
+    // ACTION_IDEMPOTENCY_DDL, partial-restore staging DDL...).
+    for (const f of [
+      ...walk(path.join(BACKEND, 'src'), ['.ts']),
+      ...walk(path.join(BACKEND, 'tools'), ['.js']),
+    ]) {
+      if (f.endsWith('.spec.ts')) continue;
+      scanSql(read(f));
+    }
+    // Scratch tables that never exist in the app DB: the
+    // orphan-scan TEMP table and the owner-restore-evidence
+    // throwaway-DB fixture. Pinned by name with reason; any
+    // other unknown CREATE TABLE still fails.
+    const SCRATCH_TABLES = ['dbh_orphan_scan', 'wallet_tx'];
+    expect(
+      [...created].filter((t) => !known.has(t) && !SCRATCH_TABLES.includes(t)),
+    ).toEqual([]);
+    // Views are not backed up as tables; pin the known set so a
+    // new view is a deliberate classification decision.
+    expect([...views].sort()).toEqual(KNOWN_VIEWS);
 
     const buckets: Record<string, readonly string[]> = {
       excluded: EXCLUDED_TABLES,
@@ -256,6 +308,42 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
       expect(EXCLUDED_TABLE_REASONS[t]).toBeTruthy();
       expect(RESTORE_PRESERVE_TABLES).toContain(t);
     }
+
+    // Adv7-backup P2-4: no FK from a preserved (non-cleared) or
+    // optional table into a replaced table — TRUNCATE without
+    // CASCADE would die mid-restore while this gate stayed
+    // green. Static scan of migration DDL (dynamic DO-block
+    // FKs in ultimate-db-hardening are not statically
+    // parseable; that limit is explicit, and the execute-time
+    // FK orphan check covers data, not TRUNCATE blocking).
+    const fkPairs = new Set<string>();
+    for (const f of walk(path.join(BACKEND, 'migrations'), ['.sql'])) {
+      const sql = read(f);
+      for (const m of sql.matchAll(
+        /ALTER TABLE (?:IF EXISTS )?(?:public\.)?"?([a-z0-9_]+)"?[^;]*?REFERENCES (?:public\.)?"?([a-z0-9_]+)"?/gi,
+      )) {
+        fkPairs.add(`${m[1].toLowerCase()}->${m[2].toLowerCase()}`);
+      }
+      for (const m of sql.matchAll(
+        /CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s*\(([\s\S]*?)\);/gi,
+      )) {
+        for (const r of m[2].matchAll(
+          /REFERENCES (?:public\.)?"?([a-z0-9_]+)"?/gi,
+        )) {
+          fkPairs.add(`${m[1].toLowerCase()}->${r[1].toLowerCase()}`);
+        }
+      }
+    }
+    const replaced = new Set(NORMAL_TABLES);
+    const dangerous = [...fkPairs].filter((pair) => {
+      const [from, to] = pair.split('->');
+      const fromKept =
+        (RESTORE_PRESERVE_TABLES.includes(from) &&
+          !RESTORE_CLEAR_TABLES.includes(from)) ||
+        RESTORE_OPTIONAL_TABLES.includes(from);
+      return fromKept && replaced.has(to);
+    });
+    expect(dangerous).toEqual([]);
   });
 });
 
@@ -296,10 +384,20 @@ describe('semantic2 P1-2 safe column-signature tolerance', () => {
     ]);
     expect(restoreCompatibilityProblems(doc(), current)).toEqual([]);
     expect(restoreToleratedColumns(doc(), current)).toEqual([
-      { table: 'users', column: 'isDemo', fill: 'default' },
-      { table: 'users', column: 'lat', fill: 'null' },
-      { table: 'users', column: 'slug', fill: 'generated' },
-      { table: 'users', column: 'seqNo', fill: 'identity' },
+      {
+        table: 'users',
+        column: 'isDemo',
+        fill: 'default',
+        expression: 'false',
+      },
+      { table: 'users', column: 'lat', fill: 'null', expression: null },
+      {
+        table: 'users',
+        column: 'slug',
+        fill: 'generated',
+        expression: 'lower(email)',
+      },
+      { table: 'users', column: 'seqNo', fill: 'identity', expression: null },
     ]);
   });
 
@@ -329,11 +427,17 @@ describe('semantic2 P1-2 safe column-signature tolerance', () => {
       /users column legacyFlag in backup but not in current schema/,
     );
 
-    const retyped = new Map<string, RestoreColumn[]>([
+    // Adv7-backup P2-3: varchar -> text is a safe widening now;
+    // a non-widening retype still rejects naming both types.
+    const widened = new Map<string, RestoreColumn[]>([
       ['users', [idCol, { name: 'email', type: 'text', nullable: true }]],
     ]);
+    expect(restoreCompatibilityProblems(doc(), widened)).toEqual([]);
+    const retyped = new Map<string, RestoreColumn[]>([
+      ['users', [idCol, { name: 'email', type: 'boolean', nullable: true }]],
+    ]);
     expect(restoreCompatibilityProblems(doc(), retyped).join(' ')).toMatch(
-      /users column email type character varying in backup != text/,
+      /users column email type character varying in backup != boolean/,
     );
   });
 

@@ -5418,11 +5418,15 @@ export class BookingWaitlist {
 @Index(['employeeId'])
 export class VendorRecruiterHistory {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column() vendorId!: string;
-  @Column({ type: 'varchar', nullable: true }) employeeId?: string | null;
+  // Adv7-backup P2-3: uuid exactly as the creating migration
+  // (coverage-service-20261221.sql) — varchar(255) here made a
+  // synchronize-built DB's backup signature differ from a
+  // migration-built DB's for the same table.
+  @Column({ type: 'uuid' }) vendorId!: string;
+  @Column({ type: 'uuid', nullable: true }) employeeId?: string | null;
   @Column({ type: 'timestamptz' }) effectiveFrom!: Date;
   @Column({ type: 'timestamptz', nullable: true }) effectiveTo?: Date | null;
-  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @Column({ type: 'uuid', nullable: true }) createdById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -5433,7 +5437,10 @@ export class VendorRecruiterHistory {
  *  RLS enabled in the creating migration. */
 @Entity('scheduler_fencing_tokens')
 export class SchedulerFencingToken {
-  @PrimaryColumn() name!: string;
+  // Adv7-backup P2-3: explicit varchar(255); the migration's
+  // unbounded varchar vs synchronize varchar(255) split is
+  // covered by restore type-widening/value checks both ways.
+  @PrimaryColumn({ type: 'varchar', length: 255 }) name!: string;
   @Column({ type: 'bigint', default: 0 }) token!: string;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -5538,6 +5545,4 @@ export const ALL_ENTITIES = [
   BookingWaitlist,
   VendorRecruiterHistory,
   SchedulerFencingToken,
-
 ];
-

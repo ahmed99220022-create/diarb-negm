@@ -195,6 +195,43 @@ export function isEncryptedBackup(buf: Buffer): boolean {
   );
 }
 
+/** Adv7-backup P2-10: read ONLY the envelope header (magic +
+ *  length + JSON) from a prefix of the file — enough to know
+ *  the backup IS encrypted and WHICH key_id encrypted it,
+ *  without holding/decrypting with any key. Exporting an
+ *  existing pre-rotation backup must label the offsite
+ *  manifest with the header's key_id, never the current key's,
+ *  and must not refuse an encrypted file as 'plaintext' just
+ *  because no current key is configured. Returns null for a
+ *  non-envelope or malformed/truncated header. */
+export function parseEncryptedBackupHeader(
+  buf: Buffer,
+): { keyId: string | null; context: string | null } | null {
+  if (!isEncryptedBackup(buf)) return null;
+  const headerLen = buf.readUInt32BE(MAGIC.length);
+  const headerStart = MAGIC.length + 4;
+  const headerEnd = headerStart + headerLen;
+  if (headerLen === 0 || headerLen > MAX_HEADER_BYTES || buf.length < headerEnd)
+    return null;
+  try {
+    const header = JSON.parse(
+      buf.subarray(headerStart, headerEnd).toString('utf8'),
+    ) as Record<string, unknown>;
+    if (
+      header.format !== ENVELOPE_FORMAT ||
+      header.version !== ENVELOPE_VERSION ||
+      header.alg !== ALG
+    )
+      return null;
+    return {
+      keyId: typeof header.key_id === 'string' ? header.key_id : null,
+      context: typeof header.context === 'string' ? header.context : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function buildHeaderPrefix(
   key: Buffer,
   context: string,

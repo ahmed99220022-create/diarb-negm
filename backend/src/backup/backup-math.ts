@@ -325,7 +325,11 @@ export function backupAccessAllowed(
       input.ownerEmail.trim().toLowerCase();
   if (isOwner) return 'owner';
   if ((input.action ?? 'full') === 'full') return null;
-  if (input.userRole === 'admin') return 'granted';
+  // Adv7-backup P2-11: a non-owner admin with NO explicit
+  // admin.backup grant no longer reads backup metadata/list by
+  // role alone — the explicit-grant path below is the only
+  // delegate route (an admin holding an unscoped custom role
+  // with admin.backup still passes through it).
   if (input.scopeVendorId) return null;
   if (!input.customRoleName || isBaseRoleName(input.customRoleName))
     return null;
