@@ -86,6 +86,7 @@ import {
   validateVendorPaymentPolicy,
   BookableResource,
   Order,
+  OrderItem,
   Booking,
   RefundRequest,
   Employee,
@@ -591,7 +592,7 @@ export class ProductDto {
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
   @IsOptional()
-  @IsInt()
+  @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0)
   @Max(MAX_QUANTITY, {
     message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.',
@@ -616,6 +617,16 @@ export class ProductDto {
    *  normalised server-side (trimmed, de-duplicated, blanks dropped).
    *  Null/empty = the product has no sizes. */
   @IsOptional() sizes?: string[] | string | null;
+  /** Food-extra F-15: menu section + display order + per-size prices
+   *  + vendor extras for this item. */
+  @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
+  @IsOptional() sizePrices?: { size: string; price: number }[] | null;
+  @IsOptional() extras?:
+    { code: string; nameAr: string; price: number }[] | null;
+  /** Food-extra F-14: grocery expiry/batch. */
+  @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
 }
 /** R4-D460: real all-optional DTO for PATCH /products/:id (was
  *  Partial<ProductDto> = no pipe, ending in Object.assign(p, rest) —
@@ -649,7 +660,7 @@ export class UpdateProductDto {
     number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
   @IsOptional()
-  @IsInt()
+  @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0)
   @Max(MAX_QUANTITY, {
     message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.',
@@ -660,6 +671,16 @@ export class UpdateProductDto {
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
   @IsOptional() sizes?: string[] | string | null;
+  /** Food-extra F-15: menu section + display order + per-size prices
+   *  + vendor extras for this item. */
+  @IsOptional() @IsString() @MaxLength(80) menuSection?: string | null;
+  @IsOptional() @IsInt() @Min(0) @Max(100000) sortOrder?: number;
+  @IsOptional() sizePrices?: { size: string; price: number }[] | null;
+  @IsOptional() extras?:
+    { code: string; nameAr: string; price: number }[] | null;
+  /** Food-extra F-14: grocery expiry/batch. */
+  @IsOptional() @IsString() @MaxLength(10) expiryDate?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) batchCode?: string | null;
 }
 
 /** Fix round 15 follow-up (R-26) — normalise a sizes value from any
@@ -694,6 +715,87 @@ export function normalizeSizes(input: unknown): string[] | null {
   if (out.length > PRODUCT_SIZES_MAX_COUNT)
     throw new BadRequestException('المقاسات كتيرة أوي — قلّلها.');
   return out.length ? out : null;
+}
+
+/** Food-extra F-15: per-size prices [{size, price}] — validated like
+ *  sizes (no markup labels), price > 0, no duplicate size. */
+export function normalizeSizePrices(
+  input: unknown,
+): { size: string; price: number }[] | null {
+  if (input == null) return null;
+  if (!Array.isArray(input))
+    throw new BadRequestException('أسعار الأحجام لازم تكون قائمة');
+  if (input.length > PRODUCT_SIZES_MAX_COUNT)
+    throw new BadRequestException('الأحجام كتيرة أوي — قلّلها.');
+  const out: { size: string; price: number }[] = [];
+  for (const raw of input) {
+    const r = (raw ?? {}) as { size?: unknown; price?: unknown };
+    const size = typeof r.size === 'string' ? r.size.trim() : '';
+    const price = Number(r.price);
+    if (!isValidProductSize(size))
+      throw new BadRequestException(PRODUCT_SIZE_INVALID_MESSAGE_AR);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new BadRequestException(`سعر حجم «${size}» لازم يكون أكبر من صفر`);
+    }
+    assertMoneyCap(price, 'سعر الحجم');
+    if (out.some((x) => x.size === size))
+      throw new BadRequestException(`الحجم «${size}» مكرر`);
+    out.push({ size, price: roundPrice(price) });
+  }
+  return out.length ? out : null;
+}
+/** Food-extra F-15: vendor extras for one product [{code,nameAr,price}].
+ *  [] is meaningful (no extras on this item) and kept; null clears to
+ *  the platform catalogue fallback. */
+export function normalizeProductExtras(
+  input: unknown,
+): { code: string; nameAr: string; price: number }[] | null {
+  if (input == null) return null;
+  if (!Array.isArray(input))
+    throw new BadRequestException('إضافات المنتج لازم تكون قائمة');
+  if (input.length > 20)
+    throw new BadRequestException('الإضافات كتيرة أوي — أقصاها 20');
+  const out: { code: string; nameAr: string; price: number }[] = [];
+  for (const raw of input) {
+    const r = (raw ?? {}) as {
+      code?: unknown;
+      nameAr?: unknown;
+      price?: unknown;
+    };
+    const code = typeof r.code === 'string' ? r.code.trim() : '';
+    const nameAr = typeof r.nameAr === 'string' ? r.nameAr.trim() : '';
+    const price = Number(r.price);
+    if (!/^[a-z0-9_]{1,64}$/.test(code))
+      throw new BadRequestException(
+        'كود الإضافة لازم يكون حروف إنجليزية صغيرة وأرقام و_ بس',
+      );
+    if (!nameAr || nameAr.length > 80 || /[<>"'=]/.test(nameAr))
+      throw new BadRequestException('اسم الإضافة غير صحيح');
+    if (!Number.isFinite(price) || price < 0)
+      throw new BadRequestException(`سعر إضافة «${nameAr}» غير صحيح`);
+    assertMoneyCap(price, 'سعر الإضافة');
+    if (out.some((x) => x.code === code))
+      throw new BadRequestException(`الإضافة «${nameAr}» مكررة`);
+    out.push({ code, nameAr, price: roundPrice(price) });
+  }
+  return out;
+}
+/** Food-extra F-14: expiry date must be a real YYYY-MM-DD (past is
+ *  allowed to record — it then blocks ordering). */
+export function normalizeExpiryDate(input: unknown): string | null {
+  if (input == null || input === '') return null;
+  const t = typeof input === 'string' ? input.trim() : '';
+  const d = new Date(`${t}T12:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(t) ||
+    Number.isNaN(d.getTime()) ||
+    d.toISOString().slice(0, 10) !== t
+  ) {
+    throw new BadRequestException(
+      'تاريخ الصلاحية لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+    );
+  }
+  return t;
 }
 
 /** R35 — the PUBLIC vendor shape: method NAMES only. Full payment
@@ -5447,16 +5549,27 @@ export class CatalogService {
     // (كلهم يمرون من هنا)، فلا صفر/سالب يصل DB أو التقارير.
     const contractErr = productContractError(dto);
     if (contractErr) throw new BadRequestException(contractErr);
-    const { sizes, ...rest } = dto as ProductDto & {
-      sizes?: string[] | string | null;
-    };
+    const { sizes, sizePrices, extras, expiryDate, ...rest } =
+      dto as ProductDto & {
+        sizes?: string[] | string | null;
+      };
+    const normSizePrices = normalizeSizePrices(sizePrices);
+    const normSizes =
+      normalizeSizes(sizes) ??
+      (normSizePrices ? normSizePrices.map((x) => x.size) : null);
     const description =
       typeof rest.description === 'string' ? rest.description.trim() : '';
     return this.products.save(
       this.products.create({
         ...rest,
+        menuSection: rest.menuSection?.trim() || null,
+        sortOrder: rest.sortOrder ?? 0,
+        batchCode: rest.batchCode?.trim() || null,
         vendorId,
-        sizes: normalizeSizes(sizes),
+        sizes: normSizes,
+        sizePrices: normSizePrices,
+        extras: normalizeProductExtras(extras),
+        expiryDate: normalizeExpiryDate(expiryDate),
         nameAr: rest.nameAr.trim(),
         description,
         price: roundPrice(rest.price),
@@ -5529,6 +5642,12 @@ export class CatalogService {
         sizes: src.sizes?.length
           ? src.sizes.filter((x) => isValidProductSize(x))
           : null,
+        menuSection: src.menuSection ?? null,
+        sortOrder: src.sortOrder ?? 0,
+        sizePrices: src.sizePrices ?? null,
+        extras: src.extras ?? null,
+        expiryDate: src.expiryDate ? String(src.expiryDate).slice(0, 10) : null,
+        batchCode: src.batchCode ?? null,
       },
       isAdmin,
     );
@@ -5835,6 +5954,22 @@ export class CatalogService {
       // response reported deleted:[null] for a product it had in
       // fact deleted (proven live on the two-instance rehearsal).
       const prodId = prod.id;
+      // Food-extra F-12: no FK exists to throw — check references
+      // for real; an ordered/booked import product is skipped.
+      const [itemRefs, bookingRefs] = await Promise.all([
+        this.ds
+          .getRepository(OrderItem)
+          .count({ where: { productId: prodId } }),
+        this.ds.getRepository(Booking).count({ where: { productId: prodId } }),
+      ]);
+      if (itemRefs > 0 || bookingRefs > 0) {
+        skipped.push({
+          id: prodId,
+          reason:
+            'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
+        });
+        continue;
+      }
       try {
         await this.products.remove(prod);
         deleted.push(prodId);
@@ -5939,10 +6074,18 @@ export class CatalogService {
     const privileged =
       !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
+    // Food-extra F-10: disabled-section menu leaked here (listProducts
+    // /getProduct already gated it).
+    if (!privileged) {
+      const cat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (!isCategoryActive(cat)) return [];
+    }
     const pg = parsePagination(page);
     const rows = await this.products.find({
       where: { vendorId },
-      order: { createdAt: 'DESC' },
+      order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC' },
       take: pg.take,
       skip: pg.skip,
     });
@@ -6005,7 +6148,9 @@ export class CatalogService {
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
         WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
     }
-    qb.orderBy('p.createdAt', 'DESC');
+    qb.orderBy('p.menuSection', 'ASC')
+      .addOrderBy('p.sortOrder', 'ASC')
+      .addOrderBy('p.createdAt', 'DESC');
     if (dbPage) qb.limit(pg.take).offset(pg.skip);
     let rows = await qb.getMany();
     // بوابات الأقسام: منتجات قسم معطّل لا تظهر للعامة (بحث/قائمة).
@@ -6092,6 +6237,12 @@ export class CatalogService {
       'isAvailable',
       'kind',
       'sizes',
+      'menuSection',
+      'sortOrder',
+      'sizePrices',
+      'extras',
+      'expiryDate',
+      'batchCode',
     ]);
     this.assertProductTextLengths(dto);
     // R4-D462 (train 19): service ceiling too (direct callers bypass DTO).
@@ -6117,6 +6268,13 @@ export class CatalogService {
         throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
+    // Food-extra F-11: same first-subscription gate as create
+    // (platform owner exempt).
+    {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      if (actor?.role !== 'admin')
+        await this.people.assertFirstSubscriptionPaid(v.id);
+    }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended')
       throw new BadRequestException(
@@ -6135,11 +6293,11 @@ export class CatalogService {
         'المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
       );
     }
-    const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
-    const { sizes, ...rest } = dto as Partial<ProductDto> & {
-      sizes?: string[] | string | null;
-    };
+    const { sizes, sizePrices, extras, expiryDate, ...rest } =
+      dto as Partial<ProductDto> & {
+        sizes?: string[] | string | null;
+      };
     // عقد المنتج (F1) على الحالة النهائية المدمجة: التعديل لا يفرّغ
     // الوصف/السعر، وتعديل منتج قديم ناقص (بلا وصف أو سعر صفر/سالب
     // أو oldPrice وهمي) يلزم إكماله في نفس التعديل — وإلا رفض عربي
@@ -6193,7 +6351,48 @@ export class CatalogService {
     // An explicit sizes value (array, comma text, or null) replaces
     // the stored sizes; omitting the key leaves them untouched.
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
-    const saved = await this.products.save(p);
+    if (sizePrices !== undefined) {
+      p.sizePrices = normalizeSizePrices(sizePrices);
+      if (sizes === undefined && p.sizePrices)
+        p.sizes = p.sizePrices.map((x) => x.size);
+    }
+    if (extras !== undefined) p.extras = normalizeProductExtras(extras);
+    if (expiryDate !== undefined)
+      p.expiryDate = normalizeExpiryDate(expiryDate);
+    if (rest.menuSection !== undefined)
+      p.menuSection = rest.menuSection?.trim() || null;
+    if (rest.batchCode !== undefined)
+      p.batchCode = rest.batchCode?.trim() || null;
+    // Food-extra F-09: save ONLY the fields this edit actually sets,
+    // onto a freshly LOCKED row. The old full-entity save resurrected
+    // stock an order had just decremented (price edit read before the
+    // order, saved after it). Stock moves only when explicitly sent.
+    const patch: Partial<Product> = {
+      ...rest,
+      nameAr: p.nameAr,
+      description: p.description,
+      price: p.price,
+      oldPrice: p.oldPrice,
+      imageUrl: p.imageUrl,
+      quantityType: p.quantityType,
+      menuSection: p.menuSection,
+      batchCode: p.batchCode,
+    };
+    if (sizes !== undefined || sizePrices !== undefined) patch.sizes = p.sizes;
+    if (sizePrices !== undefined) patch.sizePrices = p.sizePrices;
+    if (extras !== undefined) patch.extras = p.extras;
+    if (expiryDate !== undefined) patch.expiryDate = p.expiryDate;
+    let oldStock = Number(p.stock);
+    const saved = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Product, {
+        where: { id: p.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المنتج غير موجود');
+      oldStock = Number(locked.stock);
+      Object.assign(locked, patch);
+      return tx.save(locked);
+    });
     // F32 DISCOVERY — restock / sell-out hook: a 0 → >0 transition
     // notifies the product's «notify me» watchers (once per stockout
     // event); a >0 → 0 transition arms the next event. Best-effort:
@@ -6231,6 +6430,24 @@ export class CatalogService {
       const actor = await this.users.findOne({ where: { id: ownerId } });
       if (!actor || actor.role !== 'admin')
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    }
+    // Food-extra F-11: same first-subscription gate as create.
+    {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      if (actor?.role !== 'admin')
+        await this.people.assertFirstSubscriptionPaid(v.id);
+    }
+    // Food-extra F-12: order_items/bookings productId has no FK, so
+    // deleting an ordered/booked product silently orphaned the link
+    // (and stock return found nothing). Refuse; deactivate instead.
+    const [itemRefs, bookingRefs] = await Promise.all([
+      this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
+      this.ds.getRepository(Booking).count({ where: { productId: id } }),
+    ]);
+    if (itemRefs > 0 || bookingRefs > 0) {
+      throw new ConflictException(
+        'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
+      );
     }
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج

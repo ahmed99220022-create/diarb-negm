@@ -151,17 +151,18 @@ describe('open-now: validateVendorClosedInput', () => {
     expect(validateVendorClosedInput({})).toEqual({});
   });
 
-  it('بيرفض ساعات بصيغة غلط أو بدء بعد الإغلاق أو مساوي ليه', () => {
+  it('بيرفض ساعات بصيغة غلط أو مساوي ليه — وبيقبل الليلي (F-16)', () => {
     expect(() =>
       validateVendorClosedInput({
         workingHours: { from: '9:00', to: '22:00' },
       }),
     ).toThrow();
-    expect(() =>
+    // Food-extra F-16: overnight 22:00→09:00 is a real working window.
+    expect(
       validateVendorClosedInput({
         workingHours: { from: '22:00', to: '09:00' },
-      }),
-    ).toThrow();
+      }).workingHours,
+    ).toEqual({ from: '22:00', to: '09:00' });
     expect(() =>
       validateVendorClosedInput({
         workingHours: { from: '09:00', to: '09:00' },

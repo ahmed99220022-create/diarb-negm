@@ -8,7 +8,7 @@
     "no-redeclare": 33,
     "no-undef": 23,
     "no-unreachable": 12,
-    "no-unused-vars": 2698,
+    "no-unused-vars": 2697,
     "no-useless-escape": 206
   },
   "fingerprints": {
@@ -2162,7 +2162,6 @@
       "1cf0ffad19f0eb8e": 1,
       "1d1e094fa54b9398": 1,
       "1d1eac4f9b291998": 1,
-      "1d39a1a5dd3f8a3e": 1,
       "1db8e4eb39598663": 1,
       "1df41282fc047d44": 1,
       "1dfbaad4710cf5e3": 1,

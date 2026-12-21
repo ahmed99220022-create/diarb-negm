@@ -164,6 +164,8 @@ import { JwtAuthGuard, OptionalJwtGuard, CurrentUser } from '../common';
 import {
   isCategoryActive,
   resourceBookingAllowedInCategory,
+  resourceTypeAllowedInCategory,
+  RESOURCE_TYPES,
   resourcePubliclyVisible,
   canSeePatientFollowUpState,
   CATEGORY_DISABLED_MESSAGE_AR,
@@ -241,6 +243,7 @@ import {
   vendorClosedStatus,
   vendorClosedOnDate,
   vendorSlotAvailable,
+  slotWithinWorkingHours,
 } from '../open-now';
 import { AppConfig } from '../entities';
 import {
@@ -264,6 +267,7 @@ import {
   isOpenQuantity,
   MAX_QUANTITY,
   quantityWithinLimit,
+  quantityValidForUnit,
   orderTotalWithinLimit,
 } from '../product-quantity';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
@@ -295,7 +299,6 @@ import {
   isNoPaymentCategorySlug,
   bookingCommissionEligible,
   commissionSnapshotFor,
-  isRentalCarsKind,
   isNoPaymentCarsVendor,
 } from '../commission';
 import {
@@ -942,7 +945,11 @@ function workingHoursWindow(
   if (!wh || typeof wh !== 'object') return null;
   const from = normalizeHHMM(wh.from);
   const to = normalizeHHMM(wh.to);
-  if (!from || !to || !(from < to)) return null;
+  // Food-extra F-16: overnight window (12:00-01:00) is valid; only
+  // from == to is malformed. Write paths reject malformed windows
+  // outright (assertResourceWorkingHours) instead of silently
+  // dropping the check.
+  if (!from || !to || from === to) return null;
   const slotMinutes =
     typeof wh.slotMinutes === 'number' &&
     Number.isFinite(wh.slotMinutes) &&
@@ -951,6 +958,84 @@ function workingHoursWindow(
       ? Math.round(wh.slotMinutes)
       : 60;
   return { from, to, slotMinutes };
+}
+
+/** Food-extra F-16: a supplied resource working-hours window must be
+ *  VALID at write time — malformed used to be stored and then treated
+ *  as "no window", silently dropping the booking-hours check. */
+export function assertResourceWorkingHours(wh: unknown): void {
+  if (wh === undefined || wh === null) return;
+  const w = wh as { from?: unknown; to?: unknown; slotMinutes?: unknown };
+  const from = normalizeHHMM(w.from);
+  const to = normalizeHHMM(w.to);
+  if (!from || !to || from === to) {
+    throw new BadRequestException(
+      'ساعات عمل المورد لازم تكون بصيغة HH:MM وساعة البدء مختلفة عن الإغلاق (الإغلاق بعد منتصف الليل مسموح، مثال: من 12:00 إلى 01:00)',
+    );
+  }
+  if (
+    w.slotMinutes !== undefined &&
+    w.slotMinutes !== null &&
+    (typeof w.slotMinutes !== 'number' ||
+      !Number.isFinite(w.slotMinutes) ||
+      w.slotMinutes < 5 ||
+      w.slotMinutes > 240)
+  ) {
+    throw new BadRequestException('مدة الفترة لازم تكون بين 5 و240 دقيقة');
+  }
+}
+/** Food-extra F-17: capacity consistency — the half-hour cap can
+ *  never exceed the hour cap (the effective cap was silently the
+ *  smaller of the two). Checked on the MERGED values. */
+export function assertCapacityConsistent(
+  half: number | null | undefined,
+  hour: number | null | undefined,
+): void {
+  if (half != null && hour != null && half > hour) {
+    throw new BadRequestException(
+      'سعة النص ساعة لا يمكن أن تكون أكبر من سعة الساعة — راجع أعداد الحجوزات المسموحة',
+    );
+  }
+}
+/** Food-extra F-15: effective unit price for a chosen size. When the
+ *  product carries sizes (names and/or priced sizes) a size is
+ *  REQUIRED and must exist; its price comes from sizePrices when
+ *  priced, else the base price. */
+export function effectiveSizePrice(
+  p: Product,
+  size: string,
+): { size: string | null; price: number } {
+  const priced = Array.isArray(p.sizePrices) ? p.sizePrices : [];
+  const names = [
+    ...new Set([
+      ...(Array.isArray(p.sizes) ? p.sizes : []),
+      ...priced.map((x) => x.size),
+    ]),
+  ];
+  if (!names.length) {
+    // Legacy leniency: a stray size on an unsized product is kept as
+    // a label at base price (not part of F-15).
+    return { size: size || null, price: Number(p.price) };
+  }
+  if (!size) {
+    throw new BadRequestException(
+      `اختار مقاس/حجم «${p.nameAr}» الأول (${names.join('، ')})`,
+    );
+  }
+  if (!names.includes(size)) {
+    throw new BadRequestException(`المقاس ${size} غير متوفر في «${p.nameAr}»`);
+  }
+  const sp = priced.find((x) => x.size === size);
+  return { size, price: sp ? Number(sp.price) : Number(p.price) };
+}
+/** Food-extra F-14: expired grocery stock never sells. */
+export function assertProductNotExpired(p: Product, today: string): void {
+  const exp = p.expiryDate ? String(p.expiryDate).slice(0, 10) : null;
+  if (exp && exp < today) {
+    throw new BadRequestException(
+      `«${p.nameAr}» منتهي الصلاحية (${exp}) — لا يمكن طلبه`,
+    );
+  }
 }
 /** Weekday of a YYYY-MM-DD date as JS getUTCDay: 0 = Sunday … 6 =
  *  Saturday. Noon UTC avoids any timezone shifting the day. */
@@ -1568,8 +1653,10 @@ export function presentHallPricing(
 
 export class OrderItemDto {
   @IsString() @MaxLength(128) productId!: string;
-  @IsInt()
-  @Min(1)
+  /** Food-extra F-14: fractional for kilo/liter (0.5), whole for
+   *  piece/pack — the unit check runs in the service. */
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
   @Max(MAX_QUANTITY, {
     message:
       'كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.',
@@ -1729,6 +1816,10 @@ export class CreateBookingDto {
    *  home-services pricing): must belong to the resource's vendor; when
    *  present, price/deposit come from the product, not the resource. */
   @IsOptional() @IsString() @MaxLength(128) productId?: string;
+  /** Food-extra F-04: party size (table bookings) — stored server-side
+   *  and capped by the resource's seats when configured. */
+  @IsOptional() @IsInt() @Min(1) @Max(30) guests?: number;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** Sections audit (offline): same idempotency contract as orders —
    *  one key per booking intent; an offline-queued replay (or a
    *  retry after a lost response) returns the ORIGINAL booking
@@ -1785,7 +1876,14 @@ export class RejectReceiptDto {
 }
 export class CreateResourceDto {
   @IsString() @MaxLength(128) categoryId!: string;
-  @IsString() @MaxLength(255) type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
+  /** Food-extra F-06: closed type list (section fit checked in the
+   *  service via resourceTypeAllowedInCategory). */
+  @IsIn([...RESOURCE_TYPES])
+  type!: string; // field | table | doctor | hall | lesson | outings | rental
+  /** Food-extra F-04: table seats (persons). */
+  @IsOptional() @IsInt() @Min(1) @Max(100) seats?: number | null;
+  /** Food-extra F-08: vendor max booking length (hours). */
+  @IsOptional() @IsInt() @Min(1) @Max(24) maxBookingHours?: number | null;
   /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
    *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
   @IsOptional() @IsString() @MaxLength(255) subtype?: string | null;
@@ -1958,6 +2056,8 @@ export class UpdateResourceDto {
   @IsOptional() doctorSettings?: Record<string, unknown>;
   @IsOptional() @IsString() @MaxLength(128) assignedUserId?: string | null;
   @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsInt() @Min(1) @Max(100) seats?: number | null;
+  @IsOptional() @IsInt() @Min(1) @Max(24) maxBookingHours?: number | null;
 }
 
 /** Fix round 14 (notes 4–7/15/18) — refund request DTOs. A request
@@ -5402,18 +5502,22 @@ export class CommerceService {
           if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
           if (!p.isAvailable)
             throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
-          // R35 fix (S1-D3) — a supplied size must exist on the product.
-          const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
-          if (
-            itemSize &&
-            Array.isArray((p as Product & { sizes?: string[] }).sizes) &&
-            (p as Product & { sizes?: string[] }).sizes!.length &&
-            !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)
-          ) {
+          // Food-extra F-14: fractional only for kilo/liter; expired
+          // grocery stock never sells.
+          if (!quantityValidForUnit(it.quantity, p.unit)) {
             throw new BadRequestException(
-              `المقاس ${itemSize} غير متوفر في «${p.nameAr}»`,
+              `كمية «${p.nameAr}» غير صحيحة لوحدة البيع — الكسور للكيلو/اللتر بس وبحد أدنى 0.05`,
             );
           }
+          assertProductNotExpired(p, cairoTodayStr());
+          // Food-extra F-15: size required when the product has sizes,
+          // priced per size when sizePrices are set.
+          const sized = effectiveSizePrice(
+            p,
+            typeof it.size === 'string' ? it.size.trim() : '',
+          );
+          const itemSize = sized.size ?? '';
+          const unitPrice = sized.price;
           // كمية محدودة: حجز عند إنشاء الطلب ويقف عند الصفر. مفتوحة:
           // لا فحص ولا خصم — stock يفضل كما هو مهما اتطلب.
           if (!canFulfillQuantity(p, it.quantity))
@@ -5433,15 +5537,24 @@ export class CommerceService {
           // total are 400s. Extras exist only on food customize.
           let pricedExtras: ReturnType<typeof priceOrderExtras>;
           try {
-            pricedExtras = priceOrderExtras(it.extras, it.extrasTotal);
+            // Food-extra F-15: the product's own extras catalogue when
+            // the vendor defined one ([] = none offered on this item);
+            // null falls back to the platform catalogue.
+            pricedExtras = priceOrderExtras(
+              it.extras,
+              it.extrasTotal,
+              Array.isArray(p.extras) ? p.extras : undefined,
+            );
           } catch (e) {
             throw new BadRequestException((e as Error).message);
           }
-          if (pricedExtras.extras.length && _orderSlug !== 'food') {
+          // Food-extra F-02: server slug is 'restaurants' ('food' is
+          // only the frontend's local alias — extras were always 400).
+          if (pricedExtras.extras.length && _orderSlug !== 'restaurants') {
             throw new BadRequestException('الإضافات متاحة لمنتجات المطاعم بس');
           }
           const total = round2(
-            (Number(p.price) + pricedExtras.extrasTotal) * it.quantity,
+            (unitPrice + pricedExtras.extrasTotal) * it.quantity,
           );
           subtotal = round2(subtotal + total);
           // R3-D201: إجمالي فوق سقف numeric(10,2) رفض عربي قبل
@@ -5457,7 +5570,7 @@ export class CommerceService {
           items[idx] = tx.create(OrderItem, {
             productId: p.id,
             nameSnapshot: p.nameAr,
-            priceSnapshot: Number(p.price),
+            priceSnapshot: unitPrice,
             quantity: it.quantity,
             total,
             size: itemSize || null,
@@ -7783,6 +7896,32 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Food-extra F-03: edit runs the SAME vendor gates as create —
+    // suspended/frozen/unapproved/disabled-section/not-activated/
+    // closed shop edits used to sail through and reprice.
+    if (v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
+    if (isActivityFrozen(v))
+      throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    if (v.status !== 'approved')
+      throw new BadRequestException('النشاط لسه مش معتمد');
+    const _editCat = await assertVendorCategoryActive(v, this.categories);
+    try {
+      await this.people.assertVendorActivated(v.id);
+    } catch {
+      throw new BadRequestException(
+        'النشاط واقف مؤقتًا ومش بيستقبل طلبات دلوقتي',
+      );
+    }
+    const _editClosed = vendorClosedStatus(v, new Date());
+    if (_editClosed.closed) {
+      throw new BadRequestException(
+        _editClosed.messageAr ?? 'المحل مغلق حاليًا ولا يستقبل طلبات',
+      );
+    }
+    const _editSlug = _editCat.slug;
     // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
     // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
     const keyOf = (
@@ -7863,6 +8002,7 @@ export class CommerceService {
         delta: number;
         extras: { code: string; nameAr: string; price: number }[];
         extrasTotal: number;
+        unitPrice: number;
       }[] = [];
       // Audit-arch: same global product lock order as createOrder
       // (productId ascending) — cart order deadlocks vs a reversed
@@ -7879,25 +8019,42 @@ export class CommerceService {
           lock: { mode: 'pessimistic_write' },
         });
         if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
-        const size = (it.size ?? '').trim();
-        const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
-        if (
-          size &&
-          Array.isArray(sizes) &&
-          sizes.length &&
-          !sizes.includes(size)
-        ) {
+        const oldLine0 = oldByKey.get(
+          keyOf(it.productId, (it.size ?? '').trim(), it.extras),
+        );
+        // Food-extra F-03: a NEW or INCREASED line must pass create's
+        // availability/expiry gates; a pre-existing line kept as-is or
+        // reduced stays allowed even if the vendor since stopped it
+        // (documented exception — the customer is not adding stock).
+        const isNewOrIncreased =
+          !oldLine0 || it.quantity > Number(oldLine0.quantity);
+        if (isNewOrIncreased && !p.isAvailable) {
+          throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
+        }
+        if (!quantityValidForUnit(it.quantity, p.unit)) {
           throw new BadRequestException(
-            `المقاس ${size} غير متوفر في «${p.nameAr}»`,
+            `كمية «${p.nameAr}» غير صحيحة لوحدة البيع — الكسور للكيلو/اللتر بس وبحد أدنى 0.05`,
           );
         }
+        if (isNewOrIncreased) assertProductNotExpired(p, cairoTodayStr());
+        const sized = effectiveSizePrice(p, (it.size ?? '').trim());
+        const size = sized.size ?? '';
+        const unitPrice = sized.price;
         // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
         // الأصلية) — النقصان يرجّع الفرق.
         let pricedExtras: ReturnType<typeof priceOrderExtras>;
         try {
-          pricedExtras = priceOrderExtras(it.extras, it.extrasTotal);
+          pricedExtras = priceOrderExtras(
+            it.extras,
+            it.extrasTotal,
+            Array.isArray(p.extras) ? p.extras : undefined,
+          );
         } catch (e) {
           throw new BadRequestException((e as Error).message);
+        }
+        // Food-extra F-03: extras are restaurants-only on edit too.
+        if (pricedExtras.extras.length && _editSlug !== 'restaurants') {
+          throw new BadRequestException('الإضافات متاحة لمنتجات المطاعم بس');
         }
         const oldLine = oldByKey.get(keyOf(it.productId, size, it.extras));
         const oldQty = oldLine?.quantity ?? 0;
@@ -7912,11 +8069,11 @@ export class CommerceService {
             `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
           );
         subtotal = round2(
-          subtotal + (Number(p.price) + pricedExtras.extrasTotal) * it.quantity,
+          subtotal + (unitPrice + pricedExtras.extrasTotal) * it.quantity,
         );
         if (
           !orderTotalWithinLimit(
-            round2((Number(p.price) + pricedExtras.extrasTotal) * it.quantity),
+            round2((unitPrice + pricedExtras.extrasTotal) * it.quantity),
           ) ||
           !orderTotalWithinLimit(subtotal)
         ) {
@@ -7931,13 +8088,14 @@ export class CommerceService {
           delta,
           extras: pricedExtras.extras,
           extrasTotal: pricedExtras.extrasTotal,
+          unitPrice,
         });
       }
       // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
       // للبنود المحذوفة (غير موجودة في القائمة الجديدة).
       for (const l of lines) {
         if (l.delta !== 0) {
-          l.p.stock -= l.delta;
+          l.p.stock = Math.round((Number(l.p.stock) - l.delta) * 1000) / 1000;
           await tx.save(l.p);
         }
       }
@@ -7974,7 +8132,9 @@ export class CommerceService {
           lock: { mode: 'pessimistic_write' },
         });
         if (p) {
-          p.stock += oldIt.quantity;
+          p.stock =
+            Math.round((Number(p.stock) + Number(oldIt.quantity)) * 1000) /
+            1000;
           await tx.save(p);
         }
       }
@@ -7985,9 +8145,9 @@ export class CommerceService {
           orderId: o.id,
           productId: l.p.id,
           nameSnapshot: l.p.nameAr,
-          priceSnapshot: Number(l.p.price),
+          priceSnapshot: l.unitPrice,
           quantity: l.quantity,
-          total: round2((Number(l.p.price) + l.extrasTotal) * l.quantity),
+          total: round2((l.unitPrice + l.extrasTotal) * l.quantity),
           size: l.size || null,
           quantityType: l.p.quantityType ?? 'limited',
           extras: l.extras.length ? l.extras : null,
@@ -10366,11 +10526,15 @@ export class CommerceService {
     // المدفوع أونلاين فعلًا (التقارير بتقسم بيه): كل إيصال مؤكد
     // أونلاين — ومجموع paidOnlineAmount + paidCashAmount = paidAmount.
     b.paidOnlineAmount = round2(Number(b.paidOnlineAmount ?? 0) + receipt);
-    // تتبع العربون: قاعة (منطق موجود) أو عربون التاجر.
+    // تتبع العربون: قاعة (منطق موجود) أو عربون التاجر. Food-extra
+    // F-01: table total IS the deposit — track it here, on CONFIRMED
+    // receipt only (creation stamps 0 now).
     const dep =
       r?.type === 'hall'
         ? this.hallDepositFor(b, r)
-        : this.vendorDepositFor(b, r, vendor);
+        : r?.type === 'table'
+          ? Number(b.totalPrice)
+          : this.vendorDepositFor(b, r, vendor);
     if (dep > 0 && Number(b.depositPaid ?? 0) < dep) {
       b.depositPaid = Math.min(
         dep,
@@ -17414,6 +17578,8 @@ export class CommerceService {
     const dto = {
       ...pickAllowed(rawDto, [
         'categoryId',
+        'seats',
+        'maxBookingHours',
         'subtype',
         'maxBookingsPerHalfHour',
         'maxBookingsPerHour',
@@ -17477,15 +17643,18 @@ export class CommerceService {
     // بوابات الأقسام: لا مورد قابل للحجز جديد في قسم معطّل.
     const vendorSlug = (await assertVendorCategoryActive(v, this.categories))
       .slug;
-    if (dto.type === 'rental') {
-      if (vendorSlug !== 'cars' || !isRentalCarsKind(v.carsKind)) {
-        throw new BadRequestException('مورد التأجير لتاجر تأجير سيارات بس');
-      }
-    } else if (isNoPaymentCategorySlug(vendorSlug)) {
+    // Food-extra F-06: closed type list + section<->type map. A
+    // supermarket 'table'/'doctor', a restaurant 'field', and any
+    // invented type are refused; sections with no resource type
+    // (supermarkets etc.) create none.
+    if (!resourceTypeAllowedInCategory(vendorSlug, v.carsKind, dto.type)) {
       throw new BadRequestException(
-        'هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط',
+        isNoPaymentCategorySlug(vendorSlug)
+          ? 'هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط'
+          : 'نوع المورد ده مش متاح لقسم نشاطك — كل قسم له أنواع موارده بس',
       );
     }
+    assertResourceWorkingHours(dto.workingHours);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): المورد القابل للحجز في
     // قسم نشاطه بس.
     if (dto.categoryId !== v.categoryId) {
@@ -17544,6 +17713,7 @@ export class CommerceService {
       dto.type === 'field' || dto.type === 'rental'
         ? null
         : coerceBookingCapacity(dto.maxBookingsPerHour, 'maxBookingsPerHour');
+    assertCapacityConsistent(capHalf, capHour);
     // تأجير السيارات (أحمد 2026-12-09): السعر اليومي إجباري
     // (> 0) — هو اللي بيتحجز بيه اليوم كامل.
     // R4-D462: decimal(10,2) ceilings on every resource money field.
@@ -17606,6 +17776,8 @@ export class CommerceService {
     // vendorId/id/type can never be mass-assigned.
     const dto = pickAllowed(rawDto, [
       'categoryId',
+      'seats',
+      'maxBookingHours',
       'subtype',
       'maxBookingsPerHalfHour',
       'maxBookingsPerHour',
@@ -17677,6 +17849,24 @@ export class CommerceService {
     // تجميد النشاط (أحمد 2026-12-11): لا تعديل مورد ولا سعره وقت التجميد.
     if (user.role !== 'admin' && isActivityFrozen(v))
       throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    // Food-extra F-11: same first-subscription gate as create — a
+    // pending_payment/paused_terms vendor could retune deposit/
+    // capacity/active flag while create was gated.
+    if (user.role !== 'admin')
+      await this.people.assertFirstSubscriptionPaid(r.vendorId);
+    assertResourceWorkingHours(dto.workingHours);
+    // Food-extra F-06: a legacy mismatched resource may be edited
+    // (e.g. deactivated) but never (re)activated into its section.
+    if (dto.isActive === true) {
+      const cat = v.categoryId
+        ? await this.categories.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (!resourceTypeAllowedInCategory(cat?.slug, v.carsKind, r.type)) {
+        throw new BadRequestException(
+          'نوع المورد ده مش متاح لقسم نشاطك — لا يمكن تفعيله',
+        );
+      }
+    }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException(
@@ -17847,8 +18037,27 @@ export class CommerceService {
       r.followUpPrices,
       r.workingHours,
     );
-    Object.assign(r, rest, doctor);
-    return presentResource(await this.resources.save(r));
+    assertCapacityConsistent(
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour !== undefined
+        ? (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour
+        : r.maxBookingsPerHalfHour,
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHour !== undefined
+        ? (rest as Partial<CreateResourceDto>).maxBookingsPerHour
+        : r.maxBookingsPerHour,
+    );
+    // Food-extra F-09: apply onto a freshly LOCKED row so a concurrent
+    // update/booking-side write is never overwritten by this stale
+    // full-entity save.
+    const saved = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(BookableResource, {
+        where: { id: r.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المورد غير موجود');
+      Object.assign(locked, rest, doctor);
+      return tx.save(locked);
+    });
+    return presentResource(saved);
   }
   /** بوابات الأقسام/الاعتماد: المورد يظهر للعامة بس ونشاطه معتمد
    *  وقسمه مفعّل — موارد الأنشطة غير المعتمدة كانت بتتسرب من
@@ -18105,8 +18314,16 @@ export class CommerceService {
               date,
               timeOfDayFor(hh, r.nightFromHour),
             ).price
-          : this.unitPriceFor(r, hh);
+          : // Food-extra F-13: a table's charge IS its deposit —
+            // priceByHour used to quote pricePerUnit (usually 0).
+            r.type === 'table'
+            ? Number(r.depositAmount)
+            : this.unitPriceFor(r, hh);
     }
+    // Food-extra F-13: inactive resource / past date are NOT bookable
+    // slots — say so explicitly and block every hour.
+    const _pastDate = date < cairoTodayStr();
+    const _bookable = r.isActive !== false && !_pastDate;
     // Fix round 14 — doctor profile on the availability read, so the
     // booking widget can show consultation + per-follow-up prices,
     // working days and days off without a second call — and whether
@@ -18152,6 +18369,11 @@ export class CommerceService {
     return {
       resourceId,
       date,
+      isActive: r.isActive !== false,
+      pastDate: _pastDate,
+      bookable: _bookable,
+      seats: r.seats ?? null,
+      maxBookingHours: r.maxBookingHours ?? null,
       workingHours: r.workingHours ?? null,
       slotMinutes: r.workingHours?.slotMinutes ?? 60,
       pricePerUnit: Number(r.pricePerUnit),
@@ -18180,6 +18402,8 @@ export class CommerceService {
       // يخالف السعة (capacityAllows) — للملاعب (سعة 1) ده نفس
       // التوسيع القديم؛ لغيرها الساعة تفضل متاحة لحد ما تتملي.
       bookedStartTimes: (() => {
+        if (!_bookable)
+          return Array.from({ length: 24 }, (_, h) => hhmmOf(h * 60));
         // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
         // كامل — أي حجز حي في اليوم ده بيقفل اليوم كله (كل الساعات
         // الـ 24) في الواجهة، مش ساعة الاستلام بس.
@@ -19538,8 +19762,7 @@ export class CommerceService {
         const cwh = workingHoursWindow(cand);
         if (
           cwh &&
-          (minutesOf(b.startTime) < minutesOf(cwh.from) ||
-            minutesOf(b.startTime) + durationOf(b) > minutesOf(cwh.to))
+          !slotWithinWorkingHours(cwh, minutesOf(b.startTime), durationOf(b))
         )
           continue;
         if (
@@ -21410,6 +21633,13 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (pastErr) throw new BadRequestException(pastErr);
+    // Food-extra F-16: booking horizon — years-ahead bookings were
+    // accepted server-side (UI capped table at +30d).
+    if (dto.date > shiftDateStr(cairoTodayStr(), 90)) {
+      throw new BadRequestException(
+        'الحجز متاح لحد 90 يوم قدام بس — اختر تاريخًا أقرب',
+      );
+    }
     await assertCreationMethod(this.config, dto.paymentMethod);
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -21553,6 +21783,20 @@ export class CommerceService {
       if (!product || product.vendorId !== r.vendorId) {
         throw new BadRequestException('المنتج غير موجود عند النشاط ده');
       }
+      // Food-extra F-18: a product may only drive pricing where that
+      // is the model (field/outings hour product, lesson service).
+      // Table/hall/rental/doctor totals come from the resource — an
+      // attached product there only polluted the link/reports, and
+      // an unavailable/expired product must never price a booking.
+      if (!['field', 'outings', 'lesson'].includes(r.type)) {
+        throw new BadRequestException(
+          'الحجز ده سعره من المورد نفسه — لا يمكن إرفاق منتج بيه',
+        );
+      }
+      if (!product.isAvailable) {
+        throw new BadRequestException(`«${product.nameAr}» غير متوفر حاليًا`);
+      }
+      assertProductNotExpired(product, cairoTodayStr());
     }
 
     // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
@@ -21593,6 +21837,28 @@ export class CommerceService {
           ? 'حجوزات أماكن الخروجات أقصاها 3 ساعات'
           : 'حجوزات الملاعب أقصاها 3 ساعات',
       );
+    }
+    // Food-extra F-08: a table deposit bought 24h of capacity. Cap
+    // table bookings (vendor maxBookingHours, default 4) and honour
+    // a vendor cap on any type.
+    const _maxHours = r.maxBookingHours ?? (r.type === 'table' ? 4 : null);
+    if (_maxHours !== null && hours > _maxHours) {
+      throw new BadRequestException(
+        r.type === 'table'
+          ? `حجز الطاولة أقصاه ${_maxHours} ساعات — قلّل المدة أو تواصل مع المطعم`
+          : `الحجز ده أقصاه ${_maxHours} ساعات`,
+      );
+    }
+    // Food-extra F-04: party size vs table seats.
+    let guests: number | null = null;
+    if (r.type === 'table' && dto.guests !== undefined) {
+      guests = dto.guests;
+      const seatCap = r.seats ?? 30;
+      if (!Number.isInteger(guests) || guests < 1 || guests > seatCap) {
+        throw new BadRequestException(
+          `عدد الأشخاص لازم يكون من 1 لحد ${seatCap} (سعة الطاولة)`,
+        );
+      }
     }
     const wh = workingHoursWindow(r);
     const slotMins =
@@ -21638,10 +21904,7 @@ export class CommerceService {
           'مواعيد عمل الطبيب مش متحددة — لازم الطبيب يحدد مواعيده قبل ما يقبل حجوزات',
         );
       }
-      if (
-        toMinutes(startTime) < toMinutes(wh.from) ||
-        toMinutes(startTime) + durationMins > toMinutes(wh.to)
-      ) {
+      if (!slotWithinWorkingHours(wh, toMinutes(startTime), durationMins)) {
         throw new BadRequestException(
           `خارج مواعيد العمل (${wh.from}–${wh.to})`,
         );
@@ -21660,10 +21923,7 @@ export class CommerceService {
         });
       }
     } else if (wh) {
-      if (
-        toMinutes(startTime) < toMinutes(wh.from) ||
-        toMinutes(startTime) + durationMins > toMinutes(wh.to)
-      ) {
+      if (!slotWithinWorkingHours(wh, toMinutes(startTime), durationMins)) {
         throw new BadRequestException(
           `خارج مواعيد العمل (${wh.from}–${wh.to})`,
         );
@@ -21859,6 +22119,38 @@ export class CommerceService {
             `booking:${r.id}:${d}`,
           ]);
         }
+        // Food-extra F-09: re-read resource + vendor UNDER LOCK inside
+        // the transaction — disabling the table / raising its deposit
+        // / shrinking capacity / freezing the vendor concurrently with
+        // create used to be invisible to the booking being priced from
+        // the stale pre-transaction read.
+        const freshR = await tx.findOne(BookableResource, {
+          where: { id: r.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const freshV = await tx.findOne(Vendor, {
+          where: { id: r.vendorId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (
+          !freshR ||
+          freshR.isActive === false ||
+          freshR.type !== r.type ||
+          Number(freshR.depositAmount) !== Number(r.depositAmount) ||
+          Number(freshR.pricePerUnit) !== Number(r.pricePerUnit) ||
+          (freshR.maxBookingsPerHalfHour ?? null) !==
+            (r.maxBookingsPerHalfHour ?? null) ||
+          (freshR.maxBookingsPerHour ?? null) !==
+            (r.maxBookingsPerHour ?? null) ||
+          (freshR.seats ?? null) !== (r.seats ?? null) ||
+          !freshV ||
+          freshV.status !== 'approved' ||
+          isActivityFrozen(freshV)
+        ) {
+          throw new ConflictException(
+            'بيانات المورد أو النشاط اتغيّرت أثناء الحجز — حدّث الصفحة وحاول تاني',
+          );
+        }
         const live = await tx.find(Booking, {
           where: {
             resourceId: r.id,
@@ -22020,7 +22312,13 @@ export class CommerceService {
           endTime,
           hoursCount: hours,
           totalPrice,
-          depositPaid: r.type === 'table' ? Number(r.depositAmount) : 0,
+          // Food-extra F-01: depositPaid means PAID. It used to be
+          // stamped with the full deposit at creation, so an unpaid
+          // table booking read fullyPaid/confirmed everywhere. It now
+          // only grows via confirmed receipt / cash confirmation.
+          depositPaid: 0,
+          guests,
+          notes: dto.notes?.trim() ? dto.notes.trim() : undefined,
           // سياسة الدفع (لقطة من التاجر وقت الإنشاء): الوضع + طريقة
           // تحصيل الباقي + مبلغ العربون (للتقسيم في الأنواع اللي ملهاش
           // عربون من نوعها — القاعة من المورد، والطاولة إجماليها هو
@@ -23862,10 +24160,7 @@ export class CommerceService {
           throw new BadRequestException(
             'مواعيد عمل الطبيب مش متحددة — لازم الطبيب يحدد مواعيده قبل ما يقبل حجوزات',
           );
-        if (
-          toMinutes(newStart) < toMinutes(wh.from) ||
-          toMinutes(newStart) + durationMins > toMinutes(wh.to)
-        ) {
+        if (!slotWithinWorkingHours(wh, toMinutes(newStart), durationMins)) {
           throw new BadRequestException(
             `خارج مواعيد العمل (${wh.from}–${wh.to})`,
           );
@@ -23895,8 +24190,7 @@ export class CommerceService {
         const wh = workingHoursWindow(r);
         if (
           wh &&
-          (toMinutes(newStart) < toMinutes(wh.from) ||
-            toMinutes(newStart) + durationMins > toMinutes(wh.to))
+          !slotWithinWorkingHours(wh, toMinutes(newStart), durationMins)
         ) {
           throw new BadRequestException(
             `خارج مواعيد العمل (${wh.from}–${wh.to})`,
@@ -24678,6 +24972,8 @@ export class CommerceService {
       }
       b.paidAmount = total;
       b.paidCashAmount = total;
+      // Food-extra F-01: cash-confirmed table deposit is now paid.
+      if (b.resourceType === 'table') b.depositPaid = total;
       b.paymentStatus = 'paid';
     } else if (mode === 'split_cash') {
       if (
@@ -24709,6 +25005,7 @@ export class CommerceService {
         paymentStatus: b.paymentStatus,
         paidAmount: b.paidAmount,
         paidCashAmount: b.paidCashAmount,
+        depositPaid: b.depositPaid,
         paidAt: b.paidAt,
         ...(b.balancePaidMethod
           ? { balancePaidMethod: b.balancePaidMethod }
@@ -25055,6 +25352,21 @@ export class CommerceService {
     if (b.status !== 'confirmed') {
       throw new BadRequestException(
         `التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`,
+      );
+    }
+    // Food-extra F-07: «حضر» days before the appointment freed the
+    // slot and blocked cancellation/refund. Same start guard as
+    // no-show, with a 30-minute early-arrival grace.
+    const _startAt = cairoAppointmentInstant(
+      String(b.date).slice(0, 10),
+      b.startTime,
+    );
+    if (
+      Number.isNaN(_startAt.getTime()) ||
+      _startAt.getTime() - 30 * 60000 > Date.now()
+    ) {
+      throw new BadRequestException(
+        'موعد الحجز لسه مبدأش — تأكيد الحضور من قبل الموعد بنص ساعة بس',
       );
     }
     // R1-team15 — انتقال شرطي ذرّي: الحفظ الكامل لصف قُرئ قبل

@@ -61,10 +61,46 @@ export function resourceBookingAllowedInCategory(
   carsKind: string | null | undefined,
   resourceType: string | null | undefined,
 ): boolean {
-  if (!isNoPaymentCategorySlug(slug)) return true;
-  return (
-    slug === 'cars' && isRentalCarsKind(carsKind) && resourceType === 'rental'
-  );
+  return resourceTypeAllowedInCategory(slug, carsKind, resourceType);
+}
+
+/** Food-extra F-06: the ONLY bookable-resource types that exist, and
+ *  which section each belongs to. A supermarket creating a 'doctor'
+ *  or 'table', a restaurant creating a 'field', or an invented type
+ *  ('banana') used to save and book under generic pricing. Sections
+ *  absent here (supermarkets, fashion, shops, pharmacies, transport,
+ *  home-services, no-payment sections) have NO bookable resources —
+ *  their paid flow is orders / service bookings, not resources. */
+export const RESOURCE_TYPES = [
+  'field',
+  'table',
+  'doctor',
+  'hall',
+  'lesson',
+  'outings',
+  'rental',
+] as const;
+export const RESOURCE_TYPES_BY_CATEGORY: Record<string, readonly string[]> = {
+  sports: ['field'],
+  restaurants: ['table'],
+  doctors: ['doctor'],
+  events: ['hall'],
+  education: ['lesson'],
+  outings: ['outings'],
+  cars: ['rental'],
+};
+export function resourceTypeAllowedInCategory(
+  slug: string | null | undefined,
+  carsKind: string | null | undefined,
+  resourceType: string | null | undefined,
+): boolean {
+  if (!slug || !resourceType) return false;
+  if (!(RESOURCE_TYPES as readonly string[]).includes(resourceType))
+    return false;
+  if (slug === 'cars')
+    return resourceType === 'rental' && isRentalCarsKind(carsKind);
+  if (isNoPaymentCategorySlug(slug)) return false;
+  return (RESOURCE_TYPES_BY_CATEGORY[slug] ?? []).includes(resourceType);
 }
 
 /** Public visibility of a bookable resource: approved vendor +

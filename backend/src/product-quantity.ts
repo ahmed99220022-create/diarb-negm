@@ -50,13 +50,29 @@ export const MAX_QUANTITY = 1000000;
 /** سقف إجمالي الطلب = سقف عمود numeric(10,2) نفسه؛ فوقه رفض
  *  عربي 400 قبل أي كتابة (كمية ضمن الحد × سعر كبير). */
 export const MAX_ORDER_TOTAL_EGP = 99999999.99;
+/** Food-extra F-14: kilo/liter quantities may be fractional (0.5 kg)
+ *  in 0.001 steps; piece/pack stay whole (enforced per product unit
+ *  at order time — this is the unit-blind outer bound). */
 export function quantityWithinLimit(quantity: unknown): boolean {
   return (
-    Number.isInteger(quantity) &&
-    (quantity as number) >= 1 &&
-    (quantity as number) <= MAX_QUANTITY
+    typeof quantity === 'number' &&
+    Number.isFinite(quantity) &&
+    quantity > 0 &&
+    quantity <= MAX_QUANTITY &&
+    Math.abs(quantity * 1000 - Math.round(quantity * 1000)) < 1e-6
   );
 }
+export const FRACTIONAL_UNITS = ['kilo', 'liter'] as const;
+export function quantityValidForUnit(
+  quantity: unknown,
+  unit: string | null | undefined,
+): boolean {
+  if (!quantityWithinLimit(quantity)) return false;
+  if ((FRACTIONAL_UNITS as readonly string[]).includes(unit ?? ''))
+    return (quantity as number) >= 0.05;
+  return Number.isInteger(quantity) && (quantity as number) >= 1;
+}
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 export function orderTotalWithinLimit(total: number): boolean {
   return Number.isFinite(total) && total >= 0 && total <= MAX_ORDER_TOTAL_EGP;
 }
@@ -80,7 +96,7 @@ export function canFulfillQuantity(
   quantity: number,
 ): boolean {
   if (isOpenQuantity(p)) return true;
-  return p.stock >= quantity;
+  return round3(Number(p.stock)) >= round3(quantity);
 }
 
 /**
@@ -96,8 +112,8 @@ export function applyStockDelta(
   snapshotType?: string | null,
 ): number | null {
   const type = snapshotType ?? p.quantityType;
-  if (type === 'open') return p.stock;
-  const next = p.stock - delta;
+  if (type === 'open') return Number(p.stock);
+  const next = round3(Number(p.stock) - delta);
   return next < 0 ? null : next;
 }
 

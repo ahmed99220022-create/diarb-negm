@@ -77,10 +77,10 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
     expect(commerce).toContain("if (it.quantityType === 'open') continue;");
   });
 
-  it('الكتالوج: DTO يقبل النوعين ويرفض غيرهما، والمخزون عدد صحيح >= 0، والوصف محدود الطول', () => {
+  it('الكتالوج: DTO يقبل النوعين ويرفض غيرهما، والمخزون رقم >= 0 (كسور الكيلو/اللتر F-14)، والوصف محدود الطول', () => {
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain('@IsIn(QUANTITY_TYPES) quantityType');
-    expect(catalog).toMatch(/@IsInt\(\)\s*@Min\(0\)\s*@Max\(MAX_QUANTITY/);
+    expect(catalog).toMatch(/@IsNumber\(\{ maxDecimalPlaces: 3 \}\)\s*@Min\(0\)\s*@Max\(MAX_QUANTITY/);
     expect(catalog).toContain(
       '@MaxLength(PRODUCT_DESCRIPTION_MAX) description',
     );

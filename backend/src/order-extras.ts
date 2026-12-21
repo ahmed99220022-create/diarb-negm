@@ -43,6 +43,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export function priceOrderExtras(
   codes: unknown,
   claimedTotal?: unknown,
+  catalogue: readonly OrderExtraDef[] = ORDER_EXTRAS_CATALOG,
 ): PricedOrderExtras {
   if (codes === undefined || codes === null) {
     if (
@@ -61,7 +62,7 @@ export function priceOrderExtras(
   const extras: OrderExtraDef[] = [];
   for (const raw of codes) {
     const code = typeof raw === 'string' ? raw.trim() : '';
-    const def = ORDER_EXTRAS_CATALOG.find((x) => x.code === code);
+    const def = catalogue.find((x) => x.code === code);
     if (!def)
       throw new Error(
         `إضافة غير معروفة: ${String(raw)} — حدّث السلة وحاول تاني`,
