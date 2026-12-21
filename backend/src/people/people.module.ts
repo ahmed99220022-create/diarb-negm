@@ -5620,7 +5620,11 @@ export class PeopleService {
     // amount (0.001) must never mint a 0.00 ledger row, and every
     // stored amount is the exact rounded piastre value.
     const amount = round2(Number(p.amount));
-    if (!amount || amount <= 0) return null;
+    // Money-adversarial-3 P1-4: a card-gateway refund reversal is
+    // a NEGATIVE ledger row — the old <=0 guard silently dropped
+    // it, so subscription/commission refunds never hit the books.
+    if (!amount || (amount <= 0 && p.method !== 'card_gateway_refund'))
+      return null;
     const b =
       p.period ??
       (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
@@ -6367,6 +6371,7 @@ export class PeopleService {
         paymentModeSnapshot: o.paymentModeSnapshot ?? null,
         amountDueNow: o.amountDueNow ?? null,
         balanceDue: o.balanceDue ?? null,
+        balancePaidAt: o.balancePaidAt ?? null,
         commissionRate: ct.rate,
         commissionAccrues: ct.accrues,
       });
@@ -7650,6 +7655,7 @@ export class PeopleService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
+          balancePaidAt: o.balancePaidAt ?? null,
           commissionRate: t.rate,
           commissionAccrues: t.accrues,
         });
@@ -9859,6 +9865,13 @@ export class PeopleService {
     }
     if (!paidUntil && rows.length && sub?.endsAt)
       paidUntil = dayStr(sub.endsAt);
+    // Money-adversarial-3 P1-4: after a card refund shrank
+    // endsAt, the ledger's max periodEnd still names the
+    // refunded window — stacking the next payment after it
+    // would give the refunded coverage back for free.
+    const hasRefund = rows.some((p) => Number(p.amount) < 0);
+    const ends = sub?.endsAt ? dayStr(sub.endsAt) : null;
+    if (hasRefund && ends && paidUntil && paidUntil > ends) paidUntil = ends;
     return paidUntil;
   }
 
@@ -10076,6 +10089,25 @@ export class PeopleService {
       },
     );
     if (priorRec && priorRec.details?.vendorId === s.vendorId) return s;
+    // Money-adversarial-3 P2-3: the idempotency key is optional
+    // in the DTO, so a double-submit WITHOUT one bought two
+    // windows. Without a key, an identical recording (same
+    // vendor+method) inside 10 minutes is treated as the same
+    // submit and replayed; a deliberate second window sends a
+    // fresh key (or waits). With a key, the key alone decides.
+    if (!String(dto?.idempotencyKey ?? '').trim()) {
+      const recent = await this.audit
+        .find({ where: { action: 'subscription.paid' } })
+        .catch(() => [] as AuditLog[]);
+      const dup = recent.find(
+        (a) =>
+          a.details?.vendorId === s.vendorId &&
+          a.details?.method === method &&
+          a.createdAt &&
+          Date.now() - new Date(a.createdAt).getTime() < 10 * 60 * 1000,
+      );
+      if (dup) return s;
+    }
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
@@ -12338,39 +12370,137 @@ export class PeopleService {
   }
   /** عكس استرداد بطاقة لاشتراك/عمولة: قيد سالب + إعادة فتح كشوف
    *  العمولة من الأحدث، فالمستحق يرجع ظاهرًا ولا يختفي. */
-  async reverseCardGatewayReceiptRefund(receiptId: string, amount: number) {
+  async reverseCardGatewayReceiptRefund(
+    receiptId: string,
+    amount: number,
+    opts: {
+      marker?: string | null;
+      full?: boolean;
+      cumulativeMinor?: number;
+    } = {},
+  ) {
     const r = await this.subReceipts.findOne({ where: { id: receiptId } });
     if (!r || !(amount > 0)) return;
-    await this.recordPayment({
-      vendorId: r.vendorId,
-      subscriptionId: r.subscriptionId ?? null,
-      kind: r.kind,
-      amount: -amount,
-      method: 'card_gateway_refund',
-      paidAt: new Date(),
-    });
-    if (r.kind === 'commission') {
-      let left = amount;
-      const stmts = await this.commissionStatements.find({
-        where: { vendorId: r.vendorId },
-        order: { createdAt: 'DESC' },
-      });
-      for (const st of stmts) {
-        if (left <= 0.009) break;
-        const paid = Number(st.paidAmount || 0);
-        if (paid <= 0) continue;
-        const take = Math.min(paid, left);
-        st.paidAmount = round2(paid - take);
-        st.status =
-          st.paidAmount <= 0.009
-            ? 'pending'
-            : st.paidAmount + 0.009 >= Number(st.amount)
-              ? 'paid'
-              : 'partial';
-        await this.commissionStatements.save(st);
-        left = round2(left - take);
+    // Money-adversarial-3 P1-4: ledger reversal + commission
+    // statement re-open + subscription coverage shrink + the
+    // applied-marker commit in ONE transaction. A crash-retry
+    // finds the marker and does not reverse twice (the old code
+    // had no marker for non-order purposes and the negative
+    // ledger row was silently dropped by recordPayment).
+    const applied = await this.moneyTx(async (em) => {
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      if (opts.marker) {
+        const prior = await audit.find({
+          where: { action: 'card_gateway.refund_applied' },
+        });
+        if (
+          prior.some(
+            (a) =>
+              (a.details as { marker?: string } | null)?.marker === opts.marker,
+          )
+        )
+          return false;
       }
-    }
+      await this.recordPayment(
+        {
+          vendorId: r.vendorId,
+          subscriptionId: r.subscriptionId ?? null,
+          kind: r.kind,
+          amount: -amount,
+          method: 'card_gateway_refund',
+          paidAt: new Date(),
+        },
+        em,
+      );
+      if (r.kind === 'commission') {
+        let left = amount;
+        const stmtRepo = this.moneyRepo(
+          em,
+          CommissionStatement,
+          this.commissionStatements,
+        );
+        const stmts = await stmtRepo.find({
+          where: { vendorId: r.vendorId },
+          order: { createdAt: 'DESC' },
+        });
+        for (const st of stmts) {
+          if (left <= 0.009) break;
+          const paid = Number(st.paidAmount || 0);
+          if (paid <= 0) continue;
+          const take = Math.min(paid, left);
+          st.paidAmount = round2(paid - take);
+          st.status =
+            st.paidAmount <= 0.009
+              ? 'pending'
+              : st.paidAmount + 0.009 >= Number(st.amount)
+                ? 'paid'
+                : 'partial';
+          await stmtRepo.save(st);
+          left = round2(left - take);
+        }
+      }
+      if (r.kind === 'subscription' && r.subscriptionId) {
+        // Coverage follows the money: shrink endsAt by the
+        // refunded share of the paid window (full refund = the
+        // whole window), and a window that ends in the past is
+        // past_due, never free active coverage.
+        const subs = this.moneyRepo(em, Subscription, this.subs);
+        const sub = await subs.findOne({ where: { id: r.subscriptionId } });
+        if (sub && sub.status !== 'cancelled') {
+          const receiptAmount = Math.max(0.01, Number(r.amount ?? amount));
+          const share = opts.full ? 1 : Math.min(1, amount / receiptAmount);
+          const payments = this.moneyRepo(
+            em,
+            SubscriptionPayment,
+            this.payments,
+          );
+          const rows = await payments.find({
+            where: { vendorId: r.vendorId, kind: 'subscription' },
+          });
+          const windowRow = rows
+            .filter(
+              (x) =>
+                Number(x.amount) > 0 &&
+                x.periodStart &&
+                x.periodEnd &&
+                dayStr(x.periodEnd) === dayStr(sub.endsAt),
+            )
+            .sort(
+              (a, b) => +new Date(b.paidAt ?? 0) - +new Date(a.paidAt ?? 0),
+            )[0];
+          const windowDays = windowRow
+            ? Math.max(
+                1,
+                Math.round(
+                  (new Date(dayStr(windowRow.periodEnd)!).getTime() -
+                    new Date(dayStr(windowRow.periodStart)!).getTime()) /
+                    86400000,
+                ) + 1,
+              )
+            : 30;
+          const shrinkDays = Math.max(1, Math.round(windowDays * share));
+          sub.endsAt = addCalendarDays(
+            String(sub.endsAt).slice(0, 10),
+            -shrinkDays,
+          );
+          if (sub.endsAt < dayStr(new Date())! && sub.status === 'active')
+            sub.status = 'past_due';
+          await subs.save(sub);
+        }
+      }
+      if (opts.marker)
+        await audit.save(
+          audit.create({
+            actorId: r.vendorId,
+            action: 'card_gateway.refund_applied',
+            resourceType: 'subscription_receipt',
+            resourceId: r.id,
+            details: { marker: opts.marker, amount, kind: r.kind },
+          }),
+        );
+      return true;
+    });
+    if (!applied) return;
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v)
       await this.notify(
@@ -12454,36 +12584,69 @@ export class PeopleService {
     kind: 'subscription' | 'commission',
     amount: number,
     payerId: string,
+    opts: { marker?: string | null; full?: boolean } = {},
   ) {
     if (!(amount > 0)) return;
     const now = new Date();
     const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    await this.companyPayments.save(
-      this.companyPayments.create({
-        companyId,
-        kind,
-        amount: -amount,
-        method: 'card_gateway_refund',
-        paidAt: now,
-        periodStart: kind === 'subscription' ? periodStart : null,
-        periodEnd: null,
-        source: 'live',
-      }),
-    );
-    await this.audit.save(
-      this.audit.create({
-        actorId: payerId,
-        action: 'delivery_company.payment_recorded',
-        resourceType: 'delivery_company',
-        resourceId: companyId,
-        details: {
+    // Money-adversarial-3 P1-4: negative row + applied-marker in
+    // one transaction; crash-retry finds the marker, no double.
+    await this.moneyTx(async (em) => {
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      if (opts.marker) {
+        const prior = await audit.find({
+          where: { action: 'card_gateway.refund_applied' },
+        });
+        if (
+          prior.some(
+            (a) =>
+              (a.details as { marker?: string } | null)?.marker === opts.marker,
+          )
+        )
+          return;
+      }
+      const payments = this.moneyRepo(
+        em,
+        DeliveryCompanyPayment,
+        this.companyPayments,
+      );
+      await payments.save(
+        payments.create({
+          companyId,
           kind,
           amount: -amount,
           method: 'card_gateway_refund',
-          companyId,
-        },
-      }),
-    );
+          paidAt: now,
+          periodStart: kind === 'subscription' ? periodStart : null,
+          periodEnd: null,
+          source: 'live',
+        }),
+      );
+      await audit.save(
+        audit.create({
+          actorId: payerId,
+          action: 'delivery_company.payment_recorded',
+          resourceType: 'delivery_company',
+          resourceId: companyId,
+          details: {
+            kind,
+            amount: -amount,
+            method: 'card_gateway_refund',
+            companyId,
+          },
+        }),
+      );
+      if (opts.marker)
+        await audit.save(
+          audit.create({
+            actorId: payerId,
+            action: 'card_gateway.refund_applied',
+            resourceType: 'delivery_company',
+            resourceId: companyId,
+            details: { marker: opts.marker, amount, kind },
+          }),
+        );
+    });
   }
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor

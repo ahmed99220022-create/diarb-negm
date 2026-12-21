@@ -539,7 +539,7 @@ describe('card gateway OFF hidden foundation', () => {
     ).rejects.toThrow('أكبر من المدفوع');
   });
 
-  it('adv2 P0/P1: pending card refund reserves; concurrent full refunds one wins; stale requested expires', async () => {
+  it('adv2 P0/P1 + adv3 P1-2: pending reserves; concurrent one wins; stale requested still reserves, same-key retry resolves', async () => {
     setFakeEnv();
     const ctx = make(fakeAdapter());
     await ctx.svc.enable(OWNER);
@@ -572,7 +572,9 @@ describe('card gateway OFF hidden foundation', () => {
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
-    // Stale requested (crash, no provider id) does not reserve.
+    // Stale requested (crash, lost gateway answer) STILL reserves
+    // (adv3 P1-2: it may have executed) — a fresh key is refused,
+    // the same key retries the gateway and resolves it.
     const ctx2 = make(fakeAdapter());
     await ctx2.svc.enable(OWNER);
     const c2 = await ctx2.svc.createCheckout(CUSTOMER, {
@@ -590,13 +592,19 @@ describe('card gateway OFF hidden foundation', () => {
       idempotencyKey: 'stale-key',
       createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
     });
+    await expect(
+      ctx2.svc.createRefund(OWNER, c2.id, {
+        amountMinor: 12345,
+        idempotencyKey: 'adv2-fresh',
+      }),
+    ).rejects.toThrow('أكبر من المدفوع');
     const ok = await ctx2.svc.createRefund(OWNER, c2.id, {
       amountMinor: 12345,
-      idempotencyKey: 'adv2-fresh',
+      idempotencyKey: 'stale-key',
     });
     expect(ok.status).toBe('pending');
     const rec = await ctx2.svc.reconciliation(OWNER);
-    expect(rec.exceptions.refundRequestedStale).toContain('stale-req');
+    expect(rec.exceptions.refundPending).toContain('stale-req');
   });
 
   it('adv2 P1: two card sessions settling concurrently credit once; cancelled order is exception with refund path', async () => {

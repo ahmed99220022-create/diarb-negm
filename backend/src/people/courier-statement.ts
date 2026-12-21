@@ -82,10 +82,17 @@ export function courierCashHeldForOrder(o: {
   paymentModeSnapshot?: string | null;
   balanceMethod?: string | null;
   balanceDue?: number | string | null;
+  balancePaidMethod?: string | null;
+  courierCashSettledAt?: Date | string | null;
   total?: number | string | null;
   walletCreditApplied?: number | string | null;
 }): number {
   if (o.status !== 'delivered') return 0;
+  // Money-adversarial-3 P2-6: once the vendor confirms the
+  // courier handed the cash over, the debt is cleared — it used
+  // to show forever. A split_cash order at paymentStatus='paid'
+  // settled its balance online/in full, so no courier cash.
+  if (o.courierCashSettledAt) return 0;
   if (o.paymentStatus === 'pending_cod') {
     return Math.max(
       0,
@@ -95,7 +102,8 @@ export function courierCashHeldForOrder(o: {
   if (
     o.paymentModeSnapshot === 'split_cash' &&
     o.balanceMethod === 'cash_on_delivery' &&
-    (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'paid')
+    o.balancePaidMethod !== 'online' &&
+    o.paymentStatus === 'partially_paid'
   ) {
     return Math.max(0, round2(Number(o.balanceDue ?? 0)));
   }

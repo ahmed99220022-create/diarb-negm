@@ -197,6 +197,7 @@ export function employeeOrderCollected(o: {
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
   balanceDue?: number | string | null;
+  balancePaidAt?: Date | string | null;
 }): number {
   return orderMoney({
     status: o.status,
@@ -212,5 +213,6 @@ export function employeeOrderCollected(o: {
     paymentModeSnapshot: o.paymentModeSnapshot ?? null,
     amountDueNow: o.amountDueNow ?? null,
     balanceDue: o.balanceDue ?? null,
+    balancePaidAt: o.balancePaidAt ?? null,
   }).paid;
 }

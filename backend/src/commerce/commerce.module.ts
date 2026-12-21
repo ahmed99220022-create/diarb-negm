@@ -223,6 +223,7 @@ import {
   runReceiptSerialized,
   RECEIPT_CONFLICT_AR,
 } from '../receipt-atomicity';
+import { lockRefundParent } from '../money-locks';
 import {
   assertPaymentReferenceFree,
   claimPaymentReference,
@@ -8858,6 +8859,7 @@ export class CommerceService {
     } | null = null;
     try {
       await this.ds.transaction(async (em) => {
+        await lockRefundParent(em, 'order', orderId);
         const locked = await em.findOne(Order, {
           where: { id: orderId },
           lock: { mode: 'pessimistic_write' },
@@ -13048,26 +13050,20 @@ export class CommerceService {
       where: { purpose: kind, referenceId },
     });
     if (!sessions.length) return 0;
-    // Money-adversarial-2 P2: scoped query (was a full-table scan
-    // filtered in memory on every refund cap check), and a stale
-    // 'requested' row (no provider id, >1h — crash before the
-    // gateway answer) no longer reserves forever. 'pending' has
-    // a provider id and reserves until its webhook lands.
+    // Money-adversarial-3 P1-2: 'requested' reserves FOREVER —
+    // it may already have executed at the gateway (lost answer),
+    // so releasing it after a TTL let the wallet pay the same
+    // money again. It resolves via same-key retry / webhook.
     const refunds = await em.find(CardGatewayRefund, {
       where: {
         checkoutSessionId: In(sessions.map((x) => x.id)),
         status: In(['requested', 'pending']),
       },
     });
-    const now = Date.now();
-    const minor = refunds
-      .filter(
-        (r) =>
-          r.status === 'pending' ||
-          !r.createdAt ||
-          now - new Date(r.createdAt).getTime() <= 60 * 60 * 1000,
-      )
-      .reduce((sum, r) => sum + Number(r.amountMinor ?? 0), 0);
+    const minor = refunds.reduce(
+      (sum, r) => sum + Number(r.amountMinor ?? 0),
+      0,
+    );
     return round2(minor / 100);
   }
 
@@ -13833,6 +13829,14 @@ export class CommerceService {
       allowAdditionalRefund?: boolean;
     },
   ): Promise<{ request: RefundRequest; created: boolean }> {
+    // Money-adversarial-3 P0-3: shared refund-parent advisory
+    // lock FIRST (global order settlement -> refund-parent ->
+    // card-refund -> row/wallet locks), held to commit — card
+    // createRefund and settlement compute take the same lock and
+    // re-read inside it, so cancel/approve x card cannot race.
+    if (input.orderId) await lockRefundParent(em, 'order', input.orderId);
+    else if (input.bookingId)
+      await lockRefundParent(em, 'booking', input.bookingId);
     // R35 (refunds D5) — the find-then-insert dedup was not atomic:
     // two concurrent creates for the same order could both pass the
     // check and insert two live requests. The whole dedup runs in ONE
@@ -13908,6 +13912,21 @@ export class CommerceService {
       if (blocking) return { request: blocking, created: false };
     } else if (amount > 0) {
       amount = supplementaryRefundAmount(amount, existingRows);
+      // Money-adversarial-3 P0-3: an in-flight CARD refund is
+      // money already leaving — the cancel/auto-approve path
+      // used to ignore it and credit the wallet on top (200
+      // wallet + 200 card on a 200 order). The supplementary
+      // wallet amount is only what remains above the card
+      // reserve, read inside the shared parent lock.
+      const parentId = input.orderId ?? input.bookingId;
+      if (amount > 0 && parentId) {
+        const pendingCard = await this.pendingCardRefundAmount(
+          em,
+          input.kind,
+          parentId,
+        );
+        amount = Math.max(0, round2(amount - pendingCard));
+      }
       if (amount <= 0 && existing) return { request: existing, created: false };
     } else if (existing) {
       // نتيجة صفرية مرئية واحدة تكفي — إلا مطالبة استبدال معيب
@@ -15038,6 +15057,43 @@ export class CommerceService {
       await assertNotSelfDealing(this.ds, user, v?.ownerId);
     }
   }
+  /** Money-adversarial-3 P2-6: vendor confirms the courier
+   *  handed over the door cash (split_cash balance / COD total),
+   *  clearing the courier's statement debt. Idempotent. */
+  async markCourierCashSettled(orderId: string, user: AuthedUser) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('الطلب غير موجود');
+    const v = o.vendorId
+      ? await this.vendors.findOne({ where: { id: o.vendorId } })
+      : null;
+    if (user.role !== 'admin' && v?.ownerId !== user.id)
+      await assertOwnerOrGrantedForVendor(this.ds, user, o.vendorId, [
+        'orders.update_status',
+      ]);
+    if (o.status !== 'delivered')
+      throw new BadRequestException(
+        'تسليم كاش المندوب يتأكد بعد تسليم الطلب بس',
+      );
+    if (!o.courierCashSettledAt) {
+      o.courierCashSettledAt = new Date();
+      await this.orders.save(o);
+      await this.audit.save(
+        this.audit.create({
+          actorId: user.id,
+          action: 'order.courier_cash_settled',
+          resourceType: 'order',
+          resourceId: o.id,
+          details: { orderNumber: o.orderNumber, vendorId: o.vendorId },
+        }),
+      );
+    }
+    return {
+      orderId: o.id,
+      courierCashSettledAt: o.courierCashSettledAt,
+    };
+  }
+
   async approveRefund(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id))
@@ -15066,6 +15122,10 @@ export class CommerceService {
       // committed and total refunds broke past collected
       // (350 of 200). Parent-first also avoids the deadlock the
       // claim-first order would create against direct refund.
+      if (pre?.kind === 'order' && pre.orderId)
+        await lockRefundParent(qr.manager, 'order', pre.orderId);
+      else if (pre?.kind === 'booking' && pre.bookingId)
+        await lockRefundParent(qr.manager, 'booking', pre.bookingId);
       if (pre?.kind === 'order' && pre.orderId)
         await qr.manager.findOne(Order, {
           where: { id: pre.orderId },
@@ -16890,6 +16950,7 @@ export class CommerceService {
       // القفل على صف العرض يمنع قبولًا مزدوجًا متزامنًا. الإشعارات
       // (قاعدة الإشعارات 22:26) بعد التثبيت فقط.
       const accepted = await this.ds.transaction(async (tx) => {
+        await lockRefundParent(tx, 'order', o.id);
         const offerTx = await tx.findOne(PartialOffer, {
           where: { id: offer.id },
           lock: { mode: 'pessimistic_write' },
@@ -25671,6 +25732,7 @@ export class CommerceService {
     } | null = null;
     try {
       await this.ds.transaction(async (em) => {
+        await lockRefundParent(em, 'booking', bookingId);
         const locked = await em.findOne(Booking, {
           where: { id: bookingId },
           lock: { mode: 'pessimistic_write' },
@@ -28648,6 +28710,11 @@ export class OrdersController {
     @Body() b: { reason?: string },
   ) {
     return this.svc.rejectOrder(id, u, b?.reason);
+  }
+  @RequirePermissions('orders.update_status')
+  @Post(':id/courier-cash-settled')
+  courierCashSettled(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.markCourierCashSettled(id, u);
   }
   @RequirePermissions('refunds.execute')
   @Post(':id/refund')

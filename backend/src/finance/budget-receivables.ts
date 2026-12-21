@@ -341,6 +341,8 @@ export interface CodCashHeldInput {
   paymentModeSnapshot?: string | null;
   balanceMethod?: string | null;
   balanceDue?: number | null;
+  balancePaidMethod?: string | null;
+  courierCashSettledAt?: Date | string | null;
   /** مهمة التوصيل المعيّنة (null = بلا مندوب معيّن — لا شركة مدينة). */
   delivery: {
     courierId: string | null;
@@ -359,8 +361,9 @@ export function codCashHeld(input: CodCashHeldInput): ReceivableItem | null {
   // pending_cod: whole merchant total. split_cash: only the cash
   // balance collected at the door (deposit was online) — same
   // definition as courierCashHeldForOrder.
-  const amount =
-    input.paymentStatus === 'pending_cod'
+  const amount = input.courierCashSettledAt
+    ? 0
+    : input.paymentStatus === 'pending_cod'
       ? Math.max(
           0,
           round2(
@@ -369,8 +372,8 @@ export function codCashHeld(input: CodCashHeldInput): ReceivableItem | null {
         )
       : input.paymentModeSnapshot === 'split_cash' &&
           input.balanceMethod === 'cash_on_delivery' &&
-          (input.paymentStatus === 'partially_paid' ||
-            input.paymentStatus === 'paid')
+          input.balancePaidMethod !== 'online' &&
+          input.paymentStatus === 'partially_paid'
         ? Math.max(0, round2(Number(input.balanceDue ?? 0)))
         : 0;
   if (!(amount > 0)) return null;
