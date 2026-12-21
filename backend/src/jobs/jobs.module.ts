@@ -648,25 +648,38 @@ export class JobsService {
         { like },
       );
     }
-    // Classifieds-extra P1-3/P2-5 on top of the SQL gates:
-    // bounded candidates, then the frozen/activation-powers
-    // filter (not expressible in the EXISTS gates), page last.
-    const fetchTake = Math.min(1000, pg.skip + pg.take + 500);
-    const list = await qb
-      .orderBy('j."createdAt"', 'DESC')
-      .addOrderBy('j.id', 'DESC')
-      .take(fetchTake)
-      .skip(0)
-      .getMany();
-    const vendorIds = [...new Set(list.map((j) => j.vendorId))];
-    const jobVendors = vendorIds.length
-      ? await this.vendors.find({ where: { id: In(vendorIds) } })
-      : [];
-    const vendorById = new Map(jobVendors.map((v) => [v.id, v]));
-    return list
-      .filter((j) => this.vendorMayPublishJobs(vendorById.get(j.vendorId)))
-      .slice(pg.skip, pg.skip + pg.take)
-      .map(presentJob);
+    // ADV5-GEO P2-12: batch-scan until the page is filled (the
+    // frozen/activation filter is JS-side) instead of one capped
+    // window — a match older than the newest 1000 used to return
+    // an empty page. Scan is bounded (10k rows) and paged in SQL.
+    const wanted = pg.skip + pg.take;
+    const collected: Awaited<ReturnType<typeof qb.getMany>> = [];
+    for (
+      let offset = 0;
+      offset < 10000 && collected.length < wanted;
+      offset += 1000
+    ) {
+      const batch = await qb
+        .clone()
+        .orderBy('j."createdAt"', 'DESC')
+        .addOrderBy('j.id', 'DESC')
+        .take(1000)
+        .skip(offset)
+        .getMany();
+      if (!batch.length) break;
+      const vendorIds = [...new Set(batch.map((j) => j.vendorId))];
+      const jobVendors = vendorIds.length
+        ? await this.vendors.find({ where: { id: In(vendorIds) } })
+        : [];
+      const vendorById = new Map(jobVendors.map((v) => [v.id, v]));
+      collected.push(
+        ...batch.filter((j) =>
+          this.vendorMayPublishJobs(vendorById.get(j.vendorId)),
+        ),
+      );
+      if (batch.length < 1000) break;
+    }
+    return collected.slice(pg.skip, pg.skip + pg.take).map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with

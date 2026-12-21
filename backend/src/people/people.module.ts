@@ -114,7 +114,8 @@ import {
   numCoord,
   courierNearDestination,
   etaMinutesAr,
-  haversineKm,
+  courierGpsJumpRejected,
+  isWithinServiceArea,
 } from '../delivery-math';
 import {
   normalizeReceiptRef,
@@ -461,6 +462,11 @@ export class AddressDto {
    *  the resolved pair — never a stale/hardcoded tier. */
   @IsOptional() @IsString() @MaxLength(128) zoneId?: string;
   @IsOptional() @IsString() @MaxLength(255) placeName?: string;
+  /** ADV5-GEO P1-4: optional destination pin captured in the
+   *  address form («حدّد موقعي») — rides to the order as
+   *  deliveryLat/Lng so «المندوب قرب منك» can actually fire. */
+  @IsOptional() @IsNumber() @Min(-90) @Max(90) lat?: number | null;
+  @IsOptional() @IsNumber() @Min(-180) @Max(180) lng?: number | null;
 }
 /** R35 (D-56/D9) — PATCH /addresses/:id. Every field optional (a patch
  *  touches only what it sends), but any street/phone it DOES send must
@@ -484,6 +490,8 @@ export class UpdateAddressDto {
    *  keyword derivation). */
   @IsOptional() @IsString() @MaxLength(128) zoneId?: string;
   @IsOptional() @IsString() @MaxLength(255) placeName?: string;
+  @IsOptional() @IsNumber() @Min(-90) @Max(90) lat?: number | null;
+  @IsOptional() @IsNumber() @Min(-180) @Max(180) lng?: number | null;
 }
 /** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
  *  bicycle / car / on foot. Stored values are the codes; the frontend
@@ -1017,9 +1025,20 @@ export class PeopleService {
   private async assertAddressPlaceMatchesArea(
     area: string | null | undefined,
     place: { placeName: string | null; zoneId: string | null },
+    street?: string | null,
   ): Promise<void> {
     const areaText = area?.trim();
     if (!areaText || (!place.placeName && !place.zoneId)) return;
+    // ADV5 P2-7 / GEO P1-5: the free-text street is part of the
+    // real address — a known far-village name in the street with
+    // a city pricing place is fee evasion, even when `area` itself
+    // was typed as the city.
+    const streetZone = street?.trim() ? areaZoneId(street) : null;
+    if (streetZone && place.zoneId && streetZone !== place.zoneId) {
+      throw new BadRequestException(
+        'مكان التسعير مش مطابق لعنوان الشارع — اختر مكان التوصيل الصحيح لعنوانك',
+      );
+    }
     const areaZone = areaZoneId(areaText);
     if (areaZone && place.zoneId && areaZone !== place.zoneId) {
       throw new BadRequestException(
@@ -1045,6 +1064,23 @@ export class PeopleService {
       order: { isDefault: 'DESC', createdAt: 'DESC' },
     });
   }
+  /** ADV5-GEO P1-4/P1-5: an address pin is a pair inside the
+   *  service area, or absent — never half a pin or another city. */
+  private assertAddressPin(
+    lat: number | null | undefined,
+    lng: number | null | undefined,
+  ): void {
+    if (lat == null && lng == null) return;
+    if (
+      lat == null ||
+      lng == null ||
+      !isWithinServiceArea(Number(lat), Number(lng))
+    ) {
+      throw new BadRequestException(
+        'دبوس موقع العنوان لازم يكون كاملًا وداخل نطاق خدمة المدينة',
+      );
+    }
+  }
   async createAddress(userId: string, dto: AddressDto) {
     const count = await this.addresses.count({ where: { userId } });
     // R35 (D-56/D10): the FIRST address is always the default — an
@@ -1068,7 +1104,8 @@ export class PeopleService {
     // Fix round 2 (D6): the chosen zone/place is resolved against the
     // live fee table and stored — it is what the checkout prices from.
     const place = await this.resolveAddressPlace(dto.placeName, dto.zoneId);
-    await this.assertAddressPlaceMatchesArea(dto.area, place);
+    await this.assertAddressPlaceMatchesArea(dto.area, place, dto.street);
+    this.assertAddressPin(dto.lat, dto.lng);
     return this.addresses.save(
       this.addresses.create({
         ...dto,
@@ -1105,6 +1142,8 @@ export class PeopleService {
         'isDefault',
         'zoneId',
         'placeName',
+        'lat',
+        'lng',
       ] as const
     ).forEach((k) => {
       if ((dto as Record<string, unknown>)[k] !== undefined)
@@ -1145,6 +1184,12 @@ export class PeopleService {
         { isDefault: false },
       );
     }
+    if (dto.lat !== undefined || dto.lng !== undefined) {
+      this.assertAddressPin(
+        dto.lat !== undefined ? dto.lat : a.lat,
+        dto.lng !== undefined ? dto.lng : a.lng,
+      );
+    }
     const placeTouched =
       dto.area !== undefined ||
       dto.zoneId !== undefined ||
@@ -1153,10 +1198,14 @@ export class PeopleService {
     // التحقق لما المنطقة/المكان يتلمسوا بس — تعديل هاتف على عنوان
     // قديم ما يتحبسش بخلاف تسعير قديم ما عملوش التعديل ده.
     if (placeTouched) {
-      await this.assertAddressPlaceMatchesArea(a.area, {
-        placeName: a.placeName ?? null,
-        zoneId: a.zoneId ?? null,
-      });
+      await this.assertAddressPlaceMatchesArea(
+        a.area,
+        {
+          placeName: a.placeName ?? null,
+          zoneId: a.zoneId ?? null,
+        },
+        a.street,
+      );
     }
     return this.addresses.save(a);
   }
@@ -1209,21 +1258,42 @@ export class PeopleService {
    *  («شركة X» or «حر»). Fix round 14: also the Arabic vehicle label
    *  and a guaranteed-array coverage list (the courier writes the
    *  villages/hamlets/cities he covers himself). */
-  private courierView(c: Courier) {
+  private courierView(c: Courier, self = false) {
     const company = c.company?.trim() ? c.company.trim() : null;
     const labelName = this.companyLabelName(company);
+    // ADV5 P2-8 / GEO P2-1: explicit allowlist — the raw row spread
+    // published licenseNo, the join note and a never-expiring last
+    // position (possibly home) to the admin list and the courier's
+    // company, even after suspension. License/note are self-only;
+    // another reader sees the position only while it is fresh
+    // (<=60 min, same rule as availableCouriers) and approved.
+    const fresh =
+      !!c.lastLocationAt &&
+      new Date(c.lastLocationAt).getTime() >= Date.now() - 60 * 60 * 1000;
+    const showPosition = self || (fresh && c.status === 'approved');
     return {
-      ...c,
-      /* R56 (NEW-2): pg returns decimal lat/lng as strings — normalise
-         to numbers (or null) so GET /couriers/me carries the last known
-         position in the same shape as GET /couriers/me/location. */
-      lat: c.lat != null ? Number(c.lat) : null,
-      lng: c.lng != null ? Number(c.lng) : null,
+      id: c.id,
+      userId: c.userId,
       company,
+      companyId: c.companyId ?? null,
+      affiliationSource: c.affiliationSource ?? null,
+      vehicleType: c.vehicleType ?? null,
+      ...(self ? { licenseNo: c.licenseNo ?? null, note: c.note ?? null } : {}),
+      coverageAreas: c.coverageAreas ?? [],
+      coverageAreasEn: c.coverageAreasEn ?? null,
+      status: c.status,
+      availability: c.availability,
+      availabilitySource: c.availabilitySource ?? null,
+      gpsAcknowledged: !!c.gpsAcknowledged,
+      lat: showPosition && c.lat != null ? Number(c.lat) : null,
+      lng: showPosition && c.lng != null ? Number(c.lng) : null,
+      lastLocationAt: showPosition ? (c.lastLocationAt ?? null) : null,
+      ratingAvg: Number(c.ratingAvg ?? 0),
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
       // الاسم تحت الاسمين اللذين تقرأهما الواجهة (companyName ثم company).
       companyName: company,
       affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
-      coverageAreas: c.coverageAreas ?? [],
       vehicleTypeLabelAr: c.vehicleType
         ? (COURIER_VEHICLE_LABELS_AR[c.vehicleType] ?? c.vehicleType)
         : null,
@@ -1661,7 +1731,7 @@ export class PeopleService {
         },
       }),
     );
-    return this.courierView(saved);
+    return this.courierView(saved, true);
   }
   // ---------- شركات التوصيل: التسجيل + المحاسبة (2026-12-08) ----------
   // الشركة كيان يسجله المالك فقط؛ المندوب يختار منها في التسجيل
@@ -4107,6 +4177,27 @@ export class PeopleService {
         );
       }
     }
+    // ADV5-GEO P2-1: rejection (no live job — guarded above) and
+    // suspension without a live job clear the last position; a
+    // suspended courier still carrying a job keeps streaming to
+    // finish it (updateLocation allows exactly that).
+    if (status === 'rejected' || status === 'suspended') {
+      const liveJob =
+        status === 'suspended'
+          ? await this.deliveries.findOne({
+              where: [
+                { courierId: id, status: 'accepted' },
+                { courierId: id, status: 'picked_up' },
+                { courierId: id, status: 'on_way' },
+              ],
+            })
+          : null;
+      if (!liveJob) {
+        c.lat = null;
+        c.lng = null;
+        c.lastLocationAt = null;
+      }
+    }
     c.status = status;
     // R4-D454 (train 22): a courier status transition is a RECURRING
     // stage (approve -> suspend -> unsuspend returns to 'approved'),
@@ -4365,14 +4456,24 @@ export class PeopleService {
       );
     // B03 COU-003: backend authoritative — an active delivery means
     // busy; 'available' is rejected, never queued or stored.
-    if (availability === 'available') {
-      const eff = await this.effectiveAvailability([c]);
-      if (eff.get(c.id)?.hasActiveDelivery) {
-        throw new ConflictException(
-          'عندك توصيلة شغالة دلوقتي — حالتك مشغول لحد ما تخلّصها',
-        );
-      }
+    const effSelf = await this.effectiveAvailability([c]);
+    if (availability === 'available' && effSelf.get(c.id)?.hasActiveDelivery) {
+      throw new ConflictException(
+        'عندك توصيلة شغالة دلوقتي — حالتك مشغول لحد ما تخلّصها',
+      );
     }
+    // ADV5-GEO P2-2: manual 'busy' DURING an active delivery used
+    // to clear the live position and stop the stream — the courier
+    // vanished from customer tracking mid-trip. Refuse it; he goes
+    // off duty after the job ends.
+    if (availability === 'busy' && effSelf.get(c.id)?.hasActiveDelivery) {
+      throw new ConflictException(
+        'عندك توصيلة شغالة دلوقتي — ماينفعش توقف بث الموقع أو تتحول لمشغول لحد ما تخلّصها',
+      );
+    }
+    // Conditional write on the availability we read — a concurrent
+    // accept/location write is not overwritten by a stale save.
+    const prevAvailability = c.availability;
     c.availability = availability;
     c.availabilitySource = 'manual';
     // GEO-EXTRA P2-1: going off duty clears the live position —
@@ -4382,7 +4483,22 @@ export class PeopleService {
       c.lng = null;
       c.lastLocationAt = null;
     }
-    const saved = await this.couriers.save(c);
+    const claim = await this.couriers.update(
+      { id: c.id, availability: prevAvailability },
+      {
+        availability: c.availability,
+        availabilitySource: 'manual',
+        ...(availability === 'busy'
+          ? { lat: null, lng: null, lastLocationAt: null }
+          : {}),
+      },
+    );
+    if (!claim.affected) {
+      throw new ConflictException(
+        'حالتك اتغيّرت في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+      );
+    }
+    const saved = c;
     await this.audit.save(
       this.audit.create({
         actorId: userId,
@@ -4392,7 +4508,7 @@ export class PeopleService {
         details: { availability, self: true },
       }),
     );
-    return this.courierView(saved);
+    return this.courierView(saved, true);
   }
   /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's availability
    *  by courier id (the only route before this was the courier's own
@@ -4481,6 +4597,14 @@ export class PeopleService {
         'دقة الموقع ضعيفة جدًا — فعّل GPS وانتظر إشارة أدق وحاول تاني',
       );
     }
+    // ADV5-GEO P1-2: a fix outside the service area is refused
+    // outright (first fix included — it used to be accepted
+    // anywhere on Earth and top the nearest list from a fiction).
+    if (!isWithinServiceArea(lat, lng)) {
+      throw new BadRequestException(
+        'الموقع خارج نطاق خدمة المدينة — تأكد من GPS وحاول تاني',
+      );
+    }
     const nowMs = Date.now();
     const prevAt = c.lastLocationAt
       ? new Date(c.lastLocationAt).getTime()
@@ -4489,35 +4613,40 @@ export class PeopleService {
     // 5 s is coalesced (current view returned, no write, no
     // nearby-notice scan) instead of amplifying DB writes.
     if (prevAt !== null && nowMs - prevAt < 5000) {
-      return this.courierView(c);
+      return this.courierView(c, true);
     }
-    // Plausibility: an impossible jump from the last accepted fix
-    // (>200 km/h sustained, >2 km, inside 10 minutes) is refused —
-    // teleporting next to the vendor/customer no longer tops the
-    // nearest list or fires «المندوب قرب منك».
-    if (
-      prevAt !== null &&
-      c.lat != null &&
-      c.lng != null &&
-      nowMs - prevAt < 10 * 60 * 1000
-    ) {
-      const jumpKm = haversineKm(Number(c.lat), Number(c.lng), lat, lng);
-      const hours = Math.max((nowMs - prevAt) / 3600000, 1 / 3600);
-      if (jumpKm > 2 && jumpKm / hours > 200) {
-        throw new BadRequestException(
-          'الموقع الجديد بعيد جدًا عن آخر موقع معروف في وقت قصير — تأكد من GPS وحاول تاني',
-        );
-      }
+    // ADV5-GEO P1-2 plausibility: implied speed >120 km/h at ANY
+    // jump size and ANY elapsed time is refused (courierGpsJump-
+    // Rejected) — 1.99km hops and the 10-minute teleport both die.
+    if (courierGpsJumpRejected(c.lat, c.lng, prevAt, lat, lng, nowMs)) {
+      throw new BadRequestException(
+        'الموقع الجديد بعيد جدًا عن آخر موقع معروف في وقت قصير — تأكد من GPS وحاول تاني',
+      );
+    }
+    // Conditional write on the previous fix instant: a concurrent
+    // setAvailability('busy') clearing the position is not undone
+    // by this stale save resurrecting it after going off duty.
+    const locClaim = await this.couriers.update(
+      {
+        id: c.id,
+        lastLocationAt: c.lastLocationAt ?? IsNull(),
+      },
+      { lat, lng, lastLocationAt: new Date(nowMs) },
+    );
+    if (!locClaim.affected) {
+      const fresh = await this.couriers.findOne({ where: { id: c.id } });
+      if (fresh) return this.courierView(fresh, true);
+      throw new NotFoundException('ملف المندوب غير موجود');
     }
     c.lat = lat;
     c.lng = lng;
-    c.lastLocationAt = new Date();
-    const saved = await this.couriers.save(c);
+    c.lastLocationAt = new Date(nowMs);
+    const saved = c;
     // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.
     // الفحص معزول الفشل تمامًا (انظر maybeNotifyCourierNearby) فلا
     // يُسقِط تحديث الموقع أبدًا مهما حصل في الإشعار.
     await this.maybeNotifyCourierNearby(saved, lat, lng);
-    return this.courierView(saved);
+    return this.courierView(saved, true);
   }
   /** تنبيه «المندوب قرب منك» (فكرة 8 من better-features-PROPOSAL.md) —
    *  يُستدعى بعد كل تحديث موقع حي للمندوب، ويُبقي الإشعار مرة واحدة
@@ -4603,7 +4732,7 @@ export class PeopleService {
     if (!c) return null;
     const eff = await this.effectiveAvailability([c]);
     return {
-      ...this.courierView(c),
+      ...this.courierView(c, true),
       availability: eff.get(c.id)?.availability ?? c.availability,
       hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
     };

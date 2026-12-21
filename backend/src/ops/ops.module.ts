@@ -59,8 +59,6 @@ import {
   Between,
   IsNull,
   LessThan,
-  LessThanOrEqual,
-  MoreThanOrEqual,
   Not,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
@@ -5923,15 +5921,35 @@ export class OpsService {
     // Classifieds-extra P2-5: قراءة محدودة — الحالة والفترة
     // الحالية في الاستعلام نفسه وسقف صلب للصفوف المحمّلة (كان
     // يحمّل كل المعتمَدة في كل طلب عام)، أحدث أولًا.
-    const all = await this.ads.find({
-      where: {
-        status: 'approved',
-        startsAt: LessThanOrEqual(today),
-        endsAt: MoreThanOrEqual(today),
-      },
-      order: { createdAt: 'DESC' },
-      take: Math.min(2000, pg.skip + pg.take + 500),
-    });
+    // ADV5-GEO P2-12: section/zone/type/area filters go into SQL
+    // (a match older than the newest 2000 used to vanish), and the
+    // serving filter batch-scans until the page fills (bounded).
+    const adsQb = () => {
+      const qb = this.ads
+        .createQueryBuilder('a')
+        .where('a.status = :st', { st: 'approved' })
+        .andWhere('a."startsAt" <= :today', { today })
+        .andWhere('a."endsAt" >= :today', { today });
+      if (sectionId)
+        qb.andWhere(
+          '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
+          { sectionId },
+        );
+      if (zone)
+        qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+          zone,
+        });
+      if (type) qb.andWhere('a."adType" = :type', { type });
+      if (area && area !== 'الكل')
+        qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+          area,
+        });
+      return qb.orderBy('a."createdAt"', 'DESC').addOrderBy('a.id', 'DESC');
+    };
+    const all = await adsQb()
+      .take(Math.min(10000, pg.skip + pg.take + 2000))
+      .skip(0)
+      .getMany();
     // D-05 + free listings (عقارات/مستعملة للمقيم، وجديدة تحت
     // نشاطها): شرط «منشور الآن» الواحد — نفس isAdCurrentlyServing
     // لكن مجمّعًا بلا استعلام لكل صف (P1-1/P1-6/P2-3).
@@ -6072,7 +6090,16 @@ export class OpsService {
     // Bare vendor area names (a vendor registers his own place): only
     // a bare place name counts — street/mall/road/«يغطي»/neighbourhood
     // labels are NOT village names and are skipped.
-    const vendors = await this.vendors.find({ select: { area: true } });
+    // ADV5-GEO P2-7: approved vendors only (pending/rejected area
+    // names leaked into the public targeting list), distinct areas
+    // bounded in SQL instead of loading every vendor row.
+    const vendors = await this.vendors
+      .createQueryBuilder('v')
+      .select('DISTINCT v.area', 'area')
+      .where("v.status = 'approved'")
+      .andWhere('v.area IS NOT NULL')
+      .take(500)
+      .getRawMany<{ area: string }>();
     for (const v of vendors) {
       const area = (v.area ?? '').trim();
       if (!area) continue;

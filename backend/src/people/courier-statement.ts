@@ -86,8 +86,13 @@ export function courierCashHeldForOrder(o: {
   courierCashSettledAt?: Date | string | null;
   total?: number | string | null;
   walletCreditApplied?: number | string | null;
+  isOpenRequest?: boolean | null;
 }): number {
   if (o.status !== 'delivered') return 0;
+  // ADV5 P2-6: an open request («اطلب أي حاجة») has no vendor —
+  // total is the purchase amount the courier fronted and collected
+  // back; it is his reimbursement, never a debt to a merchant.
+  if (o.isOpenRequest) return 0;
   // Money-adversarial-3 P2-6: once the vendor confirms the
   // courier handed the cash over, the debt is cleared — it used
   // to show forever. A split_cash order at paymentStatus='paid'

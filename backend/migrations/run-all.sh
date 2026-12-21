@@ -181,6 +181,9 @@ FILES=(
   # table; existing tables keep their RLS, sweep below re-asserts).
   wallet-extra-coupons-points-booking.sql
   assistant-extra-20261221.sql
+  # Delivery/geo ADV5: address pin columns + delivery-list indexes
+  # (CONCURRENTLY; no new table, RLS re-asserted in-file).
+  delivery-geo-adv5-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

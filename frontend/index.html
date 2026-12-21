@@ -6817,9 +6817,14 @@ function renderMapPage(){
   if(mapCatFilter !== 'all') list = list.filter(function(b){ return b.cat === mapCatFilter; });
   if(mapZoneFilter !== 'all') list = list.filter(function(b){ return bizZoneId(b) === mapZoneFilter; });
   list = sortBizNearest(list, origin);
+  /* ADV5-GEO P2-5: cap the rendered map list (search already caps
+     50/section) — a big catalog froze weak phones rendering all. */
+  var mapTotal = list.length;
+  list = list.slice(0, 100);
   h += '<div class="sec-head"><h2>الأماكن — الأقرب إليك الأول</h2><span class="line"></span><p>مرتّبة حسب حلقة المنطقة من «' + esc(zoneName(origin)) + '» — الوقت المتوقع من بيانات المنطقة، وبلا مسافة بالكيلومتر.</p></div>';
   if(!list.length){ h += '<div class="empty">مفيش أماكن مطابقة للفلتر الحالي — جرّب «كل المناطق» أو قسم تاني.</div>'; }
   else {
+    if(mapTotal > list.length) h += '<p class="muted small">بنعرض أقرب '+list.length+' مكان من '+mapTotal+' — فلتر بالقسم أو المنطقة عشان تشوف الباقي.</p>';
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){
       var z = bizZoneId(b);
@@ -24040,6 +24045,8 @@ function openAddressForm(editId){
      is reset on every open, so a fresh form auto-picks again until
      the user touches the zone select. */
   window.__afZoneManual = !!a;
+  /* ADV5-GEO P1-4: optional destination pin for this address. */
+  window.__afPin = (a && a.lat != null && a.lng != null) ? {lat:Number(a.lat), lng:Number(a.lng)} : null;
   /* R35 (D-56/D2): the form collects the STRUCTURED address the spec
      requires — governorate / city / district (village or neighbourhood)
      / street / building / floor / apartment — plus label + phone.
@@ -24060,6 +24067,7 @@ function openAddressForm(editId){
     + '<div class="field"><label for="af-apt">الشقة</label><input id="af-apt" placeholder="مثال: 5" value="'+(a?esc(a.apt||''):'')+'" /></div>'
     + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
     + '<div class="field"><label for="af-def"><input type="checkbox" id="af-def"'+((a&&a.isDefault)||(!a&&!(S.addresses||[]).length)?' checked':'')+' /> جعله العنوان الافتراضي</label></div>'
+    + '<div class="field"><label>دبوس موقع التوصيل (اختياري)</label><button type="button" class="btn btn-soft btn-sm" onclick="w3CaptureAddressPin()">حدّد موقعي الحالي</button> <span class="small muted" id="af-pin-label">'+(window.__afPin ? 'الدبوس محفوظ — المندوب هيوصلك أسرع وهنبّهك لما يقرب.' : 'لو إنت في مكان التوصيل دلوقتي، حدّد الدبوس عشان ننبّهك لما المندوب يقرب.')+'</span></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveAddressForm(\''+escJs((a?a.id:''))+'\')">حفظ العنوان</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
   /* Fix round 2 (D6): if the live fee table has not landed yet, the
@@ -24103,7 +24111,8 @@ function srvAddressToLocal(a){
   var local = {id: a.id, serverId: a.id, label: a.label || 'البيت',
     gov: a.governorate || '', city: a.city || '', district: district,
     street: street, building: a.building || '', floor: a.floor || '', apt: a.apartment || '',
-    text: street, zone: zone, placeName: placeName, area: area, phone: a.phone || '', isDefault: !!a.isDefault};
+    text: street, zone: zone, placeName: placeName, area: area, phone: a.phone || '', isDefault: !!a.isDefault,
+    lat: (a.lat != null ? Number(a.lat) : null), lng: (a.lng != null ? Number(a.lng) : null)};
   local.text = composeAddressText(local) || street;
   return local;
 }
@@ -24189,7 +24198,7 @@ function saveAddressForm(editId){
        Fix round 2 (D6): the CHOSEN zone/place rides along — the
        server stores it (see resolveAddressPlace) instead of
        re-deriving the zone from the district text. */
-    var body = {label: label, governorate: gov || cityGov(), city: city || cityName(), area: district || ((typeof zoneName === 'function' ? zoneName(zone) : '') || cityName()), street: street, building: building || undefined, floor: floor || undefined, apartment: apt || undefined, phone: phone, isDefault: isDef, zoneId: zoneId || undefined, placeName: placeName || undefined};
+    var body = {label: label, governorate: gov || cityGov(), city: city || cityName(), area: district || ((typeof zoneName === 'function' ? zoneName(zone) : '') || cityName()), street: street, building: building || undefined, floor: floor || undefined, apartment: apt || undefined, phone: phone, isDefault: isDef, zoneId: zoneId || undefined, placeName: placeName || undefined, lat: (window.__afPin ? window.__afPin.lat : undefined), lng: (window.__afPin ? window.__afPin.lng : undefined)};
     var exA = editId ? addressById(editId) : null;
     var req = (exA && exA.serverId) ? apiPatch('/addresses/' + exA.serverId, body) : dnCreatePost('/addresses', body);
     req.then(function(){ return loadServerAddresses(); }).then(function(){
@@ -24204,9 +24213,10 @@ function saveAddressForm(editId){
     var a = addressById(editId); if(!a){ toast('ماقدرناش نلاقي هذا العنوان.', true); return; }
     a.gov=gov; a.city=city; a.district=district; a.street=street; a.building=building; a.floor=floor; a.apt=apt;
     a.text=composeAddressText(a); a.phone=phone; a.label=label; a.zone=zone; a.placeName=placeName; a.isDefault=isDef;
+    if(window.__afPin){ a.lat=window.__afPin.lat; a.lng=window.__afPin.lng; }
   } else {
     S.addresses = S.addresses||[];
-    var na = {id:'ad'+Date.now(), label:label, gov:gov, city:city, district:district, street:street, building:building, floor:floor, apt:apt, text:'', zone:zone, placeName:placeName, phone:phone, isDefault:isDef};
+    var na = {id:'ad'+Date.now(), label:label, gov:gov, city:city, district:district, street:street, building:building, floor:floor, apt:apt, text:'', zone:zone, placeName:placeName, phone:phone, isDefault:isDef, lat:(window.__afPin?window.__afPin.lat:null), lng:(window.__afPin?window.__afPin.lng:null)};
     na.text = composeAddressText(na);
     S.addresses.push(na);
   }
@@ -34890,7 +34900,9 @@ function w3EnsureServerAddress(addr){
     /* Fix round 2 (D6): the local address's chosen zone/place rides
        along, so the server copy prices like the local one. */
     zoneId: addr.zoneId || addr.zone || undefined,
-    placeName: addr.placeName || undefined};
+    placeName: addr.placeName || undefined,
+    lat: (addr.lat != null ? Number(addr.lat) : undefined),
+    lng: (addr.lng != null ? Number(addr.lng) : undefined)};
   return dnCreatePost('/addresses', body).then(function(a){
     if(a && a.id) W3.addrMap[addr.id]=a.id;
     return a?a.id:null;
@@ -36048,7 +36060,10 @@ function w3SubmitCheckout(){
           items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || '') + ':' + ((it.extras||[]).join('+')); }).join(','),
           isPickup ? '' : (serverAddrId || ''), isPickup ? '' : (place || ''),
           _notes, delPh || '', _couponForThis].join('|');
-        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:_notes||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
+        /* ADV5-GEO P1-4: destination pin from the chosen address
+           rides to the order (deliveryLat/Lng) — «المندوب قرب
+           منك» was dead because the UI never sent coordinates. */
+        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:_notes||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), deliveryLat:(!isPickup && ctx.addr && ctx.addr.lat != null ? Number(ctx.addr.lat) : undefined), deliveryLng:(!isPickup && ctx.addr && ctx.addr.lng != null ? Number(ctx.addr.lng) : undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
         if(_couponForThis){ body.couponCode = _couponForThis; window.__w3couponSent = true; }
         return dnCreatePost('/orders', body).then(function(o){
           /* R2-OBS-DOUBLE-SUBMIT: نجاح مؤكد = النية اكتملت،
@@ -37574,11 +37589,28 @@ function w3CourierTaskActions(d, mineTask){
    تدّعي حظرًا غير موجود في القبول. */
 var W3_GEO_DENIED_MSG = 'الموقع (GPS) إلزامي للعمل في التوصيل: لازم تفعّل إذن الموقع من المتصفح عشان صاحب النشاط يشوف مكانك ويبعت لك أقرب الطلبات. فعّل الموقع من إعدادات المتصفح وبعدين حاول مرة أخرى — بدون الموقع ماينفعش تصبح «متاحًا»، ولو قبلت مهمة بدونه هتظهر عند صاحب النشاط بلا موقع حي.';
 function w3GeoSend(lat, lng, accuracy){
-  W3.geo.lat = lat; W3.geo.lng = lng; W3.geo.lastAt = Date.now(); W3.geo.status = 'on';
+  W3.geo.lat = lat; W3.geo.lng = lng; W3.geo.lastAt = Date.now();
   var body = {lat:lat, lng:lng};
   if(typeof accuracy === 'number' && isFinite(accuracy)) body.accuracy = accuracy;
-  return apiPost('/couriers/me/location', body).catch(function(){});
+  /* ADV5-GEO P2-3: status is 'on' only when the SERVER accepted
+     the fix — a refused accuracy/teleport/out-of-area fix used to
+     still render «يُشارَك حيًا». */
+  return apiPost('/couriers/me/location', body).then(function(){
+    W3.geo.status = 'on';
+  }).catch(function(){
+    W3.geo.status = 'denied';
+  });
 }
+function w3CaptureAddressPin(){
+  if(typeof w3GeoCurrentPosition !== 'function') return;
+  w3GeoCurrentPosition().then(function(p){
+    window.__afPin = {lat:p.lat, lng:p.lng};
+    var lab = document.getElementById('af-pin-label');
+    if(lab) lab.textContent = 'اتحدد الدبوس — المندوب هيوصلك أسرع وهنبّهك لما يقرب.';
+    toast('اتحدد موقع التوصيل على العنوان.');
+  }).catch(function(msg){ toast(String(msg || 'ماقدرناش نحدّد الموقع.'), true); });
+}
+window.w3CaptureAddressPin = w3CaptureAddressPin;
 /* R15: best-effort location for an action that must not die when the
    browser denies geolocation at that moment (cloud/headless browsers deny
    it outright; a user may also have denied it once). Requests the
@@ -37603,7 +37635,7 @@ function w3GeoRequest(){
     }, function(){
       W3.geo.status = 'denied';
       resolve(false);
-    }, {enableHighAccuracy:true, timeout:15000, maximumAge:60000});
+    }, {enableHighAccuracy:true, timeout:15000, maximumAge:0});
   });
 }
 /* R35: قراءة موقع لمرة واحدة دون إرسال — لالتقاط إحداثيات مكان النشاط
@@ -37620,7 +37652,7 @@ function w3GeoCurrentPosition(){
       resolve({lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy});
     }, function(e){
       reject(e && e.code===1 ? 'إذن الموقع مرفوض من المتصفح — فعّله من إعدادات المتصفح وبعدين حاول مرة أخرى.' : 'ماقدرناش نحدّد الموقع دلوقتي — حاول مرة أخرى.');
-    }, {enableHighAccuracy:true, timeout:15000, maximumAge:60000});
+    }, {enableHighAccuracy:true, timeout:15000, maximumAge:0});
   });
 }
 function w3GeoWatchStart(){
@@ -37648,7 +37680,7 @@ function w3GeoWatchStart(){
       }
       W3.geo.lastSent = now;
       w3GeoSend(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
-    }, function(){ W3.geo.status = 'denied'; }, {enableHighAccuracy:true, maximumAge:30000});
+    }, function(){ W3.geo.status = 'denied'; }, {enableHighAccuracy:true, maximumAge:0});
   }catch(e){}
 }
 function w3GeoWatchStop(){
@@ -37718,7 +37750,12 @@ function w3ToggleCourierAvail(){
       W3.myCourier = c||W3.myCourier;
       toast('بقىت مشغولًا — لن تصلك مهام جديدة.');
       w3RefreshAll().then(function(){ render(); });
-    }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نغيّر الحالة.', true); });
+    }).catch(function(e){
+      /* ADV5-GEO P2-2: server refused (active job) — resume the
+         stream we stopped, tracking must not die mid-trip. */
+      try{ w3GeoWatchStart(); }catch(_e){ void _e; }
+      toast((e&&e.message)||'ماقدرناش نغيّر الحالة.', true);
+    });
     return;
   }
   /* B03 COU-003: location OPEN POLICY, default OFF — availability
