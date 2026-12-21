@@ -32,6 +32,7 @@ import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
 import { requestRestoreCancel } from './restore-write-gate';
 import { UploadsModule } from '../uploads/uploads.module';
+import { PushModule } from '../push/push.module';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -264,7 +265,7 @@ export class BackupController {
 }
 
 @Module({
-  imports: [UploadsModule],
+  imports: [UploadsModule, PushModule],
   controllers: [BackupController],
   providers: [BackupService, BackupGuard, OwnerRestoreService],
   exports: [BackupService, OwnerRestoreService],

@@ -173,8 +173,7 @@ export function isPreMigrationLogoutError(e: unknown): boolean {
     return typeof code === 'string' ? code : undefined;
   };
   const code =
-    codeOf(e) ??
-    codeOf((e as { driverError?: unknown } | null)?.driverError);
+    codeOf(e) ?? codeOf((e as { driverError?: unknown } | null)?.driverError);
   return code === '42P01' || code === '42703';
 }
 
@@ -454,6 +453,9 @@ export class AuthService {
     // Timed-toggle truth for team effective permissions; optional
     // for positional unit mocks (absent = row/window grants only).
     @Optional() @InjectDataSource() private ds?: DataSource,
+    // Notify-extra P2-3: security alerts also push. Last + optional
+    // for positional unit mocks.
+    @Optional() private push?: PushService,
   ) {}
 
   /** Best-effort immediate SSE close after a DB invalidation
@@ -1079,6 +1081,19 @@ export class AuthService {
           data: prep.data,
         }),
       );
+      // P2-3: bell-only meant a compromise alert waited for the
+      // next app open. Push too (SSE signal rides sendToUser);
+      // allowInactive because refresh-reuse alerts fire exactly
+      // when sessions were just revoked. Best-effort.
+      try {
+        await this.push?.sendToUser(
+          userId,
+          { title: prep.titleAr, body: prep.bodyAr, tag: 'account-security' },
+          { allowInactive: true },
+        );
+      } catch {
+        /* push unconfigured/down — bell row is durable */
+      }
     } catch {
       /* best effort — never block auth */
     }
@@ -1205,6 +1220,14 @@ export class AuthService {
               WHERE "userId" = $1 AND "revokedAt" IS NULL`,
               [userId],
             );
+            // Notify-extra P1-3: a central revoke (logout-all /
+            // password reset / refresh reuse) also drops every push
+            // subscription — the previous account must not keep
+            // pinging a shared device's lock screen.
+            await tx.query(
+              `DELETE FROM push_subscriptions WHERE "userId" = $1`,
+              [userId],
+            );
           },
         );
         for (const id of revokedIds)
@@ -1229,6 +1252,14 @@ export class AuthService {
       await this.users.update({ id: userId }, { logoutNonceHash: null });
     } catch {
       /* pre-migration */
+    }
+    try {
+      await this.ds?.query(
+        `DELETE FROM push_subscriptions WHERE "userId" = $1`,
+        [userId],
+      );
+    } catch {
+      /* pre-migration DB */
     }
     // Global revoke (logout-all, refresh reuse, revoke-all):
     // every open stream of the user closes now, incl. any
@@ -4014,6 +4045,10 @@ export class AuthController {
       AuthRefreshToken,
       LogoutNonce,
       AppConfig,
+      // Notify-extra P2-3: Notification was missing here, so the
+      // @Optional notifications repo was undefined in production
+      // and notifySecurity silently wrote nothing at all.
+      Notification,
     ]),
     MailModule,
     PushModule,

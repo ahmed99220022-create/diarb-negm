@@ -59,6 +59,7 @@ self.addEventListener('push', function (event) {
         if (parsed.body) data.body = String(parsed.body).slice(0, 200);
         if (parsed.url) data.url = String(parsed.url).slice(0, 500);
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
+        if (parsed.renotify === false) data.renotify = false;
       }
     }
   } catch {
@@ -85,7 +86,7 @@ self.addEventListener('push', function (event) {
         Date.now().toString(36) +
         '-' +
         Math.floor(Math.random() * 1e9).toString(36),
-    renotify: true,
+    renotify: data.renotify !== false,
     data: { url: data.url },
   };
   /* PERF-PUSH (2026-12-12): بلّغ التبويبات المفتوحة عشان تحدّث

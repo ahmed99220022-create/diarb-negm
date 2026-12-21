@@ -8,6 +8,7 @@
 //
 // Payload discipline is unchanged: {kind, tag, at} only, never
 // titles/bodies/phone numbers (see push.module.ts header).
+import { createHmac, timingSafeEqual } from 'crypto';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 
@@ -28,6 +29,53 @@ export interface BusEvent {
   tag?: string | null;
   at: number;
   origin: string;
+  /** HMAC-SHA256 hex over the canonical fields (notify-extra
+   *  P2-9). Required for control kinds (kind starting '__'). */
+  sig?: string;
+}
+
+/** Bus signing secret: dedicated env, else the JWT secret (always
+ *  set in production, domain-separated by the prefix below). Null
+ *  when neither is configured — control kinds then fail closed. */
+export function busSigningSecret(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const dedicated = (env.SCALE_BUS_HMAC_SECRET ?? '').trim();
+  if (dedicated) return dedicated;
+  const jwt = (env.JWT_SECRET ?? '').trim();
+  return jwt || null;
+}
+
+export function signBusEvent(
+  event: Omit<BusEvent, 'sig'>,
+  secret: string,
+): string {
+  const canonical = [
+    'dn-bus-v1',
+    event.userId,
+    event.kind,
+    event.tag ?? '',
+    String(event.at),
+    event.origin,
+  ].join('\n');
+  return createHmac('sha256', secret).update(canonical).digest('hex');
+}
+
+export function verifyBusEvent(
+  event: BusEvent,
+  secret: string | null,
+): boolean {
+  // Ordinary notification signals are hints (a spoof only causes a
+  // spurious refresh) and stay accepted unsigned for compatibility.
+  // Control kinds ('__revoke', '__revoke-session', '__invalidate')
+  // MUST carry a valid signature — anyone able to PUBLISH to a
+  // shared Redis must not cut another user's SSE stream.
+  if (!event.kind.startsWith('__')) return true;
+  if (!secret || typeof event.sig !== 'string' || !event.sig) return false;
+  const expected = signBusEvent(event, secret);
+  const a = Buffer.from(expected);
+  const b = Buffer.from(event.sig);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export interface EventBus {
@@ -76,11 +124,10 @@ export class RedisEventBus implements EventBus {
   }
   async publish(event: Omit<BusEvent, 'origin'>): Promise<void> {
     try {
-      await this.pub.command(
-        'PUBLISH',
-        this.channel,
-        JSON.stringify({ ...event, origin: this.instanceId }),
-      );
+      const full: BusEvent = { ...event, origin: this.instanceId };
+      const secret = busSigningSecret();
+      if (secret) full.sig = signBusEvent(full, secret);
+      await this.pub.command('PUBLISH', this.channel, JSON.stringify(full));
     } catch {
       /* local delivery already happened; bus is best-effort */
     }
@@ -129,6 +176,7 @@ export class RedisEventBus implements EventBus {
             return;
           if (typeof event.at !== 'number' || !Number.isFinite(event.at))
             return;
+          if (!verifyBusEvent(event, busSigningSecret())) return;
           handler(event);
         } catch {
           /* malformed frame: drop */

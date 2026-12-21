@@ -3,12 +3,12 @@
   "blocks": 45,
   "counts": {
     "no-dupe-keys": 234,
-    "no-empty": 1923,
+    "no-empty": 1922,
     "no-func-assign": 598,
     "no-redeclare": 33,
     "no-undef": 23,
     "no-unreachable": 12,
-    "no-unused-vars": 2698,
+    "no-unused-vars": 2697,
     "no-useless-escape": 206
   },
   "fingerprints": {
@@ -1025,7 +1025,7 @@
       "b84da176e9ae7418": 1,
       "b869ce0bd15f6ea6": 1,
       "b8a53a514341e5c2": 1,
-      "b8e853febf961696": 347,
+      "b8e853febf961696": 346,
       "b912a60c99a0a1ba": 1,
       "b9171609f64e1037": 1,
       "b96f963954a7940d": 1,
@@ -3453,7 +3453,7 @@
       "ce61bea9b751cfc3": 1,
       "ce70262fcbc399ab": 1,
       "ce85ca30791880cb": 1,
-      "ce9b520003af3704": 347,
+      "ce9b520003af3704": 346,
       "cec42f148b40eda8": 1,
       "cf048a28ae2dd9a8": 1,
       "cf2201426a5290c3": 1,

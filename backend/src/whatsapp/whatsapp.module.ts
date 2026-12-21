@@ -47,7 +47,8 @@ import { IsString, MaxLength } from 'class-validator';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
-import { maskPhonesForPush } from '../push/push.module';
+import { maskPrivateForPush } from '../push/push.module';
+import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, assertOwnerOrGranted } from '../rbac';
@@ -454,15 +455,35 @@ export class WhatsappService {
       if (!s.enabled) return { ok: false, skipped: 'disabled' };
       if (!this.connected()) return { ok: false, skipped: 'not-connected' };
       const u = await this.users.findOne({ where: { id: userId } });
+      // Notify-extra P1-3: suspended/banned accounts stop receiving
+      // WhatsApp too (same gate as push).
+      if (
+        u &&
+        effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active'
+      ) {
+        return { ok: false, skipped: 'inactive' };
+      }
+      // Notify-extra P2-8: per-user WhatsApp mute preference.
+      try {
+        const pref = await this.config.findOne({
+          where: { key: `notif-pref:${userId}` },
+        });
+        const v = (pref?.value ?? {}) as Record<string, unknown>;
+        if (v.whatsappEnabled === false) {
+          return { ok: false, skipped: 'muted' };
+        }
+      } catch {
+        /* preference read failure never blocks */
+      }
       const to = u?.phone ? toE164Egyptian(u.phone) : null;
       if (!to) return { ok: false, skipped: 'no-phone' };
-      // تدقيق الإشعارات الأخير (2026-12-11): رسالة واتساب تظهر في
-      // معاينة شاشة القفل زي الـpush بالضبط — نفس حجب رقم العميل
-      // وبيانات الدفع/البريد عند نقطة الإرسال؛ الجرس داخل التطبيق
-      // يفضل كاملًا لصاحب الحق.
+      // Notify-extra P1-2: WhatsApp preview is a lock screen AND
+      // Meta processes the text — it must get the FULL private
+      // masking (quoted names/addresses/codes/medicines), not the
+      // phone/payment-only mask it used before. Bell stays full.
       return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name, [
-        maskPhonesForPush(titleAr),
-        maskPhonesForPush(bodyAr),
+        maskPrivateForPush(titleAr),
+        maskPrivateForPush(bodyAr),
       ]);
     } catch {
       return { ok: false, error: 'send-failed' };

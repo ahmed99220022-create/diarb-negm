@@ -288,14 +288,71 @@ export async function mirrorOwnersForWorkNotification(
     // دور العميل يكسب هوية الموظف/المندوب: لا مرآة لإشعار عميل.
     if (await recipientIsEventCustomer(ds, userId, data)) return [];
     // مندوب شركة: صاحب الشركة (التاجر) ياخد نسخة إشعارات شغله.
+    // Notify-extra P1-4: this branch had NO scope — a courier who is
+    // also a team employee elsewhere mirrored that vendor's
+    // order/booking/review/job notifications (full text + data) to
+    // his delivery-company owner. Mirror to the company ONLY for a
+    // real delivery/company context, mirroring the team branch's
+    // vendorId scoping:
+    //  - explicit company id matching his company, or
+    //  - data.courierId naming him (affiliation/review events), or
+    //  - a delivery/courier-type event whose delivery row is his
+    //    job or still unassigned (pool offer), never another
+    //    courier's job, or
+    //  - order_chat on an order whose delivery is assigned to him.
     const courier = await ds
       .getRepository(Courier)
       .findOne({ where: { userId } });
     if (courier?.companyId) {
-      const company = await ds
-        .getRepository(DeliveryCompany)
-        .findOne({ where: { id: courier.companyId } });
-      if (company?.ownerUserId) owners.add(company.ownerUserId);
+      const companyId = String(courier.companyId);
+      const explicitCompany = scalarIdText(
+        data.companyId ?? data.deliveryCompanyId,
+      );
+      const namedCourier = scalarIdText(data.courierId);
+      let inScope =
+        explicitCompany === companyId ||
+        (namedCourier !== '' && namedCourier === String(courier.id));
+      if (
+        !inScope &&
+        (type === 'delivery' ||
+          type === 'courier' ||
+          type === 'courier_company')
+      ) {
+        const deliveryId = scalarIdText(data.deliveryId);
+        if (deliveryId) {
+          const delivery = await ds
+            .getRepository(Delivery)
+            .findOne({ where: { id: deliveryId } });
+          if (delivery) {
+            const snap = scalarIdText(
+              (delivery as { companyIdSnapshot?: unknown }).companyIdSnapshot,
+            );
+            inScope =
+              snap === companyId ||
+              !delivery.courierId ||
+              String(delivery.courierId) === String(courier.id);
+          }
+        } else if (namedCourier !== '') {
+          inScope = namedCourier === String(courier.id);
+        }
+      }
+      if (!inScope && type === 'order_chat') {
+        const orderId = scalarIdText(data.orderId);
+        if (orderId) {
+          const rows = await ds
+            .getRepository(Delivery)
+            .find({ where: { orderId } });
+          inScope = rows.some(
+            (d) => String(d.courierId ?? '') === String(courier.id),
+          );
+        }
+      }
+      if (inScope) {
+        const company = await ds
+          .getRepository(DeliveryCompany)
+          .findOne({ where: { id: courier.companyId } });
+        if (company?.ownerUserId) owners.add(company.ownerUserId);
+      }
     }
     // موظف فريق نشاط: صاحب النشاط المذكور في الإشعار وحده ياخد
     // نسخة شغل نشاطه. بلا vendorId لا نطاق نشاط للإشعار (شغل

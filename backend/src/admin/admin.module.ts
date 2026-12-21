@@ -403,6 +403,10 @@ export class BroadcastDto {
   @IsString() @MaxLength(2000) bodyAr!: string;
   @IsIn(['all', 'customers', 'vendors', 'couriers']) audience!:
     'all' | 'customers' | 'vendors' | 'couriers';
+  /** Notify-extra P2-1: client-generated key for THIS compose/
+   *  confirm — a double-click or a retry after a partial failure
+   *  resumes the same broadcast instead of duplicating it. */
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** Timed option toggle (Ahmed 2026-12-15): enable/disable an
  *  option (permission code), permanently or for a duration
@@ -3964,42 +3968,105 @@ export class AdminService {
               dto.audience
             ],
           ];
-    const recipients = await this.users.find({
-      where: roles.map((role) => ({
-        role: role as User['role'],
-        status: 'active',
-      })),
-      select: { id: true },
-    });
+    // Notify-extra P2-1: idempotency + cooldown + paging. The key
+    // rides in every bell row's data.broadcastKey. An explicit key
+    // (one per compose/confirm in the UI) resumes a partial send:
+    // recipients who already have a row for the key are skipped, so
+    // a double-click/retry never duplicates bell or push. Without
+    // a key, the content hash is the key and an identical broadcast
+    // inside 10 minutes is refused as a duplicate (cooldown).
+    const explicitKey = String(dto.idempotencyKey ?? '').trim();
+    const broadcastKey = explicitKey
+      ? `bc-${crypto.createHash('sha256').update(explicitKey).digest('hex').slice(0, 32)}`
+      : `bc-${crypto
+          .createHash('sha256')
+          .update(`${dto.audience}\n${titleAr}\n${bodyAr}`)
+          .digest('hex')
+          .slice(0, 32)}`;
     const repo = this.ds.getRepository(Notification);
-    const rows = recipients.map((u) => {
-      const prep = prepareNotification(u.id, 'broadcast', titleAr, bodyAr, {
-        senderName: 'مالك المنصة',
-        audience: dto.audience,
-      });
-      return repo.create({
-        userId: u.id,
-        type: 'broadcast',
-        titleAr: prep.titleAr,
-        bodyAr: prep.bodyAr,
-        data: prep.data,
-      });
-    });
-    for (let i = 0; i < rows.length; i += 500) {
-      await repo.save(rows.slice(i, i + 500));
+    const already = new Set<string>();
+    if (typeof this.ds.query === 'function') {
+      try {
+        if (explicitKey) {
+          const rows = await this.ds.query<Array<{ userId: string }>>(
+            `SELECT "userId" FROM notifications
+              WHERE type = 'broadcast' AND data->>'broadcastKey' = $1`,
+            [broadcastKey],
+          );
+          for (const r of rows) already.add(String(r.userId));
+        } else {
+          const rows = await this.ds.query<unknown[]>(
+            `SELECT 1 FROM notifications
+              WHERE type = 'broadcast' AND data->>'broadcastKey' = $1
+                AND "createdAt" > now() - interval '10 minutes' LIMIT 1`,
+            [broadcastKey],
+          );
+          if (rows.length) {
+            return {
+              sent: 0,
+              audience: dto.audience,
+              duplicate: true,
+              broadcastKey,
+            };
+          }
+        }
+      } catch {
+        /* dedupe read failure: fall through to the send */
+      }
     }
-    // Best-effort push in small parallel chunks; a push failure
-    // never fails the broadcast (the bell row is the record).
-    for (let i = 0; i < recipients.length; i += 50) {
-      await Promise.all(
-        recipients
-          .slice(i, i + 50)
-          .map((u) =>
-            this.push
-              .sendToUser(u.id, { title: titleAr, body: bodyAr })
-              .catch(() => undefined),
-          ),
-      );
+    // Paged recipients (500/page, stable id order): the whole
+    // audience is never loaded into memory at once, and each page's
+    // bell rows + pushes complete before the next page loads.
+    const PAGE = 500;
+    let sent = 0;
+    for (let skip = 0; ; skip += PAGE) {
+      const recipients = await this.users.find({
+        where: roles.map((role) => ({
+          role: role as User['role'],
+          status: 'active',
+        })),
+        select: { id: true },
+        order: { id: 'ASC' },
+        skip,
+        take: PAGE,
+      });
+      const fresh = recipients.filter((u) => !already.has(String(u.id)));
+      if (fresh.length) {
+        const rows = fresh.map((u) => {
+          const prep = prepareNotification(u.id, 'broadcast', titleAr, bodyAr, {
+            senderName: 'مالك المنصة',
+            audience: dto.audience,
+            broadcastKey,
+          });
+          return repo.create({
+            userId: u.id,
+            type: 'broadcast',
+            titleAr: prep.titleAr,
+            bodyAr: prep.bodyAr,
+            data: prep.data,
+          });
+        });
+        await repo.save(rows);
+        sent += fresh.length;
+        // Best-effort push in small parallel chunks; a push failure
+        // never fails the broadcast (the bell row is the record).
+        // Same tag per broadcast: a resumed send replaces, never
+        // stacks, on the device.
+        for (let i = 0; i < fresh.length; i += 50) {
+          await Promise.all(
+            fresh.slice(i, i + 50).map((u) =>
+              this.push
+                .sendToUser(u.id, {
+                  title: titleAr,
+                  body: bodyAr,
+                  tag: broadcastKey,
+                })
+                .catch(() => undefined),
+            ),
+          );
+        }
+      }
+      if (recipients.length < PAGE) break;
     }
     await this.audit.save(
       this.audit.create({
@@ -4008,12 +4075,19 @@ export class AdminService {
         resourceType: 'notification',
         details: {
           audience: dto.audience,
-          recipients: recipients.length,
+          recipients: sent,
+          alreadySent: already.size,
+          broadcastKey,
           titleAr,
         },
       }),
     );
-    return { sent: recipients.length, audience: dto.audience };
+    return {
+      sent,
+      audience: dto.audience,
+      duplicate: sent === 0 && already.size > 0,
+      broadcastKey,
+    };
   }
 
   /** ADM-040 preview count: how many active accounts an audience
