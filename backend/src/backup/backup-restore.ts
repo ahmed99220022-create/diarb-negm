@@ -39,7 +39,12 @@ import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
 import { effectiveAccountStatus } from '../grant-duration';
-import { BackupActor, BackupRow, BackupService } from './backup.service';
+import {
+  BackupActor,
+  BackupRow,
+  BackupService,
+  EXCLUDED_TABLES,
+} from './backup.service';
 import {
   canonicalRow,
   cairoIso,
@@ -1289,6 +1294,10 @@ export interface RestoreCheckConstraint {
   table: string;
   constraint: string;
   definition: string;
+  /** Adv8-backup P2-2: validated-ness rides into the preview
+   *  fingerprint (a NOT VALID -> VALIDATE drift between preview
+   *  and execute must invalidate the approved preview). */
+  validated?: boolean;
 }
 
 function stripAllOuterParens(sql: string): string {
@@ -1490,7 +1499,47 @@ export function restoreOwnerLockoutProblem(
     (typeof me.passwordHash !== 'string' || !me.passwordHash.trim())
   )
     return 'owner account in backup has an empty password hash — restoring it would lock the platform owner out';
+  // Adv8-backup P2-5: a non-empty hash that is not a well-formed
+  // bcrypt hash ($2a/$2b/$2y, cost 04-31, 53-char salt+digest in
+  // the bcrypt alphabet, 60 chars total — the only shape
+  // bcrypt.hash(password, 10) ever writes here) can never sign
+  // in; password reset is the only recovery and it needs mail.
+  // Refuse in preview AND execute like the empty hash. AEAD
+  // means only a crafted/legacy-era row can look like this.
+  if (
+    'passwordHash' in me &&
+    typeof me.passwordHash === 'string' &&
+    !/^\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$/.test(
+      me.passwordHash.trim(),
+    )
+  )
+    return 'owner account in backup has a password hash that is not a valid bcrypt hash — restoring it would lock the platform owner out (sign-in impossible, recovery only by password reset)';
   return null;
+}
+
+/** Adv8-backup P2-5: mustChangePassword=true on the restored
+ *  owner row is not a lockout (sign-in works, then a forced
+ *  change), but the owner must SEE it in the preview he
+ *  approves instead of discovering it after every session was
+ *  wiped. True only when the owner row is locatable and the
+ *  flag is exactly boolean true (older backups predate the
+ *  column: absent = default false). */
+export function restoreOwnerMustChangePassword(
+  doc: RestoreDoc,
+  actorId: string | null,
+  ownerEmail: string,
+): boolean {
+  const users = doc.tables['users'] ?? [];
+  const me =
+    actorId !== null
+      ? users.find((u) => String(u.id) === actorId)
+      : users.find(
+          (u) =>
+            (typeof u.email === 'string' ? u.email : '')
+              .trim()
+              .toLowerCase() === ownerEmail,
+        );
+  return me?.mustChangePassword === true;
 }
 
 /** Adv7-backup P2-5: FK orphan pre-validation. Execute inserts
@@ -1562,22 +1611,51 @@ export function restoreForeignKeyOrphans(
   return { problems, warnings, unvalidated };
 }
 
-/** Adv7-backup P2-7: schema fingerprint binding a preview to
- *  the exact current schema (tables, columns, types,
- *  nullability, defaults, generated/identity) it was computed
- *  against. Schema drift between preview and execute changes
- *  the fill/preserve set the owner approved; the action
- *  preview hash now covers this fingerprint, so drift forces
- *  a fresh preview instead of silently restoring under a
- *  different picture. */
+/** Adv7-backup P2-7 + Adv8-backup P2-2: schema fingerprint
+ *  binding a preview to the exact current schema it was
+ *  computed against — tables/columns/types/nullability/
+ *  defaults/generated/identity AND (adv8) foreign keys
+ *  (columns, target, validated-ness), unique indexes
+ *  (key columns/expression/predicate/nulls-not-distinct),
+ *  CHECK constraints (definition + validated-ness), RLS
+ *  posture per table (enabled/forced, policies, grants), and
+ *  the restore classification lists (preserve/optional/clear/
+ *  excluded) compiled into the running code. Drift in any of
+ *  these between preview and execute changes the warnings or
+ *  the fill/preserve set the owner approved (e.g. a new
+ *  NOT VALID FK orphan warning he never saw); the action
+ *  preview hash covers this fingerprint, so drift forces a
+ *  fresh preview instead of silently restoring under a
+ *  different picture. Extras are optional only so pure unit
+ *  callers can fingerprint columns alone — preview and
+ *  previewState always pass the full set. Row counts and
+ *  external-storage state stay outside by design (they change
+ *  under normal traffic; the safety backup + execute-time
+ *  re-checks own them). */
+export interface RestoreFingerprintExtras {
+  foreignKeys?: RestoreForeignKey[];
+  uniqueIndexes?: RestoreUniqueIndex[];
+  checkConstraints?: RestoreCheckConstraint[];
+  /** Per-table RLS posture lines (see currentRlsPosture). */
+  rlsPosture?: string[];
+  classification?: {
+    preserve: readonly string[];
+    optional: readonly string[];
+    clear: readonly string[];
+    excluded: readonly string[];
+  };
+}
+
 export function restoreSchemaFingerprint(
   current: Map<string, RestoreColumn[]>,
+  extras: RestoreFingerprintExtras = {},
 ): string {
   const lines: string[] = [];
   for (const table of [...current.keys()].sort()) {
     for (const c of current.get(table) ?? []) {
       lines.push(
         [
+          'col',
           table,
           c.name,
           c.type,
@@ -1588,6 +1666,63 @@ export function restoreSchemaFingerprint(
         ].join('|'),
       );
     }
+  }
+  for (const fk of [...(extras.foreignKeys ?? [])].sort((a, b) =>
+    `${a.table}.${a.constraint}`.localeCompare(`${b.table}.${b.constraint}`),
+  )) {
+    lines.push(
+      [
+        'fk',
+        fk.table,
+        fk.constraint,
+        fk.columns.join(','),
+        fk.refTable,
+        fk.refColumns.join(','),
+        fk.validated ? 'validated' : 'not-valid',
+      ].join('|'),
+    );
+  }
+  for (const idx of [...(extras.uniqueIndexes ?? [])].sort((a, b) =>
+    `${a.table}.${a.index}`.localeCompare(`${b.table}.${b.index}`),
+  )) {
+    lines.push(
+      [
+        'unique',
+        idx.table,
+        idx.index,
+        idx.keyColumns.map((c) => c ?? '<expr>').join(','),
+        idx.expression ?? '',
+        idx.predicate ?? '',
+        idx.nullsNotDistinct ? 'nulls-not-distinct' : '',
+      ].join('|'),
+    );
+  }
+  for (const c of [...(extras.checkConstraints ?? [])].sort((a, b) =>
+    `${a.table}.${a.constraint}`.localeCompare(`${b.table}.${b.constraint}`),
+  )) {
+    lines.push(
+      [
+        'check',
+        c.table,
+        c.constraint,
+        c.definition,
+        c.validated === true
+          ? 'validated'
+          : c.validated === false
+            ? 'not-valid'
+            : 'validated-unknown',
+      ].join('|'),
+    );
+  }
+  for (const line of [...(extras.rlsPosture ?? [])].sort()) {
+    lines.push(`rls|${line}`);
+  }
+  if (extras.classification) {
+    const cls = extras.classification;
+    lines.push(`class|preserve|${[...cls.preserve].sort().join(',')}`);
+    lines.push(`class|optional|${[...cls.optional].sort().join(',')}`);
+    lines.push(`class|clear|${[...cls.clear].sort().join(',')}`);
+    lines.push(`class|excluded|${[...cls.excluded].sort().join(',')}`);
   }
   return createHash('sha256').update(lines.join('\n')).digest('hex');
 }
@@ -1943,10 +2078,16 @@ export class OwnerRestoreService {
    *  of backup rows (see restoreCheckConstraintProblems). */
   private async currentCheckConstraints(): Promise<RestoreCheckConstraint[]> {
     const rows = await this.ds.query<
-      Array<{ table: string; constraint: string; definition: string }>
+      Array<{
+        table: string;
+        constraint: string;
+        definition: string;
+        validated: boolean;
+      }>
     >(
       `SELECT t.relname AS table, c.conname AS constraint,
-              pg_get_constraintdef(c.oid) AS definition
+              pg_get_constraintdef(c.oid) AS definition,
+              c.convalidated AS validated
          FROM pg_constraint c
          JOIN pg_class t ON t.oid = c.conrelid
          JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -1956,6 +2097,7 @@ export class OwnerRestoreService {
       table: r.table,
       constraint: r.constraint,
       definition: r.definition,
+      validated: r.validated === true,
     }));
   }
 
@@ -1998,6 +2140,109 @@ export class OwnerRestoreService {
       refColumns: r.ref_columns ?? [],
       validated: r.validated === true,
     }));
+  }
+
+  /** Adv8-backup P2-2: per-table RLS posture lines for the
+   *  preview fingerprint — enabled/forced flags, every policy
+   *  (name, command, roles, USING/WITH CHECK expressions) and
+   *  every table grant (grantee, privilege, grantable). A
+   *  policy/grant drift between preview and execute is exactly
+   *  the kind of silent picture change the fingerprint exists
+   *  to invalidate. Read-only catalog queries. */
+  private async currentRlsPosture(): Promise<string[]> {
+    const tables = await this.ds.query<
+      Array<{ table: string; rls: boolean; forced: boolean }>
+    >(
+      `SELECT c.relname AS table, c.relrowsecurity AS rls,
+              c.relforcerowsecurity AS forced
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r'`,
+    );
+    const policies = await this.ds.query<
+      Array<{
+        table: string;
+        policy: string;
+        cmd: string;
+        roles: string;
+        qual: string | null;
+        with_check: string | null;
+      }>
+    >(
+      `SELECT t.relname AS table, p.polname AS policy, p.polcmd AS cmd,
+              (SELECT string_agg(
+                        CASE WHEN r.oid = 0 THEN 'PUBLIC'
+                             ELSE r.rolname END, ',' ORDER BY 1)
+                 FROM unnest(p.polroles) AS pr(oid)
+                 LEFT JOIN pg_roles r ON r.oid = pr.oid) AS roles,
+              pg_get_expr(p.polqual, p.polrelid) AS qual,
+              pg_get_expr(p.polwithcheck, p.polrelid) AS with_check
+         FROM pg_policy p
+         JOIN pg_class t ON t.oid = p.polrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public'`,
+    );
+    const grants = await this.ds.query<
+      Array<{
+        table: string;
+        grantee: string;
+        privilege: string;
+        grantable: boolean;
+      }>
+    >(
+      `SELECT c.relname AS table,
+              CASE WHEN a.grantee = 0 THEN 'PUBLIC'
+                   ELSE r.rolname END AS grantee,
+              a.privilege_type AS privilege,
+              a.is_grantable AS grantable
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         CROSS JOIN LATERAL aclexplode(c.relacl) a
+         LEFT JOIN pg_roles r ON r.oid = a.grantee
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+          AND c.relacl IS NOT NULL`,
+    );
+    return [
+      ...tables.map(
+        (t) =>
+          `${t.table}|enabled=${t.rls === true}|forced=${t.forced === true}`,
+      ),
+      ...policies.map(
+        (p) =>
+          `${p.table}|policy=${p.policy}|cmd=${p.cmd}|roles=${p.roles ?? ''}|using=${p.qual ?? ''}|check=${p.with_check ?? ''}`,
+      ),
+      ...grants.map(
+        (g) =>
+          `${g.table}|grant=${g.grantee}:${g.privilege}${g.grantable ? ':grantable' : ''}`,
+      ),
+    ];
+  }
+
+  /** Adv8-backup P2-2: the full fingerprint extras set, loaded
+   *  once per preview/previewState so both bind the identical
+   *  picture (FK/unique/CHECK/RLS/classification). */
+  private async fingerprintExtras(
+    preloaded: {
+      foreignKeys?: RestoreForeignKey[];
+      uniqueIndexes?: RestoreUniqueIndex[];
+      checkConstraints?: RestoreCheckConstraint[];
+    } = {},
+  ): Promise<RestoreFingerprintExtras> {
+    return {
+      foreignKeys: preloaded.foreignKeys ?? (await this.currentForeignKeys()),
+      uniqueIndexes:
+        preloaded.uniqueIndexes ?? (await this.currentUniqueIndexes()),
+      checkConstraints:
+        preloaded.checkConstraints ??
+        (await this.currentCheckConstraints()),
+      rlsPosture: await this.currentRlsPosture(),
+      classification: {
+        preserve: RESTORE_PRESERVE_TABLES,
+        optional: RESTORE_OPTIONAL_TABLES,
+        clear: RESTORE_CLEAR_TABLES,
+        excluded: EXCLUDED_TABLES,
+      },
+    };
   }
 
   /** Read-only reconcile against the ACTUAL storage listing:
@@ -2110,20 +2355,14 @@ export class OwnerRestoreService {
     // and that will be filled by NULL/default on restore.
     const toleratedColumns = restoreToleratedColumns(doc, current);
     // Adv5-backup P2-5: unique-index pre-validation in preview.
-    const uniqueCheck = restoreUniqueConstraintProblems(
-      doc,
-      await this.currentUniqueIndexes(),
-    );
+    const uniqueIndexes = await this.currentUniqueIndexes();
+    const uniqueCheck = restoreUniqueConstraintProblems(doc, uniqueIndexes);
     // Adv6-backup P2-5: CHECK pre-validation in preview too.
-    const checkCheck = restoreCheckConstraintProblems(
-      doc,
-      await this.currentCheckConstraints(),
-    );
+    const checkConstraints = await this.currentCheckConstraints();
+    const checkCheck = restoreCheckConstraintProblems(doc, checkConstraints);
     // Adv7-backup P2-5: FK orphans counted/named in preview.
-    const fkCheck = restoreForeignKeyOrphans(
-      doc,
-      await this.currentForeignKeys(),
-    );
+    const foreignKeys = await this.currentForeignKeys();
+    const fkCheck = restoreForeignKeyOrphans(doc, foreignKeys);
     const lockout = restoreOwnerLockoutProblem(
       doc,
       // Delegate-prepare: locate the owner by email, not by the
@@ -2131,7 +2370,24 @@ export class OwnerRestoreService {
       actor.role === 'preparer' ? null : (actor.id as string),
       platformOwnerEmail(),
     );
-    const schemaFingerprint = restoreSchemaFingerprint(current);
+    // Adv8-backup P2-5: forced password change on the restored
+    // owner row, named in the preview warnings below.
+    const ownerMustChangePassword = restoreOwnerMustChangePassword(
+      doc,
+      actor.role === 'preparer' ? null : (actor.id as string),
+      platformOwnerEmail(),
+    );
+    // Adv8-backup P2-2: fingerprint covers FK/unique/CHECK/RLS/
+    // classification too, from the same loaded sets the checks
+    // above ran on (no second, possibly drifted, read).
+    const schemaFingerprint = restoreSchemaFingerprint(
+      current,
+      await this.fingerprintExtras({
+        foreignKeys,
+        uniqueIndexes,
+        checkConstraints,
+      }),
+    );
     const replace = restoreReplaceTables(doc);
     let currentRows = 0;
     for (const t of replace) {
@@ -2170,8 +2426,12 @@ export class OwnerRestoreService {
       externalMediaStorage,
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
-      // Adv7-backup P2-7: bind this preview to the exact schema.
+      // Adv7-backup P2-7 + adv8 P2-2: bind this preview to the
+      // exact schema/constraints/RLS/classification picture.
       schemaFingerprint,
+      // Adv8-backup P2-5: restored owner row forces a password
+      // change at first sign-in (named, not a lockout).
+      ownerMustChangePassword,
       compatible:
         compat.length === 0 &&
         uniqueCheck.problems.length === 0 &&
@@ -2275,6 +2535,11 @@ export class OwnerRestoreService {
               `فيه ${fkCheck.unvalidated.length} مفتاح خارجي لأب محفوظ المعاينة ما قدرتش تعدّ يتاماه (${fkCheck.unvalidated.join('، ')}) — هيتفحص جوه معاملة التنفيذ قبل التثبيت، ولو فيه يتامى لقيد مُتحقق منه التنفيذ هيرجع بالكامل.`,
             ]
           : []),
+        ...(ownerMustChangePassword
+          ? [
+              'حسابك في النسخة دي عليه تغيير كلمة سر إجباري (mustChangePassword) — هتسجل دخول عادي وبعدين هتتطلب منك كلمة سر جديدة على طول.',
+            ]
+          : []),
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
@@ -2353,6 +2618,11 @@ export class OwnerRestoreService {
               `${fkCheck.unvalidated.length} foreign key(s) to a preserved parent could not be orphan-counted in preview (${fkCheck.unvalidated.join(', ')}) — they are checked inside the execute transaction before commit; validated orphans roll everything back.`,
             ]
           : []),
+        ...(ownerMustChangePassword
+          ? [
+              'Your account in this backup has a forced password change (mustChangePassword) — you will sign in normally, then be required to set a new password immediately.',
+            ]
+          : []),
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
       ],
@@ -2415,11 +2685,13 @@ export class OwnerRestoreService {
       await this.assertOwner(user);
     }
     const row = await this.backups.getRow(id).catch(() => null);
-    // Adv7-backup P2-7: schema drift between preview and
-    // execute must invalidate the preview hash (fill/preserve
-    // set the owner approved), not just backup-row drift.
+    // Adv7-backup P2-7 + adv8 P2-2: schema/constraint/RLS/
+    // classification drift between preview and execute must
+    // invalidate the preview hash (the picture the owner
+    // approved), not just backup-row drift.
     const schemaFingerprint = restoreSchemaFingerprint(
       await this.currentSchema(),
+      await this.fingerprintExtras(),
     );
     return {
       backupId: id,

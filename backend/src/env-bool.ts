@@ -63,6 +63,10 @@ export const BACKUP_BOOL_ENV_VARS = [
   'BACKUP_OFFSITE_REQUIRED',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
   'BACKUP_OFFSITE_RETENTION_ENABLED',
+  // Adv8-backup P1-2: offsite deletion gate (default OFF,
+  // pending Hassan/Ahmed approval) — boot-validated like the
+  // other backup switches so a typo cannot silently flip it.
+  'BACKUP_OFFSITE_DELETE_ENABLED',
   'BACKUP_RETENTION_TIERS_ENABLED',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
 ] as const;

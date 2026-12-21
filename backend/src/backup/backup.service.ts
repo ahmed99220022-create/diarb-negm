@@ -289,6 +289,43 @@ export function offsiteObjectKeysForBackup(
   return [objectKey, `${objectKey}.sha256`, `${objectKey}.manifest.json`];
 }
 
+/** Adv8-backup P1-2 (UNAPPROVED EXCEPTION, safe by default):
+ *  offsite (B2) deletion following a local backup delete has
+ *  NOT been approved by Hassan/Ahmed for production. Decision
+ *  recorded 2026-12-22: it stays OFF unless the owner
+ *  explicitly sets BACKUP_OFFSITE_DELETE_ENABLED=true after
+ *  that approval, and even then ONLY an explicit manual owner
+ *  delete may remove the offsite set — retention and
+ *  quota-emergency pruning NEVER delete offsite objects (they
+ *  are automatic, irreversible, and have no per-delete owner
+ *  decision; quota-prune before a restore safety backup must
+ *  not be able to erase the external copy of an old manual).
+ *  Pure decision so the gate is unit-pinned without B2. */
+export function offsiteDeleteDecision(
+  reason: string,
+  cfg: {
+    offsiteEnabled: boolean;
+    configErrors: number;
+    deleteEnabled: boolean;
+  },
+): { allowed: boolean; status: string } {
+  if (!cfg.offsiteEnabled)
+    return { allowed: false, status: 'offsite-disabled' };
+  if (cfg.configErrors > 0)
+    return { allowed: false, status: 'offsite-config-invalid' };
+  if (reason !== 'manual')
+    return {
+      allowed: false,
+      status: 'offsite-delete-skipped-automatic-pending-approval',
+    };
+  if (!cfg.deleteEnabled)
+    return {
+      allowed: false,
+      status: 'offsite-delete-disabled-pending-approval',
+    };
+  return { allowed: true, status: 'delete-allowed-manual-owner' };
+}
+
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
 // Adv5-backup P2-4: EVERY documented env var name (mirrors
@@ -402,6 +439,7 @@ export const ENV_VAR_NAMES_EXPECTED = [
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
   'BACKUP_OFFSITE_RETENTION_ENABLED',
   'BACKUP_OFFSITE_RETENTION_KEEP',
+  'BACKUP_OFFSITE_DELETE_ENABLED',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
   'BACKUP_ALERT_WEBHOOK_URL',
   'BACKUP_APP_COMMIT',
@@ -1711,48 +1749,83 @@ export class BackupService {
   }
 
   // ---------- احتفاظ ----------
-  /** Adv7-backup P2-9: deleting a backup locally must not
-   *  silently leave a complete encrypted copy in B2. When
-   *  offsite is enabled+configured, delete the object set too
-   *  and audit the outcome either way; when offsite is OFF the
-   *  result says so explicitly ('offsite-disabled' — a copy
-   *  uploaded while it was on may still exist and needs the
-   *  operator/offsite-retention route). Best-effort by design:
-   *  a B2 outage must not make local retention/quota pruning
-   *  impossible, but the failure is audited + returned, never
-   *  silent. No real B2 call happens unless the owner enabled
-   *  and configured offsite. */
+  /** Adv7-backup P2-9 + Adv8-backup P1-2/P2-1: offsite (B2)
+   *  deletion is an UNAPPROVED exception kept safe by default
+   *  (see offsiteDeleteDecision): no B2 object is deleted
+   *  unless the owner explicitly enabled
+   *  BACKUP_OFFSITE_DELETE_ENABLED after Hassan/Ahmed approval
+   *  AND this is an explicit manual owner delete. Retention /
+   *  quota-prune never delete offsite. Every outcome is
+   *  audited + returned, never silent. When a delete IS
+   *  allowed, each key is HEAD-verified present before and
+   *  absent after (S3 DELETE of a missing key succeeds
+   *  silently — a changed prefix must not produce a false
+   *  'deleted'); deletedObjects counts only keys proven
+   *  present-then-absent, a partial failure reports the real
+   *  count with status 'delete-partial', and keys that were
+   *  already absent are named in the audit (possible prefix/
+   *  destination drift — the real copy may live elsewhere). */
   private async deleteOffsiteCopy(
     row: BackupRow,
     reason: string,
   ): Promise<{ status: string; deletedObjects: number }> {
     const cfg = parseBackupAutomationConfig(process.env);
-    if (!cfg.offsite.enabled)
-      return { status: 'offsite-disabled', deletedObjects: 0 };
-    if (cfg.errors.length)
-      return { status: 'offsite-config-invalid', deletedObjects: 0 };
+    const decision = offsiteDeleteDecision(reason, {
+      offsiteEnabled: cfg.offsite.enabled,
+      configErrors: cfg.errors.length,
+      deleteEnabled: cfg.offsite.deleteEnabled,
+    });
+    if (!decision.allowed) {
+      if (decision.status !== 'offsite-disabled') {
+        await this.audit(
+          { id: null, label: 'system' },
+          'backup.offsite_delete_skipped',
+          row.id,
+          { reason, status: decision.status },
+        ).catch(() => undefined);
+      }
+      return { status: decision.status, deletedObjects: 0 };
+    }
+    let deletedObjects = 0;
+    const alreadyAbsent: string[] = [];
     try {
       const uploader = new OffsiteUploader(
         parseOffsiteDestination(process.env),
       );
       const keys = offsiteObjectKeysForBackup(row.fileName, cfg.offsite.prefix);
-      for (const key of keys) await uploader.deleteObject(key);
+      for (const key of keys) {
+        if (!(await uploader.headObjectExists(key))) {
+          alreadyAbsent.push(key);
+          continue;
+        }
+        await uploader.deleteObject(key);
+        if (await uploader.headObjectExists(key)) {
+          throw new Error('offsite-delete-unverified:still-present');
+        }
+        deletedObjects++;
+      }
       await this.audit(
         { id: null, label: 'system' },
         'backup.offsite_deleted',
         row.id,
-        { reason, deletedObjects: keys.length },
+        { reason, deletedObjects, alreadyAbsent },
       );
-      return { status: 'deleted', deletedObjects: keys.length };
+      return {
+        status: alreadyAbsent.length ? 'deleted-partially-absent' : 'deleted',
+        deletedObjects,
+      };
     } catch (e) {
       const code = (e as Error).message.split(':').slice(0, 2).join(':');
       await this.audit(
         { id: null, label: 'system' },
         'backup.offsite_delete_failed',
         row.id,
-        { reason, code },
+        { reason, code, deletedObjects, alreadyAbsent },
       ).catch(() => undefined);
-      return { status: 'delete-failed', deletedObjects: 0 };
+      return {
+        status: deletedObjects > 0 ? 'delete-partial' : 'delete-failed',
+        deletedObjects,
+      };
     }
   }
 
@@ -2367,13 +2440,17 @@ export class BackupService {
         `[backup] offsite uploaded size=${uploaded.sizeBytes} sha256=${uploaded.sha256.slice(0, 12)} verified=true`,
       );
       // Offsite lifecycle (owner-gated, OFF by default): only when
-      // BACKUP_OFFSITE_RETENTION_ENABLED=true does anything delete
-      // offsite objects — newest BACKUP_OFFSITE_RETENTION_KEEP
-      // complete sets stay, older sets + orphaned partial sets go
-      // (newest partial spared: possibly in flight). A retention
-      // failure never un-readies the local backup or the verified
-      // upload above; it audits and alerts instead.
-      if (cfg.offsite.retentionEnabled) {
+      // BACKUP_OFFSITE_RETENTION_ENABLED=true AND (adv8-backup
+      // P1-2) BACKUP_OFFSITE_DELETE_ENABLED=true does anything
+      // delete offsite objects — offsite deletion as a behaviour
+      // is pending Hassan/Ahmed approval, so the retention sweep
+      // must not become a back door around the manual-delete
+      // gate. Newest BACKUP_OFFSITE_RETENTION_KEEP complete sets
+      // stay, older sets + orphaned partial sets go (newest
+      // partial spared: possibly in flight). A retention failure
+      // never un-readies the local backup or the verified upload
+      // above; it audits and alerts instead.
+      if (cfg.offsite.retentionEnabled && cfg.offsite.deleteEnabled) {
         try {
           const keys = await uploader.listKeys(
             `${cfg.offsite.prefix}/database/`,

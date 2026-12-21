@@ -74,6 +74,7 @@ FILES=(
   r4-delivery-fee-matrix-rls.sql
   three-changes-booking-capacity.sql
   archive-estate-listing-fee.sql
+  rls-legacy-early-sweep-20261222.sql
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql

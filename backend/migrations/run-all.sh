@@ -93,6 +93,12 @@ FILES=(
   r4-delivery-fee-matrix-rls.sql
   three-changes-booking-capacity.sql
   archive-estate-listing-fee.sql
+  # Adv8-backup P2-3: early dynamic RLS sweep right after the
+  # archive step — coupons (step 1) + r35 copies (step 3) were
+  # created without in-file RLS in immutable applied files;
+  # this shrinks their exposed window on an interrupted fresh
+  # chain from step 36/sweep-end to here. Idempotent.
+  rls-legacy-early-sweep-20261222.sql
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql
