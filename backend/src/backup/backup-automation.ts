@@ -19,7 +19,7 @@ import {
 } from './backup-math';
 import type { NightlyDecision, NightlyState } from './backup-math';
 import { BACKUP_BOOL_ENV_VARS, envBoolCollect } from '../env-bool';
-import { isPublicHostLiteral } from '../ssrf-guard';
+import { fetchPinnedPublicUrl, isPublicHostLiteral } from '../ssrf-guard';
 import { isProductionLike } from '../prod-env';
 
 export interface BackupAutomationConfig {
@@ -584,8 +584,24 @@ export interface BackupAlertResult {
  *  24h on success, retries at most every 15m on failure. Owner
  *  in-app notify already dedupes in the DB and always runs. */
 const webhookDedupe = new Map<string, { at: number; ok: boolean }>();
+/** Adv4 P2-6: in-flight sends — two concurrent dispatches of
+ *  the same alert used to both POST before either recorded its
+ *  result. The second now dedupes against the in-flight one. */
+const webhookInFlight = new Set<string>();
 export function clearBackupAlertDedupeForTests(): void {
   webhookDedupe.clear();
+  webhookInFlight.clear();
+}
+/** Adv4 P2-6: prune expired dedupe entries on every dispatch —
+ *  the map used to grow with daily/per-backup keys for the
+ *  whole process lifetime. Entries older than the 24h success
+ *  window can never dedupe again. (Per-replica dedupe remains:
+ *  owner in-app notify dedupes in DB; the webhook may repeat
+ *  once per replica per window — documented, bounded.) */
+function pruneWebhookDedupe(nowMs: number): void {
+  for (const [k, v] of webhookDedupe) {
+    if (nowMs - v.at >= 24 * 3600_000) webhookDedupe.delete(k);
+  }
 }
 
 /** Dispatch one alert. Owner in-app notify is the always-on sink
@@ -615,34 +631,60 @@ export async function dispatchBackupAlert(
   }
   const dedupeId = `${event.type}:${event.dedupeKey}`;
   const nowMs = sinks.nowMs ?? Date.now();
+  pruneWebhookDedupe(nowMs);
   const prior = webhookDedupe.get(dedupeId);
   if (prior && nowMs - prior.at < (prior.ok ? 24 * 3600_000 : 15 * 60_000)) {
     return { ownerNotified, webhook: 'deduped' };
   }
-  const fetchFn = sinks.fetchFn ?? fetch;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
+  if (webhookInFlight.has(dedupeId)) {
+    return { ownerNotified, webhook: 'deduped' };
+  }
+  webhookInFlight.add(dedupeId);
+  const payload = JSON.stringify({
+    type: event.type,
+    dedupeKey: event.dedupeKey,
+    backupId: event.backupId ?? null,
+    reasonCode: event.reasonCode ?? null,
+    at: new Date().toISOString(),
+  });
   try {
-    const res = await fetchFn(sinks.webhookUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        type: event.type,
-        dedupeKey: event.dedupeKey,
-        backupId: event.backupId ?? null,
-        reasonCode: event.reasonCode ?? null,
-        at: new Date().toISOString(),
-      }),
-      signal: ctrl.signal,
-      redirect: 'error',
-    });
-    webhookDedupe.set(dedupeId, { at: nowMs, ok: res.ok });
-    return { ownerNotified, webhook: res.ok ? 'sent' : 'failed' };
+    let ok: boolean;
+    if (sinks.fetchFn) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
+      try {
+        const res = await sinks.fetchFn(sinks.webhookUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: payload,
+          signal: ctrl.signal,
+          redirect: 'error',
+        });
+        ok = res.ok;
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      // Adv4 P2-7: real webhook POST is DNS-pinned — a public
+      // name resolving to an internal address no longer
+      // receives the alert (literal check alone was not enough).
+      const r = await fetchPinnedPublicUrl(sinks.webhookUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+        timeoutMs: sinks.timeoutMs ?? 5000,
+        maxBytes: 64 * 1024,
+        allowNonDefaultPort: true,
+      });
+      ok = r.ok;
+    }
+    webhookDedupe.set(dedupeId, { at: nowMs, ok });
+    return { ownerNotified, webhook: ok ? 'sent' : 'failed' };
   } catch {
     webhookDedupe.set(dedupeId, { at: nowMs, ok: false });
     return { ownerNotified, webhook: 'failed' };
   } finally {
-    clearTimeout(timer);
+    webhookInFlight.delete(dedupeId);
   }
 }
 

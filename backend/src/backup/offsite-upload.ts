@@ -18,7 +18,7 @@ import { createHash, createHmac } from 'crypto';
 import type { OffsiteExportPlan } from './backup-automation';
 import { parseEnvBool } from '../env-bool';
 import { isLocalDevEnv, isProductionLike } from '../prod-env';
-import { isPublicHostLiteral, resolvePublicHost } from '../ssrf-guard';
+import { fetchPinnedPublicUrl, isPublicHostLiteral } from '../ssrf-guard';
 
 export interface OffsiteDestination {
   endpoint: string;
@@ -190,6 +190,13 @@ export function signS3Request(opts: {
   };
 }
 
+interface RawResponse {
+  status: number;
+  ok: boolean;
+  header(name: string): string | null;
+  text: string;
+}
+
 export class OffsiteUploader {
   constructor(
     private readonly dest: OffsiteDestination,
@@ -210,18 +217,72 @@ export class OffsiteUploader {
     );
   }
 
-  private dnsChecked = false;
-  private async assertPublicDestination(): Promise<void> {
-    // Real network + production: the endpoint hostname must also
-    // RESOLVE public (DNS-rebinding/internal answer refused).
-    // Injected fetch (tests) skips DNS.
-    if (this.dnsChecked || this.fetchFn !== fetch) return;
-    this.dnsChecked = true;
-    if (!isProductionLike()) return;
-    const host = new URL(this.dest.endpoint).hostname;
-    await resolvePublicHost(host).catch(() => {
-      throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
+  /** Adv4 P2-7: real-network requests go through
+   *  fetchPinnedPublicUrl — resolve ONCE, require every answer
+   *  public, connect to the pinned IP (Host/SNI keep the real
+   *  hostname, which also covers the virtual-host bucket host).
+   *  The old resolve-then-fetch had a TOCTOU/rebinding window,
+   *  and its dnsChecked flag was set BEFORE the check succeeded,
+   *  so one failed check disabled all later checks on the same
+   *  uploader. Injected fetch (tests) keeps the fetch path.
+   *  Operator-configured endpoint: non-default port allowed,
+   *  loopback only in explicit local dev (parse already gates). */
+  private async rawRequest(
+    method: string,
+    url: URL,
+    body: Buffer | null,
+    headers: Record<string, string>,
+    bodyHash: string,
+  ): Promise<RawResponse> {
+    const signed = signS3Request({
+      method,
+      url,
+      headers,
+      bodyHash,
+      region: this.dest.region,
+      accessKeyId: this.dest.accessKeyId,
+      secretAccessKey: this.dest.secretAccessKey,
+      date: this.now(),
     });
+    delete signed.host; // transport sets Host itself
+    if (this.fetchFn !== fetch) {
+      const res = await this.fetchFn(url.toString(), {
+        method,
+        headers: signed,
+        body: body ? new Uint8Array(body) : undefined,
+        signal: AbortSignal.timeout(120_000),
+        redirect: 'error',
+      });
+      return {
+        status: res.status,
+        ok: res.ok,
+        header: (n) => res.headers.get(n),
+        text: await res.text().catch(() => ''),
+      };
+    }
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const loopback =
+      host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    const r = await fetchPinnedPublicUrl(url.toString(), {
+      method,
+      body: body ?? undefined,
+      headers: signed,
+      timeoutMs: 120_000,
+      // List XML pages are the largest response; PUT/HEAD
+      // answers are tiny. Cap still bounds a hostile endpoint.
+      maxBytes: 16 * 1024 * 1024,
+      allowLoopback: loopback && isLocalDevEnv(),
+      allowNonDefaultPort: true,
+    });
+    return {
+      status: r.status,
+      ok: r.ok,
+      header: (n) => {
+        const v = r.headers[n.toLowerCase()];
+        return Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
+      },
+      text: r.body.toString('utf8'),
+    };
   }
 
   private async request(
@@ -229,40 +290,109 @@ export class OffsiteUploader {
     key: string,
     body: Buffer | null,
     headers: Record<string, string> = {},
-  ): Promise<Response> {
-    await this.assertPublicDestination();
+  ): Promise<RawResponse> {
     const url = this.urlFor(key);
-    const signed = signS3Request({
-      method,
-      url,
-      headers,
-      bodyHash: sha256Hex(body ?? Buffer.alloc(0)),
-      region: this.dest.region,
-      accessKeyId: this.dest.accessKeyId,
-      secretAccessKey: this.dest.secretAccessKey,
-      date: this.now(),
-    });
-    delete signed.host; // fetch sets Host itself
-    let res: Response;
+    let res: RawResponse;
     try {
-      res = await this.fetchFn(url.toString(), {
+      res = await this.rawRequest(
         method,
-        headers: signed,
-        body: body ? new Uint8Array(body) : undefined,
-        signal: AbortSignal.timeout(120_000),
-        redirect: 'error',
-      });
+        url,
+        body,
+        headers,
+        sha256Hex(body ?? Buffer.alloc(0)),
+      );
     } catch {
       throw new Error(`offsite-upload-failed:${method.toLowerCase()}-network`);
     }
     if (!res.ok) {
-      // Drain best-effort; status only, never the body (may echo keys).
-      await res.text().catch(() => undefined);
+      // Status only, never the body (may echo keys).
       throw new Error(
         `offsite-upload-failed:${method.toLowerCase()}-http-${res.status}`,
       );
     }
     return res;
+  }
+
+  /** Streaming PUT of the backup object (adv4 P2-10): pinned
+   *  transport writes source chunks as they arrive; bytes are
+   *  re-counted/re-hashed in flight and a mismatch throws (the
+   *  caller deletes the partial object). Injected fetch
+   *  collects — test doubles only. */
+  private async requestStreamPut(
+    key: string,
+    source: () => AsyncIterable<Buffer>,
+    sizeBytes: number,
+    sha256: string,
+    headers: Record<string, string>,
+  ): Promise<void> {
+    const url = this.urlFor(key);
+    let seen = 0;
+    const hash = createHash('sha256');
+    const tracked = async function* (): AsyncGenerator<Buffer> {
+      for await (const buf of source()) {
+        seen += buf.length;
+        hash.update(buf);
+        yield buf;
+      }
+    };
+    let res: RawResponse;
+    try {
+      if (this.fetchFn !== fetch) {
+        const parts: Buffer[] = [];
+        for await (const buf of tracked()) parts.push(buf);
+        res = await this.rawRequest(
+          'PUT',
+          url,
+          Buffer.concat(parts),
+          headers,
+          sha256,
+        );
+      } else {
+        const signed = signS3Request({
+          method: 'PUT',
+          url,
+          headers,
+          bodyHash: sha256,
+          region: this.dest.region,
+          accessKeyId: this.dest.accessKeyId,
+          secretAccessKey: this.dest.secretAccessKey,
+          date: this.now(),
+        });
+        delete signed.host;
+        const host = url.hostname.replace(/^\[|\]$/g, '');
+        const loopback =
+          host === '127.0.0.1' || host === 'localhost' || host === '::1';
+        const r = await fetchPinnedPublicUrl(url.toString(), {
+          method: 'PUT',
+          bodyStream: tracked(),
+          contentLength: sizeBytes,
+          headers: signed,
+          // Inactivity timeout: a large upload may run longer
+          // in total, a stalled socket may not.
+          timeoutMs: 120_000,
+          maxBytes: 1024 * 1024,
+          allowLoopback: loopback && isLocalDevEnv(),
+          allowNonDefaultPort: true,
+        });
+        res = {
+          status: r.status,
+          ok: r.ok,
+          header: (n) => {
+            const v = r.headers[n.toLowerCase()];
+            return Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
+          },
+          text: r.body.toString('utf8'),
+        };
+      }
+    } catch {
+      throw new Error('offsite-upload-failed:put-network');
+    }
+    if (!res.ok) {
+      throw new Error(`offsite-upload-failed:put-http-${res.status}`);
+    }
+    if (seen !== sizeBytes || hash.digest('hex') !== sha256) {
+      throw new Error('offsite-upload-invalid:assembled-mismatch');
+    }
   }
 
   /** DELETE one object (retention + partial-upload rollback). */
@@ -272,7 +402,6 @@ export class OffsiteUploader {
 
   /** List keys under a prefix (S3 ListObjectsV2, paginated). */
   async listKeys(prefix: string, maxPages = 100): Promise<string[]> {
-    await this.assertPublicDestination();
     const keys: string[] = [];
     let token: string | null = null;
     for (let page = 0; page < maxPages; page++) {
@@ -284,32 +413,22 @@ export class OffsiteUploader {
       url.searchParams.set('list-type', '2');
       url.searchParams.set('prefix', prefix);
       if (token) url.searchParams.set('continuation-token', token);
-      const signed = signS3Request({
-        method: 'GET',
-        url,
-        bodyHash: sha256Hex(Buffer.alloc(0)),
-        region: this.dest.region,
-        accessKeyId: this.dest.accessKeyId,
-        secretAccessKey: this.dest.secretAccessKey,
-        date: this.now(),
-      });
-      delete signed.host;
-      let res: Response;
+      let res: RawResponse;
       try {
-        res = await this.fetchFn(url.toString(), {
-          method: 'GET',
-          headers: signed,
-          signal: AbortSignal.timeout(120_000),
-          redirect: 'error',
-        });
+        res = await this.rawRequest(
+          'GET',
+          url,
+          null,
+          {},
+          sha256Hex(Buffer.alloc(0)),
+        );
       } catch {
         throw new Error('offsite-upload-failed:list-network');
       }
       if (!res.ok) {
-        await res.text().catch(() => undefined);
         throw new Error(`offsite-upload-failed:list-http-${res.status}`);
       }
-      const xml = await res.text();
+      const xml = res.text;
       for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g))
         keys.push(
           m[1]
@@ -321,8 +440,16 @@ export class OffsiteUploader {
         );
       const next =
         /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
-      if (!next) break;
-      token = next[1];
+      if (!next) {
+        token = null;
+        break;
+      }
+      token = next[1]
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&');
     }
     // Adv3 P2-10: a truncated listing must never drive retention
     // (it would plan deletions on a partial picture). Explicit
@@ -331,23 +458,32 @@ export class OffsiteUploader {
     return keys;
   }
 
-  /** PUT the encrypted backup + sidecar + manifest, then HEAD-verify
-   *  size and sha256 metadata. Any failure rolls back every object
-   *  already PUT (best-effort DELETE, reverse order) so a partial
-   *  upload leaves no orphans; the original code-only error is
-   *  rethrown and success is never claimed. */
-  async uploadBackup(
+  /** PUT the encrypted backup + sidecar + manifest, then
+   *  HEAD-verify size and sha256 metadata. Any failure rolls
+   *  back every object already PUT (best-effort DELETE, reverse
+   *  order) so a partial upload leaves no orphans; the original
+   *  code-only error is rethrown and success is never claimed.
+   *  Adv4 P2-10: the backup body STREAMS from source() — the
+   *  caller verifies size/sha256 first, SigV4 signs the known
+   *  hash, the pinned transport writes chunks as they arrive,
+   *  and memory stays O(chunk) at any backup size. Bytes are
+   *  re-counted/re-hashed while streaming; a source that
+   *  changed since verification fails and rolls back. The
+   *  injected-fetch test path collects the stream (test
+   *  doubles are small). */
+  async uploadBackupStream(
     plan: Extract<OffsiteExportPlan, { action: 'export' }>,
-    body: Buffer,
+    source: () => AsyncIterable<Buffer>,
+    sizeBytes: number,
+    sha256: string,
     manifest: Record<string, unknown>,
   ): Promise<OffsiteUploadResult> {
-    if (!Buffer.isBuffer(body) || body.length === 0) {
+    if (!sizeBytes || sizeBytes <= 0) {
       throw new Error('offsite-upload-invalid:empty-body');
     }
-    const sha256 = sha256Hex(body);
     const putKeys: string[] = [];
     try {
-      await this.request('PUT', plan.objectKey, body, {
+      await this.requestStreamPut(plan.objectKey, source, sizeBytes, sha256, {
         'content-type': 'application/octet-stream',
         'x-amz-meta-sha256': sha256,
       });
@@ -366,15 +502,12 @@ export class OffsiteUploader {
       });
       putKeys.push(plan.manifestKey);
       const head = await this.request('HEAD', plan.objectKey, null);
-      const headSize = Number(head.headers.get('content-length') ?? NaN);
-      const headSha = head.headers.get('x-amz-meta-sha256');
-      if (headSize !== body.length || headSha !== sha256) {
+      const headSize = Number(head.header('content-length') ?? NaN);
+      const headSha = head.header('x-amz-meta-sha256');
+      if (headSize !== sizeBytes || headSha !== sha256) {
         throw new Error('offsite-upload-failed:verify-mismatch');
       }
     } catch (e) {
-      // Partial-upload orphan cleanup: delete what landed, newest
-      // first. Cleanup failure never masks the original error; any
-      // leftover is a partial set the retention planner names.
       for (const key of [...putKeys].reverse()) {
         await this.deleteObject(key).catch(() => undefined);
       }
@@ -382,11 +515,27 @@ export class OffsiteUploader {
     }
     return {
       objectKey: plan.objectKey,
-      sizeBytes: body.length,
+      sizeBytes,
       sha256,
       sidecarKey: plan.sha256SidecarKey,
       manifestKey: plan.manifestKey,
       verified: true,
     };
+  }
+
+  async uploadBackup(
+    plan: Extract<OffsiteExportPlan, { action: 'export' }>,
+    body: Buffer,
+    manifest: Record<string, unknown>,
+  ): Promise<OffsiteUploadResult> {
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      throw new Error('offsite-upload-invalid:empty-body');
+    }
+    const sha256 = sha256Hex(body);
+    async function* once(): AsyncGenerator<Buffer> {
+      await Promise.resolve();
+      yield body;
+    }
+    return this.uploadBackupStream(plan, once, body.length, sha256, manifest);
   }
 }

@@ -120,7 +120,10 @@ describe('gap-ops H — scheduler task timeout', () => {
     expect(parse('45000')).toBe(45000);
   });
 
-  it('a hung interval task times out, alerts the owner, releases the lock, and the next tick runs', async () => {
+  it('a hung concurrent-safe interval task times out, alerts the owner, releases the lock, and the next tick runs', async () => {
+    // Adv3/adv4 P2-8: EXCLUSIVE interval tasks deliberately hold
+    // lock+guard until the zombie settles (never double-run);
+    // this release-on-timeout path is the concurrent-safe one.
     const ds = fakeDs();
     const svc = new SubscriptionSchedulerService(
       fakePeople() as unknown as PeopleArg,
@@ -134,7 +137,7 @@ describe('gap-ops H — scheduler task timeout', () => {
         if (calls === 1) await hang();
       },
       50,
-      { timeoutMs: 80 },
+      { timeoutMs: 80, exclusive: false },
     );
     svc.start();
     // Pre-fix: intervalRunning never clears, calls stays 1 forever.

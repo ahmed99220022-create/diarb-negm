@@ -330,7 +330,14 @@ describe('adv3 P1-2/P2-8 restore tool helpers', () => {
     expect(restoreTool.missingPolicyRoles(doc, ['authenticated'])).toEqual([
       'anon',
     ]);
-    expect(restoreTool.isDenyOnlyPolicy({ qual: '(false)' })).toBe(true);
+    expect(
+      restoreTool.isDenyOnlyPolicy({
+        qual: '(false)',
+        permissive: 'PERMISSIVE',
+      }),
+    ).toBe(true);
+    // adv4 P2-5: legacy unknown kind is not safe to skip.
+    expect(restoreTool.isDenyOnlyPolicy({ qual: '(false)' })).toBe(false);
     expect(restoreTool.isDenyOnlyPolicy({ qual: 'true' })).toBe(false);
     expect(restoreTool.isDenyOnlyPolicy({})).toBe(false);
   });

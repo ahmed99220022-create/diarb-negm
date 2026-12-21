@@ -377,16 +377,34 @@ export function throwIfBackupCancelled(cancel?: BackupCancel | null): void {
 export async function runBackupBuild<T>(
   build: (cancel: BackupCancel) => Promise<T>,
   maxMs: number,
+  shouldAbort?: () => boolean,
 ): Promise<T> {
   const cancel: BackupCancel = { aborted: false, reason: '' };
   const buildPromise = build(cancel);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       cancel.aborted = true;
       cancel.reason = 'backup-timeout';
       reject(new Error('backup-timeout'));
     }, maxMs);
+    // Adv4 P1-3: external abort (owner restore-cancel) interrupts
+    // the safety build within ~1s instead of only being noticed
+    // after it finishes. The build checks the flag between
+    // tables/batches/chunks, so settle stays bounded.
+    if (shouldAbort) {
+      poll = setInterval(() => {
+        if (shouldAbort()) {
+          cancel.aborted = true;
+          if (!cancel.reason) cancel.reason = 'restore-cancelled-by-owner';
+          const e = new Error('restore-cancelled-by-owner');
+          (e as { code?: string }).code = 'restore-cancelled-by-owner';
+          reject(e);
+        }
+      }, 1000);
+      poll.unref?.();
+    }
   });
   try {
     return await Promise.race([buildPromise, timeout]);
@@ -399,6 +417,7 @@ export async function runBackupBuild<T>(
     throw e;
   } finally {
     if (timer) clearTimeout(timer);
+    if (poll) clearInterval(poll);
   }
 }
 
