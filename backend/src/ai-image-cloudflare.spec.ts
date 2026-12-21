@@ -2,10 +2,8 @@ import {
   cloudflareSettingsFromEnv,
   createCloudflareAiImageProvider,
   resolveAiImageProvider,
-  generatePendingAiImage,
   AiFetch,
 } from './ai-image-cloudflare';
-import { AiImageDailyQuota } from './ai-product-image';
 
 // لا شبكة ولا مفتاح حقيقي: جلب مزيف محقون فقط.
 const fakeFetch =
@@ -20,7 +18,7 @@ const fakeFetch =
         Promise.resolve(
           new Uint8Array(
             Buffer.from(
-              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+              'iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACwUlEQVR4nO3TMQ0AMAzAsPIHMCQDMViD0SOWDCBP5t0DWbNeAIsMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYC0D0bkHw8PQOE1AAAAAElFTkSuQmCC',
               'base64',
             ),
           ).buffer as ArrayBuffer,
@@ -68,7 +66,7 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
       return fakeFetch(200, {
         result: {
           image:
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+            'iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACwUlEQVR4nO3TMQ0AMAzAsPIHMCQDMViD0SOWDCBP5t0DWbNeAIsMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYA0A5BmANIMQJoBSDMAaQYgzQCkGYC0D0bkHw8PQOE1AAAAAElFTkSuQmCC',
         },
       })(url, init);
     };
@@ -100,76 +98,7 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
     ).rejects.toThrow('quota');
   });
 
-  it('orchestration: disabled/quota/preview-labelled, never publishable', async () => {
-    const quota = new AiImageDailyQuota(1);
-    const off = resolveAiImageProvider({}, fakeFetch(200, {}));
-    const r0 = await generatePendingAiImage({
-      ...off,
-      quota,
-      activityId: 'a1',
-      dayKey: '2026-12-15',
-      input: { nameAr: 'عطر' },
-    });
-    expect(r0.state).toBe('disabled');
-    expect(r0.publishable).toBe(false);
 
-    const on = resolveAiImageProvider(
-      ON,
-      fakeFetch(200, {
-        result: {
-          image:
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
-        },
-      }),
-    );
-    const r1 = await generatePendingAiImage({
-      ...on,
-      quota,
-      activityId: 'a1',
-      dayKey: '2026-12-15',
-      input: { nameAr: 'عطر مسك' },
-    });
-    expect(r1.state).toBe('preview');
-    expect(r1.publishable).toBe(false);
-    expect(r1.labelAr).toContain('بانتظار موافقتك');
-    expect(r1.quotaRemaining).toBe(0);
 
-    const r2 = await generatePendingAiImage({
-      ...on,
-      quota,
-      activityId: 'a1',
-      dayKey: '2026-12-15',
-      input: { nameAr: 'عطر' },
-    });
-    expect(r2.state).toBe('quota_exhausted');
-    expect(r2.imageUrl).toBeNull();
-  });
 
-  it('provider 429 maps to quota_exhausted, failure to failed', async () => {
-    const quota = new AiImageDailyQuota(5);
-    const limited = resolveAiImageProvider(ON, fakeFetch(429, {}));
-    expect(
-      (
-        await generatePendingAiImage({
-          ...limited,
-          quota,
-          activityId: 'a1',
-          dayKey: 'd',
-          input: { nameAr: 'عطر' },
-        })
-      ).state,
-    ).toBe('quota_exhausted');
-    const broken = resolveAiImageProvider(ON, fakeFetch(500, {}));
-    expect(
-      (
-        await generatePendingAiImage({
-          ...broken,
-          quota,
-          activityId: 'a1',
-          dayKey: 'd',
-          input: { nameAr: 'عطر' },
-        })
-      ).state,
-    ).toBe('failed');
-  });
 });

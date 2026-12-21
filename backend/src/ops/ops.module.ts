@@ -2942,6 +2942,7 @@ export class OpsService {
           name: nameById.get(r.userId) ?? null,
           permissions: [...(r.permissions ?? [])],
           permissionWindows: r.permissionWindows ?? [],
+          resourceScopes: r.resourceScopes ?? {},
         })),
         grantable: TEAM_GRANTABLE_PERMISSIONS,
         sensitive: SENSITIVE_TEAM_PERMISSIONS,
@@ -2986,6 +2987,23 @@ export class OpsService {
     }
   }
 
+  /** Coverage EX-P2-7: preview fingerprint binds file bytes +
+   *  vendor + the exact planned rows; apply must echo it, so what
+   *  was previewed is what executes (no direct apply). */
+  private permissionsImportFingerprint(
+    vendorId: string,
+    file: { buffer: Buffer } | undefined,
+    plan: { rows: unknown[] },
+  ): string {
+    return crypto
+      .createHash('sha256')
+      .update(file?.buffer ?? Buffer.alloc(0))
+      .update('|')
+      .update(vendorId)
+      .update('|')
+      .update(JSON.stringify(plan.rows))
+      .digest('hex');
+  }
   async previewPermissionsImport(
     vendorId: string,
     user: AuthedUser,
@@ -2993,7 +3011,11 @@ export class OpsService {
   ) {
     const { plan } = await this.permissionsImportPlan(vendorId, user, file);
     // معاينة غير منفذة: صفر كتابة — الفرق بس.
-    return { executed: false, ...plan };
+    return {
+      executed: false,
+      fingerprint: this.permissionsImportFingerprint(vendorId, file, plan),
+      ...plan,
+    };
   }
 
   async permissionsImportTemplate(vendorId: string, user: AuthedUser) {
@@ -3006,7 +3028,13 @@ export class OpsService {
     vendorId: string,
     user: AuthedUser,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    fingerprint?: string,
   ) {
+    if (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+      throw new BadRequestException(
+        'اعمل معاينة لملف الصلاحيات الأول وراجع كل تغيير، وبعدين طبّق من شاشة المعاينة.',
+      );
+    }
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: bulk permission grant
@@ -3026,6 +3054,13 @@ export class OpsService {
         file,
         members,
       );
+      if (
+        this.permissionsImportFingerprint(vendorId, file, plan) !== fingerprint
+      ) {
+        throw new BadRequestException(
+          'الملف أو حالة الفريق اتغيّرت بعد المعاينة — اعمل معاينة جديدة وراجع التغييرات قبل التطبيق.',
+        );
+      }
       const byId = new Map(members.map((m) => [m.id, m]));
       const touched = new Set<string>();
       for (const r of plan.rows) {
@@ -9300,8 +9335,8 @@ export class VendorTeamController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 2,
-        parts: 3,
+        fields: 3,
+        parts: 4,
         fieldSize: 1024,
       },
     }),
@@ -9320,8 +9355,8 @@ export class VendorTeamController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 2,
-        parts: 3,
+        fields: 3,
+        parts: 4,
         fieldSize: 1024,
       },
     }),
@@ -9332,8 +9367,14 @@ export class VendorTeamController {
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    @Body() body?: { fingerprint?: unknown },
   ) {
-    return this.svc.applyPermissionsImport(id, u, file);
+    return this.svc.applyPermissionsImport(
+      id,
+      u,
+      file,
+      typeof body?.fingerprint === 'string' ? body.fingerprint : undefined,
+    );
   }
   @Post() add(
     @Param('vendorId') id: string,

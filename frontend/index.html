@@ -4392,7 +4392,26 @@ function dnPick(ar, en){
   return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
 }
 function dnPickContent(ar, en){
-  return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
+  /* Coverage TR-P1-2: a missing/wrong-language twin shows the
+     original WITH its language label on every path, not only
+     dnContentSpan. Equal twins in one language are that case. */
+  function langOf(t){ var a=(String(t||'').match(/[\u0600-\u06FF]/g)||[]).length;
+    var e=(String(t||'').match(/[A-Za-z]/g)||[]).length;
+    if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+  ar = ar || ''; en = en || '';
+  if(ar && ar === en && /^[A-Z][A-Za-z0-9+.-]*$/.test(ar.trim())) return ar;
+  if(dnLang()==='en'){
+    if(en && langOf(en)==='en') return en;
+    if(ar && langOf(ar)==='en') return ar;
+    if(ar) return ar + ' (Original in Arabic)';
+    if(en) return en + ' (Original in Arabic)';
+    return '';
+  }
+  if(ar && langOf(ar)==='ar') return ar;
+  if(en && langOf(en)==='ar') return en;
+  if(en) return en + ' (الأصل بالإنجليزية)';
+  if(ar) return ar + ' (الأصل بالإنجليزية)';
+  return '';
 }
 /* سياسة الباشمهندس أحمد 2026-12-17: الترجمة غايبة/قديمة =>
    الأصل يتعرض مع توضيح لغته بوضوح، شبكة أمان أخيرة بس لأن
@@ -4409,7 +4428,7 @@ function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
     var e=(String(t).match(/[A-Za-z]/g)||[]).length;
     if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
   var arLang = langOf(ar), enLang = langOf(en);
-  if(ar && ar === en){ shownAr = ar; shownEn = en;
+  if(ar && ar === en && (langOf(ar)==='none' || /^[A-Z][A-Za-z0-9+.-]*$/.test(ar.trim()))){ shownAr = ar; shownEn = en;
     return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(ar)+'</span>'; }
   var shownAr, shownEn, missingEn = false, missingAr = false;
   if(arLang === 'ar' && enLang === 'en'){ shownAr = ar; shownEn = en; }
@@ -11928,44 +11947,60 @@ function sellRouteHTML(){
    ولا نشر إلا بزر موافقة صريح (الخادم يرفعها وينشرها على المنتج
    عند التعديل، أو ترجع رابطًا يُحفظ مع المنتج عند الإضافة). */
 var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0};
+function aiImgT(ar, en){ return (typeof dnLang==='function' && dnLang()==='en') ? en : ar; }
 function aiImgPanelHTML(){
   return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
-    + '<label>صورة بالذكاء الاصطناعي (اختياري)</label>'
-    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">بنراجع حالة توليد الصور…</span></div></div>';
+    + '<label>' + aiImgT('صورة بالذكاء الاصطناعي (اختياري)', 'AI image (optional)') + '</label>'
+    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">' + aiImgT('بنراجع حالة توليد الصور…', 'Checking AI image status…') + '</span></div></div>';
 }
 function aiImgRender(){
   var el = document.getElementById('pf-ai-body'); if(!el) return;
   var st = AI_IMG.state;
-  var msg = {
+  var msgAr = {
     loading:'بنراجع حالة توليد الصور…',
     disabled:'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
     idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر. اسم المنتج ووصفه هيتبعتوا لمزوّد توليد الصور الخارجي عشان يعمل الصورة.',
-    generating:'بنولّد الصورة… استنى شوية.',
+    generating:'بنولّد الصورة… استنى شوية، وتقدر تلغي في أي وقت.',
     preview:'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.',
     approved:'تم اعتماد الصورة بوسم «صورة مولّدة بالذكاء الاصطناعي». لو المنتج لسه جديد، هتظهر بعد ما تحفظه.',
     rejected:'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
+    cancelled:'لغيت التوليد. ممكن تبدأ من جديد وقت ما تحب.',
     failed:'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
     quota_exhausted:'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.'
-  }[st] || '';
-  var h = '<span class="pill pill-new">ذكاء اصطناعي</span> <span class="small">' + esc(msg) + '</span>';
+  };
+  var msgEn = {
+    loading:'Checking AI image status…',
+    disabled:'AI product images are not enabled right now — upload a photo or leave it and we will add a suitable default image.',
+    idle:'We can generate a product image with AI, and you approve it before it is published. The product name and description are sent to the external image provider.',
+    generating:'Generating the image… please wait, you can cancel any time.',
+    preview:'AI-generated image — pending your approval before publishing. It will not be published without your approval.',
+    approved:'The image is approved with the AI-generated label. If the product is new, it appears after you save it.',
+    rejected:'You rejected the image and it will not be published. Generate another or upload your own.',
+    cancelled:'You cancelled generation. You can start again any time.',
+    failed:'Generation did not finish. Try again, upload a photo, or leave it and we will add a suitable default image.',
+    quota_exhausted:"Today's free generation quota is used up. Upload a photo or leave it and we will add a suitable default image, and try tomorrow."
+  };
+  var msg = ((typeof dnLang==='function' && dnLang()==='en') ? msgEn : msgAr)[st] || '';
+  var h = '<span class="pill pill-new">' + aiImgT('ذكاء اصطناعي', 'AI') + '</span> <span class="small">' + esc(msg) + '</span>';
   if((st === 'preview' || st === 'approved') && AI_IMG.imageUrl){
     h += '<div style="margin-top:8px"><img src="' + safeHref(AI_IMG.imageUrl, {img:true}) + '" alt="معاينة الصورة المولّدة بالذكاء الاصطناعي" style="max-width:220px;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px" onerror="window.__imgFallback(this)" /></div>';
   }
   h += '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px">';
   if(st === 'preview'){
-    h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgApprove()">موافق، استخدمها</button>'
-      + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">ولّد غيرها</button>'
-      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">رفض</button>';
+    h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgApprove()">' + aiImgT('موافق، استخدمها', 'Approve and use it') + '</button>'
+      + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">' + aiImgT('ولّد غيرها', 'Generate another') + '</button>'
+      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">' + aiImgT('رفض', 'Reject') + '</button>';
   } else if(st === 'generating'){
-    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>بنولّد…</button>';
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>' + aiImgT('بنولّد…', 'Generating…') + '</button>'
+      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgCancel()">' + aiImgT('إلغاء التوليد', 'Cancel generation') + '</button>';
   } else if(st === 'disabled'){
-    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>ولّد صورة بالذكاء الاصطناعي</button>';
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>' + aiImgT('ولّد صورة بالذكاء الاصطناعي', 'Generate an AI image') + '</button>';
   } else if(st !== 'loading' && st !== 'approved'){
     h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgGenerate()">'
-      + (st === 'idle' ? 'ولّد صورة بالذكاء الاصطناعي' : 'حاول تاني') + '</button>';
+      + (st === 'idle' ? aiImgT('ولّد صورة بالذكاء الاصطناعي', 'Generate an AI image') : aiImgT('حاول تاني', 'Try again')) + '</button>';
   }
   if(AI_IMG.quotaRemaining != null && st !== 'disabled' && st !== 'loading'){
-    h += '<span class="small muted">باقي توليدات النهاردة: ' + esc(String(AI_IMG.quotaRemaining)) + '</span>';
+    h += '<span class="small muted">' + aiImgT('باقي توليدات النهاردة: ', 'Generations left today: ') + esc(String(AI_IMG.quotaRemaining)) + '</span>';
   }
   h += '</div>';
   el.innerHTML = h;
@@ -12017,19 +12052,28 @@ function aiImgGenerate(){
   var name = nameEl ? nameEl.value.trim() : '';
   if(!name){ toast('اكتب اسم المنتج الأول عشان نولّد له صورة.', true); return; }
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx;
-  AI_IMG.state = 'generating'; aiImgRender();
+  AI_IMG.state = 'generating'; AI_IMG.cancelled = false; aiImgRender();
+  var poll = setInterval(function(){
+    if(AI_IMG.state !== 'generating' || !aiImgCtxOk(biz, prod, ctx)){ clearInterval(poll); return; }
+    apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
+      var g = ((r && r.generating) || [])[0];
+      if(g) AI_IMG.variantId = g.variantId;
+    }).catch(function(){});
+  }, 3000);
   dnCreatePost('/vendors/' + biz + '/products/ai-image/generate', {
     nameAr: name, description: descEl ? descEl.value.trim() : '',
     productId: prod || undefined
   }).then(function(r){
-    if(!aiImgCtxOk(biz, prod, ctx)) return;
+    clearInterval(poll);
+    if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.cancelled) return;
     AI_IMG.state = (r && r.state) || 'failed';
     AI_IMG.variantId = (r && r.variantId) || null;
     AI_IMG.imageUrl = (r && r.imageUrl) || null;
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
   }).catch(function(err){
-    if(!aiImgCtxOk(biz, prod, ctx)) return;
+    clearInterval(poll);
+    if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.cancelled) return;
     AI_IMG.state = 'failed'; aiImgRender();
     toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
   });
@@ -12038,9 +12082,9 @@ function aiImgApprove(){
   if(!AI_IMG.variantId) return;
   var nameEl = document.getElementById('pf-name');
   var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : 'المنتج ده';
-  if(!window.confirm('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟')) return;
+  if(!window.confirm(aiImgT('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. بتأكد إنها شبه منتجك فعلًا ومفيهاش أشخاص أو شعارات أو نصوص؟', 'Publish this AI image on "' + pname + '" with its label? Confirm it matches your product and shows no people, logos or text.'))) return;
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
-  dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {})
+  dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {confirmNoPeopleOrBrands:true, confirmMatchesProduct:true})
   .then(function(r){
     if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== vid) return;
     AI_IMG.state = 'approved';
@@ -12051,6 +12095,17 @@ function aiImgApprove(){
     toast(prod ? 'تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.' : 'تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.');
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نعتمد الصورة — حاول مرة أخرى.'), true); });
 }
+function aiImgCancel(){
+  var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
+  AI_IMG.cancelled = true; AI_IMG.state = 'cancelled'; AI_IMG.imageUrl = null; aiImgRender();
+  if(!vid) return;
+  dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/cancel', {})
+  .then(function(){
+    if(!aiImgCtxOk(biz, prod, ctx)) return;
+    AI_IMG.variantId = null; aiImgRender();
+  }).catch(function(){});
+}
+window.aiImgCancel = aiImgCancel;
 function aiImgReject(){
   if(!AI_IMG.variantId) return;
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
@@ -18715,7 +18770,7 @@ function normAr(s){
    is within Levenshtein distance 1 of a haystack word (words of 4+
    letters only, so short words never fuzzy-match); (2) common English
    section words are translated to their Arabic form before matching. */
-var SEARCH_EN_AR = {pharmacy:'صيدليه', restaurant:'مطعم', hospital:'مستشفي', clinic:'عياده', school:'مدرسه', hotel:'فندق', cafe:'كافيه', coffee:'كافيه', mobile:'موبايل', phone:'موبايل', car:'سياره', cars:'سيارات', clothes:'ملابس', shoes:'احذيه', job:'وظيفه', jobs:'وظائف', doctor:'دكتور', dentist:'اسنان', bakery:'مخبز', gym:'جيم', supermarket:'سوبر ماركت', market:'سوق', mall:'مول', field:'ملعب', hall:'قاعه'};
+var SEARCH_EN_AR = {chicken:'فراخ', meat:'لحمه', rice:'رز', bread:'عيش', cheese:'جبنه', milk:'لبن', eggs:'بيض', fish:'سمك', pizza:'بيتزا', burger:'برجر', salad:'سلطه', juice:'عصير', tea:'شاي', sugar:'سكر', oil:'زيت', dress:'فستان', shirt:'قميص', pants:'بنطلون', bag:'شنطه', watch:'ساعه', gold:'دهب', silver:'فضه', pharmacy:'صيدليه', restaurant:'مطعم', hospital:'مستشفي', clinic:'عياده', school:'مدرسه', hotel:'فندق', cafe:'كافيه', coffee:'كافيه', mobile:'موبايل', phone:'موبايل', car:'سياره', cars:'سيارات', clothes:'ملابس', shoes:'احذيه', job:'وظيفه', jobs:'وظائف', doctor:'دكتور', dentist:'اسنان', bakery:'مخبز', gym:'جيم', supermarket:'سوبر ماركت', market:'سوق', mall:'مول', field:'ملعب', hall:'قاعه'};
 function arLevLe1(a, b){
   if(a===b) return true;
   var la=a.length, lb=b.length;
@@ -18744,6 +18799,13 @@ function matchAr(hay, q){
   var _terms = Q.split(/\s+/).filter(function(w){ return w.replace(/^ال/,'').length >= 2; });
   if(!_terms.length) return false;
   Q = Q.split(/\s+/).map(function(w){ return SEARCH_EN_AR[w] || w; }).join(' ');
+  /* Coverage TR-P2-1: Arabic query also tries its English twin
+     words against English fields (and vice versa above). */
+  var _alt = Q.split(/\s+/).map(function(w){
+    for(var k in SEARCH_EN_AR){ if(SEARCH_EN_AR[k]===w) return k; }
+    return w;
+  }).join(' ');
+  if(_alt !== Q && H.indexOf(_alt)>-1) return true;
   if(H.indexOf(Q)>-1) return true;
   var words = Q.split(/\s+/).slice(0,10); /* GEO-EXTRA P2-8: bounded fuzzy work */
   var H2 = H.replace(/ال/g,' ');
@@ -18814,9 +18876,9 @@ function renderSearchPage(){
      their own headings (vehRes/tchRes) — including them here too
      duplicated every car/lesson and double-counted the total. */
   var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!dnBizPublic(b)) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
-  var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q)); });
-  var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q)); });
-  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
+  var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.nameEn,q) || matchAr(d.spec,q) || matchAr(d.specEn,q) || matchAr('دكتور '+d.spec,q)); });
+  var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.titleEn,q) || matchAr(j.spec,q) || matchAr(j.specEn,q) || matchAr(j.area,q) || matchAr(j.areaEn,q)); });
+  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q) || matchAr(l.type,q) || matchAr(l.typeEn,q) || matchAr(l.areaName,q) || matchAr(l.areaEn,q)); });
   var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
@@ -18824,8 +18886,8 @@ function renderSearchPage(){
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
   (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
   var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
-  var newsRes = (S.settings && S.settings.newsVisible) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); }) : []; /* GEO-EXTRA P2-7: hidden news never surfaces in global search */
-  var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
+  var newsRes = (S.settings && S.settings.newsVisible) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.titleEn,q) || matchAr(n.body,q) || matchAr(n.bodyEn,q) || matchAr(n.cat,q) || matchAr(n.catEn,q) || matchAr(n.source,q) || matchAr(n.sourceEn,q); }) : []; /* GEO-EXTRA P2-7: hidden news never surfaces in global search */
+  var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.titleEn,q) || matchAr(a.text,q) || matchAr(a.textEn,q) || matchAr(a.type,q) || matchAr(a.typeEn,q)); });
   /* GEO-EXTRA P2-8: hard cap per section — a crafted common-word
      link must not freeze the tab or render an unbounded DOM. */
   var dnCap50 = function(a){ return a.length > 50 ? a.slice(0,50) : a; };
@@ -56264,6 +56326,12 @@ function importProductsExcel(){
   ).then(function(preview){
     window.__importingProducts = false;
     window.__prodImportProgress = null;
+    /* Coverage EX-P1-2: one idempotency key per previewed batch —
+       retries of the same confirm reuse it, a new preview mints a
+       new one. */
+    window.__prodImportIdemKey = (window.crypto && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : 'imp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
     window.__prodImportPreview = { vendorId: b.id, fileName: file.name, data: preview };
   window.__prodImportMappingDirty = false;
     if(!mapping){
@@ -56319,6 +56387,7 @@ function prodImportConfirm(){
     duplicateStrategy: stratEl ? stratEl.value : 'allow',
     onlyRows: JSON.stringify(onlyRows),
     fingerprint: (pv.data && pv.data.fingerprint) || '',
+    idempotencyKey: window.__prodImportIdemKey || '',
   }, function(pct){ prodImportSetProgress(pct, 'بنستورد المنتجات…'); }
   ).then(function(result){
     window.__importingProducts = false;
@@ -56342,14 +56411,14 @@ function prodImportConfirm(){
 async function prodImportUndo(){
   var b = prodImportBiz(); if(!b) return;
   var r = window.__prodImportResult;
-  if(!r || r.vendorId !== b.id || !(r.created || []).length) return;
+  if(!r || r.vendorId !== b.id || !r.batchId || !(r.created || []).length) return;
   if(!await dnConfirm('نتراجع عن استيراد الدفعة دي ونمسح ' + r.created.length + ' منتج اتضافوا منها؟')) return;
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + b.id + '/products/import/undo', {
     method: 'POST',
     headers: Object.assign({ 'Content-Type': 'application/json' },
       tok ? { 'Authorization': 'Bearer ' + tok } : {}),
-    body: JSON.stringify({ productIds: r.created.map(function(c){ return c.id; }) }),
+    body: JSON.stringify({ batchId: r.batchId }),
   }).then(function(res){ return res.json().then(function(d){
     if(!res.ok) throw new Error((d && d.message) || 'ماقدرناش نتراجع عن الدفعة.');
     return d;
@@ -56361,6 +56430,52 @@ async function prodImportUndo(){
     else render();
   }).catch(function(err){ toast((err && err.message) || 'ماقدرناش نتراجع عن الدفعة.', true); });
 }
+/* Coverage TR-P1-4: owner-visible translation states with retry. */
+function dnTranslationStatusHTML(b){
+  var st = window.__dnTranslationStatus;
+  var h = '<div style="margin-top:14px"><div class="form-actions" style="justify-content:flex-start;gap:8px">'
+    + '<button class="btn btn-ghost" type="button" onclick="dnTranslationStatusLoad()">حالة ترجمة منتجاتي</button></div>';
+  if(!st || st.vendorId !== b.id) return h + '</div>';
+  if(st.frozen) h += '<div class="notice notice-gold" style="margin-top:8px">الترجمة متجمدة من مركز التحكم — الأصل ظاهر مع توضيح لغته.</div>';
+  var labels = {completed:'مكتملة', pending:'لسه بتتولد', failed:'فشلت — الأصل ظاهر مع توضيح لغته', stale:'قديمة بعد تعديل الأصل — راجعها أو أعد توليدها'};
+  (st.items || []).forEach(function(it){
+    var bad = (it.translations || []).filter(function(t){ return t.status !== 'completed'; });
+    h += '<div class="notice" style="margin-top:8px"><b>' + esc(it.nameAr || '') + '</b>'
+      + (it.nameEn ? ' — ' + esc(it.nameEn) : '')
+      + (bad.length
+        ? bad.map(function(t){ return '<div class="small">' + esc(t.field) + ': ' + esc(labels[t.status] || t.status)
+            + (t.manual ? ' (يدوية — مش هتتمسح)' : '')
+            + (t.failureReason ? ' — ' + esc(t.failureReason) : '')
+            + ' <button class="btn btn-soft btn-sm" type="button" onclick="dnTranslationRetry(\'' + it.productId + '\',\'' + t.field + '\')">إعادة توليد</button></div>'; }).join('')
+        : '<div class="small muted">الترجمة مكتملة.</div>')
+      + '</div>';
+  });
+  return h + '</div>';
+}
+function dnTranslationStatusLoad(){
+  var b = prodImportBiz(); if(!b) return;
+  apiGet('/vendors/' + b.id + '/products/translation-status').then(function(out){
+    window.__dnTranslationStatus = Object.assign({ vendorId: b.id }, out);
+    render();
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نجيب حالة الترجمة.'), true); });
+}
+function dnTranslationRetry(pid, field){
+  var b = prodImportBiz(); if(!b) return;
+  dnCreatePost('/vendors/' + b.id + '/products/' + pid + '/translation/retry', {field: field})
+  .then(function(){ toast('اتعادت محاولة الترجمة.'); dnTranslationStatusLoad(); })
+  .catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نعيد الترجمة.'), true); });
+}
+function prodImportLoadLatest(){
+  var b = prodImportBiz(); if(!b) return;
+  apiGet('/vendors/' + b.id + '/products/import/latest').then(function(out){
+    if(out && out.batch){
+      window.__prodImportResult = Object.assign({ vendorId: b.id }, out.batch);
+      render();
+    } else toast('مفيش دفعة استيراد مسجلة لنشاطك لسه.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نجيب آخر دفعة استيراد.'), true); });
+}
+window.dnTranslationRetry = dnTranslationRetry;
+window.prodImportLoadLatest = prodImportLoadLatest;
 function prodImportDownloadFailed(){
   var src = window.__prodImportResult || (window.__prodImportPreview && window.__prodImportPreview.data);
   if(!src || !(src.errors || []).length) return;
@@ -56384,6 +56499,7 @@ var PROD_IMPORT_FIELD_LABELS = {
   description: 'الوصف', quantityType: 'نوع الكمية', stock: 'الكمية بالمخزون',
   unit: 'وحدة البيع', imageUrl: 'رابط الصورة', sizes: 'المقاسات',
   kind: 'النوع', isAvailable: 'متاح للبيع؟', category: 'القسم',
+  nameEn: 'اسم المنتج بالإنجليزية', descriptionEn: 'الوصف بالإنجليزية',
 };
 function prodImportPreviewHTML(b){
   var pv = window.__prodImportPreview;
@@ -56411,13 +56527,20 @@ function prodImportPreviewHTML(b){
   h += '</div><div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
     + '<button class="btn btn-soft" type="button" onclick="importProductsExcel()">تطبيق المطابقة وإعادة المعاينة</button></div>';
   h += '<div style="max-height:320px;overflow:auto;margin-top:8px"><table class="tbl"><caption>معاينة صفوف الاستيراد</caption><thead><tr>'
-    + '<th scope="col">استورد؟</th><th scope="col">الصف</th><th scope="col">المنتج</th><th scope="col">السعر</th><th scope="col">الحالة</th></tr></thead><tbody>';
+    + '<th scope="col">استورد؟</th><th scope="col">الصف</th><th scope="col">المنتج</th><th scope="col">السعر</th><th scope="col">الوصف والصورة والمخزون</th><th scope="col">الحالة</th></tr></thead><tbody>';
   (d.rows || []).forEach(function(r){
+    var detail = [r.description || '', r.nameEn ? ('EN: ' + r.nameEn) : '',
+      r.imageUrl ? 'فيه صورة' : 'صورة افتراضية',
+      (r.quantityType === 'open' ? 'كمية مفتوحة' : ('مخزون: ' + (r.stock == null ? '—' : r.stock))),
+      r.kind === 'service' ? 'خدمة' : 'منتج',
+      r.isAvailable === false ? 'مش متاح للبيع' : 'متاح للبيع',
+      (r.sizes && r.sizes.length) ? ('مقاسات: ' + r.sizes.join('، ')) : ''
+    ].filter(Boolean).join(' — ');
     h += '<tr><td>' + (r.status === 'valid'
         ? '<input type="checkbox" class="pf-import-row-check" value="' + r.row + '" checked aria-label="استيراد الصف ' + r.row + '" />' : '—')
       + '</td><td>' + r.row + '</td><td>' + esc(r.name || '—')
       + (r.existingDuplicate ? ' <span class="badge">موجود عندك من قبل</span>' : '')
-      + '</td><td>' + (r.price === null || r.price === undefined ? '—' : esc(String(r.price))) + '</td><td>'
+      + '</td><td>' + (r.price === null || r.price === undefined ? '—' : esc(String(r.price))) + '</td><td>' + esc(detail) + '</td><td>'
       + (r.status === 'valid' ? 'سليم' : esc((r.errors || []).join(' ')))
       + ((r.warnings || []).length ? ' ' + esc(r.warnings.join(' ')) : '')
       + '</td></tr>';
@@ -56448,8 +56571,13 @@ function prodImportResultHTML(){
       + ' <button class="btn btn-ghost" type="button" onclick="importProductsExcel()">حاول مرة أخرى</button></div>';
   }
   if(b) h += prodImportPreviewHTML(b);
+  if(b) h += dnTranslationStatusHTML(b);
   var r = window.__prodImportResult;
-  if(!r || (b && r.vendorId && r.vendorId !== b.id)) return h;
+  if(!r || (b && r.vendorId && r.vendorId !== b.id)){
+    if(b && !window.__prodImportPreview)
+      h += '<div class="form-actions" style="justify-content:flex-start;margin-top:8px"><button class="btn btn-ghost" type="button" onclick="prodImportLoadLatest()">عرض آخر دفعة استيراد مسجلة</button></div>';
+    return h;
+  }
   h += '<div class="notice" style="margin-top:12px" role="status"><b>نتيجة آخر استيراد'
     + (r.fileName ? ' («' + esc(r.fileName) + '»)' : '') + ':</b> '
     + 'اتضاف ' + (r.createdCount || 0) + ' من ' + (r.totalRows || 0) + ' منتج'
@@ -68583,6 +68711,8 @@ async function dnPermImportSend(bizId, apply){
   st.busy = true; st.error = ''; render();
   var fd = new FormData();
   fd.append('file', st.file);
+  if(apply && st.preview && st.preview.fingerprint)
+    fd.append('fingerprint', st.preview.fingerprint);
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + bizId + '/team/permissions-import' + (apply ? '' : '/preview'), {
     method: 'POST',

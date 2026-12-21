@@ -11,9 +11,10 @@ import {
   EntitySubscriberInterface,
   EventSubscriber,
   InsertEvent,
+  RemoveEvent,
   UpdateEvent,
 } from 'typeorm';
-import { applyContentI18n } from './content-i18n';
+import { applyContentI18n, setTranslationFrozenCache } from './content-i18n';
 import { redactLogString } from './observability';
 import { describeContentTranslations } from './translation-lifecycle';
 
@@ -39,6 +40,30 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     event: UpdateEvent<Record<string, unknown>>,
   ): Promise<void> {
     await this.persistLifecycle(event, event.databaseEntity ?? null);
+  }
+
+  /** Coverage TR-P2-3: deleting an entity deletes its translation
+   *  lifecycle rows too — originals do not outlive their content. */
+  async afterRemove(
+    event: RemoveEvent<Record<string, unknown>>,
+  ): Promise<void> {
+    const table = event.metadata?.tableName;
+    const id =
+      (event.entity as { id?: unknown } | undefined)?.id ??
+      (event.databaseEntity as { id?: unknown } | undefined)?.id;
+    if (!table || table === 'content_translations' || typeof id !== 'string')
+      return;
+    try {
+      await event.manager.query(
+        'DELETE FROM public.content_translations WHERE "entityTable" = $1 AND "entityId" = $2::uuid',
+        [table, id],
+      );
+    } catch (e) {
+      console.error(
+        `[translation-lifecycle] orphan cleanup failed ${table}:`,
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+    }
   }
 
   private async persistLifecycle(
@@ -95,6 +120,20 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     const reliableOrder =
       entityAtValid && (colByProp.size === 0 || colByProp.has('updatedAt'));
     const at = reliableOrder && entityAt ? entityAt : new Date();
+    // Coverage TR-P2-4: refresh the freeze cache from the stored
+    // expansion-center state on every save (best-effort).
+    try {
+      const rows: Array<{
+        value?: { services?: Record<string, { frozen?: boolean }> };
+      }> = await event.manager.query(
+        "SELECT value FROM public.app_config WHERE key = 'expansion_center_v1' LIMIT 1",
+      );
+      setTranslationFrozenCache(
+        rows?.[0]?.value?.services?.['translation']?.frozen === true,
+      );
+    } catch {
+      /* cache keeps last known state */
+    }
     const records = describeContentTranslations(table, entity, old, at);
     const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
     for (const r of records) {
@@ -120,9 +159,9 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
         ? `EXISTS (SELECT 1 FROM public.${q(table)} e
              WHERE e.id = $2::uuid
                AND trim(coalesce(e.${q(srcCol)}::text, ''))
-                   = $4::text
+                   = trim($4::text)
                AND (trim(coalesce(e.${q(tgtCol)}::text, ''))
-                     = coalesce($7::text, '')
+                     = trim(coalesce($7::text, ''))
                     -- فشل صريح لنتيجة فارغة: حقل الترجمة يحمل
                     -- الأصل نفسه كبديل أخير بينما سجل الحالة
                     -- translatedText=null — لا يُرفض تسجيل الفشل.
@@ -277,6 +316,27 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
             `status=${r.status}:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
         );
+        // Coverage TR-P1-4: the failure is also recorded where the
+        // owner status surface can show it, not only in server logs.
+        try {
+          await event.manager.query(
+            `INSERT INTO public.app_config (id, key, value, "updatedAt")
+             VALUES (gen_random_uuid(), 'translation-lifecycle-last-failure',
+                     $1::jsonb, now())
+             ON CONFLICT (key) DO UPDATE
+               SET value = EXCLUDED.value, "updatedAt" = now()`,
+            [
+              JSON.stringify({
+                at: new Date().toISOString(),
+                entityTable: table,
+                field: r.field,
+                status: r.status,
+              }),
+            ],
+          );
+        } catch {
+          /* log above remains the record */
+        }
       }
     }
   }

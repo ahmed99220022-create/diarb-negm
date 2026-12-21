@@ -32,6 +32,7 @@ import {
   randomBytes,
 } from 'crypto';
 import { AppConfig, AuditLog, User } from '../entities';
+import { setTranslationFrozenCache } from '../content-i18n';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import {
@@ -638,7 +639,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التفعيل يجهز مزود ترجمة جديد؛ الأصل يفضل محفوظ، ولو الترجمة فشلت يظهر الأصل مع توضيح لغته.',
+      'التفعيل يجهز مزود ترجمة جديد؛ الأصل يفضل محفوظ، ولو الترجمة فشلت يظهر الأصل مع توضيح لغته. التجميد يوقف توليد ترجمات جديدة فعلًا ويعرض الأصل مع توضيح لغته.',
     fields: [
       providerField('اكتب مزود الترجمة الجديد.'),
       linkField(
@@ -867,7 +868,8 @@ export const EXPANSION_SERVICE_META: Record<
     dashboardLink: null,
     alternativesAr: ['قاموس محلي', 'مزود ترجمة API', 'ترجمة يدوية'],
     envVars: ['TRANSLATION_DISPLAY_POLICY'],
-    autoApplyAr: 'الحالة والبيانات في اللوحة، والأصل محفوظ دائمًا',
+    autoApplyAr:
+      'التجميد يوقف التوليد الجديد فورًا، والأصل محفوظ دائمًا مع توضيح لغته',
     externalStepAr: 'ضبط متغيرات مزود الترجمة على الخادم — خطوة خارجية',
   },
 };
@@ -1542,6 +1544,10 @@ export class ExpansionCenterService {
       version: (state.version ?? 0) + 1,
     };
     await this.writeStore(store, expected);
+    // Coverage TR-P2-4: freezing translation stops new automatic
+    // generation immediately in this process (subscriber refreshes
+    // the same cache from app_config on every save).
+    if (def.id === 'translation') setTranslationFrozenCache(frozen);
     await this.log(
       user.id,
       frozen ? 'expansion_center.frozen' : 'expansion_center.unfrozen',
@@ -1629,6 +1635,13 @@ export async function expansionPublicLinks(config: Repository<AppConfig>) {
 
 /** هل جمّد المالك خانة AI في مركز التوسع؟ مسار توليد الصور يفحص
  *  هذا قبل أي شبكة (P1-2) — التجميد يوقف فعلًا، لا مجرد عرض. */
+export async function expansionTranslationFrozen(
+  config: Repository<AppConfig>,
+): Promise<boolean> {
+  const row = await config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+  const services = (row?.value as ExpansionStore | undefined)?.services ?? {};
+  return services['translation']?.frozen === true;
+}
 export async function expansionAiFrozen(
   config: Repository<AppConfig>,
 ): Promise<boolean> {

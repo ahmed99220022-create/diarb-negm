@@ -19,7 +19,13 @@ import {
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
-import { User, Vendor, VendorTeamMember } from '../entities';
+import {
+  AppConfig,
+  Product,
+  User,
+  Vendor,
+  VendorTeamMember,
+} from '../entities';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -212,13 +218,14 @@ describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => 
     expect(out.totalRows).toBe(10);
     expect(out.valid.map((v) => v.data.nameAr)).toEqual([
       'كفتة مشوية',
+      'رز', // كمية كسرية للكيلو مسموحة (food-extra F-14)
       'خدمة توصيل خاص',
     ]);
-    expect(out.valid[1].data).toMatchObject({
+    expect(out.valid[2].data).toMatchObject({
       kind: 'service',
       isAvailable: false,
     });
-    expect(out.errors.map((e) => e.row)).toEqual([3, 4, 5, 6, 7, 8, 9, 11]);
+    expect(out.errors.map((e) => e.row)).toEqual([3, 4, 5, 7, 8, 9, 11]);
     for (const e of out.errors) expect(e.errors.join(' ')).toMatch(/[؀-ۿ]/);
     expect(out.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(
       /مكرر/,
@@ -236,6 +243,7 @@ describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => 
     );
     expect(again.valid.map((v) => v.data.nameAr)).toEqual([
       'كفتة مشوية',
+      'رز',
       'خدمة توصيل خاص',
     ]);
     expect(again.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(
@@ -342,8 +350,19 @@ function makeService(
       scopeVendorId: null,
     },
   };
+  const configRows = new Map<string, Record<string, unknown>>();
+  const appConfigRepo = {
+    findOne: ({ where }: { where: { key: string } }) =>
+      Promise.resolve(configRows.get(where.key) ?? null),
+    create: (x: Record<string, unknown>) => x,
+    save: (x: Record<string, unknown>) => {
+      configRows.set(String(x.key), x);
+      return Promise.resolve(x);
+    },
+  };
   const ds = {
     getRepository: (entity: unknown) => {
+      if (entity === AppConfig) return appConfigRepo;
       if (entity === VendorTeamMember)
         return {
           findOne: ({
@@ -446,18 +465,49 @@ function makeService(
     ) =>
       Promise.resolve(
         cb({
-          query: () => Promise.resolve([]),
-          getRepository: () => ({
-            create: (x: Record<string, unknown>) => x,
-            save: (rows: Array<Record<string, unknown>>) => {
-              const withIds = rows.map((r, i) => ({
-                ...r,
-                id: `p-${saved.length + i}`,
-              }));
-              saved.push(...withIds);
-              return Promise.resolve(withIds);
-            },
-          }),
+          query: (sql: string, params?: unknown[]) =>
+            sql.includes('pg_advisory')
+              ? Promise.resolve([])
+              : ds.query(sql, params),
+          getRepository: (entity?: unknown) =>
+            entity === AppConfig
+              ? appConfigRepo
+              : {
+                  create: (x: Record<string, unknown>) => x,
+                  save: (rows: Array<Record<string, unknown>>) => {
+                    const withIds = rows.map((r, i) => ({
+                      ...r,
+                      id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
+                    }));
+                    saved.push(...withIds);
+                    return Promise.resolve(withIds);
+                  },
+                  find: (arg?: {
+                    where?: Array<{ id?: string; vendorId?: string }>;
+                  }) =>
+                    Promise.resolve(
+                      Array.isArray(arg?.where)
+                        ? [...(opts.existing ?? []), ...saved].filter(
+                            (r: ExistingRow) =>
+                              arg.where?.some(
+                                (w) =>
+                                  w.id === r.id && w.vendorId === r.vendorId,
+                              ),
+                          )
+                        : (opts.existing ?? []),
+                    ),
+                  remove: (row: { id?: string }) => {
+                    opts.existing?.splice(
+                      opts.existing.findIndex((r) => r.id === row.id),
+                      1,
+                    );
+                    saved.splice(
+                      saved.findIndex((r) => r.id === row.id),
+                      1,
+                    );
+                    return Promise.resolve();
+                  },
+                },
         }),
       ),
   };
@@ -515,6 +565,27 @@ const FILE = (csv: string) => ({
   size: Buffer.byteLength(csv),
 });
 const GOOD = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,,,,\n,50,,,,,,,,,,`;
+let idemSeq = 0;
+/** Coverage EX-P1-1/P1-2: confirm goes through preview fingerprint
+ *  + a fresh idempotency key, like the real UI. */
+async function confirmOpts(
+  svc: CatalogService,
+  ownerId: string,
+  file: { buffer: Buffer; originalname: string; size: number },
+  extra: Record<string, unknown> = {},
+) {
+  const preview = await svc.previewImportProducts(
+    VENDOR_ID,
+    ownerId,
+    file,
+    extra.mapping as never,
+  );
+  return {
+    ...extra,
+    fingerprint: preview.fingerprint,
+    idempotencyKey: `test-idem-${++idemSeq}`,
+  };
+}
 
 describe('خدمة الاستيراد', () => {
   it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {
@@ -524,6 +595,8 @@ describe('خدمة الاستيراد', () => {
       'owner-1',
       FILE(GOOD),
       false,
+      false,
+      await confirmOpts(svc, 'owner-1', FILE(GOOD)),
     );
     expect(out).toMatchObject({
       totalRows: 2,
@@ -548,6 +621,8 @@ describe('خدمة الاستيراد', () => {
       'emp-1',
       FILE(GOOD),
       false,
+      false,
+      await confirmOpts(yes.svc, 'emp-1', FILE(GOOD)),
     );
     expect(out.createdCount).toBe(1);
   });
@@ -741,7 +816,9 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
       FILE(csv),
       false,
       false,
-      { mapping: { nameAr: 0, price: 1 } },
+      await confirmOpts(svc, 'owner-1', FILE(csv), {
+        mapping: { nameAr: 0, price: 1 },
+      }),
     );
     expect(out.createdCount).toBe(1);
     expect(saved[0]).toMatchObject({ nameAr: 'كفتة', price: 320 });
@@ -761,25 +838,43 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
       FILE(csv),
       false,
       false,
-      { duplicateStrategy: 'skip_existing', onlyRows: [2, 3] },
+      await confirmOpts(svc, 'owner-1', FILE(csv), {
+        duplicateStrategy: 'skip_existing',
+        onlyRows: [2, 3],
+      }),
     );
     expect(out).toMatchObject({ createdCount: 1, skippedCount: 1 });
     expect(saved.map((r) => r.nameAr)).toEqual(['عصير']);
   });
-  it('التراجع يحذف منتجات الدفعة بس داخل النشاط', async () => {
-    const id1 = '22222222-2222-4222-8222-222222222222';
-    const id2 = '33333333-3333-4333-8333-333333333333';
-    const existing: ExistingRow[] = [
-      { id: id1, nameAr: 'كفتة', vendorId: VENDOR_ID },
-      { id: id2, nameAr: 'عصير', vendorId: 'other-vendor' },
-    ];
+  it('التراجع مربوط بدفعة مسجلة بس داخل النشاط', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const existing: ExistingRow[] = [];
     const { svc } = makeService({ existing });
-    const out = await svc.undoImportProducts(VENDOR_ID, 'owner-1', [id1, id2]);
-    expect(out.deleted).toEqual([id1]);
-    expect(out.skipped).toHaveLength(1);
-    expect(existing.map((r) => r.id)).toEqual([id2]);
+    const out = await svc.importProducts(
+      VENDOR_ID,
+      'owner-1',
+      FILE(csv),
+      false,
+      false,
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    expect(out.createdCount).toBe(2);
+    // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
     await expect(
-      svc.undoImportProducts(VENDOR_ID, 'stranger', [id2]),
+      svc.undoImportProducts(
+        VENDOR_ID,
+        'owner-1',
+        out.created.map((c) => c.id),
+      ),
+    ).rejects.toThrow(/دفعة استيراد مسجلة/);
+    const undone = await svc.undoImportProducts(
+      VENDOR_ID,
+      'owner-1',
+      out.batchId,
+    );
+    expect(undone.deleted).toHaveLength(2);
+    await expect(
+      svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
     ).rejects.toMatchObject({ status: 403 });
   });
 });

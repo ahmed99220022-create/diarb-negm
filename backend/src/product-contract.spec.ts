@@ -15,7 +15,7 @@ import {
   isSafeProductImageUrl,
 } from './product-contract';
 import { PRODUCT_IMPORT_HEADERS } from './catalog/product-excel';
-import { User, Vendor, VendorTeamMember } from './entities';
+import { AppConfig, User, Vendor, VendorTeamMember } from './entities';
 
 const VENDOR_ID = '11111111-1111-4111-8111-111111111111';
 const PRODUCT_ID = '22222222-2222-4222-8222-222222222222';
@@ -113,8 +113,23 @@ function makeService(
       scopeVendorId: null,
     },
   };
+  const configRows = new Map<string, Record<string, unknown>>();
+  const appConfigRepo = {
+    findOne: ({ where }: { where: { key: string } }) =>
+      Promise.resolve(configRows.get(where.key) ?? null),
+    create: (x: Record<string, unknown>) => x,
+    save: (x: Record<string, unknown>) => {
+      configRows.set(String(x.key), x);
+      return Promise.resolve(x);
+    },
+  };
   const ds = {
+    query: (sql: string) =>
+      Promise.resolve(
+        sql.includes('AS av') ? [{ av: 1, sv: 0, ac: 0, sc: 0 }] : [],
+      ),
     getRepository: (entity: unknown) => {
+      if (entity === AppConfig) return appConfigRepo;
       if (entity === VendorTeamMember)
         return {
           findOne: ({
@@ -192,18 +207,22 @@ function makeService(
     ) =>
       Promise.resolve(
         cb({
-          getRepository: () => ({
-            create: (x: Record<string, unknown>) => x,
-            save: (rows: Array<Record<string, unknown>>) => {
-              const withIds = rows.map((r, i) => ({
-                ...r,
-                id: `imp-${saved.length + i}`,
-              }));
-              saved.push(...withIds);
-              return Promise.resolve(withIds);
-            },
-          }),
-        }),
+          query: () => Promise.resolve([]),
+          getRepository: (entity?: unknown) =>
+            entity === AppConfig
+              ? appConfigRepo
+              : {
+                  create: (x: Record<string, unknown>) => x,
+                  save: (rows: Array<Record<string, unknown>>) => {
+                    const withIds = rows.map((r, i) => ({
+                      ...r,
+                      id: `33333333-3333-4333-8333-${String(saved.length + i).padStart(12, '0')}`,
+                    }));
+                    saved.push(...withIds);
+                    return Promise.resolve(withIds);
+                  },
+                },
+        } as never),
       ),
   };
   const svc = new CatalogService(
@@ -479,6 +498,18 @@ describe('تعديل — لا تفريغ، وقديم ناقص يلزم إكما
   });
 });
 
+let pcIdemSeq = 0;
+async function pcConfirm(
+  svc: CatalogService,
+  ownerId: string,
+  file: { buffer: Buffer; originalname: string; size: number },
+) {
+  const preview = await svc.previewImportProducts(VENDOR_ID, ownerId, file);
+  return {
+    fingerprint: preview.fingerprint,
+    idempotencyKey: `pc-idem-${++pcIdemSeq}`,
+  };
+}
 describe('Excel — دفعات وصورة ووصف', () => {
   const csv = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,,,منتج,نعم,\nعصير,30,,عصير قصب طازج,مفتوحة,,لتر,https://example.com/j.jpg,,منتج,نعم,`;
   it('دفعتا Excel بالاسم نفسه تدخلان؛ بلا صورة افتراضي وبصورة يحتفظ', async () => {
@@ -488,12 +519,16 @@ describe('Excel — دفعات وصورة ووصف', () => {
       'owner-1',
       FILE(csv),
       false,
+      false,
+      await pcConfirm(svc, 'owner-1', FILE(csv)),
     );
     const second = await svc.importProducts(
       VENDOR_ID,
       'owner-1',
       FILE(csv),
       false,
+      false,
+      await pcConfirm(svc, 'owner-1', FILE(csv)),
     );
     expect(first.createdCount).toBe(2);
     expect(second.createdCount).toBe(2);
@@ -509,6 +544,8 @@ describe('Excel — دفعات وصورة ووصف', () => {
       'emp-1',
       FILE(dup),
       false,
+      false,
+      await pcConfirm(emp.svc, 'emp-1', FILE(dup)),
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);
@@ -601,6 +638,8 @@ describe('R3-D302 — http مرفوض في كل مسارات الصورة، وا
       'owner-1',
       FILE(csv),
       false,
+      false,
+      await pcConfirm(svc, 'owner-1', FILE(csv)),
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);

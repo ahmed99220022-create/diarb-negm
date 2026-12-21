@@ -7,7 +7,7 @@ import {
   buildAiImagePrompt,
 } from './ai-product-image';
 import {
-  aiImageBytesOk,
+  sniffAiImageType,
   cloudflareSettingsFromEnv,
   createCloudflareAiImageProvider,
 } from './ai-image-cloudflare';
@@ -132,8 +132,8 @@ describe('assistant extra 2026-12-21', () => {
   });
 
   it('P1-11: provider bytes capped and type-checked; status has no base64', async () => {
-    expect(aiImageBytesOk(Buffer.from('hello'))).toBeNull();
-    expect(aiImageBytesOk(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]))).toBe(
+    expect(sniffAiImageType(Buffer.from('hello'))).toBeNull();
+    expect(sniffAiImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]))).toBe(
       'image/jpeg',
     );
     const p = createCloudflareAiImageProvider(

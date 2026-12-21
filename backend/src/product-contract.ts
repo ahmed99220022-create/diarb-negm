@@ -65,6 +65,26 @@ export function isSafeProductImageUrl(v: unknown): boolean {
   try {
     const u = new URL(s);
     if (u.protocol !== 'https:' || !u.hostname) return false;
+    // Coverage EX-P2-5: no credentials in the URL and no private /
+    // loopback / link-local host — every customer's browser loads
+    // this URL, so it must be a plain public https address.
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '::1' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^0\./.test(host) ||
+      /^f[cd][0-9a-f]{2}:/.test(host) ||
+      /^fe80:/.test(host)
+    )
+      return false;
     // Ultimate-security: a public product image must never point at
     // a sensitive (rx/receipt) storage object — the read-time signer
     // would otherwise re-publicise a private prescription/receipt.

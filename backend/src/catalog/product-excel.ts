@@ -1196,7 +1196,8 @@ export function validateProductImport(
         'الكمية بالمخزون فاضية فاتحسبت صفر — عدّلها من اللوحة أو في الملف، أو اكتب نوع الكمية «مفتوحة» لو المنتج بيُجهَّز عند الطلب.',
       );
     else if (quantityType === 'open') {
-      // مفتوحة: رقم المخزون لا يُطلب ولا يحجب — يُحفظ لو سليم ويُتجاهل غيره.
+      // مفتوحة: رقم المخزون لا يُطلب ولا يحجب — يُحفظ لو سليم،
+      // وغير السليم تحذير ظاهر لا صمت (coverage EX-P2-6).
       const parsed = parseArNumber(stockRaw);
       if (
         parsed !== null &&
@@ -1205,6 +1206,10 @@ export function validateProductImport(
         Math.abs(parsed * 1000 - Math.round(parsed * 1000)) < 1e-6
       )
         stock = parsed;
+      else if (stockRaw)
+        warns.push(
+          `الكمية «${short(stockRaw)}» مش رقم مخزون سليم فاتجاهلت (الكمية مفتوحة فمش هتحجب البيع) — راجعها لو قصدك رقم معين.`,
+        );
     } else {
       const parsed = parseArNumber(stockRaw);
       // Food-extra F-14: fractional stock for kilo/liter (0.5).
@@ -1295,20 +1300,43 @@ export function validateProductImport(
       const wanted = [ctx.categoryName, ctx.categorySlug]
         .filter(Boolean)
         .map((v) => normalizeAr(v));
-      if (wanted.length && !wanted.includes(normalizeAr(catRaw))) {
+      if (!wanted.length) {
+        warns.push(
+          `عمود القسم فيه «${short(catRaw)}» وماقدرناش نتحقق منه مقابل قسم نشاطك — المنتج هيتضاف في قسم نشاطك الحالي.`,
+        );
+      } else if (!wanted.includes(normalizeAr(catRaw))) {
         errs.push(
           `القسم «${short(catRaw)}» مش قسم نشاطك («${ctx.categoryName ?? ''}») — منتجاتك كلها في قسم نشاطك، سيب عمود القسم فاضي.`,
         );
       }
     }
 
+    // Coverage EX-P2-4: formula-shaped text is refused at the door
+    // (not just neutralised on export) so no downstream consumer
+    // can ever re-open spreadsheet injection from stored data.
+    const formulaLike = (v: string) =>
+      /^[\t\r\n \ufeff\u00a0]*[=+\-@|%]/.test(v) &&
+      /[=+\-@|%]\s*[A-Za-z\u0600-\u06ff(]/.test(v);
+    for (const [label, v] of [
+      ['اسم المنتج', nameAr],
+      ['الوصف', description],
+      ['اسم المنتج بالإنجليزية', nameEnRaw],
+      ['الوصف بالإنجليزية', descriptionEnRaw],
+    ] as const) {
+      if (v && formulaLike(v))
+        errs.push(
+          `${label} بيبدأ بشكل صيغة Excel — اكتبه كنص عادي من غير علامة = أو + أو @ في الأول.`,
+        );
+    }
     // التكرار داخل نفس الملف بس (دفعات متكررة بنفس الاسم مسموحة).
+    // Coverage EX-P2-1: a broken row must not reserve its name —
+    // only a row that is itself valid blocks a later same-name row.
     if (nameAr && seenInFile.has(normalizeAr(nameAr))) {
       errs.push(
         'الاسم ده مكرر في الملف نفسه — الصف ده ما اتضافش. احذف التكرار من الملف، أو ارفعه في دفعة لوحده لو قصدك منتج تاني بنفس الاسم.',
       );
     }
-    if (nameAr) seenInFile.add(normalizeAr(nameAr));
+    if (nameAr && !errs.length) seenInFile.add(normalizeAr(nameAr));
 
     if (errs.length) errors.push({ row, name: short(nameAr), errors: errs });
     else {

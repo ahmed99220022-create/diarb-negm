@@ -47,6 +47,8 @@ import {
   SetMetadata,
   Catch,
   HttpException,
+  OnModuleInit,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
@@ -87,6 +89,7 @@ import {
   validateVendorPaymentSave,
   validateVendorPaymentPolicy,
   BookableResource,
+  ContentTranslation,
   Order,
   OrderItem,
   Booking,
@@ -196,7 +199,14 @@ import {
   isOfficialTrustSlug,
   normalizeVendorPhone,
 } from '../news-events-extra';
-import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
+import {
+  bilingualPair,
+  fillContentI18nOnRead,
+  detectContentLang,
+  setTranslationFrozenCache,
+  CONTENT_I18N_DICT_VERSION,
+} from '../content-i18n';
+import { describeContentTranslations } from '../translation-lifecycle';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import {
   UploadsModule,
@@ -261,6 +271,7 @@ import {
   PRODUCT_IMPORT_MAX_FILE_BYTES,
   PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
   normalizeAr,
+  PRODUCT_IMPORT_FIELDS,
   type ProductImportField,
 } from './product-excel';
 // عقد المنتج (جولة ١ F1): سعر>0 + وصف إجباري + oldPrice>السعر +
@@ -277,17 +288,25 @@ import {
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 // صورة المنتج بالذكاء الاصطناعي: بوابة مقفولة افتراضيًا، معاينة
 // معلّقة محفوظة، والنشر بموافقة صريحة بس (أحمد 2026-12-15).
-import { AI_IMAGE_STATE_AR, buildAiImagePrompt } from '../ai-product-image';
-import { expansionAiFrozen } from '../expansion-center/expansion-center.module';
+import {
+  AI_IMAGE_STATE_AR,
+  AI_IMAGE_STATE_EN,
+  buildAiImagePrompt,
+} from '../ai-product-image';
+import {
+  expansionAiFrozen,
+  expansionTranslationFrozen,
+} from '../expansion-center/expansion-center.module';
 import {
   AI_IMAGE_LABEL_AR,
   AI_IMAGE_LABEL_EN,
   AI_IMAGE_PUBLISHED_LABEL_AR,
   AiImageQuotaError,
   assertAiImageDataUrl,
+  screenAiImageOutput,
   resolveAiImageProvider,
 } from '../ai-image-cloudflare';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
 import { AiProductImageVariant } from '../entities';
 
@@ -1442,7 +1461,27 @@ async function enrichVendors(
 }
 
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnModuleInit, OnModuleDestroy {
+  private aiSweepTimer?: ReturnType<typeof setInterval>;
+  /** Coverage AI-P1-2: expiry is no longer lazy-only. An hourly
+   *  in-process sweep (unref'd, no new dependency) expires stale
+   *  previews/generating rows and orphan approved images for ALL
+   *  vendors, so a vendor who never returns does not keep base64
+   *  previews in the DB forever. */
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    const run = () => {
+      void this.aiImageExpireStale().catch(() => undefined);
+      void this.translationRetrySweep().catch(() => undefined);
+    };
+    const first = setTimeout(run, 60_000);
+    first.unref?.();
+    this.aiSweepTimer = setInterval(run, 60 * 60_000);
+    this.aiSweepTimer.unref?.();
+  }
+  onModuleDestroy(): void {
+    if (this.aiSweepTimer) clearInterval(this.aiSweepTimer);
+  }
   constructor(
     private push: PushService,
     @InjectRepository(Category) private cats: Repository<Category>,
@@ -5721,19 +5760,23 @@ export class CatalogService {
     vendorId: string,
     userId: string,
     isAdmin: boolean,
-    perm: string,
+    perm: string | string[],
     forSpend = false,
   ) {
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (
-      v.ownerId !== userId &&
-      !isAdmin &&
-      !(await this.teamHasProductPerm(userId, vendorId, perm))
-    ) {
-      throw new ForbiddenException('النشاط ده مش بتاعك');
+    if (v.ownerId !== userId && !isAdmin) {
+      const perms = Array.isArray(perm) ? perm : [perm];
+      let allowed = false;
+      for (const one of perms) {
+        if (await this.teamHasProductPerm(userId, vendorId, one)) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (!isAdmin && v.status === 'suspended') {
       throw new BadRequestException(
@@ -5772,6 +5815,16 @@ export class CatalogService {
                 ? 'failed'
                 : row.state
         ],
+      messageEn:
+        AI_IMAGE_STATE_EN[
+          row.state === 'preview'
+            ? 'preview'
+            : row.state === 'generating'
+              ? 'generating'
+              : row.state === 'expired'
+                ? 'failed'
+                : row.state
+        ],
       // status لا يعيد base64 (P1-11)؛ المعاينة الواحدة من endpoint
       // مخصص بعد مطابقة المنتج/النموذج.
       imageUrl:
@@ -5780,22 +5833,57 @@ export class CatalogService {
           : withImage
             ? (row.imageData ?? null)
             : null,
-      hasPreview: row.state === 'preview' && !!row.imageData,
+      // imageData is not selected on list reads (AI-P1-2 memory);
+      // undefined there means "not loaded", not "absent".
+      hasPreview:
+        row.state === 'preview' &&
+        row.imageData !== null &&
+        row.imageData !== '',
       productId: row.productId ?? null,
       expiresAt: row.expiresAt ?? null,
       quotaRemaining,
     };
   }
-  /** إنهاء المعلّق المنتهي/العالق وحذف صورته من القاعدة. */
-  private async aiImageExpireStale(vendorId: string) {
-    const repo = this.aiImageRepo() as unknown as {
-      find: (o: unknown) => Promise<AiProductImageVariant[]>;
-      update?: (c: unknown, p: unknown) => Promise<{ affected?: number }>;
-      save: (r: AiProductImageVariant) => Promise<unknown>;
+  /** إنهاء المعلّق المنتهي/العالق وحذف صورته من القاعدة.
+   *  Coverage AI-P1-2: ONE set-based UPDATE per state, imageData
+   *  never loaded into memory; vendorId omitted = global sweep
+   *  (hourly timer). Orphan approved images for a never-saved
+   *  product (AI-P2-6) are reclaimed after 7 days when no product
+   *  references the URL. */
+  private async aiImageExpireStale(vendorId?: string) {
+    const dsAny = this.ds as unknown as {
+      query?: (q: string, p?: unknown[]) => Promise<unknown>;
     };
+    if (typeof dsAny.query === 'function') {
+      const scope = vendorId ? 'AND "vendorId" = $1::uuid' : '';
+      const params = vendorId ? [vendorId] : [];
+      await dsAny.query(
+        `UPDATE ai_product_image_variants
+            SET state = 'expired', "imageData" = NULL, "updatedAt" = now()
+          WHERE state = 'preview'
+            AND (("expiresAt" IS NOT NULL AND "expiresAt" < now())
+                 OR "createdAt" < now() - interval '7 days') ${scope}`,
+        params,
+      );
+      await dsAny.query(
+        `UPDATE ai_product_image_variants
+            SET state = 'failed', "imageData" = NULL, "updatedAt" = now()
+          WHERE state = 'generating'
+            AND "createdAt" < now() - interval '10 minutes' ${scope}`,
+        params,
+      );
+      if (!vendorId) await this.aiImageReclaimOrphans();
+      return;
+    }
+    // Test doubles without raw SQL: bounded, imageData-free select.
+    const repo = this.aiImageRepo();
     const now = Date.now();
     for (const state of ['preview', 'generating'] as const) {
-      const rows = await repo.find({ where: { vendorId, state } });
+      const rows = await repo.find({
+        where: vendorId ? { vendorId, state } : { state },
+        select: { id: true, state: true, createdAt: true, expiresAt: true },
+        take: 500,
+      });
       for (const r of rows) {
         const created = r.createdAt ? new Date(r.createdAt).getTime() : 0;
         const stale =
@@ -5803,26 +5891,55 @@ export class CatalogService {
             ? created && now - created > 10 * 60_000
             : (r.expiresAt && new Date(r.expiresAt).getTime() < now) ||
               (created && now - created > 7 * 24 * 3600_000);
-        if (!stale) continue;
-        const patch = {
-          state: state === 'preview' ? 'expired' : 'failed',
-          imageData: null,
-        };
-        if (repo.update) await repo.update({ id: r.id, state }, patch);
-        else {
-          Object.assign(r, patch);
-          await repo.save(r);
-        }
+        if (stale)
+          await repo.update(
+            { id: r.id, state },
+            {
+              state: state === 'preview' ? 'expired' : 'failed',
+              imageData: null,
+            },
+          );
       }
     }
   }
+  private async aiImageReclaimOrphans(): Promise<void> {
+    try {
+      const rows = await this.aiImageRepo().find({
+        where: { state: 'approved' },
+        select: {
+          id: true,
+          vendorId: true,
+          productId: true,
+          publishedUrl: true,
+          requestedBy: true,
+          createdAt: true,
+        },
+        take: 200,
+      });
+      const cutoff = Date.now() - 7 * 24 * 3600_000;
+      for (const r of rows) {
+        if (r.productId || !r.publishedUrl) continue;
+        if (!r.createdAt || new Date(r.createdAt).getTime() > cutoff) continue;
+        const refs = await this.products.count({
+          where: { imageUrl: r.publishedUrl },
+        });
+        if (refs > 0) continue;
+        const res = await this.aiImageRepo().update(
+          { id: r.id, state: 'approved' },
+          { state: 'expired', publishedUrl: null, imageData: null },
+        );
+        if (res.affected)
+          await this.cleanupProductPhoto(r.publishedUrl, [r.requestedBy]);
+      }
+    } catch {
+      /* sweep is best-effort; next hour retries */
+    }
+  }
   async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
-    const v = await this.assertAiImageVendor(
-      vendorId,
-      userId,
-      isAdmin,
+    const v = await this.assertAiImageVendor(vendorId, userId, isAdmin, [
       'products.create',
-    );
+      'products.update',
+    ]);
     const { config } = resolveAiImageProvider(process.env, fetch);
     const frozen = await this.aiImageFrozen();
     const enabled =
@@ -5832,10 +5949,30 @@ export class CatalogService {
     const used = await this.aiImageRepo().count({
       where: { vendorId, dayKey },
     });
+    const aiSelect = {
+      id: true,
+      vendorId: true,
+      productId: true,
+      state: true,
+      provider: true,
+      requestedBy: true,
+      expiresAt: true,
+      publishedUrl: true,
+      dayKey: true,
+      createdAt: true,
+      updatedAt: true,
+    } as const;
     const pending = await this.aiImageRepo().find({
       where: { vendorId, state: 'preview' },
       order: { createdAt: 'DESC' },
       take: 5,
+      select: aiSelect,
+    });
+    const generating = await this.aiImageRepo().find({
+      where: { vendorId, state: 'generating' },
+      order: { createdAt: 'DESC' },
+      take: 5,
+      select: aiSelect,
     });
     const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
     return {
@@ -5843,11 +5980,13 @@ export class CatalogService {
       enabled,
       frozen,
       messageAr: AI_IMAGE_STATE_AR[enabled ? 'idle' : 'disabled'],
+      messageEn: AI_IMAGE_STATE_EN[enabled ? 'idle' : 'disabled'],
       labelAr: AI_IMAGE_LABEL_AR,
       labelEn: AI_IMAGE_LABEL_EN,
       dailyLimit: config.dailyLimitPerActivity,
       quotaRemaining,
       pending: pending.map((r) => this.aiImagePresent(r, quotaRemaining)),
+      generating: generating.map((r) => this.aiImagePresent(r, quotaRemaining)),
     };
   }
   /** معاينة واحدة بعينها (بعد مطابقة النموذج) — لا قائمة base64. */
@@ -5857,12 +5996,10 @@ export class CatalogService {
     userId: string,
     isAdmin = false,
   ) {
-    await this.assertAiImageVendor(
-      vendorId,
-      userId,
-      isAdmin,
+    await this.assertAiImageVendor(vendorId, userId, isAdmin, [
       'products.create',
-    );
+      'products.update',
+    ]);
     if (!UUID_RE.test(variantId))
       throw new NotFoundException('الصورة المعلّقة غير موجودة');
     const row = await this.aiImageRepo().findOne({ where: { id: variantId } });
@@ -5880,9 +6017,19 @@ export class CatalogService {
       vendorId,
       userId,
       isAdmin,
-      'products.create',
+      ['products.create', 'products.update'],
       true,
     );
+    // Coverage AI-P2-4: rejected attempts (disabled/blocked/quota)
+    // also cost DB counts — cap attempts per user per hour.
+    this.limiter ??= sharedLimiter();
+    if (
+      !(await this.limiter.reserve(`ai-image-attempt:${userId}`, 30, 3600_000))
+    ) {
+      throw new BadRequestException(
+        'طلبات توليد كتير في وقت قصير — استنى شوية وحاول تاني، أو ارفع صورة بنفسك.',
+      );
+    }
     const { config, provider } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
     const usedBefore = await this.aiImageRepo().count({
@@ -5895,6 +6042,7 @@ export class CatalogService {
       imageUrl: null as string | null,
       variantId: null as string | null,
       quotaRemaining: Math.max(0, config.dailyLimitPerActivity - usedBefore),
+      messageEn: AI_IMAGE_STATE_EN.disabled,
     };
     if (
       !config.enabled ||
@@ -5911,6 +6059,8 @@ export class CatalogService {
     const description =
       typeof body?.description === 'string' ? body.description : null;
     let productId: string | null = null;
+    let boundName = nameAr;
+    let boundDescription = description;
     if (typeof body?.productId === 'string' && body.productId) {
       if (!UUID_RE.test(body.productId))
         throw new NotFoundException('المنتج غير موجود');
@@ -5918,13 +6068,18 @@ export class CatalogService {
       if (!p || p.vendorId !== vendorId)
         throw new NotFoundException('المنتج غير موجود');
       productId = p.id;
+      // Coverage AI-P2-6: an image approved onto an existing product
+      // is generated from THAT product's stored name/description —
+      // free text cannot describe a different thing onto it.
+      boundName = (p.nameAr || '').trim() || nameAr;
+      boundDescription = p.description ?? description;
     }
     const cat = v.categoryId
       ? await this.cats.findOne({ where: { id: v.categoryId } })
       : null;
     const prompt = buildAiImagePrompt({
-      nameAr,
-      description,
+      nameAr: boundName,
+      description: boundDescription,
       categoryName: cat?.nameAr ?? null,
     });
     if (!prompt)
@@ -5956,11 +6111,15 @@ export class CatalogService {
       const generating = await repo.count({
         where: { vendorId, state: 'generating' },
       });
+      const generatingGlobal = await repo.count({
+        where: { state: 'generating' },
+      });
       if (
         usedActivity >= config.dailyLimitPerActivity ||
         usedGlobal >= config.dailyLimitGlobal ||
         usedOwner >= config.dailyLimitPerOwner ||
-        generating >= 1
+        generating >= 1 ||
+        generatingGlobal >= 3
       )
         return null;
       return repo.save(
@@ -6009,25 +6168,46 @@ export class CatalogService {
       };
     }
     const reserved = row;
-    const finish = async (patch: Partial<AiProductImageVariant>) => {
+    // Coverage AI-P2-5: a finish that matches no row (cancelled /
+    // expired mid-generation) must not present a phantom preview.
+    const finish = async (
+      patch: Partial<AiProductImageVariant>,
+    ): Promise<boolean> => {
       const repo = this.aiImageRepo() as unknown as {
         update?: (c: unknown, p: unknown) => Promise<{ affected?: number }>;
         save: (r: AiProductImageVariant) => Promise<unknown>;
       };
-      if (repo.update)
-        await repo.update({ id: reserved.id, state: 'generating' }, patch);
+      if (repo.update) {
+        const res = await repo.update(
+          { id: reserved.id, state: 'generating' },
+          patch,
+        );
+        if (!res.affected) return false;
+      }
       Object.assign(reserved, patch);
       if (!repo.update) await repo.save(reserved);
+      return true;
     };
     try {
       const { imageUrl } = await provider.generate(
         prompt,
         AbortSignal.timeout(60_000),
       );
-      await finish({
-        state: 'preview',
-        imageData: assertAiImageDataUrl(imageUrl),
-      });
+      const checked = assertAiImageDataUrl(imageUrl);
+      const bytes = Buffer.from(checked.split(',', 2)[1] ?? '', 'base64');
+      if (!screenAiImageOutput(bytes).ok)
+        throw new Error('cloudflare-ai-bad-image');
+      const landed = await finish({ state: 'preview', imageData: checked });
+      if (!landed) {
+        return {
+          ...base,
+          variantId: row.id,
+          state: 'cancelled',
+          quotaRemaining: Math.max(0, base.quotaRemaining - 1),
+          messageAr: AI_IMAGE_STATE_AR.cancelled,
+          messageEn: AI_IMAGE_STATE_EN.cancelled,
+        };
+      }
     } catch (e) {
       const state =
         e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
@@ -6127,7 +6307,23 @@ export class CatalogService {
     variantId: string,
     userId: string,
     isAdmin = false,
+    attestation?: {
+      confirmNoPeopleOrBrands?: unknown;
+      confirmMatchesProduct?: unknown;
+    },
   ) {
+    // Coverage AI-P1-1: no free vision moderator is wired, so
+    // publishing requires the approver's explicit attestation that
+    // the preview shows no people/brands/text and matches the
+    // product — recorded in the audit row below.
+    if (
+      attestation?.confirmNoPeopleOrBrands !== true ||
+      attestation?.confirmMatchesProduct !== true
+    ) {
+      throw new BadRequestException(
+        'راجع الصورة كويس وأكد إنها شبه منتجك فعلًا ومفيهاش أشخاص أو شعارات أو نصوص قبل ما توافق على نشرها.',
+      );
+    }
     const { row, vendor } = await this.aiImageVariantForDecision(
       vendorId,
       variantId,
@@ -6170,25 +6366,50 @@ export class CatalogService {
       );
       throw e;
     }
-    await this.aiImageRepo().update(
-      { id: row.id, state: 'approved', decidedBy: userId },
-      { publishedUrl: up.url },
-    );
+    // Coverage AI-P1-3: everything after the upload is one
+    // all-or-nothing step from the vendor's view — any failure
+    // rolls the claim back to preview (imageData restored), removes
+    // the orphan upload, and rethrows so approval can be retried.
+    let oldImageUrl: string | null | undefined;
+    try {
+      const linked = await this.aiImageRepo().update(
+        { id: row.id, state: 'approved', decidedBy: userId },
+        { publishedUrl: up.url },
+      );
+      if (!linked.affected) throw this.aiImageAlreadyDecided();
+      if (row.productId) {
+        const p = await this.products.findOne({
+          where: { id: row.productId },
+        });
+        if (!p || p.vendorId !== vendorId)
+          throw new NotFoundException('المنتج غير موجود');
+        oldImageUrl = p.imageUrl;
+        p.imageUrl = up.url;
+        p.imageAiGenerated = true;
+        await this.products.save(p);
+      }
+    } catch (e) {
+      await this.aiImageRepo()
+        .update(
+          { id: row.id, state: 'approved', decidedBy: userId },
+          {
+            state: 'preview',
+            imageData: row.imageData,
+            publishedUrl: null,
+            decidedBy: null,
+            decidedAt: null,
+          },
+        )
+        .catch(() => undefined);
+      await this.cleanupProductPhoto(up.url, [userId]);
+      throw e;
+    }
     row.state = 'approved';
     row.publishedUrl = up.url;
     row.imageData = '';
     row.decidedBy = userId;
-    if (row.productId) {
-      const p = await this.products.findOne({ where: { id: row.productId } });
-      if (p && p.vendorId === vendorId) {
-        const oldImageUrl = p.imageUrl;
-        p.imageUrl = up.url;
-        p.imageAiGenerated = true;
-        await this.products.save(p);
-        if (oldImageUrl && oldImageUrl !== up.url)
-          await this.cleanupProductPhoto(oldImageUrl, [userId]);
-      }
-    }
+    if (oldImageUrl && oldImageUrl !== up.url)
+      await this.cleanupProductPhoto(oldImageUrl, [userId]);
     try {
       await this.audit?.save(
         this.audit.create({
@@ -6196,7 +6417,12 @@ export class CatalogService {
           action: 'ai_image.approved',
           resourceType: 'ai_product_image_variant',
           resourceId: row.id,
-          details: { vendorId, productId: row.productId ?? null },
+          details: {
+            vendorId,
+            productId: row.productId ?? null,
+            attestedNoPeopleOrBrands: true,
+            attestedMatchesProduct: true,
+          },
         }),
       );
     } catch {
@@ -6224,6 +6450,48 @@ export class CatalogService {
       row,
       Math.max(0, config.dailyLimitPerActivity - used),
     );
+  }
+  /** Coverage AI-P2-2: real cancel for generating/preview rows.
+   *  Conditional update wins/loses against finish/approve races;
+   *  a generating row cancelled here makes finish() affect 0. */
+  async cancelAiProductImage(
+    vendorId: string,
+    variantId: string,
+    userId: string,
+    isAdmin = false,
+  ) {
+    await this.assertAiImageVendor(vendorId, userId, isAdmin, [
+      'products.create',
+      'products.update',
+    ]);
+    if (!UUID_RE.test(variantId))
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    const row = await this.aiImageRepo().findOne({
+      where: { id: variantId },
+      select: { id: true, vendorId: true, state: true },
+    });
+    if (!row || row.vendorId !== vendorId)
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    if (row.state !== 'generating' && row.state !== 'preview')
+      throw this.aiImageAlreadyDecided();
+    const res = await this.aiImageRepo().update(
+      { id: row.id, state: row.state },
+      {
+        state: 'rejected',
+        imageData: null,
+        decidedBy: userId,
+        decidedAt: new Date(),
+      },
+    );
+    if (!res.affected) throw this.aiImageAlreadyDecided();
+    return {
+      variantId: row.id,
+      state: 'cancelled',
+      publishable: false,
+      imageUrl: null,
+      messageAr: AI_IMAGE_STATE_AR.cancelled,
+      messageEn: AI_IMAGE_STATE_EN.cancelled,
+    };
   }
   async rejectAiProductImage(
     vendorId: string,
@@ -6261,6 +6529,253 @@ export class CatalogService {
       return !!row;
     } catch {
       return false;
+    }
+  }
+
+  /** Coverage TR-P1-4: translation lifecycle states are visible to
+   *  the content owner (pending/failed/stale + reason + manual),
+   *  with retry and manual edit — not written-and-forgotten. */
+  private async assertTranslationVendor(
+    vendorId: string,
+    userId: string,
+    isAdmin: boolean,
+    perm: string | string[],
+  ) {
+    return this.assertAiImageVendor(vendorId, userId, isAdmin, perm);
+  }
+  private translationItem(p: Product, stored: ContentTranslation[]) {
+    const derived = describeContentTranslations(
+      'products',
+      p as unknown as Record<string, unknown>,
+    );
+    const byKey = new Map(stored.map((r) => [`${r.field}|${r.targetLang}`, r]));
+    return {
+      productId: p.id,
+      nameAr: p.nameAr,
+      nameEn: p.nameEn ?? null,
+      description: p.description ?? null,
+      descriptionAr: p.descriptionAr ?? null,
+      descriptionEn: p.descriptionEn ?? null,
+      translations: derived.map((d) => {
+        const row = byKey.get(`${d.field}|${d.targetLang}`);
+        return {
+          field: d.field,
+          sourceLang: d.sourceLang,
+          targetLang: d.targetLang,
+          status: row?.status ?? d.status,
+          manual: row?.manual ?? d.manual,
+          failureReason: row?.failureReason ?? d.failureReason,
+          attemptAt: row?.attemptAt ?? d.attemptAt,
+          dictVersion: row?.dictVersion ?? d.dictVersion ?? null,
+          translatedText: d.translatedText,
+        };
+      }),
+    };
+  }
+  async translationStatus(vendorId: string, userId: string, isAdmin = false) {
+    await this.assertTranslationVendor(vendorId, userId, isAdmin, [
+      'products.create',
+      'products.update',
+    ]);
+    const frozen = await expansionTranslationFrozen(
+      this.ds.getRepository(AppConfig),
+    ).catch(() => false);
+    setTranslationFrozenCache(frozen);
+    const products = await this.products.find({
+      where: { vendorId },
+      order: { updatedAt: 'DESC' },
+      take: 100,
+    });
+    let stored: ContentTranslation[] = [];
+    try {
+      stored = products.length
+        ? await this.ds.getRepository(ContentTranslation).find({
+            where: {
+              entityTable: 'products',
+              entityId: In(products.map((x) => x.id)),
+            },
+          })
+        : [];
+    } catch {
+      stored = [];
+    }
+    let lastFailure: unknown = null;
+    try {
+      const row = await this.ds
+        .getRepository(AppConfig)
+        .findOne({ where: { key: 'translation-lifecycle-last-failure' } });
+      lastFailure = row?.value ?? null;
+    } catch {
+      lastFailure = null;
+    }
+    return {
+      frozen,
+      dictVersion: CONTENT_I18N_DICT_VERSION,
+      lastFailure,
+      items: products.map((p) =>
+        this.translationItem(
+          p,
+          stored.filter((r) => r.entityId === p.id),
+        ),
+      ),
+    };
+  }
+  private async translationProduct(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin: boolean,
+  ): Promise<Product> {
+    await this.assertTranslationVendor(
+      vendorId,
+      userId,
+      isAdmin,
+      'products.update',
+    );
+    if (!UUID_RE.test(productId))
+      throw new NotFoundException('المنتج غير موجود');
+    const p = await this.products.findOne({ where: { id: productId } });
+    if (!p || p.vendorId !== vendorId)
+      throw new NotFoundException('المنتج غير موجود');
+    return p;
+  }
+  async retryProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin = false,
+    field?: unknown,
+  ) {
+    const frozen = await expansionTranslationFrozen(
+      this.ds.getRepository(AppConfig),
+    ).catch(() => false);
+    setTranslationFrozenCache(frozen);
+    if (frozen)
+      throw new BadRequestException(
+        'الترجمة متجمدة من مركز التحكم دلوقتي — الأصل ظاهر مع توضيح لغته لحد ما تتفك.',
+      );
+    const p = await this.translationProduct(
+      vendorId,
+      productId,
+      userId,
+      isAdmin,
+    );
+    const regen = (side: string) => {
+      if (side === 'nameEn')
+        p.nameEn = bilingualPair(p.nameAr, null).en || null;
+      else if (side === 'nameAr')
+        p.nameAr = bilingualPair(null, p.nameEn).ar || p.nameAr;
+      else if (side === 'descriptionEn')
+        p.descriptionEn =
+          bilingualPair(p.descriptionAr || p.description, null).en || null;
+      else if (side === 'descriptionAr')
+        p.descriptionAr = bilingualPair(null, p.descriptionEn).ar || null;
+    };
+    if (typeof field === 'string' && field) {
+      if (
+        !['nameAr', 'nameEn', 'descriptionAr', 'descriptionEn'].includes(field)
+      )
+        throw new BadRequestException('حقل الترجمة مش معروف.');
+      regen(field);
+    } else {
+      // Fill only missing / wrong-language sides; manual text stays.
+      if (!p.nameEn || detectContentLang(p.nameEn) === 'ar') regen('nameEn');
+      if (!p.descriptionEn && (p.description || p.descriptionAr))
+        regen('descriptionEn');
+      if (!p.descriptionAr && p.descriptionEn) regen('descriptionAr');
+    }
+    const saved = await this.products.save(p);
+    return this.translationItem(saved, []);
+  }
+  async editProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin = false,
+    body?: { field?: unknown; text?: unknown },
+  ) {
+    const p = await this.translationProduct(
+      vendorId,
+      productId,
+      userId,
+      isAdmin,
+    );
+    const field = body?.field;
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (
+      field !== 'nameAr' &&
+      field !== 'nameEn' &&
+      field !== 'descriptionAr' &&
+      field !== 'descriptionEn'
+    )
+      throw new BadRequestException('حقل الترجمة مش معروف.');
+    if (!text) throw new BadRequestException('اكتب نص الترجمة الأول.');
+    if (text.length > (field.startsWith('name') ? 255 : 2000))
+      throw new BadRequestException('نص الترجمة طويل أوي — اختصره.');
+    (p as unknown as Record<string, unknown>)[field] = text;
+    if (field === 'descriptionAr' && !p.description) p.description = text;
+    const saved = await this.products.save(p);
+    return this.translationItem(saved, []);
+  }
+  /** Coverage TR-P2-2: hourly retry of failed/stale/pending and
+   *  old-dictionary product translations (bounded, frozen-aware). */
+  private async translationRetrySweep(): Promise<void> {
+    const frozen = await expansionTranslationFrozen(
+      this.ds.getRepository(AppConfig),
+    ).catch(() => false);
+    setTranslationFrozenCache(frozen);
+    if (frozen) return;
+    const rows = await this.ds
+      .getRepository(ContentTranslation)
+      .find({
+        where: [
+          { entityTable: 'products', status: 'failed' },
+          { entityTable: 'products', status: 'stale' },
+          { entityTable: 'products', status: 'pending' },
+        ],
+        take: 50,
+      })
+      .catch(() => [] as ContentTranslation[]);
+    const ids = [
+      ...new Set(rows.map((r) => r.entityId).filter(Boolean)),
+    ] as string[];
+    for (const id of ids.slice(0, 20)) {
+      const p = await this.products.findOne({ where: { id } });
+      if (!p) continue;
+      const before = JSON.stringify([
+        p.nameAr,
+        p.nameEn,
+        p.descriptionAr,
+        p.descriptionEn,
+      ]);
+      if (!p.nameEn || detectContentLang(p.nameEn) === 'ar')
+        p.nameEn = bilingualPair(p.nameAr, null).en || null;
+      if (!p.descriptionEn && (p.description || p.descriptionAr))
+        p.descriptionEn =
+          bilingualPair(p.descriptionAr || p.description, null).en || null;
+      if (!p.descriptionAr && p.descriptionEn)
+        p.descriptionAr = bilingualPair(null, p.descriptionEn).ar || null;
+      // Stale generated twins regenerate from the current source.
+      for (const r of rows.filter((x) => x.entityId === id && !x.manual)) {
+        if (r.field === 'nameEn')
+          p.nameEn = bilingualPair(p.nameAr, null).en || p.nameEn;
+        if (r.field === 'descriptionEn')
+          p.descriptionEn =
+            bilingualPair(p.descriptionAr || p.description, null).en ||
+            p.descriptionEn;
+        if (r.field === 'descriptionAr')
+          p.descriptionAr =
+            bilingualPair(null, p.descriptionEn).ar || p.descriptionAr;
+      }
+      if (
+        JSON.stringify([
+          p.nameAr,
+          p.nameEn,
+          p.descriptionAr,
+          p.descriptionEn,
+        ]) !== before
+      )
+        await this.products.save(p).catch(() => undefined);
     }
   }
 
@@ -6339,34 +6854,70 @@ export class CatalogService {
       vendorId,
       rest.imageUrl,
     );
-    return this.products.save(
-      this.products.create({
-        ...rest,
-        menuSection: rest.menuSection?.trim() || null,
-        sortOrder: rest.sortOrder ?? 0,
-        batchCode: rest.batchCode?.trim() || null,
-        vendorId,
-        sizes: normSizes,
-        sizePrices: normSizePrices,
-        extras: normalizeProductExtras(extras),
-        expiryDate: normalizeExpiryDate(expiryDate),
-        nameAr: rest.nameAr.trim(),
+    const productEntity = this.products.create({
+      ...rest,
+      menuSection: rest.menuSection?.trim() || null,
+      sortOrder: rest.sortOrder ?? 0,
+      batchCode: rest.batchCode?.trim() || null,
+      vendorId,
+      sizes: normSizes,
+      sizePrices: normSizePrices,
+      extras: normalizeProductExtras(extras),
+      expiryDate: normalizeExpiryDate(expiryDate),
+      nameAr: rest.nameAr.trim(),
+      description,
+      price: roundPrice(rest.price),
+      oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
+      // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
+      // صاحب الصورة يحتفظ بها كما هي.
+      imageUrl: resolveProductImageForWrite(rest.imageUrl, {
+        nameAr: rest.nameAr,
         description,
-        price: roundPrice(rest.price),
-        oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
-        // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
-        // صاحب الصورة يحتفظ بها كما هي.
-        imageUrl: resolveProductImageForWrite(rest.imageUrl, {
-          nameAr: rest.nameAr,
-          description,
-          categorySlug: cat?.slug ?? null,
-          categoryName: cat?.nameAr ?? null,
-          kind: rest.kind ?? 'product',
-        }),
-        quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
-        imageAiGenerated,
+        categorySlug: cat?.slug ?? null,
+        categoryName: cat?.nameAr ?? null,
+        kind: rest.kind ?? 'product',
       }),
-    );
+      quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
+      imageAiGenerated,
+    });
+    // Coverage EX-P1-4: manual create takes the same per-vendor
+    // advisory lock as import confirm, so skip_existing cannot be
+    // raced by a single create landing mid-import.
+    const dsAny = this.ds as unknown as {
+      isInitialized?: boolean;
+      transaction?: (
+        fn: (tx: {
+          query: (q: string, p: unknown[]) => Promise<unknown>;
+          getRepository: (e: never) => {
+            save: (x: Product) => Promise<Product>;
+          };
+        }) => Promise<Product>,
+      ) => Promise<Product>;
+    };
+    const savedProduct =
+      dsAny.isInitialized && typeof dsAny.transaction === 'function'
+        ? await dsAny.transaction(async (tx) => {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `product-import:${vendorId}`,
+            ]);
+            return tx.getRepository(Product as never).save(productEntity);
+          })
+        : await this.products.save(productEntity);
+    // Coverage AI-P2-6: link the approved variant to the saved
+    // product so the orphan sweep never reclaims a used image.
+    if (imageAiGenerated && savedProduct.imageUrl) {
+      await this.aiImageRepo()
+        .update(
+          {
+            vendorId,
+            state: 'approved',
+            publishedUrl: savedProduct.imageUrl,
+          },
+          { productId: savedProduct.id },
+        )
+        .catch(() => undefined);
+    }
+    return savedProduct;
   }
 
   /** Ahmed 2026-12-15 — نسخ منتج: نسخة جديدة في نفس النشاط بنفس
@@ -6556,6 +7107,9 @@ export class CatalogService {
   private async existingProductNames(
     vendorId: string,
     onlyNames?: string[],
+    runner?: {
+      query: (q: string, p?: unknown[]) => Promise<Array<{ folded: string }>>;
+    },
   ): Promise<Set<string>> {
     /* CATALOG-EXTRA P2-10: never load the vendor's whole catalog to
      * answer "does this name exist" — match only the file's names
@@ -6568,7 +7122,7 @@ export class CatalogService {
     // diacritics/tatweel (extra FROM chars are deleted by translate),
     // collapse whitespace, trim.
     const foldExpr = `btrim(regexp_replace(translate(lower("nameAr"), 'إأآىةؤئًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞـ', 'ااايهوي'), '\\s+', ' ', 'g'))`;
-    const rows: Array<{ folded: string }> = await this.ds.query(
+    const rows: Array<{ folded: string }> = await (runner ?? this.ds).query(
       `SELECT DISTINCT ${foldExpr} AS folded
          FROM products WHERE "vendorId" = $1
           AND ${foldExpr} = ANY($2)`,
@@ -6630,7 +7184,18 @@ export class CatalogService {
           row,
           status: 'valid' as const,
           name: data.nameAr,
+          nameEn: data.nameEn,
           price: data.price,
+          oldPrice: data.oldPrice,
+          description: data.description,
+          descriptionEn: data.descriptionEn,
+          imageUrl: data.imageUrl || null,
+          stock: data.stock,
+          quantityType: data.quantityType,
+          unit: data.unit,
+          sizes: data.sizes,
+          kind: data.kind,
+          isAvailable: data.isAvailable,
           existingDuplicate: existing.has(normalizeAr(data.nameAr)),
           warnings: warnByRow.get(row) ?? [],
           errors: [] as string[],
@@ -6661,6 +7226,7 @@ export class CatalogService {
       duplicateStrategy?: 'allow' | 'skip_existing';
       onlyRows?: number[];
       fingerprint?: string;
+      idempotencyKey?: string;
     },
   ) {
     const { v, cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
@@ -6674,10 +7240,24 @@ export class CatalogService {
       );
     }
     const result = this.parseAndValidateImport(file, cat, options?.mapping);
-    /* P2-11: when the client echoes a preview fingerprint it must
-     * match this file+mapping exactly; a stale/edited confirm is
-     * refused and must re-preview. (Absent = legacy client.) */
-    if (options?.fingerprint !== undefined) {
+    /* Coverage EX-P1-1/P1-2: confirm REQUIRES the preview
+     * fingerprint and an idempotency key — no preview, no import;
+     * a retry with the same key returns the stored batch result
+     * instead of creating the batch twice. */
+    if (!options?.fingerprint || !/^[0-9a-f]{64}$/.test(options.fingerprint)) {
+      throw new BadRequestException(
+        'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
+      );
+    }
+    if (
+      !options.idempotencyKey ||
+      !/^[A-Za-z0-9_-]{8,128}$/.test(options.idempotencyKey)
+    ) {
+      throw new BadRequestException(
+        'طلب التأكيد ناقص مفتاح منع التكرار — حدّث الصفحة واعمل معاينة وتأكيد من جديد.',
+      );
+    }
+    {
       const effective = Object.fromEntries(
         Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
       ) as Partial<Record<ProductImportField, number>>;
@@ -6687,6 +7267,16 @@ export class CatalogService {
         );
       }
     }
+    const idemKey = `product-import-idem:${vendorId}:${options.idempotencyKey}`;
+    const prior = await this.importBatchRecord(idemKey);
+    if (prior) {
+      if (prior.fingerprint !== options.fingerprint) {
+        throw new BadRequestException(
+          'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
+        );
+      }
+      return { ...prior.result, idempotentReplay: true };
+    }
     let valid = result.valid;
     const skipped: Array<{ row: number; name: string; reason: string }> = [];
     if (options?.onlyRows?.length) {
@@ -6694,79 +7284,209 @@ export class CatalogService {
       valid = valid.filter(({ row }) => keep.has(row));
     }
     const created: Array<{ row: number; id: string; name: string }> = [];
-    if (valid.length) {
-      const saved = await this.ds.transaction(async (manager) => {
-        /* CATALOG-EXTRA P2-10: skip_existing check INSIDE the write
-         * transaction under a per-vendor advisory lock — two parallel
-         * imports of the same name can no longer both pass. */
-        if (options?.duplicateStrategy === 'skip_existing') {
-          await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-            `product-import:${vendorId}`,
-          ]);
-          const existing = await this.existingProductNames(
-            vendorId,
-            valid.map(({ data }) => data.nameAr),
+    const batchId = randomUUID();
+    // Coverage EX-P2-5: an imported approved-AI image URL keeps its
+    // AI label instead of arriving as an ordinary photo.
+    const aiUrls = new Set<string>();
+    for (const { data } of valid) {
+      if (
+        data.imageUrl &&
+        (await this.aiImageUrlIsGenerated(vendorId, data.imageUrl))
+      )
+        aiUrls.add(data.imageUrl);
+    }
+    const outcome = await this.ds.transaction(async (manager) => {
+      /* Coverage EX-P1-2/P1-4: one per-vendor advisory lock for the
+       * whole confirm (idempotency re-check + skip_existing +
+       * writes). createProduct takes the same lock, and the
+       * existing-names check runs on the transaction manager — a
+       * manual create mid-import can no longer slip a duplicate
+       * past skip_existing, and a parallel retry sees the stored
+       * batch instead of importing twice. */
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `product-import:${vendorId}`,
+      ]);
+      const priorInTx = await this.importBatchRecord(idemKey, manager);
+      if (priorInTx) {
+        if (priorInTx.fingerprint !== options.fingerprint)
+          throw new BadRequestException(
+            'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
           );
-          valid = valid.filter(({ row, data }) => {
-            if (existing.has(normalizeAr(data.nameAr))) {
-              skipped.push({
-                row,
-                name: data.nameAr,
-                reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.',
-              });
-              return false;
-            }
-            return true;
-          });
-          if (!valid.length) return [];
-        }
-        const repo = manager.getRepository(Product);
-        return repo.save(
-          valid.map(({ data }) =>
-            repo.create({
-              ...data,
-              vendorId,
-              categoryId: v.categoryId,
-              imageUrl: resolveProductImageForWrite(data.imageUrl, {
-                nameAr: data.nameAr,
-                description: data.description,
-                categorySlug: cat?.slug ?? null,
-                categoryName: cat?.nameAr ?? null,
-                kind: data.kind,
-              }),
-            }),
-          ),
+        return { replay: priorInTx.result };
+      }
+      if (options?.duplicateStrategy === 'skip_existing' && valid.length) {
+        const existing = await this.existingProductNames(
+          vendorId,
+          valid.map(({ data }) => data.nameAr),
+          manager,
         );
-      });
-      saved.forEach((prod, i) =>
+        valid = valid.filter(({ row, data }) => {
+          if (existing.has(normalizeAr(data.nameAr))) {
+            skipped.push({
+              row,
+              name: data.nameAr,
+              reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.',
+            });
+            return false;
+          }
+          return true;
+        });
+      }
+      const repo = manager.getRepository(Product);
+      const saved = valid.length
+        ? await repo.save(
+            valid.map(({ data }) =>
+              repo.create({
+                ...data,
+                vendorId,
+                categoryId: v.categoryId,
+                imageAiGenerated: !!data.imageUrl && aiUrls.has(data.imageUrl),
+                imageUrl: resolveProductImageForWrite(data.imageUrl, {
+                  nameAr: data.nameAr,
+                  description: data.description,
+                  categorySlug: cat?.slug ?? null,
+                  categoryName: cat?.nameAr ?? null,
+                  kind: data.kind,
+                }),
+              }),
+            ),
+          )
+        : [];
+      saved.forEach((prod, idx) =>
         created.push({
-          row: valid[i].row,
+          row: valid[idx].row,
           id: prod.id,
           name: prod.nameAr,
         }),
       );
-    }
-    return {
-      totalRows: result.totalRows,
-      createdCount: created.length,
-      failedCount: result.errors.length,
-      skippedCount: skipped.length,
-      created,
-      skipped,
-      errors: result.errors,
-      warnings: result.warnings,
-      mapping: result.mapping,
-      unmappedHeaders: result.unmappedHeaders,
-    };
+      const batchResult = {
+        batchId,
+        totalRows: result.totalRows,
+        createdCount: created.length,
+        failedCount: result.errors.length,
+        skippedCount: skipped.length,
+        created,
+        skipped,
+        errors: result.errors,
+        warnings: result.warnings,
+        mapping: result.mapping,
+        unmappedHeaders: result.unmappedHeaders,
+      };
+      const record = {
+        kind: 'product-import-batch',
+        batchId,
+        vendorId,
+        actorId: ownerId,
+        fingerprint: options.fingerprint,
+        productIds: created.map((c) => c.id),
+        createdAt: new Date().toISOString(),
+        result: batchResult,
+      };
+      await this.storeImportBatchRecord(idemKey, record, manager);
+      await this.storeImportBatchRecord(
+        `product-import-batch:${batchId}`,
+        record,
+        manager,
+      );
+      await this.storeImportBatchRecord(
+        `product-import-latest:${vendorId}`,
+        record,
+        manager,
+      );
+      return { replay: null, result: batchResult };
+    });
+    if (outcome.replay) return { ...outcome.replay, idempotentReplay: true };
+    return outcome.result;
   }
 
-  /** تراجع عن دفعة استيراد (خطوة ١١): حذف منتجات الدفعة نفسها
-   *  بمعرّفاتها الراجعة من التأكيد، داخل نفس النشاط وبصلاحية حذف.
-   *  منتج اتطلب/اتحجز لا يُحذف — يرجع في skipped بسببه. */
+  /** Import batch/idempotency records live in app_config (existing
+   *  table, RLS already on) keyed by idempotency key and batch id —
+   *  written inside the import transaction so a batch and its
+   *  record commit or roll back together. */
+  private async importBatchRecord(
+    key: string,
+    manager?: { getRepository: (e: never) => unknown },
+  ): Promise<{
+    fingerprint: string;
+    vendorId: string;
+    productIds: string[];
+    createdAt: string;
+    result: Record<string, unknown>;
+  } | null> {
+    try {
+      const repo = (
+        manager
+          ? manager.getRepository(AppConfig as never)
+          : this.ds.getRepository(AppConfig)
+      ) as {
+        findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
+      };
+      if (typeof repo?.findOne !== 'function') return null;
+      const row = await repo.findOne({ where: { key } });
+      const value = row?.value as
+        { kind?: string; fingerprint?: string } | undefined;
+      if (!value || value.kind !== 'product-import-batch') return null;
+      return value as never;
+    } catch {
+      return null;
+    }
+  }
+  private async storeImportBatchRecord(
+    key: string,
+    record: Record<string, unknown>,
+    manager: { getRepository: (e: never) => unknown },
+  ): Promise<void> {
+    const repo = manager.getRepository(AppConfig as never) as {
+      findOne?: (o: unknown) => Promise<unknown>;
+      create?: (x: Record<string, unknown>) => unknown;
+      save?: (x: unknown) => Promise<unknown>;
+    };
+    // Test doubles without an app_config repo: persistence is a
+    // production-DataSource behaviour; the batch still returns.
+    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
+      return;
+    const existing = (await repo.findOne({ where: { key } })) as Record<
+      string,
+      unknown
+    > | null;
+    await repo.save(
+      existing
+        ? { ...existing, key, value: record }
+        : repo.create
+          ? repo.create({ key, value: record })
+          : { key, value: record },
+    );
+  }
+
+  /** آخر دفعة استيراد للنشاط (coverage EX-P2-3): زر التراجع
+   *  يفضل موجود بعد تحديث الصفحة، مش في ذاكرة المتصفح بس. */
+  async latestImportBatch(vendorId: string, ownerId: string, isAdmin = false) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (
+      v.ownerId !== ownerId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
+    )
+      throw new ForbiddenException('النشاط ده مش بتاعك');
+    const rec = await this.importBatchRecord(
+      `product-import-latest:${vendorId}`,
+    );
+    if (!rec || rec.vendorId !== vendorId) return { batch: null };
+    return { batch: rec.result };
+  }
+
+  /** تراجع عن دفعة استيراد (coverage EX-P1-3): مربوط بدفعة
+   *  مسجلة خادميًا (batchId من التأكيد) داخل نافذة ٣٠ يوم، وبنفس
+   *  حراس حذف المنتج الواحد (موقوف/اشتراك أول/سحب عروض/تنظيف
+   *  صورة/تدقيق)، وفحص المراجع والحذف داخل معاملة واحدة تقفل
+   *  صفوف المنتجات. معرّفات حرة من العميل لا تُقبل أبدًا. */
   async undoImportProducts(
     vendorId: string,
     ownerId: string,
-    productIds: unknown,
+    batchRef: unknown,
     isAdmin = false,
   ) {
     if (!UUID_RE.test(vendorId))
@@ -6782,62 +7502,129 @@ export class CatalogService {
     }
     if (!isAdmin && isActivityFrozen(v))
       throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
-    const ids = Array.isArray(productIds)
-      ? [
-          ...new Set(
-            productIds.filter(
-              (x): x is string => typeof x === 'string' && UUID_RE.test(x),
-            ),
-          ),
-        ].slice(0, 500)
-      : [];
+    if (!isAdmin && v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
+    if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
+    const batchId =
+      typeof batchRef === 'string'
+        ? batchRef
+        : batchRef && typeof batchRef === 'object'
+          ? typeof (batchRef as { batchId?: unknown }).batchId === 'string'
+            ? (batchRef as { batchId: string }).batchId
+            : ''
+          : '';
+    if (!UUID_RE.test(batchId))
+      throw new BadRequestException(
+        'التراجع بيكون عن دفعة استيراد مسجلة — افتح نتيجة آخر استيراد واضغط التراجع منها.',
+      );
+    const rec = await this.importBatchRecord(`product-import-batch:${batchId}`);
+    if (!rec || rec.vendorId !== vendorId)
+      throw new BadRequestException(
+        'الدفعة دي مش مسجلة عندنا لنشاطك — التراجع متاح لدفعات الاستيراد المسجلة بس.',
+      );
+    if (Date.now() - new Date(rec.createdAt).getTime() > 30 * 24 * 3600_000)
+      throw new BadRequestException(
+        'عدى أكتر من ٣٠ يوم على الدفعة دي فالتراجع الجماعي وقف — احذف أي منتج لوحده من اللوحة لو محتاج.',
+      );
+    const ids = [...new Set(rec.productIds ?? [])].filter((x) =>
+      UUID_RE.test(x),
+    );
     if (!ids.length)
       throw new BadRequestException('مفيش منتجات من الدفعة دي للتراجع عنها.');
-    const rows = await this.products.find({
-      where: ids.map((id) => ({ id, vendorId })),
-    });
-    const found = new Set(rows.map((r) => r.id));
+    if (ids.length > 500)
+      throw new BadRequestException('الدفعة أكبر من حد التراجع — كلمنا للدعم.');
     const deleted: string[] = [];
-    const skipped: Array<{ id: string; reason: string }> = ids
-      .filter((id) => !found.has(id))
-      .map((id) => ({
-        id,
-        reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).',
-      }));
-    for (const prod of rows) {
-      // P4 (2026-12-17): capture the id BEFORE remove() — TypeORM
-      // clears the primary key on the removed entity, so the undo
-      // response reported deleted:[null] for a product it had in
-      // fact deleted (proven live on the two-instance rehearsal).
-      const prodId = prod.id;
-      // Food-extra F-12: no FK exists to throw — check references
-      // for real; an ordered/booked import product is skipped.
-      const [itemRefs, bookingRefs] = await Promise.all([
-        this.ds
-          .getRepository(OrderItem)
-          .count({ where: { productId: prodId } }),
-        this.ds.getRepository(Booking).count({ where: { productId: prodId } }),
-      ]);
-      if (itemRefs > 0 || bookingRefs > 0) {
+    const skipped: Array<{ id: string; reason: string }> = [];
+    const photos: Array<string | null | undefined> = [];
+    await this.ds.transaction(async (manager) => {
+      await manager
+        .query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `product-import:${vendorId}`,
+        ])
+        .catch(() => undefined);
+      // Lock the product rows so a concurrent order/stock write
+      // serialises against the reference check + delete below.
+      await manager
+        .query(
+          'SELECT id FROM products WHERE id = ANY($1::uuid[]) AND "vendorId" = $2::uuid FOR UPDATE',
+          [ids, vendorId],
+        )
+        .catch(() => undefined);
+      const prodRepo = manager.getRepository(Product) as unknown as {
+        find?: (o: unknown) => Promise<Product[]>;
+        remove?: (r: Product) => Promise<unknown>;
+      };
+      const rows =
+        typeof prodRepo.find === 'function'
+          ? await prodRepo.find({
+              where: ids.map((id) => ({ id, vendorId })),
+            })
+          : await this.products.find({
+              where: ids.map((id) => ({ id, vendorId })),
+            });
+      const found = new Set(rows.map((r) => r.id));
+      for (const id of ids.filter((x) => !found.has(x)))
         skipped.push({
-          id: prodId,
-          reason:
-            'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
+          id,
+          reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده).',
         });
-        continue;
-      }
-      try {
-        await this.products.remove(prod);
+      for (const prod of rows) {
+        const prodId = prod.id;
+        const countRefs = async (entity: never) => {
+          const repo = manager.getRepository(entity) as unknown as {
+            count?: (o: unknown) => Promise<number>;
+          };
+          if (typeof repo?.count === 'function')
+            return repo.count({ where: { productId: prodId } });
+          return this.ds
+            .getRepository(entity)
+            .count({ where: { productId: prodId } });
+        };
+        const [itemRefs, bookingRefs] = await Promise.all([
+          countRefs(OrderItem as never),
+          countRefs(Booking as never),
+        ]);
+        if (itemRefs > 0 || bookingRefs > 0) {
+          skipped.push({
+            id: prodId,
+            reason:
+              'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
+          });
+          continue;
+        }
+        await manager
+          .query(
+            `UPDATE service_request_quotes SET status = 'withdrawn'
+              WHERE "productId" = $1 AND status = 'open'`,
+            [prodId],
+          )
+          .catch(() => undefined);
+        if (typeof prodRepo.remove === 'function') await prodRepo.remove(prod);
+        else await this.products.remove(prod);
         deleted.push(prodId);
-      } catch {
-        skipped.push({
-          id: prodId,
-          reason:
-            'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
-        });
+        photos.push(prod.imageUrl);
       }
+    });
+    for (const url of photos)
+      await this.cleanupProductPhoto(url, [v.ownerId, ownerId]);
+    try {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      await this.audit.save(
+        this.audit.create({
+          actorId: ownerId,
+          actorName: actor?.fullName ?? null,
+          action: 'product.import_undone',
+          resourceType: 'vendor',
+          resourceId: vendorId,
+          details: { batchId, deletedCount: deleted.length, skipped },
+        }),
+      );
+    } catch {
+      /* التدقيق لا يكسر تراجعًا تم فعلًا */
     }
-    return { deletedCount: deleted.length, deleted, skipped };
+    return { batchId, deletedCount: deleted.length, deleted, skipped };
   }
   /** F32 DISCOVERY — star + bell state on product rows: isFavorite
    *  (pinned by this caller) and watchingStock («notify me» active).
@@ -6954,7 +7741,12 @@ export class CatalogService {
     const pg = parsePagination(page);
     const rows = await this.products.find({
       where: { vendorId },
-      order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' },
+      order: {
+        menuSection: 'ASC',
+        sortOrder: 'ASC',
+        createdAt: 'DESC',
+        id: 'DESC',
+      },
       take: pg.take,
       skip: pg.skip,
     });
@@ -8466,8 +9258,67 @@ export class VendorsController {
     @Param('id') id: string,
     @Param('variantId') variantId: string,
     @CurrentUser() u: AuthedUser,
+    @Body()
+    body?: {
+      confirmNoPeopleOrBrands?: unknown;
+      confirmMatchesProduct?: unknown;
+    },
   ) {
     return this.svc.approveAiProductImage(
+      id,
+      variantId,
+      u.id,
+      u.role === 'admin',
+      body ?? {},
+    );
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Get(':id/products/translation-status')
+  translationStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.translationStatus(id, u.id, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.update')
+  @Post(':id/products/:pid/translation/retry')
+  retryTranslation(
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() body?: { field?: unknown },
+  ) {
+    return this.svc.retryProductTranslation(
+      id,
+      pid,
+      u.id,
+      u.role === 'admin',
+      body?.field,
+    );
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.update')
+  @Post(':id/products/:pid/translation/edit')
+  editTranslation(
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() body?: { field?: unknown; text?: unknown },
+  ) {
+    return this.svc.editProductTranslation(
+      id,
+      pid,
+      u.id,
+      u.role === 'admin',
+      body,
+    );
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/ai-image/:variantId/cancel')
+  cancelAiImage(
+    @Param('id') id: string,
+    @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.cancelAiProductImage(
       id,
       variantId,
       u.id,
@@ -8535,8 +9386,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 6,
-        parts: 7,
+        fields: 7,
+        parts: 8,
         // Uploads-extra P2-7: mapping/onlyRows JSON fields are a
         // few KB at most; busboy's 1 MB default field cap
         // buffered giant text fields before any validation.
@@ -8545,32 +9396,84 @@ export class VendorsController {
     }),
   )
   private parseImportOptions(body: Record<string, unknown> | undefined) {
-    const parseJson = (raw: unknown): unknown => {
-      if (typeof raw !== 'string' || !raw.trim()) return undefined;
+    // Coverage EX-P1-1: malformed options are a 400, never a silent
+    // fall-through to the most dangerous default (all rows / auto
+    // mapping / allow duplicates).
+    const bad = (what: string) =>
+      new BadRequestException(
+        `خيارات الاستيراد فيها ${what} مش سليم — حدّث الصفحة واعمل معاينة وتأكيد من جديد.`,
+      );
+    const parseJson = (raw: unknown, what: string): unknown => {
+      if (raw === undefined || raw === null || raw === '') return undefined;
+      if (typeof raw !== 'string') throw bad(what);
       try {
         return JSON.parse(raw) as unknown;
       } catch {
-        return undefined;
+        throw bad(what);
       }
     };
-    const mapping = parseJson(body?.mapping);
-    const onlyRows = parseJson(body?.onlyRows);
+    const mappingRaw = parseJson(body?.mapping, 'مطابقة أعمدة');
+    let mapping: Partial<Record<ProductImportField, number>> | undefined;
+    if (mappingRaw !== undefined) {
+      if (
+        !mappingRaw ||
+        typeof mappingRaw !== 'object' ||
+        Array.isArray(mappingRaw)
+      )
+        throw bad('مطابقة أعمدة');
+      mapping = {};
+      for (const [k, v] of Object.entries(mappingRaw)) {
+        if (!(PRODUCT_IMPORT_FIELDS as string[]).includes(k))
+          throw bad('مطابقة أعمدة');
+        if (!Number.isInteger(v) || (v as number) < -1 || (v as number) > 63)
+          throw bad('مطابقة أعمدة');
+        mapping[k as ProductImportField] = v as number;
+      }
+    }
+    const onlyRaw = parseJson(body?.onlyRows, 'اختيار صفوف');
+    let onlyRows: number[] | undefined;
+    if (onlyRaw !== undefined) {
+      if (
+        !Array.isArray(onlyRaw) ||
+        onlyRaw.length > 500 ||
+        onlyRaw.some(
+          (n) =>
+            !Number.isInteger(n) || (n as number) < 1 || (n as number) > 10000,
+        )
+      )
+        throw bad('اختيار صفوف');
+      onlyRows = [...new Set(onlyRaw as number[])];
+    }
+    const strat = body?.duplicateStrategy;
+    if (strat !== undefined && strat !== 'allow' && strat !== 'skip_existing')
+      throw bad('اختيار تكرار');
+    const fingerprint = body?.fingerprint;
+    if (
+      fingerprint !== undefined &&
+      (typeof fingerprint !== 'string' ||
+        (fingerprint !== '' && !/^[0-9a-f]{64}$/.test(fingerprint)))
+    )
+      throw bad('بصمة معاينة');
+    const idempotencyKey = body?.idempotencyKey;
+    if (
+      idempotencyKey !== undefined &&
+      (typeof idempotencyKey !== 'string' ||
+        !/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey))
+    )
+      throw bad('مفتاح منع تكرار');
     return {
-      mapping:
-        mapping && typeof mapping === 'object'
-          ? (mapping as Partial<Record<ProductImportField, number>>)
-          : undefined,
+      mapping,
       duplicateStrategy:
-        body?.duplicateStrategy === 'skip_existing'
+        strat === 'skip_existing'
           ? ('skip_existing' as const)
           : ('allow' as const),
-      onlyRows: Array.isArray(onlyRows)
-        ? onlyRows.filter((n): n is number => Number.isInteger(n))
-        : undefined,
+      onlyRows,
       fingerprint:
-        typeof body?.fingerprint === 'string' && body.fingerprint
-          ? body.fingerprint
+        typeof fingerprint === 'string' && fingerprint
+          ? fingerprint
           : undefined,
+      idempotencyKey:
+        typeof idempotencyKey === 'string' ? idempotencyKey : undefined,
     };
   }
   /** معاينة الاستيراد بلا كتابة (مطابقة + تحقق + تكرار). */
@@ -8581,8 +9484,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 6,
-        parts: 7,
+        fields: 7,
+        parts: 8,
         // Uploads-extra P2-7: mapping/onlyRows JSON fields are a
         // few KB at most; busboy's 1 MB default field cap
         // buffered giant text fields before any validation.
@@ -8613,8 +9516,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 6,
-        parts: 7,
+        fields: 7,
+        parts: 8,
         // Uploads-extra P2-7: mapping/onlyRows JSON fields are a
         // few KB at most; busboy's 1 MB default field cap
         // buffered giant text fields before any validation.
@@ -8643,19 +9546,25 @@ export class VendorsController {
       this.parseImportOptions(body),
     );
   }
-  /** تراجع عن دفعة الاستيراد بمعرّفات منتجاتها. */
+  /** آخر دفعة استيراد مسجلة (زر التراجع بعد تحديث الصفحة). */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Get(':id/products/import/latest')
+  latestImport(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.latestImportBatch(id, u.id, u.role === 'admin');
+  }
+  /** تراجع عن دفعة الاستيراد المسجلة بمعرّف الدفعة. */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @RequireProductPerm('products.delete')
   @Post(':id/products/import/undo')
   undoImport(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
-    @Body() body: { productIds?: unknown },
+    @Body() body: { batchId?: unknown },
   ) {
     return this.svc.undoImportProducts(
       id,
       u.id,
-      body?.productIds,
+      body?.batchId,
       u.role === 'admin',
     );
   }
