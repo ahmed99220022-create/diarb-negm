@@ -313,6 +313,18 @@
          من غير sheet يفضلوا في تدفق الصفحة زي ما هم. */
       body.page-open .toast-zone{position:fixed;z-index:520;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
       body.page-open #dnInlineBannerZone{position:fixed;z-index:515;inset-inline:16px;top:calc(64px + env(safe-area-inset-top,0px));max-width:620px;margin-inline:auto;padding:0}
+      /* A11Y2-1: dnAsk من الرئيسية/قائمة (بلا page-open) كان يخفي toast
+         تمامًا (static خارج الشاشة تحت overlay 500). ما دام حوار dnAsk
+         مفتوحًا يطفو toast/البانر فوقه دائمًا، ومن غير حوار يرجعان
+         لتدفق الصفحة زي ما هما. */
+      body.dn-ask-open .toast-zone{position:fixed;z-index:520;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
+      /* البانر فوق الحوار على الشاشات الطويلة بس: على القصيرة كان
+         بيغطي بطاقة الحوار وأزرارها بصريًا (360x400) فيبقى تحت
+         الـoverlay لحد إغلاق الحوار. */
+      @media (min-height:561px){body.dn-ask-open #dnInlineBannerZone{position:fixed;z-index:515;inset-inline:16px;top:calc(64px + env(safe-area-inset-top,0px));max-width:620px;margin-inline:auto;padding:0}}
+      /* شاشة قصيرة: toast أسفل الشاشة لا يحجب أزرار الحوار — الحوار
+         ينزاح لأعلى بمقدار منطقة toast ما دام فيه toast ظاهر. */
+      @media (max-height:560px){body.dn-ask-open:has(#toastZone:not(:empty)) .dn-ask-overlay{padding-bottom:calc(116px + env(safe-area-inset-bottom,0px))}}
       .sheet-bar .sheet-lang{margin-inline-start:auto;min-height:44px}
       /* U-05: حوار تأكيد/إدخال داخل التطبيق بدل confirm/prompt الأصلية */
       .dn-ask-overlay{position:fixed;inset:0;z-index:500;background:rgba(20,16,45,.55);display:flex;align-items:center;justify-content:center;padding:16px}
@@ -999,7 +1011,7 @@
     if(s) s.classList.add('hide');
     /* إعادة حساب inert: يبقى إن كان حوار مفتوحًا فوق الافتتاح. */
     var mz0 = document.getElementById('modalZone');
-    splashBgInert(!!(mz0 && mz0.innerHTML));
+    splashBgInert(!!((mz0 && mz0.innerHTML) || document.querySelector('[data-dn-ask]')));
     try{ window.scrollTo(0,0); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     /* إعادة التركيز بعد الافتتاح: لبداية المحتوى الرئيسي بدل body. */
     if(wasInside){
@@ -1023,6 +1035,7 @@
     if(!s || s.classList.contains('hide')) return;
     /* حوار مفتوح فوق الافتتاح: Escape له وحده (يغلقه معالج الحوار). */
     var mzE = document.getElementById('modalZone');
+    if(document.querySelector('[data-dn-ask]')) return;
     if(mzE && mzE.innerHTML) return;
     if(ev.key === 'Escape'){
       ev.preventDefault();
@@ -5463,16 +5476,32 @@ function taskPill(st){
 /* A8-05: مؤقّت toast يقف طول ما المؤشر/التركيز عليه — من يتنقل
    بلوحة المفاتيح ببطء لا يفقد زر ✕/«تراجع» قبل الوصول إليه. */
 function dnToastTimer(d, ms, onExpire){
-  var remain = ms, started = Date.now(), timer = null, paused = false;
-  function arm(){ started = Date.now(); timer = setTimeout(onExpire, remain); }
-  function pause(){ if(paused) return; paused = true; clearTimeout(timer); remain = Math.max(0, remain - (Date.now() - started)); }
+  /* A11Y2-2: سجلّ بالمؤقّتات الحية + «مسك» خارجي: ما دام dnAsk
+     مفتوحًا وtoastZone inert (زر ✕/«تراجع» غير قابل للوصول بـTab)
+     تقف كل مؤقّتات toast — الموجودة واللي تظهر أثناء الحوار — وتكمل
+     بالباقي بعد إغلاقه، فلا ينتهي «تراجع» أثناء تأكيد مفتوح. */
+  var live = dnToastTimer._live || (dnToastTimer._live = []);
+  var remain = ms, started = Date.now(), timer = null, paused = false, holds = 0, cleared = false;
+  function detach(){ var i = live.indexOf(api); if(i >= 0) live.splice(i, 1); }
+  function arm(){ if(cleared || paused || holds > 0 || timer) return; started = Date.now(); timer = setTimeout(function(){ timer = null; cleared = true; detach(); onExpire(); }, remain); }
+  function stopClock(){ if(!timer) return; clearTimeout(timer); timer = null; remain = Math.max(0, remain - (Date.now() - started)); }
+  function pause(){ if(paused) return; paused = true; stopClock(); }
   function resume(){ if(!paused) return; paused = false; arm(); }
+  function hold(){ holds++; if(holds === 1) stopClock(); }
+  function release(){ if(holds > 0) holds--; if(holds === 0) arm(); }
   d.addEventListener('mouseenter', pause);
   d.addEventListener('mouseleave', resume);
   d.addEventListener('focusin', pause);
   d.addEventListener('focusout', function(ev){ if(!d.contains(ev.relatedTarget)) resume(); });
-  arm();
-  return { clear: function(){ clearTimeout(timer); } };
+  var api = { clear: function(){ cleared = true; if(timer){ clearTimeout(timer); timer = null; } detach(); }, hold: hold, release: release };
+  live.push(api);
+  if(dnToastTimer._held) hold(); else arm();
+  return api;
+}
+function dnHoldToastTimers(on){
+  dnToastTimer._held = !!on;
+  var live = (dnToastTimer._live || []).slice();
+  for(var i = 0; i < live.length; i++){ if(on) live[i].hold(); else live[i].release(); }
 }
 /* A8-09: تنقّل بالأسهم/Home/End بين أزرار التبويبات الشقيقة (تبقى
    أزرار تنقّل بـaria-current، لا tablist ناقص بلا tabpanel). في RTL
@@ -5764,8 +5793,24 @@ function dnRefreshBackgroundInert(){
   try{
     var sp = document.getElementById('splash');
     var mz = document.getElementById('modalZone');
-    dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.innerHTML)));
+    dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.innerHTML) || document.querySelector('[data-dn-ask]')));
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+}
+/* A11Y2-3: خلفية dnAsk inert شاملة — فوق قائمة الـsheet/الافتتاح
+   تضيف #splash و#toastZone و#dnInlineBannerZone و#modalZone نفسه
+   (dnAsk فوق sheet: الـsheet خلفية). قائمة dnSetBackgroundInert
+   الأصلية لا تشملها عمدًا حتى لا يعطّل الـsheet/الافتتاح نفسه.
+   عند الإغلاق: فكّ الكل ثم dnRefreshBackgroundInert يعيد inert
+   الخلفية الأصلية إن بقي sheet/افتتاح تحت الحوار. */
+function dnAskBackgroundEls(){
+  return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link, #splash, #toastZone, #dnInlineBannerZone, #modalZone');
+}
+function dnSetAskBackgroundInert(on){
+  try{
+    var els = dnAskBackgroundEls();
+    for(var i=0;i<els.length;i++){ if(on) els[i].setAttribute('inert',''); else els[i].removeAttribute('inert'); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+  if(!on) dnRefreshBackgroundInert();
 }
 function dnFocusableIn(container){
   if(!container) return [];
@@ -5973,6 +6018,7 @@ function dnToastUndo(msg, undoFn){
    الرسالة/القيمة الافتراضية بتترجم في وضع EN والقيمة المرجعة هي
    الأصلية لو المستخدم قبل الافتراضي زي ما هو (نفس قاعدة غلاف prompt). ===== */
 var __dnAskChain = Promise.resolve();
+var __dnAskOpenCount = 0;
 function dnAsk(opts){
   opts = opts || {};
   var run = function(){ return dnAskNow(opts); };
@@ -6011,12 +6057,48 @@ function dnAskNow(opts){
       + '<button type="button" class="btn btn-ghost" data-dn-ask-cancel>' + esc(en ? 'Cancel' : 'إلغاء') + '</button>'
       + '</div></div>';
     document.body.appendChild(overlay);
+    /* A11Y2: حوار مفتوح = toast فوقه دائمًا (dn-ask-open)، خلفية
+       inert شاملة، ومؤقّتات toast واقفة طول الحوار. */
+    __dnAskOpenCount++;
+    try{ document.body.classList.add('dn-ask-open'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+    dnSetAskBackgroundInert(true);
+    if(__dnAskOpenCount === 1) dnHoldToastTimers(true);
     try{ dnEnhancePasswordFields(overlay); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     var done = false;
     function finish(val){
       if(done) return; done = true;
+      try{ document.removeEventListener('keydown', onDocKey, true); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       try{ overlay.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
-      try{ if(prevFocus && document.contains(prevFocus)) prevFocus.focus({preventScroll:true}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      __dnAskOpenCount = Math.max(0, __dnAskOpenCount - 1);
+      if(__dnAskOpenCount === 0){
+        try{ document.body.classList.remove('dn-ask-open'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+        dnHoldToastTimers(false);
+      }
+      /* فكّ inert قبل استعادة التركيز (هدفه قد يكون داخل sheet/
+         splash/toast) مع إبقاء inert ما تحت الحوار إن وُجد. */
+      if(__dnAskOpenCount === 0) dnSetAskBackgroundInert(false);
+      try{
+        var restored = false;
+        if(prevFocus && prevFocus !== document.body && document.contains(prevFocus)){
+          prevFocus.focus({preventScroll:true});
+          restored = document.activeElement === prevFocus;
+        }
+        if(!restored){
+          var sp2 = document.getElementById('splash');
+          var cands = [document.querySelector('#modalZone .sheet-back'),
+            document.querySelector('#modalZone .sheet-lang'),
+            (sp2 && !sp2.classList.contains('hide')) ? document.getElementById('splashStartBtn') : null,
+            (sp2 && !sp2.classList.contains('hide')) ? sp2.querySelector('#splashBoot button') : null,
+            document.getElementById('app')];
+          for(var ci = 0; ci < cands.length && !restored; ci++){
+            var fb = cands[ci];
+            if(!fb) continue;
+            if(fb.id === 'app') fb.setAttribute('tabindex','-1');
+            fb.focus({preventScroll:true});
+            restored = document.activeElement === fb;
+          }
+        }
+      }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       resolve(val);
     }
     function ok(){
@@ -6031,10 +6113,24 @@ function dnAskNow(opts){
     overlay.querySelector('[data-dn-ask-cancel]').addEventListener('click', cancel);
     overlay.addEventListener('mousedown', function(ev){ if(ev.target === overlay) cancel(); });
     overlay.addEventListener('keydown', function(ev){
-      if(ev.key === 'Escape'){ ev.preventDefault(); ev.stopPropagation(); cancel(); }
-      else if(ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input' && !opts.multiline){ ev.preventDefault(); ok(); }
-      else if(ev.key === 'Tab'){ dnTrapTab(ev, overlay.querySelector('.dn-ask-card')); }
+      if(ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input' && !opts.multiline){ ev.preventDefault(); ok(); }
     }, true);
+    /* A11Y2-3: Escape/Tab على مستوى document بالالتقاط — حيان دائمًا
+       حتى لو سرقت إعادة render التركيز خارج الحوار (كان معالج
+       الـoverlay وحده يموت عندها ويبقى الحوار مفتوحًا بلا Esc).
+       Tab من خارج البطاقة يرجع لموضع آمن داخلها (حقل/إلغاء). */
+    function onDocKey(ev){
+      if(ev.key === 'Escape'){ ev.preventDefault(); ev.stopPropagation(); cancel(); }
+      else if(ev.key === 'Tab'){
+        ev.stopPropagation();
+        if(!overlay.contains(document.activeElement)){
+          ev.preventDefault();
+          var safe = overlay.querySelector('#dn-ask-input') || overlay.querySelector('[data-dn-ask-cancel]');
+          if(safe) safe.focus();
+        } else dnTrapTab(ev, overlay.querySelector('.dn-ask-card'));
+      }
+    }
+    document.addEventListener('keydown', onDocKey, true);
     try{
       var inp2 = overlay.querySelector('#dn-ask-input');
       if(inp2){ inp2.focus(); if(inp2.select && !opts.password) inp2.select(); }
@@ -6500,7 +6596,7 @@ function enterApp(){
   /* فك inert عن الخلفية: الدخول التلقائي بعد الريفريش لا يمر بنقرة
      «ابدأ» التي كانت تفكه، وبدون الفك تبقى الصفحة كلها غير قابلة
      للنقر رغم اختفاء شاشة البداية. */
-  try{ var __bg = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link'); for(var __bi = 0; __bi < __bg.length; __bi++) __bg[__bi].removeAttribute('inert'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+  try{ if(!document.querySelector('[data-dn-ask]')){ var __bg = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link'); for(var __bi = 0; __bi < __bg.length; __bi++) __bg[__bi].removeAttribute('inert'); } }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   window.scrollTo(0,0);
   /* استعادة الشاشة: رابط عميق متشارك (#cat/cars) أو شاشة الريفريش
      (#vendor/orders/…، #admin/finance، #courier، #mine/wallet) —

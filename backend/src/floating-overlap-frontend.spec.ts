@@ -41,9 +41,13 @@ describe('floating search/assistant overlap', () => {
     expect(zone).toBeGreaterThan(-1);
     expect(zone).toBeLessThan(main);
     expect(html).toMatch(/\.toast-zone\{position:static;/);
+    // fixed only as a modal-context lift (sheet page-open / dnAsk
+    // dn-ask-open, A11Y2-1), never the base rule over page content
     expect(html).not.toMatch(
-      /\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
+      /(^|\n)\s*\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
     );
+    expect(html).toContain('body.page-open .toast-zone{position:fixed;z-index:520;');
+    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
     expect(html).toContain('.toast-zone:empty{display:none}');
     // stale/offline/queue/api banners also inline, appended to the banner zone
     expect(html).not.toContain('position:fixed;bottom:var(--dn-fab-clearance)');
