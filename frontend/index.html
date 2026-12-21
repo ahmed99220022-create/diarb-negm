@@ -13959,7 +13959,10 @@ function renderWalletTab(){
     }
   });
   _heldTotal = moneyRound2(_heldTotal);
-  var _spendableTotal = (dnDashNum(w.totalBalance)===null) ? null : Math.max(0, moneyRound2(Number(w.totalBalance) - _heldTotal));
+  /* الخادم يحسب القابل/المحجوز بنفس قاعدة الصرف — يُفضَّل على
+     حساب الواجهة من القوائم. */
+  if(dnDashNum(w.heldBalance)!==null) _heldTotal = moneyRound2(Number(w.heldBalance));
+  var _spendableTotal = (dnDashNum(w.spendableBalance)!==null) ? Math.max(0, moneyRound2(Number(w.spendableBalance))) : ((dnDashNum(w.totalBalance)===null) ? null : Math.max(0, moneyRound2(Number(w.totalBalance) - _heldTotal)));
   var _negByVendor = {};
   (w.entries||[]).forEach(function(en){
     if(!en.vendorId) return;
@@ -33060,7 +33063,7 @@ function w3MirrorOrder(o){
     receiptSubmittedAt:(o.receiptSubmittedAt||null),
     /* Part-B (بند 3): تحذيرات الإيصال — اسم المرسل vs حساب العميل + اسم المستلم vs التاجر. */
     senderMismatch:!!o.senderMismatch, senderMismatchDetail:(o.senderMismatchDetail||null),
-    payeeMismatch:!!o.payeeMismatch, payeeMismatchDetail:(o.payeeMismatchDetail||null),
+    payeeMismatch:!!o.payeeMismatch, payeeMismatchDetail:(o.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!o.receiptPhotoUnfetchable,
     /* «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل: بلا تاجر، كاش بس. */
     isOpenRequest:!!o.isOpenRequest, openRequestText:(o.openRequestText||null), shopName:(o.shopName||null),
     purchaseAmount:(o.purchaseAmount!=null ? Number(o.purchaseAmount) : null),
@@ -33194,7 +33197,7 @@ function w3MirrorOrphanBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
     customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
   var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
   if(!S.orphanBookings) S.orphanBookings=[];
@@ -33253,7 +33256,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -33272,7 +33275,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -33289,7 +33292,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -33317,7 +33320,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -33344,7 +33347,7 @@ function w3MirrorBooking(b){
       ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
     var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
     if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
     S.svcBookings.unshift(les); return les;
@@ -33372,7 +33375,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null), receiptPhotoUnfetchable:!!b.receiptPhotoUnfetchable};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -33832,6 +33835,8 @@ function w3ReceiptRowBadges(r){
   /* Part-B (بند 3): اسم المرسل في الإيصال مختلف عن اسم حساب العميل —
      تحذير بس، الطلب ميرفضش بسبب الاسم وحده. */
   if(r && r.senderMismatch) h += ' <span class="pill pill-late" title="اسم المرسل في الإيصال مختلف عن اسم حساب العميل — راجع الإيصال قبل ما تأكد">⚠️ اسم المرسل مختلف' + (r.senderMismatchDetail ? ' — ' + esc(r.senderMismatchDetail) : '') + '</span>';
+  /* بند 11: صورة إيصال تعذّر جلبها — تحذير ظاهر للمراجع. */
+  if(r && r.receiptPhotoUnfetchable) h += ' <span class="pill pill-late" title="صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد">⚠️ صورة الإيصال مش بتفتح</span>';
   if(r && r.receiptEscalated) h += ' <span class="pill pill-late">⏰ متأخر — عدى ساعة من غير رد</span>';
   else if(r && r.receiptDeadlineAt) h += ' <span class="pill pill-conf">مهلة الرد حتى ' + esc(w3FmtCairo(r.receiptDeadlineAt)) + '</span>';
   return h;
@@ -34086,6 +34091,7 @@ function w3PayDetailHTML(ent, title){
          وحده؛ التاجر يراجع قبل ما يأكد. (نفس القاعدة لاسم المستلم.) */
       + (ent.senderMismatch ? '<div class="notice notice-red">'+icon('x')+'<span><b>⚠️ اسم المرسل في الإيصال مختلف عن اسم حساب العميل'+(ent.senderMismatchDetail ? ' — المرسل في الإيصال: «'+esc(ent.senderMismatchDetail)+'»' : '')+'</b> — راجع الإيصال كويس قبل ما تأكد؛ الاسم المختلف لوحده مش سبب للرفض.</span></div>' : '')
       + (ent.payeeMismatch ? '<div class="notice notice-red">'+icon('x')+'<span><b>⚠️ اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر</b> — راجع الإيصال كويس قبل ما تأكد؛ الاختلاف لوحده مش سبب للرفض.</span></div>' : '')
+      + (ent.receiptPhotoUnfetchable ? '<div class="notice notice-red">'+icon('x')+'<span><b>⚠️ صورة الإيصال مش بتفتح عند النظام</b> — فحص تكرار الصورة اتخطّى، راجع الرقم والصورة بنفسك قبل ما تأكد.</span></div>' : '')
       + '<p class="small muted">'+esc(w3PayKindText(kind))+'</p>'
       + w3ReceiptFormHTML(ent);
   }
@@ -34270,7 +34276,7 @@ function w3ShowPayDetail(kind, localId){
       if(m){ openModal(w3PayDetailHTML(m, 'الدفع وإرسال الإيصال — '+(m.no||''))); return; }
       /* ماقدرناش نبناء المرآة من الرد — حدّث حقول الإيصال على المرآة المحلية
          من الرد نفسه حتى تظهر حالة الرفض/الانتظار كما قررها الخادم. */
-      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptPhotoUrl = (res.receiptPhotoUrl!=null ? res.receiptPhotoUrl : ent.receiptPhotoUrl); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; /* Part-B (بند 3): تحذيرات الإيصال من القراءة المنفردة. */ if(res.senderMismatch!=null) ent.senderMismatch = !!res.senderMismatch; if(res.senderMismatchDetail!=null) ent.senderMismatchDetail = res.senderMismatchDetail; if(res.payeeMismatch!=null) ent.payeeMismatch = !!res.payeeMismatch; if(res.payeeMismatchDetail!=null) ent.payeeMismatchDetail = res.payeeMismatchDetail; }
+      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptPhotoUrl = (res.receiptPhotoUrl!=null ? res.receiptPhotoUrl : ent.receiptPhotoUrl); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; /* Part-B (بند 3): تحذيرات الإيصال من القراءة المنفردة. */ if(res.senderMismatch!=null) ent.senderMismatch = !!res.senderMismatch; if(res.senderMismatchDetail!=null) ent.senderMismatchDetail = res.senderMismatchDetail; if(res.payeeMismatch!=null) ent.payeeMismatch = !!res.payeeMismatch; if(res.payeeMismatchDetail!=null) ent.payeeMismatchDetail = res.payeeMismatchDetail; if(res.receiptPhotoUnfetchable!=null) ent.receiptPhotoUnfetchable = !!res.receiptPhotoUnfetchable; }
       openModal(w3PayDetailHTML(ent, 'الدفع وإرسال الإيصال — '+(ent.no||'')));
     }).catch(function(){ openModal(w3PayDetailHTML(ent, 'الدفع وإرسال الإيصال — '+(ent.no||''))); });
     return;

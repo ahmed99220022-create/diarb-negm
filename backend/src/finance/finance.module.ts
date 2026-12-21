@@ -109,6 +109,10 @@ import {
 } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
+import {
+  transactionCommissionTerms,
+  type VendorTermsRow,
+} from '../people/vendor-terms-math';
 
 import {
   effectiveCommissionPercentForModel,
@@ -956,7 +960,12 @@ export class FinanceService {
    *  المضبوطة محفوظة كشرط مالك، لكن الاستحقاق الفعلي للطلبات
    *  الأونلاين (الأقسام الستة) وحجوزات تأجير السيارات بس — غيرها
    *  0 مهما كان النموذج/النسبة. */
-  private vendorTermsFor(v: Vendor, slug: string | null, globalPct: number) {
+  private vendorTermsFor(
+    v: Vendor,
+    slug: string | null,
+    globalPct: number,
+    history: VendorTermsRow[] = [],
+  ) {
     const model = v.revenueModel ?? 'subscription';
     const rate = effectiveCommissionPercentForModel(
       model,
@@ -974,6 +983,9 @@ export class FinanceService {
       accrues,
       orderEligible,
       rentalEligible,
+      // بند 7: سجل الشروط التاريخي (تجربة/تبديل نموذج/نسبة) —
+      // عمولة كل معاملة من شروط وقتها كالمستحقات، لا الحالية.
+      history,
       reason: !commissionAccrues(model)
         ? 'اشتراك فقط — لا عمولة'
         : orderEligible
@@ -999,6 +1011,51 @@ export class FinanceService {
     );
   }
 
+  /** بند 7: سجل شروط الأنشطة دفعة واحدة (نفس قراءة receivables). */
+  private async loadTermsHistory(
+    vendorIds: string[],
+  ): Promise<Map<string, VendorTermsRow[]>> {
+    const out = new Map<string, VendorTermsRow[]>();
+    if (!vendorIds.length) return out;
+    const rows = await this.ds
+      .getRepository(VendorTermsHistory)
+      .find({ where: vendorIds.map((id) => ({ vendorId: id })) })
+      .catch(() => [] as VendorTermsHistory[]);
+    for (const h of rows) {
+      const l = out.get(h.vendorId) ?? [];
+      l.push({
+        revenueModel: h.revenueModel ?? null,
+        amountMonthly: Number(h.amountMonthly),
+        commissionPercent: Number(h.commissionPercent),
+        kind: h.kind ?? 'terms',
+        validFrom: h.validFrom,
+        validTo: h.validTo ?? null,
+      });
+      out.set(h.vendorId, l);
+    }
+    return out;
+  }
+
+  /** بند 7: شروط عمولة معاملة واحدة بالقاعدة الموحدة
+   *  (transactionCommissionTerms — نفس المستحقات حرفيًا). */
+  private commissionTermsAt(
+    terms: ReturnType<FinanceService['vendorTermsFor']>,
+    eligible: boolean,
+    snapshotRate: number | string | null | undefined,
+    snapshotAccrues: boolean | null | undefined,
+    at: Date | string | null | undefined,
+  ): { rate: number; accrues: boolean } {
+    return transactionCommissionTerms({
+      eligible,
+      snapshotRate,
+      snapshotAccrues,
+      history: terms.history ?? [],
+      fallbackModel: terms.model,
+      fallbackPercent: terms.rate,
+      at,
+    });
+  }
+
   private async ensureVendorTerms(
     vendorIds: (string | null | undefined)[],
     vendorById: Map<string, Vendor>,
@@ -1015,11 +1072,17 @@ export class FinanceService {
       where: missing.map((id) => ({ id })),
     });
     const slugs = await this.slugByVendorId(extra);
+    const histories = await this.loadTermsHistory(extra.map((v) => v.id));
     for (const v of extra) {
       vendorById.set(v.id, v);
       vendorTerms.set(
         v.id,
-        this.vendorTermsFor(v, slugs.get(v.id) ?? null, globalPct),
+        this.vendorTermsFor(
+          v,
+          slugs.get(v.id) ?? null,
+          globalPct,
+          histories.get(v.id) ?? [],
+        ),
       );
     }
   }
@@ -1231,6 +1294,9 @@ export class FinanceService {
   private async deliveryWorkSection(
     scope: FinanceScope,
     range: { from: string | null; to: string | null },
+    // بند 9: الفلاتر الضيقة تسري على قسم شغل التوصيل كالسطور —
+    // فلتر بلا مطابقة يعطي قسمًا فارغًا لا ممتلئًا.
+    narrow?: ResolvedReportFilters | null,
   ) {
     const empty = {
       companies: [] as DeliveryCompanySection[],
@@ -1285,6 +1351,20 @@ export class FinanceService {
         courierRows.some((x) => effectiveCompanyId(x) === c.id),
       );
     }
+    if (narrow?.courierIds) {
+      const keep = new Set(narrow.courierIds);
+      courierRows = courierRows.filter((c) => keep.has(c.id));
+      companies = companies.filter((co) =>
+        courierRows.some((c) => effectiveCompanyId(c) === co.id),
+      );
+    }
+    if (narrow?.vendorNameIds) {
+      // شركة بائع خارج الفلتر لا تظهر؛ مناديبها قد يسلّمون لطلبات
+      // البائع المفلتر فتبقى صفوفهم بأرقام التوصيلات المفلترة فقط.
+      companies = companies.filter(
+        (co) => co.vendorId && narrow.vendorNameIds!.has(co.vendorId),
+      );
+    }
     if (!courierRows.length && !companies.length) return empty;
     const courierIds = courierRows.map((c) => c.id);
     const deliveries = courierIds.length
@@ -1303,6 +1383,23 @@ export class FinanceService {
       ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
       : [];
     const orderById = new Map(orders.map((o) => [o.id, o]));
+    const deliveriesFiltered = narrow
+      ? deliveries.filter((d) => {
+          const group = (d.groupOrderIds?.length
+            ? d.groupOrderIds
+            : [d.orderId]
+          )
+            .map((id) => orderById.get(id))
+            .filter(Boolean) as Order[];
+          return financeRowMatches(narrow, {
+            vendorId: group[0]?.vendorId ?? null,
+            customerId: group[0]?.userId ?? null,
+            courierId: d.courierId ?? null,
+            companyId: null,
+            time: timeStr(d.deliveredAt),
+          });
+        })
+      : deliveries;
     const users = courierRows.length
       ? await this.users.find({
           where: courierRows.map((c) => ({ id: c.userId })),
@@ -1311,7 +1408,7 @@ export class FinanceService {
     const nameByUser = new Map(users.map((u) => [u.id, u.fullName]));
     const companyById = new Map(companies.map((c) => [c.id, c]));
     const perCourier = courierRows.map((c) => {
-      const mine = deliveries.filter((d) => d.courierId === c.id);
+      const mine = deliveriesFiltered.filter((d) => d.courierId === c.id);
       const st = computeCourierStatement(
         mine.map((d) => {
           const anchor = orderById.get(d.orderId);
@@ -1396,8 +1493,17 @@ export class FinanceService {
         },
       };
     });
-    const allCompanySections = [...companySections, ...textSections];
-    const freelance = perCourier.filter((r) => r.freelance);
+    const allCompanySections = (
+      narrow
+        ? [...companySections, ...textSections].map((sec) => ({
+            ...sec,
+            couriers: sec.couriers.filter((r) => r.deliveredCount > 0),
+          }))
+        : [...companySections, ...textSections]
+    ).filter((sec) => !narrow || sec.couriers.length > 0);
+    const freelance = perCourier.filter(
+      (r) => r.freelance && (!narrow || r.deliveredCount > 0),
+    );
     const companyFees = round2(
       allCompanySections.reduce((s, c) => s + c.totals.feesEarned, 0),
     );
@@ -1411,7 +1517,9 @@ export class FinanceService {
         deliveredCount: perCourier.reduce((s, r) => s + r.deliveredCount, 0),
         feesEarned: round2(companyFees + freelanceFees),
         cashHeldOwed: round2(
-          perCourier.reduce((s, r) => s + r.cashHeldOwed, 0),
+          perCourier
+            .filter((r) => !narrow || r.deliveredCount > 0)
+            .reduce((s, r) => s + r.cashHeldOwed, 0),
         ),
         companyFees,
         freelanceFees,
@@ -1700,10 +1808,18 @@ export class FinanceService {
         : [];
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
     const vendorSlugs = await this.slugByVendorId(vendorRows);
+    const vendorHistories = await this.loadTermsHistory(
+      vendorRows.map((v) => v.id),
+    );
     const vendorTerms = new Map(
       vendorRows.map((v) => [
         v.id,
-        this.vendorTermsFor(v, vendorSlugs.get(v.id) ?? null, globalPct),
+        this.vendorTermsFor(
+          v,
+          vendorSlugs.get(v.id) ?? null,
+          globalPct,
+          vendorHistories.get(v.id) ?? [],
+        ),
       ]),
     );
 
@@ -1776,6 +1892,7 @@ export class FinanceService {
                 accrues: false,
                 orderEligible: false,
                 rentalEligible: false,
+                history: [],
                 reason: 'اشتراك فقط — لا عمولة',
               };
         // قرار منتج 3 — لقطة الطلب تغلب شروط التاجر الحالية: طلب
@@ -1783,16 +1900,13 @@ export class FinanceService {
         // طلب قديم بلا لقطة (null) يُحسب بالشروط الحالية كما كان.
         // R1-D301: بوابة الاستحقاق فوق اللقطة — طلب قسم غير مستحق
         // (لقطة قديمة خاطئة) عمولته 0 ولا يُعاد كتابة صفه.
-        const rate = terms.orderEligible
-          ? o.commissionRateSnapshot != null
-            ? Number(o.commissionRateSnapshot)
-            : terms.rate
-          : 0;
-        const accrues =
-          terms.orderEligible &&
-          (o.commissionAccruesSnapshot != null
-            ? !!o.commissionAccruesSnapshot
-            : terms.accrues);
+        const { rate, accrues } = this.commissionTermsAt(
+          terms,
+          terms.orderEligible,
+          o.commissionRateSnapshot,
+          o.commissionAccruesSnapshot,
+          o.createdAt,
+        );
         const refundEntry = refunds.get(`o:${o.id}`);
         const refunded = refundEntry?.amount ?? 0;
         const money = orderMoney({
@@ -1947,22 +2061,20 @@ export class FinanceService {
                 accrues: false,
                 orderEligible: false,
                 rentalEligible: false,
+                history: [],
                 reason: 'اشتراك فقط — لا عمولة',
               };
         // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
         // rental — لقطة resourceType أو نوع المورد نفسه للقديم).
         // أي حجز آخر 0 حتى لو لقطته القديمة true.
         const bEligible = bookingCommissionEligible(b.resourceType ?? r?.type);
-        const bRate = bEligible
-          ? b.commissionRateSnapshot != null
-            ? Number(b.commissionRateSnapshot)
-            : bTerms.rate
-          : 0;
-        const bAccrues =
-          bEligible &&
-          (b.commissionAccruesSnapshot != null
-            ? !!b.commissionAccruesSnapshot
-            : bTerms.accrues);
+        const { rate: bRate, accrues: bAccrues } = this.commissionTermsAt(
+          bTerms,
+          bEligible,
+          b.commissionRateSnapshot,
+          b.commissionAccruesSnapshot,
+          b.createdAt,
+        );
         const money = bookingMoney({
           status: b.status,
           paymentStatus: b.paymentStatus,
@@ -2060,18 +2172,16 @@ export class FinanceService {
                   accrues: false,
                   orderEligible: false,
                   rentalEligible: false,
+                  history: [],
                   reason: 'اشتراك فقط — لا عمولة',
                 };
-          const rate = terms.orderEligible
-            ? o.commissionRateSnapshot != null
-              ? Number(o.commissionRateSnapshot)
-              : terms.rate
-            : 0;
-          const accrues =
-            terms.orderEligible &&
-            (o.commissionAccruesSnapshot != null
-              ? !!o.commissionAccruesSnapshot
-              : terms.accrues);
+          const { rate, accrues } = this.commissionTermsAt(
+            terms,
+            terms.orderEligible,
+            o.commissionRateSnapshot,
+            o.commissionAccruesSnapshot,
+            o.createdAt,
+          );
           const cod = isCodPaymentMethod(o.paymentMethod);
           const reversal =
             isSoldOrderStatus(o.status) &&
@@ -2165,21 +2275,19 @@ export class FinanceService {
                   accrues: false,
                   orderEligible: false,
                   rentalEligible: false,
+                  history: [],
                   reason: 'اشتراك فقط — لا عمولة',
                 };
           const bEligible = bookingCommissionEligible(
             b.resourceType ?? r?.type,
           );
-          const bRate = bEligible
-            ? b.commissionRateSnapshot != null
-              ? Number(b.commissionRateSnapshot)
-              : bTerms.rate
-            : 0;
-          const bAccrues =
-            bEligible &&
-            (b.commissionAccruesSnapshot != null
-              ? !!b.commissionAccruesSnapshot
-              : bTerms.accrues);
+          const { rate: bRate, accrues: bAccrues } = this.commissionTermsAt(
+            bTerms,
+            bEligible,
+            b.commissionRateSnapshot,
+            b.commissionAccruesSnapshot,
+            b.createdAt,
+          );
           const cod = isCodPaymentMethod(b.paymentMethod);
           const reversal =
             isSoldBookingStatus(b.status) &&
@@ -2651,13 +2759,34 @@ export class FinanceService {
     // فلتر عميل واحد: عمولة الموظفين المحسوبة من كل التجار
     // المجالَبين لا تُنسب لعميل — صفر في فلتره (فلتر التاجر يبقيها
     // لأنها منسوبة لتجاره هو أصلًا عبر vendorRows المصفّاة).
+    // بند 9: فلتر بائع/نشاط وحده منسوب — عمولة موظف تجاره هو فقط
+    // (كانت صفرًا مع أي فلتر ضيق، أو كلية في أسطح أخرى). أبعاد
+    // عميل/مندوب/شركة/وقت غير منسوبة لعمولة الإحالة فتبقى صفرًا
+    // معلنة في filters.note.
+    const narrowVendorOnly =
+      !!narrow &&
+      !!narrow.vendorNameIds &&
+      !narrow.customerIds &&
+      !narrow.courierIds &&
+      !narrow.timeFrom &&
+      !narrow.timeTo;
     const employeeCommission =
-      narrow ||
+      (narrow && !narrowVendorOnly) ||
       person?.type === 'customer' ||
       scope.kind === 'customer' ||
       scope.kind === 'courier'
         ? 0
-        : await this.accruedEmployeeCommission(vendorRows, orderList, range);
+        : await this.accruedEmployeeCommission(
+            narrowVendorOnly
+              ? vendorRows.filter((v) => narrow!.vendorNameIds!.has(v.id))
+              : vendorRows,
+            narrowVendorOnly
+              ? orderList.filter(
+                  (o) => o.vendorId && narrow!.vendorNameIds!.has(o.vendorId),
+                )
+              : orderList,
+            range,
+          );
 
     // Finance audit #29: a real customer/courier never sees vendor
     // commission amounts/rates/models in his own report lines.
@@ -3135,6 +3264,7 @@ export class FinanceService {
       from: range.from ?? undefined,
       to: range.to ?? undefined,
       scope,
+      narrow,
     });
 
     // Slice B: under a narrow filter, zero-count vendor/section rows
@@ -3211,7 +3341,7 @@ export class FinanceService {
       costsByCategory,
       // شغل التوصيل (مناديب الشركات + الحر) في نفس الفترة والنطاق —
       // أرقامه من صفوف التوصيلات المنفذة نفسها وتطابق كشف المندوب.
-      deliveryWork: await this.deliveryWorkSection(scope, range),
+      deliveryWork: await this.deliveryWorkSection(scope, range, narrow),
     };
   }
 
@@ -5556,6 +5686,7 @@ export class FinanceService {
       scope?: FinanceScope;
       limit?: string;
       offset?: string;
+      narrow?: ResolvedReportFilters | null;
     },
   ) {
     const scope = opts.scope ?? (await this.resolveScope(user));
@@ -5585,7 +5716,9 @@ export class FinanceService {
     const scopedApprovals =
       !!scope.vendorIds ||
       (scope.kind === 'customer' && !!scope.customerId) ||
-      scope.kind === 'courier';
+      scope.kind === 'courier' ||
+      // بند 9: فلتر ضيق يصفّي بعد الجلب فيُمسح بدفعات كالنطاق.
+      !!opts.narrow;
     if (scope.kind === 'courier') return [];
     const needApprovals = offset + limit;
     const batchSize = scopedApprovals ? Math.max(needApprovals, 500) : limit;
@@ -5687,11 +5820,14 @@ export class FinanceService {
       // معروف لا يظهر للتاجر أبدًا (للمالك/الموظف فقط، كما يقول التعليق
       // القديم دون أن ينفّذه).
       const vendorOfResource = new Map<string, string>();
+      const customerOfResource = new Map<string, string>();
+      const courierOfResource = new Map<string, string>();
       const orderIds = collectIds('order');
       if (orderIds.length) {
         for (const o of await this.orders.findBy({ id: In(orderIds) })) {
           resNameById.set(o.id, o.orderNumber);
           if (o.vendorId) vendorOfResource.set(o.id, o.vendorId);
+          if (o.userId) customerOfResource.set(o.id, o.userId);
         }
       }
       const bookingIds = collectIds('booking');
@@ -5699,6 +5835,20 @@ export class FinanceService {
         for (const b of await this.bookings.findBy({ id: In(bookingIds) })) {
           resNameById.set(b.id, b.bookingNumber);
           if (b.vendorId) vendorOfResource.set(b.id, b.vendorId);
+          if (b.userId) customerOfResource.set(b.id, b.userId);
+        }
+      }
+      const deliveryIds = collectIds('delivery');
+      if (deliveryIds.length) {
+        for (const d of await this.deliveries.findBy({
+          id: In(deliveryIds),
+        })) {
+          if (d.courierId) courierOfResource.set(d.id, d.courierId);
+          const anchor = d.orderId
+            ? await this.orders.findOne({ where: { id: d.orderId } })
+            : null;
+          if (anchor?.vendorId) vendorOfResource.set(d.id, anchor.vendorId);
+          if (anchor?.userId) customerOfResource.set(d.id, anchor.userId);
         }
       }
       const vendorResIds = collectIds('vendor');
@@ -5759,8 +5909,10 @@ export class FinanceService {
       }
       const refundIds = collectIds('refund_request');
       if (refundIds.length) {
-        for (const rf of await this.refunds.findBy({ id: In(refundIds) }))
+        for (const rf of await this.refunds.findBy({ id: In(refundIds) })) {
           if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
+          if (rf.userId) customerOfResource.set(rf.id, rf.userId);
+        }
       }
       // `out` declared before the batch loop (numbering after scope).
       for (const r of rows) {
@@ -5783,6 +5935,39 @@ export class FinanceService {
         }
         if (scope.kind === 'customer' && scope.customerId) {
           if (r.actorId !== scope.customerId) continue;
+        }
+        // بند 9: نفس تقاطع الفلاتر الضيقة على الاعتمادات — إسناد
+        // الصف من تفاصيله أو موارده المحلولة، وغير المنسوب لا
+        // يطابق فلترًا مُمرَّرًا أبدًا.
+        if (opts.narrow) {
+          const det0 = detailsOf(r);
+          const str = (x: unknown) =>
+            typeof x === 'string' && x ? x : null;
+          const rowVendorId =
+            str(det0.vendorId) ||
+            (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined) ||
+            null;
+          const rowCustomerId =
+            str(det0.customerId) ||
+            str(det0.userId) ||
+            (r.resourceId
+              ? customerOfResource.get(r.resourceId)
+              : undefined) ||
+            null;
+          const rowCourierId =
+            str(det0.courierId) ||
+            (r.resourceId ? courierOfResource.get(r.resourceId) : undefined) ||
+            null;
+          if (
+            !financeRowMatches(opts.narrow, {
+              vendorId: rowVendorId,
+              customerId: rowCustomerId,
+              courierId: rowCourierId,
+              companyId: str(det0.companyId),
+              time: timeStr(r.createdAt),
+            })
+          )
+            continue;
         }
         // courier scope already returned [] above (global-gap early return).
         const det = detailsOf(r);

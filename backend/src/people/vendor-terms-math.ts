@@ -137,6 +137,61 @@ export function vendorSubscriptionDueForMonth(
  *  (تبديل النموذج/النسبة لا يرجع على طلبات قبلها). بلا صف يغطي
  *  اللحظة → الشروط الحالية (نسبة فعالة محسوبة عند المتصل شاملة
  *  الافتراضي العام). */
+/** شروط عمولة معاملة واحدة — القاعدة الموحدة لكل الأسطح (مستحقات/
+ *  تقارير finance/admin/تفصيلة العمولة): بوابة القسم أولًا، ثم فترة
+ *  التجربة المسجلة تصفّر حتى لو اللقطة القديمة قالت تستحق، ثم
+ *  اللقطة الكاملة تغلب، واللقطة الجزئية (نسبة بلا علم) تأخذ
+ *  الاستحقاق من شروط وقت المعاملة، وبلا لقطة شروط السجل وقتها
+ *  لا الحالية. إصلاح مال متوسط 2026-12-21 (بند 7/8): كانت تقارير
+ *  finance/admin وتفصيلة العمولة تقرأ الحالية/المخزنة فقط فتخالف
+ *  المستحقات في التجربة والتبديلات التاريخية. */
+export function transactionCommissionTerms(args: {
+  eligible: boolean;
+  snapshotRate?: number | string | null;
+  snapshotAccrues?: boolean | null;
+  history: VendorTermsRow[];
+  fallbackModel: string | null;
+  fallbackPercent: number;
+  at?: Date | string | null;
+}): { rate: number; accrues: boolean } {
+  if (!args.eligible) return { rate: 0, accrues: false };
+  const at = args.at ?? null;
+  if (at && vendorInTrialAt(args.history, at))
+    return { rate: 0, accrues: false };
+  if (args.snapshotAccrues != null) {
+    return {
+      rate: Number(args.snapshotRate ?? 0),
+      accrues: !!args.snapshotAccrues,
+    };
+  }
+  if (args.snapshotRate != null) {
+    const accrues = at
+      ? vendorCommissionTermsAt(
+          args.history,
+          {
+            revenueModel: args.fallbackModel,
+            effectivePercent: args.fallbackPercent,
+          },
+          at,
+        ).accrues
+      : commissionAccrues(args.fallbackModel);
+    return { rate: Number(args.snapshotRate), accrues };
+  }
+  if (!at) {
+    const accrues = commissionAccrues(args.fallbackModel);
+    return { rate: accrues ? args.fallbackPercent : 0, accrues };
+  }
+  const t = vendorCommissionTermsAt(
+    args.history,
+    {
+      revenueModel: args.fallbackModel,
+      effectivePercent: args.fallbackPercent,
+    },
+    at,
+  );
+  return { rate: t.percent, accrues: t.accrues };
+}
+
 export function vendorCommissionTermsAt(
   history: VendorTermsRow[],
   fallback: { revenueModel: string | null; effectivePercent: number },

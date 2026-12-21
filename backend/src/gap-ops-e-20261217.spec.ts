@@ -624,7 +624,7 @@ describe('4) booking refund with no resolvable activity', () => {
         }),
     };
     await expect(
-      svc.refundBooking(BID, { id: VOWNER, role: 'admin' }),
+      svc.refundBooking(BID, { id: VOWNER, role: 'admin' }, undefined, 'سبب اختبار'),
     ).rejects.toThrow(/نشاط/);
     expect(booking.status).toBe('confirmed');
     expect(booking.paymentStatus).toBe('paid');

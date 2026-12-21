@@ -2311,6 +2311,9 @@ export class SubscriptionPaymentReceipt {
   @Column({ type: 'varchar', nullable: true }) receiptPhotoUrl?: string | null;
   @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?:
     string | null;
+  /** بند 11: صورة الإيصال تعذّر جلبها فتخطّى فحص تكرار الصورة —
+   *  علم ظاهر للمراجع على الصف نفسه لا تدقيق مالك فقط. */
+  @Column({ default: false }) receiptPhotoUnfetchable!: boolean;
   @Column({ type: 'varchar', default: 'pending' }) status!:
     'pending' | 'confirmed' | 'rejected';
   @Column() submittedBy!: string;
@@ -3423,6 +3426,9 @@ export class PaymentReceipt {
    *  receipt details. senderMismatchDetail holds the OCR-read sender
    *  name as-is, so the reviewer sees WHAT was read. Added by
    *  synchronize (house style, no SQL migration). */
+  /** بند 11: صورة الإيصال تعذّر جلبها فتخطّى فحص تكرار الصورة —
+   *  تحذير ظاهر للمراجع (قائمة الانتظار/التفاصيل/الإشعار). */
+  @Column({ default: false }) receiptPhotoUnfetchable!: boolean;
   @Column({ default: false }) senderMismatch!: boolean;
   @Column({ type: 'varchar', nullable: true }) senderMismatchDetail?:
     string | null;

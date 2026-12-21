@@ -733,7 +733,7 @@ export function filterReceivableItems(
   allowedVendorIds?: Set<string> | null,
 ): ReceivableItem[] {
   const q = (opts.q ?? '').trim();
-  return items.filter((item) => {
+  const kept = items.filter((item) => {
     if (opts.kind && item.kind !== opts.kind) return false;
     if (opts.side && item.side !== opts.side) return false;
     if (opts.status && item.status !== opts.status) return false;
@@ -778,4 +778,46 @@ export function filterReceivableItems(
     }
     return true;
   });
+  // بند 9: بند عمولة موظف على تجار عدة — فلتر بائع واحد كان يُبقي
+  // المبلغ كليًا ما دام أي تاجر يطابق. يُعاد حساب المبلغ والتفصيلة
+  // من تجار الفلتر/النطاق فقط، وصفره يُسقط البند.
+  const vendorRestriction =
+    narrow?.vendorNameIds || allowedVendorIds
+      ? new Set(
+          [...(narrow?.vendorNameIds ?? [])].filter(
+            (id) => !allowedVendorIds || allowedVendorIds.has(id),
+          ).concat(
+            narrow?.vendorNameIds
+              ? []
+              : [...(allowedVendorIds ?? [])],
+          ),
+        )
+      : null;
+  if (!vendorRestriction) return kept;
+  const out: ReceivableItem[] = [];
+  for (const item of kept) {
+    if (item.kind !== 'employee_commission') {
+      out.push(item);
+      continue;
+    }
+    const per = Array.isArray(item.details?.perVendor)
+      ? (item.details.perVendor as {
+          vendorId?: string;
+          commission?: number;
+        }[])
+      : [];
+    const subset = per.filter(
+      (v) => v.vendorId && vendorRestriction.has(v.vendorId),
+    );
+    const amount = round2(
+      subset.reduce((sum, v) => sum + Number(v.commission ?? 0), 0),
+    );
+    if (!(amount > 0)) continue;
+    out.push({
+      ...item,
+      amount,
+      details: { ...item.details, perVendor: subset },
+    });
+  }
+  return out;
 }

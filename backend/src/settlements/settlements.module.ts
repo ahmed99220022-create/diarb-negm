@@ -14,6 +14,14 @@
 // Source rows are cumulative up to periodEnd (Cairo day) when dates
 // are given; prior/reserved deductions are what make each new
 // settlement the incremental balance, so no pound is settled twice.
+// Money-medium 2026-12-21 (item 6): EVERY component is bounded by
+// periodEnd — commission accrued/paid through periodEnd only (was:
+// lifetime, so a December settlement created in January deducted
+// January commission), and only prior settlements whose own period
+// ends on/before this periodEnd deduct (a future-period settlement
+// never reduces an earlier period created later). Create/mark-paid/
+// delete also take the commission-pay advisory lock, so a commission
+// payment can never interleave with the fingerprint recompute.
 // DECISION (documented): subscription dues owed are NOT deducted —
 // the subscription is a separate ledger the vendor pays on its own
 // schedule (statements/reminders/suspension); netting it into a
@@ -162,6 +170,52 @@ function cairoDay(v: Date | string | null | undefined): string | null {
     day: '2-digit',
   }).format(d);
 }
+
+/** عمولة مستحقة حتى نهاية الفترة فقط (بند 6): المتراكم من دلاء
+ *  الشهور <= شهر periodEnd ناقص المدفوع حتى periodEnd
+ *  (totalCommissionInRange عند تمرير to=نهاية اليوم). بلا فترة:
+ *  العمر كله كما كان. ملخص قديم/وهمي بلا دلاء شهور ولا مدفوع
+ *  فترة يرجع للعمر كله (لا اختراع أرقام). حدّ معروف: دلو الشهر
+ *  خشن — فترة تنتهي منتصف شهر تشمل متراكم الشهر كله (نفس قاعدة
+ *  كشف العمولة الشهري القائمة). */
+export function settlementCommissionOwed(
+  summary: {
+    commissionAccrued?: number | null;
+    commissionPaid?: number | null;
+    commissionAccruedByMonth?: Record<string, number> | null;
+    totalCommissionInRange?: number | null;
+  },
+  periodEnd: string | null,
+): number {
+  const accruedLifetime = Number(summary.commissionAccrued ?? 0);
+  const paidLifetime = Number(summary.commissionPaid ?? 0);
+  if (!periodEnd) return Math.max(0, round2(accruedLifetime - paidLifetime));
+  const byMonth = summary.commissionAccruedByMonth ?? {};
+  const monthKeys = Object.keys(byMonth);
+  const endMonth = periodEnd.slice(0, 7);
+  const accrued = monthKeys.length
+    ? round2(
+        monthKeys
+          .filter((mk) => mk <= endMonth)
+          .reduce((sum, mk) => sum + Number(byMonth[mk] || 0), 0),
+      )
+    : accruedLifetime;
+  const paid =
+    summary.totalCommissionInRange != null
+      ? Number(summary.totalCommissionInRange)
+      : paidLifetime;
+  return Math.max(0, round2(accrued - paid));
+}
+
+/** قفل موحد (بند 6): تسوية النشاط ودفع عمولته على نفس القفل
+ *  الاستشاري commission-pay:<vendorId> الذي تأخذه أبواب دفع
+ *  العمولة في people — بصمة التسوية لا تُحسب/تُتحقق أثناء دفع
+ *  عمولة متزامن فيمر صافي قديم. ترتيب ثابت: settlement أولًا ثم
+ *  commission-pay (دفع العمولة لا يأخذ قفل التسوية، فلا دورة). */
+export const settlementLockKeys = (vendorId: string): string[] => [
+  `settlement:${vendorId}`,
+  `commission-pay:${vendorId}`,
+];
 
 interface CalcLine {
   kind: string;
@@ -366,19 +420,15 @@ export class SettlementsService {
     }
     let commissionAmt = 0;
     if (this.people) {
+      // بند 6: المدفوع حتى نهاية يوم periodEnd والمتراكم حتى شهره،
+      // لا عمر التاجر كله لحظة الإنشاء.
       const summary = await this.people.subscriptionSummary(
         vendor,
         null,
-        null,
+        periodEnd ? new Date(`${periodEnd}T23:59:59.999Z`) : null,
         { mgr: tx, afterCommit: [] },
       );
-      commissionAmt = Math.max(
-        0,
-        round2(
-          Number(summary.commissionAccrued ?? 0) -
-            Number(summary.commissionPaid ?? 0),
-        ),
-      );
+      commissionAmt = settlementCommissionOwed(summary, periodEnd);
     }
     if (commissionAmt > 0)
       lines.push({
@@ -392,6 +442,11 @@ export class SettlementsService {
       .find({ where: { vendorId: vendor.id } });
     for (const s of prior) {
       if (excludeSettlementId && s.id === excludeSettlementId) continue;
+      // بند 6: تسوية فترة لاحقة مال خارج الفترة — لا تُخصم من
+      // تسوية فترة أقدم أُنشئت بعدها. بلا تواريخ (قديمة) تُخصم
+      // كما كانت (رصيد تراكمي مجهول الفترة).
+      const sEnd = dayOf(s.periodEnd);
+      if (periodEnd && sEnd && sEnd > periodEnd) continue;
       const amount = round2(Number(s.net ?? 0));
       if (amount === 0) continue;
       if (s.status === 'paid')
@@ -597,9 +652,8 @@ export class SettlementsService {
     let created: ReturnType<typeof presentSettlement>;
     try {
       created = await this.ds.transaction(async (tx) => {
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `settlement:${dto.vendorId}`,
-        ]);
+        for (const key of settlementLockKeys(dto.vendorId))
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
         const existing = await tx
           .getRepository(Settlement)
           .find({ where: { vendorId: dto.vendorId } });
@@ -723,9 +777,8 @@ export class SettlementsService {
     // The conditional UPDATE ... WHERE status='review' stays the
     // atomic claim (R3-D121); audit is inside the same transaction.
     const paid = await this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `settlement:${pre.vendorId}`,
-      ]);
+      for (const key of settlementLockKeys(pre.vendorId))
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
       const repo = tx.getRepository(Settlement);
       const s = await repo.findOne({ where: { id } });
       if (!s) throw new NotFoundException('التسوية غير موجودة');
@@ -790,9 +843,8 @@ export class SettlementsService {
     const pre = await this.settlements.findOne({ where: { id } });
     if (!pre) throw new NotFoundException('التسوية غير موجودة');
     const result = await this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `settlement:${pre.vendorId}`,
-      ]);
+      for (const key of settlementLockKeys(pre.vendorId))
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
       const repo = tx.getRepository(Settlement);
       const s = await repo.findOne({ where: { id } });
       if (!s) throw new NotFoundException('التسوية غير موجودة');
