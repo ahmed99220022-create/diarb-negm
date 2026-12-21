@@ -21,6 +21,7 @@ import { hashLogoutNonce } from './auth/logout-nonce';
 import { effectiveAccountStatus } from './grant-duration';
 import { accountStatusLoginMessageAr } from './account-suspension';
 import { isPlatformOwnerIdentity } from './platform-owner';
+import { normalizePathForRateLimit } from './rate-limit-window';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -487,17 +488,20 @@ export class JwtAuthGuard implements CanActivate {
       // or revoked, never expired.
       throw new UnauthorizedException('جلستك انتهت — سجّل دخولك مرة أخرى');
     }
-    // Adversarial audit2 (2026-12-21): Express routing is
-    // case-insensitive, so /AUTH/CHANGE-PASSWORD reached the
-    // handler while the impersonation deny-list (and the
-    // allowlist) compared case-sensitively and missed it.
-    // Normalise once; every comparison below is on this path.
-    const path = String(req.path ?? req.url ?? '')
-      .split('?')[0]
-      .toLowerCase();
+    // Adversarial audit2+3 (2026-12-21): Express routing is
+    // case-insensitive and non-strict, so /AUTH/CHANGE-PASSWORD,
+    // /auth/logout/ (trailing slash), //auth/logout, ;param and
+    // encoded/dot-segment spellings all reach the same handler
+    // while a case-only normalisation + endsWith deny-list missed
+    // them (audit3 P1: imp token could central-revoke the
+    // employee via POST /auth/logout/). Normalise ONCE with the
+    // same canonicaliser the rate limiter uses, and compare by
+    // EQUALITY — never endsWith, which also matched unrelated
+    // suffix routes.
+    const path = normalizePathForRateLimit(String(req.path ?? req.url ?? ''));
     const method = String(req.method ?? '').toUpperCase();
     const allowlisted = AUTH_ALLOWLIST.some(
-      (a) => a.method === method && path.endsWith(a.path),
+      (a) => a.method === method && path === a.path,
     );
     // جلسة الانتحال لشغل الموظف بس: لا تغيير كلمة مرور، لا خروج
     // (كان هيبطل جلسات الموظف الحقيقية)، لا تعديل بيانات حسابه،
@@ -514,10 +518,14 @@ export class JwtAuthGuard implements CanActivate {
           ['POST', '/push/subscriptions'],
           ['DELETE', '/push/subscriptions'],
           ['POST', '/push/test'],
-        ].some(([m, p]) => m === method && path.endsWith(p)) ||
+        ].some(([m, p]) => m === method && path === p) ||
         // Phase2 track B: impersonation must not enumerate or revoke
-        // the employee's real device sessions either.
-        path.includes('/auth/sessions');
+        // the employee's real device sessions either. Segment-
+        // bounded prefix on the NORMALISED path (not includes,
+        // which an unrelated /x/auth/sessions suffix also matched,
+        // and not bare startsWith, which /auth/sessionsx matched).
+        path === '/auth/sessions' ||
+        path.startsWith('/auth/sessions/');
       if (denied) {
         throw new ForbiddenException(
           'الإجراء ده مش متاح في وضع «تصرّف كموظف» — ارجع لوضع المالك الأول',

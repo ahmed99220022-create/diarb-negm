@@ -95,6 +95,7 @@ import type { CardGatewayCredentials } from './card-gateway-credentials';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { runReceiptSerialized } from '../receipt-atomicity';
 import { refundParentLockKey } from '../money-locks';
+import { fetchPinnedPublicUrl, type DnsLookupFn } from '../ssrf-guard';
 export {
   CARD_GATEWAY_SETTINGS_KEY,
   CARD_GATEWAY_PROVIDER_GENERIC,
@@ -245,60 +246,84 @@ async function jsonRecord(res: Response): Promise<UnknownRecord> {
 }
 
 /** Adapter عام لصفحة دفع مستضافة: POST {base}/checkout/sessions.
- *  لا يُستخدم إلا بعد تفعيل المالك ووجود كل متغيرات البيئة. */
+ *  لا يُستخدم إلا بعد تفعيل المالك ووجود كل متغيرات البيئة.
+ *  Audit3 P2-4: checkoutBaseUrl is owner-supplied, so every call
+ *  goes through fetchPinnedPublicUrl (resolve once, every answer
+ *  public, IP pinned, redirects never followed, body capped) —
+ *  raw fetch followed a 302 to an internal host WITH the Bearer
+ *  apiKey and accepted https://169.254.169.254. The opts seam is
+ *  for tests only (loopback fake gateway / stub DNS); production
+ *  construction passes none. */
 export class GenericHostedCheckoutAdapter implements CardGatewayAdapter {
   provider = CARD_GATEWAY_PROVIDER_GENERIC;
   constructor(
     private baseUrl: string,
     private apiKey: string,
-    private fetchFn: FetchFn = fetch,
+    private pinnedOpts: {
+      allowLoopback?: boolean;
+      lookupFn?: DnsLookupFn;
+    } = {},
   ) {}
+
+  private async request(
+    pathSuffix: string,
+    method: string,
+    bodyObj?: Record<string, unknown>,
+    idempotencyKey?: string,
+  ): Promise<UnknownRecord> {
+    const res = await fetchPinnedPublicUrl(
+      this.baseUrl.replace(/\/+$/, '') + pathSuffix,
+      {
+        timeoutMs: 10_000,
+        maxBytes: 256 * 1024,
+        method,
+        body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+        headers: {
+          ...(bodyObj ? { 'Content-Type': 'application/json' } : {}),
+          Authorization: `Bearer ${this.apiKey}`,
+          ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+        },
+        ...this.pinnedOpts,
+      },
+    );
+    if (!res.ok) throw new Error('provider-http-' + res.status);
+    try {
+      return recordValue(JSON.parse(res.body.toString('utf8')) as unknown);
+    } catch {
+      return {};
+    }
+  }
 
   async createHostedCheckout(
     input: HostedCheckoutInput,
   ): Promise<HostedCheckoutResult> {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10000);
-    try {
-      const res = await this.fetchFn(
-        this.baseUrl.replace(/\/+$/, '') + '/checkout/sessions',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
-            'Idempotency-Key': input.idempotencyKey,
-          },
-          body: JSON.stringify({
-            client_reference_id: input.sessionId,
-            purpose: input.purpose,
-            reference_id: input.referenceId,
-            amount_minor: input.amountMinor,
-            currency: input.currency,
-            success_url: input.successUrl,
-            cancel_url: input.cancelUrl,
-            metadata: input.metadata,
-          }),
-          signal: ctrl.signal,
-        },
-      );
-      if (!res.ok) throw new Error('provider-http-' + res.status);
-      const data = await jsonRecord(res);
-      const providerSessionId = textValue(data.id ?? data.sessionId).trim();
-      const hostedCheckoutUrl = textValue(
-        data.url ?? data.checkoutUrl ?? data.hostedCheckoutUrl,
-      ).trim();
-      if (!providerSessionId || !/^https:\/\//i.test(hostedCheckoutUrl)) {
-        throw new Error('provider-invalid-response');
-      }
-      return {
-        providerSessionId,
-        hostedCheckoutUrl,
-        expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : null,
-      };
-    } finally {
-      clearTimeout(timer);
+    const data = await this.request(
+      '/checkout/sessions',
+      'POST',
+      {
+        client_reference_id: input.sessionId,
+        purpose: input.purpose,
+        reference_id: input.referenceId,
+        amount_minor: input.amountMinor,
+        currency: input.currency,
+        success_url: input.successUrl,
+        cancel_url: input.cancelUrl,
+        metadata: input.metadata,
+      },
+      input.idempotencyKey,
+    );
+    const providerSessionId = textValue(data.id ?? data.sessionId).trim();
+    const hostedCheckoutUrl = textValue(
+      data.url ?? data.checkoutUrl ?? data.hostedCheckoutUrl,
+    ).trim();
+    if (!providerSessionId || !/^https:\/\//i.test(hostedCheckoutUrl)) {
+      throw new Error('provider-invalid-response');
     }
+    return {
+      providerSessionId,
+      hostedCheckoutUrl,
+      expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : null,
+    };
   }
   async createRefund(input: {
     sessionId: string;
@@ -308,41 +333,27 @@ export class GenericHostedCheckoutAdapter implements CardGatewayAdapter {
     idempotencyKey: string;
     reason?: string;
   }) {
-    const res = await this.fetchFn(
-      this.baseUrl.replace(/\/+$/, '') + '/refunds',
+    const data = await this.request(
+      '/refunds',
+      'POST',
       {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-          'Idempotency-Key': input.idempotencyKey,
-        },
-        body: JSON.stringify({
-          checkout_session_id: input.providerSessionId,
-          client_reference_id: input.sessionId,
-          amount_minor: input.amountMinor,
-          currency: input.currency,
-          reason: input.reason ?? null,
-        }),
+        checkout_session_id: input.providerSessionId,
+        client_reference_id: input.sessionId,
+        amount_minor: input.amountMinor,
+        currency: input.currency,
+        reason: input.reason ?? null,
       },
+      input.idempotencyKey,
     );
-    if (!res.ok) throw new Error('provider-http-' + res.status);
-    const data = await jsonRecord(res);
     const providerRefundId = textValue(data.id ?? data.refundId).trim();
     if (!providerRefundId) throw new Error('provider-invalid-response');
     return { providerRefundId, status: textValue(data.status, 'pending') };
   }
   async getPaymentStatus(providerSessionId: string) {
-    const res = await this.fetchFn(
-      this.baseUrl.replace(/\/+$/, '') +
-        '/checkout/sessions/' +
-        encodeURIComponent(providerSessionId),
-      {
-        headers: { Authorization: `Bearer ${this.apiKey}` },
-      },
+    const data = await this.request(
+      '/checkout/sessions/' + encodeURIComponent(providerSessionId),
+      'GET',
     );
-    if (!res.ok) throw new Error('provider-http-' + res.status);
-    const data = await jsonRecord(res);
     return {
       status: textValue(data.status, 'unknown'),
       amountMinor:
@@ -860,11 +871,16 @@ export class CardGatewayService {
           ? 'البوابة ردت وقبلت المفتاح السري.'
           : 'البوابة رفضت المفتاح السري — راجع البيانات والوضع (تجريبي/حقيقي).';
       } else if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC) {
-        const res = await fetch(
+        // Audit3 P2-4: owner-supplied base URL — pinned SSRF guard,
+        // no redirects, Bearer key never leaves to a private host.
+        const res = await fetchPinnedPublicUrl(
           String(creds.checkoutBaseUrl).replace(/\/+$/, '') + '/health',
           {
-            headers: { Authorization: 'Bearer ' + String(creds.apiKey ?? '') },
-            signal: AbortSignal.timeout(10000),
+            timeoutMs: 10_000,
+            maxBytes: 64 * 1024,
+            headers: {
+              Authorization: 'Bearer ' + String(creds.apiKey ?? ''),
+            },
           },
         );
         ok = res.ok;

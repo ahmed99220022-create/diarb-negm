@@ -84,6 +84,7 @@ import { effectiveAccountStatus } from '../grant-duration';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { readResponseBodyCapped } from '../ssrf-guard';
+import { normalizePathForRateLimit } from '../rate-limit-window';
 
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
@@ -493,12 +494,17 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
       user?: { id?: unknown };
       __dnStrictAuth?: unknown;
     }>();
-    // Case-insensitive routing: /UPLOADS/PHOTO is the same upload
-    // route and its response must stay unrewritten too.
-    const path = (req?.path ?? req?.url ?? '').split('?')[0].toLowerCase();
+    // Case-insensitive, non-strict routing: /UPLOADS/PHOTO,
+    // /uploads/photo/ (trailing slash), //uploads/photo, ;param
+    // and encoded spellings are the same upload route and their
+    // response must stay unrewritten too (audit3 P2-3: a slash
+    // spelling got a 10-minute signed URL the client then stored
+    // as if permanent). Same canonicaliser as the auth guard,
+    // equality not endsWith.
+    const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
     if (
       (req?.method ?? '').toUpperCase() === 'POST' &&
-      path.endsWith('/uploads/photo')
+      path === '/uploads/photo'
     ) {
       return next.handle();
     }
@@ -807,7 +813,6 @@ export class UploadsService {
     kind: PhotoKind,
   ): Promise<void> {
     if (!actor || !this.ds?.getRepository) return;
-    if (kind === 'receipt') return;
     const deny = () => {
       throw new ForbiddenException({
         statusCode: 403,
@@ -826,11 +831,30 @@ export class UploadsService {
     // Only the Platform Owner identity is veto-exempt.
     if (eff.authorityLevel === 'platform-owner') return;
     const kindCodes: Record<PhotoKind, string[]> = {
-      receipt: [],
+      // Audit3 P2-5: receipt was exempt from ban windows entirely,
+      // so a user vetoed from ordering/booking still minted orphan
+      // receipt objects (120/h). Its payment-proof purposes are
+      // order + booking payment; the veto below denies only when
+      // BOTH are vetoed, so pausing ordering alone never blocks a
+      // booking (or dues/subscription) receipt.
+      receipt: ['orders.create', 'bookings.create'],
       ad: ['ads.create', 'ads.manage'],
       vendor: ['vendors.create', 'vendors.update_own', 'vendors.manage'],
       product: ['products.create', 'products.update'],
       document: ['vendors.update_own', 'vendors.manage', 'badges.manage'],
+    };
+    // Audit3 P2-1: codes activity OWNERSHIP itself grants, per
+    // kind. The owner path used to accept when ANY kindCode was
+    // un-vetoed — including codes the owner never held
+    // (badges.manage / vendors.manage), so vetoing
+    // vendors.update_own on an ordinary owner still let him upload
+    // 'document' via the un-vetoed badges.manage he does not hold.
+    const ownerCodes: Record<PhotoKind, string[]> = {
+      receipt: [],
+      ad: ['ads.create'],
+      vendor: ['vendors.update_own'],
+      product: ['products.create', 'products.update'],
+      document: ['vendors.update_own'],
     };
     const vetoedCodes = new Set<string>();
     try {
@@ -840,6 +864,12 @@ export class UploadsService {
       }
     } catch {
       deny(); // toggle state unreadable = fail closed, never upload
+    }
+    if (kind === 'receipt') {
+      // Any authenticated account may upload a receipt — unless
+      // every payment-proof purpose is currently vetoed for him.
+      if (kindCodes.receipt.every((c) => vetoedCodes.has(c))) deny();
+      return;
     }
     if (perms.includes('*')) {
       // Admin level: the wildcard covers the kind unless every
@@ -870,7 +900,7 @@ export class UploadsService {
       .findOne({ where: { ownerId: actor.id } });
     // Owner path honours the same veto: owning an activity does
     // not resurrect a code a ban window disabled for this user.
-    if (owned && kindCodes[kind].some((c) => !vetoedCodes.has(c))) return;
+    if (owned && ownerCodes[kind].some((c) => !vetoedCodes.has(c))) return;
     const teamRows = await this.ds
       .getRepository(VendorTeamMember)
       .find({ where: { userId: actor.id } });

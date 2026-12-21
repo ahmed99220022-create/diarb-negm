@@ -75,6 +75,7 @@ const IPV4_RESERVED: Array<[string, number]> = [
   ['192.0.0.0', 24], // IETF protocol assignments
   ['192.0.2.0', 24], // TEST-NET-1
   ['192.168.0.0', 16], // RFC1918
+  ['192.88.99.0', 24], // 6to4 relay anycast (deprecated, audit3 note)
   ['198.18.0.0', 15], // benchmarking
   ['198.51.100.0', 24], // TEST-NET-2
   ['203.0.113.0', 24], // TEST-NET-3
@@ -123,8 +124,15 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     if (a === 0x0064 && b === 0xff9b) return true; // NAT64 well-known/local-use
     if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true; // 100::/64 discard
     if (a === 0x2001 && b === 0x0db8) return true; // documentation
+    // Audit3 SSRF-boundary note (cheap, same batch): Teredo
+    // 2001::/32, ORCHID 2001:10::/28 + ORCHIDv2 2001:20::/28
+    // (second hextet 0x0010-0x002f), deprecated site-local
+    // fec0::/10 — none is a legitimate public fetch target.
+    if (a === 0x2001 && b === 0x0000) return true; // Teredo
+    if (a === 0x2001 && b >= 0x0010 && b <= 0x002f) return true; // ORCHID(/v2)
     if ((a & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
     if ((a & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((a & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
     if ((a & 0xff00) === 0xff00) return true; // multicast
     return false;
   }
@@ -215,6 +223,12 @@ export async function fetchPinnedPublicUrl(
     allowLoopback?: boolean;
     lookupFn?: DnsLookupFn;
     headers?: Record<string, string>;
+    /** Audit3 P2-4: non-GET callers (generic card gateway POST
+     *  checkout/refund) get the same pinning/no-redirect guard
+     *  instead of raw fetch. Default GET, no body — existing
+     *  callers unchanged. */
+    method?: string;
+    body?: string | Buffer;
   },
 ): Promise<PinnedFetchResult> {
   let url: URL;
@@ -244,7 +258,7 @@ export async function fetchPinnedPublicUrl(
         hostname: host,
         port,
         path: `${url.pathname}${url.search}`,
-        method: 'GET',
+        method: opts.method ?? 'GET',
         agent: false,
         // Pin: whatever DNS says NOW, connect to the validated IP.
         // Host header + TLS SNI/cert check still use `host`.
@@ -260,7 +274,13 @@ export async function fetchPinnedPublicUrl(
         ...(url.protocol === 'https:' && !isIP(host)
           ? { servername: host }
           : {}),
-        headers: { Accept: '*/*', ...(opts.headers ?? {}) },
+        headers: {
+          Accept: '*/*',
+          ...(opts.body != null
+            ? { 'Content-Length': String(Buffer.byteLength(opts.body)) }
+            : {}),
+          ...(opts.headers ?? {}),
+        },
       } as http.RequestOptions,
       (res) => {
         const chunks: Buffer[] = [];
@@ -289,7 +309,7 @@ export async function fetchPinnedPublicUrl(
       req.destroy(new Error('fetch timeout')),
     );
     req.on('error', reject);
-    req.end();
+    req.end(opts.body);
   });
 }
 
