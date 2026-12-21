@@ -75,10 +75,11 @@ function keyFingerprint(key) {
  *  Anything else — including a passphrase — is refused: a weak
  *  human password must never silently become the backup key. */
 function parseBackupKey(material) {
-  const s = String(material == null ? '' : material).trim();
+  const s = String(material == null ? '' : material).replace(/\s+/g, '');
   let buf = null;
   if (/^[0-9a-fA-F]{64}$/.test(s)) buf = Buffer.from(s, 'hex');
-  else if (/^[A-Za-z0-9+/]{43}=$/.test(s)) buf = Buffer.from(s, 'base64');
+  else if (/^[A-Za-z0-9+/_-]{43}=?$/.test(s))
+    buf = Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   if (!buf || buf.length !== KEY_BYTES) {
     throw new Error(
       'backup-encryption-key-invalid: expected 32-byte key as base64 (openssl rand -base64 32) or 64-char hex',

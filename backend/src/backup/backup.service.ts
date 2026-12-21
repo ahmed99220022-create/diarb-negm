@@ -565,7 +565,9 @@ export class BackupService {
       const reason = (e as Error).message.split(':')[0];
       await this.audit(actor, 'backup.failed', null, { kind, reason }, ip, ua);
       throw new HttpException(
-        'مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير',
+        reason === 'backup-encryption-key-invalid'
+          ? 'صيغة مفتاح تشفير النسخ غلط — النسخة اتوقفت بدل ما تطلع من غير تشفير. المفتاح لازم يكون 44 حرف base64 بينتهي بـ = أو 64 حرف hex (كلمة السر العادية مرفوضة)؛ ولّده بـ openssl rand -base64 32 واحفظه عندك قبل ما تلصقه في Railway'
+          : 'مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير',
         500,
       );
     }

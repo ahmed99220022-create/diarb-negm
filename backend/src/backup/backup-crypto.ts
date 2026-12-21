@@ -52,10 +52,14 @@ export function keyFingerprint(key: Buffer): string {
 }
 
 export function parseBackupKey(material: unknown): Buffer {
-  const s = typeof material === 'string' ? material.trim() : '';
+  // Tolerate copy/paste whitespace and base64url / missing padding
+  // (password managers often strip '='); a passphrase still refuses.
+  const s =
+    typeof material === 'string' ? material.replace(/\s+/g, '') : '';
   let buf: Buffer | null = null;
   if (/^[0-9a-fA-F]{64}$/.test(s)) buf = Buffer.from(s, 'hex');
-  else if (/^[A-Za-z0-9+/]{43}=$/.test(s)) buf = Buffer.from(s, 'base64');
+  else if (/^[A-Za-z0-9+/_-]{43}=?$/.test(s))
+    buf = Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   if (!buf || buf.length !== KEY_BYTES) {
     throw new Error(
       'backup-encryption-key-invalid: expected 32-byte key as base64 (openssl rand -base64 32) or 64-char hex',
