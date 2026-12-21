@@ -49,6 +49,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
+import { moneyHasValidScale } from '../education-resources';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductImportRateGuard } from '../import-rate.guard';
@@ -789,8 +790,12 @@ export function normalizeSizePrices(
     const price = Number(r.price);
     if (!isValidProductSize(size))
       throw new BadRequestException(PRODUCT_SIZE_INVALID_MESSAGE_AR);
-    if (!Number.isFinite(price) || price <= 0) {
-      throw new BadRequestException(`سعر حجم «${size}» لازم يكون أكبر من صفر`);
+    // Money-adv6 P2-1: 0.004 passed ">0" then rounded to 0.00 in
+    // jsonb — a free size. Scale (<=2 decimals) is required.
+    if (!Number.isFinite(price) || price <= 0 || !moneyHasValidScale(price)) {
+      throw new BadRequestException(
+        `سعر حجم «${size}» لازم يكون أكبر من صفر وبحد أقصى قرشين`,
+      );
     }
     assertMoneyCap(price, 'سعر الحجم');
     if (out.some((x) => x.size === size))
@@ -837,7 +842,7 @@ export function normalizeProductExtras(
       );
     if (!nameAr || nameAr.length > 80 || /[<>"'=]/.test(nameAr))
       throw new BadRequestException('اسم الإضافة غير صحيح');
-    if (!Number.isFinite(price) || price < 0)
+    if (!Number.isFinite(price) || price < 0 || !moneyHasValidScale(price))
       throw new BadRequestException(`سعر إضافة «${nameAr}» غير صحيح`);
     assertMoneyCap(price, 'سعر الإضافة');
     if (out.some((x) => x.code === code))
@@ -5418,6 +5423,7 @@ export class CatalogService {
       verificationDocuments,
       violations,
       settlementsInReview,
+      settlementsDebt,
       refunds,
     ] = await Promise.all([
       count(Product, { vendorId: v.id }),
@@ -5434,6 +5440,9 @@ export class CatalogService {
       count(VerificationDocument, { vendorId: v.id }),
       count(VendorViolation, { vendorId: v.id }),
       count(Settlement, { vendorId: v.id, status: 'review' }),
+      // Money-adv5 P2-7: clawback debt rows were invisible to the
+      // preview fingerprint and orphaned by the cascade.
+      count(Settlement, { vendorId: v.id, status: 'debt' }),
       count(RefundRequest, { vendorId: v.id }),
     ]);
     // Wallet-extra P2-3: fingerprint also covers vendor coupons and
@@ -5479,6 +5488,7 @@ export class CatalogService {
         verificationDocuments,
         violations,
         settlementsInReview,
+        settlementsDebt,
         refunds,
         coupons: couponsCount,
         walletBalancesOther,
@@ -5668,6 +5678,22 @@ export class CatalogService {
       if (liveOther > 0) {
         throw new ConflictException(
           `ماينفعش تمسح النشاط «${nameAr}»: عنده ${liveOther} طلب نشط من عملاء تانيين — ألغِ الطلبات دي أو كمّلها الأول`,
+        );
+      }
+      // Money-adv5 P2-7: an open settlement DEBT (clawback) is
+      // money the vendor owes the platform — deleting the vendor
+      // orphaned the row (no screen, never collected). Settle or
+      // write it off first.
+      const debtRows = await tx
+        .query<Array<{ n: number }>>(
+          `SELECT count(*)::int AS n FROM settlements
+          WHERE "vendorId" = $1 AND status = 'debt'`,
+          [id],
+        )
+        .catch(() => [{ n: 0 }]);
+      if (Number(debtRows?.[0]?.n ?? 0) > 0) {
+        throw new ConflictException(
+          `ماينفعش تمسح النشاط «${nameAr}»: عليه دين تسوية مفتوح للمنصة (${debtRows[0].n} صف) — حصّل الدين أو سوِّه الأول وبعدين امسح`,
         );
       }
       const unsettledOther = await tx.getRepository(RefundRequest).count({
@@ -5887,9 +5913,11 @@ export class CatalogService {
     if (
       dep !== undefined &&
       dep !== null &&
-      (!(dep >= 0) || !Number.isFinite(dep))
+      (!(dep >= 0) || !Number.isFinite(dep) || !moneyHasValidScale(dep))
     )
-      throw new BadRequestException('عربون الخدمة لا يمكن أن يكون سالبًا');
+      throw new BadRequestException(
+        'عربون الخدمة لا يمكن أن يكون سالبًا ولازم بحد أقصى قرشين',
+      );
     if (
       typeof dto.nameAr === 'string' &&
       dto.nameAr.trim().length > PRODUCT_NAME_MAX

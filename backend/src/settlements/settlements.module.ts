@@ -583,6 +583,11 @@ export class SettlementsService {
             ? platformHeldAmount({
                 paid: m.paid,
                 paidOnline: m.paidOnline,
+                // Money-adv5 P1-2: wallet credit is money the
+                // vendor already holds (bookingMoney counts it in
+                // paidOnline) — without this the platform paid it
+                // to the vendor a second time. Mirror of orders.
+                walletCreditApplied: Number(b.walletCreditApplied ?? 0),
                 settledCardMinor: settledMinor ?? null,
               })
             : 0;

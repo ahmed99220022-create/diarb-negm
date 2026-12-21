@@ -1442,6 +1442,15 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) couponType?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   couponValue?: number | null;
+  /** Money-adv5 P2-1: coupon IDENTITY stamped at creation — usage
+   *  caps count by id, so renaming the code cannot reset maxUses.
+   *  Legacy rows are NULL and fall back to the code. */
+  @Column({ type: 'uuid', nullable: true }) couponId?: string | null;
+  /** Money-adv5 P2-4: minSubtotal snapshot, so a partial accept
+   *  that drops the basket below the coupon floor drops the
+   *  discount instead of keeping it. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  couponMinSubtotal?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   deliveryFee!: number;
   /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
@@ -1929,6 +1938,13 @@ export class Booking {
    *  NULL = حجز قديم/غير قاعة (يرجع لنص المورد الحي). */
   @Column({ type: 'text', nullable: true })
   depositRefundPolicySnapshot?: string | null;
+  /** Money-adv6 P1-1: appointment BEFORE the customer's first
+   *  self-reschedule. Cancel-refund bands price from the EARLIER of
+   *  this and the current appointment, so moving a booking out of a
+   *  late-cancel band cannot manufacture a full refund. NULL = never
+   *  self-rescheduled (vendor moves never stamp it). */
+  @Column({ type: 'timestamptz', nullable: true })
+  originalAppointmentAt?: Date | null;
   /** طريقة تحصيل الباقي فعلًا (لما يتحصّل): 'cash_on_delivery' أو
    *  'online'. NULL لحد ما الباقي يتحصّل. التقارير بتقسم المدفوع
    *  بيها (paidOnline / paidCash). */

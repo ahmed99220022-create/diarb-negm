@@ -882,12 +882,12 @@ describe('adv4 P2-3 cumulative coverage shrink', () => {
     await svc.reverseCardGatewayReceiptRefund('sub-1', 50, {
       marker: 'card-session:cs-1:event:e1',
     });
-    expect(String(subs.rows[0].endsAt)).toBe('2026-12-15'); // 31d window, half = 16d
+    expect(String(subs.rows[0].endsAt)).toBe('2026-12-16'); // money-adv5 P2-3: periodEnd exclusive = 30d window, half = 15d
     await svc.reverseCardGatewayReceiptRefund('sub-1', 50, {
       marker: 'card-session:cs-1:event:e2',
       full: true,
     });
-    expect(String(subs.rows[0].endsAt)).toBe('2026-11-30'); // full 31d once
+    expect(String(subs.rows[0].endsAt)).toBe('2026-12-01'); // full 30d once (adv5 P2-3)
   });
 
   it('renewal stacked after partial is not eaten by the full refund', async () => {

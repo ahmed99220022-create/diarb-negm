@@ -159,6 +159,8 @@ FILES=(
   # Subs-wallet adv5 (58Z): wallet spend/reversal uniques ->
   # non-unique lookups + coupon/wallet CHECKs (NOT VALID).
   subs-wallet-adv5-20261221.sql
+  money-adv5-20261221.sql
+  money-adv6-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

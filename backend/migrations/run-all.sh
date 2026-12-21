@@ -201,6 +201,12 @@ FILES=(
   # Subs-wallet adv5 (58Z): wallet spend/reversal uniques ->
   # non-unique lookups + coupon/wallet CHECKs (NOT VALID).
   subs-wallet-adv5-20261221.sql
+  # Money-adv5 (2026-12-21): orders.couponId/couponMinSubtotal
+  # snapshot columns (no new table; RLS sweep below re-asserts).
+  money-adv5-20261221.sql
+  # Money-adv6 (2026-12-21): bookings.originalAppointmentAt
+  # (cancel-band anchor; no new table, RLS sweep re-asserts).
+  money-adv6-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
