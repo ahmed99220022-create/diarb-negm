@@ -1193,7 +1193,8 @@ export class Product {
   /** Food-extra F-15: menu section inside the vendor's own menu
    *  (مشويات/مشروبات/حلويات) + explicit display order. Null section =
    *  ungrouped; sortOrder 0 = legacy createdAt order within section. */
-  @Column({ type: 'varchar', nullable: true }) menuSection?: string | null;
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  menuSection?: string | null;
   @Column({ type: 'int', default: 0 }) sortOrder!: number;
   /** Food-extra F-15: per-size prices [{size, price}] — «صغير/كبير»
    *  no longer share one price. Null = sizes (if any) at base price. */
@@ -1207,7 +1208,8 @@ export class Product {
   /** Food-extra F-14: grocery expiry + batch. An expired product
    *  (expiryDate before today, Cairo) cannot be ordered/booked. */
   @Column({ type: 'date', nullable: true }) expiryDate?: string | null;
-  @Column({ type: 'varchar', nullable: true }) batchCode?: string | null;
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  batchCode?: string | null;
   /** نوع الكمية (أحمد 2026-12-10): 'limited' مخزون حقيقي ينقص مع
    *  الطلب ويقف عند الصفر (صيدلية)؛ 'open' بلا حد — stock محفوظ
    *  لكنه لا ينقص ولا يحجب (مطعم). الافتراضي 'limited' يحفظ سلوك
@@ -5187,16 +5189,28 @@ export class ContentTranslation {
 @Entity('booking_waitlist')
 @Index(['vendorId', 'date', 'status'])
 @Index(['userId', 'status'])
+// adv6-sec P2-3 belt: one waiting row per user+vendor+slot.
+// Partial (status='waiting') — created by the sec-backup-adv6
+// migration; declared here so synchronize-built DBs match.
+@Index('UQ_booking_waitlist_waiting_slot', ['userId', 'vendorId', 'date', 'startTime'], {
+  unique: true,
+  where: `"status" = 'waiting'`,
+})
 export class BookingWaitlist {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column() userId!: string;
-  @Column() vendorId!: string;
-  @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
-  @Column({ type: 'varchar', nullable: true }) productId?: string | null;
+  // adv6-backup P2-10: explicit length 255 everywhere so the
+  // migration-built and synchronize-built schemas produce the
+  // same backup column signature (name:type).
+  @Column({ type: 'varchar', length: 255 }) userId!: string;
+  @Column({ type: 'varchar', length: 255 }) vendorId!: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  resourceId?: string | null;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  productId?: string | null;
   @Column({ type: 'date' }) date!: string;
-  @Column() startTime!: string;
+  @Column({ type: 'varchar', length: 255 }) startTime!: string;
   @Column({ type: 'int', default: 60 }) durationMinutes!: number;
-  @Column({ type: 'varchar', default: 'waiting' }) status!:
+  @Column({ type: 'varchar', length: 255, default: 'waiting' }) status!:
     'waiting' | 'notified' | 'cancelled' | 'expired';
   @Column({ type: 'timestamptz', nullable: true }) notifiedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

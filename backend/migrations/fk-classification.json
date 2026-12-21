@@ -9,7 +9,7 @@
  },
  "_counts": {
   "D-non-fk": 24,
-  "C-varchar-convert-first": 104,
+  "C-varchar-convert-first": 108,
   "A-existing-fk": 5,
   "E-actor": 42,
   "B-uuid-ready": 34
@@ -2103,6 +2103,46 @@
    "uuidTyped": false,
    "deletePolicy": "SET NULL",
    "note": "wallet-extra booking wallet credit; varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "booking_waitlist",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup; adv6: ghost waiting rows cancelled by reminder sweep + sec-backup-adv6 migration, table is normal app data in backups (replaced on restore, not preserved/cleared/excluded)",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "booking_waitlist",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup; adv6: ghost waiting rows cancelled by reminder sweep + sec-backup-adv6 migration, table is normal app data in backups (replaced on restore, not preserved/cleared/excluded)",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "booking_waitlist",
+   "column": "resourceId",
+   "target": "bookable_resources",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup; adv6: ghost waiting rows cancelled by reminder sweep + sec-backup-adv6 migration, table is normal app data in backups (replaced on restore, not preserved/cleared/excluded)",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "booking_waitlist",
+   "column": "productId",
+   "target": "products",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup; adv6: ghost waiting rows cancelled by reminder sweep + sec-backup-adv6 migration, table is normal app data in backups (replaced on restore, not preserved/cleared/excluded)",
    "class": "C-varchar-convert-first"
   }
  ]

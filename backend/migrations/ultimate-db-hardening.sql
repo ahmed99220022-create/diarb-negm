@@ -266,7 +266,26 @@ BEGIN
       -- (CHECK passes on NULL). Column arrives with
       -- audit-hash-chain.sql, so this row is column-guarded and
       -- lands on the next convergent run if seq is not there yet.
-      ('audit_log', 'seq', '"seq" > 0', 'CK_dbh_audit_log_seq')
+      ('audit_log', 'seq', '"seq" > 0', 'CK_dbh_audit_log_seq'),
+      -- Adv6-backup P1-4: stage2 + pre-stage numeric columns that
+      -- shipped without a domain CHECK (negative deposit/guests/
+      -- duration/stock could enter via any writer skipping DTOs).
+      -- NOT VALID + column guard as everywhere here; convergent
+      -- file, so this change needs the checksum token at deploy.
+      ('products', 'stock', '"stock" >= 0', 'CK_dbh_products_stock'),
+      ('products', 'sortOrder', '"sortOrder" >= 0', 'CK_dbh_products_sortOrder'),
+      ('products', 'serviceDurationMinutes', '"serviceDurationMinutes" > 0', 'CK_dbh_products_serviceDuration'),
+      ('products', 'depositAmount', '"depositAmount" >= 0', 'CK_dbh_products_depositAmount'),
+      ('orders', 'couponValue', '"couponValue" >= 0', 'CK_dbh_orders_couponValue'),
+      ('bookable_resources', 'seats', '"seats" >= 0', 'CK_dbh_resources_seats'),
+      ('bookable_resources', 'maxBookingHours', '"maxBookingHours" >= 0', 'CK_dbh_resources_maxBookingHours'),
+      ('bookings', 'guests', '"guests" >= 0', 'CK_dbh_bookings_guests'),
+      ('bookings', 'durationMinutes', '"durationMinutes" > 0', 'CK_dbh_bookings_durationMinutes'),
+      ('bookings', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_bookings_walletCredit'),
+      ('coupons', 'maxUses', '"maxUses" >= 0', 'CK_dbh_coupons_maxUses'),
+      ('coupons', 'maxUsesPerUser', '"maxUsesPerUser" >= 0', 'CK_dbh_coupons_maxUsesPerUser'),
+      ('coupons', 'minSubtotal', '"minSubtotal" >= 0', 'CK_dbh_coupons_minSubtotal'),
+      ('booking_waitlist', 'durationMinutes', '"durationMinutes" > 0', 'CK_dbh_waitlist_duration')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL

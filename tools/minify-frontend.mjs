@@ -252,8 +252,14 @@ async function main() {
   if (count(html, '__DN_BUILD__') > 0 && count(out, '__DN_BUILD__') === 0) {
     throw new Error('minify: __DN_BUILD__ version guard placeholder was lost');
   }
-  if (count(out, 'localhost') !== count(html, 'localhost')) {
-    throw new Error('minify: localhost reference count changed');
+  // adv6-sec P2-1: comment stripping legitimately DROPS localhost
+  // mentions (the dev-guard comment); what must never happen is a
+  // NEW localhost ref or a loopback CSP entry in the output.
+  if (count(out, 'localhost') > count(html, 'localhost')) {
+    throw new Error('minify: new localhost reference appeared');
+  }
+  if (/http:\/\/(127\.0\.0\.1|localhost):\*/.test(out)) {
+    throw new Error('minify: loopback connect-src entry in output');
   }
   // عيّنة نص عربي: إن وُجدت في الإدخال يجب أن تبقى حرفيًا في الخرج.
   for (const sample of ['المنصة الخدمية', 'ديرب نجم']) {

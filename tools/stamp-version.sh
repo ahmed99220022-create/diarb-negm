@@ -44,9 +44,14 @@
 #     file, so what is live can be tied back to an exact commit
 #     (supplychain P1-7/P2-10; cryptographic signing needs a CI publish
 #     pipeline and is not claimed here).
+#   - adv6-sec P2-1: strips the source-only loopback connect-src
+#     entries (local gate/dev backend) from the published copy's meta
+#     CSP and refuses to publish if any loopback CSP entry survives —
+#     production must never let a page probe visitor localhost.
 #   - verifies BEFORE replacing the published file: assignment stamped (1),
-#     placeholder left in the guard only (1 minified / 2 unminified),
-#     0 localhost refs, index.html identical to 404.html, prints sizes
+#     placeholder left in the guards only (2 minified / 3 unminified:
+#     two code guards + the R52 comment, adv6 fix of a stale count),
+#     index.html identical to 404.html, prints sizes
 #     (raw + gzip) and sha256. Then commit + push gh-pages as usual
 #     (NOT done here).
 #
@@ -84,13 +89,20 @@ fi
 TMP_STAMPED="$(mktemp)"
 TMP_FINAL="$(mktemp)"
 trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"' EXIT INT TERM
-sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$TMP_STAMPED"
+sed -e "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" \
+    -e 's| http://127\.0\.0\.1:\* http://localhost:\*||' \
+    "$MAIN/frontend/index.html" > "$TMP_STAMPED"
+# adv6-sec P2-1: the loopback CSP strip must have happened exactly
+# once in source and left nothing behind (minify runs after this, on
+# the already-stripped copy, so it cannot reintroduce them).
+CSP_LOOPBACK_LEFT="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_STAMPED" | wc -l | tr -d ' ')"
+[ "$CSP_LOOPBACK_LEFT" = "0" ] || { echo "loopback connect-src entries survived the publish strip ($CSP_LOOPBACK_LEFT) — refusing to publish" >&2; exit 1; }
 if [ "$MINIFY" != "0" ]; then
   node "$MAIN/tools/minify-frontend.mjs" "$TMP_STAMPED" "$TMP_FINAL"
-  EXPECT_PLACEHOLDER=1
+  EXPECT_PLACEHOLDER=2
 else
   cp "$TMP_STAMPED" "$TMP_FINAL"
-  EXPECT_PLACEHOLDER=2
+  EXPECT_PLACEHOLDER=3
   echo "minify: SKIPPED (DN_MINIFY=0) — publishing stamped file unminified"
 fi
 # تحقق صلب قبل الاستبدال (grep -o لأن الملف المصغّر سطوره قليلة وgrep -c
@@ -100,13 +112,16 @@ STAMPED_COUNT="$(grep -oE "DN_BUILD *= *['\"]$SHA['\"]" "$TMP_FINAL" | wc -l | t
 [ "$STAMPED_COUNT" = "1" ] || { echo "expected exactly 1 stamped DN_BUILD assignment, found $STAMPED_COUNT — refusing to publish" >&2; exit 1; }
 PLACEHOLDER_COUNT="$(grep -o '__DN_BUILD__' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$PLACEHOLDER_COUNT" = "$EXPECT_PLACEHOLDER" ] || { echo "expected $EXPECT_PLACEHOLDER __DN_BUILD__ placeholder(s) left (version guard), found $PLACEHOLDER_COUNT — refusing to publish" >&2; exit 1; }
-# Known localhost refs in the source (supplychain P2-6): the meta CSP
-# connect-src loopback entries (local dev) + the dev-origin guard in
-# code — 4 occurrences at 2026-12-21. Ratchet: more than that, or any
-# concrete localhost:<port> endpoint, refuses to publish. (The old
-# expect-0 check could never pass since the CSP loopback landed.)
+# Known localhost refs left in the PUBLISHED file (adv6-sec P2-1):
+# the meta CSP loopback entries are stripped above, so only the
+# dev-origin guard in code remains (hostname check + regex = 2
+# minified, +1 in its comment when DN_MINIFY=0).
+# Ratchet: more than that, any loopback CSP entry, or any concrete
+# localhost:<port> endpoint refuses to publish.
 LOCALHOST_COUNT="$(grep -o 'localhost' "$TMP_FINAL" | wc -l | tr -d ' ')"
-[ "$LOCALHOST_COUNT" -le 4 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 4: CSP + dev guard) — refusing to publish" >&2; exit 1; }
+[ "$LOCALHOST_COUNT" -le 3 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 3: dev guard only) — refusing to publish" >&2; exit 1; }
+CSP_LOOPBACK_FINAL="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$CSP_LOOPBACK_FINAL" = "0" ] || { echo "loopback connect-src entries in published file ($CSP_LOOPBACK_FINAL) — refusing to publish" >&2; exit 1; }
 LOCALHOST_ENDPOINTS="$(grep -oE 'https?://localhost:[0-9]+' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$LOCALHOST_ENDPOINTS" = "0" ] || { echo "found $LOCALHOST_ENDPOINTS localhost:<port> endpoints — refusing to publish" >&2; exit 1; }
 chmod 644 "$TMP_FINAL"
@@ -146,7 +161,7 @@ cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html 
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $STAMPED_COUNT"
 echo "placeholder left in published index.html (guard only, expect $EXPECT_PLACEHOLDER): $PLACEHOLDER_COUNT"
-echo "localhost refs in published index.html: $LOCALHOST_COUNT (known max 4), endpoints: $LOCALHOST_ENDPOINTS"
+echo "localhost refs in published index.html: $LOCALHOST_COUNT (known max 3, dev guard only), CSP loopback entries: $CSP_LOOPBACK_FINAL, endpoints: $LOCALHOST_ENDPOINTS"
 echo "onrender refs in published index.html: $(grep -o 'onrender.com' "$PAGES/index.html" | wc -l | tr -d ' ')"
 echo "index.html size: $(wc -c < "$PAGES/index.html" | tr -d ' ') bytes raw, $(gzip -9 -c "$PAGES/index.html" | wc -c | tr -d ' ') bytes gzip -9"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"

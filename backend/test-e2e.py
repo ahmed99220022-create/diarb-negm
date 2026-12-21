@@ -3387,10 +3387,12 @@ s, _r36_pd = call("PATCH", f"/vendors/{_hsv1['id']}/payment-details", _r36_hsv_o
 assert s == 200, f"R36 hsv wallet -> {s} {_r36_pd}"
 
 # --- R8 service bookings: POST /bookings/service (priced product, no resource) ---
-_R8D3 = (_cairo_today() + datetime.timedelta(days=_OFF + 12)).isoformat()
+# adv6-backup P1-5: cap inside the 90-day salon/service horizon
+# (_OFF up to 90 made this +102 and success bookings flaked 400).
+_R8D3 = (_cairo_today() + datetime.timedelta(days=min(_OFF + 12, 80))).isoformat()
 _svc_prod = next((p for p in _prods(_hsv1) if p.get("nameAr") == "محمود السباك"), None)
 s, _svc1 = call("POST", "/bookings/service", r8_token, {
-    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_qdate,
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
     "timeSlot": "morning", "paymentMethod": "vodafone_cash", "notes": "تسريب في الحمام.",
 })
 check("R8 service booking created from product (200, morning 09:00-10:00, prepaid awaiting)",
@@ -10173,8 +10175,11 @@ s, _r35_svc_prod = call("POST", f"/vendors/{_hsv1['id']}/products", hsv_owner, {
 check("R35 D08/D14 vendor-added product stored with kind='service'",
       s in (200, 201) and _r35_svc_prod.get("kind") == "service", _r35_svc_prod)
 _r35_spid = _r35_svc_prod.get("id") if isinstance(_r35_svc_prod, dict) else None
+# adv6-backup P1-5 family: service requests have a 30-day horizon
+# (P2-5) — _R8D3 (42-80d) always 400s here now.
+_r35_req_date = (_cairo_today() + datetime.timedelta(days=20)).isoformat()
 s, _r35_req = call("POST", "/service-requests", customer, {"type": "تكييف",
-    "area": "ديرب نجم", "date": _R8D3, "timeHour": 10, "description": "تكييف لا يبرد."})
+    "area": "ديرب نجم", "date": _r35_req_date, "timeHour": 10, "description": "تكييف لا يبرد."})
 _r35_offers = _r35_req.get("offers", []) if isinstance(_r35_req, dict) else []
 check("R35 D14 the new service product generates a home-service offer",
       s in (200, 201) and any(o.get("productId") == _r35_spid for o in _r35_offers), _r35_offers)
@@ -10189,7 +10194,7 @@ check("R35 D12 vendor sees the matching open request (GET /service-requests/vend
 s, _r35_acc = call("PATCH", f"/service-requests/{_r35_reqid}", hsv_owner, {"status": "accepted"})
 check("R35 D12 vendor accepts the request", s == 200 and _r35_acc.get("status") == "accepted", _r35_acc)
 s, _r35_req2 = call("POST", "/service-requests", customer, {"type": "كهرباء",
-    "area": "ديرب نجم", "date": _R8D3, "timeHour": 11, "description": "فيشة تالفة."})
+    "area": "ديرب نجم", "date": _r35_req_date, "timeHour": 11, "description": "فيشة تالفة."})
 _r35_req2id = _r35_req2.get("id") if isinstance(_r35_req2, dict) else None
 s, _r35_cx = call("PATCH", f"/service-requests/{_r35_req2id}", customer, {"status": "cancelled"})
 check("R35 D12 customer cancels his own open request",
@@ -10307,7 +10312,7 @@ s, _r35_mine_q = call("GET", "/service-requests/mine", customer)
 check("R35 D46 customer sees the vendor quote on his request (GET /service-requests/mine)",
       s == 200 and any(r.get("id") == _r35_qreqid and any(q.get("id") == _r35_qid and float(q.get("price") or 0) == 180 for q in r.get("quotes", [])) for r in _r35_mine_q), _r35_mine_q)
 s, _r35_qbk = call("POST", "/bookings/service", customer, {
-    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_qdate,
     "timeSlot": "12:00", "paymentMethod": "vodafone_cash", "quoteId": _r35_qid})  # P2-2: same date+hour as request
 check("R35 D46 choosing the quote books at the QUOTED price (180, not catalog 200)",
       s in (200, 201) and float(_r35_qbk.get("totalPrice") or 0) == 180 and _r35_qbk.get("quoteId") == _r35_qid, _r35_qbk)

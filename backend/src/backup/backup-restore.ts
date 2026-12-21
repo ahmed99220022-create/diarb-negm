@@ -831,6 +831,157 @@ export function restoreUniqueConstraintProblems(
   return { problems, unvalidated };
 }
 
+/** Adv6-backup P2-5 (check half): CHECK-constraint pre-validation.
+ *  Adv5 pre-validated unique indexes but left CHECKs as a count —
+ *  a backup whose rows violate a CHECK added after its era (e.g.
+ *  the adv6 numeric CHECKs) previewed clean then failed mid-
+ *  execute. Simple terms are evaluated exactly (col op number,
+ *  BETWEEN, col op col, <> , IS [NOT] NULL, AND-joined); anything
+ *  else is named unvalidated, never silently assumed. NULL passes
+ *  a CHECK in Postgres (unknown), except IS NOT NULL terms. */
+export interface RestoreCheckConstraint {
+  table: string;
+  constraint: string;
+  definition: string;
+}
+
+function stripAllOuterParens(sql: string): string {
+  let t = sql.trim();
+  for (;;) {
+    const next = stripOuterParens(t);
+    if (next === t) return t;
+    t = next;
+  }
+}
+
+function checkTermOk(
+  term: string,
+  row: Record<string, unknown>,
+): boolean | null {
+  const t = stripAllOuterParens(stripSqlNoise(term));
+  let m = /^\(?([A-Za-z0-9_]+)\)? IS NOT NULL$/i.exec(t);
+  if (m) return row[m[1]] !== null && row[m[1]] !== undefined;
+  m = /^\(?([A-Za-z0-9_]+)\)? IS NULL$/i.exec(t);
+  if (m) return row[m[1]] === null || row[m[1]] === undefined;
+  m =
+    /^\(?([A-Za-z0-9_]+)\)?\s+(?:NOT\s+)?BETWEEN\s+\(?(-?[0-9]+(?:\.[0-9]+)?)\)?\s+AND\s+\(?(-?[0-9]+(?:\.[0-9]+)?)\)?$/i.exec(
+      t,
+    );
+  if (m) {
+    const v = row[m[1]];
+    if (v === null || v === undefined) return true;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    const inside = n >= Number(m[2]) && n <= Number(m[3]);
+    return /NOT\s+BETWEEN/i.test(t) ? !inside : inside;
+  }
+  m =
+    /^\(?([A-Za-z0-9_]+)\)?\s*(>=|<=|<>|!=|=|>|<)\s*\(?(-?[0-9]+(?:\.[0-9]+)?)\)?$/.exec(
+      t,
+    );
+  if (m) {
+    const v = row[m[1]];
+    if (v === null || v === undefined) return true;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    const rhs = Number(m[3]);
+    switch (m[2]) {
+      case '>=':
+        return n >= rhs;
+      case '<=':
+        return n <= rhs;
+      case '>':
+        return n > rhs;
+      case '<':
+        return n < rhs;
+      case '=':
+        return n === rhs;
+      default:
+        return n !== rhs;
+    }
+  }
+  m =
+    /^\(?([A-Za-z0-9_]+)\)?\s*(>=|<=|<>|!=|=|>|<)\s*\(?([A-Za-z0-9_]+)\)?$/.exec(
+      t,
+    );
+  if (m) {
+    const a = row[m[1]];
+    const b = row[m[3]];
+    if (a === null || a === undefined || b === null || b === undefined)
+      return true;
+    const na = Number(a);
+    const nb = Number(b);
+    if (!Number.isFinite(na) || !Number.isFinite(nb)) return null;
+    switch (m[2]) {
+      case '>=':
+        return na >= nb;
+      case '<=':
+        return na <= nb;
+      case '>':
+        return na > nb;
+      case '<':
+        return na < nb;
+      case '=':
+        return na === nb;
+      default:
+        return na !== nb;
+    }
+  }
+  return null;
+}
+
+export function restoreCheckConstraintProblems(
+  doc: RestoreDoc,
+  constraints: RestoreCheckConstraint[],
+): { problems: string[]; unvalidated: string[] } {
+  const problems: string[] = [];
+  const unvalidated: string[] = [];
+  const replaceNames = new Set(restoreReplaceTables(doc).map((t) => t.name));
+  for (const c of constraints) {
+    if (!replaceNames.has(c.table)) continue;
+    // pg_get_constraintdef: "CHECK ((expr))" / "CHECK (expr) NOT VALID"
+    let expr = c.definition.trim();
+    expr = expr.replace(/^CHECK\s*/i, '').replace(/\s+NOT VALID$/i, '');
+    expr = stripAllOuterParens(stripSqlNoise(expr));
+    // Split top-level AND, but keep BETWEEN..AND together: mask
+    // the BETWEEN range first, split, then restore.
+    const masked = expr.replace(
+      /(BETWEEN\s+\(?-?[0-9]+(?:\.[0-9]+)?\)?)\s+AND\s+/gi,
+      '$1 /*between-and*/ ',
+    );
+    const terms = masked
+      .split(/\s+AND\s+/i)
+      .map((x) => x.replace(/\/\*between-and\*\//g, 'AND'));
+    if (terms.some((x) => /\sOR\s/i.test(x))) {
+      unvalidated.push(`${c.table}.${c.constraint}`);
+      continue;
+    }
+    const rows = doc.tables[c.table] ?? [];
+    let violations = 0;
+    let cannot = false;
+    for (const row of rows) {
+      for (const term of terms) {
+        const ok = checkTermOk(term, row);
+        if (ok === null) {
+          cannot = true;
+          break;
+        }
+        if (!ok) {
+          violations++;
+          break;
+        }
+      }
+      if (cannot) break;
+    }
+    if (cannot) unvalidated.push(`${c.table}.${c.constraint}`);
+    else if (violations > 0)
+      problems.push(
+        `table ${c.table} backup rows violate current check constraint ${c.constraint} (${violations} violating row(s)) — restore would fail mid-execute`,
+      );
+  }
+  return { problems, unvalidated };
+}
+
 /** حماية قفل المالك: حساب أحمد نفسه لازم يكون داخل النسخة admin
  *  بإيميل المالك — غير كده الاستعادة تقفله بره تطبيقه. */
 export function restoreOwnerLockoutProblem(
@@ -1146,17 +1297,24 @@ export class OwnerRestoreService {
     }));
   }
 
-  private async currentCheckConstraintCount(tables: string[]): Promise<number> {
-    if (!tables.length) return 0;
-    const rows = await this.ds.query<Array<{ n: string }>>(
-      `SELECT count(*)::bigint AS n FROM pg_constraint c
+  /** Adv6-backup P2-5: current CHECK constraints for pre-validation
+   *  of backup rows (see restoreCheckConstraintProblems). */
+  private async currentCheckConstraints(): Promise<RestoreCheckConstraint[]> {
+    const rows = await this.ds.query<
+      Array<{ table: string; constraint: string; definition: string }>
+    >(
+      `SELECT t.relname AS table, c.conname AS constraint,
+              pg_get_constraintdef(c.oid) AS definition
+         FROM pg_constraint c
          JOIN pg_class t ON t.oid = c.conrelid
          JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = 'public' AND c.contype = 'c'
-          AND t.relname = ANY($1)`,
-      [tables],
+        WHERE n.nspname = 'public' AND c.contype = 'c'`,
     );
-    return Number(rows[0]?.n ?? 0);
+    return rows.map((r) => ({
+      table: r.table,
+      constraint: r.constraint,
+      definition: r.definition,
+    }));
   }
 
   /** Read-only reconcile against the ACTUAL storage listing:
@@ -1252,6 +1410,11 @@ export class OwnerRestoreService {
       doc,
       await this.currentUniqueIndexes(),
     );
+    // Adv6-backup P2-5: CHECK pre-validation in preview too.
+    const checkCheck = restoreCheckConstraintProblems(
+      doc,
+      await this.currentCheckConstraints(),
+    );
     const lockout = restoreOwnerLockoutProblem(
       doc,
       actor.id as string,
@@ -1296,21 +1459,24 @@ export class OwnerRestoreService {
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
       compatible:
-        compat.length === 0 && uniqueCheck.problems.length === 0 && !lockout,
+        compat.length === 0 &&
+        uniqueCheck.problems.length === 0 &&
+        checkCheck.problems.length === 0 &&
+        !lockout,
       problems: [
         ...compat,
         ...uniqueCheck.problems,
+        ...checkCheck.problems,
         ...(lockout ? [lockout] : []),
       ],
       // Adv5-backup P2-5: unique indexes the preview could not
       // evaluate exactly — named, never silently assumed clean.
       uniqueIndexesNotPrevalidated: uniqueCheck.unvalidated,
-      // Check constraints are not pre-evaluated (execute still
-      // fails closed + rolls back on violation); the count is
-      // surfaced so the limit is explicit, not implied clean.
-      checkConstraintsNotPrevalidated: await this.currentCheckConstraintCount(
-        replace.map((t) => t.name),
-      ),
+      // Adv6-backup P2-5: CHECKs are pre-evaluated above; only
+      // the ones the evaluator cannot parse exactly stay named
+      // here (execute still fails closed + rolls back on them).
+      checkConstraintsNotPrevalidated: checkCheck.unvalidated.length,
+      checkConstraintsNotPrevalidatedNames: checkCheck.unvalidated,
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
       warningsAr: [
         ...(row.status === 'local-only'
@@ -1331,6 +1497,11 @@ export class OwnerRestoreService {
         ...(uniqueCheck.unvalidated.length
           ? [
               `فيه ${uniqueCheck.unvalidated.length} فهرس فريد المعاينة ما قدرتش تتحقق منه مسبقًا (${uniqueCheck.unvalidated.join('، ')}) — لو صفوف النسخة مخالفة له التنفيذ هيفشل ويرجع بالكامل من غير تغيير.`,
+            ]
+          : []),
+        ...(checkCheck.unvalidated.length
+          ? [
+              `فيه ${checkCheck.unvalidated.length} قيد فحص (CHECK) المعاينة ما قدرتش تتحقق منه مسبقًا (${checkCheck.unvalidated.join('، ')}) — لو صفوف النسخة مخالفة له التنفيذ هيفشل ويرجع بالكامل من غير تغيير.`,
             ]
           : []),
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
@@ -1359,6 +1530,11 @@ export class OwnerRestoreService {
         ...(uniqueCheck.unvalidated.length
           ? [
               `${uniqueCheck.unvalidated.length} unique index(es) could not be pre-validated (${uniqueCheck.unvalidated.join(', ')}) — if backup rows violate one, execute fails and rolls back fully with no change.`,
+            ]
+          : []),
+        ...(checkCheck.unvalidated.length
+          ? [
+              `${checkCheck.unvalidated.length} check constraint(s) could not be pre-validated (${checkCheck.unvalidated.join(', ')}) — if backup rows violate one, execute fails and rolls back fully with no change.`,
             ]
           : []),
         'All data created after this backup will be removed; the app returns to the backup moment.',
@@ -1535,12 +1711,21 @@ export class OwnerRestoreService {
       doc,
       await this.currentUniqueIndexes(),
     );
+    const checkCheck = restoreCheckConstraintProblems(
+      doc,
+      await this.currentCheckConstraints(),
+    );
     const lockout = restoreOwnerLockoutProblem(
       doc,
       actor.id as string,
       platformOwnerEmail(),
     );
-    if (compat.length || uniqueCheck.problems.length || lockout) {
+    if (
+      compat.length ||
+      uniqueCheck.problems.length ||
+      checkCheck.problems.length ||
+      lockout
+    ) {
       throw new HttpException(
         'النسخة مش متوافقة مع المخطط الحالي — الاستعادة اتوقفت من غير أي تغيير',
         422,
