@@ -89,9 +89,13 @@ describe('P1-2/P2-7/P2-8 translation stale + label + proper names', () => {
     ).toEqual({ ar: 'عاوز موظف شاطر', en: 'Senior Employee Wanted' });
   });
   it('three-word proper names complete both directions', () => {
+    // Stage5 union: depths stricter AR gate wins over notify7
+    // properNameOnly — short all-unknown Arabic is incomplete
+    // (original + language label). Semantic doubt for Hassan:
+    // invented Arabic product names vs translation-must-succeed.
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي', 'en').complete,
-    ).toBe(true);
+    ).toBe(false);
     expect(assessTranslationQuality('Ahmed Nagah Farag', 'ar').complete).toBe(
       true,
     );
