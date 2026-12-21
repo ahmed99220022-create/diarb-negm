@@ -16,12 +16,15 @@
 #      replacement for GitHub secret scanning + push protection
 #      (repo settings — see SECURITY.md);
 #   4. every Trivy step pins the same Trivy binary version
-#      (adv8 P1-1), every `docker build` context/-f path in CI
-#      exists (adv8 P0/P1-5: a deleted hf-space context passed
-#      this script), no curl/wget pipe-to-shell in CI, apt
-#      installs in workflows carry a version pin, cimg/node tags
-#      match .nvmrc, and every continue-on-error step in ci.yml
-#      has a REVIEW-BY ledger entry (adv8 P1-4);
+#      (adv8 P1-1), every docker/buildx build context/-f path in
+#      CI, Dockerfiles and tracked shell scripts exists — multi-
+#      line and $VAR spellings included (adv8 P0/P1-5, supply-
+#      chain9 P2: a deleted hf-space context passed this script),
+#      no curl/wget pipe-to-shell in any spelling, apt installs
+#      pinned in workflows/CircleCI/Dockerfiles/*.sh, cimg/node
+#      tags match .nvmrc, and every continue-on-error step has
+#      its own REVIEW-BY in the same step + a SECURITY.md ledger
+#      row (adv8 P1-4);
 #   5. the vendored OCR assets (frontend/vendor/tesseract-*/) do
 #      not match their SHA256SUMS, a Dockerfile node tag drifts
 #      from .nvmrc, or frontend/index.html/_headers reference a CDN
@@ -230,38 +233,330 @@ done
 # 7. Render must not auto-deploy ahead of CI (P1-7).
 grep -q 'autoDeploy: false' render.yaml || err "render.yaml autoDeploy is not false"
 
-# 8. Adv8 P1-1/P1-5: Trivy binary pinned identically on every
-# Trivy step; docker build contexts exist; no pipe-to-shell
-# downloads; workflow apt installs version-pinned; report-only
-# steps carry REVIEW-BY (P1-4).
-trivy_versions=$(grep -hA8 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml \
-  | grep -E '^[[:space:]]*version:' | sed -E 's/.*version:[[:space:]]*//; s/[[:space:]]*#.*//; s/[[:space:]]+$//' | sort -u)
-trivy_steps=$(grep -hc 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml | awk '{n+=$1} END {print n}')
-trivy_pinned=$(grep -hA8 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml | grep -cE '^[[:space:]]*version:[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+' || true)
+# 8. Adv8 P1-1/P1-5 + supplychain9 P2 (parser limits): Trivy binary
+# pinned identically on every Trivy step (whole step block, not a
+# fixed -A window); docker/podman build contexts exist — including
+# `docker buildx build`, backslash-continued multi-line commands,
+# -f/--file paths, and $VAR contexts resolved from a literal
+# assignment in the same file (unresolvable/remote/stdin contexts
+# fail closed, so a deleted context such as hf-space cannot pass in
+# any spelling); no pipe-to-shell / process-substitution /
+# download-then-exec in CI, Dockerfiles or tracked shell scripts;
+# apt installs pinned in workflows, CircleCI, Dockerfiles AND every
+# tracked *.sh; every continue-on-error carries its own REVIEW-BY
+# in the same step (proximity, not a file-wide count) and the
+# SECURITY.md REVIEW-BY ledger covers them.
+#
+# Documented parser limits (fail-closed, never silent-pass):
+# - Full-line comments are skipped (a commented-out example cannot
+#   execute); an INLINE trailing comment mentioning e.g. curl|sh
+#   still fails — conservative tripwire, put examples on their own
+#   comment line. Quoted strings containing a pipe-to-shell pattern
+#   or a shell operator inside a docker/apt argument likewise fail
+#   or split conservatively.
+# - Docker contexts/-f paths resolve relative to the repo root; a
+#   step that cd's elsewhere must still name a root-relative path.
+# - Unknown docker/apt flags without "=" fail (they might swallow
+#   the context/package); add them to the flag tables deliberately.
+# - apt pin = "pkg=version" or a major-versioned package name
+#   (postgresql-16, postgresql-client-16). ONE documented exception:
+#   CircleCI ensure-tools' python3/curl/tzdata on the digest-pinned
+#   executor (exact apt pins rot with the archive; see SECURITY.md
+#   Known limits). Any NEW unpinned package anywhere fails.
+# - This script itself is excluded from the *.sh scan (it contains
+#   the patterns as text); it is the only exclusion.
+trivy_report=$(for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+  [ -f "$f" ] || continue
+  awk -v file="$f" '
+    function indent_of(s,   n) { n = 0; while (substr(s, n + 1, 1) == " ") n++; return n }
+    /^[[:space:]]*#/ { next }
+    inblock && /^[[:space:]]*-[[:space:]]/ && indent_of($0) <= block_indent { inblock = 0 }
+    /uses:[[:space:]]*aquasecurity\/trivy-action@/ {
+      steps++; inblock = 1; block_indent = indent_of($0); ver = ""; next
+    }
+    inblock && /^[[:space:]]*version:[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+/ {
+      v = $0; sub(/.*version:[[:space:]]*/, "", v); sub(/[^0-9A-Za-z.].*/, "", v)
+      if (ver == "") { ver = v; pinned++ }
+      versions[v] = 1
+    }
+    END {
+      printf "%d %d\n", steps, pinned
+      for (k in versions) print "VER " k
+    }
+  ' "$f"
+done)
+trivy_steps=$(printf '%s\n' "$trivy_report" | awk '$1 ~ /^[0-9]+$/ { s += $1 } END { print s + 0 }')
+trivy_pinned=$(printf '%s\n' "$trivy_report" | awk '$1 ~ /^[0-9]+$/ { p += $2 } END { print p + 0 }')
+trivy_versions=$(printf '%s\n' "$trivy_report" | sed -n 's/^VER //p' | sort -u)
 [ "$trivy_steps" = "$trivy_pinned" ] || err "Trivy steps $trivy_steps but only $trivy_pinned pin a version (adv8 P1-1)"
 [ "$(printf '%s\n' "$trivy_versions" | grep -c .)" -le 1 ] || err "Trivy versions diverge across steps: $trivy_versions"
-for ctx in $(grep -rhoE 'docker build [^|&;]*' .github/workflows/*.yml .circleci/config.yml 2>/dev/null \
-    | sed -E 's/docker build//; s/-t [^[:space:]]+//g; s/--tag[= ][^[:space:]]+//g' \
-    | tr ' ' '\n' | grep -vE '^(-|$)' | sort -u); do
-  [ -e "$ctx" ] || err "docker build context does not exist: $ctx (adv8 P0 class)"
+
+# Files scanned for docker-build / pipe-to-shell / apt patterns.
+scan_files=$( { printf '%s\n' "$wf_files"; echo .circleci/config.yml; \
+  git ls-files '*.sh' | grep -v '^\.github/ci/supplychain-check\.sh$'; \
+  git ls-files | grep -E '(^|/)Dockerfile[^/]*$'; } | sort -u )
+for f in $scan_files; do
+  [ -f "$f" ] || continue
+  scan_out=$(awk -v file="$f" '
+    function fail(msg) { print "FAIL\t" msg " (" file ":" startline ")" }
+    function stripq(s) { gsub(/^["\x27]|["\x27]$/, "", s); return s }
+    function tokenize(seg, tok,   n, i, c, cur, q) {
+      n = 0; cur = ""; q = ""
+      for (i = 1; i <= length(seg); i++) {
+        c = substr(seg, i, 1)
+        if (q != "") { if (c == q) q = ""; else cur = cur c; continue }
+        if (c == "\"" || c == "\x27") { q = c; continue }
+        if (c == " " || c == "\t") { if (cur != "") { tok[++n] = cur; cur = "" } continue }
+        cur = cur c
+      }
+      if (cur != "") tok[++n] = cur
+      return n
+    }
+    function resolve_var(tok,   name) {
+      name = tok; sub(/^\$\{/, "", name); sub(/^\$/, "", name); sub(/\}$/, "", name)
+      if (name in assign) return assign[name]
+      return ""
+    }
+    function check_path(path, what,   v) {
+      sub(/\)$/, "", path)
+      if (path == "-" || path ~ /:\/\// || path ~ /^git@/ || path ~ /\$\(/ || path ~ /`/) {
+        fail(what " is remote/stdin/computed and cannot be verified: " path); return
+      }
+      if (path ~ /^\$/) {
+        v = resolve_var(path)
+        if (v == "") { fail(what " uses an unresolvable variable (no literal assignment in file): " path); return }
+        path = v
+      } else if (path ~ /\$/) {
+        fail(what " contains a variable and cannot be verified: " path); return
+      }
+      print "CTX\t" path "\t" what "\t" file ":" startline
+    }
+    function check_pkg(pkg,   base, v, m, parts, j) {
+      sub(/\)$/, "", pkg); sub(/;$/, "", pkg)
+      if (pkg == "") return
+      if (pkg ~ /\$\(/ || pkg ~ /`/) { fail("apt package computed by command substitution, unverifiable: " pkg); return }
+      if (pkg ~ /^\$/) {
+        v = resolve_var(pkg)
+        if (v == "") { fail("apt package variable unresolvable (no literal assignment in file): " pkg); return }
+        m = split(v, parts, /[[:space:]]+/)
+        for (j = 1; j <= m; j++) check_pkg(parts[j])
+        return
+      }
+      if (pkg ~ /\$/) { fail("apt package contains a variable, unverifiable: " pkg); return }
+      if (pkg ~ /=/) return
+      base = pkg; sub(/:[a-z0-9]+$/, "", base); sub(/\/[a-z]+$/, "", base)
+      if (base ~ /-[0-9]+$/) return
+      if (file == ".circleci/config.yml" && (base == "python3" || base == "curl" || base == "tzdata")) return
+      fail("apt install without version pin: " pkg)
+    }
+    function parse_docker(tok, n, i,   j, t, ctx, nctx) {
+      j = i + 1
+      while (j <= n && tok[j] ~ /^-/) {
+        t = tok[j]
+        if (t ~ /^--(context|host|config|log-level)=/ || t ~ /^-H/) { j++; continue }
+        if (t == "--context" || t == "--host" || t == "-H" || t == "--config" || t == "--log-level" || t == "-l") { j += 2; continue }
+        if (t == "--debug" || t == "-D" || t ~ /^--tls/) { j++; continue }
+        fail("unparseable docker global flag (fail-closed): " t); return
+      }
+      if (j > n) return
+      if (tok[j] == "buildx") {
+        j++
+        while (j <= n && tok[j] ~ /^-/) {
+          if (tok[j] == "--builder") { j += 2; continue }
+          if (tok[j] ~ /^--builder=/) { j++; continue }
+          fail("unparseable docker buildx flag (fail-closed): " tok[j]); return
+        }
+        if (j > n || tok[j] != "build") return
+        j++
+      } else if (tok[j] == "build") {
+        j++
+      } else return
+      ctx = ""; nctx = 0
+      while (j <= n) {
+        t = tok[j]; sub(/\)$/, "", t)
+        if (t == "#" || t ~ /^>/) break
+        if (t == "-f" || t == "--file") { if (j + 1 <= n) check_path(tok[j + 1], "docker build -f path"); j += 2; continue }
+        if (t ~ /^--file=/) { sub(/^--file=/, "", t); check_path(t, "docker build -f path"); j++; continue }
+        if (t ~ /^-f./) { sub(/^-f/, "", t); check_path(t, "docker build -f path"); j++; continue }
+        if (t ~ /^--[a-z-]+=/ || t ~ /^-[a-zA-Z]=/) { j++; continue }
+        if (t ~ /^--(tag|build-arg|target|platform|cache-from|cache-to|output|label|network|add-host|secret|ssh|progress|builder|iidfile|metadata-file|provenance|sbom|attest|annotation|call|build-context|shm-size|memory|cpus|isolation|ulimit|dns|extra-host|group-add|cap-add|cap-drop|device|env|volume|mount|tmpfs|workdir|user|entrypoint|hostname|name|pull-policy|rootfs)$/) { j += 2; continue }
+        if (t ~ /^-[to]$/) { j += 2; continue }
+        if (t ~ /^--(pull|push|load|no-cache|quiet|rm|squash|compress|disable-content-trust|check|help)$/ || t == "-q" || t == "-D") { j++; continue }
+        if (t ~ /^-/) { fail("unparseable docker build flag (fail-closed, may swallow context): " t); return }
+        ctx = t; nctx++; j++
+      }
+      if (nctx == 0) { fail("docker build without a verifiable context on the command line"); return }
+      if (nctx > 1) { fail("docker build with multiple positional contexts (unparseable)"); return }
+      check_path(ctx, "docker build context")
+    }
+    function parse_apt(tok, n, i,   j, t, m, parts, k) {
+      j = i + 1
+      while (j <= n && tok[j] != "install") {
+        t = tok[j]
+        if (t == "-o" || t == "--option" || t == "-t" || t == "--target-release" || t == "-c" || t == "--config-file") { j += 2; continue }
+        if (t ~ /^-/) { j++; continue }
+        return
+      }
+      if (j > n) return
+      j++
+      while (j <= n) {
+        t = tok[j]
+        if (t == "#" || t ~ /^>/ || t ~ /^[0-9]>/) break
+        if (t == "<<") {
+          if (tok[j + 1] ~ /parameters\.packages/) {
+            if (circle_pkgs == "") fail("CircleCI << parameters.packages >> with no packages: values found to verify")
+            m = split(circle_pkgs, parts, /[[:space:]]+/)
+            for (k = 1; k <= m; k++) check_pkg(parts[k])
+          } else {
+            fail("apt install with unverifiable templated packages: << " tok[j + 1] " >>")
+          }
+          j += 3; continue
+        }
+        if (t ~ /^<<.*>>$/) {
+          if (t ~ /parameters\.packages/) {
+            m = split(circle_pkgs, parts, /[[:space:]]+/)
+            for (k = 1; k <= m; k++) check_pkg(parts[k])
+          } else fail("apt install with unverifiable templated packages: " t)
+          j++; continue
+        }
+        if (t == "-o" || t == "--option" || t == "-t" || t == "--target-release" || t == "-c" || t == "--config-file") { j += 2; continue }
+        if (t ~ /^--(no-install-recommends|no-install-suggests|yes|assume-yes|quiet|fix-broken|allow-downgrades|allow-remove-essential|allow-change-held-packages|reinstall|simulate|dry-run|download-only|ignore-missing|fix-missing|show-progress|verbose-versions)$/ || t ~ /^-[yqfs]+$/) { j++; continue }
+        if (t ~ /^-/) { fail("unparseable apt install flag (fail-closed): " t); return }
+        check_pkg(t); j++
+      }
+    }
+    function scan_line(line,   seg, nseg, segs, s, tok, n, i, t, dl, d) {
+      if (line ~ /^[[:space:]]*#/) return
+      if (file ~ /\.ya?ml$/ && line ~ /^[[:space:]]*-?[[:space:]]*name:/) return
+      # pipe-to-shell family (raw line, before segment splitting)
+      if (line ~ /(curl|wget)[^#]*\|[[:space:]]*(sudo[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*)?(env[[:space:]]+([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*)?(sh|bash|dash|zsh)([[:space:]]|$|[^a-zA-Z0-9_-])/)
+        fail("curl/wget pipe-to-shell in CI: " line)
+      if (line ~ /(^|[^a-zA-Z0-9_-])(sh|bash|dash|zsh|source|\.)[[:space:]]+<?[[:space:]]*<\([[:space:]]*(curl|wget)([[:space:]]|$)/)
+        fail("curl/wget pipe-to-shell in CI (process substitution): " line)
+      if (line ~ /(eval|sh|bash|dash|zsh)[^#]*(\$\(|`)[[:space:]]*(curl|wget)([[:space:]]|$)/)
+        fail("curl/wget pipe-to-shell in CI (command substitution into shell): " line)
+      # download-then-exec: remember files curl/wget write, fail if
+      # this or a later line executes one of them.
+      dl = ""
+      if (match(line, /(curl|wget)[^#]*[[:space:]](-o|--output|-O)[[:space:]=]+[^[:space:];&|]+/)) {
+        dl = substr(line, RSTART, RLENGTH); sub(/.*(-o|--output|-O)[[:space:]=]+/, "", dl)
+      } else if (match(line, /(curl|wget)[^#]*>[[:space:]]*[^[:space:];&|]+/)) {
+        dl = substr(line, RSTART, RLENGTH); sub(/.*>[[:space:]]*/, "", dl)
+      }
+      if (dl != "") { sub(/.*\//, "", dl); sub(/["\x27)]$/, "", dl); if (dl != "" && dl != "-") downloaded[dl] = 1 }
+      for (d in downloaded) {
+        if (line ~ ("(^|[^a-zA-Z0-9_/-])(sh|bash|dash|zsh|source|\\.|chmod[[:space:]]+\\+x)[[:space:]]+([^[:space:]]*/)?" d "([[:space:]]|$)") \
+            || line ~ ("^[[:space:]]*([^[:space:]]*/)?" d "([[:space:]]|$)"))
+          fail("curl/wget pipe-to-shell in CI (download-then-exec of " d "): " line)
+      }
+      # docker build / apt install per shell segment
+      seg = line; gsub(/&&|\|\||;|\|/, "\n", seg)
+      nseg = split(seg, segs, /\n/)
+      for (s = 1; s <= nseg; s++) {
+        n = tokenize(segs[s], tok)
+        for (i = 1; i <= n; i++) {
+          t = tok[i]; sub(/^\(+/, "", t)
+          if (t == "docker" || t == "podman" || t ~ /\/(docker|podman)$/) parse_docker(tok, n, i)
+          else if (t == "apt-get" || t == "apt") parse_apt(tok, n, i)
+        }
+      }
+    }
+    FNR == 1 { pass++; buf = "" }
+    pass == 1 {
+      line = $0
+      if (match(line, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*="[^"]*"/) \
+          || match(line, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=\x27[^\x27]*\x27/)) {
+        a = substr(line, RSTART, RLENGTH); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", a)
+        eq = index(a, "="); name = substr(a, 1, eq - 1); val = stripq(substr(a, eq + 1))
+        if (val !~ /\$|`|<</) assign[name] = val
+      } else if (match(line, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=[^[:space:]#]+/)) {
+        a = substr(line, RSTART, RLENGTH); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", a)
+        eq = index(a, "="); name = substr(a, 1, eq - 1); val = stripq(substr(a, eq + 1))
+        if (val !~ /\$|`|<</) assign[name] = val
+      } else if (match(line, /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*:[[:space:]]+[^[:space:]#]+[[:space:]]*$/)) {
+        a = line; sub(/^[[:space:]]*/, "", a); sub(/[[:space:]]*$/, "", a)
+        colon = index(a, ":"); name = substr(a, 1, colon - 1)
+        val = substr(a, colon + 1); sub(/^[[:space:]]+/, "", val); val = stripq(val)
+        if (val !~ /\$|`|<</) assign[name] = val
+      }
+      if (match(line, /packages:[[:space:]]*\x27[^\x27]*\x27/) || match(line, /packages:[[:space:]]*"[^"]*"/)) {
+        a = substr(line, RSTART, RLENGTH); sub(/packages:[[:space:]]*/, "", a)
+        circle_pkgs = circle_pkgs " " stripq(a)
+      }
+      if (line ~ /^[[:space:]]*packages:[[:space:]]*$/) want_default = 1
+      else if (want_default && match(line, /default:[[:space:]]*\x27[^\x27]*\x27/)) {
+        a = substr(line, RSTART, RLENGTH); sub(/default:[[:space:]]*/, "", a)
+        circle_pkgs = circle_pkgs " " stripq(a); want_default = 0
+      }
+      next
+    }
+    {
+      if (buf == "") startline = FNR
+      line = $0; sub(/[[:space:]]+$/, "", line)
+      if (line ~ /\\$/) { sub(/\\$/, "", line); buf = buf line " "; next }
+      scan_line(buf line); buf = ""
+    }
+    END { if (buf != "") scan_line(buf) }
+  ' "$f" "$f")
+  scan_msgs=$(printf '%s\n' "$scan_out" | while IFS="$(printf '\t')" read -r kind a b c; do
+    case "$kind" in
+      FAIL) echo "SUPPLYCHAIN FAIL: $a" ;;
+      CTX) [ -e "$a" ] || echo "SUPPLYCHAIN FAIL: $b does not exist: $a (adv8 P0 class) [$c]" ;;
+    esac
+  done)
+  if [ -n "$scan_msgs" ]; then printf '%s\n' "$scan_msgs"; fail=1; fi
 done
-pipe_hits=$(grep -hnE '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash)\b' \
-  .github/workflows/*.yml .circleci/config.yml 2>/dev/null || true)
-[ -z "$pipe_hits" ] || err "curl/wget pipe-to-shell in CI: $pipe_hits"
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  pkgs=$(printf '%s' "$line" | sed -E 's/.*apt-get install//; s/--no-install-recommends//g; s/-[a-z]+//g; s/[)"'"'"']//g')
-  for pkg in $pkgs; do
-    case "$pkg" in *=*) ;; *) err "workflow apt install without version pin: $pkg ($line)" ;; esac
-  done
-done <<EOF
-$(grep -hE 'apt-get install' .github/workflows/*.yml 2>/dev/null)
-EOF
-coe=$(grep -c 'continue-on-error: true' .github/workflows/ci.yml || true)
-rev=$(grep -c 'REVIEW-BY' .github/workflows/ci.yml || true)
-[ "$rev" -ge "$coe" ] || err "ci.yml continue-on-error steps ($coe) exceed REVIEW-BY ledger entries ($rev) (adv8 P1-4)"
+
+# REVIEW-BY proximity (adv8 P1-4, supplychain9): every
+# continue-on-error must have its OWN REVIEW-BY comment in the
+# comment block directly above its step (or inside the step before
+# the coe line, or directly above its job for a job-level coe).
+# Deleting one and adding another elsewhere keeps the count but
+# fails here. SECURITY.md must carry the literal REVIEW-BY ledger
+# with at least as many dated rows as there are coe steps.
+coe_total=0
+for f in $wf_files .circleci/config.yml; do
+  [ -f "$f" ] || continue
+  review_out=$(awk -v file="$f" '
+    function indent_of(s,   n) { n = 0; while (substr(s, n + 1, 1) == " ") n++; return n }
+    /^[[:space:]]*#/ {
+      if ($0 ~ /REVIEW-BY[[:space:]]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) {
+        # Comment deeper than the step dash is inside the step;
+        # at step indent it belongs to the NEXT step (pending).
+        if (in_step && indent_of($0) > step_indent) step_review = 1; else pending = 1
+      }
+      next
+    }
+    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*-[[:space:]]+[A-Za-z]/ && indent_of($0) <= 8 {
+      in_step = 1; step_indent = indent_of($0); step_review = pending; pending = 0; next
+    }
+    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      in_step = 0; job_review = pending; pending = 0; step_review = 0; next
+    }
+    /continue-on-error:[[:space:]]*true/ {
+      coe++
+      if (step_review) { step_review = 0 }
+      else if (job_review && indent_of($0) <= 4) { job_review = 0 }
+      else if (pending) { pending = 0 }
+      else print "FAIL\tcontinue-on-error without its own REVIEW-BY in the same step/job (" file ":" FNR ") (adv8 P1-4)"
+      next
+    }
+    { pending = 0 }
+    END { print "COE\t" coe + 0 }
+  ' "$f")
+  review_msgs=$(printf '%s\n' "$review_out" | sed -n 's/^FAIL\t//p' | sed 's/^/SUPPLYCHAIN FAIL: /')
+  if [ -n "$review_msgs" ]; then printf '%s\n' "$review_msgs"; fail=1; fi
+  coe_total=$((coe_total + $(printf '%s\n' "$review_out" | sed -n 's/^COE\t//p')))
+done
+if ! grep -qE '^\|.*REVIEW-BY.*\|[[:space:]]*$' SECURITY.md; then
+  err "SECURITY.md report-only ledger lacks the literal REVIEW-BY marker (adv8 P1-4)"
+else
+  ledger_rows=$(grep -cE '^\|.*\|[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]*\|[[:space:]]*$' SECURITY.md || true)
+  [ "$ledger_rows" -ge "$coe_total" ] || err "SECURITY.md REVIEW-BY ledger rows ($ledger_rows) fewer than continue-on-error steps ($coe_total) (adv8 P1-4)"
+fi
 
 if [ "$fail" = 0 ]; then
-  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, Trivy version pinned, docker build contexts exist, no pipe-to-shell, apt pinned, no leaked-secret patterns, CDN inventory matches, vendored OCR hashes match, node/cimg tags = .nvmrc, report-only REVIEW-BY ledger, render autoDeploy off)"
+  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, Trivy version pinned, docker/buildx contexts exist, no pipe-to-shell/download-exec, apt pinned in CI/Dockerfiles/scripts, no leaked-secret patterns, CDN inventory matches, vendored OCR hashes match, node/cimg tags = .nvmrc, per-step REVIEW-BY + ledger, render autoDeploy off)"
 fi
 exit "$fail"
