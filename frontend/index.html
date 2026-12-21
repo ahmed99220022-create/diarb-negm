@@ -10811,21 +10811,26 @@ function aiImgInit(){
   AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod};
   aiImgRender();
   apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
-    if(AI_IMG.biz !== biz) return;
+    if(AI_IMG.biz !== biz || AI_IMG.prod !== prod) return;
     AI_IMG.quotaRemaining = (r && r.quotaRemaining != null) ? r.quotaRemaining : null;
     var pend = (r && r.pending && r.pending[0]) || null;
-    if(pend && (!prod || pend.productId === prod)){
+    /* CATALOG-EXTRA P2-15: a pending preview for an EXISTING product
+       must not surface in a NEW product form (approving it published
+       on the old product AND assigned it to the new form). Exact
+       product match only — null matches null. */
+    if(pend && (pend.productId || null) === (prod || null)){
       AI_IMG.state = 'preview'; AI_IMG.variantId = pend.variantId; AI_IMG.imageUrl = pend.imageUrl;
     } else {
       AI_IMG.state = (r && r.enabled) ? 'idle' : 'disabled';
     }
     aiImgRender();
   }).catch(function(){
-    if(AI_IMG.biz !== biz) return;
+    if(AI_IMG.biz !== biz || AI_IMG.prod !== prod) return;
     AI_IMG.state = 'disabled'; aiImgRender();
   });
 }
 function aiImgGenerate(){
+  var bizAtStart = AI_IMG.biz, prodAtStart = AI_IMG.prod;
   var nameEl = document.getElementById('pf-name');
   var descEl = document.getElementById('pf-desc');
   var name = nameEl ? nameEl.value.trim() : '';
@@ -10835,20 +10840,24 @@ function aiImgGenerate(){
     nameAr: name, description: descEl ? descEl.value.trim() : '',
     productId: AI_IMG.prod || undefined
   }).then(function(r){
+    if(AI_IMG.biz !== bizAtStart || AI_IMG.prod !== prodAtStart) return;
     AI_IMG.state = (r && r.state) || 'failed';
     AI_IMG.variantId = (r && r.variantId) || null;
     AI_IMG.imageUrl = (r && r.imageUrl) || null;
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
   }).catch(function(err){
+    if(AI_IMG.biz !== bizAtStart || AI_IMG.prod !== prodAtStart) return;
     AI_IMG.state = 'failed'; aiImgRender();
     toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
   });
 }
 function aiImgApprove(){
   if(!AI_IMG.variantId) return;
+  var bizAtStart = AI_IMG.biz, prodAtStart = AI_IMG.prod, varAtStart = AI_IMG.variantId;
   dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/approve', {})
   .then(function(r){
+    if(AI_IMG.biz !== bizAtStart || AI_IMG.prod !== prodAtStart || AI_IMG.variantId !== varAtStart) return;
     AI_IMG.state = 'approved';
     AI_IMG.imageUrl = (r && r.imageUrl) || AI_IMG.imageUrl;
     if(AI_IMG.imageUrl && typeof IMG_TMP !== 'undefined') IMG_TMP.pf = AI_IMG.imageUrl;
@@ -10859,8 +10868,10 @@ function aiImgApprove(){
 }
 function aiImgReject(){
   if(!AI_IMG.variantId) return;
+  var bizAtStart = AI_IMG.biz, prodAtStart = AI_IMG.prod, varAtStart = AI_IMG.variantId;
   dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/reject', {})
   .then(function(){
+    if(AI_IMG.biz !== bizAtStart || AI_IMG.prod !== prodAtStart || AI_IMG.variantId !== varAtStart) return;
     AI_IMG.state = 'rejected'; AI_IMG.variantId = null; AI_IMG.imageUrl = null;
     aiImgRender();
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نرفض الصورة — حاول مرة أخرى.'), true); });
@@ -17438,14 +17449,20 @@ function arLevLe1(a, b){
 function matchAr(hay, q){
   var H = normAr(hay), Q = normAr(q);
   if(!Q) return false;
+  /* CATALOG-EXTRA P2-4: a one-character query («1») or bare «ال»
+     used to match the whole catalog (short words returned true and
+     w2='' indexOf-matches everything). Require a real term: at
+     least one word of 2+ chars after stripping a leading «ال». */
+  var _terms = Q.split(/\s+/).filter(function(w){ return w.replace(/^ال/,'').length >= 2; });
+  if(!_terms.length) return false;
   Q = Q.split(/\s+/).map(function(w){ return SEARCH_EN_AR[w] || w; }).join(' ');
   if(H.indexOf(Q)>-1) return true;
   var words = Q.split(/\s+/);
   var H2 = H.replace(/ال/g,' ');
   var hwords = H.split(/\s+/).concat(H2.split(/\s+/));
   return words.every(function(w){
-    if(w.length<2) return true;
     var w2 = w.replace(/^ال/,'');
+    if(w2.length<2) return true; /* filler word beside a real term */
     if(H.indexOf(w)>-1 || H2.indexOf(w2)>-1 || H.indexOf(w2)>-1) return true;
     if(w2.length>=4){
       for(var i=0;i<hwords.length;i++){
@@ -17533,6 +17550,15 @@ function renderSearchPage(){
   if(adRes.length) secParts.push(adRes.length+' إعلانات ممولة');
   if(tchRes.length) secParts.push(tchRes.length+' تعليم ودورات');
   h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة'+(secParts.length ? ' ('+secParts.join('، ')+')' : '')+'</p></div>';
+  if(typeof dnCatalogIncomplete === 'function' && dnCatalogIncomplete()){
+    h += '<div class="notice" role="status" style="margin:8px 0">'
+      + (window.__dnProductsFailed
+        ? 'تحميل المنتجات ما كملش — النتائج دي ممكن تكون ناقصة، جرّب تاني بعد شوية.'
+        : window.__dnCatalogTruncated
+          ? 'الكتالوج كبير والبحث شايف جزء منه بس — النتائج ممكن تكون ناقصة.'
+          : 'لسه بنحمّل المنتجات — النتائج هتكمل أول ما توصل.')
+      + '</div>';
+  }
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
@@ -31485,12 +31511,23 @@ function dnPagedGet(path, onPage){
       if(!Array.isArray(list)) return all;
       all = all.concat(list);
       if(onPage) onPage(list);
-      if(list.length < LIMIT || offset >= LIMIT * 100) return all;
+      /* CATALOG-EXTRA P2-3: the 100-page safety cap used to truncate
+         SILENTLY — everything past ~10,100 rows never entered search
+         and «لا نتائج» read as truth. Keep the cap, but declare the
+         catalog incomplete so search can say so explicitly. */
+      if(list.length === LIMIT && offset >= LIMIT * 100){
+        try{ window.__dnCatalogTruncated = true; }catch(e){}
+        return all;
+      }
+      if(list.length < LIMIT) return all;
       offset += LIMIT;
       return step();
     });
   }
   return step();
+}
+function dnCatalogIncomplete(){
+  try{ return !!(window.__dnCatalogTruncated || window.__dnProductsFailed || window.__dnProductsPending); }catch(e){ return false; }
 }
 function refreshServerVendors(){
   /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
@@ -54590,6 +54627,7 @@ function importProductsExcel(){
     window.__importingProducts = false;
     window.__prodImportProgress = null;
     window.__prodImportPreview = { vendorId: b.id, fileName: file.name, data: preview };
+  window.__prodImportMappingDirty = false;
     if(!mapping){
       window.__prodImportMapping = {};
       Object.keys(preview.mapping || {}).forEach(function(f){
@@ -54610,6 +54648,10 @@ function importProductsExcel(){
 function prodImportMappingChanged(sel){
   window.__prodImportMapping = window.__prodImportMapping || {};
   window.__prodImportMapping[sel.getAttribute('data-field')] = parseInt(sel.value, 10);
+  /* CATALOG-EXTRA P2-11: editing the mapping after preview makes the
+     preview stale — confirm must re-preview (server fingerprint
+     check is the backstop). */
+  window.__prodImportMappingDirty = true;
 }
 function prodImportConfirm(){
   var b = prodImportBiz(); if(!b) return;
@@ -54617,10 +54659,20 @@ function prodImportConfirm(){
   if(!pv || pv.vendorId !== b.id){ toast('اعمل معاينة للملف الأول.', true); return; }
   var file = prodImportFile(); if(!file) return;
   if(window.__importingProducts) return;
+  if(window.__prodImportMappingDirty){
+    toast('غيّرت مطابقة الأعمدة بعد المعاينة — اضغط «تطبيق المطابقة وإعادة المعاينة» الأول عشان تشوف اللي هيتستورد فعلًا.', true);
+    return;
+  }
   var onlyRows = [];
   document.querySelectorAll('.pf-import-row-check:checked').forEach(function(c){
     onlyRows.push(parseInt(c.value, 10));
   });
+  /* CATALOG-EXTRA P1-3: unchecking every row means import NOTHING —
+     never fall through to importing all valid rows. */
+  if(!onlyRows.length){
+    toast('مفيش صفوف مختارة للاستيراد — علّم على صف واحد على الأقل أو ألغِ الاستيراد.', true);
+    return;
+  }
   var stratEl = document.getElementById('pf-import-existing-strategy');
   window.__importingProducts = true;
   prodImportSetProgress(0, 'بنستورد المنتجات…');
@@ -54628,6 +54680,7 @@ function prodImportConfirm(){
     mapping: JSON.stringify(window.__prodImportMapping || {}),
     duplicateStrategy: stratEl ? stratEl.value : 'allow',
     onlyRows: JSON.stringify(onlyRows),
+    fingerprint: (pv.data && pv.data.fingerprint) || '',
   }, function(pct){ prodImportSetProgress(pct, 'بنستورد المنتجات…'); }
   ).then(function(result){
     window.__importingProducts = false;
@@ -55078,8 +55131,10 @@ function dnLoadCatalog(){
      الفشل الحقيقي (منتجات فاضية لا تعني أنشطة صفر). */
   var vendorsJob = null;
   try{ if(typeof refreshServerVendors === 'function') vendorsJob = refreshServerVendors(); }catch(e){}
+  try{ window.__dnProductsPending = true; window.__dnProductsFailed = false; }catch(e){}
   try{
     if(typeof refreshServerProducts === 'function') Promise.resolve(refreshServerProducts()).then(function(){
+      try{ window.__dnProductsPending = false; }catch(e){}
       /* السلة المحفوظة تُستعاد بعد وصول المنتجات — بس لو فاضية. */
       try{
         if(typeof S !== 'undefined' && S && !(S.cart && S.cart.length)){
@@ -55088,8 +55143,14 @@ function dnLoadCatalog(){
         }
       }catch(e){}
       try{ if(__dnCatalogLoaded && dnCatalogNeeded() && typeof render === 'function') render(); }catch(e){}
-    }).catch(function(){ return null; });
-  }catch(e){}
+    }).catch(function(){
+      /* P2-3: product-load failure is declared, not swallowed —
+         search must not present «لا نتائج» as fact. */
+      try{ window.__dnProductsPending = false; window.__dnProductsFailed = true; }catch(e){}
+      try{ if(dnCatalogNeeded() && typeof render === 'function') render(); }catch(e){}
+      return null;
+    });
+  }catch(e){ try{ window.__dnProductsPending = false; window.__dnProductsFailed = true; }catch(e2){} }
   try{
     if(typeof dnGetDeduped === 'function') dnGetDeduped('/news').then(function(list){
       if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: (typeof w3FmtCairoDate === 'function' ? w3FmtCairoDate(n.createdAt) : '')}; });

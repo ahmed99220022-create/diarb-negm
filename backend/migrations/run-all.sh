@@ -136,6 +136,9 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Catalog-extra AI-image states (generating/failed reservation rows;
+  # no new table, RLS re-asserted in-file) before the deny-all sweep.
+  catalog-extra-ai-image-states.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

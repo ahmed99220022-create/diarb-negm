@@ -97,6 +97,22 @@ function makeSvc() {
       else variants.push(r);
       return Promise.resolve(r);
     },
+    // Catalog-extra: conditional UPDATE (CAS) — matches every
+    // criterion field, replaces the stored row (never mutates the
+    // caller's object, like a real DB round-trip).
+    update: (
+      criteria: Record<string, unknown>,
+      partial: Record<string, unknown>,
+    ) => {
+      const i = variants.findIndex((x) =>
+        Object.entries(criteria).every(
+          ([k, v]) => (x as Record<string, unknown>)[k] === v,
+        ),
+      );
+      if (i < 0) return Promise.resolve({ affected: 0 });
+      variants[i] = { ...variants[i], ...partial };
+      return Promise.resolve({ affected: 1 });
+    },
   };
   const svc = Object.create(CatalogService.prototype) as SvcApi;
   svc.vendors = {
@@ -126,6 +142,19 @@ function makeSvc() {
       e === AiProductImageVariant
         ? repo
         : { findOne: () => Promise.resolve(null) },
+    // Catalog-extra P1-4: quota reservation runs in a transaction
+    // under an advisory lock; the fake runs it inline.
+    transaction: (
+      cb: (manager: {
+        query: () => Promise<unknown[]>;
+        getRepository: () => typeof repo;
+      }) => Promise<unknown>,
+    ) =>
+      cb({
+        query: () => Promise.resolve([]),
+        getRepository: () => repo,
+      }),
+    query: () => Promise.resolve([]),
   };
   svc.uploads = {
     uploadPhoto: jest.fn(() =>

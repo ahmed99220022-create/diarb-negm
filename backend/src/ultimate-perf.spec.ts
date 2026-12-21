@@ -207,9 +207,13 @@ describe('ultimate-perf: DB pagination + indexes are wired', () => {
     'utf-8',
   );
 
-  it('vendor/product lists paginate in SQL on the plain paths', () => {
-    expect(catalog).toMatch(/const dbPage =\s*!from &&\s*!to &&\s*!openNow/);
-    expect(catalog).toMatch(/!\(opts\?\.favoritesFirst && requester\)/);
+  it('vendor/product lists paginate in SQL on EVERY path', () => {
+    // Catalog-extra P1-6 (2026-12-21) superseded the dbPage split:
+    // q/from/to/openNow/nearest/favoritesFirst used to cancel the SQL
+    // page and load the whole matching catalog into JS. Now the
+    // filters/ordering/LIMIT are always SQL; no dbPage remains.
+    expect(catalog).not.toContain('const dbPage');
+    expect(catalog).not.toContain('paginateArray(');
     expect(catalog).toContain('qb.limit(pg.take).offset(pg.skip)');
   });
 

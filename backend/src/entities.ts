@@ -4717,7 +4717,7 @@ export class PointsLedgerEntry {
 @Entity('ai_product_image_variants')
 @Check(
   'CHK_ai_image_variant_state',
-  `"state" IN ('preview', 'approved', 'rejected')`,
+  `"state" IN ('generating', 'preview', 'approved', 'rejected', 'failed')`,
 )
 @Index('IDX_ai_image_variants_vendor_state', ['vendorId', 'state'])
 @Index('IDX_ai_image_variants_vendor_day', ['vendorId', 'dayKey'])
@@ -4728,7 +4728,7 @@ export class AiProductImageVariant {
   @Column({ type: 'uuid', nullable: true }) productId?: string | null;
   @Column({ type: 'uuid' }) requestedBy!: string;
   @Column({ type: 'varchar', length: 16, default: 'preview' })
-  state!: 'preview' | 'approved' | 'rejected';
+  state!: 'generating' | 'preview' | 'approved' | 'rejected' | 'failed';
   @Column({ type: 'varchar', length: 32 }) provider!: string;
   @Column({ type: 'text' }) prompt!: string;
   /** data-URL المعاينة المعلّقة — لا تُعرض إلا لصاحب النشاط/فريقه. */
