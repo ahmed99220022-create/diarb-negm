@@ -191,6 +191,27 @@ export function maskPrivateForPush(text: string): string {
         /(بمبلغ|المبلغ|مبلغ|بقيمة|قيمة|بسعر|السعر|سعر|الإجمالي|إجمالي|المستحق|المتبقي|المدفوع|الراتب|راتب|الإيجار|إيجار|المصروف الفعلي|الفعلي|المخطط|المنفق|الرصيد|العمولة|الخصم|الاسترداد|الدفعة|القسط|المقدم|العربون)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?/gi,
         '$1$2مبلغ مخفي',
       )
+      // Notify7 P2-2: English financial labels without EGP leaked
+      // («total 5000», «salary: 9000») to lock screen / EN WhatsApp.
+      .replace(
+        /\b(total|subtotal|amount|salary|rent|balance|price|cost|fee|fees|due|owed|payment|paid|deposit|commission|discount|refund|installment|budget|spent|planned|actual|remaining|debt)(\s*(?:is|:|=)?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:EGP|pounds?|LE))?\b/gi,
+        '$1$2مبلغ مخفي',
+      )
+      // Bare owing amount, no currency/label («عليك 5000»).
+      .replace(
+        /(عليك|عليكي|عليه|عليها|مديون(?:\s+ب)?|you owe|owes you|owe you)(\s*[:：]?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi,
+        '$1$2مبلغ مخفي',
+      )
+      // Spelled-out amount + currency («خمسة آلاف جنيه»,
+      // «five thousand pounds») — numeric rules never saw it.
+      .replace(
+        /(?:(?:واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثماني|تسعة|تسع|عشرة|عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مائة|مئة|مائتين|ألف|الف|آلاف|الاف|مليون|و)\s+){1,6}(?:جنيهًا|جنيها|جنيه)/g,
+        'مبلغ مخفي',
+      )
+      .replace(
+        /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|and)\s+){1,6}(?:pounds?|EGP)\b/gi,
+        'مبلغ مخفي',
+      )
       // Bare amount + currency, either order.
       .replace(
         /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP)\b/gi,

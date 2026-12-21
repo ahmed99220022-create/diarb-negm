@@ -2,10 +2,7 @@
 // Ahmed (super_admin) manages roles/permissions here — the `roles` table is
 // the single source of truth the PermissionsGuard enforces (see rbac.ts).
 // Also: users, delivery fees, app config, audit log, reports.
-import {
-  AdminUserProfileBodyDto,
-  ConfirmTextBodyDto,
-} from '../body-dtos';
+import { AdminUserProfileBodyDto, ConfirmTextBodyDto } from '../body-dtos';
 import {
   Module,
   Injectable,
@@ -425,6 +422,14 @@ export function isOwnerOnlyConfigKey(key: string): boolean {
     key.startsWith('notif-pref:') ||
     key.startsWith('wa-rate:') ||
     key.startsWith('wa-claim:') ||
+    // Notify7 P2-4/P2-10/P2-3: Excel import batch/idempotency/
+    // preview records, WhatsApp durable metrics and mail rate
+    // counters are server internals — a delegated admin.config
+    // must not read product names/ids from them nor poison an
+    // idempotency record to block a vendor's import.
+    key.startsWith('product-import-') ||
+    key.startsWith('wa-metrics:') ||
+    key.startsWith('mail-rate:') ||
     key.startsWith('hosting.')
   );
 }
@@ -1590,9 +1595,7 @@ export class AdminService {
         'u."emailVerified" IS NOT TRUE AND u."phoneVerified" IS NOT TRUE',
       );
     if (opts.pending === 'false')
-      qb.andWhere(
-        '(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)',
-      );
+      qb.andWhere('(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)');
     const list = await qb
       .orderBy('u.createdAt', 'DESC')
       .take(pg.take)
@@ -3958,11 +3961,8 @@ export class AdminService {
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
     // ADV5-GEO P2-9: direct service calls bypass the DTO pipe.
     dto.placeName = (dto.placeName ?? '').trim();
-    if (!dto.placeName)
-      throw new BadRequestException('اسم المكان مطلوب');
-    if (
-      !['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType)
-    )
+    if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
+    if (!['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType))
       throw new BadRequestException('نوع المكان غير معروف');
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
     if (dto.etaMin != null)
@@ -4092,8 +4092,7 @@ export class AdminService {
     const before = this.feeSnapshot(f);
     if (dto.placeName !== undefined) {
       dto.placeName = dto.placeName.trim();
-      if (!dto.placeName)
-        throw new BadRequestException('اسم المكان مطلوب');
+      if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
       // ADV5-GEO P2-9: renaming onto an existing place collided
       // with the unique index as a bare 500.
       if (dto.placeName !== f.placeName) {
@@ -5004,8 +5003,7 @@ export class AdminService {
           );
         for (const kw of list as string[]) {
           const k = kw.trim();
-          if (seenKeywords.has(k))
-            bad(`كلمة «${k}» مكررة في أكتر من منطقة`);
+          if (seenKeywords.has(k)) bad(`كلمة «${k}» مكررة في أكتر من منطقة`);
           seenKeywords.add(k);
         }
       }
@@ -6996,9 +6994,7 @@ export class AdminService {
     // counters now scope to his active team activities, exactly
     // like a scopeVendorId employee; unscoped platform staff (no
     // team rows) keep the platform counters their grant implies.
-    let scope: string[] | null = eff.scopeVendorId
-      ? [eff.scopeVendorId]
-      : null;
+    let scope: string[] | null = eff.scopeVendorId ? [eff.scopeVendorId] : null;
     if (!scope && u.role !== 'admin') {
       const team = await this.ds
         .getRepository(VendorTeamMember)

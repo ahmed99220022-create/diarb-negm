@@ -244,18 +244,17 @@ describe('Excel P1/P2', () => {
 });
 
 describe('Translation P1/P2', () => {
-  it('manual English preserved on Arabic edit and marked stale (TR-P1-1)', () => {
-    expect(
-      resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta'),
-    ).toEqual({ ar: 'فراخ', en: 'My Kofta' });
+  it('Notify7 P1-2: Arabic edit regenerates twin, never stale-as-current', () => {
+    const out = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
+    expect(out.ar).toBe('فراخ');
+    expect(out.en).not.toBe('My Kofta');
     const recs = describeContentTranslations(
       'products',
-      { id: 'p1', nameAr: 'فراخ', nameEn: 'My Kofta' },
+      { id: 'p1', nameAr: out.ar, nameEn: out.en },
       { id: 'p1', nameAr: 'كفتة', nameEn: 'My Kofta' },
     );
     const en = recs.find((r) => r.field === 'nameEn');
-    expect(en?.status).toBe('stale');
-    expect(en?.manual).toBe(true);
+    expect(en?.status).not.toBe('stale');
   });
   it('generated Arabic left by English edit is stale, not completed', () => {
     const recs = describeContentTranslations(
@@ -271,9 +270,10 @@ describe('Translation P1/P2', () => {
       true,
     );
     expect(assessTranslationQuality('Ahmed Nagah', 'ar').complete).toBe(true);
+    // Notify7 P2-8: three-word proper name transliterates.
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي', 'en').complete,
-    ).toBe(false);
+    ).toBe(true);
   });
   it('both same-language literals preserved (TR-P1-5)', () => {
     expect(bilingualPair('فراخ مشوية', 'فراخ حارة')).toEqual({

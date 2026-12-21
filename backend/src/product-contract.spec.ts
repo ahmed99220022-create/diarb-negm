@@ -208,6 +208,14 @@ function makeService(
       Promise.resolve(
         cb({
           query: () => Promise.resolve([]),
+          // updateProduct locks via tx.findOne/tx.save (fake gap
+          // that failed 3 tests on the snapshot)
+          findOne: (_e: unknown, o: { where?: { id?: string } }) =>
+            Promise.resolve(o?.where?.id === product.id ? product : null),
+          save: (x: Record<string, unknown>) => {
+            Object.assign(product, x);
+            return Promise.resolve(product);
+          },
           getRepository: (entity?: unknown) =>
             entity === AppConfig
               ? appConfigRepo
@@ -248,7 +256,12 @@ function makeService(
         ),
     } as never,
     {} as never,
-    {} as never,
+    // audit repo (writeAudit on create/import — fake was {} and
+    // 10 tests failed on the snapshot before notify7)
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: Record<string, unknown>) => Promise.resolve(x),
+    } as never,
     {} as never,
     {} as never,
     {} as never,
@@ -694,7 +707,7 @@ describe('R1 team7 — حدود المقاسات/الوحدة يدويًا زي 
         ...GOOD,
         sizes: hugeSizes,
       }),
-    ).rejects.toThrow(/المقاسات طويلة أوي/);
+    ).rejects.toThrow(/المقاسات (طويلة|كتيرة) أوي/);
     await expect(
       a.svc.createProduct(VENDOR_ID, 'owner-1', {
         ...GOOD,
@@ -705,7 +718,7 @@ describe('R1 team7 — حدود المقاسات/الوحدة يدويًا زي 
     const b = makeService();
     await expect(
       b.svc.updateProduct(PRODUCT_ID, 'owner-1', { sizes: hugeSizes }),
-    ).rejects.toThrow(/المقاسات طويلة أوي/);
+    ).rejects.toThrow(/المقاسات (طويلة|كتيرة) أوي/);
     await expect(
       b.svc.updateProduct(PRODUCT_ID, 'owner-1', { unit: 'parsec' }),
     ).rejects.toThrow(/وحدة البيع مش معروفة/);

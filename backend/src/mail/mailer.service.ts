@@ -1,15 +1,18 @@
 import {
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
 import { redactLogString } from '../observability';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes } from 'crypto';
+import { randomBytes, createHash } from 'crypto';
 import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
@@ -109,6 +112,21 @@ export const SMTP_TIMEOUTS = {
   socketTimeout: 20_000,
 } as const;
 
+/** Notify7 P2-3: env caps clamped to sane bounds — 10^9 must not
+ *  delete the ceiling, a negative must not lock all mail. */
+export function mailGlobalCaps(
+  env: Record<string, string | undefined> = process.env,
+): { hourCap: number; dayCap: number } {
+  const clamp = (raw: string | undefined, dflt: number, max: number) => {
+    const v = Number(raw);
+    return Number.isFinite(v) && v > 0 && v <= max ? Math.floor(v) : dflt;
+  };
+  return {
+    hourCap: clamp(env.MAIL_GLOBAL_HOUR_CAP, 200, 1000),
+    dayCap: clamp(env.MAIL_GLOBAL_DAY_CAP, 450, 5000),
+  };
+}
+
 @Injectable()
 export class MailerService {
   private readonly log = new Logger(MailerService.name);
@@ -177,7 +195,9 @@ export class MailerService {
   }
 
   // اختر النقل عند الإقلاع: Gmail API إن وُجدت بياناته، وإلا SMTP إن ضُبط، وإلا ملف محلي في التطوير فقط.
-  constructor() {
+  constructor(
+    @Optional() @InjectDataSource() private readonly ds?: DataSource,
+  ) {
     this.from =
       process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
     this.outboxDir =
@@ -562,6 +582,123 @@ export class MailerService {
     });
   }
 
+  /** Notify7 P2-3: durable cross-instance global mail ceiling in
+   *  app_config (atomic counters + distinct-address claim), so
+   *  replicas do not multiply the cap and restart does not reset
+   *  it. Reservation is RELEASED when the transport fails — a
+   *  Gmail/SMTP outage no longer burns the day's quota. Without a
+   *  DataSource (unit fakes) the in-memory log is the fallback. */
+  private async reserveMailQuota(email: string): Promise<() => Promise<void>> {
+    const { hourCap, dayCap } = mailGlobalCaps();
+    const capError = () =>
+      new ServiceUnavailableException(
+        'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
+      );
+    const ds = this.ds as unknown as
+      | {
+          query?: (sql: string, params: unknown[]) => Promise<unknown>;
+        }
+      | undefined;
+    if (!ds || typeof ds.query !== 'function') {
+      const now = Date.now();
+      this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
+      const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
+      const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
+      if (
+        lastHour.length >= hourCap ||
+        this.sendLog.length >= dayCap ||
+        (distinctDay >= dayCap &&
+          !this.sendLog.some((x) => x.to === email.toLowerCase()))
+      ) {
+        this.log.warn(
+          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+        );
+        throw capError();
+      }
+      const entry = { at: now, to: email.toLowerCase() };
+      this.sendLog.push(entry);
+      return async () => {
+        this.sendLog = this.sendLog.filter((x) => x !== entry);
+      };
+    }
+    const q = ds.query.bind(ds);
+    const now = new Date();
+    const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
+    const day = now.toISOString().slice(0, 10);
+    const dayKey = `mail-rate:d:${day}`;
+    const distinctKey = `mail-rate:distinct-count:${day}`;
+    const addrKey = `mail-rate:distinct:${day}:${createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
+    const bump = async (key: string): Promise<number> => {
+      const rows = (await q(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, '{"n":1}'::jsonb, 'mail rate counter')
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
+               "updatedAt" = now()
+         RETURNING (value->>'n')::int AS n`,
+        [key],
+      )) as Array<{ n?: number }>;
+      return Number(rows?.[0]?.n ?? 1);
+    };
+    const dec = async (key: string): Promise<void> => {
+      await q(
+        `UPDATE app_config
+            SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                "updatedAt" = now()
+          WHERE key = $1`,
+        [key],
+      ).catch((e: unknown) =>
+        this.log.warn(
+          `mail quota release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+        ),
+      );
+    };
+    let distinctCreated = false;
+    try {
+      if ((await bump(hourKey)) > hourCap) {
+        await dec(hourKey);
+        throw capError();
+      }
+      if ((await bump(dayKey)) > dayCap) {
+        await dec(dayKey);
+        await dec(hourKey);
+        throw capError();
+      }
+      const claimed = (await q(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
+         ON CONFLICT (key) DO NOTHING RETURNING key`,
+        [addrKey],
+      )) as unknown[];
+      distinctCreated = claimed.length > 0;
+      if (distinctCreated && (await bump(distinctKey)) > dayCap) {
+        await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
+        await dec(distinctKey);
+        await dec(dayKey);
+        await dec(hourKey);
+        throw capError();
+      }
+    } catch (e) {
+      if (e instanceof ServiceUnavailableException) throw e;
+      // Cap store unreachable: fail closed for real transports —
+      // an unbounded mail flood burns the owner's Gmail quota.
+      this.log.warn(
+        `mail quota store failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+      throw capError();
+    }
+    return async () => {
+      await dec(hourKey);
+      await dec(dayKey);
+      if (distinctCreated) {
+        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
+          () => undefined,
+        );
+        await dec(distinctKey);
+      }
+    };
+  }
+
   private async deliver(
     email: string,
     subject: string,
@@ -574,29 +711,12 @@ export class MailerService {
       noTransportMessage: string;
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
-    // Coverage-mail P2-10 global ceiling (see sendLog): bounded
-    // per-process; per-mailbox + HTTP caps remain the other layers.
-    if (this.isGmailApi() || this.smtpHost) {
-      const now = Date.now();
-      this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
-      const hourCap = Number(process.env.MAIL_GLOBAL_HOUR_CAP) || 200;
-      const dayCap = Number(process.env.MAIL_GLOBAL_DAY_CAP) || 450;
-      const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
-      const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
-      if (
-        lastHour.length >= hourCap ||
-        this.sendLog.length >= dayCap ||
-        (distinctDay >= dayCap && !this.sendLog.some((x) => x.to === email))
-      ) {
-        this.log.warn(
-          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
-        );
-        throw new ServiceUnavailableException(
-          'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
-        );
-      }
-      this.sendLog.push({ at: now, to: email.toLowerCase() });
-    }
+    // Notify7 P2-3 durable global ceiling (see reserveMailQuota);
+    // released below if the transport fails.
+    const releaseQuota =
+      this.isGmailApi() || this.smtpHost
+        ? await this.reserveMailQuota(email)
+        : null;
     // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
     // so the HTTPS API is the only production transport there. It
     // takes priority over SMTP whenever it is configured, so a host
@@ -616,6 +736,7 @@ export class MailerService {
       try {
         await this.sendViaGmailApi(email, subject, text, html);
       } catch (e) {
+        if (releaseQuota) await releaseQuota();
         this.log.warn(
           `${opts.label} via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );
@@ -640,6 +761,7 @@ export class MailerService {
           html,
         });
       } catch (e) {
+        if (releaseQuota) await releaseQuota();
         this.log.warn(
           `${opts.label} via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );

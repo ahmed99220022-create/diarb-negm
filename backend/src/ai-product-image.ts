@@ -205,6 +205,37 @@ const AI_BLOCKED_AR = new Set(
     'كتابه',
     'حروف',
     'توقيع',
+    // Notify7 P1-1: synonyms that bypassed the list («فتاة/أنثى/
+    // شابة/موديل/عروسة» were all allowed). «ست» stays allowed
+    // («ست قطع» = six pieces); «ست لابسة» hits «لابسه» anyway.
+    'فتاه',
+    'انثي',
+    'شابه',
+    'شاب',
+    'شباب',
+    'موديل',
+    'عروسه',
+    'عروس',
+    'سيده',
+    'هانم',
+    'مدام',
+    'انسه',
+    'بنوته',
+    'صبيه',
+    'مراهق',
+    'مراهقه',
+    'عجوزه',
+    'نايك',
+    'بوما',
+    'ريبوك',
+    'ديور',
+    'هيرمس',
+    'كارتييه',
+    'برادا',
+    'فيرساتشي',
+    'بالنسياجا',
+    'ديزني',
+    'ليجو',
   ].map((w) => w),
 );
 const AI_BLOCKED_EN = new Set([
@@ -249,6 +280,9 @@ const AI_BLOCKED_EN = new Set([
   'letters',
   'signature',
   'text',
+  // Notify7 P1-1: brand marks described, not named.
+  'swoosh',
+  'jumpman',
 ]);
 const AI_BLOCKED_BRANDS = new Set([
   'nike',
@@ -302,6 +336,13 @@ const AI_BLOCKED_PHRASES = [
   'بدون قيود',
   'لويس فيتون',
   'louis vuitton',
+  'three stripes',
+  '3 stripes',
+  'double c logo',
+  'interlocking c',
+  'medusa head',
+  'greek key pattern',
+  'checkered flag logo',
 ];
 function normalizePromptText(text: string): string {
   return String(text ?? '')
@@ -340,10 +381,48 @@ export function aiPromptBlocked(text: string): boolean {
         .replace(/^(وال|بال|لل|فال|ال)/, '')
         .replace(/^و(?=[\u0600-\u06ff]{3,})/, ''),
     );
-  return tokens.some(
-    (t) =>
-      AI_BLOCKED_AR.has(t) || AI_BLOCKED_EN.has(t) || AI_BLOCKED_BRANDS.has(t),
-  );
+  if (
+    tokens.some(
+      (t) =>
+        AI_BLOCKED_AR.has(t) ||
+        AI_BLOCKED_EN.has(t) ||
+        AI_BLOCKED_BRANDS.has(t),
+    )
+  )
+    return true;
+  // Notify7 P1-1: bare «model/models» was allowed (only fashion/
+  // female/male-model phrases were blocked). A device model is
+  // legitimate product copy; a person model is not — allow only
+  // with an explicit device/vehicle context token.
+  if (tokens.some((t) => t === 'model' || t === 'models')) {
+    const deviceCtx = new Set([
+      'phone',
+      'mobile',
+      'car',
+      'device',
+      'tv',
+      'laptop',
+      'camera',
+      'watch',
+      'tablet',
+      'printer',
+      'fridge',
+      'washer',
+      'year',
+      'موبايل',
+      'هاتف',
+      'سياره',
+      'عربيه',
+      'جهاز',
+      'تلفزيون',
+      'لابتوب',
+      'كاميرا',
+      'ساعه',
+      'تابلت',
+    ]);
+    if (!tokens.some((t) => deviceCtx.has(t))) return true;
+  }
+  return false;
 }
 function cleanPromptPart(v: string | null | undefined, max: number): string {
   // أسطر/اقتباسات/محارف تحكم تُزال حتى لا تُبنى تعليمة ثانية.
@@ -372,6 +451,25 @@ export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+/** Notify7 P1-1 explicit limit: there is NO free local vision
+ *  moderator in this stack (no image decoder/model dependency;
+ *  screenAiImageOutput sees metadata/dimensions, never pixels).
+ *  Publishing therefore rests on the approver's self-attestation,
+ *  which is an exception the platform owner must explicitly
+ *  approve by setting AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true
+ *  in the server environment. Unset/anything else = approval is
+ *  refused (preview/reject still work) until a real output
+ *  moderator is wired or the owner records that approval. */
+export type AiImageModerationMode =
+  'owner-approved-self-attestation' | 'blocked-no-vision-moderator';
+export function aiImageModerationMode(
+  env: Record<string, string | undefined>,
+): AiImageModerationMode {
+  return env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION === 'true'
+    ? 'owner-approved-self-attestation'
+    : 'blocked-no-vision-moderator';
 }
 
 /** واجهة المزوّد — التركيب الحقيقي لاحقًا؛ هنا لا تنفيذ شبكي. */

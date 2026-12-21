@@ -4503,7 +4503,7 @@ function dnPickContent(ar, en){
      dnContentSpan. Equal twins in one language are that case. */
   function langOf(t){ var a=(String(t||'').match(/[\u0600-\u06FF]/g)||[]).length;
     var e=(String(t||'').match(/[A-Za-z]/g)||[]).length;
-    if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+    if(!a && !e) return 'none'; return a>e ? 'ar' : 'en'; }
   ar = ar || ''; en = en || '';
   if(ar && ar === en && /^[A-Z][A-Za-z0-9+.-]*$/.test(ar.trim())) return ar;
   if(dnLang()==='en'){
@@ -4532,7 +4532,7 @@ function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
      تعرض الأصل مع لافتة لغته في الشاشة المقابلة. */
   function langOf(t){ var a=(String(t).match(/[\u0600-\u06FF]/g)||[]).length;
     var e=(String(t).match(/[A-Za-z]/g)||[]).length;
-    if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+    if(!a && !e) return 'none'; return a>e ? 'ar' : 'en'; }
   var arLang = langOf(ar), enLang = langOf(en);
   if(ar && ar === en && (langOf(ar)==='none' || /^[A-Z][A-Za-z0-9+.-]*$/.test(ar.trim()))){ shownAr = ar; shownEn = en;
     return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(ar)+'</span>'; }
@@ -4544,7 +4544,10 @@ function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
   else if(arLang === 'en'){ shownAr = ar; shownEn = ar; missingAr = true; }
   else if(enLang === 'ar'){ shownAr = en; shownEn = en; missingEn = true; }
   else { shownAr = ar || en; shownEn = en || ar; }
-  var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnPickContent(shownAr,shownEn))+'</span>';
+  /* Notify7 P2-7: inner text is the plain shown value; the
+     original-language label is the separate swap-aware span
+     below ONLY (dnPickContent here added it a second time). */
+  var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnLang()==='en' ? shownEn : shownAr)+'</span>';
   if(missingEn) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="" data-dn-en="(Original in Arabic)">'+(dnLang()==='en' ? '(Original in Arabic)' : '')+'</span>';
   else if(missingAr) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="(الأصل بالإنجليزية)" data-dn-en="">'+(dnLang()==='en' ? '' : '(الأصل بالإنجليزية)')+'</span>';
   return html; }

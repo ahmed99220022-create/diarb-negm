@@ -1417,10 +1417,15 @@ export function assessTranslationQuality(
       /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
         src,
       );
+    // Notify7 P2-8: a short all-unknown text (<=4 words) is a
+    // proper/product name («زعبوطي فلنكاتي برقوقي») — transliteration
+    // IS its translation, like brands. Safety context still blocks.
+    const properNameOnly =
+      toks.length > 0 && toks.length <= 4 && unknown.length === toks.length;
     const incomplete =
       safetyUnknown ||
       (safetyContext && unknown.length > 0) ||
-      (unknown.length >= 3 && ratio > 0.25);
+      (!properNameOnly && unknown.length >= 3 && ratio > 0.25);
     return done(
       !incomplete,
       unknown,
@@ -1470,12 +1475,19 @@ export function assessTranslationQuality(
     /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
       src,
     );
+  // Notify7 P2-8 mirror: short all-capitalised unknown text is a
+  // proper name kept as-is (brand rule), not a failed translation.
+  const properNameOnly =
+    toks.length > 0 &&
+    toks.length <= 4 &&
+    unknown.length >= 2 &&
+    toks.every((t) => /^[A-Z]/.test(t));
   const incomplete =
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||
-    (unknown.length >= 2 && ratio > 0.3) ||
-    (unknown.length >= 3 && ratio > 0.25) ||
-    (unknown.length >= 4 && ratio > 0.2);
+    (!properNameOnly && unknown.length >= 2 && ratio > 0.3) ||
+    (!properNameOnly && unknown.length >= 3 && ratio > 0.25) ||
+    (!properNameOnly && unknown.length >= 4 && ratio > 0.2);
   return done(
     !incomplete,
     unknown,
@@ -1649,26 +1661,31 @@ export function resolveBilingualUpdate(
     if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
     if (detectContentLang(nAr) === 'en')
       return { ar: arabicVersionOf(nAr), en: nAr };
-    // Coverage TR-P1-1: a MANUAL English translation is never
-    // erased by editing the Arabic original — it is kept and the
-    // lifecycle marks it stale for the owner to review/retry.
-    // A generated one regenerates from the new original.
-    const enWasManual =
-      !!oEn && detectContentLang(oEn) === 'en' && oEn !== englishVersionOf(oAr);
-    if (enWasManual) return { ar: nAr, en: oEn };
+    // Notify7 P1-2 (supersedes Coverage TR-P1-1 keep-manual): a
+    // kept manual twin was shown to the public as current with no
+    // stale banner — the frontend cannot know it is stale. The
+    // latest edit is the source of truth; the twin regenerates
+    // from it (empty when generation is incomplete, so the
+    // original shows WITH its language label). Editing both
+    // fields in one save still keeps both literals (above).
     return { ar: nAr, en: englishVersionOf(nAr) };
   }
   if (enProvided && nEn !== oEn) {
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
     if (detectContentLang(nEn) === 'ar') return { ar: oAr || nEn, en: nEn };
-    // Coverage TR-P1-1 (mirror): Arabic generated from the old
-    // English regenerates from the new English (empty if the new
-    // generation is incomplete — never the old text as current);
-    // a manual/original Arabic is kept and marked stale.
-    // Arabic text is never overwritten by an English edit (it may
-    // be the original); the lifecycle marks it stale when it was
-    // generated from the old English, and owner retry regenerates.
-    const arWasGenerated = !oAr || detectContentLang(oAr) === 'en';
+    // Notify7 P1-2 mirror: «arWasGenerated» never detected a
+    // generated Arabic twin because it IS Arabic, so editing the
+    // English original kept the old generated Arabic displayed
+    // as current. Detect generation by round-trip: if the Arabic
+    // twin was generated from the OLD English, regenerate it
+    // from the new English (empty if incomplete -> original +
+    // label). If Arabic is the manual original, an English-only
+    // edit is a manual translation edit — the original stays.
+    // Declared tradeoff: a manual original byte-identical to the
+    // generated form is indistinguishable from a generated twin
+    // and regenerates; provenance is not stored on the pair.
+    const arWasGenerated =
+      !oAr || detectContentLang(oAr) === 'en' || oAr === arabicVersionOf(oEn);
     return { ar: arWasGenerated ? arabicVersionOf(nEn) : oAr, en: nEn };
   }
   return bilingualPair(nAr, nEn);
