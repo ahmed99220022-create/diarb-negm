@@ -6918,9 +6918,12 @@ export class PeopleService {
           return got.length === exp.length && got.every((x, i) => x === exp[i]);
         }
         if (field === 'resourceId') {
-          return (
-            String(row.resourceId ?? '') === String((want ?? '') as string)
-          );
+          // Scalar-only compare (resourceIds are uuids): a non-scalar
+          // expect value can never match a real resourceId.
+          if (want == null) return String(row.resourceId ?? '') === '';
+          if (typeof want !== 'string' && typeof want !== 'number')
+            return false;
+          return String(row.resourceId ?? '') === String(want);
         }
         if (field === 'monthsCount') {
           // Legacy audits (pre Phase4 money2) carry no monthsCount:
