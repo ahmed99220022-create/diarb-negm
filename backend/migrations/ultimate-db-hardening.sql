@@ -1,6 +1,6 @@
 -- ultimate-db-hardening.sql — FK + CHECK hardening, phase 2.
 --
--- WHAT: 23 foreign keys for the uuid-typed relationship columns
+-- WHAT: 36 foreign keys (adv8 P2-6: was '23', stale) for the uuid-typed relationship columns
 -- (class B in fk-classification.json) + domain CHECK constraints
 -- (money >= 0, percent 0..100, lat/lng ranges, stars 1..5, ...).
 -- Every constraint is added NOT VALID: existing rows are NOT scanned

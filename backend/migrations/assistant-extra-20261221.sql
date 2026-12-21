@@ -17,16 +17,41 @@ ALTER TABLE IF EXISTS public.products
 
 ALTER TABLE IF EXISTS public.ai_product_image_variants
   ADD COLUMN IF NOT EXISTS "expiresAt" timestamptz;
-ALTER TABLE IF EXISTS public.ai_product_image_variants
-  ALTER COLUMN "imageData" DROP NOT NULL;
-ALTER TABLE IF EXISTS public.ai_product_image_variants
-  DROP CONSTRAINT IF EXISTS "CHK_ai_image_variant_state";
-ALTER TABLE IF EXISTS public.ai_product_image_variants
-  ADD CONSTRAINT "CHK_ai_image_variant_state"
-  CHECK (state IN ('generating', 'preview', 'approved', 'rejected', 'failed', 'expired'));
+-- adv8 P2-8: guard on the column too (partial table w/o imageData).
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'ai_product_image_variants'
+               AND column_name = 'imageData') THEN
+    ALTER TABLE public.ai_product_image_variants
+      ALTER COLUMN "imageData" DROP NOT NULL;
+  END IF;
+END $$;
+-- adv8 P2-8/P2-4: CHK_ai_image_variant_state is owned by
+-- catalog-extra-ai-image-states.sql (earlier in the chain, same
+-- definition incl. 'expired'); re-adding it here duplicated the
+-- name across chain files and failed on a partial DB whose
+-- table lacks the state column. Guard on table AND column;
+-- warn (never fail) when either is absent.
+DO $$ BEGIN
+  IF to_regclass('public.ai_product_image_variants') IS NULL THEN
+    RAISE WARNING 'assistant-extra: ai_product_image_variants absent -- state CHECK not verified';
+  ELSIF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'ai_product_image_variants'
+                      AND column_name = 'state') THEN
+    RAISE WARNING 'assistant-extra: ai_product_image_variants.state absent (partial DB) -- state CHECK skipped';
+  ELSIF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'CHK_ai_image_variant_state') THEN
+    RAISE WARNING 'assistant-extra: CHK_ai_image_variant_state missing -- catalog-extra should have added it; investigate before publish';
+  END IF;
+END $$;
 ALTER TABLE IF EXISTS public.ai_product_image_variants ENABLE ROW LEVEL SECURITY;
 DO $$ BEGIN
-  IF to_regclass('public.ai_product_image_variants') IS NOT NULL THEN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'ai_product_image_variants'
+               AND column_name = 'dayKey') THEN
     CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_day"
       ON public.ai_product_image_variants ("dayKey");
   END IF;

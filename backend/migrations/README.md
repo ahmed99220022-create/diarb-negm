@@ -102,7 +102,7 @@ later file before an earlier one.
 | 58R | `i18n-extra-columns.sql` | I18n-extra twin columns (2026-12-21): ~27 EN/AR twin columns on 13 tables for quality-gated translation with original+label fallback; RLS re-asserted in-file; idempotent | I18n-extra (2026-12-21) |
 | 58S | `reviews-extra-20261221.sql` | Reviews-extra adversarial fixes (2026-12-21): `support_tickets.disputeKind/disputeRefId` financial-dispute marker (legacy backfill from `refund_requests.disputeTicketId` + dispute audit rows; ordinary payment tickets stay NULL) + dispute index; courier-review dedupe (newest kept) + partial unique `(userId, orderId)`; no new table, RLS re-asserted on both tables, inserted BEFORE the deny-all sweep (59); idempotent, empty-DB safe | Reviews-extra P1-1/P1-2/P2-3 |
 | 58T | `team-extra-20261221.sql` | Team-extra adversarial cleanup (2026-12-21): strips delegation-planted codes/scopes from `vendor_team_members` rows carrying an emergency-delegation record (the record itself is now the <=72h grant, read-time), deletes orphan employee-scope + vendor-scope-enabled sensitive `option_toggles`, cancels pending team invitations past the 14-day accept window, and creates a unique `lower(email)` index on `users` when no duplicates exist (NOTICE + skip otherwise, never merges accounts); no new table, RLS re-asserted, before the deny-all sweep (59); idempotent, empty-DB safe | Team extra (2026-12-21) |
-| 58U | `capacity-extra-prep.sql` + `capacity-extra-indexes.sql` | Capacity-extra indexes (2026-12-21): prep (transactional) creates `pg_trgm` extension + `audit_log.actorName/resourceName`; indexes file is ~25 `CREATE INDEX CONCURRENTLY` only (runner runs it unwrapped) so a failure leaves no partial non-index state (adv5-backup P2-7); no new table; idempotent | Capacity-extra (2026-12-21) |
+| 58U | `capacity-extra-prep.sql` (prep) + `capacity-extra-indexes.sql` (indexes, chain position right after prep — listed separately here so no file hides from the inventory, adv8 P2-6) | Capacity-extra indexes (2026-12-21): prep (transactional) creates `pg_trgm` extension + `audit_log.actorName/resourceName`; indexes file is ~25 `CREATE INDEX CONCURRENTLY` only (runner runs it unwrapped) so a failure leaves no partial non-index state (adv5-backup P2-7); no new table; idempotent | Capacity-extra (2026-12-21) |
 | 58U2 | `capacity-adv5-search-indexes.sql` | Capacity-adv5 P1-4 (2026-12-21): 6 folded `translate(...)` trigram expression indexes (products nameAr/nameEn/description/descriptionEn/descriptionAr + vendors descriptionAr) matching the search expressions verbatim after the COALESCE wrapper was dropped from the queries; CONCURRENTLY, no new table, idempotent | Capacity-adv5 (2026-12-21) |
 
 | 58V | `catalog-extra-ai-image-states.sql` | Catalog-extra AI-image states (2026-12-21): generating/failed states + constraint + indexes on `ai_product_image_variants`, stale-row UPDATE; RLS re-asserted in-file; idempotent | Catalog-extra (2026-12-21) |
@@ -126,6 +126,8 @@ later file before an earlier one.
 | 58AN | `coverage-seed-demo-flag.sql` | Coverage-seed (2026-12-21): explicit `isDemo` boolean marker (default false = real data, legacy rows NOT backfilled by name/phone) on users/vendors/products/bookable_resources/orders/bookings/news_items/ad_campaigns/jobs + partial indexes; demo cleanup may only delete flagged rows; no new table, RLS sweep re-asserts, before deny-all sweep; idempotent, empty-DB safe | Coverage-seed (2026-12-21) |
 | 58AO | `semantic2-wallet-reversal-link-20261221.sql` | Semantic2 P2-1 (2026-12-21): nullable `wallet_ledger.reversesEntryId` + unique partial index `UQ_wallet_ledger_reverses_entry` (kind=spend_reversal) + kind CHECK (NOT VALID) — DB safety net so one wallet spend can never be reversed twice even without the wallet lock, while N legitimate spends on one parent+request still get N linked reversals; legacy reversals stay NULL-linked; no new table, RLS re-asserted, before deny-all sweep; idempotent, empty-DB safe | Semantic2 (2026-12-21) |
 | 58AP | `money-adv7-20261221.sql` | Money-adv7 (2026-12-21): `wallet_ledger.reversesEntryId` + partial unique `UQ_wallet_ledger_reverses_entry` (one reversal per exact wallet_spend; second spend after reprice keeps its own reversal, legacy reversals NULL); no new table, RLS sweep (59) re-asserts; idempotent no-op after 58AO in stage4 union (same column/index; semantic2 uuid+kind CHECK wins), empty-DB safe, deletes nothing | Money-adv7 (2026-12-21) |
+| 58AQ | `bookings-adv7-columns.sql` | Bookings7 (adv8 merge 2026-12-22): `bookings.extraProductIds` jsonb + `bookings.paymentReminderSentAt` timestamptz; schema-qualified, column-verified, RLS re-asserted in-file, before deny-all sweep; idempotent, empty-DB warns | Bookings7 (2026-12-21) |
+| 58AR | `reliability7-20261221.sql` | Reliability7 (adv8 merge 2026-12-22): partial unique `UQ_notifications_dedupe_window` CONCURRENTLY on notifications(userId,type,dedupeKey,dedupeWindow); legacy NULL-window dedupe rows backfilled from createdAt (weekly formula), later duplicates archived to NEW `notifications_dedupe_archive` (RLS+REVOKE in-file) with NOTICE count before delete, earliest kept; RLS re-asserted, before deny-all sweep; idempotent, empty-DB safe, psql-only guards | Reliability7 (2026-12-21) |
 | 59 | `rls-deny-all-tables.sql` | **Penultimate chain file — RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
 | 60 | `rls-default-privileges.sql` | **Last chain file — default-privileges revoke (D-4 future-table window):** file 59 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 35 FKs for uuid-typed relationship columns (+ `FK_platform_backup_chunks_backup` recreated here, the single owner for that column) + 150 domain CHECKs (Phase2 track C money/percent + commission-statement paid≤amount; Task E added the remaining count/duration/size/version columns, leaving only the two signed-by-design numeric columns unchecked), all `NOT VALID` | DB hardening (2026-12-12); Task E (2026-12-14) |
@@ -469,3 +471,49 @@ detector, never an auto-delete.
 
 - `money-adv3-courier-cash-settled.sql` — orders.courierCashSettledAt column (chained in run-all + verify-chain).
 - `money-medium-receipt-photo-unfetchable.sql` — receiptPhotoUnfetchable flags (chained in run-all + verify-chain).
+
+## adv8 merge rules (2026-12-22, fix/db8-20261222)
+
+- **Order is frozen at the tail:** …58AN coverage-seed →
+  58AO semantic2 → 58AP money-adv7 → **58AQ
+  bookings-adv7-columns → 58AR reliability7** → 59 sweep →
+  60 default-privileges. Never move/reverse 58AO/58AP; both
+  files now converge a pre-existing varchar
+  `wallet_ledger.reversesEntryId` to uuid (non-uuid values fail
+  loudly), so a branch-trial DB that applied money-adv7 first
+  still converges — but the chain order above is the only
+  supported one. Chain FILES=106, verify FILES=110,
+  CONVERGENT=6 (4 convergent-only): after run-all,
+  `schema_migrations`=110 rows; second run SKIPs=106.
+- **Gate DB is always brand-new** (adv8 P1-5): several chain
+  files were edited after stage3/stage4 trials (they were never
+  in a live build). A DB that recorded an older copy refuses
+  with checksum mismatch by design — rebuild it, never
+  checksum-force it. Production proof is the read-only
+  `checksum-precheck.sh` before any publish: post-live files
+  must show NOT-APPLIED, convergent changes
+  MISMATCH-CONVERGENT with the tokens below.
+- **Convergent tokens at this branch's snapshot** (recompute on
+  the final merge SHA; any later edit to these files voids
+  them — the old coverage-db token `bb768350…` and the stage4
+  `287d9de3…` ultimate token are both INVALID now):
+  `ALLOW_CONVERGENT_CHECKSUM_CHANGE="ultimate-db-hardening.sql:7fefad9593b47572daab5a73b1fc686d4fec196f7946c52846b3791012f6a6d2,audit-hash-chain.sql:e9a88d9daac3757a448623b68d4374d0df7764bea05d0330f2398cb32f7f26f3"`
+  `coverage-db-convergent.sql` (sha256
+  `8c101d82df50e1623d266b25a62a2d243e11aaee66228855f405e64fa2aab2b6`,
+  now incl. service_requests `'expired'`, adv8 P1-1) is a first
+  production apply, so no token — unless the target DB already
+  recorded it, in which case precheck prints its token too.
+  Per-file name:sha256 only; a bare `=1` is refused. Run
+  run-all with tokens BEFORE deploying code that needs the new
+  schema (DB_SYNCHRONIZE=false), after a verified backup and
+  Ahmed's approval of the exact SHA.
+- **psql-only chain** (adv8 P2-5): several files use psql meta
+  commands (`\gset`/`\if`: semantic2, coverage-service,
+  delivery-geo, reliability7, …). Any non-psql executor breaks;
+  run-all.sh/verify-chain.sh/checksum-precheck.sh (psql) are
+  the only supported runners. A new deploy tool must shell out
+  to psql or re-prove every file.
+- Adding a status value in code REQUIRES adding it to the
+  matching `CK_cov_*` CHECK in `coverage-db-convergent.sql` in
+  the same change (the `'expired'` lesson, adv8 P1-1), or
+  writes fail closed after the first production run-all.

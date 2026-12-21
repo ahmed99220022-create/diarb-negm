@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS vendor_recruiter_history (
   "createdAt" timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE vendor_recruiter_history ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.vendor_recruiter_history FROM PUBLIC;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON public.vendor_recruiter_history FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON public.vendor_recruiter_history FROM authenticated';
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS "IDX_vendor_recruiter_history_vendor_from"
   ON vendor_recruiter_history ("vendorId", "effectiveFrom");
 CREATE INDEX IF NOT EXISTS "IDX_vendor_recruiter_history_employee"
@@ -63,3 +72,12 @@ CREATE TABLE IF NOT EXISTS scheduler_fencing_tokens (
   "updatedAt" timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE scheduler_fencing_tokens ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.scheduler_fencing_tokens FROM PUBLIC;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON public.scheduler_fencing_tokens FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON public.scheduler_fencing_tokens FROM authenticated';
+  END IF;
+END $$;

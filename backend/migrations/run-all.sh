@@ -222,6 +222,13 @@ FILES=(
   # Money-adv7 (2026-12-21): same column/index, idempotent no-op
   # after semantic2 (kept chained; varchar ADD is IF NOT EXISTS).
   money-adv7-20261221.sql
+  # Bookings7 (58AQ, adv8 merge): bookings.extraProductIds +
+  # paymentReminderSentAt; RLS re-asserted in-file.
+  bookings-adv7-columns.sql
+  # Reliability7 (58AR, adv8 merge): notifications dedupe partial
+  # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
+  # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
+  reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
