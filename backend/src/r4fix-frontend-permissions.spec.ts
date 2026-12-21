@@ -393,11 +393,21 @@ function makePendingReceipts(
   // esc/escU الحقيقيتان من الملف نفسه لا بدائل هوية: اسم النشاط محتوى
   // مستخدم يجب أن يخرج مهربًا داخل bdi[data-no-i18n] (لا ترجمة تشوّهه).
   const realEsc = evalFactory<
-    () => { esc: (x: unknown) => string; escU: (x: unknown) => string }
+    () => {
+      esc: (x: unknown) => string;
+      escU: (x: unknown) => string;
+      w4TitledCustomerNameHtml: (x: unknown) => string;
+    }
   >(
     [],
-    // esc/escU سطر واحد لكلٍّ — fnBody (حتى أول \n}) يتجاوزهما
-    `${extract(/^function esc\(.*$/m)}; ${extract(/^function escU\(.*$/m)}; return { esc, escU };`,
+    // esc/escU سطر واحد لكلٍّ — fnBody (حتى أول \n}) يتجاوزهما.
+    // esc-sweep: اسم العميل الملقّب صار w4TitledCustomerNameHtml
+    // (لقب esc خارج bdi + اسم escU داخله) — يُستخرج حقيقيًا مع تبعياته.
+    `${extract(/^function esc\(.*$/m)}; ${extract(/^function escU\(.*$/m)};
+     function w4GenderOfUser(){ return null; }
+     ${fnBody('w4CustomerNameOf')}; ${fnBody('w4CustomerGenderOf')};
+     ${fnBody('w4TitledCustomerNameHtml')};
+     return { esc, escU, w4TitledCustomerNameHtml };`,
   )();
   const fn = evalFactory<
     (
@@ -413,7 +423,7 @@ function makePendingReceipts(
       escJs: (x: unknown) => string,
       payStatusPill: () => string,
       w3ReceiptRowBadges: () => string,
-      w4TitledCustomerName: () => string,
+      w4TitledCustomerNameHtml: (x: unknown) => string,
       egp: (x: unknown) => string,
       methodLabel: () => string,
       w3FmtCairo: () => string,
@@ -438,7 +448,7 @@ function makePendingReceipts(
       'escJs',
       'payStatusPill',
       'w3ReceiptRowBadges',
-      'w4TitledCustomerName',
+      'w4TitledCustomerNameHtml',
       'egp',
       'methodLabel',
       'w3FmtCairo',
@@ -468,7 +478,7 @@ function makePendingReceipts(
     (x: unknown) => scalar(x ?? ''),
     () => '',
     () => '',
-    () => 'عميل',
+    realEsc.w4TitledCustomerNameHtml,
     (x: unknown) => scalar(x),
     () => 'تحويل',
     () => '',
