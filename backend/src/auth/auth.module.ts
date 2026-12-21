@@ -3668,7 +3668,6 @@ export class AuthService {
               skipInboxCap: true,
             },
           );
-          );
         } catch (e) {
           // Any residual DB-budget 429 is swallowed into the generic
           // response — the visible throttle already fired pre-pad.
