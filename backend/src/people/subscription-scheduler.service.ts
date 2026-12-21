@@ -868,11 +868,18 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       console.error(
         `[scheduler] drain deadline ${timeoutMs}ms reached with ${pending.length} task(s) still in flight — shutdown proceeds, tasks may be cut`,
       );
-      void dispatchExternalAlert({
-        type: 'scheduler_drain_timeout',
-        dedupeKey: `drain-timeout-${new Date().toISOString().slice(0, 13)}`,
-        reasonCode: 'shutdown-drain-deadline',
-      });
+      // Chaos proof 2026-12-21: fire-and-forget here loses the
+      // alert — shutdown proceeds to process exit before the
+      // webhook lands (loopback sink received nothing). Await it
+      // with a short bounded timeout; dispatch never throws.
+      await dispatchExternalAlert(
+        {
+          type: 'scheduler_drain_timeout',
+          dedupeKey: `drain-timeout-${new Date().toISOString().slice(0, 13)}`,
+          reasonCode: 'shutdown-drain-deadline',
+        },
+        { timeoutMs: 2000 },
+      );
     }
   }
   /** Graceful shutdown (enableShutdownHooks in main.ts): timers stop

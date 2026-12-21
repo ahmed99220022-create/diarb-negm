@@ -36,6 +36,14 @@ export interface LockClient {
     params?: unknown[],
   ): Promise<{ rows: Array<Record<string, unknown>> }>;
   end(): Promise<void>;
+  /** pg Client is an EventEmitter: a killed/idle-dropped lock
+   *  connection emits 'error' with no query in flight, and an
+   *  unhandled 'error' event crashes the whole process instead of
+   *  letting the heartbeat fence the holder (chaos proof
+   *  2026-12-21: pg_terminate_backend on the dedicated lock
+   *  connection took the replica down). Optional so unit fakes
+   *  without an emitter keep working. */
+  on?(event: 'error', listener: (err: Error) => void): void;
 }
 
 export type LockClientFactory = (url: string) => LockClient;
@@ -96,6 +104,17 @@ export async function withLeaderLock<T>(
   ).trim();
   if (!url) return { acquired: false, reason: 'lock-error' };
   const client = (opts.factory ?? defaultFactory)(url);
+  // Chaos proof 2026-12-21: without this listener a terminated
+  // lock backend crashes the process (unhandled pg 'error' event)
+  // before the heartbeat can fence the stale holder. The error is
+  // logged redacted; heartbeat/verifyCurrent observe the dead
+  // connection through their queries and abort the context.
+  client.on?.('error', (err) => {
+    console.error(
+      `[leader-lock ${name}] lock connection error:`,
+      redactLogString(err instanceof Error ? err.message : String(err)),
+    );
+  });
   let locked = false;
   try {
     await client.connect();
