@@ -14,6 +14,15 @@
 -- (c) the unique index builds CONCURRENTLY (no write lock on
 -- notifications); run-all/verify run CONCURRENTLY files
 -- unwrapped. psql-only guards (\gset/\if) like semantic2.
+-- db8-residual P2-3: re-running THIS FILE ALONE after a failed
+-- CONCURRENTLY build used to leave the INVALID index in place
+-- (CREATE IF NOT EXISTS skips it) -- silent false success with
+-- uniqueness unenforced. The file now repairs that itself:
+-- duplicates are archived/deleted above FIRST, then an INVALID
+-- leftover is dropped CONCURRENTLY and rebuilt, and a final
+-- in-file assertion fails LOUDLY if the index is still missing
+-- or invalid. (run-all.sh also repairs INVALID indexes before
+-- the chain; this makes the standalone file safe too.)
 -- No other new table; notifications RLS re-asserted in-file.
 SELECT to_regclass('public.notifications') IS NOT NULL AS has_notifications \gset
 \if :has_notifications
@@ -64,9 +73,34 @@ BEGIN
   RAISE NOTICE 'reliability7: archived+deleted % duplicate dedupe notification(s); see notifications_dedupe_archive', archived;
   ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 END $$;
+-- P2-3: an INVALID leftover from a failed CONCURRENTLY build
+-- must not be skipped by IF NOT EXISTS below. Duplicates were
+-- already archived+deleted above, so dropping and rebuilding
+-- is safe; a racing duplicate inserted meanwhile makes the
+-- rebuild fail loudly (and the next re-run repairs again).
+SELECT EXISTS (
+  SELECT 1 FROM pg_index i
+   WHERE i.indexrelid = to_regclass('public."UQ_notifications_dedupe_window"')
+     AND NOT i.indisvalid
+) AS dedupe_index_invalid \gset
+\if :dedupe_index_invalid
+\echo 'reliability7: UQ_notifications_dedupe_window is INVALID (failed CONCURRENTLY build) -- dropping and rebuilding'
+DROP INDEX CONCURRENTLY IF EXISTS public."UQ_notifications_dedupe_window";
+\endif
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "UQ_notifications_dedupe_window"
   ON public.notifications
     ("userId", type, (data->>'dedupeKey'), (data->>'dedupeWindow'))
   WHERE data->>'dedupeKey' IS NOT NULL
     AND data->>'dedupeWindow' IS NOT NULL;
+-- P2-3 final assertion: never exit 0 with uniqueness unenforced.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index i
+     WHERE i.indexrelid = to_regclass('public."UQ_notifications_dedupe_window"')
+       AND i.indisvalid AND i.indisunique
+  ) THEN
+    RAISE EXCEPTION 'reliability7: UQ_notifications_dedupe_window missing or INVALID after rebuild -- dedupe uniqueness NOT enforced; clean duplicates and re-run';
+  END IF;
+END $$;
 \endif

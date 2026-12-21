@@ -139,6 +139,9 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  # db8-residual P2-1 (57A): early REVOKE right after creation
+  # (57 is applied/immutable; its REVOKE otherwise waited for 58V).
+  ai-product-image-variants-revoke-20261222.sql
   notification-en-columns.sql
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql

@@ -6,7 +6,7 @@
 // 4 legacy tables created before the rule in already-applied,
 // checksum-immutable files; those must stay covered by the
 // taskd-legacy-tables-rls.sql chain file (adv8 P2-6: chain
-// position ~46 of 106 -- NOT immediately before the sweep any
+// position ~46 of 107 -- NOT immediately before the sweep any
 // more; the chain-end deny-all sweep 59 + convergent re-assert
 // remain the backstop).
 // Editing an applied file to

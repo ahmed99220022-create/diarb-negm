@@ -26,11 +26,23 @@ ALTER TABLE public.wallet_ledger
 -- every run. Converge the type here, in whichever order the
 -- two files ran: non-uuid legacy values fail LOUDLY (operator
 -- cleans them; never silently nulled -- money linkage).
+-- db8-residual P2-2, the ONE explicit exception: an empty /
+-- whitespace-only string means "no link" in the legacy varchar
+-- shape, so it converts to NULL -- but NOT silently: the count
+-- is NOTICE'd below before conversion. Any other non-uuid
+-- value still fails the cast loudly and nothing is nulled.
 DO $$
+DECLARE blank_links bigint;
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'wallet_ledger'
                AND column_name = 'reversesEntryId' AND data_type <> 'uuid') THEN
+    SELECT count(*) INTO blank_links FROM public.wallet_ledger
+     WHERE "reversesEntryId" IS NOT NULL
+       AND btrim("reversesEntryId"::text) = '';
+    IF blank_links > 0 THEN
+      RAISE NOTICE 'semantic2: % blank reversesEntryId value(s) (empty/whitespace = no link) convert to NULL -- documented exception, counted here, not silent', blank_links;
+    END IF;
     ALTER TABLE public.wallet_ledger
       ALTER COLUMN "reversesEntryId" TYPE uuid
       USING NULLIF(btrim("reversesEntryId"::text), '')::uuid;
