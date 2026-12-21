@@ -6521,9 +6521,22 @@ export class OpsService {
   listDepartments() {
     return this.departments.find({ order: { nameAr: 'ASC' } });
   }
-  async createDepartment(dto: DepartmentDto) {
+  async createDepartment(dto: DepartmentDto, user: AuthedUser) {
+    // adv-extra-admin P2-5 (2026-12-21): إنشاء/تعديل الإدارات كانا
+    // بلا فاعل وبلا صف تدقيق (الحذف وحده مدقّق) — فحص خدمة مثل
+    // الحذف + تدقيق قبل/بعد.
+    await assertOwnerOrGranted(this.ds, user, ['departments.manage']);
     try {
-      return await this.departments.save(this.departments.create(dto));
+      const saved = await this.departments.save(this.departments.create(dto));
+      await this.log(user.id, 'department.created', 'department', saved.id, {
+        nameAr: saved.nameAr,
+        after: {
+          nameAr: saved.nameAr,
+          description: saved.description ?? null,
+          isActive: saved.isActive ?? null,
+        },
+      });
+      return saved;
     } catch (e) {
       if (
         e instanceof QueryFailedError &&
@@ -6534,14 +6547,34 @@ export class OpsService {
       throw e;
     }
   }
-  async updateDepartment(id: string, rawDto: UpdateDepartmentDto) {
+  async updateDepartment(
+    id: string,
+    rawDto: UpdateDepartmentDto,
+    user: AuthedUser,
+  ) {
+    await assertOwnerOrGranted(this.ds, user, ['departments.manage']);
     const dto = pickAllowed(rawDto, ['nameAr', 'description', 'isActive']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإدارة غير موجودة');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('الإدارة غير موجودة');
+    const before = {
+      nameAr: d.nameAr,
+      description: d.description ?? null,
+      isActive: d.isActive ?? null,
+    };
     Object.assign(d, dto);
-    return this.departments.save(d);
+    const saved = await this.departments.save(d);
+    await this.log(user.id, 'department.updated', 'department', id, {
+      nameAr: saved.nameAr,
+      before,
+      after: {
+        nameAr: saved.nameAr,
+        description: saved.description ?? null,
+        isActive: saved.isActive ?? null,
+      },
+    });
+    return saved;
   }
   async deleteDepartment(id: string, user: AuthedUser) {
     // حذف القسم بكود المسار departments.manage (كان
@@ -8600,13 +8633,20 @@ export class OpsAdminController {
   }
   @RequirePermissions('departments.manage')
   @Post('departments')
-  createDep(@Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto) {
-    return this.svc.createDepartment(dto);
+  createDep(
+    @Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.createDepartment(dto, u);
   }
   @RequirePermissions('departments.manage')
   @Patch('departments/:id')
-  updateDep(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) {
-    return this.svc.updateDepartment(id, dto);
+  updateDep(
+    @Param('id') id: string,
+    @Body() dto: UpdateDepartmentDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.updateDepartment(id, dto, u);
   }
   @RequirePermissions('departments.manage')
   @Delete('departments/:id')

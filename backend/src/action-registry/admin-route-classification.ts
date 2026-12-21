@@ -131,6 +131,17 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
       'GET /admin/backups/:id/download is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). Password step-up also applies in the handler. The granted admin.backup may only list/read status/history (preparation), never create/download/delete. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
+    method: 'POST',
+    path: '/admin/backups/restore-cancel',
+    kind: 'legacy',
+    risk: 'high',
+    status: 'legacy-pending-migration',
+    enabled: false,
+    permission: null,
+    justification:
+      'POST /admin/backups/restore-cancel is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). BackupGuard also treats it as a full (owner-only) action and password step-up applies in the handler; it only requests cancellation of an in-flight restore at the next pre-wipe checkpoint. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
+  },
+  {
     method: 'GET',
     path: '/admin/backups/restore-history',
     kind: 'legacy',

@@ -104,20 +104,22 @@ const delegateRow = (permsScope: string | null = null) => ({
 });
 
 describe('legacy high inventory — owner-only execution interceptor', () => {
-  it('covers exactly the 33 high + 4 destructive legacy routes', () => {
+  it('covers exactly the 34 high + 4 destructive legacy routes', () => {
     const high = LEGACY_OWNER_ONLY_ROUTES.filter((c) => c.risk === 'high');
     const destructive = LEGACY_OWNER_ONLY_ROUTES.filter(
       (c) => c.risk === 'destructive',
     );
-    expect(high).toHaveLength(33);
+    expect(high).toHaveLength(34);
     expect(destructive).toHaveLength(4);
     for (const c of LEGACY_OWNER_ONLY_ROUTES) {
       expect(c.enabled).toBe(false);
       expect(c.justification).toContain('owner-only');
     }
-    // admin.backup trio is inside, by name
+    // admin.backup routes are inside, by name (restore-cancel
+    // classified high in adv-extra-admin P2-4)
     for (const key of [
       'POST /admin/backups',
+      'POST /admin/backups/restore-cancel',
       'GET /admin/backups/:id/download',
       'DELETE /admin/backups/:id',
     ]) {

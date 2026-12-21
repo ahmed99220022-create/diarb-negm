@@ -449,6 +449,59 @@ export class MailerService {
       `<p style="color:#666;font-size:13px">${reset ? 'ولو ماطلبتش إعادة تعيين كلمة المرور، تجاهل الرسالة دي وكلمة مرورك زي ما هي.' : 'ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.'}</p>` +
       `</div>`;
 
+    return this.deliver(email, subject, text, html, {
+      code,
+      label: 'activation email',
+      failMessage: reset
+        ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
+        : 'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
+      noTransportMessage: reset
+        ? 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت كود إعادة التعيين دلوقتي، كلّم إدارة المنصة'
+        : 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
+    });
+  }
+
+  /** إشعار بريدي عام بلا كود (adv-extra-admin P1-1: تنبيه وسيلة
+   *  الاتصال القديمة/الجديدة عند تغيير بريد/هاتف حساب من الإدارة).
+   *  نفس وسائل النقل ونفس الفشل المغلق؛ المتصل يعامله best-effort. */
+  async sendNoticeEmail(
+    email: string,
+    subject: string,
+    bodyText: string,
+    fullName: string,
+  ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
+    if (isProductionLike() && isUndeliverableEmailDomain(email)) {
+      throw new ServiceUnavailableException(
+        'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
+      );
+    }
+    const text = `أهلًا ${fullName || 'بك'}،\n\n${bodyText}`;
+    const html =
+      `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8">` +
+      `<p>أهلًا ${escapeHtml(fullName || 'بك')}،</p>` +
+      `<p>${escapeHtml(bodyText).replace(/\n/g, '<br>')}</p>` +
+      `</div>`;
+    return this.deliver(email, subject, text, html, {
+      label: 'notice email',
+      failMessage:
+        'تعذّر إرسال بريد الإشعار — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية',
+      noTransportMessage:
+        'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد الإشعار دلوقتي، كلّم إدارة المنصة',
+    });
+  }
+
+  private async deliver(
+    email: string,
+    subject: string,
+    text: string,
+    html: string,
+    opts: {
+      code?: string;
+      label: string;
+      failMessage: string;
+      noTransportMessage: string;
+    },
+  ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
     // so the HTTPS API is the only production transport there. It
     // takes priority over SMTP whenever it is configured, so a host
@@ -469,17 +522,13 @@ export class MailerService {
         await this.sendViaGmailApi(email, subject, text, html);
       } catch (e) {
         this.log.warn(
-          `activation email via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
+          `${opts.label} via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );
-        throw new ServiceUnavailableException(
-          reset
-            ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
-            : 'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
-        );
+        throw new ServiceUnavailableException(opts.failMessage);
       }
       // Log the recipient only — never the code.
       this.log.log(
-        `activation email sent via Gmail API to ${redactLogString(email)}`,
+        `${opts.label} sent via Gmail API to ${redactLogString(email)}`,
       );
       return { sent: true, transport: 'gmail-api' };
     }
@@ -497,18 +546,12 @@ export class MailerService {
         });
       } catch (e) {
         this.log.warn(
-          `activation email via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
+          `${opts.label} via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );
-        throw new ServiceUnavailableException(
-          reset
-            ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
-            : 'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
-        );
+        throw new ServiceUnavailableException(opts.failMessage);
       }
       // Log the recipient only — never the code.
-      this.log.log(
-        `activation email sent via SMTP to ${redactLogString(email)}`,
-      );
+      this.log.log(`${opts.label} sent via SMTP to ${redactLogString(email)}`);
       return { sent: true, transport: 'smtp' };
     }
 
@@ -518,11 +561,7 @@ export class MailerService {
     // with no real transport fails closed — codes are never
     // written to a readable file on a live-shaped deploy.
     if (!testAffordancesAllowed()) {
-      throw new ServiceUnavailableException(
-        reset
-          ? 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت كود إعادة التعيين دلوقتي، كلّم إدارة المنصة'
-          : 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
-      );
+      throw new ServiceUnavailableException(opts.noTransportMessage);
     }
 
     // Local dev/test only: file outbox for the E2E harness.
@@ -530,7 +569,8 @@ export class MailerService {
     const entry = {
       to: email,
       subject,
-      code,
+      ...(opts.code ? { code: opts.code } : {}),
+      text,
       at: new Date().toISOString(),
     };
     fs.appendFileSync(
@@ -538,7 +578,7 @@ export class MailerService {
       JSON.stringify(entry) + '\n',
     );
     this.log.log(
-      `activation email written to file outbox for ${redactLogString(email)}`,
+      `${opts.label} written to file outbox for ${redactLogString(email)}`,
     );
     return { sent: true, transport: 'file' };
   }
