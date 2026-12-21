@@ -8488,7 +8488,7 @@ export class PeopleService {
    *  alert flipped to «جميع أصحاب الأنشطة مسددون» while subscribers
    *  still showed unpaid, because it read a different source (local
    *  tier data / a totals field that ignored term-less vendors). */
-  async duesSummary(scopeVendorId?: string | null) {
+  async duesSummary(scopeVendorId?: string | string[] | null) {
     // Round 32 (U1): probe-first heals — see runSubscriptionHealsIfNeeded.
     // The old code ran the full heal chain (~13 sequential round trips)
     // on EVERY dues read, which cost ~15 s live per read and ~15-30 s
@@ -8498,8 +8498,19 @@ export class PeopleService {
     // runDueSubscriptionSweep): reminders + auto-suspension, throttled
     // to one full sweep per hour per process, best-effort.
     this.kickDueSubscriptionSweep();
-    const vendors = scopeVendorId
-      ? await this.vendors.find({ where: { id: scopeVendorId } })
+    // adv7 P2-7: scope may be a team member's activity SET.
+    const scopeIds = Array.isArray(scopeVendorId)
+      ? scopeVendorId
+      : scopeVendorId
+        ? [scopeVendorId]
+        : null;
+    const vendors = scopeIds
+      ? scopeIds.length
+        ? await this.vendors.find({
+            where: scopeIds.map((id) => ({ id })),
+            order: { createdAt: 'ASC' },
+          })
+        : []
       : await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, null, null);
