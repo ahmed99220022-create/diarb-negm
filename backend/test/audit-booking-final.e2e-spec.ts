@@ -216,7 +216,7 @@ describe('audit-booking-final (snapshot / hall period / midnight / reschedule ca
     expect(statuses[1]).toBe(409);
   });
 
-  it('midnight spill: a 23:00 2h field booking blocks 00:30 next day, frees 01:00', async () => {
+  it('midnight spill: a 23:00 2h field booking blocks 00:00 next day, frees 01:00', async () => {
     const upd = await req('PATCH', `/resources/${field.id}`, fieldOwner, {
       workingHours: null,
     });
@@ -229,7 +229,7 @@ describe('audit-booking-final (snapshot / hall period / midnight / reschedule ca
     expect([200, 201]).toContain(late.status);
     const clash = await createBooking(field.id, {
       date: '2027-05-15',
-      startTime: '00:30',
+      startTime: '00:00',
       hoursCount: 1,
     });
     expect(clash.status).toBe(409);

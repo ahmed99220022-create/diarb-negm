@@ -136,6 +136,9 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Education/resources adv-extra: bookings.depositRefundPolicySnapshot
+  # column (no new table; bookings RLS already enabled).
+  education-resources-deposit-policy-snapshot.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
