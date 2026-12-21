@@ -57509,8 +57509,19 @@ async function wBackupDelete(id, label){
   var B = wBackupState(); if(!B || B.busy) return;
   if(!await dnConfirm('تمسح النسخة دي خالص؟ (' + label + ') مش هتقدر ترجعها بعد المسح.')) return;
   B.busy = true; render();
-  apiDelete('/admin/backups/' + id).then(function(){
-    B.busy = false; toast('اتمسحت النسخة.'); wBackupLoad();
+  apiDelete('/admin/backups/' + id).then(function(r){
+    B.busy = false;
+    /* Adv8-backup P2-1: surface the offsite (B2) outcome —
+       a local delete must not read as 'gone everywhere' while
+       the external copy survives (deletion pending approval /
+       disabled / failed / partial). */
+    var off = r && r.offsiteDelete;
+    if(off === 'deleted') toast('اتمسحت النسخة ونسختها الخارجية.');
+    else if(off === 'deleted-partially-absent') toast('اتمسحت النسخة، وبعض ملفات النسخة الخارجية كانت غائبة أصلًا — راجع سجل التدقيق.');
+    else if(off === 'delete-failed' || off === 'delete-partial') toast('اتمسحت النسخة المحلية، لكن حذف النسخة الخارجية فشل أو ناقص — النسخة الخارجية لسه موجودة، راجع سجل التدقيق.', true);
+    else if(off === 'offsite-disabled') toast('اتمسحت النسخة المحلية. التخزين الخارجي مقفول — لو فيه نسخة خارجية قديمة فهي لسه موجودة.');
+    else toast('اتمسحت النسخة المحلية. النسخة الخارجية (B2) ما اتمسحتش — حذفها لسه بانتظار اعتماد صريح.');
+    wBackupLoad();
   }).catch(function(e){
     B.busy = false; render();
     toast((e && e.message) || 'فشل المسح', true);
