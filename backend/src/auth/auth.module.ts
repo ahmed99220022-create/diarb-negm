@@ -2945,7 +2945,7 @@ export class AuthService {
 
   private async withEmailCodeLock<T>(
     key: string,
-    fn: () => Promise<T>,
+    fn: () => Promise<(() => Promise<T>) | T>,
   ): Promise<T> {
     // Audit-api-edge M4: concurrent distinct keys were unbounded.
     // At cap, refuse new keys (429) instead of growing the map;
@@ -2965,9 +2965,9 @@ export class AuthService {
     this.emailCodeLocks.set(key, chained);
     await prev;
     // Cross-instance half: session advisory lock held across the
-    // issue (one pooled connection for the send's duration; the
-    // 30s lock_timeout bounds queueing behind a hung send on
-    // another replica, then the caller gets the cooldown 429).
+    // CLAIM only (capacity P1-6 — the send runs after release; the
+    // 30s lock_timeout bounds queueing behind another replica's
+    // claim, then the caller gets the cooldown 429).
     const ds = (
       this.users as unknown as {
         manager?: { connection?: { createQueryRunner?: unknown } };
@@ -2997,8 +2997,26 @@ export class AuthService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    let afterRelease: (() => Promise<T>) | null = null;
+    let claimedResult: T | undefined;
+    let claimError: unknown;
+    let claimFailed = false;
     try {
-      return await fn();
+      const claimed = await fn();
+      // Capacity P1-6: fn may return a send closure — the advisory
+      // lock + pooled connection are released BEFORE it runs, so a
+      // slow SMTP/Gmail send (up to 15-20s) no longer holds a pool
+      // connection. The claim inside fn (cooldown/budget checks +
+      // code row saved) is what serialisation protects; the saved
+      // row makes the cooldown visible to other replicas during the
+      // send, and the local per-key gate below still serialises
+      // this process across the send.
+      if (typeof claimed === 'function')
+        afterRelease = claimed as () => Promise<T>;
+      else claimedResult = claimed as T;
+    } catch (e) {
+      claimFailed = true;
+      claimError = e;
     } finally {
       if (runner) {
         try {
@@ -3012,6 +3030,13 @@ export class AuthService {
         }
         await runner.release().catch(() => undefined);
       }
+    }
+    try {
+      if (claimFailed) throw claimError;
+      // Advisory lock + pool connection are gone by here.
+      if (afterRelease) return await afterRelease();
+      return claimedResult as T;
+    } finally {
       release();
       if (this.emailCodeLocks.get(key) === chained)
         this.emailCodeLocks.delete(key);
@@ -3126,38 +3151,46 @@ export class AuthService {
         ...(pending ?? {}),
       });
       await this.otps.save(row);
-      try {
-        await this.mailer.sendActivationCode(
-          email,
-          code,
-          fullName,
-          purpose === 'password_reset' ? 'password_reset' : 'activation',
+      // Capacity P1-6: send AFTER the advisory lock/pool connection
+      // are released (see withEmailCodeLock). Cooldown (60s) >> send
+      // timeout, so no newer code can be claimed mid-send on any
+      // replica; prior-code invalidation after a successful send
+      // therefore cannot race a newer issue.
+      return async () => {
+        try {
+          await this.mailer.sendActivationCode(
+            email,
+            code,
+            fullName,
+            purpose === 'password_reset' ? 'password_reset' : 'activation',
+          );
+        } catch (e) {
+          await this.otps.delete({ id: row.id });
+          // Auth-extra: a transport failure is not the user's
+          // request budget — release the inbox counters so the
+          // retry is not throttled by a code that never arrived
+          // (daily cap included).
+          const inboxKey = this.canonicalInbox(email);
+          await this.limiter
+            .release(`inbox-hour:${inboxKey}`)
+            .catch(() => undefined);
+          await this.limiter
+            .release(`inbox-day:${inboxKey}`)
+            .catch(() => undefined);
+          await this.limiter
+            .clear(`inbox-recent:${inboxKey}`)
+            .catch(() => undefined);
+          throw e;
+        }
+        // R35 (D8): issuing a new code invalidates every prior UNUSED
+        // code for this email+purpose — only the newest verifies.
+        // Runs only after a successful send, excludes the new row.
+        await this.otps.update(
+          { email, purpose, usedAt: IsNull(), id: Not(row.id) },
+          { usedAt: new Date() },
         );
-      } catch (e) {
-        await this.otps.delete({ id: row.id });
-        // A transport failure is not the user's request budget:
-        // release the inbox counters so the retry is not throttled
-        // by a code that never arrived (daily cap included).
-        const inboxKey = this.canonicalInbox(email);
-        await this.limiter
-          .release(`inbox-hour:${inboxKey}`)
-          .catch(() => undefined);
-        await this.limiter
-          .release(`inbox-day:${inboxKey}`)
-          .catch(() => undefined);
-        await this.limiter
-          .clear(`inbox-recent:${inboxKey}`)
-          .catch(() => undefined);
-        throw e;
-      }
-      // R35 (D8): issuing a new code invalidates every prior UNUSED code
-      // for this email+purpose — only the newest code can ever verify.
-      // Runs only after a successful send, and excludes the new row.
-      await this.otps.update(
-        { email, purpose, usedAt: IsNull(), id: Not(row.id) },
-        { usedAt: new Date() },
-      );
-      return { email, purpose, sent: true };
+        return { email, purpose, sent: true };
+      };
     });
   }
 

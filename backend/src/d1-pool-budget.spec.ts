@@ -25,7 +25,7 @@ describe('D1 pool budget', () => {
       ceiling: 15,
       ceilingSource: 'supabase-session-pooler',
       bootReserve: 1,
-      schedulerLockReserve: 0,
+      schedulerLockReserve: 2, // capacity P1-1 bound, inside the pool
       total: 11,
       headroom: 4,
     });
@@ -54,12 +54,12 @@ describe('D1 pool budget', () => {
       SCHEDULER_LOCK_DATABASE_URL:
         'postgres://user:pass@db.example.invalid:5432/postgres',
     });
-    // floor((15 - boot 1 - lock 1) / 2) = 6; 2*6+2 = 14.
+    // floor((15 - boot 1 - lock bound 2) / 2) = 6; 2*6+3 = 15.
     expect(pool.max).toBe(6);
     expect(pool.budget).toMatchObject({
-      schedulerLockReserve: 1,
-      total: 14,
-      headroom: 1,
+      schedulerLockReserve: 2,
+      total: 15,
+      headroom: 0,
     });
   });
 
@@ -93,7 +93,7 @@ describe('D1 pool budget', () => {
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@postgres:5432/db',
     });
     expect(staging.warnings).toEqual([]);
-    expect(staging.budget).toMatchObject({ total: 12, headroom: 8 });
+    expect(staging.budget).toMatchObject({ total: 13, headroom: 7 }); // +lock bound 2
   });
 
   it('no inference for transaction pooler port, direct host, or transaction mode', () => {

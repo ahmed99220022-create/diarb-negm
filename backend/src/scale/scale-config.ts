@@ -302,6 +302,32 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     ),
   };
   if (statementTimeout > 0) extra.statement_timeout = statementTimeout;
+  // Capacity P2-3: bound lock queueing (audit hash-chain head lock
+  // serialises audit writers; without lock_timeout a blocked writer
+  // waited the full statement_timeout). 15s default, 0 disables.
+  const lockTimeout = intIn(
+    env,
+    'DB_LOCK_TIMEOUT_MS',
+    15000,
+    0,
+    600000,
+    warnings,
+  );
+  if (lockTimeout > 0) extra.lock_timeout = lockTimeout;
+  // Capacity P2-4: kill sessions idle inside a transaction (a hung
+  // external call between statements held a pool connection + row
+  // locks forever; statement_timeout does not cover idle-in-tx).
+  // 300s default is far above any legitimate in-tx pause (backup
+  // batches query far more often); 0 disables.
+  const idleInTx = intIn(
+    env,
+    'DB_IDLE_IN_TRANSACTION_TIMEOUT_MS',
+    300000,
+    0,
+    3600000,
+    warnings,
+  );
+  if (idleInTx > 0) extra.idle_in_transaction_session_timeout = idleInTx;
   // Recycle connections so a pooled server connection never lives
   // forever behind PgBouncer (0 = pg default, unlimited).
   const maxUses = intIn(env, 'DB_POOL_MAX_USES', 0, 0, 1000000, warnings);
@@ -312,6 +338,13 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
       'DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL: ' +
         'session advisory locks are unsafe through a transaction pooler — ' +
         'scheduler leader election needs a direct/session connection',
+    );
+  }
+  if (!lockUrlSet && max < 4) {
+    warnings.push(
+      `DB_POOL_MAX=${max} leaves little room beside the scheduler lock bound ` +
+        '(up to 2 pooled lock holders): user requests queue behind scheduled ' +
+        'tasks — DB_POOL_MAX>=4 or a dedicated SCHEDULER_LOCK_DATABASE_URL avoids it',
     );
   }
   if (max === 1 && !lockUrlSet) {
@@ -357,8 +390,21 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         'plus boot/scheduler reserves can exceed it unchecked',
     );
   }
-  const schedulerLockReserve = lockUrlSet ? 1 : 0;
-  const reserved = DB_BOOT_RESERVE + schedulerLockReserve;
+  // Capacity P1-1: pooled scheduler locks are semaphore-bounded to
+  // SCHEDULER_MAX_CONCURRENT_LOCKS holders (default 2, clamp 1..4 in
+  // subscription-scheduler.service.ts) — reserve that many of the
+  // pool's own slots in the budget so auto-size leaves user headroom
+  // instead of assuming a single lock holder. A dedicated lock URL
+  // moves those holders off-pool (still 1 client per task there, but
+  // outside replicas x max; reserve the same bound).
+  const schedRaw = Number((env.SCHEDULER_MAX_CONCURRENT_LOCKS ?? '').trim());
+  const schedulerLockReserve =
+    Number.isFinite(schedRaw) && schedRaw >= 1
+      ? Math.min(4, Math.floor(schedRaw))
+      : 2;
+  // Pooled lock holders live INSIDE replicas x max, so only a
+  // dedicated lock URL adds connections beyond the pool total.
+  const reserved = DB_BOOT_RESERVE + (lockUrlSet ? schedulerLockReserve : 0);
   if (ceiling > 0 && replicas * max + reserved > ceiling) {
     if (!maxExplicit) {
       // At least 1: even when replicas alone bust the ceiling,

@@ -1088,6 +1088,15 @@ export class FinanceService {
     if (!missing.length) return;
     const extra = await this.vendors.find({
       where: missing.map((id) => ({ id })),
+      select: {
+        id: true,
+        nameAr: true,
+        categoryId: true,
+        revenueModel: true,
+        commissionPercent: true,
+        commissionExplicit: true,
+        carsKind: true,
+      },
     });
     const slugs = await this.slugByVendorId(extra);
     const histories = await this.loadTermsHistory(extra.map((v) => v.id));
@@ -1780,13 +1789,71 @@ export class FinanceService {
         'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
       );
     }
+    if (!hasNarrowReportFilters(opts)) return null;
+    // Capacity P1-4: any narrow filter used to load 5 FULL tables
+    // (incl. password hashes / payment details) to build name maps.
+    // Load only the tables the supplied filters actually consult,
+    // with only the columns resolveReportFilters reads.
+    const needVendors = !!(
+      opts.vendorName?.trim() ||
+      opts.activity?.trim() ||
+      opts.activityId?.trim() ||
+      opts.vendorId?.trim() ||
+      opts.ownerId?.trim() ||
+      opts.category?.trim()
+    );
+    const needUsers = !!(
+      opts.vendorName?.trim() ||
+      opts.customerId?.trim() ||
+      opts.customerName?.trim() ||
+      opts.courierName?.trim()
+    );
+    const needCouriers = !!(
+      opts.courierId?.trim() ||
+      opts.courierName?.trim() ||
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
+    const needCompanies = !!(
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
     const [vendors, users, couriers, companies, categories] = await Promise.all(
       [
-        this.vendors.find(),
-        this.users.find(),
-        this.couriers.find(),
-        this.companies.find(),
-        this.categories.find(),
+        needVendors
+          ? this.vendors.find({
+              select: {
+                id: true,
+                ownerId: true,
+                categoryId: true,
+                nameAr: true,
+                nameEn: true,
+              },
+            })
+          : Promise.resolve([]),
+        needUsers
+          ? this.users.find({ select: { id: true, fullName: true } })
+          : Promise.resolve([]),
+        needCouriers
+          ? this.couriers.find({
+              select: {
+                id: true,
+                userId: true,
+                company: true,
+                companyId: true,
+              },
+            })
+          : Promise.resolve([]),
+        needCompanies
+          ? this.companies.find({ select: { id: true, name: true } })
+          : Promise.resolve([]),
+        opts.category?.trim()
+          ? this.categories.find({
+              select: { id: true, slug: true, nameAr: true },
+            })
+          : Promise.resolve([]),
       ],
     );
     try {
@@ -1882,12 +1949,24 @@ export class FinanceService {
     // المالك/الموظف: كل الأنشطة. التاجر: أنشطته. العميل/المندوب:
     // بلا قائمة مسبقة — أنشطة سطوره تُحمل بعد بناء السطور أدناه
     // (أسماء فقط، لعرضها في سطوره).
+    // Capacity P1-4: terms/name/category columns only — full vendor
+    // rows (payment details etc.) never cross the pooler for a report.
+    const vendorSelect = {
+      id: true,
+      nameAr: true,
+      categoryId: true,
+      revenueModel: true,
+      commissionPercent: true,
+      commissionExplicit: true,
+      carsKind: true,
+    } as const;
     const vendorRows = scope.vendorIds
       ? await this.vendors.find({
           where: scope.vendorIds.map((id) => ({ id })),
+          select: vendorSelect,
         })
       : scope.isOwnerLike
-        ? await this.vendors.find()
+        ? await this.vendors.find({ select: vendorSelect })
         : [];
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
     const vendorSlugs = await this.slugByVendorId(vendorRows);
@@ -1908,6 +1987,15 @@ export class FinanceService {
 
     const between = this.between(range.start, range.end);
     const lines: ReportLine[] = [];
+    // Capacity P1-4: hard scan cap per source table (orders /
+    // bookings / subscription payments). A no-date owner report
+    // previously loaded every row + item into memory and built an
+    // unbounded response. Newest REPORT_SCAN_CAP rows per source
+    // are reported; `truncated`/`scanCap` in the response say so
+    // explicitly (never a silent partial total) — narrow by date
+    // range for an exact slice.
+    const REPORT_SCAN_CAP = 20000;
+    let reportTruncated = false;
 
     // ---- الطلبات (ليست للمندوب — المندوب يرى مهام التوصيل فقط) ----
     // PERF — orderList/itemsByOrder مرفوعتان خارج الكتلة حتى يعيد
@@ -1937,15 +2025,26 @@ export class FinanceService {
       orderList = orderWhere.length
         ? await this.orders.find({
             where: orderWhere as never,
-            order: { createdAt: 'DESC' },
+            order: { createdAt: 'DESC', id: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
           })
-        : await this.orders.find({ order: { createdAt: 'DESC' } });
+        : await this.orders.find({
+            order: { createdAt: 'DESC', id: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
+          });
+      if (orderList.length > REPORT_SCAN_CAP) {
+        reportTruncated = true;
+        orderList = orderList.slice(0, REPORT_SCAN_CAP);
+      }
       const orderIds = orderList.map((o) => o.id);
-      const items = orderIds.length
-        ? await this.orderItems.find({
-            where: orderIds.map((id) => ({ orderId: id })),
-          })
-        : [];
+      const items: OrderItem[] = [];
+      for (let i = 0; i < orderIds.length; i += 1000) {
+        items.push(
+          ...(await this.orderItems.find({
+            where: { orderId: In(orderIds.slice(i, i + 1000)) },
+          })),
+        );
+      }
       // شروط أنشطة هذه الطلبات قبل بناء السطور (العمولة تُحسب منها).
       await this.ensureVendorTerms(
         orderList.map((o) => o.vendorId),
@@ -2062,7 +2161,8 @@ export class FinanceService {
             vendorId: id,
             ...(createdAt ? { createdAt } : {}),
           })),
-          order: { createdAt: 'DESC' },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          take: REPORT_SCAN_CAP + 1,
         });
         const viaRes = resIds.size
           ? await this.bookings.find({
@@ -2070,26 +2170,38 @@ export class FinanceService {
                 resourceId: id,
                 ...(createdAt ? { createdAt } : {}),
               })),
-              order: { createdAt: 'DESC' },
+              order: { createdAt: 'DESC', id: 'DESC' },
+              take: REPORT_SCAN_CAP + 1,
             })
           : [];
+        const directIds = new Set(direct.map((d) => d.id));
         bookingList = [
           ...direct,
-          ...viaRes.filter((b) => !direct.some((d) => d.id === b.id)),
+          ...viaRes.filter((b) => !directIds.has(b.id)),
         ];
+        if (bookingList.length > REPORT_SCAN_CAP) {
+          reportTruncated = true;
+          bookingList = bookingList.slice(0, REPORT_SCAN_CAP);
+        }
       } else if (scope.kind === 'customer' && scope.customerId) {
         bookingList = await this.bookings.find({
           where: {
             userId: scope.customerId,
             ...(createdAt ? { createdAt } : {}),
           },
-          order: { createdAt: 'DESC' },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          take: REPORT_SCAN_CAP + 1,
         });
       } else {
         bookingList = await this.bookings.find({
           where: createdAt ? { createdAt } : {},
-          order: { createdAt: 'DESC' },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          take: REPORT_SCAN_CAP + 1,
         });
+      }
+      if (bookingList.length > REPORT_SCAN_CAP) {
+        reportTruncated = true;
+        bookingList = bookingList.slice(0, REPORT_SCAN_CAP);
       }
       const resIds2 = [
         ...new Set(
@@ -2478,12 +2590,20 @@ export class FinanceService {
       } else if (paidAt) {
         spWhere.push({ paidAt });
       }
-      const spList = spWhere.length
+      let spList = spWhere.length
         ? await this.subPayments.find({
             where: spWhere as never,
-            order: { paidAt: 'DESC' },
+            order: { paidAt: 'DESC', id: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
           })
-        : await this.subPayments.find({ order: { paidAt: 'DESC' } });
+        : await this.subPayments.find({
+            order: { paidAt: 'DESC', id: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
+          });
+      if (spList.length > REPORT_SCAN_CAP) {
+        reportTruncated = true;
+        spList = spList.slice(0, REPORT_SCAN_CAP);
+      }
       for (const sp of spList) {
         // الإجمالي يحسب الاشتراكات فقط — عمولة مسددة للمالك سطر
         // مستقل بذاته ولا تدخل في بند «الاشتراكات».
@@ -3482,6 +3602,8 @@ export class FinanceService {
       to: range.to,
       scope: scope.kind === 'all' ? 'all' : scope.kind,
       person,
+      truncated: reportTruncated,
+      scanCap: REPORT_SCAN_CAP,
       lines,
       totals,
       byVendor,

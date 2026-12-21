@@ -130,6 +130,33 @@ const NO_INVALIDATE_PREFIXES = [
   '/reports',
 ];
 
+/** Capacity P2-6: which public-cache path prefixes a successful
+ *  mutation can stale. Known mutation families drop only their
+ *  affected lists (an order no longer evicts categories/banners/
+ *  news/jobs/settings); anything unmapped returns null = clear all
+ *  (the previous conservative behaviour). */
+export function cacheInvalidationPrefixes(path: string): string[] | null {
+  const seg = path.split('/')[1] ?? '';
+  const map: Record<string, string[]> = {
+    vendors: ['/vendors', '/products', '/resources', '/reviews'],
+    products: ['/products', '/vendors'],
+    resources: ['/resources', '/vendors'],
+    categories: ['/categories', '/vendors', '/products', '/resources'],
+    banners: ['/banners'],
+    news: ['/news'],
+    jobs: ['/jobs', '/vendors'],
+    drugs: ['/drugs', '/products'],
+    reviews: ['/reviews', '/vendors', '/products'],
+    'delivery-fees': ['/delivery-fees'],
+    ads: ['/ads'],
+    refunds: ['/refunds'],
+    orders: ['/products', '/vendors', '/resources'],
+    bookings: ['/resources', '/vendors', '/products'],
+    coupons: ['/vendors', '/products'],
+  };
+  return map[seg] ?? null;
+}
+
 const COMPRESSIBLE =
   /^(application\/json|application\/javascript|text\/|image\/svg\+xml|application\/xml)/i;
 
@@ -243,6 +270,20 @@ export class PublicResponseCache {
   clear(): void {
     this.entries.clear();
     this.totalBytes = 0;
+  }
+
+  /** Capacity P2-6: drop only entries whose path starts with one of
+   *  `prefixes` (keys are `path?query`); returns how many dropped. */
+  deleteByPrefixes(prefixes: string[]): number {
+    let dropped = 0;
+    for (const key of [...this.entries.keys()]) {
+      const path = key.split('?')[0];
+      if (prefixes.some((pre) => path === pre || path.startsWith(`${pre}/`))) {
+        this.delete(key);
+        dropped++;
+      }
+    }
+    return dropped;
   }
 
   get size(): number {
@@ -412,7 +453,9 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     ) {
       res.once('finish', () => {
         if (res.statusCode < 400) {
-          cache.clear();
+          const prefixes = cacheInvalidationPrefixes(path);
+          if (prefixes) cache.deleteByPrefixes(prefixes);
+          else cache.clear();
           onInvalidate?.();
         }
       });

@@ -72,7 +72,7 @@ for (const w of dbPool.warnings)
   const b = dbPool.budget;
   console.log(
     `[db-pool] budget: replicas(${b.replicas}${b.replicasAssumed ? ' assumed — set DB_REPLICAS if >1' : ''}) ` +
-      `x max(${dbPool.max}) + boot reserve(${b.bootReserve}) + scheduler-lock reserve(${b.schedulerLockReserve}) ` +
+      `x max(${dbPool.max}) + boot reserve(${b.bootReserve}), scheduler-lock bound(${b.schedulerLockReserve} inside pool unless dedicated lock URL) ` +
       `= ${b.total}` +
       (b.ceiling > 0
         ? ` / ceiling(${b.ceiling}, ${b.ceilingSource}), headroom ${b.headroom}`
@@ -144,22 +144,51 @@ export class HealthController {
    *  the DB (2s budget) and 503s when it cannot. Point platform
    *  readiness/health checks here only if a DB outage should
    *  restart the instance; liveness stays /health. */
+  // Capacity P2-7: readiness polls share ONE in-flight ping and a
+  // 5s verdict cache — a poll storm during a DB outage used to stack
+  // a hung SELECT 1 per poll on the 10-connection pool (Promise.race
+  // answered 503 but the query kept its connection).
+  private readyInFlight: Promise<boolean> | null = null;
+  private readyVerdict: { ok: boolean; at: number } | null = null;
+
   @Get('health/ready')
   async ready() {
     if (!this.ds)
       throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        this.ds.query('SELECT 1'),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('db ping timeout')), 2000);
-        }),
-      ]);
-    } catch {
-      throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
-    } finally {
-      if (timer) clearTimeout(timer);
+    const now = Date.now();
+    if (this.readyVerdict && now - this.readyVerdict.at < 5000) {
+      if (!this.readyVerdict.ok)
+        throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
+    } else {
+      if (!this.readyInFlight) {
+        const ds = this.ds;
+        this.readyInFlight = (async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              ds.query('SELECT 1'),
+              new Promise((_, reject) => {
+                timer = setTimeout(
+                  () => reject(new Error('db ping timeout')),
+                  2000,
+                );
+              }),
+            ]);
+            return true;
+          } catch {
+            return false;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        })().then((ok) => {
+          this.readyVerdict = { ok, at: Date.now() };
+          this.readyInFlight = null;
+          return ok;
+        });
+      }
+      const ok = await this.readyInFlight;
+      if (!ok)
+        throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     }
     return {
       status: 'ready',

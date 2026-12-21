@@ -15,17 +15,18 @@
 // additionally refuses to boot production-like with an invalid or
 // above-ceiling value, so a harness value cannot ride into prod.
 //
-// Default 5,000: one API process also serves REST + the DB pool;
-// each SSE stream costs a socket, a Subject and a 25s heartbeat
-// timer. 5k held streams is far above today's traffic and well
-// inside what one Node process holds, while still bounding FDs /
-// timers / memory if connects run away. Ceiling 50,000 matches
+// Default 1,000 (capacity P2-8, was 5,000 x 256KiB buffered =
+// ~1.25GiB worst case, above a free-plan process): one API process
+// also serves REST + the DB pool; each SSE stream costs a socket, a
+// Subject and a 25s heartbeat timer. 1k held streams x 64KiB
+// buffered bounds worst-case socket buffering at 62.5MiB, far above
+// today's traffic; raise via env when replicas/memory allow. Ceiling 50,000 matches
 // the design doc's per-node gateway target
 // (docs/realtime-gateway-scale-design.md §3 stage C) — beyond
 // that the answer is more replicas/gateway nodes, each with its
 // own per-process ceiling, not a bigger number here. This is a
 // per-process bound only: N replicas admit N x ceiling in total.
-export const REALTIME_SSE_MAX_CONNECTIONS_DEFAULT = 5_000;
+export const REALTIME_SSE_MAX_CONNECTIONS_DEFAULT = 1_000;
 export const REALTIME_SSE_MAX_CONNECTIONS_CEILING = 50_000;
 /** Per-user stream cap (tabs/devices); the 6th evicts the oldest.
  *  Unchanged by D-2 — named here so admission and eviction share
@@ -86,7 +87,7 @@ export function resolveRealtimeSseMaxConnections(
 // polling covers it) instead of buffering forever. Healthy
 // consumers never queue: delivery stays synchronous.
 export const REALTIME_SSE_QUEUE_MAX_EVENTS = 128;
-export const REALTIME_SSE_MAX_BUFFERED_BYTES_DEFAULT = 262_144; // 256 KiB
+export const REALTIME_SSE_MAX_BUFFERED_BYTES_DEFAULT = 65_536; // 64 KiB
 export const REALTIME_SSE_MAX_BUFFERED_BYTES_MIN = 16_384;
 export const REALTIME_SSE_MAX_BUFFERED_BYTES_MAX = 4_194_304; // 4 MiB
 /** Queued-but-undeliverable for this long = slow consumer, close. */
