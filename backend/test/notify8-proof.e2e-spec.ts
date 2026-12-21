@@ -65,25 +65,25 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
   };
   const waSvc = (sender: () => Promise<{ ok: boolean; status: number }>) =>
     new WhatsappService(
-      ds.getRepository(AppConfig) as never,
-      ds.getRepository(AuditLog) as never,
-      ds.getRepository(User) as never,
-      ds as never,
+      ds.getRepository(AppConfig),
+      ds.getRepository(AuditLog),
+      ds.getRepository(User),
+      ds,
       sender as never,
     );
   const catalogSvc = () =>
     new CatalogService(
       {} as never, // push — not on these paths
-      ds.getRepository(Category) as never,
-      ds.getRepository(Vendor) as never,
-      ds.getRepository(Product) as never,
-      ds.getRepository(User) as never,
+      ds.getRepository(Category),
+      ds.getRepository(Vendor),
+      ds.getRepository(Product),
+      ds.getRepository(User),
       {} as never, // notifications
-      ds.getRepository(AuditLog) as never,
+      ds.getRepository(AuditLog),
       {} as never, // subs
       {} as never, // plans
       {} as never, // resources
-      ds as never,
+      ds,
       // Subscription-paid gate is not under test here; the undo
       // guards that ARE under test run against real rows.
       { assertFirstSubscriptionPaid: () => Promise.resolve() } as never,
@@ -115,19 +115,19 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       status: 'active',
       role: 'customer',
     } as never);
-    ownerId = (owner as { id: string }).id;
+    ownerId = (owner as unknown as { id: string }).id;
     const cat = await ds.getRepository(Category).save({
       nameAr: 'قسم إثبات',
       slug: 'notify8-proof',
     } as never);
-    categoryId = (cat as { id: string }).id;
+    categoryId = (cat as unknown as { id: string }).id;
     const vendor = await ds.getRepository(Vendor).save({
       ownerId,
       nameAr: 'نشاط إثبات',
       categoryId,
       status: 'approved',
     } as never);
-    vendorId = (vendor as { id: string }).id;
+    vendorId = (vendor as unknown as { id: string }).id;
     await ds.getRepository(AppConfig).save({
       key: 'whatsapp',
       value: { enabled: false, senderNumber: '01000000000', verifyToken: 'x' },
@@ -141,7 +141,9 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
 
   it('OFF channel: 25 sends = zero durable DB writes', async () => {
     const svc = waSvc(() => Promise.resolve({ ok: true, status: 200 }));
-    const before = await ds.query('SELECT count(*)::int AS c FROM app_config');
+    const before = (await ds.query(
+      'SELECT count(*)::int AS c FROM app_config',
+    )) as Array<{ c: number }>;
     for (let i = 0; i < 25; i++) {
       const r = await svc.sendNotification(ownerId, 'عنوان', 'نص', {
         idempotencyKey: `off-${i}`,
@@ -149,8 +151,15 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       expect(r.skipped).toBe('disabled');
     }
     const m = await svc.durableMetricsToday();
-    expect(m).toMatchObject({ sent: 0, failed: 0, skipped: 0, available: true });
-    const after = await ds.query('SELECT count(*)::int AS c FROM app_config');
+    expect(m).toMatchObject({
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+      available: true,
+    });
+    const after = (await ds.query(
+      'SELECT count(*)::int AS c FROM app_config',
+    )) as Array<{ c: number }>;
     expect(after[0].c).toBe(before[0].c);
     expect(await configRows('wa-metrics:%')).toEqual([]);
     expect(await configRows('wa-claim:%')).toEqual([]);
@@ -193,9 +202,7 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
   it('confirmed 400 releases claim + counters; retry then succeeds', async () => {
     const before = await counterSum();
     let status = 400;
-    const svc = waSvc(() =>
-      Promise.resolve({ ok: status === 200, status }),
-    );
+    const svc = waSvc(() => Promise.resolve({ ok: status === 200, status }));
     const r1 = await svc.sendNotification(ownerId, 'عنوان', 'نص', {
       idempotencyKey: 'conf-1',
     });
@@ -237,7 +244,10 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     expect(calls).toBe(1);
   });
 
-  const mkProduct = async (nameAr: string, extra: Record<string, unknown> = {}) => {
+  const mkProduct = async (
+    nameAr: string,
+    extra: Record<string, unknown> = {},
+  ) => {
     const p = await ds.getRepository(Product).save({
       vendorId,
       categoryId,
@@ -248,9 +258,13 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       imageAiGenerated: false,
       ...extra,
     } as never);
-    return (p as { id: string }).id;
+    return (p as unknown as { id: string }).id;
   };
-  const snap = (id: string, nameAr: string, extra: Record<string, unknown> = {}) => ({
+  const snap = (
+    id: string,
+    nameAr: string,
+    extra: Record<string, unknown> = {},
+  ) => ({
     id,
     nameAr,
     price: 100,
@@ -282,11 +296,9 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       `product-import-latest:${vendorId}`,
     ]) {
       const repo = ds.getRepository(AppConfig);
-      const existing = await repo.findOne({ where: { key } } as never);
+      const existing = await repo.findOne({ where: { key } });
       await repo.save(
-        (existing
-          ? { ...existing, value: rec }
-          : { key, value: rec }) as never,
+        (existing ? { ...existing, value: rec } : { key, value: rec }) as never,
       );
     }
     return rec;
@@ -314,21 +326,25 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
         snap(ai, 'منتج صورة ذكاء', { imageAiGenerated: true }),
       ],
     );
-    const out = await catalogSvc().undoImportProducts(vendorId, ownerId, batchId);
+    const out = await catalogSvc().undoImportProducts(
+      vendorId,
+      ownerId,
+      batchId,
+    );
     expect(out.deleted).toEqual([clean]);
     expect(out.skipped.map((s) => s.id).sort()).toEqual(
       [edited, fav, ai].sort(),
     );
-    const remaining = await ds
-      .getRepository(Product)
-      .find({ where: [{ id: clean }, { id: edited }, { id: fav }, { id: ai }] } as never);
-    expect((remaining as Array<{ id: string }>).map((r) => r.id).sort()).toEqual(
-      [edited, fav, ai].sort(),
-    );
-    const audits = await ds.query(
+    const remaining = await ds.getRepository(Product).find({
+      where: [{ id: clean }, { id: edited }, { id: fav }, { id: ai }],
+    } as never);
+    expect(
+      (remaining as Array<{ id: string }>).map((r) => r.id).sort(),
+    ).toEqual([edited, fav, ai].sort());
+    const audits = (await ds.query(
       `SELECT action, details FROM ${ds.getMetadata(AuditLog).tableName}
         WHERE action='product.import_undone'`,
-    );
+    )) as Array<{ action: string; details: Record<string, unknown> }>;
     expect(audits).toHaveLength(1);
     expect(audits[0].details.batchId).toBe(batchId);
     expect(audits[0].details.deletedCount).toBe(1);
@@ -370,12 +386,16 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     // Rolled back: product alive, batch record not marked undone.
     const still = await ds
       .getRepository(Product)
-      .findOne({ where: { id: clean2 } } as never);
+      .findOne({ where: { id: clean2 } });
     expect(still).toBeTruthy();
     const batchRow = await configRows(`product-import-batch:${batchId}`);
     expect(batchRow[0].value.undoneAt).toBeUndefined();
     // With the block removed the same undo succeeds.
-    const out = await catalogSvc().undoImportProducts(vendorId, ownerId, batchId);
+    const out = await catalogSvc().undoImportProducts(
+      vendorId,
+      ownerId,
+      batchId,
+    );
     expect(out.deleted).toEqual([clean2]);
   });
 
@@ -396,7 +416,7 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       publishedUrl: url,
       dayKey: new Date().toISOString().slice(0, 10),
     } as never);
-    const variantId = (variant as { id: string }).id;
+    const variantId = (variant as unknown as { id: string }).id;
     const svc = catalogSvc() as unknown as {
       aiImageRevokePublishedIfGovernanceOff: (v?: string) => Promise<number>;
     };
@@ -408,7 +428,7 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     expect(await svc.aiImageRevokePublishedIfGovernanceOff(vendorId)).toBe(0);
     let prod = (await ds
       .getRepository(Product)
-      .findOne({ where: { id: prodId } } as never)) as unknown as {
+      .findOne({ where: { id: prodId } })) as unknown as {
       imageUrl: string | null;
       imageAiGenerated: boolean;
     };
@@ -421,21 +441,21 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     expect(await svc.aiImageRevokePublishedIfGovernanceOff(vendorId)).toBe(1);
     prod = (await ds
       .getRepository(Product)
-      .findOne({ where: { id: prodId } } as never)) as typeof prod;
+      .findOne({ where: { id: prodId } })) as typeof prod;
     expect(prod.imageUrl).toBeNull();
     expect(prod.imageAiGenerated).toBe(false);
     const v = (await ds
       .getRepository(AiProductImageVariant)
-      .findOne({ where: { id: variantId } } as never)) as unknown as {
+      .findOne({ where: { id: variantId } })) as unknown as {
       state: string;
       publishedUrl: string | null;
     };
     expect(v.state).toBe('expired');
     expect(v.publishedUrl).toBeNull();
-    const audits = await ds.query(
+    const audits = (await ds.query(
       `SELECT action, details FROM ${ds.getMetadata(AuditLog).tableName}
         WHERE action='ai_image.revoked_governance_off'`,
-    );
+    )) as Array<{ action: string; details: Record<string, unknown> }>;
     expect(audits).toHaveLength(1);
     expect(audits[0].details.vendorId).toBe(vendorId);
   });
