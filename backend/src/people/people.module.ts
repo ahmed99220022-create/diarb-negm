@@ -120,13 +120,14 @@ import {
   normalizeReceiptRef,
   isValidReceiptRef,
   RECEIPT_REF_INVALID_AR,
-  fetchReceiptPhotoBytes,
   sha256Hex,
 } from '../receipt-antifraud';
 import {
-  isOwnSensitivePhotoUrl,
-  SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
-} from '../product-contract';
+  parseOwnReceiptPhotoRef,
+  fetchAppReceiptPhotoBytes,
+  RECEIPT_PHOTO_NOT_APP_ISSUED_AR,
+} from '../uploads/uploads.module';
+import {} from '../product-contract';
 import {
   runReceiptSerialized,
   RECEIPT_CONFLICT_AR,
@@ -12470,14 +12471,12 @@ export class PeopleService {
     hasValidNumber = false,
   ): Promise<{ hash: string | null; unfetchable: boolean }> {
     if (!photoUrl) return { hash: null, unfetchable: false };
-    if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
-      throw new BadRequestException(
-        'رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل',
-      );
+    if (!parseOwnReceiptPhotoRef(photoUrl, submittedBy)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     let bytes: Buffer | null = null;
     try {
-      bytes = await fetchReceiptPhotoBytes(photoUrl);
+      bytes = await fetchAppReceiptPhotoBytes(photoUrl, submittedBy);
     } catch (e) {
       const host = (() => {
         try {
@@ -12825,8 +12824,8 @@ export class PeopleService {
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
-    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (receiptPhotoUrl && !parseOwnReceiptPhotoRef(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     if (
       method !== 'cash' &&
@@ -13010,8 +13009,8 @@ export class PeopleService {
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
-    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (receiptPhotoUrl && !parseOwnReceiptPhotoRef(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     if (
       method !== 'cash' &&

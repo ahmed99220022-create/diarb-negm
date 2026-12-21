@@ -36,6 +36,12 @@ import { JobsService } from './jobs/jobs.module';
 import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
+import {
+  JSON_BODY_LIMIT,
+  CV_JSON_BODY_LIMIT,
+  isLargeJsonRoute,
+  jsonBodyErrorHandler,
+} from './json-body';
 import { httpPerfMiddleware, PublicResponseCache } from './http-cache';
 import {
   RECEIPT_ESCALATION_SWEEP_MINUTES,
@@ -587,20 +593,31 @@ async function bootstrap() {
   // D-13: vendor-uploaded product photos persist as resized data URLs
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
+  const jsonVerify = (
+    req: IncomingMessage & { rawBody?: Buffer },
+    _res: unknown,
+    buf: Buffer,
+  ) => {
+    req.rawBody = buf;
+  };
+  // P2-6: the CV-apply route legitimately carries a 2 MB file as
+  // ~2.8 MB of base64 — route-scoped larger parser first (the
+  // global one then skips the already-parsed body).
+  const largeJson = json({ limit: CV_JSON_BODY_LIMIT, verify: jsonVerify });
   app.use(
-    json({
-      limit: '2mb',
-      // Audit-api-edge (LOW): retain the raw body so the WhatsApp
-      // webhook can verify Meta's X-Hub-Signature-256 HMAC.
-      verify: (
-        req: IncomingMessage & { rawBody?: Buffer },
-        _res: unknown,
-        buf: Buffer,
-      ) => {
-        req.rawBody = buf;
-      },
-    }),
+    (
+      req: IncomingMessage & { method?: string; url?: string },
+      res: unknown,
+      next: (err?: unknown) => void,
+    ) => {
+      if (isLargeJsonRoute(req.method, req.url))
+        return largeJson(req as never, res as never, next);
+      return next();
+    },
   );
+  app.use(json({ limit: JSON_BODY_LIMIT, verify: jsonVerify }));
+  // Body-parser 413/400 as Arabic JSON, never framework HTML.
+  app.use(jsonBodyErrorHandler);
   // AUDIT-PERF: لا تركّب middleware ضغط تاني هنا. كان فيه httpCompression
   // (Team16) بعد httpPerf: بيضغط gzipSync وبيحط private,no-cache +
   // Content-Encoding قبل ما httpPerf يشوف الرد، فـhttpPerf يعمل bypass

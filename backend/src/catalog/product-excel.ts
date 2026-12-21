@@ -404,99 +404,111 @@ function attr(tag: string, name: string): string | null {
   return m ? xmlDecode(m[1]) : null;
 }
 
-/* CATALOG-EXTRA P1-1: linear XML tag scanner. The old lazy regexes
- * (<row...>([\s\S]*?)</row> etc.) are quadratic on repeated UNCLOSED
- * tags: no match ever completes, so no counter is reached and every
- * attempt rescans to end-of-text, freezing the single Node thread
- * (8k unclosed tags ≈ 500ms; an 8MB sheet holds millions). This
- * scanner walks indexOf once, caps block count BEFORE collecting,
- * and rejects an unclosed block immediately — O(n) always. */
+/* P1-1 (uploads-extra 2026-12-21): linear XML element scanner.
+ * The old /<row...>([\s\S]*?)<\/row>/g-style regexes are
+ * quadratic on a sheet of millions of unclosed <row> tags (each
+ * failed match rescans to end-of-text) — one 2 MB import could
+ * freeze the single Node thread. This scanner walks with indexOf
+ * only: every character is visited a bounded number of times,
+ * unclosed/nested elements and over-cap element counts reject
+ * immediately, and tag headers are length-capped so attr()
+ * regexes only ever run on tiny strings. */
+export interface XmlElement {
+  attrs: string;
+  body: string;
+}
+const XML_TAG_HEADER_MAX = 4096;
 const XLSX_TOO_BIG_AR =
   'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.';
-const XLSX_BAD_AR =
-  'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه وحاول تاني.';
-interface XmlBlock {
-  attrs: string;
-  body: string | null; // null = self-closing
+function xmlBad(): ProductImportFileError {
+  return new ProductImportFileError(
+    'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه وحاول تاني.',
+  );
 }
-function scanXmlBlocks(
+export function scanXmlElements(
   xml: string,
-  tag: string,
-  maxBlocks: number,
-): XmlBlock[] {
-  const open = `<${tag}`;
-  const close = `</${tag}>`;
-  const out: XmlBlock[] = [];
+  name: string,
+  maxCount: number,
+): XmlElement[] {
+  const out: XmlElement[] = [];
+  const open = `<${name}`;
+  const close = `</${name}>`;
   let pos = 0;
   for (;;) {
-    const at = xml.indexOf(open, pos);
-    if (at < 0) return out;
-    const after = xml[at + open.length];
+    const start = xml.indexOf(open, pos);
+    if (start < 0) return out;
+    const after = xml[start + open.length];
     if (after !== '>' && after !== '/' && !/\s/.test(after ?? '')) {
-      pos = at + open.length;
+      pos = start + open.length; // e.g. <rowBreaks> is not <row>
       continue;
     }
-    // End of the opening tag, respecting quoted attribute values.
-    let i = at + open.length;
+    if (out.length >= maxCount)
+      throw new ProductImportFileError(XLSX_TOO_BIG_AR);
+    let gt = -1;
     let quote = '';
-    while (i < xml.length) {
+    for (let i = start + open.length; i < xml.length; i++) {
+      if (i - start > XML_TAG_HEADER_MAX) throw xmlBad();
       const ch = xml[i];
       if (quote) {
         if (ch === quote) quote = '';
       } else if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === '>') break;
-      i++;
+      else if (ch === '>') {
+        gt = i;
+        break;
+      }
     }
-    if (i >= xml.length) throw new ProductImportFileError(XLSX_BAD_AR);
-    const attrs = xml.slice(at + open.length, i);
-    if (out.length >= maxBlocks)
-      throw new ProductImportFileError(XLSX_TOO_BIG_AR);
-    if (attrs.trimEnd().endsWith('/')) {
-      out.push({ attrs, body: null });
-      pos = i + 1;
+    if (gt < 0) throw xmlBad();
+    const header = xml.slice(start + open.length, gt);
+    if (header.endsWith('/')) {
+      out.push({ attrs: header.slice(0, -1), body: '' });
+      pos = gt + 1;
       continue;
     }
-    const end = xml.indexOf(close, i + 1);
-    if (end < 0) throw new ProductImportFileError(XLSX_BAD_AR);
-    out.push({ attrs, body: xml.slice(i + 1, end) });
-    pos = end + close.length;
+    const closeAt = xml.indexOf(close, gt + 1);
+    if (closeAt < 0) throw xmlBad(); // unclosed: reject, never rescan
+    const body = xml.slice(gt + 1, closeAt);
+    // Nested same-name element = malformed for every element this
+    // importer reads (row/c/si/t/v never legitimately nest).
+    if (body.includes(open)) {
+      const nested = body.indexOf(open);
+      const nAfter = body[nested + open.length];
+      if (nAfter === '>' || nAfter === '/' || /\s/.test(nAfter ?? ''))
+        throw xmlBad();
+    }
+    out.push({ attrs: header, body });
+    pos = closeAt + close.length;
   }
 }
 /** Opening tags only (workbook sheets / relationships). */
-function scanXmlOpenTags(xml: string, tag: string, max: number): string[] {
-  const open = `<${tag}`;
+function scanXmlOpenTags(
+  xml: string,
+  name: string,
+  maxCount: number,
+): string[] {
   const out: string[] = [];
+  const open = `<${name}`;
   let pos = 0;
   for (;;) {
-    const at = xml.indexOf(open, pos);
-    if (at < 0) return out;
-    const after = xml[at + open.length];
+    const start = xml.indexOf(open, pos);
+    if (start < 0) return out;
+    const after = xml[start + open.length];
     if (after !== '>' && after !== '/' && !/\s/.test(after ?? '')) {
-      pos = at + open.length;
+      pos = start + open.length;
       continue;
     }
-    let i = at + open.length;
-    let quote = '';
-    while (i < xml.length) {
-      const ch = xml[i];
-      if (quote) {
-        if (ch === quote) quote = '';
-      } else if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === '>') break;
-      i++;
-    }
-    if (i >= xml.length) throw new ProductImportFileError(XLSX_BAD_AR);
-    if (out.length >= max) throw new ProductImportFileError(XLSX_TOO_BIG_AR);
-    out.push(xml.slice(at, i + 1));
-    pos = i + 1;
+    if (out.length >= maxCount)
+      throw new ProductImportFileError(XLSX_TOO_BIG_AR);
+    const gt = xml.indexOf('>', start);
+    if (gt < 0 || gt - start > XML_TAG_HEADER_MAX) throw xmlBad();
+    out.push(xml.slice(start, gt + 1));
+    pos = gt + 1;
   }
 }
 
 /** كل نصوص <t> داخل مقطع XML (shared string أو inlineStr). */
 function tTexts(xml: string): string {
   let out = '';
-  for (const b of scanXmlBlocks(xml, 't', 10_000))
-    out += xmlDecode(b.body ?? '');
+  for (const el of scanXmlElements(xml, 't', 10_000)) out += xmlDecode(el.body);
   return out;
 }
 
@@ -517,16 +529,16 @@ export function parseXlsx(buf: Buffer): string[][] {
     );
   const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '';
   const relMap = new Map<string, string>();
-  for (const tagText of scanXmlOpenTags(rels, 'Relationship', 1000)) {
-    const id = attr(tagText, 'Id');
-    const target = attr(tagText, 'Target');
+  for (const tag of scanXmlOpenTags(rels, 'Relationship', 1000)) {
+    const id = attr(tag, 'Id');
+    const target = attr(tag, 'Target');
     if (id && target)
       relMap.set(id, target.replace(/^\/?xl\//, '').replace(/^\//, ''));
   }
   const sheets: Array<{ name: string; path: string }> = [];
-  for (const tagText of scanXmlOpenTags(workbook, 'sheet', 1000)) {
-    const name = attr(tagText, 'name') ?? '';
-    const rid = attr(tagText, 'r:id');
+  for (const tag of scanXmlOpenTags(workbook, 'sheet', 1000)) {
+    const name = attr(tag, 'name') ?? '';
+    const rid = attr(tag, 'r:id');
     const target = rid ? relMap.get(rid) : undefined;
     sheets.push({
       name,
@@ -551,11 +563,11 @@ export function parseXlsx(buf: Buffer): string[][] {
   const shared: string[] = [];
   const sharedXml = files.get('xl/sharedStrings.xml')?.toString('utf8');
   if (sharedXml) {
-    // H2 + P1-1: cap enforced by the linear scanner before the
-    // 20,001st block is collected (500 rows × 12 cols of real data
-    // needs nowhere near this).
-    for (const b of scanXmlBlocks(sharedXml, 'si', 20_000))
-      shared.push(tTexts(b.body ?? ''));
+    // H2 bound retained shared strings (500 rows × 12 cols of real
+    // data needs nowhere near 20k); the scanner enforces it while
+    // walking, in linear time.
+    for (const el of scanXmlElements(sharedXml, 'si', 20_000))
+      shared.push(tTexts(el.body));
   }
 
   // H2: row/column indexes are attacker-controlled — cap them
@@ -566,8 +578,8 @@ export function parseXlsx(buf: Buffer): string[][] {
   const grid: string[][] = [];
   const seenRows = new Set<number>();
   let cellCount = 0;
-  for (const rowBlock of scanXmlBlocks(sheetXml, 'row', MAX_GRID_ROW + 1)) {
-    const rowAttrs = rowBlock.attrs;
+  for (const rowEl of scanXmlElements(sheetXml, 'row', MAX_GRID_ROW + 2)) {
+    const rowAttrs = rowEl.attrs;
     const rAttr = attr(rowAttrs, 'r');
     const rowIdx = rAttr ? parseInt(rAttr, 10) - 1 : grid.length;
     if (!Number.isInteger(rowIdx) || rowIdx < 0 || rowIdx > MAX_GRID_ROW) {
@@ -585,13 +597,13 @@ export function parseXlsx(buf: Buffer): string[][] {
     const cells: string[] = [];
     const seenCols = new Set<number>();
     let nextCol = 0;
-    const body = rowBlock.body ?? '';
-    for (const c of scanXmlBlocks(body, 'c', 10_000)) {
+    const body = rowEl.body;
+    for (const cEl of scanXmlElements(body, 'c', MAX_GRID_COL + 2)) {
       if (++cellCount > 100_000)
         throw new ProductImportFileError(
           'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
         );
-      const cAttrs = c.attrs;
+      const cAttrs = cEl.attrs;
       const ref = attr(cAttrs, 'r');
       const col = ref ? colIndex(ref) : nextCol;
       if (!Number.isInteger(col) || col < 0 || col > MAX_GRID_COL) {
@@ -606,13 +618,11 @@ export function parseXlsx(buf: Buffer): string[][] {
       seenCols.add(col);
       nextCol = col + 1;
       const type = attr(cAttrs, 't');
-      const inner = c.body ?? '';
+      const inner = cEl.body;
       let value = '';
       if (type === 'inlineStr') value = tTexts(inner);
       else {
-        const vAt = inner.indexOf('<v>');
-        const vEnd = vAt < 0 ? -1 : inner.indexOf('</v>', vAt + 3);
-        const v = vAt < 0 || vEnd < 0 ? undefined : inner.slice(vAt + 3, vEnd);
+        const v = scanXmlElements(inner, 'v', 2)[0]?.body;
         if (v !== undefined) {
           if (type === 'e') {
             // Gap 2026-12-17: an Excel error cell (#DIV/0!) used

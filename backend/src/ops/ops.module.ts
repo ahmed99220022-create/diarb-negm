@@ -2890,6 +2890,20 @@ export class OpsService {
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }
+    // P1-1: same per-user import cap as product import — parsing
+    // is the expensive part and this path had no rate cap at all.
+    this.limiter ??= sharedLimiter();
+    if (
+      !(await this.limiter.reserve(
+        `permissions-import:${user.id}`,
+        20,
+        60 * 60 * 1000,
+      ))
+    ) {
+      throw new BadRequestException(
+        'استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني',
+      );
+    }
     const rows = members ?? (await this.team.find({ where: { vendorId } }));
     const users = rows.length
       ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) })
@@ -9125,6 +9139,7 @@ export class VendorTeamController {
         files: 1,
         fields: 2,
         parts: 3,
+        fieldSize: 1024,
       },
     }),
   )
@@ -9144,6 +9159,7 @@ export class VendorTeamController {
         files: 1,
         fields: 2,
         parts: 3,
+        fieldSize: 1024,
       },
     }),
   )

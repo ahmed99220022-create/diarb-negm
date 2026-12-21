@@ -862,7 +862,8 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
         Buffer.from(token.split('.')[1], 'base64url').toString(),
       ) as ApiRow
     ).sub;
-    return `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/receipt/${sub}/r60-${tag}.jpg`; // finance #3: photo must be fetchable
+    void tag;
+    return `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/photos-private/receipt/${sub}/${crypto.randomUUID()}.jpg`; // P2-1: app-issued private ref shape
   };
   // audit-security: sensitive receipt photos are never echoed as public
   // URLs — responses carry a short-lived signed /uploads/private URL
@@ -871,7 +872,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const file = photo.split('/').pop();
     expect(typeof actual).toBe('string');
     expect(actual as string).toContain(`/uploads/private/receipt/`);
-    expect(actual as string).toContain(`/${file}?b=photos&`);
+    expect(actual as string).toContain(`/${file}?b=photos-private&`);
     expect(actual as string).toContain('&sig=');
     expect(actual as string).not.toContain('/object/public/');
   };
@@ -4189,10 +4190,11 @@ beforeAll(async () => {
     const url = reqMsg.url ?? '';
     if (
       reqMsg.method === 'DELETE' &&
-      url.startsWith('/storage/v1/object/photos/')
+      (url.startsWith('/storage/v1/object/photos/') ||
+        url.startsWith('/storage/v1/object/photos-private/'))
     ) {
       const p = decodeURIComponent(
-        String(url.slice('/storage/v1/object/photos/'.length)),
+        String(url.replace(/^\/storage\/v1\/object\/photos(-private)?\//, '')),
       );
       if (fakeStorageFail) {
         resMsg.writeHead(500, { 'Content-Type': 'application/json' });
@@ -4204,22 +4206,37 @@ beforeAll(async () => {
       }
       return;
     }
-    if (reqMsg.method === 'POST' && url === '/storage/v1/object/list/photos') {
+    if (
+      reqMsg.method === 'POST' &&
+      url.startsWith('/storage/v1/object/list/')
+    ) {
       resMsg.writeHead(200, { 'Content-Type': 'application/json' });
       resMsg.end(JSON.stringify([]));
       return;
     }
     if (
       reqMsg.method === 'GET' &&
-      url.startsWith('/storage/v1/object/public/photos/receipt/')
+      (url.startsWith('/storage/v1/object/public/photos/receipt/') ||
+        url.startsWith('/storage/v1/object/photos-private/receipt/') ||
+        url.startsWith('/storage/v1/object/photos/') ||
+        url.startsWith('/storage/v1/object/photos-private/'))
     ) {
       resMsg.writeHead(200, { 'Content-Type': 'image/jpeg' });
       resMsg.end(Buffer.from(url)); // unique bytes per photo (hash dedup)
       return;
     }
-    if (reqMsg.method === 'GET' && url === '/storage/v1/bucket/photos') {
+    if (reqMsg.method === 'GET' && url.startsWith('/storage/v1/bucket/')) {
+      const bucket = url.split('/').pop();
       resMsg.writeHead(200, { 'Content-Type': 'application/json' });
-      resMsg.end(JSON.stringify({ id: 'photos', name: 'photos' }));
+      resMsg.end(
+        JSON.stringify({
+          id: bucket,
+          name: bucket,
+          public: bucket === 'photos',
+          file_size_limit: 5242880,
+          allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+        }),
+      );
       return;
     }
     resMsg.writeHead(404, { 'Content-Type': 'application/json' });

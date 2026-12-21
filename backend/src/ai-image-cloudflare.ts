@@ -15,6 +15,63 @@ import {
   AiImagePromptInput,
   disabledAiImageProvider,
 } from './ai-product-image';
+import { sniffImageType, sanitizeImageBytes } from './image-sanitize';
+
+/** P2-4: provider response caps. A compromised/misconfigured
+ *  provider must not flood memory or the DB: image bytes capped
+ *  like an upload (5 MB), JSON (base64) capped proportionally,
+ *  and magic bytes + dimensions + metadata stripping are checked
+ *  on receipt, not deferred to approval. */
+export const AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const AI_IMAGE_MAX_JSON_BYTES = 8 * 1024 * 1024;
+
+type CappedResponse = {
+  headers: { get(name: string): string | null };
+  body?: {
+    getReader?: () => {
+      read: () => Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel: () => Promise<void>;
+      releaseLock?: () => void;
+    };
+  } | null;
+  arrayBuffer(): Promise<ArrayBuffer>;
+};
+async function readCapped(
+  res: CappedResponse,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  const len = Number(res.headers.get('content-length') ?? '');
+  if (Number.isFinite(len) && len > maxBytes) return null;
+  const reader = res.body?.getReader?.();
+  if (reader) {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value?.length ?? 0;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        if (value) chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    return Buffer.concat(chunks);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  return buf.length > maxBytes ? null : buf;
+}
+function validatedImageDataUrl(bytes: Buffer): string {
+  const mime = sniffImageType(bytes);
+  const clean = mime ? sanitizeImageBytes(bytes) : null;
+  if (!mime || !clean || !clean.length)
+    throw new Error('cloudflare-ai-bad-image');
+  return `data:${mime};base64,${clean.toString('base64')}`;
+}
 
 export const AI_IMAGE_LABEL_AR =
   'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر';
@@ -54,6 +111,7 @@ export type AiFetch = (
   headers: { get(name: string): string | null };
   json(): Promise<unknown>;
   arrayBuffer(): Promise<ArrayBuffer>;
+  body?: CappedResponse['body'];
 }>;
 
 export class AiImageQuotaError extends Error {}
@@ -154,23 +212,44 @@ export function createCloudflareAiImageProvider(
         .trim()
         .toLowerCase();
       if (type.startsWith('image/')) {
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (!bytes.length) throw new Error('cloudflare-ai-empty');
-        return { imageUrl: checkedProviderImage(bytes, type) };
+        const bytes = await readCapped(res, AI_IMAGE_MAX_BYTES);
+        if (!bytes || !bytes.length) throw new Error('cloudflare-ai-empty');
+        // Catalog-extra: claimed type must match the sniffed
+        // bytes; uploads-extra: sanitize before it is stored.
+        if (sniffAiImageType(bytes) !== type)
+          throw new Error('cloudflare-ai-bad-image');
+        return { imageUrl: validatedImageDataUrl(bytes) };
       }
-      const body = (await res.json()) as { result?: { image?: string } };
+      const raw = await readCapped(res, AI_IMAGE_MAX_JSON_BYTES);
+      if (!raw) throw new Error('cloudflare-ai-too-large');
+      let body: { result?: { image?: string } };
+      try {
+        body = JSON.parse(raw.toString('utf8')) as typeof body;
+      } catch {
+        // Test fakes may only implement json(); real fetch always
+        // carries a stream/arrayBuffer body read above.
+        body = (await res.json()) as typeof body;
+      }
       const image = body?.result?.image;
       if (!image || typeof image !== 'string')
         throw new Error('cloudflare-ai-empty');
-      // Bare base64 from the JSON API is JPEG by contract — sniff it
-      // instead of trusting the label; a data: URL must pass the same
-      // raster/size/sniff gate (SVG and giants die here).
-      if (image.startsWith('data:'))
-        return { imageUrl: assertAiImageDataUrl(image) };
-      const bare = Buffer.from(image, 'base64');
-      const sniffed = sniffAiImageType(bare);
-      if (!sniffed) throw new Error('cloudflare-ai-bad-image');
-      return { imageUrl: checkedProviderImage(bare, sniffed) };
+      const b64 = image.startsWith('data:')
+        ? (image.split(',', 2)[1] ?? '')
+        : image;
+      if (b64.length > Math.ceil((AI_IMAGE_MAX_BYTES * 4) / 3) + 4)
+        throw new Error('cloudflare-ai-too-large');
+      const bytes = Buffer.from(b64, 'base64');
+      if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
+        throw new Error('cloudflare-ai-empty');
+      // A data: URL's claimed type must match its bytes
+      // (catalog-extra); bare base64 is sniffed. Either way the
+      // stored image is the sanitized re-encode (uploads-extra).
+      if (image.startsWith('data:')) {
+        const claimed = /^data:(image\/[a-z]+);base64,/i.exec(image)?.[1];
+        if (!claimed || sniffAiImageType(bytes) !== claimed.toLowerCase())
+          throw new Error('cloudflare-ai-bad-image');
+      }
+      return { imageUrl: validatedImageDataUrl(bytes) };
     },
   };
 }

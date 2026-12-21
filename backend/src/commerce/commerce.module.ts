@@ -127,7 +127,6 @@ import {
   checkReceiptSenderName,
   namesMatch,
   sha256Hex,
-  fetchReceiptPhotoBytes,
   escalationDeadline,
   isReceiptEscalated,
   RECEIPT_ESCALATION_HOURS,
@@ -135,10 +134,6 @@ import {
   FAKE_RECEIPT_LOCK_STRIKES,
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
 } from '../receipt-antifraud';
-import {
-  isOwnSensitivePhotoUrl,
-  SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
-} from '../product-contract';
 import {
   computeBookingRefund,
   computeOrderRefund,
@@ -286,6 +281,9 @@ import {
   UploadsService,
   extractStoragePath,
   isSafeImageDataUrl,
+  parseOwnReceiptPhotoRef,
+  fetchAppReceiptPhotoBytes,
+  RECEIPT_PHOTO_NOT_APP_ISSUED_AR,
 } from '../uploads/uploads.module';
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
@@ -6286,8 +6284,8 @@ export class CommerceService {
       typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim()
         ? dto.receiptPhotoUrl.trim()
         : null;
-    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (receiptPhotoUrl && !parseOwnReceiptPhotoRef(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
@@ -9755,20 +9753,17 @@ export class CommerceService {
       b.receiptPhotoUrl !== null &&
       b.receiptPhotoUrl !== ''
     ) {
-      if (
-        typeof b.receiptPhotoUrl !== 'string' ||
-        !/^https?:\/\//.test(b.receiptPhotoUrl.trim()) ||
-        b.receiptPhotoUrl.trim().length > 2048
-      ) {
-        throw new BadRequestException(
-          'رابط صورة الإيصال يجب أن يكون رابطًا صحيحًا (بحد أقصى 2048 حرفًا)',
-        );
+      // P2-1: only an app-issued private receipt ref belonging to
+      // the submitter — external URLs are swappable/tracking
+      // evidence and are refused outright.
+      const parsedRef =
+        typeof b.receiptPhotoUrl === 'string'
+          ? parseOwnReceiptPhotoRef(b.receiptPhotoUrl, userId)
+          : null;
+      if (!parsedRef) {
+        throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
       }
-      receiptPhotoUrl = b.receiptPhotoUrl.trim();
-      // H1: a planted victim receipt URL must not sign on read-back.
-      if (userId && !isOwnSensitivePhotoUrl(receiptPhotoUrl, userId)) {
-        throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
-      }
+      receiptPhotoUrl = parsedRef;
     }
     if (!receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException(
@@ -9951,7 +9946,7 @@ export class CommerceService {
     hasValidNumber = false,
   ): Promise<{ hash: string | null; unfetchable: boolean }> {
     if (!photoUrl) return { hash: null, unfetchable: false };
-    const bytes = await fetchReceiptPhotoBytes(photoUrl);
+    const bytes = await fetchAppReceiptPhotoBytes(photoUrl, customerId);
     if (!bytes) {
       let host = 'unparseable-url';
       try {
@@ -16410,8 +16405,8 @@ export class CommerceService {
         'صورة إثبات الدفع النقدي إجبارية — ارفق صورة التسليم النقدي.',
       );
     }
-    if (!isOwnSensitivePhotoUrl(dto.proofImageUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (!parseOwnReceiptPhotoRef(dto.proofImageUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     if (Number(r.amount) <= 0) {
       throw new BadRequestException('طلب الاسترداد ده مفيهوش مبلغ يتدفع كاش.');
@@ -16941,8 +16936,8 @@ export class CommerceService {
     }
     const receiptNumber = (dto.receiptNumber ?? '').trim() || null;
     const proofImageUrl = (dto.proofImageUrl ?? '').trim() || null;
-    if (proofImageUrl && !isOwnSensitivePhotoUrl(proofImageUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (proofImageUrl && !parseOwnReceiptPhotoRef(proofImageUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     if (!receiptNumber && !proofImageUrl) {
       throw new BadRequestException(
@@ -17105,29 +17100,19 @@ export class CommerceService {
     return this.presentRefund(r);
   }
 
-  /** Refund loop — SHA-256 لصورة إثبات التحويل: data URL تُفكّ
-   *  مباشرة؛ http(s) تُجلب عبر fetchReceiptPhotoBytes (نفس قاعدة
-   *  صور الإيصالات). الجلب يفشل مفتوحًا: null = تخطَّى فحص التكرار
-   *  (يُسجَّل في التدقيق — نفس نمط receipt.photo_unfetchable). */
+  /** Refund loop — SHA-256 لصورة إثبات التحويل: مرجع إيصال
+   *  صادر من التطبيق فقط (P2-1) ويُجلب بمفتاح الخدمة. الجلب
+   *  يفشل مفتوحًا: null = تخطَّى فحص التكرار (يُسجَّل في
+   *  التدقيق — نفس نمط receipt.photo_unfetchable). */
   private async payoutProofPhotoHash(
     photoUrl: string,
     actorId: string,
     r: RefundRequest,
   ): Promise<string | null> {
-    let bytes: Buffer | null = null;
-    const dataMatch =
-      /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/.exec(
-        photoUrl.trim(),
-      );
-    if (dataMatch) {
-      try {
-        bytes = Buffer.from(dataMatch[1], 'base64');
-      } catch {
-        bytes = null;
-      }
-    } else {
-      bytes = await fetchReceiptPhotoBytes(photoUrl);
-    }
+    // P2-1: proof photos are app-issued receipt refs; hash the
+    // exact stored bytes via the service key, never an external
+    // or inline copy.
+    const bytes = await fetchAppReceiptPhotoBytes(photoUrl, actorId);
     if (!bytes) {
       let host = 'unparseable-url';
       try {
@@ -30281,8 +30266,8 @@ export class CommerceService {
     status: string,
     proofImageUrl?: string,
   ) {
-    if (proofImageUrl && !isOwnSensitivePhotoUrl(proofImageUrl, user.id)) {
-      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    if (proofImageUrl && !parseOwnReceiptPhotoRef(proofImageUrl, user.id)) {
+      throw new BadRequestException(RECEIPT_PHOTO_NOT_APP_ISSUED_AR);
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(deliveryId))

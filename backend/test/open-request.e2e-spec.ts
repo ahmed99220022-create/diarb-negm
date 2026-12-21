@@ -74,6 +74,22 @@ function asArray(value: unknown): unknown[] {
 }
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
@@ -358,7 +374,7 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
       courierA.token,
       {
         amount: 120,
-        receiptPhotoUrl: 'https://example.com/receipt.jpg',
+        receiptPhotoUrl: receiptRef(courierA.token),
       },
     );
     expect([200, 201]).toContain(ps);

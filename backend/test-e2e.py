@@ -567,6 +567,9 @@ _vendor_sub = json.loads(_b64.urlsafe_b64decode(vendor.split(".")[1] + "=="))["s
 # as external (document-bad-file-url).
 _storage = os.environ.get("E2E_STORAGE_BASE") or f"http://127.0.0.1:{os.environ.get('FAKE_STORAGE_PORT', '3865')}"
 _doc_url = f"{_storage}/storage/v1/object/photos-private/document/{_vendor_sub}/{_uuid.uuid4()}.jpg"
+def _receipt_ref(token, fname="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg"):
+    _sub = json.loads(_b64.urlsafe_b64decode(token.split(".")[1] + "=="))["sub"]
+    return f"{_storage}/storage/v1/object/photos-private/receipt/{_sub}/{fname}"
 s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": "trade_license", "fileUrl": _doc_url})
 check("vendor submits verification doc", s in (200, 201) and doc.get("status") == "pending", doc)
 if doc.get("id"):
@@ -4352,7 +4355,7 @@ s, _r14b_cx3 = call("POST", f"/orders/{_r14b_o3id}/cancel", customer, {"reason":
 _r14b_req3 = (_r14b_cx3.get("refund") or {}).get("refundRequestId")
 s, _r14b_ap3 = call("POST", f"/refunds/{_r14b_req3}/approve", admin)
 check("R14-B2 cash-path refund approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap3)
-s, _r14b_cp = call("POST", f"/refunds/{_r14b_req3}/cash-proof", vendor, {"proofImageUrl": "https://example.invalid/cash-proof.jpg", "proofNote": "سلّمت العميل 120 جنيه نقدًا"})
+s, _r14b_cp = call("POST", f"/refunds/{_r14b_req3}/cash-proof", vendor, {"proofImageUrl": _receipt_ref(vendor), "proofNote": "سلّمت العميل 120 جنيه نقدًا"})
 check("R14-B2 business submits cash proof -> cash_pending_admin",
       s in (200, 201) and _r14b_cp.get("status") == "cash_pending_admin", _r14b_cp)
 s, _r14b_ac = call("POST", f"/refunds/{_r14b_req3}/approve-cash", admin)
@@ -4366,7 +4369,7 @@ _r14b_o4id = _r14b_o4.get("id") if s in (200, 201) else None
 pay_order(_r14b_o4, vendor, customer)
 s, _r14b_cx4 = call("POST", f"/orders/{_r14b_o4id}/cancel", customer, {"reason": "pending cash test"})
 _r14b_req4 = (_r14b_cx4.get("refund") or {}).get("refundRequestId")
-s, _r14b_cp4 = call("POST", f"/refunds/{_r14b_req4}/cash-proof", vendor, {"proofImageUrl": "https://example.invalid/x.jpg"})
+s, _r14b_cp4 = call("POST", f"/refunds/{_r14b_req4}/cash-proof", vendor, {"proofImageUrl": _receipt_ref(vendor, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg")})
 check("R14-B2 cash proof on a pending (unapproved) request -> 400", s == 400, s)
 s, _r14b_ap4 = call("POST", f"/refunds/{_r14b_req4}/approve", admin)
 check("R14-B2 pending request approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap4)
@@ -8416,7 +8419,7 @@ _r19c_o = _r19_paid_order(_r19c_vid, _r19c_prod, _r19c_cust, _r19c_tok)
 _r19c_req = _r19_cancel_refund(_r19c_o["id"], _r19c_cust)
 s, _r19c_ap = call("POST", f"/refunds/{_r19c_req}/approve", admin)
 assert s in (200, 201) and _r19c_ap.get("status") == "approved", f"r19c approve -> {s} {_r19c_ap}"
-s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": "https://example.invalid/cash-proof-r19.jpg", "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
+s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": _receipt_ref(_r19c_tok), "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
 check("R19 B-02 setup: cash proof -> cash_pending_admin",
       s in (200, 201) and _r19c_cp.get("status") == "cash_pending_admin", _r19c_cp)
 s, _r19c_del = delete_user_previewed(_r19c_uid, admin)
@@ -12086,12 +12089,12 @@ _s4_img_base = f"http://127.0.0.1:{_s4_srv.server_address[1]}"
 import threading as _s4_th
 _s4_th.Thread(target=_s4_srv.serve_forever, daemon=True).start()
 _o10 = _s4_mk_order(_s4_cust)
-s, _b = _s4_submit(_s4_cust, _o10, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o10), "receiptPhotoUrl": f"{_s4_img_base}/a.png"})
+s, _b = _s4_submit(_s4_cust, _o10, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o10), "receiptPhotoUrl": _receipt_ref(_s4_cust, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg")})
 check("S4.3 receipt with photo submits", s in (200, 201), _b)
 _o11 = _s4_mk_order(_s4_cust)
-s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": f"{_s4_img_base}/a.png"})
+s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": _receipt_ref(_s4_cust, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg")})
 check("S4.3 same photo hash re-upload -> 409 DUPLICATE_RECEIPT_PHOTO", s == 409 and _b.get("error") == "DUPLICATE_RECEIPT_PHOTO", _b)
-s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": f"{_s4_img_base}/b.png"})
+s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": _receipt_ref(_s4_cust, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg")})
 check("S4.3 different photo -> allowed", s in (200, 201), _b)
 s, _b = call("POST", f"/orders/{_o10['id']}/confirm-receipt", _s4_vtok)
 s, _b = call("POST", f"/orders/{_o11['id']}/confirm-receipt", _s4_vtok)
@@ -12216,14 +12219,14 @@ check("S4b.9 online payment restored after unlock", s == 200 and _me.get("online
 # S4: pending rows carry amount, reference, method, customer name + phone, photo, order number, time
 _o17 = _s4_mk_order(_s4_cust)
 _rn5 = _s4_receipt()
-s, _b = _s4_submit(_s4_cust, _o17, {"method": "vodafone_cash", "receiptNumber": _rn5, "amount": _s4_amount(_o17), "receiptPhotoUrl": f"{_s4_img_base}/rows.png"})
+s, _b = _s4_submit(_s4_cust, _o17, {"method": "vodafone_cash", "receiptNumber": _rn5, "amount": _s4_amount(_o17), "receiptPhotoUrl": _receipt_ref(_s4_cust, "cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg")})
 check("S4 rows test receipt submits", s in (200, 201), _b)
 for _tok, _who in ((_s4_vtok, "vendor"), (admin, "owner")):
     _row = _s4_pending_row(_tok, _o17["id"])
     check(f"S4 pending row ({_who}) carries amount, reference, method, customer name+phone, photo, order number, time",
           bool(_row) and float(_row.get("amount", 0)) == _s4_amount(_o17) and _row.get("receiptNumber") == _rn5
           and _row.get("method") == "vodafone_cash" and bool(_row.get("customerName"))
-          and _row.get("customerPhone") == _s4_cust_phone and _row.get("receiptPhotoUrl") == f"{_s4_img_base}/rows.png"
+          and _row.get("customerPhone") == _s4_cust_phone and "/uploads/private/receipt/" in str(_row.get("receiptPhotoUrl")) and "cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg" in str(_row.get("receiptPhotoUrl"))
           and _row.get("orderNumber") == _o17.get("orderNumber") and bool(_row.get("submittedAt")) and bool(_row.get("vendorName")), _row)
 s, _b = call("POST", f"/orders/{_o17['id']}/confirm-receipt", _s4_vtok)
 check("S4 cleanup: rows test order confirmed", s in (200, 201), _b)

@@ -15669,7 +15669,9 @@ function submitCashProof(refundId){
   if(!img){ toast('ارفع صورة الإثبات الأول (صاحب الطلب وهو يستلم الفلوس أو إيصال الدفع).', true); return; }
   var noteEl = document.getElementById('rf-proof-note');
   var note = noteEl ? noteEl.value.trim() : '';
-  apiPost('/refunds/'+refundId+'/cash-proof', {proofImageUrl: img, proofNote: note||undefined}).then(function(r){
+  resolvePhotoValue(img, 'receipt', 'rf-proof').then(function(upUrl){
+  return apiPost('/refunds/'+refundId+'/cash-proof', {proofImageUrl: upUrl, proofNote: note||undefined});
+  }).then(function(r){
     closeModal();
     toast('اتبعت إثبات الدفع كاش '+(r.requestNumber||'')+' — بانتظار موافقة الإدارة؛ الرصيد لا يتغير حتى تعتمد الإدارة الإثبات.');
     W4.vendorRefundsAt = 0; W4.refundsSrvAt = 0;
@@ -15712,7 +15714,9 @@ function submitPayoutProof(refundId, pinned){
   var note = noteEl ? noteEl.value.trim() : '';
   var methodEl = document.getElementById('rf-payout-method');
   var payoutMethod = pinned || (methodEl ? methodEl.value : undefined);
-  apiPost('/refunds/'+refundId+'/payout-proof', {receiptNumber: receiptNumber||undefined, proofImageUrl: img||undefined, payoutMethod: payoutMethod||undefined, proofNote: note||undefined}).then(function(r){
+  resolvePhotoValue(img, 'receipt', 'rf-payout-proof').then(function(upUrl){
+  return apiPost('/refunds/'+refundId+'/payout-proof', {receiptNumber: receiptNumber||undefined, proofImageUrl: upUrl||undefined, payoutMethod: payoutMethod||undefined, proofNote: note||undefined});
+  }).then(function(r){
     closeModal();
     toast('اتبعت إثبات تحويل الاسترداد '+(r.requestNumber||'')+' إلى العميل — بانتظار تأكيد العميل الاستلام؛ الرصيد محجوز حتى يؤكد.');
     W4.vendorRefundsAt = 0; W4.refundsSrvAt = 0;
@@ -18567,7 +18571,7 @@ function openApply(jobId){
     + '<p class="muted small" style="margin-top:0">'+esc(j.employer)+' — '+esc(j.area)+' — الراتب '+esc(j.salaryText || (j.salary!=null ? egp(j.salary) : '—'))+'</p>'
     + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" aria-required="true" placeholder="اسم المتقدم" /></div>'
     + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.doc,.docx,image/*" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
+    + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو Word ‏(.docx) أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.docx,image/jpeg,image/png,image/webp" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدل من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…"></textarea></div>'
     + '<p class="small muted">يُرفَع ملف السيرة الذاتية نفسه إلى المنصة ويراه صاحب العمل ويفتحه — مش بنقبل اسم ملف من غير الملف نفسه.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitApplication(\''+escJs(jobId)+'\')">إرسال التقديم</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -18582,8 +18586,8 @@ function w8ReadCvFile(input){
   var disp = document.getElementById('ap-cvname-display');
   if(!f) { if(disp) disp.textContent = ''; return; }
   if(f.size > 2 * 1024 * 1024){ toast('حجم الملف أكبر من 2 م.ب. — اختر ملف أصغر.', true); input.value = ''; return; }
-  var ok = /\.pdf$/i.test(f.name) || /\.docx?$/i.test(f.name) || /^image\//.test(f.type || '');
-  if(!ok){ toast('صيغة غير مدعومة — ارفع PDF أو Word أو صورة.', true); input.value = ''; return; }
+  var ok = /\.pdf$/i.test(f.name) || /\.docx$/i.test(f.name) || /^image\/(jpeg|png|webp)$/.test(f.type || '');
+  if(!ok){ toast('صيغة غير مدعومة — ارفع PDF أو Word ‏(.docx) أو صورة JPEG/PNG/WebP. ملفات .doc القديمة مش مقبولة.', true); input.value = ''; return; }
   var rd = new FileReader();
   rd.onload = function(){
     window.__apCvData = rd.result;
@@ -30662,8 +30666,19 @@ function w8OpenCv(id){
      w8ReadCvFile) but the server stores the string unvalidated — only
      pdf/image data URLs may open; anything else (html/svg/script) is
      refused instead of navigating to it. */
-  if(!/^data:(application\/pdf|image\/(png|jpe?g|webp|gif));/i.test(String(data))){
-    toast('صيغة ملف السيرة الذاتية غير مدعومة للفتح هنا — اطلب من المتقدم ملف PDF أو صورة.', true); return;
+  if(/^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;/i.test(String(data))){
+    /* DOCX: تنزيل كمرفق (blob) — لا يُفتح كصفحة ولا يُنفَّذ. */
+    var blob = (typeof dataUrlToBlob === 'function') ? dataUrlToBlob(data) : null;
+    if(!blob){ toast('ماقدرناش نجهّز ملف السيرة الذاتية للتنزيل — حاول مرة أخرى.', true); return; }
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cv.docx';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 5000);
+    return;
+  }
+  if(!/^data:(application\/pdf|image\/(png|jpe?g|webp));/i.test(String(data))){
+    toast('صيغة ملف السيرة الذاتية غير مدعومة للفتح هنا — اطلب من المتقدم ملف PDF أو Word ‏(.docx) أو صورة.', true); return;
   }
   window.open(data, '_blank', 'noopener,noreferrer');
 }
@@ -34292,6 +34307,14 @@ function dnLoadRxImage(serverId, btn){
   .then(function(){ if(btn){ btn.disabled = false; btn.textContent = 'عرض صورة الروشتة'; } });
 }
 function w3ReceiptPhotoThumb(url, ent){
+  /* P2-1: legacy external receipt URLs must not auto-load in
+     lists (tracking/swap by the external host) — only app-issued
+     signed links and inline data images render as <img>; anything
+     else is a click-only link. */
+  var _u = String(url || '');
+  if(/^https:\/\//i.test(_u) && _u.indexOf('/uploads/private/') < 0){
+    return '<div class="small" style="margin-top:6px"><a href="'+safeHref(_u,{image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال (رابط خارجي قديم — اضغط للفتح)</a></div>';
+  }
   if(!safeUrl(url,{image:true})){
     if(ent && ent.hasReceiptPhoto && ent.serverId) return '<button class="btn btn-soft btn-sm" style="display:block;margin-top:6px" onclick="dnLoadReceiptPhoto(\''+escJs(ent.serverId)+'\', this)">عرض صورة الإيصال</button>';
     return '';
@@ -35593,14 +35616,16 @@ function w3RecordPurchase(id){
   openModal('<h3>سجّل مبلغ الشراء</h3>'
     + '<p class="muted">اكتب المبلغ اللي دفعته فعلًا في المحل — هيظهر للعميل قبل التسليم، ويدفع لك كاش (المبلغ + أجرة التوصيل).</p>'
     + '<div class="field"><label for="oa-amount">المبلغ (جنيه)</label><input id="oa-amount" type="number" min="1" step="0.01" placeholder="مثال: 120" /></div>'
-    + '<div class="field"><label for="oa-receipt">رابط صورة إيصال المحل (اختياري)</label><input id="oa-receipt" type="url" dir="ltr" placeholder="https://…" /></div>'
+    + '<div class="field"><label>صورة إيصال المحل (اختياري — تُرفع من جهازك)</label>' + imgUploadHTML('oa-receipt-img', '') + '</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitRecordPurchase(\''+escJs(id)+'\')">تأكيد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitRecordPurchase(id){
   var amount = Number((el('oa-amount')||{}).value);
   if(!amount || amount <= 0){ toast('اكتب مبلغ صحيح أكبر من صفر.', true); return; }
-  var receipt = ((el('oa-receipt')||{}).value || '').trim();
-  apiPost('/deliveries/'+id+'/record-purchase', {amount:amount, receiptPhotoUrl: receipt||undefined}).then(function(){
+  var receiptImg = (typeof imgVal === 'function') ? imgVal('oa-receipt-img', '') : '';
+  resolvePhotoValue(receiptImg, 'receipt', 'oa-receipt-img').then(function(receipt){
+  return apiPost('/deliveries/'+id+'/record-purchase', {amount:amount, receiptPhotoUrl: receipt||undefined});
+  }).then(function(){
     closeModal(); toast('اتسجّل مبلغ الشراء — العميل شافه، وتقدر تستلم الطلب دلوقتي.');
     w3RefreshAll().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نتسجيل مبلغ الشراء.', true); });

@@ -62,6 +62,23 @@ function mustRow<T>(row: T | undefined): T {
 }
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
+
 jest.setTimeout(180000);
 
 async function req(
@@ -539,7 +556,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     );
     expectFrozen(
       await req('POST', `/refunds/${refundId}/cash-proof`, v.ownerToken, {
-        proofImageUrl: 'https://example.com/proof.jpg',
+        proofImageUrl: receiptRef(v.ownerToken),
       }),
     );
     expectFrozen(
@@ -555,7 +572,7 @@ describe('Freeze gate — activity read-only (2026-12-11)', () => {
     );
     expectFrozen(
       await req('POST', `/refunds/${refundId}/payout-proof`, v.ownerToken, {
-        proofImageUrl: 'https://example.com/proof.jpg',
+        proofImageUrl: receiptRef(v.ownerToken),
       }),
     );
     await freeze(v.id, false);

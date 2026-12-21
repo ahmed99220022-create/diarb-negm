@@ -78,6 +78,22 @@ function asArray(value: unknown): unknown[] {
 }
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Uploads-extra P2-1: receipt/proof photos must be app-issued
+// private refs for the submitter (fake storage = SUPABASE_URL).
+const receiptRef = (
+  token: string,
+  file = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+): string => {
+  const sub = (
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
+      sub: string;
+    }
+  ).sub;
+  const base =
+    process.env.E2E_STORAGE_BASE ||
+    `http://127.0.0.1:${process.env.FAKE_STORAGE_PORT || 3865}`;
+  return `${base}/storage/v1/object/photos-private/receipt/${sub}/${file}`;
+};
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
@@ -388,7 +404,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       `راتب موظف ب ${TAG}`,
       3000,
       testCatId,
-      'https://example.com/receipt.jpg',
+      receiptRef(empManage.token),
     );
     await mk(monthFrom, `إيجار مقر ${TAG}`, 2000, rentId);
     await mk(prevMonthDate, `استضافة الشهر الماضي ${TAG}`, 150, hostingId);
@@ -430,7 +446,9 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       (i) => i.label === `راتب موظف ب ${TAG}`,
     )!;
     expect(withReceipt).toBeTruthy();
-    expect(withReceipt.receiptUrl).toBe('https://example.com/receipt.jpg');
+    expect(String(withReceipt.receiptUrl)).toContain(
+      '/uploads/private/receipt/',
+    );
     expect(withReceipt.createdByName).toBeTruthy();
   });
 

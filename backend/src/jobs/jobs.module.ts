@@ -81,6 +81,7 @@ import {
 import { dayStr } from '../common';
 import { HttpException } from '@nestjs/common';
 import { isCategoryActive } from '../category-gates';
+import { sniffImageType, sanitizeImageBytes } from '../image-sanitize';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -89,78 +90,104 @@ import { isCategoryActive } from '../category-gates';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Security review 2026-12-21: server-side CV type verification by
- *  MAGIC BYTES. The frontend accept=".pdf,.doc,.docx,image/*" was the
- *  only check — any file (HTML/SVG/script/executable) could be stored
- *  as cvData and later opened by the employer. Accepted, matching the
- *  UI promise (PDF or image, plus the .doc/.docx it also offers):
- *  PDF (%PDF-), legacy DOC (OLE2), DOCX (ZIP carrying
- *  word/document.xml — a plain ZIP/XLSX is refused), JPEG/PNG/WebP.
- *  The declared data-URL MIME must match the sniffed type. */
+/** CV type verification by MAGIC BYTES + structure (P2-5).
+ *  Accepted: PDF (no active-content markers), DOCX (real ZIP
+ *  central directory carrying [Content_Types].xml +
+ *  word/document.xml and NO macro parts), JPEG/PNG/WebP (dimension
+ *  caps + metadata stripped, P2-2/P2-3). Legacy .doc (OLE2) is
+ *  refused in both directions: it can carry macros and cannot be
+ *  inspected here, and the frontend no longer offers it. The old
+ *  DOCX check was a substring search — a DOCM with
+ *  vbaProject.bin passed it. */
+export function zipEntryNames(buf: Buffer): string[] | null {
+  // Locate End Of Central Directory (bounded comment scan).
+  let eocd = -1;
+  for (
+    let i = buf.length - 22;
+    i >= Math.max(0, buf.length - 22 - 65536);
+    i--
+  ) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10);
+  if (count > 500) return null;
+  let p = buf.readUInt32LE(eocd + 16);
+  const names: string[] = [];
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) return null;
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    if (nameLen > 512 || p + 46 + nameLen > buf.length) return null;
+    names.push(buf.subarray(p + 46, p + 46 + nameLen).toString('utf8'));
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
+}
+const DOCX_MIME =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 export function sniffCvType(buf: Buffer): string | null {
   if (!buf || buf.length < 4) return null;
-  if (buf.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
-  if (
-    buf.length >= 8 &&
-    buf[0] === 0xd0 &&
-    buf[1] === 0xcf &&
-    buf[2] === 0x11 &&
-    buf[3] === 0xe0 &&
-    buf[4] === 0xa1 &&
-    buf[5] === 0xb1 &&
-    buf[6] === 0x1a &&
-    buf[7] === 0xe1
-  )
-    return 'application/msword';
+  if (buf.toString('ascii', 0, 5) === '%PDF-') {
+    // Active content: scripts / auto-open actions / launchers.
+    // (Compressed object streams can hide these — the employer
+    // still opens an untrusted PDF; this removes the plain-text
+    // payloads and the frontend opens it as a document, never
+    // inline HTML.)
+    const text = buf.toString('latin1');
+    if (/\/(JavaScript|JS|OpenAction|AA|Launch|EmbeddedFiles)\b/.test(text))
+      return null;
+    return 'application/pdf';
+  }
   if (
     buf[0] === 0x50 &&
     buf[1] === 0x4b &&
     buf[2] === 0x03 &&
     buf[3] === 0x04
   ) {
-    return buf.includes(Buffer.from('word/document.xml'))
-      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      : null;
+    const names = zipEntryNames(buf);
+    if (!names) return null;
+    const lower = names.map((n) => n.toLowerCase());
+    const hasDoc = lower.includes('word/document.xml');
+    const hasTypes = lower.includes('[content_types].xml');
+    const hasMacro = lower.some(
+      (n) =>
+        n.includes('vbaproject') ||
+        n.includes('vbadata') ||
+        n.includes('/macros/') ||
+        n.endsWith('.bin'),
+    );
+    return hasDoc && hasTypes && !hasMacro ? DOCX_MIME : null;
   }
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
-    return 'image/jpeg';
-  if (
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47
-  )
-    return 'image/png';
-  if (
-    buf.length >= 12 &&
-    buf.toString('ascii', 0, 4) === 'RIFF' &&
-    buf.toString('ascii', 8, 12) === 'WEBP'
-  )
-    return 'image/webp';
-  return null;
+  return sniffImageType(buf);
 }
 
 const CV_MIME_ALIASES: Record<string, string[]> = {
   'application/pdf': ['application/pdf'],
-  'application/msword': ['application/msword'],
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/zip',
-    'application/octet-stream',
-  ],
+  [DOCX_MIME]: [DOCX_MIME, 'application/zip', 'application/octet-stream'],
   'image/jpeg': ['image/jpeg', 'image/jpg'],
   'image/png': ['image/png'],
   'image/webp': ['image/webp'],
 };
 
+/** P2-6: the declared 2 MB CV file must actually fit the JSON
+ *  body: base64 inflates it ~37%, so the apply route gets a
+ *  route-scoped 3.2 MB JSON limit (json-body.ts) and this cap is
+ *  the real file-size promise both sides state. */
+export const CV_MAX_FILE_BYTES = 2 * 1024 * 1024;
+
 /** Validate a CV data URL; returns the canonical data URL to store
- *  (declared MIME rewritten to the sniffed type) or throws Arabic 400. */
+ *  (declared MIME rewritten to the sniffed type, image metadata
+ *  stripped) or throws Arabic 400. */
 export function validateCvDataUrl(cvData: string): string {
   const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(cvData.trim());
   if (!m) {
     throw new BadRequestException(
-      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word أو صورة',
+      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word ‏(.docx) أو صورة',
     );
   }
   let buf: Buffer;
@@ -168,20 +195,29 @@ export function validateCvDataUrl(cvData: string): string {
     buf = Buffer.from(m[2].replace(/\s/g, ''), 'base64');
   } catch {
     throw new BadRequestException(
-      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word أو صورة',
+      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word ‏(.docx) أو صورة',
     );
   }
-  if (!buf.length || buf.length > 2 * 1024 * 1024) {
+  if (!buf.length || buf.length > CV_MAX_FILE_BYTES) {
     throw new BadRequestException('ملف السيرة الذاتية كبير أوي — أقصاه 2 ميجا');
   }
   const sniffed = sniffCvType(buf);
   const declared = m[1].trim().toLowerCase();
   if (!sniffed || !(CV_MIME_ALIASES[sniffed] ?? []).includes(declared)) {
     throw new BadRequestException(
-      'نوع ملف السيرة الذاتية غير مقبول — ارفع ملف PDF أو Word أو صورة صحيحة',
+      'نوع ملف السيرة الذاتية غير مقبول — ارفع ملف PDF أو Word ‏(.docx) بلا ماكرو أو صورة صحيحة',
     );
   }
-  return `data:${sniffed};base64,${m[2].replace(/\s/g, '')}`;
+  if (sniffed.startsWith('image/')) {
+    const clean = sanitizeImageBytes(buf);
+    if (!clean) {
+      throw new BadRequestException(
+        'صورة السيرة الذاتية مش مقروءة أو أبعادها كبيرة أوي — جرّب صورة تانية',
+      );
+    }
+    buf = clean;
+  }
+  return `data:${sniffed};base64,${buf.toString('base64')}`;
 }
 
 export class CreateJobDto {
