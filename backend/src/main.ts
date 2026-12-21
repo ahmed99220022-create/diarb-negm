@@ -91,6 +91,12 @@ import {
   assertBootLeaderGateForBoot,
 } from './boot-leader';
 import { resolveDbSsl, resolveSynchronize } from './db-config';
+import {
+  dispatchExternalAlert,
+  opsMetricsSnapshot,
+  recordOpsOutcome,
+  setBootLeaderState,
+} from './reliability';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -528,6 +534,7 @@ async function bootstrap() {
     ? {
         runBootWork: true,
         reason: 'synchronize-on',
+        isCurrent: () => true,
         release: () => Promise.resolve(),
       }
     : await acquireBootLeaderLock();
@@ -538,6 +545,13 @@ async function bootstrap() {
   // ungated on every replica. gate-off stays operator choice.
   assertBootLeaderGateForBoot(bootGate, isProductionLike());
   const runBootWork = bootGate.runBootWork;
+  setBootLeaderState(
+    bootGate.reason === 'gate-off' || bootGate.reason === 'synchronize-on'
+      ? 'gate-off'
+      : runBootWork
+        ? 'leader'
+        : 'non-leader',
+  );
   console.log(
     '[boot-leader]',
     redactLogString(
@@ -886,6 +900,14 @@ async function bootstrap() {
         4000,
       ),
     );
+    // Reliability7 P2-9: counted + externally alerted (OFF by
+    // default, deduped hourly), not log-only behind green health.
+    recordOpsOutcome('unhandled_rejection', false);
+    void dispatchExternalAlert({
+      type: 'unhandled_rejection',
+      dedupeKey: `unhandled-${new Date().toISOString().slice(0, 13)}`,
+      reasonCode: 'unhandled-rejection',
+    });
   });
   process.on('uncaughtException', (err) => {
     // Audit-arch: after an uncaught exception the process state is
@@ -1391,6 +1413,16 @@ async function bootstrap() {
   // lock before serving so the next boot wave can elect immediately.
   // A fatal seed/RLS throw above exits the process, which frees the
   // session lock with it; the platform restart retries as leader.
+  // Reliability7 P2-6: if the boot lock was lost mid-heals, a
+  // second leader may have run concurrently — refuse to serve
+  // from a possibly half-healed boot in production; the platform
+  // restart retries and heals are idempotent.
+  if (!bootGate.isCurrent() && isProductionLike()) {
+    await bootGate.release();
+    throw new Error(
+      '[boot-leader] lock lost during boot work — refusing to serve; restart retries as leader',
+    );
+  }
   await bootGate.release();
   // Phase6 Team D gauge providers for the gated /metrics endpoint
   // (OFF by default — registration alone exposes nothing). Counts
@@ -1443,6 +1475,18 @@ async function bootstrap() {
     });
     const backupGauges = app.get(BackupService);
     registerGaugeProvider('backup', () => backupGauges.metricsSnapshot());
+    // Reliability7 P2-2: scheduler/mail/push/whatsapp/watchdog/
+    // unhandled-rejection last-success/failure ages + counters.
+    for (const surface of [
+      'scheduler',
+      'mail',
+      'push',
+      'whatsapp',
+      'watchdog',
+      'unhandled_rejection',
+    ] as const) {
+      registerGaugeProvider(surface, () => opsMetricsSnapshot(surface));
+    }
   } catch (e) {
     console.error(
       '[observability] gauge registration failed:',
@@ -1523,20 +1567,30 @@ async function bootstrap() {
   // alarm. Advisory-locked + deduped inside watchdogTick.
   {
     const watchdogSvc = app.get(BackupService);
-    const watchdogTimer = setInterval(
-      () => {
-        void watchdogSvc.watchdogTick().catch(() => undefined);
-      },
-      15 * 60 * 1000,
-    );
+    // Reliability7 P2-5/P1-6: no overlapping ticks, and timers are
+    // cleared on shutdown signals instead of firing into closing
+    // modules (Nest shutdown hooks own the rest of the drain).
+    let watchdogRunning = false;
+    const runWatchdog = () => {
+      if (watchdogRunning) return;
+      watchdogRunning = true;
+      void watchdogSvc
+        .watchdogTick()
+        .catch(() => undefined)
+        .finally(() => {
+          watchdogRunning = false;
+        });
+    };
+    const watchdogTimer = setInterval(runWatchdog, 15 * 60 * 1000);
     watchdogTimer.unref?.();
-    const firstWatchdog = setTimeout(
-      () => {
-        void watchdogSvc.watchdogTick().catch(() => undefined);
-      },
-      5 * 60 * 1000,
-    );
+    const firstWatchdog = setTimeout(runWatchdog, 5 * 60 * 1000);
     firstWatchdog.unref?.();
+    const stopWatchdog = () => {
+      clearInterval(watchdogTimer);
+      clearTimeout(firstWatchdog);
+    };
+    process.once('SIGTERM', stopWatchdog);
+    process.once('SIGINT', stopWatchdog);
   }
   if (!schedulerEnabledFromEnv(process.env.SCHEDULER_ENABLED)) {
     console.log(

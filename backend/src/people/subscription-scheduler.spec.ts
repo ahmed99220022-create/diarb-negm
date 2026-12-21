@@ -414,11 +414,17 @@ describe('final gate — scheduler failure owner alert', () => {
           );
         }
         if (sql.includes('INSERT INTO notifications')) {
+          // Reliability7 P2-10: simulate ON CONFLICT DO NOTHING
+          // against the partial unique index (key + weekly window).
+          const data = JSON.parse(String(params![4])) as {
+            dedupeKey: string;
+            dedupeWindow: number;
+          };
+          const id = `${data.dedupeKey}:${data.dedupeWindow}`;
+          if (seen.has(id)) return Promise.resolve([]);
+          seen.add(id);
           inserts.push(params ?? []);
-          seen.add(
-            (JSON.parse(String(params![3])) as { dedupeKey: string }).dedupeKey,
-          );
-          return Promise.resolve([]);
+          return Promise.resolve([{ id: 'n1' }]);
         }
         return Promise.resolve([]);
       },

@@ -15,6 +15,13 @@
 import { Client } from 'pg';
 import { redactLogString } from '../observability';
 import { resolveDbSsl } from '../db-config';
+import {
+  bumpFencingToken,
+  createFencingContext,
+  dispatchExternalAlert,
+  resolveHeartbeatMs,
+  type FencingContext,
+} from '../reliability';
 
 export interface LeaderLockResult<T> {
   acquired: boolean;
@@ -71,16 +78,7 @@ const defaultFactory: LockClientFactory = (url) => {
  *  dedicated connection. Fail-closed: any lock error means fn
  *  does NOT run (exclusive scheduler tasks must never double-run
  *  because lock infra hiccuped — same rule as the existing lock). */
-export interface LeaderLockContext {
-  /** Monotonic fencing token for this acquisition (null when the
-   *  fencing table is not migrated yet — heartbeat still guards). */
-  fencingToken: number | null;
-  /** False once the heartbeat detects the lock connection died:
-   *  the holder must stop — another replica may already run. */
-  isCurrent(): boolean;
-  assertCurrent(): void;
-  signal: AbortSignal;
-}
+export type LeaderLockContext = FencingContext;
 
 export async function withLeaderLock<T>(
   name: string,
@@ -109,64 +107,38 @@ export async function withLeaderLock<T>(
       throw new Error('malformed advisory-lock answer');
     locked = rows[0].locked;
     if (!locked) return { acquired: false, reason: 'lock-held' };
-    // Coverage P1-13: fencing token + heartbeat. The token bumps
-    // on every acquisition (scheduler_fencing_tokens); the
-    // heartbeat probes the lock connection while fn runs and
-    // aborts the context the moment it dies, so a holder whose
-    // connection dropped mid-run learns it is stale instead of
-    // silently double-running beside the next replica. fn should
-    // check ctx.isCurrent()/signal at its commit points; tasks
-    // that ignore it still rely on their own idempotency/CAS.
-    let fencingToken: number | null = null;
-    try {
-      const fr = await client.query(
-        `INSERT INTO scheduler_fencing_tokens (name, token, "updatedAt")
-         VALUES ($1, 1, now())
-         ON CONFLICT (name) DO UPDATE
-           SET token = scheduler_fencing_tokens.token + 1, "updatedAt" = now()
-         RETURNING token`,
-        [name],
-      );
-      const tok = Number(fr.rows?.[0]?.token);
-      fencingToken = Number.isFinite(tok) && tok > 0 ? tok : null;
-    } catch {
-      fencingToken = null; // pre-migration: heartbeat still guards
-    }
-    const ac = new AbortController();
-    let current = true;
-    const heartbeatMs = opts.heartbeatMs ?? 15000;
-    const timer =
-      heartbeatMs > 0
-        ? setInterval(() => {
-            void client
-              .query('SELECT 1 AS ok')
-              .then((r) => {
-                if (!r.rows?.length) throw new Error('empty heartbeat');
-              })
-              .catch(() => {
-                if (current) {
-                  current = false;
-                  ac.abort(new Error(`leader lock ${name} lost`));
-                  console.error(
-                    `[leader-lock ${name}] heartbeat lost — holder is stale, aborting context`,
-                  );
-                }
-              });
-          }, heartbeatMs)
-        : null;
-    timer?.unref?.();
-    const ctx: LeaderLockContext = {
+    // Coverage P1-13 + reliability7 P1-1: fencing token + heartbeat
+    // via the shared context; the scheduler passes ctx into the
+    // task and commit points assert/verify it (see
+    // subscription-scheduler.service.ts). Lock loss also fires the
+    // DB-independent external alert (OFF by default).
+    const fencingToken = await bumpFencingToken(
+      (sql, params) => client.query(sql, params),
+      name,
+    );
+    const ctx = createFencingContext({
+      name,
       fencingToken,
-      isCurrent: () => current,
-      assertCurrent: () => {
-        if (!current) throw new Error(`leader lock ${name} lost`);
+      query: (sql, params) => client.query(sql, params),
+      heartbeatMs:
+        opts.heartbeatMs ??
+        resolveHeartbeatMs(process.env.SCHEDULER_LOCK_HEARTBEAT_MS),
+      onLost: () => {
+        void dispatchExternalAlert({
+          type: 'scheduler_lock_lost',
+          dedupeKey: `lock-lost-${name}-${new Date().toISOString().slice(0, 13)}`,
+          reasonCode: 'heartbeat-lost',
+        });
       },
-      signal: ac.signal,
-    };
+    });
     try {
-      return { acquired: true, result: await fn(ctx) };
+      const result = await fn(ctx);
+      // A holder that lost the lock mid-run must not report success:
+      // another replica may have run the same exclusive task.
+      ctx.assertCurrent();
+      return { acquired: true, result };
     } finally {
-      if (timer) clearInterval(timer);
+      ctx.stop();
     }
   } catch (e) {
     // fn errors propagate only when the lock WAS held (the run

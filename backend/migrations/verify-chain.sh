@@ -177,6 +177,8 @@ FILES=(
   # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
   # payment reminder stamp; before RLS sweep/default-privileges.
   bookings-adv7-columns.sql
+  # Reliability7 (58AR): dedupe index mirror (stage5 union).
+  reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

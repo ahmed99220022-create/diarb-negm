@@ -225,6 +225,9 @@ FILES=(
   # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
   # payment reminder stamp; before RLS sweep/default-privileges.
   bookings-adv7-columns.sql
+  # Reliability7 (58AR, 2026-12-21): owner-alert dedupe unique
+  # index; notifications RLS re-asserted in-file; before sweep.
+  reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

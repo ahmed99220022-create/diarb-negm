@@ -44,6 +44,11 @@ import { redactLogString } from './observability';
 import type { LockClient } from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
+import {
+  createFencingContext,
+  dispatchExternalAlert,
+  resolveHeartbeatMs,
+} from './reliability';
 
 export const BOOT_LEADER_LOCK_NAME = 'dn-boot:heals';
 
@@ -58,6 +63,9 @@ export interface BootLeaderGate {
   /** True when this replica runs the seed/RLS/heal/backfill steps. */
   runBootWork: boolean;
   reason: BootLeaderReason;
+  /** Reliability7 P2-6: false once the lock heartbeat dies —
+   *  another replica may have become boot leader concurrently. */
+  isCurrent(): boolean;
   /** Unlock + close the lock connection. Idempotent, never throws. */
   release(): Promise<void>;
 }
@@ -71,6 +79,7 @@ export interface BootLockClientConfig {
   database?: string;
   ssl?: { rejectUnauthorized: true; ca?: string };
   connectionTimeoutMillis?: number;
+  statement_timeout?: number;
 }
 
 export type BootLockClientFactory = (
@@ -155,6 +164,8 @@ export function bootLockClientConfig(
       connectionString: dedicated,
       ssl: sslFor(env, dedicated),
       connectionTimeoutMillis: 5000,
+      // P2-6: lock query itself is time-bounded server-side.
+      statement_timeout: 10000,
     };
   }
   if (env.DATABASE_URL) {
@@ -162,6 +173,8 @@ export function bootLockClientConfig(
       connectionString: env.DATABASE_URL,
       ssl: sslFor(env, env.DATABASE_URL),
       connectionTimeoutMillis: 5000,
+      // P2-6: lock query itself is time-bounded server-side.
+      statement_timeout: 10000,
     };
   }
   return {
@@ -171,6 +184,7 @@ export function bootLockClientConfig(
     password: env.DB_PASSWORD ?? 'diarbnegm_dev',
     database: env.DB_NAME ?? 'diarbnegm',
     connectionTimeoutMillis: 5000,
+    statement_timeout: 10000,
   };
 }
 
@@ -182,7 +196,12 @@ export async function acquireBootLeaderLock(
 ): Promise<BootLeaderGate> {
   const env = opts.env ?? process.env;
   if (!bootLeaderGateEnabled(env)) {
-    return { runBootWork: true, reason: 'gate-off', release: noopRelease };
+    return {
+      runBootWork: true,
+      reason: 'gate-off',
+      isCurrent: () => true,
+      release: noopRelease,
+    };
   }
   const dedicated = (env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
   if (
@@ -204,6 +223,7 @@ export async function acquireBootLeaderLock(
     return {
       runBootWork: true,
       reason: 'transaction-pooler-no-dedicated-lock',
+      isCurrent: () => true,
       release: noopRelease,
     };
   }
@@ -222,6 +242,7 @@ export async function acquireBootLeaderLock(
       return {
         runBootWork: false,
         reason: 'held-by-other',
+        isCurrent: () => false,
         release: noopRelease,
       };
     }
@@ -240,15 +261,38 @@ export async function acquireBootLeaderLock(
       '[boot-leader] lock check failed — running boot work ungated (local dev only):',
       redactLogString(e instanceof Error ? e.message : e),
     );
-    return { runBootWork: true, reason: 'lock-error', release: noopRelease };
+    return {
+      runBootWork: true,
+      reason: 'lock-error',
+      isCurrent: () => true,
+      release: noopRelease,
+    };
   }
   let released = false;
+  // P2-6 heartbeat across the ~25 boot steps: if this connection
+  // dies, the lock frees and a second leader can start — learn it
+  // (isCurrent) and alert instead of racing blind.
+  const ctx = createFencingContext({
+    name: 'boot-leader',
+    fencingToken: null,
+    query: (sql, params) => client.query(sql, params),
+    heartbeatMs: resolveHeartbeatMs(env.BOOT_LEADER_HEARTBEAT_MS),
+    onLost: () => {
+      void dispatchExternalAlert({
+        type: 'boot_leader_lock_lost',
+        dedupeKey: `boot-lock-lost-${new Date().toISOString().slice(0, 13)}`,
+        reasonCode: 'heartbeat-lost',
+      });
+    },
+  });
   return {
     runBootWork: true,
     reason: 'acquired',
+    isCurrent: () => ctx.isCurrent(),
     release: async () => {
       if (released) return;
       released = true;
+      ctx.stop();
       let unlocked = false;
       try {
         const { rows } = await client.query(

@@ -40,7 +40,7 @@ describe('Phase7-B: flags OFF = shipped single-instance behaviour', () => {
     expect(pool.budget).toMatchObject({
       replicas: 1,
       replicasAssumed: true,
-      total: 11,
+      total: 12, // + raw-client reserve (reliability7 P2-7)
     });
   });
 
@@ -90,13 +90,13 @@ describe('Phase7-B: orphan Redis sub-flags refuse production boot', () => {
 });
 
 describe('Phase7-B: pool sizing across replica counts (budget formula)', () => {
-  it('Supabase session ceiling 15: 2 replicas auto-size default max 10 -> 7', () => {
+  it('Supabase session ceiling 15: 2 replicas auto-size default max 10 -> 5 (per-replica reserves)', () => {
     const pool = resolveDbPoolConfig({
       DATABASE_URL: 'postgres://u:p@aws-0.pooler.supabase.com:5432/postgres',
       DB_REPLICAS: '2',
     });
     expect(pool.budget.ceiling).toBe(15);
-    expect(pool.max).toBe(7); // floor((15-1 boot reserve)/2)
+    expect(pool.max).toBe(5); // floor((15-4 boot+raw reserves)/2)
     expect(pool.budget.total).toBeLessThanOrEqual(15);
     expect(pool.warnings.join(' ')).toMatch(/auto-sizing/);
   });
@@ -109,8 +109,8 @@ describe('Phase7-B: pool sizing across replica counts (budget formula)', () => {
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://x/y',
     });
     expect(pool.max).toBe(10);
-    expect(pool.budget.total).toBe(102); // 10x10 + boot 1 + lock 1
-    expect(pool.budget.headroom).toBe(-52);
+    expect(pool.budget.total).toBe(140); // 10x10 + boot 10 + raw 10 + lock 10x2
+    expect(pool.budget.headroom).toBe(-90);
     expect(pool.warnings.join(' ')).toMatch(/pool budget exceeded/);
   });
 

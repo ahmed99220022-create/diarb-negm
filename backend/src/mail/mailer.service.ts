@@ -17,6 +17,7 @@ import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
 import { opsBool } from '../env-bool';
+import { recordOpsOutcome, sanitizeBoundedInt } from '../reliability';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل
@@ -158,7 +159,20 @@ export class MailerService {
   // Coverage-mail P2-10: global send ceiling (distinct-address
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
-  private sendLog: Array<{ at: number; to: string }> = [];
+  private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  /** Reliability7 P1-5: bounded background outbox for NON-code
+   *  notice mail only (activation/reset codes are never queued —
+   *  they expire in 10m and the user is waiting; codes get
+   *  synchronous retry + transport fallback instead). */
+  private noticeOutbox: Array<{
+    email: string;
+    subject: string;
+    text: string;
+    html: string;
+    attempts: number;
+    nextAt: number;
+  }> = [];
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -699,6 +713,138 @@ export class MailerService {
     };
   }
 
+  /** Reliability7 P2-4: caps are bounded — negative/huge env can
+   *  neither refuse all mail forever nor disable the ceiling. */
+  private mailCaps(): { hourCap: number; dayCap: number } {
+    // Stage5 union: notify7 caps are stricter (hour max 1000).
+    return mailGlobalCaps();
+  }
+
+  private async tryTransports(
+    email: string,
+    subject: string,
+    text: string,
+    html: string,
+    label: string,
+  ): Promise<'gmail-api' | 'smtp' | null> {
+    // P1-5: every configured transport is tried (Gmail API then
+    // SMTP fallback), each with bounded retries + backoff, instead
+    // of one attempt on one transport throwing 503.
+    const attempts = sanitizeBoundedInt(process.env.MAIL_SEND_ATTEMPTS, 2, 3);
+    const transports: Array<{
+      name: 'gmail-api' | 'smtp';
+      send: () => Promise<void>;
+    }> = [];
+    if (this.isGmailApi())
+      transports.push({
+        name: 'gmail-api',
+        send: () => this.sendViaGmailApi(email, subject, text, html),
+      });
+    if (this.smtpHost)
+      transports.push({
+        name: 'smtp',
+        send: async () => {
+          const transporter = await this.getTransporter();
+          await transporter.sendMail({
+            from: this.from,
+            to: email,
+            subject,
+            text,
+            html,
+          });
+        },
+      });
+    for (const tr of transports) {
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          await tr.send();
+          this.log.log(
+            `${label} sent via ${tr.name} to ${redactLogString(email)}`,
+          );
+          return tr.name;
+        } catch (e) {
+          this.log.warn(
+            `${label} via ${tr.name} attempt ${attempt}/${attempts} failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
+          );
+          if (attempt < attempts)
+            await new Promise((r) => setTimeout(r, 250 * attempt));
+        }
+      }
+    }
+    return null;
+  }
+
+  private queueNoticeRetry(entry: {
+    email: string;
+    subject: string;
+    text: string;
+    html: string;
+  }): void {
+    if (this.noticeOutbox.length >= 100) {
+      this.log.warn('mail notice outbox full (100) — retry dropped');
+      return;
+    }
+    this.noticeOutbox.push({
+      ...entry,
+      attempts: 0,
+      nextAt: Date.now() + 30_000,
+    });
+    this.scheduleNoticeRetry();
+  }
+  private scheduleNoticeRetry(): void {
+    if (this.noticeTimer || !this.noticeOutbox.length) return;
+    const delay = Math.max(
+      1000,
+      Math.min(...this.noticeOutbox.map((x) => x.nextAt)) - Date.now(),
+    );
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null;
+      void this.flushNoticeOutbox();
+    }, delay);
+    this.noticeTimer.unref?.();
+  }
+  /** Test seam + timer body: one pass over due notice retries. */
+  async flushNoticeOutbox(nowMs: number = Date.now()): Promise<void> {
+    const due = this.noticeOutbox.filter((x) => x.nextAt <= nowMs);
+    this.noticeOutbox = this.noticeOutbox.filter((x) => x.nextAt > nowMs);
+    for (const entry of due) {
+      // Stage5 union: retries are real sends — same durable quota.
+      let releaseRetryQuota: (() => Promise<void>) | null = null;
+      try {
+        releaseRetryQuota = await this.reserveMailQuota(entry.email);
+      } catch {
+        releaseRetryQuota = null;
+      }
+      const sent = !releaseRetryQuota
+        ? null
+        : await this.tryTransports(
+        entry.email,
+        entry.subject,
+        entry.text,
+        entry.html,
+            'notice email (outbox)',
+          ).catch(() => null);
+      if (!sent && releaseRetryQuota) await releaseRetryQuota();
+      if (sent) {
+        recordOpsOutcome('mail', true);
+        continue;
+      }
+      entry.attempts += 1;
+      if (entry.attempts < 5) {
+        entry.nextAt =
+          nowMs + Math.min(30 * 60_000, 30_000 * 2 ** entry.attempts);
+        this.noticeOutbox.push(entry);
+      } else {
+        recordOpsOutcome('mail', false);
+        this.log.warn('mail notice outbox entry exhausted retries — dropped');
+      }
+    }
+    this.scheduleNoticeRetry();
+  }
+  noticeOutboxSize(): number {
+    return this.noticeOutbox.length;
+  }
+
   private async deliver(
     email: string,
     subject: string,
@@ -711,78 +857,36 @@ export class MailerService {
       noTransportMessage: string;
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
-    // Notify7 P2-3 durable global ceiling (see reserveMailQuota);
-    // released below if the transport fails.
-    const releaseQuota =
-      this.isGmailApi() || this.smtpHost
-        ? await this.reserveMailQuota(email)
-        : null;
-    // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
-    // so the HTTPS API is the only production transport there. It
-    // takes priority over SMTP whenever it is configured, so a host
-    // that blocks SMTP still sends. A failure here throws — the send
-    // must never silently fall through to the file outbox or to a
-    // "code sent" toast with no email behind it. (R51: Render is out
-    // — card-gated — and production is Railway, where SMTP is blocked
-    // too; the Gmail API is the production transport on Railway.)
-    // جولة إصلاح تدقيق الأدوار (F26): أي فشل نقل (تجديد توكن Gmail،
-    // إرسال Gmail API، اتصال SMTP، مهلة) كان يُرمى كـ Error عادي
-    // فيتحول في الفلتر العام إلى 500 «Internal server error» بلا أي
-    // معنى — والعميل يرى فشلًا مبهمًا رغم أن حسابه أُنشئ بنجاح وأن
-    // إعادة الإرسال ممكنة. الفشل هنا 503 صريح برسالة واضحة (بلا أي
-    // سر أو كود أو نص استجابة)، والحساب يبقى قائمًا لإعادة الإرسال
-    // عبر POST /auth/resend-code أو التفعيل اليدوي من المالك.
-    if (this.isGmailApi()) {
-      try {
-        await this.sendViaGmailApi(email, subject, text, html);
-      } catch (e) {
-        if (releaseQuota) await releaseQuota();
-        this.log.warn(
-          `${opts.label} via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
-        );
-        throw new ServiceUnavailableException(opts.failMessage);
-      }
-      // Log the recipient only — never the code.
-      this.log.log(
-        `${opts.label} sent via Gmail API to ${redactLogString(email)}`,
+    const hasTransport = this.isGmailApi() || !!this.smtpHost;
+    // Stage5 union: notify7 durable cross-instance quota reserve
+    // (released on failure) + reliability7 bounded retries across
+    // every configured transport, ops outcome, notice outbox.
+    const releaseQuota = hasTransport
+      ? await this.reserveMailQuota(email)
+      : null;
+    if (hasTransport) {
+      const transport = await this.tryTransports(
+        email,
+        subject,
+        text,
+        html,
+        opts.label,
       );
-      return { sent: true, transport: 'gmail-api' };
-    }
-
-    if (this.smtpHost) {
-      // R49: resolve IPv4 fresh for this send (see getTransporter).
-      try {
-        const transporter = await this.getTransporter();
-        await transporter.sendMail({
-          from: this.from,
-          to: email,
-          subject,
-          text,
-          html,
-        });
-      } catch (e) {
-        if (releaseQuota) await releaseQuota();
-        this.log.warn(
-          `${opts.label} via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
-        );
-        throw new ServiceUnavailableException(opts.failMessage);
+      if (transport) {
+        recordOpsOutcome('mail', true);
+        return { sent: true, transport };
       }
-      // Log the recipient only — never the code.
-      this.log.log(`${opts.label} sent via SMTP to ${redactLogString(email)}`);
-      return { sent: true, transport: 'smtp' };
+      // Release quota reservation: failed sends do not burn cap.
+      if (releaseQuota) await releaseQuota();
+      recordOpsOutcome('mail', false);
+      // Non-code notices retry from the bounded outbox; codes are
+      // never queued (see noticeOutbox) and fail retryable-503.
+      if (!opts.code) this.queueNoticeRetry({ email, subject, text, html });
+      throw new ServiceUnavailableException(opts.failMessage);
     }
-
-    // File outbox is a test affordance: explicit local dev/test on
-    // a non-production-like env only. Production-like (Railway
-    // markers, NODE_ENV=production) or a bare NODE_ENV-unset boot
-    // with no real transport fails closed — codes are never
-    // written to a readable file on a live-shaped deploy.
     if (!testAffordancesAllowed()) {
       throw new ServiceUnavailableException(opts.noTransportMessage);
     }
-
-    // Local dev/test only: file outbox for the E2E harness.
-    // P2-11: dev outbox holds codes in plaintext — owner-only mode.
     fs.mkdirSync(this.outboxDir, { recursive: true, mode: 0o700 });
     const entry = {
       to: email,

@@ -90,9 +90,66 @@ export function rateLimitMapAdmits<V>(
  *  or when the map is full of unexpired keys and this is a new
  *  key (fail closed under a key-rotation flood). */
 export class FixedWindowLimiter {
-  private buckets = new Map<string, { count: number; resetAt: number }>();
+  private buckets = new Map<
+    string,
+    { count: number; prevCount: number; resetAt: number; windowMs: number }
+  >();
+  private lastSweepAt = 0;
 
   constructor(private cap: number = 50_000) {}
+
+  /** Reliability7 P2-3: weighted sliding window (previous window
+   *  decays linearly) instead of a fixed window that allowed a 2x
+   *  burst across the boundary; expired-bucket sweeps throttled to
+   *  once a second so a full map cannot make every new key scan
+   *  50k entries (CPU amplification on the flood surface). */
+  hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+    now: number = Date.now(),
+  ): { allowed: boolean; retryAfterMs: number } {
+    let bucket = this.buckets.get(key);
+    if (bucket && now >= bucket.resetAt) {
+      // Roll: the just-finished window becomes the decaying tail.
+      // Two+ windows idle = no tail at all.
+      const windowsPassed = Math.floor((now - bucket.resetAt) / windowMs) + 1;
+      bucket = {
+        count: 0,
+        prevCount: windowsPassed === 1 ? bucket.count : 0,
+        resetAt: bucket.resetAt + windowsPassed * windowMs,
+        windowMs,
+      };
+      this.buckets.set(key, bucket);
+    }
+    if (!bucket) {
+      if (this.buckets.size >= this.cap) {
+        if (now - this.lastSweepAt >= 1000) {
+          this.lastSweepAt = now;
+          for (const [k, v] of this.buckets) {
+            // At cap, expired-window buckets (incl. sliding tail)
+            // are sacrificed so new keys recycle after a window.
+            if (now >= v.resetAt) this.buckets.delete(k);
+          }
+        }
+        if (this.buckets.size >= this.cap)
+          return { allowed: false, retryAfterMs: windowMs };
+      }
+      bucket = { count: 0, prevCount: 0, resetAt: now + windowMs, windowMs };
+      this.buckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    const remainingFraction = Math.max(
+      0,
+      Math.min(1, (bucket.resetAt - now) / windowMs),
+    );
+    const effective = bucket.prevCount * remainingFraction + bucket.count;
+    const allowed = effective <= limit;
+    return {
+      allowed,
+      retryAfterMs: allowed ? 0 : Math.max(1, bucket.resetAt - now),
+    };
+  }
 
   hit(
     key: string,
@@ -100,21 +157,7 @@ export class FixedWindowLimiter {
     windowMs: number,
     now: number = Date.now(),
   ): boolean {
-    const existing = this.buckets.get(key);
-    if (existing && now < existing.resetAt) {
-      existing.count += 1;
-      return existing.count <= limit;
-    }
-    if (!existing && this.buckets.size >= this.cap) {
-      // Sweep expired windows; if still full of live keys, refuse
-      // the new key rather than evicting an active bucket.
-      for (const [k, v] of this.buckets) {
-        if (now >= v.resetAt) this.buckets.delete(k);
-      }
-      if (this.buckets.size >= this.cap) return false;
-    }
-    this.buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return limit >= 1;
+    return this.hitWithRetry(key, limit, windowMs, now).allowed;
   }
 
   get size(): number {
@@ -273,14 +316,29 @@ export function globalRateLimitMiddleware(opts: GlobalRateLimitOptions = {}) {
     next: () => void,
   ): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
-    if (path === '/health') return next();
+    // Reliability7 P2-1: readiness probes are exempt too — a probe
+    // storm from one platform IP must not 429 a healthy instance.
+    if (path === '/health' || path === '/health/ready') return next();
     if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();
     const ip = String(req?.ip ?? req?.socket?.remoteAddress ?? 'unknown');
     const sub = unverifiedJwtSubject(req?.headers?.authorization);
-    const ipOk = limiter.hit(`ip:${ip}`, ipLimit, windowMs);
-    const userOk = !sub || limiter.hit(`u:${ip}:${sub}`, userLimit, windowMs);
-    if (!ipOk || !userOk) {
-      res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
+    const ipHit = limiter.hitWithRetry(`ip:${ip}`, ipLimit, windowMs);
+    const userHit = !sub
+      ? { allowed: true, retryAfterMs: 0 }
+      : limiter.hitWithRetry(`u:${ip}:${sub}`, userLimit, windowMs);
+    if (!ipHit.allowed || !userHit.allowed) {
+      // Actual remaining window, not a fixed 60s (P2-3).
+      res.set?.(
+        'Retry-After',
+        String(
+          Math.max(
+            1,
+            Math.ceil(
+              Math.max(ipHit.retryAfterMs, userHit.retryAfterMs) / 1000,
+            ),
+          ),
+        ),
+      );
       res.status(429).json({
         statusCode: 429,
         message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',

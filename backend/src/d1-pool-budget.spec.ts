@@ -26,8 +26,8 @@ describe('D1 pool budget', () => {
       ceilingSource: 'supabase-session-pooler',
       bootReserve: 1,
       schedulerLockReserve: 2, // capacity P1-1 bound, inside the pool
-      total: 11,
-      headroom: 4,
+      total: 12, // + raw-client reserve 1 (reliability7 P2-7)
+      headroom: 3,
     });
   });
 
@@ -36,13 +36,14 @@ describe('D1 pool budget', () => {
       DATABASE_URL: SUPA_SESSION,
       DB_REPLICAS: '2',
     });
-    // floor((15 - bootReserve 1) / 2) = 7; 2*7+1 = 15 exactly.
-    expect(pool.max).toBe(7);
-    expect(pool.extra.max).toBe(7);
-    expect(pool.budget.total).toBe(15);
-    expect(pool.budget.headroom).toBe(0);
+    // Reliability7 P2-7 per-replica reserves: boot 2 + raw 2 = 4;
+    // floor((15 - 4) / 2) = 5; 2*5+4 = 14.
+    expect(pool.max).toBe(5);
+    expect(pool.extra.max).toBe(5);
+    expect(pool.budget.total).toBe(14);
+    expect(pool.budget.headroom).toBe(1);
     expect(pool.warnings.join(' ')).toMatch(
-      /pool budget:.*auto-sizing DB_POOL_MAX to 7/,
+      /pool budget:.*auto-sizing DB_POOL_MAX to 5/,
     );
     expect(pool.warnings.join(' ')).not.toMatch(/exceeded/);
   });
@@ -54,12 +55,13 @@ describe('D1 pool budget', () => {
       SCHEDULER_LOCK_DATABASE_URL:
         'postgres://user:pass@db.example.invalid:5432/postgres',
     });
-    // floor((15 - boot 1 - lock bound 2) / 2) = 6; 2*6+3 = 15.
-    expect(pool.max).toBe(6);
+    // Per-replica: boot 2 + raw 2 + lock 2x2 = 8;
+    // floor((15 - 8) / 2) = 3; 2*3+8 = 14.
+    expect(pool.max).toBe(3);
     expect(pool.budget).toMatchObject({
       schedulerLockReserve: 2,
-      total: 15,
-      headroom: 0,
+      total: 14,
+      headroom: 1,
     });
   });
 
@@ -70,9 +72,9 @@ describe('D1 pool budget', () => {
       DB_POOL_MAX: '10',
     });
     expect(pool.max).toBe(10);
-    expect(pool.budget.total).toBe(21); // 2*10 + boot 1
+    expect(pool.budget.total).toBe(24); // 2*10 + boot 2 + raw 2
     expect(pool.warnings.join(' ')).toMatch(
-      /pool budget exceeded:.*= 21 > ceiling\(15/,
+      /pool budget exceeded:.*= 24 > ceiling\(15/,
     );
   });
 
@@ -93,7 +95,7 @@ describe('D1 pool budget', () => {
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@postgres:5432/db',
     });
     expect(staging.warnings).toEqual([]);
-    expect(staging.budget).toMatchObject({ total: 13, headroom: 7 }); // +lock bound 2
+    expect(staging.budget).toMatchObject({ total: 18, headroom: 2 }); // 10 + boot/raw 4 + lock 4
   });
 
   it('no inference for transaction pooler port, direct host, or transaction mode', () => {
@@ -118,7 +120,7 @@ describe('D1 pool budget', () => {
   it('replicas>1 with unknown ceiling warns unverifiable instead of staying silent', () => {
     const pool = resolveDbPoolConfig({ DB_REPLICAS: '3' });
     expect(pool.max).toBe(10); // no ceiling known: warn, do not guess-clamp
-    expect(pool.warnings.join(' ')).toMatch(/pool budget unverifiable:.*= 31/);
+    expect(pool.warnings.join(' ')).toMatch(/pool budget unverifiable:.*= 36/);
   });
 
   it('explicit DB_POOL_CEILING=0 opt-out is honoured but loud on the session pooler', () => {
@@ -142,7 +144,7 @@ describe('D1 pool budget', () => {
       DB_REPLICAS: '2',
     });
     expect(pool.budget.ceiling).toBe(15);
-    expect(pool.max).toBe(7);
+    expect(pool.max).toBe(5);
     expect(pool.warnings.join(' ')).toMatch(
       /DB_POOL_CEILING="abc" is not a usable value/,
     );
@@ -157,7 +159,7 @@ describe('D1 pool budget', () => {
       DB_REPLICAS: '20',
     });
     expect(pool.max).toBe(1); // minimum footprint; exceeded warning is the signal
-    expect(pool.budget.total).toBe(21);
+    expect(pool.budget.total).toBe(60); // 20x1 + boot 20 + raw 20
     expect(pool.warnings.join(' ')).toMatch(/pool budget exceeded/);
   });
 });
@@ -171,7 +173,9 @@ describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () 
     });
     expect(pool.extra.statement_timeout).toBeUndefined();
     expect(pool.extra.idleTimeoutMillis).toBe(0);
-    expect(pool.warnings).toEqual([]);
+    // Only the intentional replicas-assumed warning (P2-14).
+    expect(pool.warnings.join(' ')).toMatch(/pool budget assumes DB_REPLICAS=1/);
+    expect(pool.warnings).toHaveLength(1);
     expect(
       resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).warnings,
     ).toEqual([]);
@@ -215,12 +219,13 @@ describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () 
       idleTimeoutMillis: 30000,
       statement_timeout: 30000,
     });
-    expect(pool.warnings).toEqual([]);
+    expect(pool.warnings.join(' ')).toMatch(/pool budget assumes DB_REPLICAS=1/);
+    expect(pool.warnings).toHaveLength(1);
     expect(pool.budget).toMatchObject({
       replicas: 1,
       replicasAssumed: true,
       ceiling: 0,
-      total: 11,
+      total: 12,
       headroom: null,
     });
   });

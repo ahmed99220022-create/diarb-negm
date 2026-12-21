@@ -27,6 +27,8 @@ describe('healthBuildInfo (R56-F2b)', () => {
     expect(new HealthController().health()).toEqual({
       status: 'ok',
       commit: 'unknown',
+      scheduler: 'enabled',
+      boot: 'unknown',
     });
   });
 
@@ -43,6 +45,8 @@ describe('healthBuildInfo (R56-F2b)', () => {
     expect(new HealthController().health()).toEqual({
       status: 'ok',
       commit: 'abcdef123456',
+      scheduler: 'enabled',
+      boot: 'unknown',
     });
   });
 });

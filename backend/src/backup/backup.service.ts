@@ -73,6 +73,11 @@ import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { auditChainVerificationStatus } from '../audit-hash-chain';
 import { PushService } from '../push/push.module';
+import {
+  dispatchExternalAlert,
+  insertDedupedNotification,
+  recordOpsOutcome,
+} from '../reliability';
 
 export interface BackupActor {
   id: string | null;
@@ -509,6 +514,9 @@ export class BackupService {
   // Phase6 Team C: shared per-actor budget across replicas (flag-gated).
   private limiter?: SharedLimiter;
   private deniedAuditAt = new Map<string, number>();
+  /** Reliability7 P2-5: watchdog overlap guard (incl. the
+   *  config-invalid/disabled paths that run before the DB lock). */
+  private watchdogInFlight: Promise<string> | null = null;
 
   constructor(
     @InjectDataSource() private ds: DataSource,
@@ -2181,19 +2189,16 @@ export class BackupService {
         `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
       );
       for (const o of owners) {
-        const dup = await this.ds.query<unknown[]>(
-          `SELECT 1 FROM notifications
-            WHERE "userId" = $1 AND type = $2 AND data->>'dedupeKey' = $3 LIMIT 1`,
-          [o.id, type, dedupeKey],
+        // Reliability7 P2-10: atomic dedupe (unique index, weekly
+        // window) instead of check-then-insert racing replicas.
+        const inserted = await insertDedupedNotification(
+          (sql, params) =>
+            this.ds.query(sql, params).then((rows) => ({
+              rows: rows as Array<Record<string, unknown>>,
+            })),
+          { userId: o.id, type, titleAr, bodyAr, dedupeKey },
         );
-        if (dup.length) continue;
-        await this.ds.query(
-          `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
-           VALUES ($1, $2, $3, $4, $5::jsonb)`,
-          [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })],
-        );
-        // P2-3 push + SSE signal, best-effort (unconfigured VAPID
-        // throws inside sendToUser — swallow, bell row is durable).
+        if (!inserted) continue;
         try {
           await this.push?.sendToUser(o.id, {
             title: titleAr,
@@ -2209,6 +2214,13 @@ export class BackupService {
         '[backup] owner notify failed:',
         redactLogString((e as Error).message),
       );
+      // P1-2: the bell lives in the DB that may be down — fire the
+      // DB-independent external channel (OFF by default).
+      void dispatchExternalAlert({
+        type: 'backup_owner_notify_failed',
+        dedupeKey,
+        reasonCode: 'owner-notify-db-failed',
+      });
     }
   }
   private async notifyOwnerQuota(): Promise<void> {
@@ -2614,6 +2626,19 @@ export class BackupService {
    *  nightly by alert hour / last ready >36h, local-only copies,
    *  audit-chain stale or broken. */
   async watchdogTick(now = new Date()): Promise<string> {
+    if (this.watchdogInFlight) return 'already-running';
+    const run = this.watchdogTickInner(now);
+    this.watchdogInFlight = run;
+    try {
+      const result = await run;
+      recordOpsOutcome('watchdog', result !== 'failed');
+      return result;
+    } finally {
+      if (this.watchdogInFlight === run) this.watchdogInFlight = null;
+    }
+  }
+
+  private async watchdogTickInner(now = new Date()): Promise<string> {
     let enabledNow = false;
     try {
       enabledNow = this.enabled();
@@ -2752,6 +2777,12 @@ export class BackupService {
         '[backup-watchdog] failed:',
         redactLogString((e as Error).message),
       );
+      // P1-2: DB failure inside the watchdog must not be log-only.
+      void dispatchExternalAlert({
+        type: 'backup_watchdog_failed',
+        dedupeKey: `watchdog-failed-${cairoParts(now).date}`,
+        reasonCode: 'watchdog-tick-failed',
+      });
       return 'failed';
     } finally {
       if (locked) {

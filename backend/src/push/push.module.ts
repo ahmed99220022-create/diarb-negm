@@ -90,6 +90,11 @@ import {
 } from './realtime-capacity';
 import { maskPrivateForPush } from './private-mask';
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
+import {
+  recordOpsOutcome,
+  resolveDrainTimeoutMs,
+  sanitizeBoundedInt,
+} from '../reliability';
 export { maskPrivateForPush, maskPhonesForPush } from './private-mask';
 
 /** DI token for the push sender so unit tests can substitute a fake
@@ -1465,6 +1470,13 @@ export class PushService {
   // Global-scale: bounded/shared job queue when
   // SCALE_QUEUE_ENABLED=true, else null = direct awaited sends.
   private queue: JobQueue | null = sharedQueue();
+  /** Reliability7 P2-8/P1-6: direct (queue-OFF) sends are bounded
+   *  by a semaphore instead of unbounded awaited fan-out in the
+   *  request path, tracked for shutdown drain. */
+  private directInFlight = new Set<Promise<unknown>>();
+  private directRunning = 0;
+  private directWaiters: Array<() => void> = [];
+  private directClosed = false;
 
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
@@ -1827,7 +1839,9 @@ export class PushService {
           coalesceKey:
             payload.renotify === false && payload.tag ? payload.tag : undefined,
         })
+        .then(() => recordOpsOutcome('whatsapp', true))
         .catch((e: unknown) => {
+          recordOpsOutcome('whatsapp', false);
           this.logger.warn(
             `WhatsApp background dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
           );
@@ -1934,6 +1948,64 @@ export class PushService {
   }
 
   private async sendToUserDirect(
+    userId: string,
+    payload: PushPayload,
+    opts: { skipRealtime?: boolean; allowInactive?: boolean } = {},
+  ): Promise<{
+    subscriptions: number;
+    sent: number;
+    failed: number;
+    results: PushSendResult[];
+  }> {
+    const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
+    if (this.directClosed) throw new Error('push service shutting down');
+    if (this.directRunning >= cap) {
+      await new Promise<void>((resolve) => this.directWaiters.push(resolve));
+      if (this.directClosed) throw new Error('push service shutting down');
+    }
+    this.directRunning += 1;
+    const work = this.sendToUserDirectInner(userId, payload, opts);
+    this.directInFlight.add(work);
+    try {
+      const res = await work;
+      if (res.sent > 0) recordOpsOutcome('push', true);
+      else if (res.failed > 0) recordOpsOutcome('push', false);
+      return res;
+    } catch (e) {
+      recordOpsOutcome('push', false);
+      throw e;
+    } finally {
+      this.directInFlight.delete(work);
+      this.directRunning -= 1;
+      const next = this.directWaiters.shift();
+      if (next) next();
+    }
+  }
+
+  /** Reliability7 P1-6: queue.close() finally has a caller, and
+   *  direct sends drain bounded by the shutdown budget. */
+  async onModuleDestroy(): Promise<void> {
+    this.directClosed = true;
+    for (const w of this.directWaiters.splice(0)) w();
+    const budget = resolveDrainTimeoutMs();
+    const drain = (async () => {
+      if (this.queue) await this.queue.close();
+      await Promise.allSettled([...this.directInFlight]);
+    })();
+    let settled = false;
+    await Promise.race([
+      drain.then(() => {
+        settled = true;
+      }),
+      new Promise((r) => setTimeout(r, budget)),
+    ]);
+    if (!settled)
+      this.logger.error(
+        `push shutdown drain deadline ${budget}ms reached — queue/direct sends may be cut`,
+      );
+  }
+
+  private async sendToUserDirectInner(
     userId: string,
     payload: PushPayload,
     opts: { skipRealtime?: boolean; allowInactive?: boolean } = {},
