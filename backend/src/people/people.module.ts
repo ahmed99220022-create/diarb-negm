@@ -665,6 +665,10 @@ export class DeliveryCompanyCreateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
+  /** P2 mutations run2: wrong-field trap — `subscriptionAmount`
+   *  used to be silently dropped, leaving the company unbillable.
+   *  Declared only so the service can reject it loudly. */
+  @IsOptional() subscriptionAmount?: unknown;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -688,6 +692,10 @@ export class DeliveryCompanyUpdateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
+  /** P2 mutations run2: wrong-field trap — `subscriptionAmount`
+   *  used to be silently dropped, leaving the company unbillable.
+   *  Declared only so the service can reject it loudly. */
+  @IsOptional() subscriptionAmount?: unknown;
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -1951,6 +1959,10 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyCreateDto,
   ) {
+    if (dto.subscriptionAmount !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش شركة اتعملت',
+      );
     await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الشركة إجباري');
@@ -2058,6 +2070,10 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyUpdateDto,
   ) {
+    if (dto.subscriptionAmount !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش حاجة اتعدلت',
+      );
     await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id))
       throw new NotFoundException('شركة التوصيل غير موجودة');
@@ -10168,6 +10184,38 @@ export class PeopleService {
     return runReceiptSerialized(
       [`vendor-terms:${vendorId}`],
       async (contended) => {
+        // Dynamic-mutations P1 (2026-12-21): when a money door
+        // (confirm receipt / record payment) already holds the
+        // ambient money transaction, JOIN it instead of opening a
+        // sibling transaction. The sibling's audit/notification
+        // inserts waited on the audit-chain advisory lock held by
+        // the outer uncommitted tx while the outer tx waited for
+        // this call — a self-deadlock that surfaced as a 16s
+        // lock-timeout 500 on first vendor activation.
+        const ambient = currentMoneyEm();
+        if (ambient) {
+          const key = `vendor-terms:${vendorId}`;
+          const rows = await ambient.query<
+            Array<{ locked?: boolean | string }>
+          >('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [
+            key,
+          ]);
+          const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
+          if (!got) {
+            await ambient.query(
+              'SELECT pg_advisory_xact_lock(hashtext($1))',
+              [key],
+            );
+          }
+          const afterCommit: Array<() => Promise<void>> = [];
+          const result = await fn(
+            { mgr: ambient, afterCommit },
+            contended || !got,
+          );
+          for (const fn2 of afterCommit)
+            await afterMoneyCommit(fn2);
+          return result;
+        }
         const afterCommit: Array<() => Promise<void>> = [];
         const result = await this.ds.transaction(async (mgr) => {
           const key = `vendor-terms:${vendorId}`;

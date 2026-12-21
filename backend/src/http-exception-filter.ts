@@ -26,10 +26,77 @@ import {
 } from '@nestjs/common';
 import { logSafePath, redactLogString } from './observability';
 import { assessTranslationQuality, translateArToEn } from './content-i18n';
+/** P2 جولة الطفرات 2 (2026-12-21): الرسائل العامة المتكررة لها
+ *  ترجمة إنجليزية بشرية ثابتة — قبل كده messageEn كانت فاضية أو
+ *  ترجمة قاموسية رديئة («Al-Msar Wanted Not Found» /
+ *  «Occurred Error Internal in Server»). */
+const ERROR_MESSAGE_EN: Record<string, string> = {
+  'المطلوب غير موجود': 'The requested item was not found',
+  'المسار المطلوب غير موجود': 'The requested route was not found',
+  'حدث خطأ داخلي في الخادم — حاول مرة أخرى':
+    'An internal server error occurred — please try again',
+  'حدث خطأ — حاول مرة أخرى': 'An error occurred — please try again',
+  'لازم تسجّل دخولك الأول': 'You need to sign in first',
+  'ماعندكش صلاحية تنفيذ هذا الإجراء':
+    'You do not have permission to perform this action',
+  'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى':
+    'Invalid request — check the data and try again',
+  'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى':
+    'This conflicts with the current state — refresh and try again',
+  'طلبات كثيرة جدًا — انتظر وحاول مرة أخرى':
+    'Too many requests — wait and try again',
+  'الملف أو البيانات كبيرة أوي': 'The file or data is too large',
+  'نوع الملف غير مدعوم': 'Unsupported file type',
+  'البيانات غير قابلة للمعالجة — راجعها وحاول مرة أخرى':
+    'The data could not be processed — check it and try again',
+  'الخدمة غير متاحة دلوقتي — حاول مرة أخرى بعد لحظات':
+    'The service is unavailable right now — try again in a few moments',
+  'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات':
+    'The service is busy right now — try again in a few moments',
+  'قاعدة البيانات مش متاحة دلوقتي — حاول مرة أخرى بعد لحظات':
+    'The database is unavailable right now — try again in a few moments',
+  'انتهت مهلة الطلب — حاول مرة أخرى':
+    'The request timed out — please try again',
+  'الطريقة دي غير مسموحة هنا': 'This method is not allowed here',
+  'المطلوب لم يعد متاحًا': 'The requested item is no longer available',
+  'قيمة رقمية أكبر من المسموح — راجع البيانات وحاول مرة أخرى':
+    'A numeric value is larger than allowed — check the data and try again',
+  'قيمة أطول من المسموح — راجع البيانات وحاول مرة أخرى':
+    'A value is longer than allowed — check the data and try again',
+  'في بيانات مطلوبة ناقصة — راجع البيانات وحاول مرة أخرى':
+    'Required data is missing — check the data and try again',
+  'رقم الموبايل أو كلمة المرور غير صحيحة':
+    'The mobile number or password is incorrect',
+  'الاسم الكامل يجب أن يتكوّن من أربعة مقاطع':
+    'The full name must consist of four parts',
+  'الإشعارات الفورية مش مهيأة على الخادم لسه — كلّم إدارة المنصة':
+    'Push notifications are not configured on the server yet — contact the platform administration',
+};
+
 /** P2-7: رسالة خطأ ديناميكية ناقصة الجودة لا تُعرض نقلًا
  *  صوتيًا كإنجليزية؛ messageEn فاضية والعميل يعرض الأصل
- *  العربي مع لافتته. */
+ *  العربي مع لافتته. الرسائل العامة الثابتة أعلاه مستثناة
+ *  بترجمة بشرية. */
 export function errorMessageEn(m: string): string {
+  const t = m.trim();
+  const exact = ERROR_MESSAGE_EN[t];
+  if (exact) return exact;
+  // Dynamic suffixes («… (الصلاحية المطلوبة: admin.users)») keep the
+  // human EN head + the machine-readable suffix, never empty/bad.
+  for (const [ar, en] of Object.entries(ERROR_MESSAGE_EN)) {
+    if (t.startsWith(ar) && t.length > ar.length) {
+      const suffix = t.slice(ar.length).trim();
+      const code = suffix.match(/[A-Za-z][A-Za-z0-9_.-]*/)?.[0];
+      return code ? `${en} (${code})` : en;
+    }
+  }
+  // Validation templates (««التقييم» مطلوب») — human EN frame,
+  // never transliteration gibberish («Al-Tqyym Wanted»).
+  const required = t.match(/^«([^»]+)» مطلوب$/);
+  if (required) return `«${required[1]}» is required`;
+  const tooShort = t.match(/^«([^»]+)» قصير جدًا — الحد الأدنى (\d+) أحرف$/);
+  if (tooShort)
+    return `«${tooShort[1]}» is too short — minimum ${tooShort[2]} characters`;
   return assessTranslationQuality(m, 'en').complete ? translateArToEn(m) : '';
 }
 
@@ -272,7 +339,24 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       !!rawBody &&
       typeof rawBody === 'object' &&
       (rawBody as Record<string, unknown>).code === 'sse-capacity';
-    if (status >= 500 && !sseShed) {
+    // P2 جولة الطفرات 2: 503 مقصودة (مثل push بلا VAPID) ليست
+    // عطل خادم — تُسجل [http-503] بلا stack حتى لا تلوث مراقبة
+    // الـ500. الـ500 الحقيقية وحدها [http-500] مع stack.
+    if (status === 503 && !sseShed) {
+      console.warn(
+        '[http-503]',
+        redactLogString(
+          JSON.stringify({
+            requestId: req.requestId ?? null,
+            method: req.method,
+            path: logSafePath(req.path ?? req.url ?? ''),
+            status,
+          }),
+          2000,
+        ),
+      );
+    }
+    if (status >= 500 && status !== 503 && !sseShed) {
       // Ultimate-infra: structured prefix ties the line to the
       // X-Request-Id the client saw; path only (query may carry
       // codes/tokens). Stack follows for diagnosis.

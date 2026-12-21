@@ -63,8 +63,8 @@ describe('orderTransitionAllowed — تسلسل حالات الطلب', () => {
   });
 });
 
-describe('courierStageAllowsOrderStatus — لا «مع المندوب» بلا قبول حقيقي', () => {
-  it('with_courier needs an accepted courier on a live job', () => {
+describe('courierStageAllowsOrderStatus — لا «مع المندوب» قبل الاستلام الفعلي', () => {
+  it('with_courier needs pickup (picked_up/on_way), acceptance alone is not enough', () => {
     expect(courierStageAllowsOrderStatus(null, 'with_courier')).toBe(false);
     expect(
       courierStageAllowsOrderStatus(
@@ -83,7 +83,7 @@ describe('courierStageAllowsOrderStatus — لا «مع المندوب» بلا 
         { status: 'accepted', courierId: 'c1' },
         'with_courier',
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       courierStageAllowsOrderStatus(
         { status: 'picked_up', courierId: 'c1' },

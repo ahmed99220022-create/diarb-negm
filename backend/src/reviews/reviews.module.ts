@@ -386,8 +386,8 @@ export class ReviewsService {
             SET "ratingCount" = sub.c, "ratingAvg" = sub.a
            FROM (SELECT COUNT(*)::int AS c,
                         ROUND(COALESCE(AVG(stars), 0), 2) AS a
-                   FROM reviews WHERE "vendorId" = $1) sub
-          WHERE v.id = $1
+                   FROM reviews WHERE "vendorId" = $1::text) sub
+          WHERE v.id = $1::uuid
           RETURNING v."ratingCount" AS "ratingCount",
                     v."ratingAvg" AS "ratingAvg"`,
         [vendorId],
@@ -430,8 +430,8 @@ export class ReviewsService {
           SET "ratingCount" = sub.c, "ratingAvg" = sub.a
          FROM (SELECT COUNT(*)::int AS c,
                       ROUND(COALESCE(AVG(stars), 0), 2) AS a
-                 FROM reviews WHERE "vendorId" = $1) sub
-        WHERE v.id = $1
+                 FROM reviews WHERE "vendorId" = $1::text) sub
+        WHERE v.id = $1::uuid
         RETURNING v."ratingCount" AS "ratingCount",
                   v."ratingAvg" AS "ratingAvg"`,
       [vendorId],
