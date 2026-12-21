@@ -148,7 +148,14 @@ describe('action registry: definition contract', () => {
       validateActionDef(baseDef({ risk: 'medium', assistant: 'execute' })),
     ).toThrow(/assistant execute is read\/low only/);
     expect(() =>
-      validateActionDef(baseDef({ risk: 'low', assistant: 'execute' })),
+      validateActionDef(
+        baseDef({
+          risk: 'low',
+          assistant: 'execute',
+          actor: 'permission',
+          permission: 'admin.providers',
+        }),
+      ),
     ).not.toThrow();
     // duplicate ids fail
     expect(() => new ActionRegistry([baseDef({}), baseDef({})])).toThrow(
