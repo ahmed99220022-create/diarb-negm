@@ -332,8 +332,15 @@ describe('emergency delegation (R6)', () => {
     const ttlH = (Date.parse(d.expiresAt) - Date.parse(d.grantedAt)) / 3600000;
     expect(ttlH).toBeGreaterThan(71.9);
     expect(ttlH).toBeLessThanOrEqual(72);
-    expect(grant.body.permissions).toContain('vendor_team.manage');
-    expect(grant.body.resourceScopes['bookings.cancel']).toEqual([docA.id]);
+    // Team-extra P1-1: nothing is planted in the stored row — the
+    // delegation record itself grants effectively (<=72h, named
+    // resources) and ends exactly at expiry/revoke.
+    expect(grant.body.permissions).not.toContain('vendor_team.manage');
+    expect(grant.body.effectivePermissions).toContain('vendor_team.manage');
+    expect(grant.body.effectivePermissions).toContain('bookings.cancel');
+    expect(grant.body.effectiveResourceScopes['bookings.cancel']).toEqual([
+      docA.id,
+    ]);
     const granted = await auditActions('emergency_delegation.granted');
     expect(granted.some((a) => a.details?.delegationId === d.id)).toBe(true);
   });

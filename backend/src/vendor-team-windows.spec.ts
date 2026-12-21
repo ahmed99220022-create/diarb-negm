@@ -598,6 +598,7 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
       'commission-freeze.ts',
       'option-toggle-store.ts',
       'jobs/jobs.module.ts',
+      'uploads/uploads.module.ts',
     ];
     const nonDecision = [
       'entities.ts',

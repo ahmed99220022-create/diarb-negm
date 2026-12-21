@@ -88,6 +88,7 @@ import {
   visibleTeamWindows,
   teamMembershipActive,
   effectiveTeamPermissionsWithToggles,
+  effectiveResourceScopes,
 } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import {
@@ -173,8 +174,7 @@ export function isPreMigrationLogoutError(e: unknown): boolean {
     return typeof code === 'string' ? code : undefined;
   };
   const code =
-    codeOf(e) ??
-    codeOf((e as { driverError?: unknown } | null)?.driverError);
+    codeOf(e) ?? codeOf((e as { driverError?: unknown } | null)?.driverError);
   return code === '42P01' || code === '42703';
 }
 
@@ -834,7 +834,7 @@ export class AuthService {
               ? ('active' as const)
               : ('inactive' as const),
             permissionWindows: visibleTeamWindows(r),
-            resourceScopes: r.resourceScopes ?? {},
+            resourceScopes: effectiveResourceScopes(r),
             emergencyDelegation:
               (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
             expiresAt: r.expiresAt ?? null,

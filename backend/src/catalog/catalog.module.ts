@@ -100,6 +100,9 @@ import {
   VendorViolation,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT,
   DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
+  VendorTeamInvitation,
+  OptionToggle,
+  DeliveryCompany,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import {
@@ -264,7 +267,7 @@ import {
   resolveAiImageProvider,
 } from '../ai-image-cloudflare';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
-import { VendorTeamInvitation, AiProductImageVariant } from '../entities';
+import { AiProductImageVariant } from '../entities';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -3610,6 +3613,112 @@ export class CatalogService {
     v.manuallySuspended = status === 'suspended';
     v.status = status;
     const saved = await this.vendors.save(v);
+    // Team-extra P1-3: an owner re-point must not carry the previous
+    // owner's team authority into the new owner's activity. In one
+    // transaction (vendor row locked first, same order as
+    // invitation acceptance): team members are deactivated (the new
+    // owner reactivates/re-grants explicitly), emergency
+    // delegations cleared, pending invitations cancelled,
+    // vendor/employee option toggles deleted, and platform staff
+    // scoped to this vendor lose the scoped role entirely (clearing
+    // scope alone would un-confine the role platform-wide).
+    const repointPrevOwnerId = (v as Vendor & { __prevOwnerId?: string })
+      .__prevOwnerId;
+    if (repointPrevOwnerId) {
+      const frozen = await this.ds.transaction(async (tx) => {
+        await tx.findOne(Vendor, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const members = await tx.find(VendorTeamMember, {
+          where: { vendorId: id },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        for (const m of members) {
+          m.status = 'inactive';
+          m.emergencyDelegation = null;
+          await tx.save(m);
+        }
+        const invites = await tx.find(VendorTeamInvitation, {
+          where: { vendorId: id, status: 'pending' },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        for (const inv of invites) {
+          inv.status = 'cancelled';
+          inv.respondedAt = new Date();
+          await tx.save(inv);
+        }
+        const toggles = await tx.delete(OptionToggle, { vendorId: id });
+        const scoped = await tx.find(User, {
+          where: { scopeVendorId: id },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        for (const u of scoped) {
+          u.customRoleId = null;
+          u.scopeVendorId = null;
+          u.customRoleExpiresAt = null;
+          await tx.save(u);
+        }
+        const company = await tx.findOne(DeliveryCompany, {
+          where: { vendorId: id },
+        });
+        if (company && company.ownerUserId !== v.ownerId) {
+          company.ownerUserId = v.ownerId;
+          await tx.save(company);
+        }
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: adminId ?? undefined,
+            action: 'vendor.owner_repointed_team_frozen',
+            resourceType: 'vendor',
+            resourceId: id,
+            details: {
+              nameAr: v.nameAr,
+              fromOwnerId: repointPrevOwnerId,
+              toOwnerId: v.ownerId,
+              membersDeactivated: members.length,
+              invitationsCancelled: invites.length,
+              optionTogglesDeleted: toggles.affected ?? 0,
+              scopedStaffRolesCleared: scoped.length,
+            },
+          }),
+        );
+        return {
+          memberUserIds: members.map((m) => m.userId),
+          counts: {
+            members: members.length,
+            invites: invites.length,
+            scoped: scoped.length,
+          },
+        };
+      });
+      // Notify the new owner (he must re-grant explicitly) and the
+      // deactivated members; best-effort, transfer already landed.
+      try {
+        await this.notify(
+          v.ownerId,
+          'vendor',
+          'اتنقل النشاط لحسابك',
+          `بقى نشاط «${v.nameAr}» بتاعك. فريق صاحب النشاط السابق اتوقّف ودعواته المعلّقة اتلغت — فعّل أو ادعُ فريقك بنفسك وامنح الصلاحيات من جديد.`,
+          { vendorId: id, senderName: 'مالك المنصة' },
+        );
+        for (const uid of frozen.memberUserIds) {
+          if (uid === v.ownerId) continue;
+          await this.notify(
+            uid,
+            'team',
+            'اتوقّفت عضويتك في فريق نشاط',
+            `اتنقل نشاط «${v.nameAr}» لصاحب جديد، فعضويتك في فريقه اتوقّفت لحد ما صاحب النشاط الحالي يفعّلها أو يدعوك من جديد.`,
+            { vendorId: id, merchantName: v.nameAr, senderName: v.nameAr },
+          );
+        }
+      } catch {
+        /* notification best-effort */
+      }
+    }
     if ((v as Vendor & { __prevOwnerId?: string }).__prevOwnerId) {
       const previousOwnerId = (v as Vendor & { __prevOwnerId?: string })
         .__prevOwnerId!;
@@ -5006,11 +5115,17 @@ export class CatalogService {
         'DELETE FROM settlements WHERE "vendorId" = $1 AND status = \'review\'',
         'DELETE FROM ad_campaigns WHERE "vendorId" = $1',
         'DELETE FROM vendor_team_members WHERE "vendorId" = $1',
+        // Team-extra P1-2: option toggles + invitations die with
+        // the activity (orphans used to outlive it).
+        'DELETE FROM option_toggles WHERE "vendorId" = $1',
+        'DELETE FROM vendor_team_invitations WHERE "vendorId" = $1',
         'DELETE FROM vendor_verifications WHERE "vendorId" = $1',
         'DELETE FROM verification_documents WHERE "vendorId" = $1',
         'DELETE FROM vendor_violations WHERE "vendorId" = $1',
         'DELETE FROM vendors WHERE id = $1',
-        'UPDATE users SET "scopeVendorId" = NULL WHERE "scopeVendorId" = $1',
+        // Clearing scope alone would un-confine the custom role
+        // platform-wide — the scoped role goes with its vendor.
+        'UPDATE users SET "scopeVendorId" = NULL, "customRoleId" = NULL, "customRoleExpiresAt" = NULL WHERE "scopeVendorId" = $1',
         "DELETE FROM notifications WHERE data ->> 'vendorId' = $1",
       ])
         await tx.query(sql, [vid]);

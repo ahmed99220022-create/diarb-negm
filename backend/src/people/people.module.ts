@@ -93,6 +93,7 @@ import {
   BookableResource,
   RoleEntity,
   Employee,
+  OptionToggle,
 } from '../entities';
 import {
   ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
@@ -164,7 +165,6 @@ import {
   staffMayAccessVendor,
   isManagerOf,
   assertNotSelfDealing,
-  teamRowGrants,
   teamRowEffectiveActive,
   buildTeamPermissionWindows,
   visibleTeamWindows,
@@ -172,11 +172,11 @@ import {
   invitationPermissionWindowsView,
   materializeInvitationPermissionWindows,
   teamPermissionLabelAr,
-  teamRowDenies,
-  teamOptionEnabled,
   teamMembershipActive,
   teamRowGrantsWithToggles,
+  isTeamSensitivePermission,
 } from '../rbac';
+import { listOptionToggles } from '../option-toggle-store';
 import {
   parseGrantExpiry,
   isGrantExpired,
@@ -255,6 +255,25 @@ import { toPiasters, fromPiasters, sumMoney, compareMoney } from '../money';
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Team-extra P1-3: a pending team invitation must be accepted
+ *  within 14 days of being sent — a forgotten invitation carrying
+ *  sensitive permissions used to stay acceptable for months/years
+ *  (expiresAt was only the grant duration AFTER acceptance). */
+export const TEAM_INVITATION_TTL_MS = 14 * 24 * 3600000;
+export function teamInvitationAcceptExpired(
+  inv: { status?: string; createdAt?: Date | string | null },
+  now: number = Date.now(),
+): boolean {
+  if (inv.status !== 'pending') return false;
+  const created =
+    inv.createdAt instanceof Date
+      ? inv.createdAt.getTime()
+      : typeof inv.createdAt === 'string'
+        ? Date.parse(inv.createdAt)
+        : NaN;
+  return Number.isFinite(created) && now >= created + TEAM_INVITATION_TTL_MS;
+}
 
 /** R4-D440 — سياق معاملة موافقة الشروط: كل عمل الانتقال (قراءة/
  *  كتابة/إشعار جرس/تدقيق) على مدير معاملة الـadvisory نفسه، فلا
@@ -2491,24 +2510,11 @@ export class PeopleService {
     if (vendor.ownerId === user.id) return vendor;
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
-    const teamRow = await this.team.findOne({
-      where: { vendorId, userId: user.id },
-    });
-    if (
-      teamRow &&
-      teamMembershipActive(teamRow) &&
-      !teamRowDenies(teamRow, 'vendor_team.manage') &&
-      !teamRowDenies(teamRow, null) &&
-      (await teamOptionEnabled(
-        this.ds,
-        vendorId,
-        user.id,
-        'vendor_team.manage',
-        teamRowGrants(teamRow, 'vendor_team.manage'),
-      ))
-    )
-      return vendor;
-    // Phase1A.2: scoped vendors.manage holder — his vendor only.
+    // Team-extra P1-4: vendor_team.manage alone no longer opens the
+    // invitation list (every pending/expired invitee + offered
+    // permissions) — it is only the emergency-delegation key, and
+    // a delegate's redacted team view is in ops.listTeam. Scoped
+    // vendors.manage platform staff keep their confined read.
     await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, [
       'vendors.manage',
     ]);
@@ -2547,12 +2553,19 @@ export class PeopleService {
     inviteeName?: string | null,
     vendorName?: string | null,
   ) {
+    const acceptExpired = teamInvitationAcceptExpired(inv);
     return {
       id: inv.id,
       vendorId: inv.vendorId,
       role: inv.role,
       permissions: inv.permissions ?? [],
-      status: inv.status,
+      status: acceptExpired ? 'expired' : inv.status,
+      acceptExpiresAt:
+        inv.createdAt != null
+          ? new Date(
+              new Date(inv.createdAt).getTime() + TEAM_INVITATION_TTL_MS,
+            ).toISOString()
+          : null,
       // دعوة معلّقة: نوافذ «مدة من القبول» تظهر حتى لو نهايتها
       // المخزنة عدّت وهي مستنية — المدعو يشوف اللي هيقبله (§5).
       permissionWindows:
@@ -2626,6 +2639,15 @@ export class PeopleService {
         : await this.vendorGrantOwnerOnly(vendorId, user);
     // الشركة بس لموظفيها/مناديبها: صاحب نشاط الشركة نفسه، لا موظفها ولا مالك المنصة.
     if (role === 'courier') assertActivityOwnerOnly(vendor, user);
+    // Team-extra P2-7: team invitations only for an APPROVED
+    // activity (courier invites already required it via the
+    // company gate; a plain employee invite to a pending/suspended
+    // activity used to activate membership + permissions on it).
+    if (vendor.status !== 'approved') {
+      throw new BadRequestException(
+        'النشاط لسه مش معتمَد — دعوات فريق النشاط بعد اعتماد النشاط',
+      );
+    }
     // تجميد النشاط: دعوة موظف/مندوب ومنح صلاحيات كتابة نشاط —
     // قراءة فقط وقت التجميد لحد سداد المستحقات.
     assertActivityNotFrozen(vendor);
@@ -2723,11 +2745,19 @@ export class PeopleService {
           inviteeUserId: target.id,
           status: 'pending',
         },
+        lock: { mode: 'pessimistic_write' },
       });
-      if (pending)
+      if (pending && teamInvitationAcceptExpired(pending)) {
+        // Past the 14-day accept window: cancel it so a fresh
+        // invitation can be sent instead of 409ing forever.
+        pending.status = 'cancelled';
+        pending.respondedAt = new Date();
+        await tx.save(pending);
+      } else if (pending) {
         throw new ConflictException(
           'في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله',
         );
+      }
       return tx.save(
         tx.create(VendorTeamInvitation, {
           vendorId: vendor.id,
@@ -2745,6 +2775,29 @@ export class PeopleService {
     const invitePermText = permissions.length
       ? ` الصلاحيات المعروضة عليك: ${permissions.map((c) => teamPermissionLabelAr(c)).join('، ')}.`
       : ' من غير صلاحيات لوحة معروضة.';
+    // Team-extra P1-2 disclosure: whole-team (vendor-scope) options
+    // the owner enabled apply to a new member too — say so in the
+    // invitation instead of a silent grant on acceptance.
+    // (Sensitive codes can no longer be vendor-scope enabled.)
+    let wholeTeamText = '';
+    try {
+      const toggles = await listOptionToggles(this.ds, {
+        vendorId: vendor.id,
+      });
+      const whole = toggles
+        .filter(
+          (t) =>
+            t.scope === 'vendor' &&
+            t.effectiveEnabled === true &&
+            !isTeamSensitivePermission(t.optionKey),
+        )
+        .map((t) => teamPermissionLabelAr(t.optionKey));
+      if (whole.length) {
+        wholeTeamText = ` وفي خيارات مفعّلة لفريق النشاط كله هتسري عليك كمان: ${whole.join('، ')}.`;
+      }
+    } catch {
+      /* disclosure best-effort; the grant surface itself is gated */
+    }
     const inviteWindowText = permissionWindows.length
       ? ` ومعاها ${permissionWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لمدة ${Math.round((Date.parse(w.endsAt) - Date.parse(w.startsAt)) / 3600000)} ساعة من أول ما تقبل الدعوة`).join('، ')}.`
       : '';
@@ -2758,7 +2811,9 @@ export class PeopleService {
         ? `دعتك شركة «${vendor.nameAr}» للانضمام مندوبًا تابعًا لها. اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش تابعًا لها ولا يظهر انتماؤك باسمها.`
         : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`) +
         invitePermText +
-        inviteWindowText,
+        wholeTeamText +
+        inviteWindowText +
+        ' الدعوة صالحة للقبول ١٤ يوم من إرسالها.',
       {
         invitationId: inv.id,
         vendorId: vendor.id,
@@ -2928,10 +2983,12 @@ export class PeopleService {
   }
   /** دعواتي المعلّقة (للمدعو نفسه). */
   async myInvitations(userId: string) {
-    const rows = await this.invitations.find({
-      where: { inviteeUserId: userId, status: 'pending' },
-      order: { createdAt: 'DESC' },
-    });
+    const rows = (
+      await this.invitations.find({
+        where: { inviteeUserId: userId, status: 'pending' },
+        order: { createdAt: 'DESC' },
+      })
+    ).filter((r) => !teamInvitationAcceptExpired(r));
     const vendors = rows.length
       ? await this.vendors.find({
           where: rows.map((r) => ({ id: r.vendorId })),
@@ -2988,6 +3045,15 @@ export class PeopleService {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         `team-invitation-respond:${user.id}`,
       ]);
+      // Lock the vendor row before the invitation (same order as
+      // the owner-transfer cleanup in catalog) so acceptance and
+      // transfer serialise: no accepting into a just-transferred
+      // activity on the previous owner's invitation.
+      const lockedVendor = await tx.findOne(Vendor, {
+        where: { id: vendor.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedVendor) throw new NotFoundException('النشاط غير موجود');
       const inv = await tx.findOne(VendorTeamInvitation, {
         where: { id: invitationId },
         lock: { mode: 'pessimistic_write' },
@@ -2998,6 +3064,26 @@ export class PeopleService {
           'الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها',
         );
       if (inv.status !== 'pending') throw this.invitationConflict(inv);
+      if (accept) {
+        // Team-extra P1-3/P2-7, rechecked on locked rows: accept
+        // window (14 days), current owner is the inviter, and the
+        // activity is still approved.
+        if (teamInvitationAcceptExpired(inv)) {
+          throw new ConflictException(
+            'الدعوة دي عدّت مدة قبولها (١٤ يوم) — اطلب من صاحب النشاط دعوة جديدة',
+          );
+        }
+        if (inv.invitedBy !== lockedVendor.ownerId) {
+          throw new ConflictException(
+            'الدعوة دي كانت من صاحب النشاط السابق — صاحب النشاط الحالي يدعوك من جديد لو عاوزك في فريقه',
+          );
+        }
+        if (lockedVendor.status !== 'approved') {
+          throw new ConflictException(
+            'النشاط مش معتمَد دلوقتي — قبول الدعوة بعد اعتماد النشاط',
+          );
+        }
+      }
       const me = await tx.findOne(User, { where: { id: user.id } });
       if (!accept) {
         inv.status = 'rejected';
@@ -3103,6 +3189,15 @@ export class PeopleService {
           'عليك مدة مؤقتة شغالة أو جاية عند النشاط ده — صاحب النشاط ينهيها أو يعدّل عضويتك الأول وبعدين تقبل الدعوة، عشان ما تتمسحش من غير ما حد ياخد باله',
         );
       }
+      // Team-extra P1-2/P2-1: a fresh acceptance starts clean —
+      // no revived emergency delegation from a previous life of
+      // the row, addedBy is the inviter, and stale employee-scope
+      // option toggles do not re-grant anything.
+      await tx.delete(OptionToggle, {
+        scope: 'employee',
+        vendorId: vendor.id,
+        userId: user.id,
+      });
       if (teamRow) {
         teamRow.role = inv.role;
         teamRow.permissions = permissions;
@@ -3110,6 +3205,8 @@ export class PeopleService {
         teamRow.resourceScopes = inv.resourceScopes ?? {};
         teamRow.status = 'active';
         teamRow.expiresAt = inv.expiresAt ?? null;
+        teamRow.emergencyDelegation = null;
+        teamRow.addedBy = inv.invitedBy;
         teamRow = await tx.save(teamRow);
       } else {
         teamRow = await tx.save(
@@ -3282,6 +3379,17 @@ export class PeopleService {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `team-invite:${vendor.id}:${courier.userId}`,
       ]);
+      // Team-extra P2-2: recheck affiliation on the LOCKED courier
+      // row inside the transaction (same advisory lock as
+      // removeCompanyCourier) — a concurrent removal can no longer
+      // leave/recreate team permissions for a now-free courier.
+      const lockedCourier = await tx.findOne(Courier, {
+        where: { id: courierId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedCourier || lockedCourier.companyId !== company.id) {
+        throw new NotFoundException('المندوب ده مش تابع لشركتك');
+      }
       let existing = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: courier.userId },
         lock: { mode: 'pessimistic_write' },
@@ -3296,8 +3404,26 @@ export class PeopleService {
           }
         : null;
       if (existing) {
+        // Team-extra P2-1: reactivating a row from a previous life
+        // (inactive/expired, or a non-courier role) starts clean —
+        // no revived delegation, scopes, windows or option toggles
+        // ride along; role is courier, addedBy is the company owner.
+        const reactivating =
+          existing.role !== 'courier' || !teamMembershipActive(existing);
+        existing.role = 'courier';
         existing.permissions = clean;
         existing.status = 'active';
+        if (reactivating) {
+          existing.emergencyDelegation = null;
+          existing.resourceScopes = {};
+          existing.addedBy = user.id;
+          if (cleanWindows === undefined) existing.permissionWindows = [];
+          await tx.delete(OptionToggle, {
+            scope: 'employee',
+            vendorId: vendor.id,
+            userId: courier.userId,
+          });
+        }
         if (cleanWindows !== undefined)
           existing.permissionWindows = cleanWindows;
         if (grantExpiresAt !== undefined) existing.expiresAt = grantExpiresAt;
@@ -3399,23 +3525,86 @@ export class PeopleService {
     assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(courierId))
       throw new NotFoundException('المندوب غير موجود');
-    const courier = await this.couriers.findOne({ where: { id: courierId } });
-    if (!courier || courier.companyId !== company.id) {
+    const courierPre = await this.couriers.findOne({
+      where: { id: courierId },
+    });
+    if (!courierPre || courierPre.companyId !== company.id) {
       throw new NotFoundException('المندوب ده مش تابع لشركتك');
     }
-    // Snapshot what removal revokes, for the audit row below.
-    const teamRowBefore = await this.team.findOne({
-      where: { vendorId: vendor.id, userId: courier.userId, role: 'courier' },
-    });
-    courier.companyId = null;
-    courier.company = null;
-    courier.affiliationSource = null;
-    const saved = await this.couriers.save(courier);
-    await this.team.delete({
-      vendorId: vendor.id,
-      userId: courier.userId,
-      role: 'courier',
-    });
+    // Team-extra P1-2/P2-2: ONE transaction under the same advisory
+    // lock as setCompanyCourierPermissions/invite — affiliation
+    // unlink + team row + employee option toggles + audit commit
+    // together; a concurrent permission-set serialises instead of
+    // recreating team permissions for a now-free courier, and a
+    // crash cannot leave team permissions without affiliation.
+    const actorName = await this.auditActorName(user.id);
+    const { saved, courier, teamRowBefore } = await this.ds.transaction(
+      async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `team-invite:${vendor.id}:${courierPre.userId}`,
+        ]);
+        const locked = await tx.findOne(Courier, {
+          where: { id: courierId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked || locked.companyId !== company.id) {
+          throw new NotFoundException('المندوب ده مش تابع لشركتك');
+        }
+        const before = await tx.findOne(VendorTeamMember, {
+          where: {
+            vendorId: vendor.id,
+            userId: locked.userId,
+            role: 'courier',
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+        locked.companyId = null;
+        locked.company = null;
+        locked.affiliationSource = null;
+        const savedCourier = await tx.save(locked);
+        await tx.delete(VendorTeamMember, {
+          vendorId: vendor.id,
+          userId: locked.userId,
+          role: 'courier',
+        });
+        await tx.delete(OptionToggle, {
+          scope: 'employee',
+          vendorId: vendor.id,
+          userId: locked.userId,
+        });
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: user.id,
+            actorName,
+            action: 'delivery_company.courier_removed',
+            resourceType: 'delivery_company',
+            resourceId: company.id,
+            resourceName: company.name,
+            details: {
+              vendorId: vendor.id,
+              courierId: locked.id,
+              courierUserId: locked.userId,
+              before: before
+                ? {
+                    role: before.role,
+                    permissions: [...(before.permissions ?? [])],
+                    status: before.status,
+                    permissionWindows: visibleTeamWindows(before),
+                    expiresAt: before.expiresAt ?? null,
+                  }
+                : null,
+              after: null,
+            },
+          }),
+        );
+        return {
+          saved: savedCourier,
+          courier: locked,
+          teamRowBefore: before,
+        };
+      },
+    );
+    void teamRowBefore;
     try {
       this.realtime?.closeUser(courier.userId, 'permissions-changed');
     } catch {
@@ -3457,31 +3646,6 @@ export class PeopleService {
         },
       );
     }
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        actorName: await this.auditActorName(user.id),
-        action: 'delivery_company.courier_removed',
-        resourceType: 'delivery_company',
-        resourceId: company.id,
-        resourceName: company.name,
-        details: {
-          vendorId: vendor.id,
-          courierId: courier.id,
-          courierUserId: courier.userId,
-          before: teamRowBefore
-            ? {
-                role: teamRowBefore.role,
-                permissions: [...(teamRowBefore.permissions ?? [])],
-                status: teamRowBefore.status,
-                permissionWindows: visibleTeamWindows(teamRowBefore),
-                expiresAt: teamRowBefore.expiresAt ?? null,
-              }
-            : null,
-          after: null,
-        },
-      }),
-    );
     return { ...this.courierView(saved), removed: true };
   }
 
