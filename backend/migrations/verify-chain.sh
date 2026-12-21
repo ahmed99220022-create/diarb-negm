@@ -137,6 +137,7 @@ FILES=(
   money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
   auth-extra-phone-claims.sql
+  i18n-extra-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

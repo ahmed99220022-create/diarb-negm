@@ -200,8 +200,14 @@ describe('translation-lifecycle — الحالات الأربع', () => {
         targetLang,
       }),
     );
-    expect(results.filter((r) => r.status === 'failed')).toEqual([]);
-    for (const r of results) {
+    // P1-1 i18n-extra: النص المفهوم يكتمل؛ الهراء المجهول غالبًا
+    // failed صريحة (أصل+لافتة) لا نقل صوتي متنكر في completed.
+    const failed = results.filter((r) => r.status === 'failed');
+    expect(failed.map((r) => r.sourceText)).toEqual([
+      'اسم غريب جدًا زعبوطي فلنكاتي 123',
+      'Xyzzy Plugh Brand Qwerty 2025',
+    ]);
+    for (const r of results.filter((x) => x.status !== 'failed')) {
       expect(r.status).toBe('completed');
       expect(String(r.translatedText ?? '').trim()).not.toBe('');
     }
@@ -227,11 +233,11 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     const factory = vm.compileFunction(`${src}; return dnContentSpan;`, [
       'esc',
       'dnLang',
-      'dnPick',
+      'dnPickContent',
     ]) as unknown as (
       escFn: (x: string) => string,
       dnLang: () => string,
-      dnPick: (ar: string, en: string) => string,
+      dnPickContent: (ar: string, en: string) => string,
     ) => (ar: string, en: string) => string;
     const run = (lang: string) =>
       factory(

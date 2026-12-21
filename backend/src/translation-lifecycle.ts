@@ -19,7 +19,9 @@
 // مدفوع: المترجم هو قاموس content-i18n المحلي.
 import { createHash } from 'crypto';
 import {
+  CONTENT_I18N_DICT_VERSION,
   CONTENT_I18N_PAIRS,
+  assessTranslationQuality,
   detectContentLang,
   ensureLocalTranslation,
   translateArToEn,
@@ -59,6 +61,8 @@ export interface TranslationRecord {
   failureReason: string | null;
   reviewedBy: string | null;
   reviewedAt: Date | null;
+  /** P2-5: نسخة القاموس اللي اتبنت عليها الترجمة المولدة. */
+  dictVersion?: string | null;
 }
 
 export function sourceVersionOf(sourceText: string): string {
@@ -83,6 +87,7 @@ function base(
     failureReason: null,
     reviewedBy: null,
     reviewedAt: null,
+    dictVersion: CONTENT_I18N_DICT_VERSION,
     ...partial,
     sourceVersion: sourceVersionOf(partial.sourceText),
   };
@@ -103,6 +108,33 @@ export function completeTranslation(
   const text = String(translatedText ?? '').trim();
   if (!text && rec.sourceText.trim()) {
     return failTranslation(rec, 'empty_translation_result', at);
+  }
+  // P1-1: ناتج غير فارغ لا يعني مكتملًا؛ نقل صوتي غالب أو
+  // لغة خاطئة = failed صريحة والعرض أصل+لافتة.
+  if (
+    text &&
+    rec.sourceText.trim() &&
+    detectContentLang(rec.sourceText) !== rec.targetLang &&
+    !rec.manual &&
+    !assessTranslationQuality(rec.sourceText, rec.targetLang).complete
+  ) {
+    return failTranslation(
+      { ...rec, translatedText: null },
+      'incomplete_translation_unknown_words',
+      at,
+    );
+  }
+  if (
+    text &&
+    detectContentLang(text) !== 'none' &&
+    detectContentLang(text) !== rec.targetLang &&
+    text !== rec.sourceText.trim()
+  ) {
+    return failTranslation(
+      { ...rec, translatedText: null },
+      'translation_wrong_language',
+      at,
+    );
   }
   return {
     ...rec,
@@ -183,6 +215,9 @@ export function attemptLocalTranslation(
   // نقل حرفي/إبقاء أصل، أصل حرفيًا أخيرًا — أي نص غير فاضي
   // يطلع له ترجمة، وfailed للمستحيل بس (مصدر فاضي).
   try {
+    if (!assessTranslationQuality(p.sourceText, p.targetLang).complete) {
+      return failTranslation(rec, 'incomplete_translation_unknown_words', at);
+    }
     const out = ensureLocalTranslation(p.sourceText, p.targetLang);
     return completeTranslation(rec, out, at);
   } catch (e) {
@@ -359,8 +394,20 @@ export function describeContentTranslations(
           s.translated === s.source ||
           s.translated ===
             ensureLocalTranslation(s.source, s.targetLang).trim());
+      // P1-1/P1-3: مولدة ناقصة الجودة أو بلغة خاطئة ليست
+      // completed؛ يدوية بلغة الهدف الصحيحة تفضل مكتملة.
+      const quality = assessTranslationQuality(s.source, s.targetLang);
+      const generatedIncomplete =
+        !!s.translated && s.translated === generatedNow && !quality.complete;
+      const wrongLanguage =
+        !!s.translated &&
+        detectContentLang(s.translated) !== 'none' &&
+        detectContentLang(s.translated) !== s.targetLang &&
+        s.translated !== s.source;
       const manual =
         !emptyResult &&
+        !generatedIncomplete &&
+        !wrongLanguage &&
         !!s.translated &&
         s.translated !== generatedNow &&
         (!old ||
@@ -378,10 +425,14 @@ export function describeContentTranslations(
         manual,
         attemptAt: at,
       });
-      if (emptyResult) {
+      if (emptyResult || generatedIncomplete || wrongLanguage) {
         rec = failTranslation(
           { ...rec, translatedText: null, manual: false },
-          'empty_translation_result',
+          emptyResult
+            ? 'empty_translation_result'
+            : wrongLanguage
+              ? 'translation_wrong_language'
+              : 'incomplete_translation_unknown_words',
           at,
         );
       } else if (!s.translated) {

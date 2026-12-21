@@ -1431,7 +1431,7 @@ function cityGov(){ return citySettings().governorate; }
 /* يطبّق اسم المدينة وشعارها على العنوان وشاشة البداية والترويسة والتذييل (خارج #app). */
 function applyCitySettings(){
   var c = citySettings();
-  document.title = 'المنصة الخدمية - ' + c.nameAr;
+  document.title = (typeof dnLang==='function'&&dnLang()==='en') ? ('Diarb Negm Service Platform - ' + (c.nameEn || c.nameAr)) : ('المنصة الخدمية - ' + c.nameAr);
   var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = 'المنصة الخدمية<span class="splash-city">مدينة ' + esc(c.nameAr) + '</span>';
   var ss = document.querySelector('.splash-slogan'); if(ss) ss.textContent = c.slogan;
   var ssub = document.querySelector('.splash-sub'); if(ssub) ssub.textContent = 'المنصة الخدمية الشاملة لـ' + c.coverage + ' — محافظة ' + c.governorate;
@@ -1576,7 +1576,7 @@ function defaultState(){
   return st;
 }
 function nowStr(){
-  try{ return new Date().toLocaleString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
+  try{ return new Date().toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
 }
 var LS_KEY = 'diarbNegmPhase2_v1';
 var S = null;
@@ -1861,7 +1861,7 @@ function dnShowSessions(){
     rows.forEach(function(x){
       h += '<div class="card" style="padding:10px 12px;margin-bottom:8px"><b>'+esc(x.deviceLabel || 'جهاز')+'</b>'
         + (x.current ? ' <span class="pill pill-paid">الجهاز ده</span>' : '')
-        + '<br /><span class="small muted">آخر استخدام: '+esc(x.lastUsedAt ? new Date(x.lastUsedAt).toLocaleString('ar-EG-u-nu-latn') : '—')+'</span>'
+        + '<br /><span class="small muted">آخر استخدام: '+esc(x.lastUsedAt ? new Date(x.lastUsedAt).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo'}) : '—')+'</span>'
         + (x.current ? '' : '<div class="form-actions" style="margin-top:8px"><button class="btn btn-danger btn-sm" onclick="dnRevokeSession(\''+escJs(x.id)+'\')">إغلاق الجلسة دي</button></div>')
         + '</div>';
     });
@@ -1963,6 +1963,7 @@ function apiAttempt(path, method, body, attempt, opts){
         if(data && (__enScr && data.messageEn ? data.messageEn : data.message)){
           var __m = __enScr && data.messageEn ? data.messageEn : data.message;
           msg = Array.isArray(__m) ? __m.join(__enScr ? ', ' : '، ') : String(__m);
+          if(__enScr && !data.messageEn && /[\u0600-\u06FF]/.test(msg)) msg += ' (Original in Arabic)';
         }
         /* Finish-32 edge-cases: 429 / 5xx must never surface as a raw
            English server string («Too many requests», «Internal server
@@ -4045,12 +4046,26 @@ function dnPickContent(ar, en){
    سلسلة الترجمة المحلية بتطلع ترجمة لأي نص. اللافتة بلغة
    المشاهد وبتبدل في نفس الشاشة عبر data-dn-ar/en (فاضية في
    لغة الأصل نفسها). */
+function dnAltAttrs(ar, en){ ar = ar || ''; en = en || '';
+  return 'alt="'+esc(dnPickContent(ar,en))+'" data-dn-alt-ar="'+esc(ar)+'" data-dn-alt-en="'+esc(en||ar)+'"'; }
 function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
-  var arArabic = /[\u0600-\u06FF]/.test(ar);
-  var enLatin = /[A-Za-z]/.test(en);
-  var missingEn = arArabic && (!en || en === ar);
-  var missingAr = enLatin && !arArabic && !ar;
-  var shownAr = ar || en, shownEn = en || ar;
+  /* P1-1/P1-3: كشف لغة فعلي لا مجرد فراغ/تساوٍ — عربي في حقل
+     الإنجليزي أو إنجليزي في حقل العربي أو غياب التوأم كلها
+     تعرض الأصل مع لافتة لغته في الشاشة المقابلة. */
+  function langOf(t){ var a=(String(t).match(/[\u0600-\u06FF]/g)||[]).length;
+    var e=(String(t).match(/[A-Za-z]/g)||[]).length;
+    if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+  var arLang = langOf(ar), enLang = langOf(en);
+  if(ar && ar === en){ shownAr = ar; shownEn = en;
+    return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(ar)+'</span>'; }
+  var shownAr, shownEn, missingEn = false, missingAr = false;
+  if(arLang === 'ar' && enLang === 'en'){ shownAr = ar; shownEn = en; }
+  else if(arLang === 'en' && enLang === 'ar'){ shownAr = en; shownEn = ar; }
+  else if(arLang === 'ar'){ shownAr = ar; shownEn = ar; missingEn = true; }
+  else if(enLang === 'en'){ shownAr = en; shownEn = en; missingAr = true; }
+  else if(arLang === 'en'){ shownAr = ar; shownEn = ar; missingAr = true; }
+  else if(enLang === 'ar'){ shownAr = en; shownEn = en; missingEn = true; }
+  else { shownAr = ar || en; shownEn = en || ar; }
   var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnPickContent(shownAr,shownEn))+'</span>';
   if(missingEn) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="" data-dn-en="(Original in Arabic)">'+(dnLang()==='en' ? '(Original in Arabic)' : '')+'</span>';
   else if(missingAr) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="(الأصل بالإنجليزية)" data-dn-en="">'+(dnLang()==='en' ? '' : '(الأصل بالإنجليزية)')+'</span>';
@@ -4122,7 +4137,13 @@ function dnCancelConfirmHTML(o){
 }
 function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(function(el){
   var v = el.getAttribute(lang==='en' ? 'data-dn-en' : 'data-dn-ar');
-  el.textContent = v == null ? '' : v; }); }
+  el.textContent = v == null ? '' : v; });
+  document.querySelectorAll('[data-dn-alt-ar]').forEach(function(el){
+    var v = el.getAttribute(lang==='en' ? 'data-dn-alt-en' : 'data-dn-alt-ar');
+    if(v != null) el.setAttribute('alt', v); });
+  document.querySelectorAll('[data-dn-label-ar]').forEach(function(el){
+    var v = el.getAttribute(lang==='en' ? 'data-dn-label-en' : 'data-dn-label-ar');
+    if(v != null) el.setAttribute('label', v); }); }
 /* Ultimate-security: esc() does NOT make a value safe inside a
    single-quoted JS string in an inline handler
    (onclick="fn('"+escJs(x)+"')"): a stored value containing '
@@ -4261,7 +4282,7 @@ function isolateLtr(text){
   return s;
 }
 function fmt(n){ var num = Number(n||0); if(isNaN(num)) return String(n); return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. */
-function egp(n){ var num = Number(n||0); if(isNaN(num)) return String(n) + ' ج.م'; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ج.م'; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
+function egp(n){ var suf = (typeof dnLang==='function' && dnLang()==='en') ? ' EGP' : ' ج.م'; var num = Number(n||0); if(isNaN(num)) return String(n) + suf; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suf; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
 function catOf(id){
   if(id == null) return null;
   var i, c;
@@ -4282,7 +4303,7 @@ function qtyOut(p){ return !p || p.active === false || (!isOpenQty(p) && (p.stoc
 function bizCount(catId){ return S.businesses.filter(function(b){return b.cat===catId && b.active;}).length; }
 function nextDueStr(){
   var d = new Date(); var due = new Date(d.getFullYear(), d.getMonth()+1, 1);
-  try{ return due.toLocaleDateString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
+  try{ return due.toLocaleDateString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
 }
 function subPill(st){
   if(st==='paid') return '<span class="pill pill-paid">مدفوع</span>';
@@ -4319,11 +4340,11 @@ function fmtHour(h){
     var hh = Math.floor(h), mm = Math.round((h - hh) * 60);
     if(mm===60){ hh += 1; mm = 0; }
     if(mm===0) return fmtHour(hh);
-    var base = (hh===24) ? '12' : (hh===12 ? '12' : (hh<12 ? String(hh) : String(hh-12)));
+    var base = (hh===24 || hh===0) ? '12' : (hh===12 ? '12' : (hh<12 ? String(hh) : String(hh-12)));
     var suf = (hh===24 || hh<12) ? 'صباحًا' : (hh===12 ? 'ظهرًا' : 'مساءً');
     return base + ':' + (mm<10 ? '0'+mm : ''+mm) + ' ' + suf;
   }
-  if(h===24) return '12 منتصف الليل';
+  if(h===24 || Number(h)===0) return '12 منتصف الليل';
   if(h===12) return '12 ظهرًا';
   if(h<12) return h + ' صباحًا';
   return (h-12) + ' مساءً';
@@ -5499,7 +5520,7 @@ function topVoiceSearch(btn){
   if(!SR){ toast('البحث الصوتي غير متاح في هذا المتصفح — جرّب متصفح كروم. الكتابة تعمل كالمعتاد.', true); return; }
   if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){} }
   var r; try{ r = new SR(); }catch(e){ toast('ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
-  r.lang = 'ar-EG'; r.interimResults = false; r.maxAlternatives = 1; TOP_VOICE.recog = r;
+  r.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG'; r.interimResults = false; r.maxAlternatives = 1; TOP_VOICE.recog = r;
   r.onresult = function(ev){
     var txt = '';
     for(var i = 0; i < ev.results.length; i++){ if(ev.results[i].isFinal) txt += ev.results[i][0].transcript; }
@@ -5910,7 +5931,7 @@ function bizCard(b){
   var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'" onclick="toggleFavVendor(\''+escJs(b.id)+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
   return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+escJs(b.id)+'\')">'
     + _star
-    + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
+    + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
     + '<div class="biz-band" style="--dn-accent:'+b.colorFor+'">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+escU(b.name)+'</b></div>'
@@ -6072,7 +6093,7 @@ function renderMapPage(){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){
       var z = bizZoneId(b);
-      h += '<article class="card biz-card">' + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
+      h += '<article class="card biz-card">' + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
         + '<b>' + escU(b.name) + '</b>' + openNowBadgeHTML(b)
         + '<div class="biz-meta"><span>' + icon('pin') + escU(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
@@ -7486,7 +7507,7 @@ function recBasketsTabHTML(){
       var sub = null;
       subs.forEach(function(s){ if(s.id === d.recurringOrderId) sub = s; });
       var pref = (sub && sub.paymentMethod) || 'cash_on_delivery';
-      var items = (d.items || []).map(function(it){ return '<div class="kv"><span>' + esc(it.nameSnapshot) + ' × ' + it.quantity + '</span><b>' + egp(it.total) + '</b></div>'; }).join('');
+      var items = (d.items || []).map(function(it){ return '<div class="kv"><span>' + dnContentSpan(it.nameSnapshot, it.nameSnapshotEn) + ' × ' + it.quantity + '</span><b>' + egp(it.total) + '</b></div>'; }).join('');
       return '<section class="card" style="padding:12px 16px;margin-bottom:12px"><b>' + esc(d.vendorName || 'طلب أسبوعي') + '</b> — مسودة جاهزة للتأكيد'
         + ' <span class="pill pill-late">تنتهي بعد ' + recDraftHoursLeft(d) + ' ساعة</span>'
         + '<div style="margin:8px 0">' + items + '</div>'
@@ -7504,7 +7525,7 @@ function recBasketsTabHTML(){
   } else {
     h += subs.map(function(s){
       var next = '';
-      try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+      try{ next = new Date(s.nextRunAt).toLocaleDateString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
       var cancelBtn = s.status === 'active'
         ? '<button class="btn btn-ghost btn-sm" onclick="recAskCancelSub(\'' + escJs(s.id) + '\')">إلغاء الاشتراك الأسبوعي</button>'
         : '<span class="pill pill-conf">ملغى</span>';
@@ -7590,8 +7611,8 @@ function recAskCancelSub(id){
   (REC_SUBS || []).forEach(function(x){ if(x.id === id) s = x; });
   if(!s){ toast('ماقدرناش نلاقي الاشتراك — حدّث القائمة وحاول تاني.', true); return; }
   var next = '';
-  try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
-  var itemsTxt = (s.items || []).map(function(it){ return esc(it.nameSnapshot || it.name || 'صنف') + ' × ' + (it.quantity || 1); }).join('، ');
+  try{ next = new Date(s.nextRunAt).toLocaleDateString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+  var itemsTxt = (s.items || []).map(function(it){ return dnContentSpan(it.nameSnapshot || it.name || 'صنف', it.nameSnapshotEn) + ' × ' + (it.quantity || 1); }).join('، ');
   openModal(dnCancelConfirmHTML({
     titleAr: 'إلغاء الاشتراك الأسبوعي', titleEn: 'Cancel weekly subscription', ref: '',
     rows: [
@@ -11046,7 +11067,7 @@ function vendorProducts(b){
   if(_vfin.data && _vfin.data.byProduct) _vfin.data.byProduct.forEach(function(r){ if(r && r.id) _soldByProduct[r.id] = Number(r.sold || 0); });
   prods.forEach(function(p){
     var _sold = (_vfin.data && Object.prototype.hasOwnProperty.call(_soldByProduct, p.id)) ? _soldByProduct[p.id] : null;
-    h += '<div class="card row-card"><img loading="lazy" decoding="async" src="'+safeHref(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''),{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'
+    h += '<div class="card row-card"><img loading="lazy" decoding="async" src="'+safeHref(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''),{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'
       + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
       + ' <span class="muted small">— '+(isOpenQty(p) ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+' — مبيعات سابقة: '+(_sold === null ? (_vfin.loading ? 'جاري تحميل…' : '—') : fmt(_sold))+'</span><br />'
@@ -11904,7 +11925,7 @@ function ownerRestoreCard(){
             var kind = en
               ? (r.kind === 'nightly' ? 'Nightly' : (r.kind === 'safety' ? 'Restore-safety' : 'Manual'))
               : (r.kind === 'nightly' ? 'ليلية' : (r.kind === 'safety' ? 'أمان استعادة' : 'يدوية'));
-            if(r.status === 'local-only') kind += en ? ' · local-only (no offsite copy)' : ' · محلية فقط (بلا نسخة خارجية)';
+            if(r.status === 'local-only') kind += en ? ' · local-only (no offsite copy)' : ' · محلية بس (بلا نسخة خارجية)';
             var when = String(r.createdAtCairo || r.createdAt || '').replace(' Africa/Cairo', '').replace(/(\d{2}:\d{2}):\d{2}/, '$1');
             var sizeShort = wBackupFmtSize(r.sizeBytes).replace('ميجابايت','ميجا').replace('كيلوبايت','كيلو');
             return '<option value="' + esc(r.id) + '">' + esc(kind + ' · ' + when + ' · ' + sizeShort) + '</option>';
@@ -15287,7 +15308,7 @@ function routeSchematicHTML(t){
    المحفوظة في ORDER_CHAT بدل إعادة الجلب. */
 var ORDER_CHAT = {}; // orderId -> {loading, data, error, footKey}
 function orderChatTime(iso){
-  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ return ''; }
+  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ return ''; }
 }
 function orderChatFootHTML(orderId, d){
   var st = ORDER_CHAT[orderId] || {};
@@ -15718,7 +15739,7 @@ function w8OpenPartialOfferModal(orderServerId){
   var rows = items.map(function(it){
     var pid = it.productId || '';
     return '<label style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)"><input type="checkbox" class="w8-po-item" data-pid="'+esc(pid)+'" />'
-      + '<span class="grow"><b>'+esc(it.nameSnapshot||'')+'</b> — '+egp(it.priceSnapshot||0)+' × '+it.quantity+' = '+egp(it.total||0)+'</span>'
+      + '<span class="grow"><b>'+dnContentSpan(it.nameSnapshot||'', it.nameSnapshotEn)+'</b> — '+egp(it.priceSnapshot||0)+' × '+it.quantity+' = '+egp(it.total||0)+'</span>'
       + '<span class="small muted">الكمية غير المتوفرة: <input type="number" min="1" max="'+it.quantity+'" value="'+it.quantity+'" style="width:64px" data-qty-for="'+esc(pid)+'" /></span></label>';
   }).join('');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أصناف غير متوفرة — طلب '+esc(o.no||'')+'</h3>'
@@ -18128,7 +18149,7 @@ function medResultsHTML(){
     var h = '<div class="grid" style="gap:9px">';
     list.forEach(function(m){
       var b = bizOf(m.biz);
-      h += '<div class="card row-card">' + (m.img ? '<img loading="lazy" decoding="async" src="'+safeHref(m.img,{img:true})+'" data-no-i18n alt="'+esc(m.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
+      h += '<div class="card row-card">' + (m.img ? '<img loading="lazy" decoding="async" src="'+safeHref(m.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(m.nameAr || m.name, m.nameEn) + ' style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
         + '</div><div class="row-actions">'+(m.avail && m.biz ? '<button class="btn btn-gold btn-sm" onclick="orderMed(\''+escJs(m.id)+'\')">اطلب الدواء للتوصيل</button>' : '<span class="small muted">اطلب بديلًا أو ارفع روشتة</span>')+'</div></div>';
     });
     return h + '</div>';
@@ -21881,7 +21902,7 @@ function asstStartListen(){
   if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){} }
   var r;
   try{ r = new SR(); }catch(e){ asstSetNote('ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
-  r.lang = 'ar-EG';
+  r.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG';
   r.interimResults = false;
   r.maxAlternatives = 1;
   ASST_VOICE.recog = r;
@@ -21964,7 +21985,7 @@ function asstSpeak(html){
   try{
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ar-EG';
+    u.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG';
     var v = asstArabicVoice();
     if(v) u.voice = v; /* إن لم يوجد صوت عربي يُنطق بالصوت الافتراضي */
     window.speechSynthesis.speak(u);
@@ -25901,7 +25922,7 @@ function renderOnboarding(){
     if(OB.products.length){
       h += '<div class="grid" style="gap:8px;margin-top:14px">';
       OB.products.forEach(function(p, i){
-        h += '<div class="card row-card">'+'<img loading="lazy" decoding="async" src="'+safeHref(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}),{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+(Number(i)||0)+')">مسح</button></div></div>';
+        h += '<div class="card row-card">'+'<img loading="lazy" decoding="async" src="'+safeHref(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}),{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+(Number(i)||0)+')">مسح</button></div></div>';
       });
       h += '</div>';
     }
@@ -27770,7 +27791,7 @@ function renderBizPage(){
   h += dnSelfOrderBlockedHTML(b);
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
-     + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
+     + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
      + '<div class="biz-band" style="--dn-accent:'+(c?c.color:'#4b3ca3')+';height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
      + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
@@ -30961,7 +30982,7 @@ function listingCard(l, showReport){
      badge and never a sale price. (S3-02 decision, Ahmed 2026-12-02
      «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
      spec §8 defines no platform payment — stated on the card.) */
-  var __img = safeUrl(l.img,{img:true}) ? '<img loading="lazy" decoding="async" src="'+safeHref(l.img,{img:true})+'" data-no-i18n alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
+  var __img = safeUrl(l.img,{img:true}) ? '<img loading="lazy" decoding="async" src="'+safeHref(l.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(l.titleAr || l.title, l.titleEn) + ' style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
   return '<article class="card biz-card"><div class="biz-band" style="--dn-accent:'+l.color+'">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
     + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
@@ -31272,7 +31293,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       wsProds.forEach(function(p){
         var vb = bizOf(p.biz);
-        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
@@ -31289,7 +31310,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'
@@ -35148,7 +35169,7 @@ function w3AskCancelOrder(localId){
   var bizName = o.isOpenRequest ? (o.shopName || '') : ((bizOf(o.biz) || {}).name || '');
   var amt = o.isOpenRequest ? (o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal) : o.total;
   var items = (o.itemsRaw || o.items || []);
-  var itemsTxt = items.length ? items.map(function(it){ return esc(it.nameSnapshot || it.nameAr || it.name || 'صنف') + ' × ' + (it.quantity || it.qty || 1); }).join('، ') : '';
+  var itemsTxt = items.length ? items.map(function(it){ return dnContentSpan(it.nameSnapshot || it.nameAr || it.name || 'صنف', it.nameSnapshotEn) + ' × ' + (it.quantity || it.qty || 1); }).join('، ') : '';
   var _confOrd = dnConfirmedPaidAmount(o, amt);
   var paid = _confOrd > 0 || dnHasConfirmedMoney(o, amt);
   var _payTxt = o.paymentStatus==='partially_paid'
@@ -40067,7 +40088,7 @@ function ooLoad(){
   });
 }
 function ooFmtTime(iso){
-  try{ return new Date(iso).toLocaleString('ar-EG-u-nu-latn', {dateStyle:'medium', timeZone:'Africa/Cairo', timeStyle:'short'}); }
+  try{ return new Date(iso).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {dateStyle:'medium', timeZone:'Africa/Cairo', timeStyle:'short'}); }
   catch(e){ return iso || ''; }
 }
 function ooSectionHTML(){
@@ -55130,7 +55151,7 @@ function adminBackup(){
   h += '<section class="card form-card"><div class="sec-head"><h2>النسخ الموجودة</h2><span class="line"></span></div>';
   rows.forEach(function(r){
     var kindAr = r.kind === 'nightly' ? 'ليلية' : (r.kind === 'safety' ? 'أمان استعادة' : 'يدوية');
-    var statusAr = r.status === 'ready' ? 'جاهزة' : (r.status === 'local-only' ? 'محلية فقط — بلا نسخة خارجية (سليمة وقابلة للتنزيل والاستعادة)' : (r.status === 'running' ? 'شغالة دلوقتي…' : 'فشلت'));
+    var statusAr = r.status === 'ready' ? 'جاهزة' : (r.status === 'local-only' ? 'محلية بس — بلا نسخة خارجية (سليمة وقابلة للتنزيل والاستعادة)' : (r.status === 'running' ? 'شغالة دلوقتي…' : 'فشلت'));
     var when = String(r.createdAtCairo || r.createdAt || '').replace(' Africa/Cairo', ' بتوقيت القاهرة');
     h += '<div class="card row-card" style="box-shadow:none;margin-bottom:8px"><div class="grow">'
       + '<b>' + kindAr + ' — ' + statusAr + '</b> <span class="small muted">' + esc(when) + '</span><br />'
@@ -55466,7 +55487,6 @@ var DICT = {
 "aria-label=\"صلاحية":"aria-label=\"Permission",
 "منح تفويض الطوارئ":"Grant emergency delegation",
 ". المفوَّض يدير صلاحيات جدولة غيره ضمن النطاق ده بس، والإلغاء بيتنفذ على طول في نفس جلسته.":". The delegate manages other people's scheduling permissions within this scope only, and revocation applies immediately to their current session.",
-"صلاحية":"Permission",
 "نطاق موارد":"Resource scope",
 "إلغاء التفويض على طول":"Revoke delegation immediately",
 "إلغاء تفويض الطوارئ":"Revoke emergency delegation",
@@ -55989,282 +56009,82 @@ var DICT = {
 'كشف حساب':'Statement','البيان':'Description','التاريخ':'Date','الوقت':'Time','الموعد':'Appointment',
 'من تاريخ':'From date','إلى تاريخ':'To date','غدًا':'Tomorrow',
 'الساعة':'at',/* EN residue help slice: admin/vendor/notifications exact + composable phrases */
-"ماقدرناش نمسح":"We could not delete",
-"الشغل":"Work",
-"ضبط":"Set up",
-"نتيجة":"Result",
-"مجانية":"Free",
-"الوظائف":"Jobs",
-"الأخبار":"News",
-"أطباء":"Doctors",
-"المستخدمون":"Users",
-"اشتراكات":"Subscriptions",
-"مورَّد":"Remitted",
-"شريك مميز":"Featured partner",
-"قرار إداري":"Admin decision",
-"ناجحة":"Successful",
-"فاشلة":"Failed",
-"خارج":"Outside",
-"داخل":"Inside",
-"الجهة":"Party",
-"منتهية":"Expired",
-"نشطة":"Active",
-"متأخرة":"Overdue",
-"المصدر":"Source",
-"أنشأها":"Created by",
-"اكتملت في":"Completed at",
-"تعليقك":"Your comment",
-"ألغاه":"Cancelled by",
-"لحد":"until",
-"من أصل":"out of",
-"المحل مقفول دلوقتي":"The shop is closed now",
 "لقينا العميل:":"We found the customer:",
-"المندوب استلم طلبك":"The courier picked up your order",
 "متابعة لتأكيد الحجز والدفع":"Continue to confirm booking and payment",
 "ماقدرناش نقرا سعر هذه الفترة من المنصة — أعد المحاولة بعد لحظات.":"We could not read the price for this period from the platform — try again in a few moments.",
-"ماقدرناش نإنشاء الحجز.":"We could not create the booking.",
-"اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).":"Enter a valid price above zero (in EGP).",
-"تم تسجيل بلاغك — يظهر الآن في قسم «البلاغات» بلوحة الإدارة للمراجعة واتخاذ إجراء.":"Your report was recorded — it now appears in the Reports section of the admin panel for review and action.",
 "ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان.":"We could not upload the ad photo — the ad was not sent.",
-"إعلانك قيد مراجعة الإدارة — هيظهر للعموم أول ما تعتمده الإدارة، وهيوصلك إشعار بالنتيجة.":"Your ad is under admin review — it will appear publicly once approved, and you will be notified of the result.",
 "مسؤولو التوصيل المتاحون — اختر واحدًا لإسناد المهمة إليه (إن رفض، اختر آخر):":"Available couriers — choose one to assign the task to (if they decline, choose another):",
 "حسب نموذج الإيراد: اشتراك بس":"By revenue model: subscription only",
-"المستحقات (ليه وعليه)":"Dues (owed to and by them)",
 "أضف عنوان توصيل من «حسابي — عناويني» الأول ليتم التوصيل إليك.":"First add a delivery address from My account — My addresses so we can deliver to you.",
-"— لم يُدفع أي مبلغ بعد، فلا يوجد ما يُسترد.":"— No amount has been paid yet, so there is nothing to refund.",
 "تغيير صلاحيات أعضاء الفريق":"Change team member permissions",
 "ماقدرناش نلاقي نشاطك — حدّث الصفحة وحاول تاني.":"We could not find your business — refresh the page and try again.",
 "ماقدرناش نلاقي هذا المنتج — قد يكون محذوفًا بالفعل.":"We could not find this product — it may already be deleted.",
 "ماقدرناش نلاقي الإعلان.":"We could not find the ad.",
-"العروض والكوبونات والأسعار":"Offers, coupons and prices",
-"تعديل شرائح الاشتراكات":"Edit subscription tiers",
 "ماقدرناش نحمّل طلبات الاسترداد من المنصة — جرّب تاني بعد شوية.":"We could not load refund requests from the platform — try again shortly.",
-"ماقدرناش نحفظ الرسوم.":"We could not save the fees.",
 "ماقدرناش نبعت الرسالة — حاول مرة أخرى.":"We could not send the message — try again.",
-"طلبات المعاينة":"Viewing requests",
-"إدارة أقسام الشركة":"Manage company sections",
 "تم تأكيد الحجز — لا يوجد مبلغ مستحق.":"Booking confirmed — no amount due.",
-"اتلغى حجز الخدمة":"Service booking cancelled",
 "ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.":"We could not save the delivery address on the platform — try again.",
 "ماقدرناش نلاقي هذا العنوان.":"We could not find this address.",
 "ماقدرناش نلاقي هذا مسؤول التوصيل.":"We could not find this courier.",
 "ماقدرناش نبعت الطلب — حاول مرة أخرى.":"We could not send the order — try again.",
-"قبول ومنح الإمكانية":"Accept and grant this capability",
-"اعتماد الاشتراك والعمولة":"Approve subscription and commission",
 "أدخل نسبة عمولة صحيحة (من 0 إلى 100).":"Enter a valid commission percentage (0 to 100).",
-"اعتماد اشتراك وعمولة نشاط":"Approve business subscription and commission",
 "هذا القسم حجوزات/دليل بس — لا عمولة عليه.":"This section is bookings/directory only — no commission on it.",
 "أدخل رسمًا صحيحًا.":"Enter a valid fee.",
 "ماقدرناش ننسخ التلقائي — حدّد كلمة المرور من الشاشة وانسخها يدوي.":"We could not copy automatically — select the password on screen and copy it manually.",
-"لم تُحمَّل بيانات التوثيق بعد":"Verification data has not loaded yet",
 "هذا الحساب محمي وماينفعش مسحه.":"This account is protected and cannot be deleted.",
-"مسح الإعلان نهائي":"Permanently delete ad",
 "اتمسح الإعلان نهائي.":"The ad was permanently deleted.",
-"مسح شركات التوصيل":"Delete delivery companies",
 "مدفوعات اشتراكات مؤكدة في الفترة":"Confirmed subscription payments in the period",
 "إيراد الإعلانات المدفوعة المؤكدة في الفترة":"Confirmed paid-ads revenue in the period",
 "ماقدرناش نفتح تأكيد الإلغاء.":"We could not open the cancellation confirmation.",
-"ماقدرناش نصدّر التقرير.":"We could not export the report.",
 "ماقدرناش نفتح التطبيق بهذه البيانات المحفوظة":"We could not open the app with this saved data",
 "أنت الآن تتصرّف بصفة:":"You are now acting as:",
-"إغلاق والبقاء بصفة الموظف":"Close and stay as the employee",
-"تسجيل خروج الموظف":"Sign out the employee",
-"عودة لوضع المالك":"Back to owner mode",
 "جاري تحميل الموظفين من المنصة…":"Loading employees from the platform…",
 "هذا الطلب ملغي — لا يوجد تتبع نشط له.":"This order is cancelled — it has no active tracking.",
-"كل المناطق":"All areas",
-"تصفح المطاعم":"Browse restaurants",
-"انتهى وقتها":"It has expired",
-"حالة الحجز":"Booking status",
 "وفق سياسة الإلغاء المعلنة:":"Per the published cancellation policy:",
-"عدد الأشخاص":"Number of people",
 "استلمت المبلغ كاش — رصيدك من هذا النشاط صفر.":"You received the amount in cash — your balance with this business is zero.",
-"سبب الإلغاء":"Cancellation reason",
-"قيّم المندوب":"Rate the courier",
-"مواعيد العمل والإجازات":"Working hours and holidays",
-"سياسة الدفع للحجوزات":"Payment policy for bookings",
-"بلا دفع داخل التطبيق":"No in-app payment",
-"اسم البنك":"Bank name",
-"إعادة جدولة":"Reschedule",
-"التاريخ الجديد":"New date",
-"وقت البدء الجديد":"New start time",
-"تنعكس على طول عند المستخدم":"Reflected immediately for the user",
 "عدد الحجوزات المسموح في نفس النص ساعة":"Bookings allowed in the same half hour",
 "عدد الحجوزات المسموح في نفس الساعة":"Bookings allowed in the same hour",
-"إنشاء مكان الألعاب":"Create games venue",
 "سعر اليوم (ج.م)":"Price per day (EGP)",
 "أول وقت استلام (ساعة 24)":"Earliest pickup time (24h)",
 "آخر وقت استلام (ساعة 24)":"Latest pickup time (24h)",
-"مسح ساعات المعاينة":"Delete viewing hours",
-"طلبات المعاينة الواردة":"Incoming viewing requests",
 "كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)":"Open quantity — no limit (prepared on order)",
-"وحدة البيع":"Unit of sale",
-"اختر ملف Excel أو CSV":"Choose an Excel or CSV file",
-"تأكيد التسليم للمستخدم":"Confirm delivery to the user",
-"أصناف غير متوفرة":"Unavailable items",
 "صورة الإعلان (اختياري — ارفع من جهازك)":"Ad photo (optional — upload from your device)",
-"حساب التوصيل الحالي":"Current delivery account",
 "لا توجد مهام نشطة الآن.":"No active tasks now.",
-"مسندة إليك":"Assigned to you",
 "متاحة — غير مسندة بعد":"Available — not assigned yet",
-"سجل التوصيلات":"Delivery history",
 "السجل فارغ.":"The record is empty.",
-"استلمت الطلب":"I picked up the order",
-"في الطريق للتسليم":"On the way to deliver",
 "جاري تحميل مستحقات الاشتراكات من المنصة…":"Loading subscription dues from the platform…",
-"لا توجد نتائج مطابقة للبحث والتواريخ":"No results match the search and dates",
-"المستندات معتمَدة":"Documents approved",
 "قاعدة ملزِمة: لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان — أبدًا.":"Binding rule: no badge is ever granted in exchange for a subscription or ad payment.",
 "معايير الشارات (ظاهرة لصاحب النشاط أيضًا)":"Badge criteria (also visible to the business owner)",
-"سحب الشارة":"Revoke badge",
-"حفظ الشرائح":"Save tiers",
-"إلغاء التعطيل":"Undo suspension",
 "لا توجد عمليات مسجلة بعد.":"No transactions recorded yet.",
-"اتسجّل تحويلك":"Your transfer was recorded",
 "مالك المنصة لم يسجّل بيانات دفعه بعد — نسّق الدفع مع الإدارة على طول قبل إرسال الإيصال.":"The platform owner has not recorded their payment details yet — coordinate payment with admin directly before sending the receipt.",
-"رقم العملية / الإيصال (إلزامي للتحويل)":"Transaction / receipt number (required for transfers)",
 "صورة الإيصال (اختياري — بديل لرقم العملية)":"Receipt photo (optional — alternative to the transaction number)",
-"سجل العمليات المالية":"Financial transactions record",
-"تحويلات بانتظار تأكيدي":"Transfers awaiting my confirmation",
 "جاري تحميل التحويلات من المنصة…":"Loading transfers from the platform…",
 "إدارة فريق التوصيل — تسجيلات بانتظار الاعتماد":"Delivery team management — registrations awaiting approval",
 "لا توجد طلبات تسجيل فريق التوصيل بانتظار الاعتماد.":"No delivery-team registration requests awaiting approval.",
-"رفض التسجيل":"Reject registration",
 "كل فريق التوصيل — الحالة والتغطية":"Whole delivery team — status and coverage",
-"مسؤولو التوصيل ومستحقاتهم":"Couriers and their dues",
-"إضافة منطقة تغطية جديدة":"Add a new coverage area",
-"كل مهام التوصيل":"All delivery tasks",
 "لا توجد مهام توصيل.":"No delivery tasks.",
-"ملاحظة (اختياري)":"Note (optional)",
-"ملاحظة للعميل (اختياري)":"Note for the customer (optional)",
-"ألغِ إسناد الدور من كل الموظفين قبل مسحه":"Unassign the role from all employees before deleting it",
 "تحكم المالك — يُطبَّق على طول":"Owner control — applied immediately",
-"لا يظهر أصلًا":"Does not appear at all",
-"اسم الموظف":"Employee name",
 "لا دور مُسندًا — بلا صلاحيات":"No role assigned — no permissions",
-"مسح النموذج":"Delete template",
-"حفظ الإسناد":"Save assignment",
-"التفاصيل وسجل النشاط":"Details and activity log",
-"صلاحيات المستخدمين وحالة الحسابات":"User permissions and account status",
-"بانتظار الدفع — أكمل التحويل من «حجوزاتي» وأرسل رقم الإيصال":"Awaiting payment — complete the transfer from My bookings and send the receipt number",
-"لا توجد نتيجة مطابقة":"No matching result",
-"عقارات وإعلانات":"Real estate and ads",
-"أخبار وفعاليات":"News and events",
-"تعليم ودورات":"Education and courses",
-"مسبق إلزامي":"Advance payment required",
 "لا توجد إعلانات منشورة بعد في هذا القسم.":"No published ads in this section yet.",
-"انشر إعلانك":"Publish your ad",
-"إعلانك الجديد":"Your new ad",
-"لا يظهر للعموم على طول":"Not shown publicly right away",
-"المساحة (م²)":"Area (m²)",
-"إعلاناتي في هذا القسم":"My ads in this section",
 "لم تنشر أي إعلان هنا بعد.":"You have not published any ad here yet.",
-"سبب البلاغ":"Report reason",
-"إرسال البلاغ للإدارة":"Send report to admin",
-"سحب التقديم":"Withdraw application",
-"الوقت المناسب":"Suitable time",
 "صاحب القاعة لم يحدد أسعاره بعد — ماينفعش تكمّل الحجز لحد ما يحدّدها.":"The hall owner has not set prices yet — you cannot complete the booking until they do.",
 "اختر التاريخ الأول لعرض الفترات المتاحة.":"Choose a date first to see available slots.",
-"التقييم متاح بس بعد عملية مكتملة":"Rating is available only after a completed transaction",
 "أسعار هذه القاعة غير مكتملة — ماينفعش الحجز الآن.":"This hall’s prices are incomplete — booking is not possible now.",
 "إجمالي سعر الخدمة (حسب المنصة)":"Total service price (per the platform)",
-"منها زيادة الخميس":"Including the Thursday surcharge",
 "هذه الفترة محجوزة بالفعل في هذا التاريخ — اختر فترة أخرى أو تاريخًا آخر.":"This slot is already booked on this date — choose another slot or date.",
-"سياسة الاسترجاع":"Refund policy",
-"ساعات العمل — من الساعة":"Working hours — from",
-"عدد الإعادات بعد كل كشف جديد":"Follow-ups after each new consultation",
 "سعر كل إعادة على حدة (ج.م) — صفر = مجانية":"Price per follow-up (EGP) — zero = free",
-"إلغاء الموعد وتحرير الفترة":"Cancel appointment and free the slot",
 "لا إعادات — كل زيارة بعد الكشف الأول تُحسب كشفًا جديدًا.":"No follow-ups — every visit after the first consultation counts as a new consultation.",
-"عرض صورة الروشتة":"View prescription photo",
-"تظهر على طول في قسم الوظائف":"Appears immediately in the Jobs section",
-"إعادة للمراجعة":"Send back for review",
-"تم التنفيذ":"Done",
-"بحث داخل الإعلانات":"Search within ads",
-"لا توجد إعلانات بانتظار المراجعة.":"No ads awaiting review.",
-"كل الإعلانات":"All ads",
-"حظر إعلان أو معلن":"Block an ad or advertiser",
-"حظر هذا الإعلان":"Block this ad",
-"حظر المعلن وكل إعلاناته":"Block the advertiser and all their ads",
-"رفع الحظر":"Lift the block",
-"سبب الرفض (يصل إلى المعلن)":"Rejection reason (sent to the advertiser)",
-"يحددها مالك المنصة بس":"Set by the platform owner only",
 "أي تعديل هنا ينطبق على الطلبات الجديدة بس — الحملات المعتمدة تحتفظ بسعرها ومدتها.":"Any change here applies to new requests only — approved campaigns keep their price and duration.",
-"حفظ الباقات":"Save packages",
-"حملات قيد المراجعة":"Campaigns under review",
 "لا توجد حملات إعلانية بانتظار المراجعة.":"No ad campaigns awaiting review.",
-"كل الحملات الإعلانية":"All ad campaigns",
 "لا توجد حملات إعلانية بعد — يطلب أصحاب الأنشطة إعلاناتهم من لوحة صاحب النشاط.":"No ad campaigns yet — business owners request ads from their dashboard.",
-"استئناف النشر":"Resume publishing",
-"سبب الرفض (يصل إلى صاحب النشاط)":"Rejection reason (sent to the business owner)",
-"تم اتخاذ إجراء":"Action taken",
-"تحويل إلى مهمة داخلية":"Convert to an internal task",
-"عنوان المهمة":"Task title",
-"الموعد النهائي":"Deadline",
-"الموعد إلزامي — المهمة التي يتجاوز موعدها دون إكمال تظهر بعلامة «متأخرة».":"A deadline is required — a task past its deadline without completion is marked Overdue.",
-"إنشاء المهمة":"Create task",
-"فتح التذكرة في لوحة الدعم":"Open the ticket in the support panel",
 "الطلب المرتبط غير موجود الآن.":"The linked order does not exist now.",
-"مهمة نشطة":"Active task",
-"مهمة متأخرة عن موعدها":"Overdue task",
-"كل الأولويات":"All priorities",
 "لا توجد مهام مطابقة للفلترة الحالية.":"No tasks match the current filter.",
-"التفاصيل والمصدر":"Details and source",
-"تذكرة مفتوحة":"Open ticket",
-"تعيين موظف مسؤول":"Assign a responsible employee",
-"تعيين الموظف":"Assign employee",
-"رد الإدارة (يصل للمستخدم)":"Admin reply (sent to the user)",
 "ملاحظة داخلية (للموظفين بس — لا يراها المستخدم)":"Internal note (staff only — the user cannot see it)",
-"حفظ الملاحظة الداخلية":"Save internal note",
-"الطلبات المتأخرة":"Late orders",
 "لا توجد طلبات متأخرة دلوقتي.":"No late orders right now.",
-"ماقدرناش نلاقي":"We could not find",
-"ماقدرناش نحفظ":"We could not save",
-"ماقدرناش نبعت":"We could not send",
-"ماقدرناش نرفع":"We could not upload",
-"ماقدرناش نفتح":"We could not open",
-"ماقدرناش نصدّر":"We could not export",
-"ماقدرناش ننسخ":"We could not copy",
-"لا توجد":"There are no",
-"لا يوجد":"There is no",
-"تم إلغاء":"Cancelled:",
-"اتضاف القسم":"Section added",
-"حدّث صاحب النشاط":"Business owner updated",
 "تم تعطيل حساب":"Account suspended:",
-"مُنحت شارة":"Badge granted:",
-"سُحبت شارة":"Badge revoked:",
-"حُذف القسم":"Section deleted:",
-"تم إرسال إعلانك":"Your ad was sent:",
-"تم اعتماد الإعلان":"Ad approved:",
-"نُشرت وظيفة":"Job published:",
-"حدّث الطبيب":"Doctor updated:",
-"اتعمل طلب المعاينة":"Viewing request created",
-"تم إلغاء الطلب":"Order cancelled",
-"ماينفعش الانتقال من":"Cannot move from",
-"بيانات دفعه المباشر":"direct payment details",
-"الطرق المفعّلة الآن":"methods enabled now",
-"بيانات نشاطه":"business details",
-"تم حفظ بيانات نشاطك":"Your business details were saved:",
-"تم حفظ التعديل":"Change saved",
-"اعتمد المالك لنشاط":"Owner approved for business:",
-"واتسجّل القرار":"and the decision was recorded",
-"هذا النشاط بنموذج":"This business uses the model",
-"للموظف":"for the employee",
-"قسم نشر":"publishing section",
-"سجّل الموظف":"Employee recorded:",
-"تم الاعتماد":"Approved",
-"هذا الحساب محمي":"This account is protected",
-"في الفترة":"in the period",
-"على المنصة":"on the platform",
 "بانتظار المراجعة":"Awaiting review",
 "في هذا القسم":"in this section",
 "في هذا التاريخ":"on this date",
-"بعد شوية":"shortly",
-"مرة أخرى":"again",
-"على طول":"immediately",
-"دلوقتي":"now",
-"تجريبي":"demo",
-"تجريبية":"demo",
 'ظهرًا':'noon','عصرًا':'PM','منتصف الليل':'midnight',
 'يوم':'day','أيام':'days','ساعات':'hours','دقيقة':'minute','دقائق':'minutes',
 'الوقت المتوقع (دقيقة)':'Estimated time (minutes)',
@@ -56578,7 +56398,6 @@ var DICT = {
 'قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها':'Products total — pay online now or cash on delivery, depending on the method you choose',
 'لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية':'No businesses are shown in this section yet — try another section or come back later',
 'مفيش أقسام ظاهرة دلوقتي — جرّب تاني بعد شوية':'No sections are shown right now — try again later',
-
 /* DESIGN216: customer panel + tracking (full sentences, no fragments
    that could mangle user content — names stay escU/data-no-i18n) */
 'حسابي — طلباتي وحجوزاتي ومدفوعاتي':'My account — my orders, bookings and payments',
@@ -59454,7 +59273,6 @@ var DICT = {
 'سر توقيع الـ webhook CARD_GATEWAY_WEBHOOK_SECRET في البيئة':'Webhook signing secret CARD_GATEWAY_WEBHOOK_SECRET in the environment',
 'رابط صفحة الدفع المستضافة CARD_GATEWAY_CHECKOUT_BASE_URL':'Hosted checkout URL CARD_GATEWAY_CHECKOUT_BASE_URL',
 'ربط البطاقة بكل المعاملات وتأكيد الدفع من الـ webhook':'Card linked to all transactions with webhook payment confirmation',
-
 'إدارة الاشتراك':'Manage subscription',
 'إضافة قسم جديد':'Add new section',
 'الاسم الجديد *':'New name *',
@@ -59611,7 +59429,6 @@ var DICT = {
 'محتاج تفتح تذكرة دعم؟':'Need to open a support ticket?',
 'سجّل دخولك عشان التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة.':'Sign in so the ticket is linked to your account and you can follow the reply.',
 'زر «الموقع في جوجل مابس» يفتح موقع النشاط على طول، بالإحداثيات إن سجّلها أو بحثًا باسمه ومنطقته.':'The “Location on Google Maps” button opens the business location right away, by its saved coordinates or by searching its name and area.',
-
 'الموقع الحقيقي:':'Actual location:',
 'منطقتي (مرجع «الأقرب»)':'My area (the “nearest” reference)',
 'الافتراضي: منطقة عنوانك الافتراضي في دفتر العناوين.':'Default: the area of your default address in the address book.',
@@ -66539,19 +66356,70 @@ var DICT = {
 'سجلات مسؤولي توصيل:':'Courier records:','عضويات فرق:':'Team memberships:',
 'اشتراكات إشعارات فورية:':'Push subscriptions:',
 'حجوزات:':'Bookings:','طلبات استرداد:':'Refund requests:','مفضلة:':'Favorites:',
-'تقييمات:':'Reviews:','عناوين:':'Addresses:','إشعارات:':'Notifications:',
+'تقييمات:':'Reviews:','عناوين:':'Addresses:','إشعارات:':'Notifications:','⚠️ صورة الإيصال مش بتفتح':'⚠️ Receipt photo will not open',
+'⚠️ صورة الإيصال مش بتفتح عند النظام':'⚠️ Receipt photo will not open for the system',
+'فشل فحص حالة خدمة':'Service status check failed',
+'معاينة فحص حالة خدمة':'Service status check preview',
+'فشل حفظ بديل خدمة':'Saving service alternative failed',
+'معاينة حفظ بديل خدمة':'Save service alternative preview',
+'فشل رجوع لخدمة سابقة':'Rollback to previous service failed',
+'معاينة رجوع لخدمة سابقة':'Rollback to previous service preview',
+'فشل تفعيل بديل خدمة':'Activating service alternative failed',
+'معاينة تفعيل بديل خدمة':'Activate service alternative preview',
+'فشل استعادة نسخة احتياطية':'Backup restore failed',
+'معاينة استعادة نسخة احتياطية':'Backup restore preview',
+'ملفات باحثين عن عمل':'Job-seeker profiles',
+'ماقدرناش نحدّث معاينة إعادة التعيين — لم يُمسح شيء، حاول مرة أخرى.':'We could not refresh the reset preview — nothing was deleted, try again.',
+'— فحص تكرار الصورة اتخطّى، راجع الرقم والصورة بنفسك قبل ما تأكد.':'— Image duplicate check was skipped; review the number and photo yourself before confirming.',
+'إجراء قديم حساس':'Legacy sensitive action',
+'بدء مسح نشاط':'Business deletion started',
+'رفض تنفيذ إجراء حساس لغير المالك':'Sensitive action refused for non-owner',
+'الاستعادة مقفولة: فحص مطابقة الملفات الخارجية مش ناجح أو غير مؤكد — راجع نتيجة الفحص فوق.':'Restore is locked: external-file matching check did not pass or is unconfirmed — review the check result above.',
+'طلب الإلغاء وصل — الاستعادة هتقف قبل أي مسح':'Cancellation request received — restore will stop before any deletion',
+'مفيش استعادة شغالة دلوقتي':'No restore is running now',
+'طلب الإلغاء فشل':'Cancellation request failed',
+'أمان استعادة':'Restore safety',
+'· محلية بس (بلا نسخة خارجية)':'· Local only (no external copy)',
+'⛔ تأكيد الاستعادة مقفول — فحص مطابقة الملفات الخارجية':'⛔ Restore confirmation is locked — external-file matching check',
+'مش مطابق (فيه ملفات ناقصة أو تالفة أو جرد مختلف عن الصفوف).':'Not matching (missing or damaged files, or inventory differs from rows).',
+'غير مؤكد (الفحص ما اتعملش أو الجرد غائب) — وده مش معناه إنه سليم.':'Unconfirmed (check was not run or inventory is missing) — that does not mean it is sound.',
+'إلغاء الاستعادة (قبل أي مسح)':'Cancel restore (before any deletion)',
+'أنشطة يملكها':'Owned businesses',
+'طلبات استرداد':'Refund requests',
+'قيود محفظة':'Wallet entries',
+'إيصالات دفع':'Payment receipts',
+'مفضلة':'Favorites',
+'عناوين':'Addresses',
+'تقديمات وظائف':'Job applications',
+'طلبات متكررة':'Recurring orders',
+'طلبات خدمة':'Service requests',
+'طلبات معاينة':'Viewing requests',
+'تذاكر دعم':'Support tickets',
+'سجلات موظفين':'Employee records',
+'سجلات مسؤولي توصيل':'Courier records',
+'عضويات فرق':'Team memberships',
+'اشتراكات إشعارات فورية':'Push subscriptions',
+'محلية بس — بلا نسخة خارجية (سليمة وقابلة للتنزيل والاستعادة)':'Local only — no external copy (sound, downloadable and restorable)',
+'أقسام':'Sections',
+'مستخدمين':'Users',
+'مهام':'Tasks',
+'مرضى':'Patients',
+'بنود':'Items',
+'شهور':'Months',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 /* R6: merge dnPick-registered pairs (see dnPick) into DICT so the
    in-place switch translates them; registry grows as screens render,
    so re-merge whenever its size changes and drop the translate cache. */
-var pickMergedCount = -1, pickPhraseRes = [];
+var pickPhraseRes = [], pickMergedSig = '', pickOwned = {};
 function mergePickPairs(){
   var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
   var ks = Object.keys(reg);
-  if(ks.length === pickMergedCount) return;
-  pickMergedCount = ks.length;
-  for(var i=0;i<ks.length;i++){ if(/[\u0600-\u06FF]/.test(ks[i]) && !/[\u0600-\u06FF]/.test(reg[ks[i]]) && !Object.prototype.hasOwnProperty.call(DICT, ks[i])) DICT[ks[i]] = reg[ks[i]]; }
+  /* P2-11: توقيع بالقيم لا بالعدد فقط — تغيّر قيمة بنفس العدد يُدمج. */
+  var sig = ks.map(function(k){ return k+'\u0001'+reg[k]; }).join('\u0002');
+  if(sig === pickMergedSig) return;
+  pickMergedSig = sig;
+  for(var i=0;i<ks.length;i++){ if(/[\u0600-\u06FF]/.test(ks[i]) && !/[\u0600-\u06FF]/.test(reg[ks[i]]) && (!Object.prototype.hasOwnProperty.call(DICT, ks[i]) || pickOwned[ks[i]])){ DICT[ks[i]] = reg[ks[i]]; pickOwned[ks[i]] = 1; } }
   pickPhraseRes = ks.filter(function(k){return Object.prototype.hasOwnProperty.call(DICT, k) && k.length>=4 && (/\s/.test(k) || /[:：«»()\/]/.test(k));})
     .sort(function(a,b){return b.length-a.length;})
     .map(function(k){
@@ -66730,7 +66598,10 @@ function translateStringUncached(s){
 var lang = 'ar';
 try{ var saved = localStorage.getItem('dn-lang') || localStorage.getItem('dn_lang'); if(saved==='en'||saved==='ar') lang = saved; }catch(e){}
 var origText = new WeakMap(), origAttr = new WeakMap(), appliedAttr = new WeakMap(), tracked = [];
-var ATTRS = ['placeholder','title','aria-label','alt'];
+var ATTRS = ['placeholder','title','aria-label','alt','label','aria-description','aria-placeholder'];
+var trackedSet = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+function trackNode(x){ if(trackedSet){ if(trackedSet.has(x)) return; trackedSet.add(x); } else if(tracked.indexOf(x) !== -1) return; tracked.push(x); }
+function pruneTracked(){ tracked = tracked.filter(function(x){ return x && x.isConnected !== false; }); }
 function skipped(el){
   return !el || (el.closest && el.closest('[data-no-i18n],[data-user-content],script,style,[contenteditable="true"]'));
 }
@@ -66743,6 +66614,7 @@ function skippedText(el){
 }
 function translateNode(root){
   if(!root) return;
+  if(tracked.length > 4000) pruneTracked();
   var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   var n;
   while((n = walker.nextNode())){
@@ -66750,19 +66622,23 @@ function translateNode(root){
     if(!AR.test(n.nodeValue)) continue;
     /* Stale-value guard (5b2c698 equivalent): a live app update that
        differs from our applied translation is the NEW source. */
-    if(!origText.has(n)){ origText.set(n, n.nodeValue); tracked.push(n); }
+    if(!origText.has(n)){ origText.set(n, n.nodeValue); trackNode(n); }
     else if(n.nodeValue !== translateString(origText.get(n))) origText.set(n, n.nodeValue);
     var t = translateString(origText.get(n));
     if(t !== n.nodeValue) n.nodeValue = t;
   }
-  var els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  var els = root.querySelectorAll ? Array.prototype.slice.call(root.querySelectorAll('*')) : [];
+  if(root.nodeType === 1) els.unshift(root);
   for(var i=0;i<els.length;i++){
     var el = els[i];
     if(skipped(el)) continue;
-    for(var j=0;j<ATTRS.length;j++){
-      var a = ATTRS[j], v = el.getAttribute && el.getAttribute(a);
+    /* P2-8: قيمة زر submit/button نص واجهة تُترجم كسمة. */
+    var attrList = ATTRS;
+    if(el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.getAttribute('type') || '')) attrList = ATTRS.concat(['value']);
+    for(var j=0;j<attrList.length;j++){
+      var a = attrList[j], v = el.getAttribute && el.getAttribute(a);
       if(v && AR.test(v)){
-        var m = origAttr.get(el); if(!m){ m = {}; origAttr.set(el, m); if(tracked.indexOf(el)===-1) tracked.push(el); }
+        var m = origAttr.get(el); if(!m){ m = {}; origAttr.set(el, m); trackNode(el); }
         var am = appliedAttr.get(el); if(!am){ am = {}; appliedAttr.set(el, am); }
         if(!(a in m) || (v !== am[a] && v !== m[a])) m[a] = v;
         var tv = translateString(m[a]); am[a] = tv;
@@ -66772,6 +66648,7 @@ function translateNode(root){
   }
 }
 function restoreAll(){
+  pruneTracked();
   for(var i=0;i<tracked.length;i++){
     var x = tracked[i];
     if(x.nodeType === 3){ if(origText.has(x)) x.nodeValue = origText.get(x); }
@@ -66872,7 +66749,9 @@ function restoreAll(){
       var cands = revPhrasesByHead[tok];
       if(!cands) continue;
       for(var ci = 0; ci < cands.length; ci++){
-        if(out.indexOf(cands[ci]) !== -1) out = out.split(cands[ci]).join(rev[cands[ci]]);
+        /* P2-10: حدود كلمات لاتينية — لا استبدال داخل كلمة أطول. */
+        var re = new RegExp('(?<![A-Za-z])' + escRe(cands[ci]) + '(?![A-Za-z])', 'g');
+        out = out.replace(re, rev[cands[ci]]);
       }
     }
     return out;
@@ -66889,8 +66768,9 @@ function restoreAll(){
   for(var ei=0;ei<els.length;ei++){
     var el = els[ei];
     if(skipped(el)) continue;
-    for(var aj=0;aj<ATTRS.length;aj++){
-      var at = ATTRS[aj], v = el.getAttribute && el.getAttribute(at);
+    var attrList2 = (el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.getAttribute('type') || '')) ? ATTRS.concat(['value']) : ATTRS;
+    for(var aj=0;aj<attrList2.length;aj++){
+      var at = attrList2[aj], v = el.getAttribute && el.getAttribute(at);
       if(v && /[A-Za-z]/.test(v)){ var rv = reverseComposite(v); if(rv !== v) el.setAttribute(at, rv); }
     }
   }
@@ -66908,7 +66788,7 @@ function startObserver(){
           var n = mu.target;
           if(skippedText(n.parentElement)) continue;
           if(AR.test(n.nodeValue) && n.nodeValue !== translateString(origText.get(n) || '')){
-            origText.set(n, n.nodeValue); if(tracked.indexOf(n)===-1) tracked.push(n);
+            origText.set(n, n.nodeValue); trackNode(n);
             n.nodeValue = translateString(n.nodeValue);
           }
         } else if(mu.type === 'attributes'){
@@ -66917,7 +66797,7 @@ function startObserver(){
           var av = el.getAttribute && el.getAttribute(at);
           var aam = appliedAttr.get(el);
           if(av && AR.test(av) && !(aam && av === aam[at])){
-            var om = origAttr.get(el); if(!om){ om = {}; origAttr.set(el, om); if(tracked.indexOf(el)===-1) tracked.push(el); }
+            var om = origAttr.get(el); if(!om){ om = {}; origAttr.set(el, om); trackNode(el); }
             if(!aam){ aam = {}; appliedAttr.set(el, aam); }
             om[at] = av; aam[at] = translateString(av);
             if(aam[at] !== av) el.setAttribute(at, aam[at]);
@@ -66926,7 +66806,7 @@ function startObserver(){
           for(var k=0;k<mu.addedNodes.length;k++){
             var a = mu.addedNodes[k];
             if(a.nodeType === 3){ if(!skippedText(a.parentElement) && AR.test(a.nodeValue)){
-              origText.set(a, a.nodeValue); tracked.push(a); a.nodeValue = translateString(a.nodeValue); } }
+              origText.set(a, a.nodeValue); trackNode(a); a.nodeValue = translateString(a.nodeValue); } }
             else if(a.nodeType === 1) translateNode(a);
           }
         }
@@ -66980,8 +66860,24 @@ function setLang(next, opts){
   document.documentElement.setAttribute('dir', lang==='en' ? 'ltr' : 'rtl');
   applying = true;
   try{
+    /* P2-9: عنوان ديناميكي حالي لا العنوان الأولي الملتقط عند
+       التحميل؛ وميتا/مانيفست يتبعان اللغة. */
+    if(/[\u0600-\u06FF]/.test(document.title)) origTitle = document.title;
     if(lang === 'en'){ translateNode(document.body); document.title = translateString(origTitle); startObserver(); }
-    else { stopObserver(); restoreAll(); document.title = origTitle; }
+    else { stopObserver(); restoreAll(); if(document.title === translateString(origTitle) || !/[\u0600-\u06FF]/.test(document.title)) document.title = origTitle; }
+    try{
+      var md = document.querySelector('meta[name="description"]');
+      if(md) md.setAttribute('content', lang==='en' ? 'Diarb Negm.. everything you need in one place: shops, pharmacies, doctors, pitches and your city services.' : 'ديرب نجم.. كل احتياجاتك في مكان واحد: متاجر وصيدليات وأطباء وملاعب وخدمات مدينتك.');
+      var at = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+      if(at) at.setAttribute('content', lang==='en' ? 'Diarb Negm' : 'ديرب نجم');
+      var mf = document.querySelector('link[rel="manifest"]');
+      if(mf) mf.setAttribute('href', lang==='en' ? './manifest-en.webmanifest' : './manifest.webmanifest');
+    }catch(e){}
+    /* P1-6: مزامنة لغة الواجهة لحساب مسجل (push/بريد). */
+    try{
+      if(!opts.silent && typeof apiPatch === 'function' && window.__dnHadSession)
+        apiPatch('/auth/me', {preferredLang: lang}).catch(function(){});
+    }catch(e){}
     if(typeof dnSwapContent === 'function') dnSwapContent(lang);
   }catch(e){}
   applying = false;

@@ -162,11 +162,13 @@ FILES=(
   money-medium-receipt-photo-unfetchable.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
+  money-medium-receipt-photo-unfetchable.sql
   action-idempotency.sql
   # Money-adv4 P2-5: audit marker expression indexes (no new
   # table; audit_log RLS already enabled).
   money-adv4-audit-marker-index.sql
   auth-extra-phone-claims.sql
+  i18n-extra-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

@@ -652,6 +652,7 @@ export class RecurringService {
       return {
         productId: p.id,
         nameSnapshot: p.nameAr,
+        nameSnapshotEn: p.nameEn ?? null,
         priceSnapshot: price,
         quantity: it.quantity,
         size: it.size ?? null,

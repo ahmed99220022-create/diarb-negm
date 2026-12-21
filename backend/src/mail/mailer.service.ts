@@ -428,9 +428,11 @@ export class MailerService {
         'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
       );
     }
+    // P1-6: بريد ثنائي اللغة دائمًا (لغة الحساب قد لا تكون
+    // معروفة وقت التفعيل) — لا عربي فقط.
     const subject = reset
-      ? 'كود إعادة تعيين كلمة المرور في منصة ديرب نجم'
-      : 'كود تفعيل حسابك في منصة ديرب نجم';
+      ? 'كود إعادة تعيين كلمة المرور في منصة ديرب نجم — Diarb Negm password reset code'
+      : 'كود تفعيل حسابك في منصة ديرب نجم — Diarb Negm account activation code';
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +
       (reset
@@ -439,7 +441,15 @@ export class MailerService {
           `ولو ماطلبتش إعادة تعيين كلمة المرور، تجاهل الرسالة دي وكلمة مرورك زي ما هي.`
         : `كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:\n\n${code}\n\n` +
           `الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.\n` +
-          `ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.`);
+          `ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.`) +
+      `\n\n---\nHello ${fullName || 'there'},\n\n` +
+      (reset
+        ? `Your Diarb Negm password reset code is:\n\n${code}\n\n` +
+          `The code is valid for 10 minutes. Enter it in the app with your new password.\n` +
+          `If you did not request a password reset, ignore this message; your password is unchanged.`
+        : `Your Diarb Negm account activation code is:\n\n${code}\n\n` +
+          `The code is valid for 10 minutes. Enter it in the app to activate your account.\n` +
+          `If you did not create this account, ignore this message.`);
     const html =
       `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8">` +
       `<p>أهلًا ${escapeHtml(fullName || 'بك')}،</p>` +
@@ -447,6 +457,12 @@ export class MailerService {
       `<p dir="ltr" style="font-size:28px;font-weight:bold;letter-spacing:6px;text-align:center">${escapeHtml(code)}</p>` +
       `<p>الكود صالح لمدة 10 دقائق. ${reset ? 'دخّله في التطبيق مع كلمة المرور الجديدة.' : 'دخّله في التطبيق عشان تفعّل حسابك.'}</p>` +
       `<p style="color:#666;font-size:13px">${reset ? 'ولو ماطلبتش إعادة تعيين كلمة المرور، تجاهل الرسالة دي وكلمة مرورك زي ما هي.' : 'ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.'}</p>` +
+      `<hr /><div dir="ltr" lang="en" style="text-align:left">` +
+      `<p>Hello ${escapeHtml(fullName || 'there')},</p>` +
+      `<p>Your ${reset ? 'password reset' : 'account activation'} code for Diarb Negm is:</p>` +
+      `<p style="font-size:28px;font-weight:bold;letter-spacing:6px;text-align:center">${escapeHtml(code)}</p>` +
+      `<p>The code is valid for 10 minutes. ${reset ? 'Enter it in the app with your new password.' : 'Enter it in the app to activate your account.'}</p>` +
+      `<p style="color:#666;font-size:13px">${reset ? 'If you did not request a password reset, ignore this message; your password is unchanged.' : 'If you did not create this account, ignore this message.'}</p></div>` +
       `</div>`;
 
     return this.deliver(email, subject, text, html, {

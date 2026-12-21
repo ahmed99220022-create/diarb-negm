@@ -17,13 +17,29 @@
 export interface OrderExtraDef {
   code: string;
   nameAr: string;
+  nameEn: string;
   price: number;
 }
 export const ORDER_EXTRAS_CATALOG: readonly OrderExtraDef[] = [
-  { code: 'extra_cheese', nameAr: 'جبنة إضافية', price: 15 },
-  { code: 'extra_sauce', nameAr: 'صوص إضافي', price: 10 },
-  { code: 'extra_bread', nameAr: 'خبز بلدي إضافي', price: 5 },
-  { code: 'soft_drink', nameAr: 'مشروب غازي', price: 20 },
+  {
+    code: 'extra_cheese',
+    nameAr: 'جبنة إضافية',
+    nameEn: 'Extra cheese',
+    price: 15,
+  },
+  {
+    code: 'extra_sauce',
+    nameAr: 'صوص إضافي',
+    nameEn: 'Extra sauce',
+    price: 10,
+  },
+  {
+    code: 'extra_bread',
+    nameAr: 'خبز بلدي إضافي',
+    nameEn: 'Extra baladi bread',
+    price: 5,
+  },
+  { code: 'soft_drink', nameAr: 'مشروب غازي', nameEn: 'Soft drink', price: 20 },
 ];
 
 export interface PricedOrderExtras {

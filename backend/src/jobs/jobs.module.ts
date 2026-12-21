@@ -589,16 +589,26 @@ export class JobsService {
         `EXISTS (SELECT 1 FROM categories jc
            WHERE jc.slug = 'jobs' AND jc."isActive" IS NOT FALSE)`,
       );
+    // I18N-EXTRA P1-4: specialization filter accepts either
+    // language (original or twin).
     if (specialization)
-      qb.andWhere('j.specialization = :spec', { spec: specialization });
+      qb.andWhere(
+        '(j.specialization = :spec OR j."specializationAr" = :spec OR j."specializationEn" = :spec)',
+        { spec: specialization },
+      );
     if (q) {
       const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
       // R35 (S4-D05): the area search sends the area as q= — location
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's
       // area filter ever runs.
+      // I18N-EXTRA: search original + both twins of every field.
       qb.andWhere(
-        '(j.title ILIKE :like OR j."companyName" ILIKE :like OR j.description ILIKE :like OR j.location ILIKE :like)',
+        '(j.title ILIKE :like OR j."titleAr" ILIKE :like OR j."titleEn" ILIKE :like' +
+          ' OR j."companyName" ILIKE :like OR j."companyNameAr" ILIKE :like OR j."companyNameEn" ILIKE :like' +
+          ' OR j.description ILIKE :like OR j."descriptionAr" ILIKE :like OR j."descriptionEn" ILIKE :like' +
+          ' OR j.location ILIKE :like OR j."locationAr" ILIKE :like OR j."locationEn" ILIKE :like' +
+          ' OR j.specialization ILIKE :like OR j."specializationAr" ILIKE :like OR j."specializationEn" ILIKE :like)',
         { like },
       );
     }

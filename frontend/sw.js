@@ -60,6 +60,7 @@ self.addEventListener('push', function (event) {
         if (parsed.url) data.url = String(parsed.url).slice(0, 500);
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
         if (parsed.renotify === false) data.renotify = false;
+        if (parsed.lang === 'en' || parsed.lang === 'ar') data.lang = parsed.lang;
       }
     }
   } catch {
@@ -72,8 +73,8 @@ self.addEventListener('push', function (event) {
     // the worker scope, so /diarb-negm/ subpath stays correct).
     icon: new URL('icon-192.png', self.registration.scope).href,
     badge: new URL('favicon.png', self.registration.scope).href,
-    dir: 'rtl',
-    lang: 'ar',
+    dir: data.lang === 'en' ? 'ltr' : 'rtl',
+    lang: data.lang === 'en' ? 'en' : 'ar',
     // R62 — per-event tag: a single shared tag ('diarb-negm') made every
     // notification replace the previous one, so 3 test pushes showed as
     // one. The backend sends a tag per order/event (order-<id>); when no

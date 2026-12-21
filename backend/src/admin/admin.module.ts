@@ -1780,6 +1780,8 @@ export class AdminService {
       id: t.id,
       ticketNumber: t.ticketNumber,
       subject: t.subject,
+      subjectEn: t.subjectEn ?? null,
+      subjectAr: t.subjectAr ?? null,
       type: t.type,
       priority: t.priority,
       status: t.status,
@@ -1845,6 +1847,7 @@ export class AdminService {
             availability: courier.availability,
             vehicleType: courier.vehicleType ?? null,
             coverageAreas: courier.coverageAreas ?? [],
+            coverageAreasEn: courier.coverageAreasEn ?? null,
             gpsAcknowledged: courier.gpsAcknowledged,
             ratingAvg: Number(courier.ratingAvg),
           }

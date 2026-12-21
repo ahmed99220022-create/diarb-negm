@@ -104,8 +104,8 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(detectContentLang('Kofta')).toBe('en');
   });
 
-  it('التعديل اليدوي للترجمة لا يُمسح عند تغيير الأصل', () => {
-    // إنجليزي يدوي مختلف عن المولد: يفضل.
+  it('تعديل الأصل وحده يجدد الترجمة (يدوية قديمة لا تُعرض كحالية)', () => {
+    // P1-2 i18n-extra: إنجليزي يدوي مبني على أصل قديم يتجدد.
     expect(
       resolveBilingualUpdate(
         'كفتة',
@@ -113,7 +113,7 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
         'فراخ',
         'My Special Kofta',
       ),
-    ).toEqual({ ar: 'فراخ', en: 'My Special Kofta' });
+    ).toEqual({ ar: 'فراخ', en: 'Chicken' });
     // إنجليزي مولد: يتجدد مع الأصل.
     expect(
       resolveBilingualUpdate('كفتة', 'Kofta', 'فراخ مشوية', 'Kofta'),

@@ -2427,7 +2427,8 @@ export class CatalogService {
       const i18nLike =
         ` OR COALESCE(v."nameEn",'') ILIKE :like` +
         ` OR COALESCE(v.description,'') ILIKE :like` +
-        ` OR COALESCE(v."descriptionEn",'') ILIKE :like`;
+        ` OR COALESCE(v."descriptionEn",'') ILIKE :like` +
+        ` OR COALESCE(v."descriptionAr",'') ILIKE :like`;
       const exactOwnerPhone = /^01\d{9}$/.test(needle) ? needle : null;
       const ownerPhoneClause = privileged
         ? ' OR u.phone LIKE :like'
@@ -6386,9 +6387,10 @@ export class CatalogService {
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
-      .where('p.nameAr ILIKE :n', {
-        n: `%${escapeLikePattern(nameAr.slice(0, 200))}%`,
-      })
+      .where(
+        "(p.nameAr ILIKE :n OR COALESCE(p.\"nameEn\",'') ILIKE :n OR COALESCE(p.description,'') ILIKE :n OR COALESCE(p.\"descriptionEn\",'') ILIKE :n OR COALESCE(p.\"descriptionAr\",'') ILIKE :n)",
+        { n: `%${escapeLikePattern(nameAr.slice(0, 200))}%` },
+      )
       .andWhere('p.isAvailable = true')
       // Fix round 21, pass 2 (D1): no price comparison against a
       // vendor the public cannot buy from yet — pending vendors stay
@@ -6408,9 +6410,11 @@ export class CatalogService {
     return rows.map((p) => ({
       productId: p.id,
       nameAr: p.nameAr,
+      nameEn: p.nameEn ?? null,
       price: Number(p.price),
       vendorId: p.vendorId,
       vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
+      vendorNameEn: (p as Product & { vendor: Vendor }).vendor?.nameEn ?? null,
     }));
   }
 
@@ -6438,7 +6442,9 @@ export class CatalogService {
       .where('v."categoryId" = :catId', { catId: pharmCat!.id })
       .andWhere('v.status = :approved', { approved: 'approved' })
       .andWhere(
-        like ? '(p.nameAr ILIKE :q OR p.description ILIKE :q)' : '1=1',
+        like
+          ? "(p.nameAr ILIKE :q OR COALESCE(p.\"nameEn\",'') ILIKE :q OR COALESCE(p.description,'') ILIKE :q OR COALESCE(p.\"descriptionEn\",'') ILIKE :q OR COALESCE(p.\"descriptionAr\",'') ILIKE :q)"
+          : '1=1',
         like ? { q: like } : {},
       )
       .orderBy('p.nameAr', 'ASC')
@@ -6447,15 +6453,20 @@ export class CatalogService {
     return rows.map((p) => ({
       id: p.id,
       name: p.nameAr,
+      nameAr: p.nameAr,
+      nameEn: p.nameEn ?? null,
       price: Number(p.price),
       oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
-      pharmacyName: (p as Product & { vendor: Vendor }).vendor?.nameAr ?? null,
+      pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
+      pharmacyNameEn: byId.get(p.vendorId)?.nameEn ?? null,
       vendorId: p.vendorId,
       inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
       quantityType: p.quantityType ?? 'limited',
       // GEO-EXTRA P2-5: exact stock is competitive data the public
       // shape does not need beside inStock — removed.
       description: p.description ?? null,
+      descriptionAr: p.descriptionAr ?? null,
+      descriptionEn: p.descriptionEn ?? null,
       /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */
       imageUrl: presentProductImage({

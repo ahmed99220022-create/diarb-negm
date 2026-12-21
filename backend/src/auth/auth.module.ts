@@ -430,6 +430,8 @@ export class UpdateMeDto {
    *  'female'; null clears it back to unknown). Invalid values are
    *  rejected — gender is never inferred. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female' | null;
+  /** P1-6: لغة الواجهة على الخادم لاحترامها في push/البريد. */
+  @IsOptional() @IsIn(['ar', 'en']) preferredLang?: 'ar' | 'en' | null;
 }
 /** Auth-extra P1-1: holder objects to a phone claim against his
  *  number (claimId optional — defaults to his pending claim). */
@@ -1012,6 +1014,7 @@ export class AuthService {
             lastLocationAt: cour.lastLocationAt ?? null,
             vehicleType: cour.vehicleType ?? null,
             coverageAreas: cour.coverageAreas ?? [],
+            coverageAreasEn: cour.coverageAreasEn ?? null,
             company: cour.company?.trim() ? cour.company.trim() : null,
             affiliationLabel: cour.company?.trim()
               ? `شركة ${cour.company.trim()}`
@@ -1890,6 +1893,7 @@ export class AuthService {
       fullName: u.fullName,
       role: u.role,
       gender: u.gender ?? null,
+      preferredLang: u.preferredLang ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       token: await this.token(u, {
         sid: sess.id,
@@ -4140,6 +4144,13 @@ export class AuthService {
     if (dto.fullName !== undefined) {
       u.fullName = dto.fullName.trim();
       fields.fullName = u.fullName;
+    }
+    if (dto.preferredLang !== undefined) {
+      u.preferredLang =
+        dto.preferredLang === 'en' || dto.preferredLang === 'ar'
+          ? dto.preferredLang
+          : null;
+      fields.preferredLang = u.preferredLang;
     }
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
