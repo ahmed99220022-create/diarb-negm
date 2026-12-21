@@ -20,14 +20,16 @@
 //    missing RLS was already exposed via the Supabase REST API;
 //    this replica's own queries bypass RLS as table owner either
 //    way) — it only removes redundant retries.
-//  - Lock infra error / malformed answer -> FAIL OPEN (run the
-//    steps unlocked, the historical behaviour). These steps are
-//    idempotent convergence, not exclusive money/notify work; a
-//    broken lock must never mean heals silently never run again.
+//  - Lock infra error / malformed answer -> FAIL CLOSED in
+//    production-like envs (Hassan batch 2): boot throws and the
+//    platform restart retries, instead of every replica running
+//    seed/RLS/heals unlocked. Local dev/test keeps the historical
+//    fail-open so a laptop without the lock DB still boots.
 //  - DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL:
 //    a session advisory lock is unsafe through a transaction
-//    pooler (scale/leader-lock.ts), so fail open the same way.
-//    With the dedicated direct lock URL set, the gate rides it.
+//    pooler (scale/leader-lock.ts) — same rule: throw in
+//    production-like envs (set the dedicated direct lock URL),
+//    fail open locally. With the dedicated URL set, gate rides it.
 //  - BOOT_LEADER_GATE=off (also false/0/no, any case) restores the
 //    ungated historical boot. Any other value keeps the gate on.
 //  - The duplicate-receipt DETECTOR in main.ts is not gated (only
@@ -41,6 +43,7 @@ import { Client } from 'pg';
 import { redactLogString } from './observability';
 import type { LockClient } from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
+import { isProductionLike } from './prod-env';
 
 export const BOOT_LEADER_LOCK_NAME = 'dn-boot:heals';
 
@@ -114,7 +117,7 @@ function sslFor(
       return undefined;
   } catch {
     // Unparseable URL: let pg surface the error on connect; the
-    // caller fails open.
+    // caller fails closed in production, open locally.
     return resolveDbSsl(env, url);
   }
   return resolveDbSsl(env, url);
@@ -166,10 +169,17 @@ export async function acquireBootLeaderLock(
     !dedicated &&
     (env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction'
   ) {
+    if (isProductionLike(env)) {
+      throw new Error(
+        '[boot-leader] DB_POOL_MODE=transaction without ' +
+          'SCHEDULER_LOCK_DATABASE_URL in production — refusing ' +
+          'ungated boot work; set the dedicated direct lock URL',
+      );
+    }
     console.error(
       '[boot-leader] DB_POOL_MODE=transaction without ' +
         'SCHEDULER_LOCK_DATABASE_URL — session lock unsafe, ' +
-        'running boot work ungated',
+        'running boot work ungated (local dev only)',
     );
     return {
       runBootWork: true,
@@ -196,11 +206,20 @@ export async function acquireBootLeaderLock(
       };
     }
   } catch (e) {
+    await client.end().catch(() => undefined);
+    if (isProductionLike(env)) {
+      // Fail closed: never run seed/RLS/heals unlocked in
+      // production because the lock check errored. The platform
+      // restart retries; a DB outage fails boot either way.
+      throw new Error(
+        '[boot-leader] lock check failed in production — refusing ' +
+          `ungated boot work: ${redactLogString(e instanceof Error ? e.message : e)}`,
+      );
+    }
     console.error(
-      '[boot-leader] lock check failed — running boot work ungated:',
+      '[boot-leader] lock check failed — running boot work ungated (local dev only):',
       redactLogString(e instanceof Error ? e.message : e),
     );
-    await client.end().catch(() => undefined);
     return { runBootWork: true, reason: 'lock-error', release: noopRelease };
   }
   let released = false;

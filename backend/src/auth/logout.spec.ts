@@ -5,7 +5,7 @@
 // repositories and a real JwtService, the guard with a stub DataSource.
 import { JwtService } from '@nestjs/jwt';
 import { Reflector, ModuleRef } from '@nestjs/core';
-import { AuthService } from './auth.module';
+import { AuthService, isPreMigrationLogoutError } from './auth.module';
 import { JwtAuthGuard } from '../common';
 import { User, AuthSession } from '../entities';
 import { hashLogoutNonce } from './logout-nonce';
@@ -200,6 +200,51 @@ describe('R56 NEW-3 logout revocation', () => {
     await expect(svc.logoutPending(uid, 'nonce-value-123456')).resolves.toEqual(
       { loggedOut: false },
     );
+  });
+
+  it('logoutPending registry lookup error (non-migration) fails closed: no legacy all-device bump', async () => {
+    const users = stubRepo({ __qbCalls: [], __affected: 1 });
+    const nonces = stubRepo();
+    nonces.findOne = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }),
+      ),
+    );
+    const { svc } = makeService(users, nonces);
+    const uid = '11111111-1111-4111-8111-111111111111';
+    await expect(
+      svc.logoutPending(uid, 'nonce-value-123456'),
+    ).rejects.toThrow('connection reset');
+    // The legacy slot (tokenVersion bump = all devices) never ran.
+    expect(users.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('logoutPending proven pre-migration lookup error (42P01) may use the legacy slot', async () => {
+    const users = stubRepo({ __qbCalls: [], __affected: 1 });
+    const nonces = stubRepo();
+    nonces.findOne = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('relation does not exist'), {
+          driverError: { code: '42P01' },
+        }),
+      ),
+    );
+    const { svc } = makeService(users, nonces);
+    const uid = '11111111-1111-4111-8111-111111111111';
+    await expect(svc.logoutPending(uid, 'nonce-value-123456')).resolves.toEqual(
+      { loggedOut: true },
+    );
+    expect(users.createQueryBuilder).toHaveBeenCalled();
+  });
+
+  it('isPreMigrationLogoutError: only 42P01/42703 prove the old shape', () => {
+    expect(isPreMigrationLogoutError({ code: '42P01' })).toBe(true);
+    expect(isPreMigrationLogoutError({ driverError: { code: '42703' } })).toBe(
+      true,
+    );
+    expect(isPreMigrationLogoutError({ code: '42501' })).toBe(false);
+    expect(isPreMigrationLogoutError(new Error('boom'))).toBe(false);
+    expect(isPreMigrationLogoutError(null)).toBe(false);
   });
 
   it('logout-pending is in the auth-sensitive rate-limit set', () => {

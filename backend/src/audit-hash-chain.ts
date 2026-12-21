@@ -384,12 +384,49 @@ export async function enforceAuditHashChain(
 }
 
 export interface AuditChainVerification {
+  /** Fully verified: chain intact AND every row covered by it.
+   *  Legacy rows (seq IS NULL, pre-chain) are NOT covered, so
+   *  ok=false whenever legacyRows > 0 even if the chain itself is
+   *  intact — read chainOk/coverage to tell the two apart. */
   ok: boolean;
+  /** Hash-chain integrity of the chained rows alone. */
+  chainOk: boolean;
+  /** 'complete' when legacyRows=0, else 'incomplete-legacy'. */
+  coverage: 'complete' | 'incomplete-legacy';
+  status: 'verified' | 'incomplete-legacy' | 'broken';
   chainedRows: number;
   legacyRows: number;
-  /** seq of the first broken link, when ok=false. */
+  /** seq of the first broken link, when chainOk=false. */
   brokenAtSeq: number | null;
   reason: string | null;
+}
+
+function chainResult(
+  chainOk: boolean,
+  chainedRows: number,
+  legacyRows: number,
+  brokenAtSeq: number | null,
+  reason: string | null,
+): AuditChainVerification {
+  const coverage = legacyRows > 0 ? 'incomplete-legacy' : 'complete';
+  return {
+    ok: chainOk && coverage === 'complete',
+    chainOk,
+    coverage,
+    status: !chainOk
+      ? 'broken'
+      : coverage === 'complete'
+        ? 'verified'
+        : 'incomplete-legacy',
+    chainedRows,
+    legacyRows,
+    brokenAtSeq,
+    reason:
+      reason ??
+      (coverage === 'incomplete-legacy'
+        ? `${legacyRows} legacy row(s) without seq are not covered by the hash chain`
+        : null),
+  };
 }
 
 /** Recompute the whole chain in seq order. Detects edited fields,
@@ -400,6 +437,7 @@ export async function verifyAuditChain(
   const legacy = await ds.query<Array<{ n: string }>>(
     `SELECT count(*)::text AS n FROM public.audit_log WHERE "seq" IS NULL`,
   );
+  const legacyRows = Number(legacy[0]?.n ?? 0);
   const rows = await ds.query<
     Array<{
       seq_text: string;
@@ -432,22 +470,22 @@ export async function verifyAuditChain(
   for (const row of rows) {
     const seq = Number(row.seq_text);
     if (row.prevHash !== prev) {
-      return {
-        ok: false,
-        chainedRows: rows.length,
-        legacyRows: Number(legacy[0]?.n ?? 0),
-        brokenAtSeq: seq,
-        reason: 'prevHash does not link to previous entryHash',
-      };
+      return chainResult(
+        false,
+        rows.length,
+        legacyRows,
+        seq,
+        'prevHash does not link to previous entryHash',
+      );
     }
     if (row.entryHash !== row.recomputed) {
-      return {
-        ok: false,
-        chainedRows: rows.length,
-        legacyRows: Number(legacy[0]?.n ?? 0),
-        brokenAtSeq: seq,
-        reason: 'entryHash mismatch: row content was altered',
-      };
+      return chainResult(
+        false,
+        rows.length,
+        legacyRows,
+        seq,
+        'entryHash mismatch: row content was altered',
+      );
     }
     prev = row.entryHash;
   }
@@ -464,19 +502,13 @@ export async function verifyAuditChain(
     head[0].last_hash !== prev ||
     Number(head[0].last_seq) !== lastSeq
   ) {
-    return {
-      ok: false,
-      chainedRows: rows.length,
-      legacyRows: Number(legacy[0]?.n ?? 0),
-      brokenAtSeq: lastSeq || null,
-      reason: 'chain head does not match tail: truncation or head tamper',
-    };
+    return chainResult(
+      false,
+      rows.length,
+      legacyRows,
+      lastSeq || null,
+      'chain head does not match tail: truncation or head tamper',
+    );
   }
-  return {
-    ok: true,
-    chainedRows: rows.length,
-    legacyRows: Number(legacy[0]?.n ?? 0),
-    brokenAtSeq: null,
-    reason: null,
-  };
+  return chainResult(true, rows.length, legacyRows, null, null);
 }

@@ -914,6 +914,10 @@ export class OwnerRestoreService {
       () => this.executeInner(user, id, body, ip, ua),
       {
         multiTransaction: true,
+        // Written inside the restore transaction itself (see
+        // restoreInTransaction) — the atomic success proof that
+        // licenses multiTransaction mode.
+        atomicSuccessRecord: 'backup.restore_committed',
         resultDetails: (r) => ({
           safetyBackupId: r.safetyBackupId,
           tablesRestored: r.tablesRestored,

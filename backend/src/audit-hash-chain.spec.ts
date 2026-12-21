@@ -180,9 +180,16 @@ describe('sensitive audit: fail-closed', () => {
 });
 
 describe('audit trail read permissions', () => {
-  it('owner and admin can read; others need explicit permission', () => {
+  it('platform owner or explicit grant only; bare admin cannot', () => {
     expect(canReadAuditTrail({ isPlatformOwner: true })).toBe(true);
-    expect(canReadAuditTrail({ role: 'admin' })).toBe(true);
+    // Hassan batch 2: any-admin access was the hole.
+    expect(canReadAuditTrail({ role: 'admin' })).toBe(false);
+    expect(
+      canReadAuditTrail(
+        { role: 'admin', email: 'owner@example.com' },
+        'owner@example.com',
+      ),
+    ).toBe(true);
     expect(canReadAuditTrail({ role: 'vendor' })).toBe(false);
     expect(canReadAuditTrail({ role: 'employee', permissions: [] })).toBe(
       false,

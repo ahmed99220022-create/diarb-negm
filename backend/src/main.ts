@@ -44,6 +44,7 @@ import {
   pruneRateLimitMap,
   rateLimitMapAdmits,
   normalizePathForRateLimit,
+  authLimiterUnavailable,
   globalRateLimitMiddleware,
   resolveGlobalRateLimits,
 } from './rate-limit-window';
@@ -445,8 +446,8 @@ async function bootstrap() {
   // every replica. Bypassed when synchronize will run (local dev /
   // deliberate prod escape hatch — the pre-ORM steps protect its
   // DDL); resolveSynchronize throws on a typo exactly as it would
-  // inside NestFactory.create. Lock-infra failure fails OPEN to the
-  // historical ungated boot (see boot-leader.ts triage).
+  // inside NestFactory.create. Lock-infra failure fails CLOSED in
+  // production-like envs, open only locally (boot-leader.ts).
   const bootGate = resolveSynchronize()
     ? {
         runBootWork: true,
@@ -691,7 +692,15 @@ async function bootstrap() {
             return;
           }
           next();
-        })().catch(() => next()); // limiter itself never throws; belt & braces
+        })().catch((e: unknown) => {
+          // Hassan batch 2: fail CLOSED. A limiter outage must not
+          // wave auth brute-force traffic through uncounted.
+          console.error(
+            '[auth-rate-limit] limiter failed — refusing request:',
+            redactLogString(e instanceof Error ? e.message : e),
+          );
+          authLimiterUnavailable(res);
+        });
         return;
       }
       const now = Date.now();
@@ -844,11 +853,27 @@ async function bootstrap() {
       const ds = app.get(DataSource);
       const r = await applyOwnerPassword(ds);
       if (r.applied) console.log('[owner-password] applied to owner account');
+      // Hassan batch 2: OWNER_PASSWORD set in production but not
+      // applied (owner row missing / too short) is a boot failure,
+      // not a log line — serving with a stale owner password while
+      // the operator believes it rotated is the dangerous state.
+      // 'unchanged' is the one benign non-apply.
+      if (
+        isProductionLike() &&
+        process.env.OWNER_PASSWORD &&
+        !r.applied &&
+        !('reason' in r && r.reason === 'OWNER_PASSWORD unchanged')
+      ) {
+        throw new Error(
+          `[owner-password] not applied in production: ${'reason' in r ? r.reason : 'unknown'}`,
+        );
+      }
     } catch (e) {
       console.error(
         '[owner-password] failed:',
         redactLogString((e as Error).message),
       );
+      if (isProductionLike()) throw e;
     }
 
   // Round-16 departments heal (fix round 16, D-ROL-6): seed the three
@@ -1479,6 +1504,12 @@ async function bootstrap() {
         '[daily-job] scheduler failed to start:',
         redactLogString((e as Error).message),
       );
+      // Hassan batch 2: an enabled scheduler that failed to start
+      // is fatal in production (no nightly backup / expiry sweeps
+      // behind a healthy-looking API); the platform restart
+      // retries. Explicit SCHEDULER_ENABLED=false (API-only
+      // replica) never reaches this catch. Local dev logs on.
+      if (isProductionLike()) throw e;
     }
 }
 bootstrap().catch((e) => {

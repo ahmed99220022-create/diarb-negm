@@ -33,6 +33,22 @@
 
 export const RATE_LIMIT_MAP_CAP = 10_000;
 
+/** Auth flood-guard failure answer (Hassan batch 2): when the
+ *  shared limiter itself throws, the auth surface fails CLOSED
+ *  with 503 + Retry-After instead of next() letting brute-force
+ *  traffic through uncounted. */
+export function authLimiterUnavailable(res: {
+  set(name: string, value: string): unknown;
+  status(code: number): { json(body: unknown): unknown };
+}): void {
+  res.set('Retry-After', '60');
+  res.status(503).json({
+    statusCode: 503,
+    message: 'الخدمة مش متاحة دلوقتي — حاول مرة أخرى بعد دقيقة',
+  });
+}
+
+
 const lastSweepAt = new WeakMap<Map<string, unknown>, number>();
 const SWEEP_INTERVAL_MS = 1000;
 

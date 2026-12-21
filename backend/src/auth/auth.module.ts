@@ -152,6 +152,27 @@ interface AuthRes {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Proven pre-migration DB shape ONLY (Hassan batch 1): the
+ *  logout_nonces table / logoutNonceHash column does not exist yet
+ *  (SQLSTATE 42P01 undefined_table, 42703 undefined_column — read
+ *  from the error or its TypeORM driverError). This is the sole
+ *  condition under which logoutPending may fall back to the legacy
+ *  single-slot path, which bumps tokenVersion (all devices). Any
+ *  other lookup failure (connection, timeout, permission, …) must
+ *  fail closed: falling through on a transient error would turn a
+ *  per-device offline logout into an all-device revocation. */
+export function isPreMigrationLogoutError(e: unknown): boolean {
+  const codeOf = (v: unknown): string | undefined => {
+    if (!v || typeof v !== 'object') return undefined;
+    const code = (v as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  };
+  const code =
+    codeOf(e) ??
+    codeOf((e as { driverError?: unknown } | null)?.driverError);
+  return code === '42P01' || code === '42703';
+}
+
 /** Continuous sessions (2026-12-13) — access JWT is 10 minutes,
  *  auto-renewed by the rotating refresh token, so the user is never
  *  asked for a password periodically while a leaked access token is
@@ -3011,7 +3032,13 @@ export class AuthService {
         row = await this.logoutNonces.findOne({
           where: { userId, nonceHash: hashLogoutNonce(nonce) },
         });
-      } catch {
+      } catch (e) {
+        // Only a proven pre-migration shape may fall through to the
+        // legacy slot (which revokes ALL devices). Any other error
+        // fails closed — the 500 keeps the client flag standing and
+        // the retry completes per-device, instead of a transient DB
+        // blip silently escalating to a tokenVersion bump.
+        if (!isPreMigrationLogoutError(e)) throw e;
         row = null; /* pre-migration DB: legacy slot below */
       }
       if (row) {
@@ -3105,8 +3132,12 @@ export class AuthService {
         return { loggedOut: true };
       }
       return { loggedOut: false };
-    } catch {
-      return { loggedOut: false }; /* pre-migration DB: nothing stored */
+    } catch (e) {
+      // Same rule on the legacy slot itself: proven pre-migration
+      // shape = nothing stored, silent false. Anything else is a
+      // real failure the client must retry, not a false "done".
+      if (isPreMigrationLogoutError(e)) return { loggedOut: false };
+      throw e;
     }
   }
 

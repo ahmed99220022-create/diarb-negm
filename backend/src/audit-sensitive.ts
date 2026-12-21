@@ -5,7 +5,10 @@
 // NOT run (fail-closed, same pattern as backup auditStrict).
 import type { DataSource, EntityManager } from 'typeorm';
 import { arabicDiagnosticError } from './http-exception-filter';
-import { redactLogString } from './observability';
+import {
+  redactAuditDetails as redactAuditDetailsRead,
+  redactLogString,
+} from './observability';
 
 export class AuditUnavailableError extends Error {
   constructor(cause: string) {
@@ -14,20 +17,93 @@ export class AuditUnavailableError extends Error {
   }
 }
 
-const SECRET_KEY =
-  /password|passwd|secret|token|api[_-]?key|authorization|credential|private[_-]?key|otp|pin/i;
+/** Extra free-text scrub on top of observability's audit redactor
+ *  (Hassan batch 2): the old write-side redactor only masked
+ *  secret-looking KEYS, so a secret embedded in an error/note string
+ *  under an innocuous key was persisted verbatim. Now the write side
+ *  runs the same recursive redactor as the read side (sensitive-key
+ *  segments at any depth + redactLogString over every string: JWT,
+ *  Bearer, key=value, provider keys, emails/phones/cards, dnr./sb_
+ *  shapes), plus the shapes below that redactLogString does not
+ *  cover: `credential: x` / `password is x` prose and bare
+ *  high-entropy token-looking values under plain keys. Legitimate
+ *  audit identifiers survive: UUIDs, 64-hex hashes, and values under
+ *  *Id/*Hash/*Sha keys are exempt from the bare-token rule. */
+const PROSE_SECRET =
+  /\b(password|passwd|pwd|secret|token|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie|session)\b(["']?\s*(?:is|:|=)\s*)("[^"]*"|'[^']*'|[^\s,;'"}]+)/gi;
+const BARE_TOKEN = /\b[A-Za-z0-9_-]{40,}\b/g;
+const UUID_VALUE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX64_VALUE = /^[0-9a-f]{64}$/i;
+const IDENTIFIER_KEY =
+  /(^|[_-])(id|ids|uuid|hash|sha256|sha)$|Id$|Ids$|Hash$|Sha256$/;
 
-/** Deep-redact secret-looking keys before anything reaches the log. */
-export function redactAuditDetails(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactAuditDetails);
+function scrubBareSecrets(value: unknown, key = ''): unknown {
+  if (typeof value === 'string') {
+    let s = value.replace(PROSE_SECRET, '$1$2[redacted]');
+    if (
+      !IDENTIFIER_KEY.test(key) &&
+      !UUID_VALUE.test(s.trim()) &&
+      !HEX64_VALUE.test(s.trim())
+    ) {
+      s = s.replace(BARE_TOKEN, (m) =>
+        /[a-z]/.test(m) && /[A-Z]/.test(m) && /\d/.test(m)
+          ? '[redacted-token]'
+          : m,
+      );
+    }
+    return s;
+  }
+  if (Array.isArray(value)) return value.map((v) => scrubBareSecrets(v, key));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SECRET_KEY.test(k) ? '[redacted]' : redactAuditDetails(v);
+      out[k] = scrubBareSecrets(v, k);
     }
     return out;
   }
   return value;
+}
+
+/** The read-side redactor masks any key with a 'session' segment,
+ *  including sessionId — but a session UUID is an audit identifier,
+ *  not a credential, and auth audit rows correlate by it. Restore
+ *  *Id keys whose original value is exactly a UUID; everything else
+ *  the redactor masked stays masked. */
+function restoreUuidIdentifiers(
+  original: unknown,
+  redacted: unknown,
+): unknown {
+  if (Array.isArray(original) && Array.isArray(redacted)) {
+    return redacted.map((v, i) => restoreUuidIdentifiers(original[i], v));
+  }
+  if (
+    original &&
+    redacted &&
+    typeof original === 'object' &&
+    typeof redacted === 'object'
+  ) {
+    const out: Record<string, unknown> = {
+      ...(redacted as Record<string, unknown>),
+    };
+    for (const [k, v] of Object.entries(original as Record<string, unknown>)) {
+      if (/Id$/.test(k) && typeof v === 'string' && UUID_VALUE.test(v)) {
+        out[k] = v;
+      } else if (k in out) {
+        out[k] = restoreUuidIdentifiers(v, out[k]);
+      }
+    }
+    return out;
+  }
+  return redacted;
+}
+
+/** Deep-redact audit details before anything reaches the log:
+ *  sensitive keys AND secret-shaped values/free text (see above). */
+export function redactAuditDetails(value: unknown): unknown {
+  return scrubBareSecrets(
+    restoreUuidIdentifiers(value, redactAuditDetailsRead(value)),
+  );
 }
 
 export interface SensitiveAuditEntry {
@@ -103,8 +179,23 @@ export interface SensitiveAuditOptions<T> {
    * in-transaction 'backup.restore_committed' row is the success
    * proof, so a failed post-hoc 'succeeded' write is logged, not
    * turned into a false failure of an already-committed restore.
+   *
+   * Hassan batch 2: multiTransaction is RESTRICTED to operations
+   * that write such an atomic success record inside their own
+   * transaction, declared via atomicSuccessRecord (the audit action
+   * name). Without that declaration the call is refused BEFORE the
+   * 'started' row and before the operation runs — a committed
+   * operation whose only success proof is a best-effort post-hoc
+   * write is exactly the silent-audit-gap this gate exists to stop.
+   * Operations without an atomic record must use the default
+   * single-transaction mode, where a failed 'succeeded' write rolls
+   * the operation back.
    */
   multiTransaction?: boolean;
+  /** Audit action the operation itself writes atomically inside its
+   *  own transaction as success proof (e.g.
+   *  'backup.restore_committed'). Required with multiTransaction. */
+  atomicSuccessRecord?: string;
   /** Extra non-secret details for the 'succeeded' row. */
   resultDetails?: (result: T) => Record<string, unknown>;
 }
@@ -127,25 +218,42 @@ export async function runSensitiveWithAudit<T>(
 ): Promise<T> {
   try {
     if (options.multiTransaction) {
+      if (!options.atomicSuccessRecord?.trim()) {
+        throw new AuditUnavailableError(
+          'multiTransaction requires a declared atomicSuccessRecord ' +
+            '(an audit row the operation writes inside its own ' +
+            'transaction); refusing to run without atomic success proof',
+        );
+      }
       // Fail-closed gate: committed before the operation writes
       // anything at all (safety backup included).
       await recordMandatoryAudit(ds, { ...entry, outcome: 'started' });
       const result = await op(null);
+      const succeededEntry = {
+        ...entry,
+        outcome: 'succeeded' as const,
+        details: {
+          ...(entry.details ?? {}),
+          atomicSuccessRecord: options.atomicSuccessRecord,
+          ...(options.resultDetails ? options.resultDetails(result) : {}),
+        },
+      };
       try {
-        await recordMandatoryAudit(ds, {
-          ...entry,
-          outcome: 'succeeded',
-          details: {
-            ...(entry.details ?? {}),
-            ...(options.resultDetails ? options.resultDetails(result) : {}),
-          },
-        });
-      } catch (auditErr) {
-        console.error(
-          '[audit] succeeded outcome write failed after committed ' +
-            'multi-transaction operation:',
-          redactLogString((auditErr as Error).message),
-        );
+        await recordMandatoryAudit(ds, succeededEntry);
+      } catch (firstErr) {
+        // One retry: a transient blip must not leave the trail at
+        // 'started' when the atomic record already proves success.
+        try {
+          await recordMandatoryAudit(ds, succeededEntry);
+        } catch (auditErr) {
+          console.error(
+            '[audit] succeeded outcome write failed after committed ' +
+              'multi-transaction operation (atomic record ' +
+              `${options.atomicSuccessRecord} is the success proof):`,
+            redactLogString((auditErr as Error).message),
+            redactLogString((firstErr as Error).message),
+          );
+        }
       }
       return result;
     }
@@ -189,13 +297,34 @@ export async function runSensitiveWithAudit<T>(
   }
 }
 
-/** Read gate for the audit trail: platform owner/admin only. */
-export function canReadAuditTrail(user: {
-  role?: string;
-  isPlatformOwner?: boolean;
-  permissions?: string[];
-}): boolean {
+/** Read gate for the audit trail (Hassan batch 2): the Platform
+ *  Owner alone (DB role admin AND the owner email — same identity
+ *  rule as rbac.assertDestructiveOwnerOnly; the caller passes
+ *  rbac.platformOwnerEmail()), or an explicit audit-read grant
+ *  ('admin.audit', the code GET /admin/audit-log is guarded by, or
+ *  the narrower 'admin.audit.read'). A bare admin role no longer
+ *  suffices, and the admin wildcard '*' deliberately does NOT count
+ *  as an explicit grant — every admin carries it, so counting it
+ *  would reopen the hole. isPlatformOwner is honoured only as an
+ *  already-verified owner flag from a trusted caller. */
+export function canReadAuditTrail(
+  user: {
+    role?: string;
+    email?: string | null;
+    isPlatformOwner?: boolean;
+    permissions?: string[];
+  },
+  ownerEmail?: string,
+): boolean {
   if (user.isPlatformOwner) return true;
-  if (user.role === 'admin') return true;
-  return (user.permissions ?? []).includes('admin.audit.read');
+  const owner = (ownerEmail ?? '').trim().toLowerCase();
+  if (
+    owner &&
+    user.role === 'admin' &&
+    (user.email ?? '').trim().toLowerCase() === owner
+  ) {
+    return true;
+  }
+  const perms = user.permissions ?? [];
+  return perms.includes('admin.audit') || perms.includes('admin.audit.read');
 }

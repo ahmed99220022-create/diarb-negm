@@ -175,7 +175,9 @@ import {
   KNOWN_OPTION_KEYS,
   TEAM_GRANTABLE_PERMISSIONS,
   platformOptionVeto,
+  platformOwnerEmail,
 } from '../rbac';
+import { canReadAuditTrail } from '../audit-sensitive';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
   assertLegacyPreviewToken,
@@ -4507,7 +4509,33 @@ export class AdminService {
       before?: string;
       beforeId?: string;
     } = {},
+    actor?: AuthedUser,
   ) {
+    // Hassan batch 2: the route guard's 'admin.audit' is satisfied
+    // by ANY admin via the '*' wildcard. The audit trail itself is
+    // narrower — Platform Owner (DB admin + owner email, re-read
+    // here, never a JWT claim) or an explicit admin.audit grant.
+    // Fail closed when no actor is supplied.
+    const dbActor = actor
+      ? await this.users.findOne({ where: { id: actor.id } })
+      : null;
+    const eff = actor
+      ? await effectivePermissions(this.ds, actor)
+      : { permissions: [] as string[] };
+    if (
+      !canReadAuditTrail(
+        {
+          role: dbActor?.role,
+          email: dbActor?.email,
+          permissions: eff.permissions,
+        },
+        platformOwnerEmail(),
+      )
+    ) {
+      throw new ForbiddenException(
+        'سجل التدقيق لمالك المنصة أو صاحب صلاحية admin.audit الصريحة بس',
+      );
+    }
     // F32 (search-export): the audit log had NO search, NO filter and
     // NO pagination — a hard `take: 200` silently dropped every older
     // row. Now: `q` (text over action / actor name / resource name,
@@ -7226,13 +7254,16 @@ export class AdminController {
 
   // audit
   @RequirePermissions('admin.audit') @Get('audit-log') audit(
+    @CurrentUser() u: AuthedUser,
     @Query('q') q?: string,
     @Query('action') action?: string,
     @Query('limit') limit?: string,
     @Query('before') before?: string,
     @Query('beforeId') beforeId?: string,
   ) {
-    return this.svc.listAudit({ q, action, limit, before, beforeId });
+    // Service re-checks owner-or-explicit-grant (canReadAuditTrail):
+    // the guard alone lets any admin in via '*'.
+    return this.svc.listAudit({ q, action, limit, before, beforeId }, u);
   }
 
   // reports

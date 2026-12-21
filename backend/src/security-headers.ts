@@ -17,14 +17,16 @@
 //   (CORP is deliberately NOT set: the frontend on github.io /
 //   pages.dev legitimately <img>-loads signed private photos
 //   cross-origin; CORP same-origin would break that.)
-// - HSTS only on requests that actually arrived over HTTPS
-//   (x-forwarded-proto from the platform edge, or req.secure) —
-//   setting it on plain-HTTP local dev would be wrong, and the
-//   header is ignored over HTTP anyway; sending it whenever TLS
-//   terminated at Railway/Cloudflare means the API no longer
-//   relies on unverified edge behaviour.
+// - HSTS only on requests that actually arrived over HTTPS, as
+//   Express itself resolved it: req.secure honours the configured
+//   'trust proxy' hop count (trust-proxy.ts, set in main.ts before
+//   this middleware), so X-Forwarded-Proto counts only from the
+//   trusted platform hop. The raw header is never read here —
+//   a directly-exposed instance must not let a client spoof it
+//   (Hassan batch 2). Plain-HTTP local dev gets no HSTS.
 interface SecurityHeadersReq {
-  headers?: Record<string, string | string[] | undefined>;
+  /** Express-resolved TLS flag (trust-proxy aware). Deliberately
+   *  no headers field: raw x-forwarded-proto is not consulted. */
   secure?: boolean;
 }
 interface SecurityHeadersRes {
@@ -50,11 +52,7 @@ export function securityHeadersMiddleware() {
         'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
       );
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-      const proto = String(req?.headers?.['x-forwarded-proto'] ?? '')
-        .split(',')[0]
-        .trim()
-        .toLowerCase();
-      if (proto === 'https' || req?.secure === true) {
+      if (req?.secure === true) {
         res.setHeader(
           'Strict-Transport-Security',
           'max-age=31536000; includeSubDomains',

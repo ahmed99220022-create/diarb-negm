@@ -755,7 +755,10 @@ describe('M4 rate limiting', () => {
 
 describe('M5 headers + CORS + prod-env', () => {
   it('API headers: CSP/HSTS(https only)/permissions/COOP present', () => {
-    const run = (req: { headers: Record<string, string> }) => {
+    const run = (req: {
+      headers?: Record<string, string>;
+      secure?: boolean;
+    }) => {
       const headers: Record<string, string> = {};
       securityHeadersMiddleware()(
         req,
@@ -768,7 +771,11 @@ describe('M5 headers + CORS + prod-env', () => {
       );
       return headers;
     };
-    const https = run({ headers: { 'x-forwarded-proto': 'https' } });
+    // Hassan batch 2: HSTS follows Express-resolved req.secure
+    // (trust-proxy aware), never the raw x-forwarded-proto header.
+    const https = run({ secure: true });
+    const spoofed = run({ headers: { 'x-forwarded-proto': 'https' } });
+    expect(spoofed['Strict-Transport-Security']).toBeUndefined();
     expect(https['Content-Security-Policy']).toContain("default-src 'none'");
     expect(https['Content-Security-Policy']).toContain(
       "frame-ancestors 'none'",
@@ -779,7 +786,7 @@ describe('M5 headers + CORS + prod-env', () => {
       'same-origin-allow-popups',
     );
     expect(https['X-Content-Type-Options']).toBe('nosniff');
-    const httpLocal = run({ headers: {} });
+    const httpLocal = run({});
     expect(httpLocal['Strict-Transport-Security']).toBeUndefined();
   });
 
