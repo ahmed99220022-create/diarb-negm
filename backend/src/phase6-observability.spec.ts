@@ -359,6 +359,9 @@ describe('phase6 observability: gauges + prometheus + /metrics gate', () => {
 describe('phase6 observability: prod gate for /metrics flag', () => {
   const validProd = {
     NODE_ENV: 'production',
+    PLATFORM_BACKUP_ENABLED: 'true',
+    BACKUP_ENCRYPTION_REQUIRED: 'true',
+    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
     JWT_SECRET: 'synthetic-test-secret-at-least-32-chars-long',
     DATABASE_URL: 'postgres://synthetic:synthetic@db.example.com:5432/app',
     GMAIL_CLIENT_ID: 'a',

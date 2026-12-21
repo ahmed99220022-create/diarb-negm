@@ -123,6 +123,9 @@ describe('prod-env classification', () => {
 describe('assertProductionConfig (fail closed on missing required config)', () => {
   const valid = {
     NODE_ENV: 'production',
+    PLATFORM_BACKUP_ENABLED: 'true',
+    BACKUP_ENCRYPTION_REQUIRED: 'true',
+    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
     JWT_SECRET: 'x'.repeat(48),
     DATABASE_URL: 'postgresql://u:p@host:5432/db',
     GMAIL_CLIENT_ID: 'a',

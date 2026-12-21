@@ -57,6 +57,7 @@ import {
   backupAutomationStatus,
   dispatchBackupAlert,
   offsiteExportPlan,
+  offsiteRequiredFailure,
   offsiteRetentionPlan,
   parseBackupAutomationConfig,
   scheduledNightlyDecision,
@@ -65,6 +66,7 @@ import {
 import type { BackupAlertEvent, RetentionRow } from './backup-automation';
 import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
+import { auditChainVerificationStatus } from '../audit-hash-chain';
 
 export interface BackupActor {
   id: string | null;
@@ -740,18 +742,44 @@ export class BackupService {
       console.log(
         `[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`,
       );
-      if (kind === 'nightly') await this.applyRetention();
       // Offsite export runs for manual backups too: the owner's
       // manual backup is the activation proof, and a required
-      // offsite copy must not wait for the nightly slot. Failure
-      // audits + alerts inside; it never un-readies the local copy.
-      await this.executeOffsiteExport(
+      // offsite copy must not wait for the nightly slot.
+      const offsite = await this.executeOffsiteExport(
         id,
         fileName,
         result.sha256,
         result.sizeBytes,
         encryptionKey,
       );
+      // BACKUP_OFFSITE_REQUIRED actually requires (audit
+      // 2026-12-21): a refused/failed/skipped upload is an explicit
+      // FAILURE — the row is marked failed (never 'ready', so the
+      // nightly slot retries and a restore safety backup aborts
+      // before any wipe), retention does not run, and the caller
+      // gets an error instead of silent success. Not required:
+      // local copy stays ready, failure audited + alerted inside.
+      if (offsiteRequiredFailure(offsite)) {
+        await this.ds
+          .query(
+            `UPDATE platform_backups
+                SET status = 'failed', "finishedAt" = now(),
+                    error = $2
+              WHERE id = $1 AND status = 'ready'`,
+            [id, 'الرفع الخارجي الإلزامي فشل — النسخة مش جاهزة ولا تُعتمد'],
+          )
+          .catch(() => undefined);
+        await this.audit(actor, 'backup.failed', id, {
+          kind,
+          reason: 'offsite-required-failed',
+          offsiteReason: offsite.reason ?? 'unknown',
+        });
+        throw new HttpException(
+          'الرفع الخارجي الإلزامي للنسخة فشل — النسخة اتعلّمت فاشلة ومش جاهزة، راجع إعدادات التخزين الخارجي وحاول تاني',
+          502,
+        );
+      }
+      if (kind === 'nightly') await this.applyRetention();
       return (await this.getRow(id))!;
     } catch (e) {
       const reason = (e as Error).message || 'unknown';
@@ -1319,6 +1347,17 @@ export class BackupService {
     return rows[0] ?? null;
   }
 
+  /** Stored manifest of one backup (restore watermark check). */
+  async getManifest(
+    id: string,
+  ): Promise<{ tables?: Array<Record<string, unknown>> } | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await this.ds.query<
+      Array<{ manifest: { tables?: Array<Record<string, unknown>> } | null }>
+    >(`SELECT manifest FROM platform_backups WHERE id = $1`, [id]);
+    return rows[0]?.manifest ?? null;
+  }
+
   async list(): Promise<Record<string, unknown>> {
     this.assertEnabled();
     await this.ensureSchema();
@@ -1357,12 +1396,18 @@ export class BackupService {
         r.status === 'failed' &&
         nightlyDateKey(r.nightlyDateCairo) === today.date,
     );
+    const automation = backupAutomationStatus(process.env);
+    const auditChain = await auditChainVerificationStatus(this.ds);
     const alert =
-      !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
-        ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
-        : verdict.warn
-          ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
-          : null;
+      auditChain.status === 'broken'
+        ? 'سلسلة سجل التدقيق مكسورة — راجع حالة التحقق فورًا'
+        : automation.configErrors.length
+          ? `إعدادات النسخ الاحتياطي مش مضبوطة (${automation.configErrors.join(', ')}) — النسخ/الرفع الخارجي واقف حمايةً للبيانات لحد ما تتظبط`
+          : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+            ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
+            : verdict.warn
+              ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
+              : null;
     return {
       enabled: true,
       backups: rows.map((r) => ({
@@ -1381,7 +1426,8 @@ export class BackupService {
       },
       alert,
       tonightFailedCount: tonightFailed.length,
-      automation: backupAutomationStatus(process.env),
+      automation,
+      auditChain,
       coverageNote:
         'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة.',
     };
@@ -1595,7 +1641,7 @@ export class BackupService {
     sha256: string,
     sizeBytes: number,
     encryptionKey: Buffer | null,
-  ): Promise<void> {
+  ): Promise<{ ok: boolean; required: boolean; reason?: string }> {
     const cfg = parseBackupAutomationConfig(process.env);
     const plan = offsiteExportPlan(
       {
@@ -1608,7 +1654,12 @@ export class BackupService {
       },
       cfg,
     );
-    if (plan.action === 'skip-disabled') return;
+    if (plan.action === 'skip-disabled')
+      return {
+        ok: false,
+        required: cfg.offsite.required,
+        reason: 'offsite-disabled',
+      };
     if (plan.action === 'refuse') {
       await this.audit(
         { id: null, label: 'system' },
@@ -1626,7 +1677,7 @@ export class BackupService {
         'تصدير النسخة الاحتياطية برّه المنصة اترفض',
         'النسخة الليلية جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.',
       );
-      return;
+      return { ok: false, required: cfg.offsite.required, reason: plan.reason };
     }
     try {
       const chunks = await this.ds.query<ChunkRow[]>(
@@ -1714,6 +1765,7 @@ export class BackupService {
           );
         }
       }
+      return { ok: true, required: cfg.offsite.required };
     } catch (e) {
       const reason = (e as Error).message.split(':').slice(0, 2).join(':');
       await this.audit(
@@ -1732,6 +1784,7 @@ export class BackupService {
         'رفع النسخة الاحتياطية برّه المنصة فشل',
         'النسخة جاهزة جوه المنصة، بس رفعها الخارجي فشل — راجع إعدادات التخزين الخارجي.',
       );
+      return { ok: false, required: cfg.offsite.required, reason };
     }
   }
 

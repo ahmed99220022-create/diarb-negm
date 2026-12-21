@@ -554,3 +554,13 @@ export async function dispatchBackupAlert(
     clearTimeout(timer);
   }
 }
+
+/** BACKUP_OFFSITE_REQUIRED enforcement decision (audit
+ *  2026-12-21): required + not-ok (refused/failed/skipped) is an
+ *  explicit backup failure — never a silent 'ready'. */
+export function offsiteRequiredFailure(outcome: {
+  ok: boolean;
+  required: boolean;
+}): boolean {
+  return outcome.required && !outcome.ok;
+}

@@ -38,6 +38,25 @@ CREATE TABLE IF NOT EXISTS public.audit_chain_head (
   last_seq bigint NOT NULL DEFAULT 0
 );
 ALTER TABLE public.audit_chain_head ENABLE ROW LEVEL SECURITY;
+-- Runtime verification state (audit 2026-12-21): the verifier
+-- (boot + periodic) records its verdict/anchor here so a broken
+-- chain is explicit state, not a log line nobody reads. Metadata
+-- only — the guard below still forbids moving last_hash/last_seq
+-- except by monotonic advance to a real chained row.
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_status text;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_checked_at timestamptz;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_broken_at_seq bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_legacy_rows bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_last_seq bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_last_hash varchar(64);
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_full_at timestamptz;
 
 -- Genesis/head protection (Hassan closure): the head row is the
 -- chain anchor. Deleting/truncating it would re-seed genesis on
@@ -83,7 +102,15 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF NEW.id <> OLD.id OR NEW.last_seq <= OLD.last_seq THEN
+  IF NEW.id <> OLD.id THEN
+    RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
+  END IF;
+  IF NEW.last_seq = OLD.last_seq AND NEW.last_hash = OLD.last_hash THEN
+    -- Verification-metadata-only update (verify_* columns); the
+    -- anchor itself does not move.
+    RETURN NEW;
+  END IF;
+  IF NEW.last_seq <= OLD.last_seq THEN
     RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
   END IF;
   SELECT "prevHash", "entryHash" INTO v_row_prev, v_row_hash

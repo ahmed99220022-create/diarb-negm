@@ -113,6 +113,26 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
   `automation` status (booleans/counts/error codes — no URLs,
   bucket, prefix, or key data).
 
+## Production boot gate + required-offsite enforcement (2026-12-21)
+
+- Production-like boot refuses (`assertProductionConfig`) unless
+  `PLATFORM_BACKUP_ENABLED=true`, `BACKUP_ENCRYPTION_REQUIRED=true`
+  and a valid key (exactly one of `BACKUP_ENCRYPTION_KEY` /
+  `BACKUP_ENCRYPTION_KEY_FILE`) are set; boolean switches must be
+  exactly `true`/`false`. Verify in Railway before publishing.
+- `BACKUP_OFFSITE_REQUIRED=true` + refused/failed/skipped upload =
+  explicit failure: backup row marked `failed` (nightly retries,
+  restore safety backup aborts before any wipe), retention does
+  not run, caller gets an error. Not required: local copy stays
+  ready, failure audited + alerted.
+- Restore preview approval is one-time (actor+action+input bound,
+  10-minute TTL); writes during the safety backup abort the
+  restore before any wipe (watermark hash check under lock).
+- Audit hash chain is verified at boot and every 6 h (incremental,
+  full weekly); verdict recorded on `audit_chain_head.verify_*`
+  and exposed as `auditChain` in the admin backup list. Legacy
+  rows report `incomplete-legacy`, never verified.
+
 ## Activation checklist (done 2026-12-18/19; kept as the record)
 
 Activation was approved by the owner and executed: B2 destination,

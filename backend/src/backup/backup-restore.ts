@@ -91,6 +91,70 @@ export const RESTORE_CONFIRM_PHRASES: readonly string[] = [
 const RESTORE_MAX_BYTES = 512 * 1024 * 1024;
 const RESTORE_LOCK_KEY = 20261219;
 
+/** action_idempotency_records DDL — verbatim mirror of
+ *  migrations/action-idempotency.sql (spec-pinned). The table is
+ *  excluded from backups, so an isolated restore must recreate it
+ *  (tools/restore-backup.js embeds the same DDL) and an in-app
+ *  restore onto a DB missing it must self-heal before locking —
+ *  otherwise idempotent actions fail closed after a "RESTORE OK"
+ *  (adversarial audit 2026-12-21). RLS in the same DDL. */
+export const ACTION_IDEMPOTENCY_DDL = `
+CREATE TABLE IF NOT EXISTS public.action_idempotency_records (
+  actor_id text NOT NULL,
+  action_id text NOT NULL,
+  idempotency_key text NOT NULL,
+  fingerprint char(64) NOT NULL,
+  status text NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  result jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
+  PRIMARY KEY (actor_id, action_id, idempotency_key)
+);
+ALTER TABLE public.action_idempotency_records ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_action_idempotency_expires
+  ON public.action_idempotency_records (expires_at);
+`;
+
+/** Create/verify action_idempotency_records (table + RLS + expiry
+ *  index). Throws explicitly when verification fails — never a
+ *  silent "restored but idempotency broken" state. */
+export async function ensureActionIdempotencyTable(
+  ds: Pick<DataSource, 'query'>,
+): Promise<void> {
+  await ds.query(ACTION_IDEMPOTENCY_DDL);
+  const rows = await ds.query<
+    Array<{ rls: boolean; pk: boolean; idx: boolean }>
+  >(
+    `SELECT c.relrowsecurity AS rls,
+            EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = c.oid AND contype = 'p') AS pk,
+            EXISTS (SELECT 1 FROM pg_indexes
+                     WHERE schemaname = 'public'
+                       AND indexname = 'idx_action_idempotency_expires') AS idx
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname = 'action_idempotency_records'`,
+  );
+  const r = rows[0];
+  if (!r || !r.rls || !r.pk || !r.idx) {
+    throw new Error(
+      'action_idempotency_records verification failed (table/RLS/PK/index) — refusing to proceed',
+    );
+  }
+}
+
+/** Tables excluded from the post-safety-backup watermark check:
+ *  system notifications written during the safety backup itself
+ *  (e.g. an offsite-failure alert) must not abort the restore;
+ *  notifications created in that window may be wiped by the
+ *  restore — announced in the preview warnings, never business
+ *  data. Every other replace table is hash-compared. */
+export const RESTORE_WATERMARK_EXCLUDED_TABLES: readonly string[] = [
+  'notifications',
+];
+
 export interface RestoreColumn {
   name: string;
   type: string;
@@ -830,6 +894,8 @@ export class OwnerRestoreService {
         ...storageReconcileWarnings(externalMediaStorage).ar,
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
+        'أي كتابة جديدة أثناء نسخة الأمان هتوقف الاستعادة قبل أي مسح (حماية من فقد صامت) — عاين وحاول تاني في وقت هادي. إشعارات النظام في الفترة دي ممكن تتمسح.',
+        'المعاينة دي لمرة واحدة وصالحة 10 دقائق ليك انت بس — لو الرد ضاع عاين من جديد، نفس المعاينة مش هتتنفذ مرتين.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
@@ -846,6 +912,8 @@ export class OwnerRestoreService {
         ...storageReconcileWarnings(externalMediaStorage).en,
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
+        'Any new write during the safety backup aborts the restore before any wipe (no silent loss) — re-preview and retry in a quiet moment. System notifications in that window may be wiped.',
+        'This preview is single-use, valid 10 minutes, for you only — if the response is lost, preview again; the same preview never executes twice.',
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
       ],
@@ -1030,6 +1098,11 @@ export class OwnerRestoreService {
       );
     }
 
+    // Self-heal the excluded idempotency table before locking it:
+    // a DB restored in isolation before this fix may lack it, and
+    // the restore must not die on LOCK/TRUNCATE of a missing table
+    // nor leave idempotent actions broken afterwards.
+    await ensureActionIdempotencyTable(this.ds);
     const startedAt = Date.now();
     // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
     let safety: BackupRow;
@@ -1045,7 +1118,29 @@ export class OwnerRestoreService {
     // صفا البدء والنتيجة حول التنفيذ كله من runSensitiveWithAudit
     // في execute؛ وصف backup.restore_committed داخل معاملة
     // الاستعادة نفسها إثبات النجاح الذري.
-    const result = await this.restoreInTransaction(actor, row, doc, safety);
+    // Watermark: the safety manifest is the exact state the safety
+    // snapshot captured. restoreInTransaction re-hashes the live
+    // tables under ACCESS EXCLUSIVE locks and aborts before any
+    // wipe if anything was written after the snapshot — closing
+    // the silent-loss window during safety-backup build/upload.
+    const safetyManifest = await this.backups.getManifest(safety.id);
+    if (!safetyManifest?.tables?.length) {
+      throw new HttpException(
+        'بيان نسخة الأمان مش متاح للتحقق — الاستعادة اتوقفت قبل أي مسح',
+        500,
+      );
+    }
+    const result = await this.restoreInTransaction(
+      actor,
+      row,
+      doc,
+      safety,
+      safetyManifest.tables as Array<{
+        name: string;
+        row_count: number;
+        content_sha256: string;
+      }>,
+    );
     return {
       restored: true,
       backupId: row.id,
@@ -1057,11 +1152,58 @@ export class OwnerRestoreService {
     };
   }
 
+  /** Count + content hash of one live table, same canonical form
+   *  the backup manifest uses. */
+  private async hashLiveTable(
+    runner: QueryRunner,
+    t: RestoreTable,
+  ): Promise<{ count: number; sha256: string }> {
+    const textTypes = new Set([
+      'date',
+      'timestamp without time zone',
+      'time without time zone',
+      'time with time zone',
+      'interval',
+    ]);
+    const order =
+      t.primary_key && t.primary_key.length
+        ? t.primary_key.map(quoteIdent).join(', ')
+        : 'ctid';
+    const selectList = t.columns
+      .map((c) =>
+        textTypes.has(c.type)
+          ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
+          : quoteIdent(c.name),
+      )
+      .join(', ');
+    const hash = createHash('sha256');
+    let count = 0;
+    for (let offset = 0; ; offset += 1000) {
+      const part = (await runner.query(
+        `SELECT ${selectList} FROM public.${quoteIdent(t.name)}
+          ORDER BY ${order} LIMIT 1000 OFFSET $1`,
+        [offset],
+      )) as Array<Record<string, unknown>>;
+      if (!part.length) break;
+      for (const r of part) {
+        hash.update(`${canonicalRow(r)}\n`);
+        count++;
+      }
+      if (part.length < 1000) break;
+    }
+    return { count, sha256: hash.digest('hex') };
+  }
+
   private async restoreInTransaction(
     actor: BackupActor,
     row: BackupRow,
     doc: RestoreDoc,
     safety: BackupRow,
+    safetyTables: Array<{
+      name: string;
+      row_count: number;
+      content_sha256: string;
+    }>,
   ): Promise<{ tablesRestored: number; rowsRestored: number }> {
     const replace = restoreReplaceTables(doc);
     const runner: QueryRunner = this.ds.createQueryRunner();
@@ -1086,6 +1228,30 @@ export class OwnerRestoreService {
           .map((n) => `public.${quoteIdent(n)}`)
           .join(', ')} IN ACCESS EXCLUSIVE MODE`,
       );
+      // Watermark check under the exclusive locks (no writer can
+      // slip between check and wipe): live state must still equal
+      // the safety snapshot exactly, else abort BEFORE any wipe —
+      // writes during the safety backup are never silently lost.
+      const safetyByName = new Map(safetyTables.map((t) => [t.name, t]));
+      for (const t of replace) {
+        if (RESTORE_WATERMARK_EXCLUDED_TABLES.includes(t.name)) continue;
+        const expected = safetyByName.get(t.name);
+        if (!expected) {
+          throw new HttpException(
+            `جدول ${t.name} مش في بيان نسخة الأمان — الاستعادة اتوقفت قبل أي مسح`,
+            500,
+          );
+        }
+        const live = await this.hashLiveTable(runner, t);
+        if (
+          live.count !== Number(expected.row_count) ||
+          live.sha256 !== expected.content_sha256
+        ) {
+          throw new ConflictException(
+            'حصلت كتابات جديدة أثناء نسخة الأمان — الاستعادة اتوقفت قبل أي مسح حمايةً من فقد صامت. عاين من جديد وحاول في وقت هادي',
+          );
+        }
+      }
       for (const t of replace) {
         await runner.query(
           `ALTER TABLE public.${quoteIdent(t.name)} DISABLE TRIGGER ALL`,
@@ -1151,43 +1317,11 @@ export class OwnerRestoreService {
         ]);
       }
       // تحقق داخل المعاملة: عدّ وبصمة كل جدول مقابل البيان.
-      const textTypes = new Set([
-        'date',
-        'timestamp without time zone',
-        'time without time zone',
-        'time with time zone',
-        'interval',
-      ]);
       for (const t of replace) {
-        const order =
-          t.primary_key && t.primary_key.length
-            ? t.primary_key.map(quoteIdent).join(', ')
-            : 'ctid';
-        const selectList = t.columns
-          .map((c) =>
-            textTypes.has(c.type)
-              ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
-              : quoteIdent(c.name),
-          )
-          .join(', ');
-        const hash = createHash('sha256');
-        let count = 0;
-        for (let offset = 0; ; offset += 1000) {
-          const part = (await runner.query(
-            `SELECT ${selectList} FROM public.${quoteIdent(t.name)}
-              ORDER BY ${order} LIMIT 1000 OFFSET $1`,
-            [offset],
-          )) as Array<Record<string, unknown>>;
-          if (!part.length) break;
-          for (const r of part) {
-            hash.update(`${canonicalRow(r)}\n`);
-            count++;
-          }
-          if (part.length < 1000) break;
-        }
+        const live = await this.hashLiveTable(runner, t);
         if (
-          count !== Number(t.row_count) ||
-          hash.digest('hex') !== t.content_sha256
+          live.count !== Number(t.row_count) ||
+          live.sha256 !== t.content_sha256
         ) {
           throw new HttpException(
             `تحقق الاستعادة فشل في جدول ${t.name} — اتراجع بكل شيء والحي زي ما كان`,

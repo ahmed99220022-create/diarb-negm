@@ -69,6 +69,25 @@ CREATE TABLE IF NOT EXISTS public.audit_chain_head (
   last_seq bigint NOT NULL DEFAULT 0
 );
 ALTER TABLE public.audit_chain_head ENABLE ROW LEVEL SECURITY;
+-- Runtime verification state (audit 2026-12-21): the verifier
+-- (boot + periodic) records its verdict/anchor here so a broken
+-- chain is explicit state, not a log line nobody reads. Metadata
+-- only — the guard below still forbids moving last_hash/last_seq
+-- except by monotonic advance to a real chained row.
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_status text;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_checked_at timestamptz;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_broken_at_seq bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_legacy_rows bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_last_seq bigint;
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_last_hash varchar(64);
+ALTER TABLE public.audit_chain_head
+  ADD COLUMN IF NOT EXISTS verify_full_at timestamptz;
 
 -- Genesis/head protection (Hassan closure): the head row is the
 -- chain anchor. Deleting/truncating it would re-seed genesis on
@@ -114,7 +133,15 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF NEW.id <> OLD.id OR NEW.last_seq <= OLD.last_seq THEN
+  IF NEW.id <> OLD.id THEN
+    RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
+  END IF;
+  IF NEW.last_seq = OLD.last_seq AND NEW.last_hash = OLD.last_hash THEN
+    -- Verification-metadata-only update (verify_* columns); the
+    -- anchor itself does not move.
+    RETURN NEW;
+  END IF;
+  IF NEW.last_seq <= OLD.last_seq THEN
     RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
   END IF;
   SELECT "prevHash", "entryHash" INTO v_row_prev, v_row_hash
@@ -429,74 +456,131 @@ function chainResult(
   };
 }
 
-/** Recompute the whole chain in seq order. Detects edited fields,
- *  deleted/reordered chained rows, and forged prevHash links. */
+export interface AuditChainVerifyOptions {
+  /** Incremental anchor: only rows with seq > fromSeq are
+   *  recomputed, chained from fromHash. The anchor row itself is
+   *  re-checked against the log (a forged/rewound anchor fails). */
+  fromSeq?: number;
+  fromHash?: string;
+  /** Verify only up to this seq (head snapshot taken before the
+   *  walk, so concurrent appends cannot false-break the verdict). */
+  toSeq?: number;
+  toHash?: string;
+  batchSize?: number;
+}
+
+export interface AuditChainVerificationRun extends AuditChainVerification {
+  /** 'full' recomputed from genesis; 'incremental' from the stored
+   *  anchor (full re-verification runs on its own cadence). */
+  mode: 'full' | 'incremental';
+  checkedAt: string;
+  lastSeq: number;
+  lastHash: string;
+}
+
+/** Recompute the chain in seq order, in bounded batches (never the
+ *  whole log in memory). Detects edited fields, deleted/reordered
+ *  chained rows, and forged prevHash links. Legacy rows (seq NULL)
+ *  are counted and reported as incomplete coverage — never claimed
+ *  as verified. */
 export async function verifyAuditChain(
   ds: DataSource,
+  opts: AuditChainVerifyOptions = {},
 ): Promise<AuditChainVerification> {
   const legacy = await ds.query<Array<{ n: string }>>(
     `SELECT count(*)::text AS n FROM public.audit_log WHERE "seq" IS NULL`,
   );
   const legacyRows = Number(legacy[0]?.n ?? 0);
-  const rows = await ds.query<
-    Array<{
-      seq_text: string;
-      prevHash: string;
-      entryHash: string;
-      recomputed: string;
-    }>
-  >(
-    `SELECT "seq"::text AS seq_text, "prevHash", "entryHash",
-       encode(sha256(convert_to(
-         "prevHash" || '|' || "seq"::text || '|' ||
-         COALESCE(id::text, '') || '|' ||
-         COALESCE("actorId"::text, '') || '|' ||
-         COALESCE("actorName", '') || '|' ||
-         COALESCE("actorRole", '') || '|' ||
-         COALESCE(action, '') || '|' ||
-         COALESCE("resourceType", '') || '|' ||
-         COALESCE("resourceId", '') || '|' ||
-         COALESCE("resourceName", '') || '|' ||
-         COALESCE("environment", '') || '|' ||
-         COALESCE("buildSha", '') || '|' ||
-         COALESCE(details::text, '{}') || '|' ||
-         to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
-         'UTF8')), 'hex') AS recomputed
-       FROM public.audit_log
-      WHERE "seq" IS NOT NULL
-      ORDER BY "seq" ASC`,
-  );
-  let prev = AUDIT_GENESIS_HASH;
-  for (const row of rows) {
-    const seq = Number(row.seq_text);
-    if (row.prevHash !== prev) {
+  const batchSize = Math.min(5000, Math.max(1, opts.batchSize ?? 1000));
+  let prev = opts.fromHash ?? AUDIT_GENESIS_HASH;
+  let afterSeq = opts.fromSeq ?? 0;
+  let chainedRows = 0;
+  let lastSeq = afterSeq;
+  // Anchor re-check: the stored anchor must still be the real row.
+  if (afterSeq > 0) {
+    const anchor = await ds.query<Array<{ entryHash: string }>>(
+      `SELECT "entryHash" FROM public.audit_log WHERE "seq" = $1`,
+      [afterSeq],
+    );
+    if (!anchor.length || anchor[0].entryHash !== prev) {
       return chainResult(
         false,
-        rows.length,
+        0,
         legacyRows,
-        seq,
-        'prevHash does not link to previous entryHash',
+        afterSeq,
+        'verification anchor does not match the audit log',
       );
     }
-    if (row.entryHash !== row.recomputed) {
-      return chainResult(
-        false,
-        rows.length,
-        legacyRows,
-        seq,
-        'entryHash mismatch: row content was altered',
-      );
+  }
+  for (;;) {
+    const rows = await ds.query<
+      Array<{
+        seq_text: string;
+        prevHash: string;
+        entryHash: string;
+        recomputed: string;
+      }>
+    >(
+      `SELECT "seq"::text AS seq_text, "prevHash", "entryHash",
+         encode(sha256(convert_to(
+           "prevHash" || '|' || "seq"::text || '|' ||
+           COALESCE(id::text, '') || '|' ||
+           COALESCE("actorId"::text, '') || '|' ||
+           COALESCE("actorName", '') || '|' ||
+           COALESCE("actorRole", '') || '|' ||
+           COALESCE(action, '') || '|' ||
+           COALESCE("resourceType", '') || '|' ||
+           COALESCE("resourceId", '') || '|' ||
+           COALESCE("resourceName", '') || '|' ||
+           COALESCE("environment", '') || '|' ||
+           COALESCE("buildSha", '') || '|' ||
+           COALESCE(details::text, '{}') || '|' ||
+           to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+           'UTF8')), 'hex') AS recomputed
+         FROM public.audit_log
+        WHERE "seq" IS NOT NULL AND "seq" > $1
+          AND ($3::bigint IS NULL OR "seq" <= $3)
+        ORDER BY "seq" ASC
+        LIMIT $2`,
+      [afterSeq, batchSize, opts.toSeq ?? null],
+    );
+    for (const row of rows) {
+      const seq = Number(row.seq_text);
+      chainedRows++;
+      if (row.prevHash !== prev) {
+        return chainResult(
+          false,
+          chainedRows,
+          legacyRows,
+          seq,
+          'prevHash does not link to previous entryHash',
+        );
+      }
+      if (row.entryHash !== row.recomputed) {
+        return chainResult(
+          false,
+          chainedRows,
+          legacyRows,
+          seq,
+          'entryHash mismatch: row content was altered',
+        );
+      }
+      prev = row.entryHash;
+      lastSeq = seq;
     }
-    prev = row.entryHash;
+    if (rows.length < batchSize) break;
+    afterSeq = lastSeq;
   }
   // Head-vs-tail: deleting the newest rows (or rewinding/resetting
   // the head) leaves an internally-consistent shorter chain; only
   // comparing the anchor head catches that truncation.
-  const head = await ds.query<Array<{ last_hash: string; last_seq: string }>>(
-    `SELECT last_hash, last_seq::text AS last_seq
-       FROM public.audit_chain_head WHERE id = 1`,
-  );
-  const lastSeq = rows.length ? Number(rows[rows.length - 1].seq_text) : 0;
+  const head =
+    opts.toSeq !== undefined
+      ? [{ last_hash: opts.toHash ?? '', last_seq: String(opts.toSeq) }]
+      : await ds.query<Array<{ last_hash: string; last_seq: string }>>(
+          `SELECT last_hash, last_seq::text AS last_seq
+             FROM public.audit_chain_head WHERE id = 1`,
+        );
   if (
     head.length !== 1 ||
     head[0].last_hash !== prev ||
@@ -504,11 +588,175 @@ export async function verifyAuditChain(
   ) {
     return chainResult(
       false,
-      rows.length,
+      chainedRows,
       legacyRows,
       lastSeq || null,
       'chain head does not match tail: truncation or head tamper',
     );
   }
-  return chainResult(true, rows.length, legacyRows, null, null);
+  const result = chainResult(true, chainedRows, legacyRows, null, null);
+  return result;
+}
+
+/** Full re-verification cadence: incremental checks run at boot and
+ *  periodically; a full recompute from genesis at least weekly
+ *  bounds how long a forged verification anchor could hide edits. */
+export const AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Runtime verification (boot + scheduled): incremental from the
+ *  stored anchor when fresh, full otherwise; the verdict is written
+ *  to audit_chain_head.verify_* (explicit state) and a broken chain
+ *  notifies the owner in-app (deduped per broken seq/day) and logs
+ *  loudly. Legacy rows keep status 'incomplete-legacy' — coverage
+ *  is never overstated. Throws only on infrastructure failure;
+ *  a broken chain is returned + recorded, not hidden. */
+export async function runAuditChainVerification(
+  ds: DataSource,
+  now = new Date(),
+): Promise<AuditChainVerificationRun> {
+  const head = await ds.query<
+    Array<{
+      last_hash: string;
+      last_seq: string;
+      verify_last_seq: string | null;
+      verify_last_hash: string | null;
+      verify_full_at: Date | string | null;
+      verify_status: string | null;
+    }>
+  >(
+    `SELECT last_hash, last_seq::text AS last_seq,
+            verify_last_seq::text AS verify_last_seq, verify_last_hash,
+            verify_full_at, verify_status
+       FROM public.audit_chain_head WHERE id = 1`,
+  );
+  const h = head[0];
+  const fullAt = h?.verify_full_at ? new Date(h.verify_full_at).getTime() : 0;
+  const anchorSeq = Number(h?.verify_last_seq ?? 0);
+  const incremental =
+    !!h &&
+    anchorSeq > 0 &&
+    /^[0-9a-f]{64}$/.test(h.verify_last_hash ?? '') &&
+    h.verify_status !== 'broken' &&
+    now.getTime() - fullAt < AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS;
+  const snapshotSeq = Number(h?.last_seq ?? 0);
+  const snapshotHash = h?.last_hash ?? AUDIT_GENESIS_HASH;
+  const result = incremental
+    ? await verifyAuditChain(ds, {
+        fromSeq: anchorSeq,
+        fromHash: h.verify_last_hash as string,
+        toSeq: snapshotSeq,
+        toHash: snapshotHash,
+      })
+    : await verifyAuditChain(ds, {
+        toSeq: snapshotSeq,
+        toHash: snapshotHash,
+      });
+  // Tail for the next anchor: re-read the head (rows may have been
+  // appended during verification; anchor only what we verified —
+  // when chainOk, prev-walk ended exactly at the head we compared,
+  // but a concurrent append after that comparison must not be
+  // claimed verified, so anchor at the verified tail via max seq
+  // we can prove: use head only if it still matches result state).
+  const lastSeq = result.chainOk ? snapshotSeq : anchorSeq;
+  const lastHash = result.chainOk
+    ? snapshotHash
+    : (h?.verify_last_hash ?? AUDIT_GENESIS_HASH);
+  await ds.query(
+    `UPDATE public.audit_chain_head
+        SET verify_status = $1, verify_checked_at = $2,
+            verify_broken_at_seq = $3, verify_legacy_rows = $4,
+            verify_last_seq = $5, verify_last_hash = $6,
+            verify_full_at = CASE WHEN $7 THEN $2 ELSE verify_full_at END
+      WHERE id = 1`,
+    [
+      result.status,
+      now.toISOString(),
+      result.brokenAtSeq,
+      result.legacyRows,
+      lastSeq,
+      lastHash,
+      !incremental && result.chainOk,
+    ],
+  );
+  if (!result.chainOk) {
+    console.error(
+      `[audit-chain] BROKEN at seq=${result.brokenAtSeq} reason=${result.reason} legacyRows=${result.legacyRows}`,
+    );
+    // Owner in-app alert, deduped; best-effort (the recorded
+    // verify_status is the durable explicit state).
+    try {
+      const day = now.toISOString().slice(0, 10);
+      const dedupeKey = `audit-chain-broken-${result.brokenAtSeq}-${day}`;
+      await ds.query(
+        `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
+         SELECT u.id, 'audit_chain_broken',
+                'سلسلة سجل التدقيق مكسورة',
+                'فحص سلسلة التدقيق لقى كسر — راجع حالة التحقق فورًا، البيانات ممكن تكون اتعدلت بره التطبيق.',
+                jsonb_build_object('dedupeKey', $1::text, 'brokenAtSeq', $2::bigint)
+           FROM users u
+          WHERE u.role = 'admin' AND u.status = 'active'
+            AND NOT EXISTS (
+              SELECT 1 FROM notifications n
+               WHERE n."userId" = u.id AND n.type = 'audit_chain_broken'
+                 AND n.data->>'dedupeKey' = $1)`,
+        [dedupeKey, result.brokenAtSeq],
+      );
+    } catch {
+      /* recorded status + log remain */
+    }
+  } else {
+    console.log(
+      `[audit-chain] ${result.status} mode=${incremental ? 'incremental' : 'full'} checkedRows=${result.chainedRows} legacyRows=${result.legacyRows} lastSeq=${lastSeq}`,
+    );
+  }
+  return {
+    ...result,
+    mode: incremental ? 'incremental' : 'full',
+    checkedAt: now.toISOString(),
+    lastSeq,
+    lastHash,
+  };
+}
+
+/** Explicit verification state for owner surfaces; 'unknown' when
+ *  never verified or unreadable — never a fake 'verified'. */
+export async function auditChainVerificationStatus(
+  ds: DataSource,
+): Promise<Record<string, unknown>> {
+  try {
+    const rows = await ds.query<
+      Array<{
+        verify_status: string | null;
+        verify_checked_at: Date | string | null;
+        verify_broken_at_seq: string | null;
+        verify_legacy_rows: string | null;
+        verify_last_seq: string | null;
+        verify_full_at: Date | string | null;
+      }>
+    >(
+      `SELECT verify_status, verify_checked_at,
+              verify_broken_at_seq::text AS verify_broken_at_seq,
+              verify_legacy_rows::text AS verify_legacy_rows,
+              verify_last_seq::text AS verify_last_seq, verify_full_at
+         FROM public.audit_chain_head WHERE id = 1`,
+    );
+    const r = rows[0];
+    if (!r?.verify_status) return { status: 'unknown', checkedAt: null };
+    return {
+      status: r.verify_status,
+      checkedAt: r.verify_checked_at
+        ? new Date(r.verify_checked_at).toISOString()
+        : null,
+      brokenAtSeq: r.verify_broken_at_seq
+        ? Number(r.verify_broken_at_seq)
+        : null,
+      legacyRows: Number(r.verify_legacy_rows ?? 0),
+      lastVerifiedSeq: Number(r.verify_last_seq ?? 0),
+      fullVerifiedAt: r.verify_full_at
+        ? new Date(r.verify_full_at).toISOString()
+        : null,
+    };
+  } catch {
+    return { status: 'unknown', checkedAt: null };
+  }
 }

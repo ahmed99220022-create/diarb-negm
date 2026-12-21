@@ -269,6 +269,9 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
     const backups = {
       auditAccessDenied: jest.fn(() => Promise.resolve()),
       createManual,
+      getManifest: jest.fn(() =>
+        Promise.resolve({ tables: makeDoc().manifest.tables }),
+      ),
     } as unknown as BackupService;
     const ds = {
       query: (sql: string, params?: unknown[]) => {
@@ -281,6 +284,11 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
         if (sql.includes('FROM users'))
           return Promise.resolve(opts.dbUser ? [opts.dbUser] : []);
         if (sql.includes('platform_backups')) return Promise.resolve([]);
+        if (
+          sql.includes('action_idempotency_records') &&
+          sql.includes('relrowsecurity')
+        )
+          return Promise.resolve([{ rls: true, pk: true, idx: true }]);
         return Promise.resolve([]);
       },
     } as unknown as DataSource;
