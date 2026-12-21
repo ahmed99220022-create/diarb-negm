@@ -7481,7 +7481,11 @@ export class FinanceService {
       1000,
       Math.max(1, Math.floor(Number(page?.limit ?? 500)) || 500),
     );
-    const offset = Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0);
+    // Subs-wallet adv5 wallet P2-6: cap the offset (deep-scan brake).
+    const offset = Math.min(
+      100000,
+      Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0),
+    );
     let where = 'TRUE';
     const params: unknown[] = [];
     if (eff.scopeVendorId) {

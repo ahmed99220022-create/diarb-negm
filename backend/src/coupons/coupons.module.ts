@@ -28,6 +28,8 @@ import {
   ForbiddenException,
   ConflictException,
   BadRequestException,
+  HttpException,
+  HttpStatus,
   ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -63,6 +65,8 @@ import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 import { fillContentI18nOnRead } from '../content-i18n';
 import { assertActivityNotFrozen } from '../commission-freeze';
+import { sharedLimiter } from '../scale/shared-limiter';
+import type { SharedLimiter } from '../scale/shared-limiter';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -442,6 +446,13 @@ export class CouponsService {
       throw new ForbiddenException(
         'كوبون 100% (طلب بصفر) لمالك المنصة بس — موظف الكوبونات يقدر يعمل خصم أقل من 100%',
       );
+    // Subs-wallet adv5 wallet P1-1: pct 99.99 was the same
+    // giveaway through the side door (fixed-amount equivalent
+    // was capped in money-adv5). Non-owner pct caps at 90%.
+    if (type === 'pct' && value > 90 && user && user.role !== 'admin')
+      throw new ForbiddenException(
+        'كوبون نسبة أكتر من 90% لمالك المنصة بس — موظف الكوبونات يقدر يعمل خصم لحد 90%',
+      );
   }
 
   private couponSnapshot(c: Coupon) {
@@ -489,6 +500,19 @@ export class CouponsService {
     return d;
   }
 
+  /** Subs-wallet adv5 wallet P2-1: coupon write + audit row in
+   *  ONE transaction (a crash between them left an unaudited
+   *  coupon change — raise to 90%, use, restore, zero trace).
+   *  Fake-DS unit mocks without transaction keep the direct path. */
+  private async withCouponTx<T>(
+    fn: (tx: EntityManager | null) => Promise<T>,
+  ): Promise<T> {
+    if (this.ds && typeof this.ds.transaction === 'function') {
+      return this.ds.transaction((tx) => fn(tx));
+    }
+    return fn(null);
+  }
+
   // أنشئ كوبونًا جديدًا (المالك فقط)؛ الكود المكرر مرفوض.
   async create(dto: CreateCouponDto, user?: AuthedUser) {
     const code = normalizeCouponCode(dto.code);
@@ -499,36 +523,44 @@ export class CouponsService {
     await this.assertCouponScope(user, vendorId);
     await this.assertCouponVendorNotFrozen(user, vendorId);
     const expiry = this.parseExpiry(dto.expiresAt);
+    const actorName = user
+      ? ((await this.users.findOne({ where: { id: user.id } }))?.fullName ??
+        null)
+      : null;
     try {
-      const saved = await this.coupons.save(
-        this.coupons.create({
-          code,
-          type: dto.type,
-          value: dto.value,
-          description: dto.description?.trim() || undefined,
-          active: dto.active !== false,
-          vendorId: vendorId ?? null,
-          maxUses: dto.maxUses ?? null,
-          maxUsesPerUser: dto.maxUsesPerUser ?? null,
-          minSubtotal: dto.minSubtotal ?? null,
-          firstOrderOnly: !!dto.firstOrderOnly,
-          expiresAt: expiry ?? null,
-        }),
-      );
-      if (user) {
-        const dbUser = await this.users.findOne({ where: { id: user.id } });
-        await this.audit.save(
-          this.audit.create({
-            actorId: user.id,
-            actorName: dbUser?.fullName ?? null,
-            action: 'coupon.created',
-            resourceType: 'coupon',
-            resourceId: saved.id,
-            resourceName: saved.code,
-            details: { after: this.couponSnapshot(saved) },
+      const saved = await this.withCouponTx(async (tx) => {
+        const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
+        const row = await coupons.save(
+          coupons.create({
+            code,
+            type: dto.type,
+            value: dto.value,
+            description: dto.description?.trim() || undefined,
+            active: dto.active !== false,
+            vendorId: vendorId ?? null,
+            maxUses: dto.maxUses ?? null,
+            maxUsesPerUser: dto.maxUsesPerUser ?? null,
+            minSubtotal: dto.minSubtotal ?? null,
+            firstOrderOnly: !!dto.firstOrderOnly,
+            expiresAt: expiry ?? null,
           }),
         );
-      }
+        if (user) {
+          const audit = tx ? tx.getRepository(AuditLog) : this.audit;
+          await audit.save(
+            audit.create({
+              actorId: user.id,
+              actorName,
+              action: 'coupon.created',
+              resourceType: 'coupon',
+              resourceId: row.id,
+              resourceName: row.code,
+              details: { after: this.couponSnapshot(row) },
+            }),
+          );
+        }
+        return row;
+      });
       return presentCoupon(saved);
     } catch (e) {
       if (
@@ -593,22 +625,30 @@ export class CouponsService {
     if (dto.maxUsesPerUser !== undefined) c.maxUsesPerUser = dto.maxUsesPerUser;
     if (dto.minSubtotal !== undefined) c.minSubtotal = dto.minSubtotal;
     if (dto.firstOrderOnly !== undefined) c.firstOrderOnly = dto.firstOrderOnly;
+    const actorName = user
+      ? ((await this.users.findOne({ where: { id: user.id } }))?.fullName ??
+        null)
+      : null;
     try {
-      const saved = await this.coupons.save(c);
-      if (user) {
-        const dbUser = await this.users.findOne({ where: { id: user.id } });
-        await this.audit.save(
-          this.audit.create({
-            actorId: user.id,
-            actorName: dbUser?.fullName ?? null,
-            action: 'coupon.updated',
-            resourceType: 'coupon',
-            resourceId: saved.id,
-            resourceName: saved.code,
-            details: { before, after: this.couponSnapshot(saved) },
-          }),
-        );
-      }
+      const saved = await this.withCouponTx(async (tx) => {
+        const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
+        const row = await coupons.save(c);
+        if (user) {
+          const audit = tx ? tx.getRepository(AuditLog) : this.audit;
+          await audit.save(
+            audit.create({
+              actorId: user.id,
+              actorName,
+              action: 'coupon.updated',
+              resourceType: 'coupon',
+              resourceId: row.id,
+              resourceName: row.code,
+              details: { before, after: this.couponSnapshot(row) },
+            }),
+          );
+        }
+        return row;
+      });
       return presentCoupon(saved);
     } catch (e) {
       if (
@@ -635,18 +675,22 @@ export class CouponsService {
     await this.assertCouponScope(user, c.vendorId);
     await this.assertCouponVendorNotFrozen(user, c.vendorId);
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await this.coupons.remove(c);
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        actorName: dbUser?.fullName ?? null,
-        action: 'coupon.deleted',
-        resourceType: 'coupon',
-        resourceId: id,
-        resourceName: c.code,
-        details: { code: c.code },
-      }),
-    );
+    await this.withCouponTx(async (tx) => {
+      const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
+      const audit = tx ? tx.getRepository(AuditLog) : this.audit;
+      await coupons.remove(c);
+      await audit.save(
+        audit.create({
+          actorId: user.id,
+          actorName: dbUser?.fullName ?? null,
+          action: 'coupon.deleted',
+          resourceType: 'coupon',
+          resourceId: id,
+          resourceName: c.code,
+          details: { code: c.code },
+        }),
+      );
+    });
     return { deleted: true };
   }
 
@@ -778,12 +822,27 @@ export class CouponsService {
    *  UX only — the discount that actually lands is recomputed at
    *  order creation from the order's own subtotal. */
   // معاينة تحقق سريعة للكوبون قبل تأكيد الطلب: صالح أم لا، وكم الخصم.
+  private previewLimiter?: SharedLimiter;
   async validatePreview(
     code: string,
     subtotal: number,
     vendorId?: string,
     userId?: string,
   ) {
+    // Subs-wallet adv5 wallet P2-3: the preview is a code-guessing
+    // oracle (distinct errors per failure) — 60/hour per user,
+    // far above human checkout use.
+    if (userId) {
+      this.previewLimiter ??= sharedLimiter();
+      const ok = await this.previewLimiter
+        .reserve(`coupon-preview:${userId}`, 60, 60 * 60 * 1000)
+        .catch(() => true);
+      if (!ok)
+        throw new HttpException(
+          'محاولات تحقق كتير في وقت قصير — استنى شوية وحاول تاني',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+    }
     const { coupon, discount } = await this.resolveForOrder(
       code,
       subtotal,

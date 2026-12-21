@@ -44,6 +44,10 @@ export function redeemEntry(
   // paid for — 199 points used to burn all 199 for the value of
   // 100, silently destroying 99. The remainder stays in balance.
   const ptsUsed = Math.floor(want / 100) * 100;
-  if (ptsUsed < 100 || ptsUsed < min) return null;
+  // Subs-wallet adv5 wallet P2-7: min is an eligibility threshold
+  // on `want` (checked above), not on the whole-hundreds actually
+  // deducted — with min=150, want=150 used to return null although
+  // the customer met the minimum (100 deducted, 50 stays).
+  if (ptsUsed < 100) return null;
   return { points: -ptsUsed, egp: (ptsUsed / 100) * rate };
 }

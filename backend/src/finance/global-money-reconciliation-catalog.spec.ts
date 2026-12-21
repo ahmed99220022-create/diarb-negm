@@ -56,7 +56,7 @@ describe('wallet reconciliation', () => {
     expect(out.negativeWallets).toBe(1);
   });
 
-  it('duplicate credit/spend/reversal idempotency keys are findings; second payout is not', () => {
+  it('duplicate refund_credit is a finding; second spend/payout is legitimate (adv5 P1-3)', () => {
     const out = reconcileWalletLedger([
       row({}),
       row({ balanceAfter: 200 }),
@@ -76,7 +76,9 @@ describe('wallet reconciliation', () => {
       row({ kind: 'cash_payout', amount: -5, balanceAfter: 170 }),
     ]);
     expect(out.issueCounts.duplicate_refund_credit).toBe(1);
-    expect(out.issueCounts.duplicate_wallet_spend).toBe(1);
+    // A second wallet_spend on the same (order, request) after a
+    // reprice is legitimate — not a duplicate finding any more.
+    expect(out.issueCounts.duplicate_wallet_spend).toBeUndefined();
     expect(out.issueCounts.duplicate_spend_reversal).toBeUndefined();
   });
 
@@ -221,10 +223,13 @@ describe('immutable ledger migration wiring', () => {
     );
     expect(readme).toContain('global-money-wallet-ledger-immutable.sql');
   });
-  it('entity declares the same unique index names (synchronize convergence)', () => {
+  it('entity declares the non-unique spend index names (adv5 P1-3)', () => {
     const ent = readFileSync(join(__dirname, '..', 'entities.ts'), 'utf8');
-    expect(ent).toContain('UQ_wallet_ledger_wallet_spend');
-    expect(ent).toContain('UQ_wallet_ledger_spend_reversal');
+    expect(ent).toContain('IDX_wallet_ledger_wallet_spend');
+    expect(ent).toContain('IDX_wallet_ledger_spend_reversal');
+    expect(ent).toContain('IDX_wallet_ledger_booking_spend');
+    expect(ent).toContain('IDX_wallet_ledger_booking_reversal');
+    expect(ent).not.toContain('UQ_wallet_ledger_wallet_spend');
   });
   it('finance controller exposes catalog + wallet-reconciliation behind JwtAuthGuard', () => {
     const mod = readFileSync(join(__dirname, 'finance.module.ts'), 'utf8');

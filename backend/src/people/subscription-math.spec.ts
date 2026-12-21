@@ -18,6 +18,8 @@ import {
   subscriptionGraceDaysOf,
   DEFAULT_SUBSCRIPTION_GRACE_DAYS,
   subscriptionMonthAccrues,
+  legacyPaidUntil,
+  trialEndAfterGrant,
 } from './subscription-math';
 
 describe('unpaidMonths', () => {
@@ -666,5 +668,38 @@ describe('subscriptionMonthAccrues (cancelled subscription stops accruing)', () 
         '2027-06',
       ),
     ).toBe(true);
+  });
+});
+
+
+describe('legacyPaidUntil (subs-wallet adv5 P1-6)', () => {
+  it('caps coverage at the first day after the last paid month', () => {
+    // endsAt rolled forward for free must not fabricate coverage.
+    expect(legacyPaidUntil(['2026-10', '2026-11'], '2027-06-30')).toBe(
+      '2026-12-01',
+    );
+  });
+  it('keeps an earlier endsAt', () => {
+    expect(legacyPaidUntil(['2026-11'], '2026-11-15')).toBe('2026-11-15');
+  });
+  it('null with no paid months', () => {
+    expect(legacyPaidUntil([], '2027-06-30')).toBeNull();
+  });
+});
+
+describe('trialEndAfterGrant (subs-wallet adv5 P2-14)', () => {
+  it('extends a running trial from its current end, never shortens', () => {
+    expect(trialEndAfterGrant('2026-12-21', '2027-01-20', 1)).toBe(
+      '2027-01-21',
+    );
+    expect(trialEndAfterGrant('2026-12-21', '2027-01-20', 7)).toBe(
+      '2027-01-27',
+    );
+  });
+  it('starts today when no trial is running (days-1)', () => {
+    expect(trialEndAfterGrant('2026-12-21', null, 7)).toBe('2026-12-27');
+    expect(trialEndAfterGrant('2026-12-21', '2026-12-01', 7)).toBe(
+      '2026-12-27',
+    );
   });
 });
