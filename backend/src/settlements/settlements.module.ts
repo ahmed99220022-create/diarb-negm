@@ -47,7 +47,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, EntityManager } from 'typeorm';
+import { Repository, DataSource, EntityManager, In } from 'typeorm';
 import { createHash } from 'crypto';
 import {
   IsString,
@@ -69,6 +69,7 @@ import {
   Order,
   Booking,
   RefundRequest,
+  CardGatewayCheckoutSession,
 } from '../entities';
 import { orderMoney, bookingMoney } from '../finance/finance-buckets';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -213,6 +214,54 @@ export const settlementLockKeys = (vendorId: string): string[] => [
   `commission-pay:${vendorId}`,
 ];
 
+/** Money-adversarial-2 P0/P1 — platform-held cap for one source.
+ *  paid is the vendor's collected total; only the card-collected
+ *  slice sits in the platform merchant account. split_cash: the
+ *  deposit is card, the cash balance is already the vendor's —
+ *  paying paid again pays the balance twice. Applied wallet
+ *  credit is the vendor's own refund debt being spent, never new
+ *  platform cash. Settled card sessions, when present, are the
+ *  ground truth (a split_online balance paid by vendor receipt
+ *  is online but NOT platform-held). */
+export function platformHeldAmount(input: {
+  paid: number;
+  paidOnline?: number | null;
+  walletCreditApplied?: number | null;
+  settledCardMinor?: number | null;
+}): number {
+  const paid = Math.max(0, round2(input.paid));
+  const onlineCap = Math.max(
+    0,
+    round2(
+      Math.min(paid, round2(input.paidOnline ?? paid)) -
+        Math.max(0, round2(input.walletCreditApplied ?? 0)),
+    ),
+  );
+  if (input.settledCardMinor != null)
+    return Math.max(
+      0,
+      Math.min(onlineCap, round2(input.settledCardMinor / 100)),
+    );
+  return onlineCap;
+}
+
+/** Only a refund the PLATFORM itself paid out (card gateway back
+ *  to the card, settled_customer) reduces a payout. A wallet/cash
+ *  refund of a card order is the vendor's own debt to the
+ *  customer — deducting it here too charged the vendor twice
+ *  (money-adversarial-2 P1). */
+export function refundReducesPayout(r: {
+  status?: string | null;
+  originalMethod?: string | null;
+  originalReference?: string | null;
+}): boolean {
+  return (
+    r.status === 'settled_customer' &&
+    (r.originalMethod === 'card_gateway' ||
+      String(r.originalReference ?? '').startsWith('card-session:'))
+  );
+}
+
 interface CalcLine {
   kind: string;
   sourceType: string | null;
@@ -348,9 +397,37 @@ export class SettlementsService {
     // else was collected by the vendor himself and must never be
     // paid out again here.
     const heldByKey = new Map<string, number>();
+    // Settled card sessions are the ground truth of platform-held
+    // money per source (see platformHeldAmount). Legacy card rows
+    // with no session fall back to the paidOnline cap.
+    const settledCardByKey = new Map<string, number>();
     const orders = await tx
       .getRepository(Order)
       .find({ where: { vendorId: vendor.id } });
+    const bookings = await tx
+      .getRepository(Booking)
+      .find({ where: { vendorId: vendor.id } });
+    try {
+      const refIds = [...orders.map((o) => o.id), ...bookings.map((b) => b.id)];
+      const cardSessions = refIds.length
+        ? await tx.getRepository(CardGatewayCheckoutSession).find({
+            where: {
+              settlementStatus: 'settled',
+              referenceId: In(refIds),
+            },
+          })
+        : [];
+      for (const cs of cardSessions) {
+        if (cs.purpose !== 'order' && cs.purpose !== 'booking') continue;
+        const k = `${cs.purpose === 'order' ? 'o' : 'b'}:${cs.referenceId}`;
+        settledCardByKey.set(
+          k,
+          (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
+        );
+      }
+    } catch {
+      /* table absent in a legacy fake — paidOnline cap still applies */
+    }
     for (const o of orders) {
       if (!within(o.createdAt)) continue;
       const refundEntry = refundByKey.get(`o:${o.id}`);
@@ -374,20 +451,28 @@ export class SettlementsService {
       });
       if (m.paid > 0) {
         sales = round2(sales + m.paid);
-        if (o.paymentMethod === 'card_gateway') {
-          heldByKey.set(`o:${o.id}`, m.paid);
-          lines.push({
-            kind: 'platform_held_order',
-            sourceType: 'order',
-            sourceId: o.id,
-            amount: m.paid,
+        // Cancelled order: platform-held card money belongs back
+        // to the customer, never out to the vendor (the card
+        // refund path returns it; a payout here would strand it).
+        if (o.paymentMethod === 'card_gateway' && o.status !== 'cancelled') {
+          const held = platformHeldAmount({
+            paid: m.paid,
+            paidOnline: m.paidOnline,
+            walletCreditApplied: Number(o.walletCreditApplied ?? 0),
+            settledCardMinor: settledCardByKey.get(`o:${o.id}`) ?? null,
           });
+          if (held > 0) {
+            heldByKey.set(`o:${o.id}`, held);
+            lines.push({
+              kind: 'platform_held_order',
+              sourceType: 'order',
+              sourceId: o.id,
+              amount: held,
+            });
+          }
         }
       }
     }
-    const bookings = await tx
-      .getRepository(Booking)
-      .find({ where: { vendorId: vendor.id } });
     for (const b of bookings) {
       if (!within(b.createdAt)) continue;
       const m = bookingMoney({
@@ -409,8 +494,14 @@ export class SettlementsService {
         // gateway settled to the platform; cash balance is the
         // vendor's own collection.
         const held =
-          b.paymentMethod === 'card_gateway'
-            ? Math.min(m.paid, round2(m.paidOnline ?? m.paid))
+          b.paymentMethod === 'card_gateway' &&
+          b.status !== 'cancelled' &&
+          b.status !== 'no_show'
+            ? platformHeldAmount({
+                paid: m.paid,
+                paidOnline: m.paidOnline,
+                settledCardMinor: settledCardByKey.get(`b:${b.id}`) ?? null,
+              })
             : 0;
         if (held > 0) {
           heldByKey.set(`b:${b.id}`, held);
@@ -434,6 +525,10 @@ export class SettlementsService {
       // capped at what the platform held for that order/booking —
       // a wallet refund of vendor-collected money is the vendor's
       // own ledger, never a platform deduction.
+      // Wallet/cash refunds never reduce the payout (vendor's own
+      // debt — deducting here charged him twice); only card
+      // refunds the platform paid out do.
+      if (!refundReducesPayout(r)) continue;
       const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
       const held = heldByKey.get(key) ?? 0;
       const already = refundDeductedByKey.get(key) ?? 0;
@@ -469,11 +564,11 @@ export class SettlementsService {
       .find({ where: { vendorId: vendor.id } });
     for (const s of prior) {
       if (excludeSettlementId && s.id === excludeSettlementId) continue;
-      // بند 6: تسوية فترة لاحقة مال خارج الفترة — لا تُخصم من
-      // تسوية فترة أقدم أُنشئت بعدها. بلا تواريخ (قديمة) تُخصم
-      // كما كانت (رصيد تراكمي مجهول الفترة).
-      const sEnd = dayOf(s.periodEnd);
-      if (periodEnd && sEnd && sEnd > periodEnd) continue;
+      // Money-adversarial-2 P0: sources are cumulative to
+      // periodEnd, so EVERY prior paid/reserved settlement
+      // deducts regardless of its period — a later-period
+      // settlement already paid out this period's money, and
+      // skipping it paid an older period a second time.
       const amount = round2(Number(s.net ?? 0));
       if (amount === 0) continue;
       if (s.status === 'paid')
@@ -800,7 +895,7 @@ export class SettlementsService {
     // changed since creation (new order/refund/commission payment,
     // another settlement moved), paying the stale net would pay the
     // wrong money: Arabic 409, delete + recreate. Legacy rows with
-    // no fingerprint keep the old conditional-transition behaviour.
+    // no fingerprint / calc v1 are refused outright (below).
     // The conditional UPDATE ... WHERE status='review' stays the
     // atomic claim (R3-D121); audit is inside the same transaction.
     const paid = await this.ds.transaction(async (tx) => {
@@ -814,6 +909,15 @@ export class SettlementsService {
       if (s.status !== 'review')
         throw new ConflictException(
           'لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة',
+        );
+      // Money-adversarial-2 P0: a legacy (v1 / fingerprint-less)
+      // review settlement must NEVER pay its stored net — v1
+      // netted vendor-collected sales, so paying it after the v2
+      // publish pays those sales a second time. Delete +
+      // recreate under calc v2 is the only path.
+      if (!s.fingerprint || (s.calcVersion ?? 0) < CALC_VERSION)
+        throw new ConflictException(
+          'التسوية دي قديمة (قبل حساب المنصة المحتجَز) وصافيها المخزن مايتصرفش — امسحها واعملها من جديد بالأرقام الحالية',
         );
       if (s.fingerprint) {
         const vendor =

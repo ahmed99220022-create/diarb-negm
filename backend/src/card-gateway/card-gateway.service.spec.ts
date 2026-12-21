@@ -85,7 +85,12 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
   const config = repo<Row>();
   const audit = repo<Row>();
   const users = repo<Row>([
-    { id: 'owner-1', role: 'admin', fullName: 'المالك', email: 'owner@example.test' },
+    {
+      id: 'owner-1',
+      role: 'admin',
+      fullName: 'المالك',
+      email: 'owner@example.test',
+    },
     { id: 'emp-1', role: 'customer', fullName: 'موظف' },
     { id: 'cust-1', role: 'customer', fullName: 'عميل' },
     { id: 'vend-1', role: 'vendor', fullName: 'تاجر' },
@@ -532,6 +537,180 @@ describe('card gateway OFF hidden foundation', () => {
         idempotencyKey: 'r-after-wallet',
       }),
     ).rejects.toThrow('أكبر من المدفوع');
+  });
+
+  it('adv2 P0/P1: pending card refund reserves; concurrent full refunds one wins; stale requested expires', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const c = await ctx.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      amountMinor: undefined,
+      idempotencyKey: 'key-adv2-ref',
+    });
+    const body = {
+      id: 'evt-adv2-pay',
+      type: 'checkout.paid',
+      data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' },
+    };
+    const raw = Buffer.from(JSON.stringify(body));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+        .update(raw)
+        .digest('hex');
+    await ctx.svc.receiveWebhook(body, raw, sig);
+    const results = await Promise.allSettled([
+      ctx.svc.createRefund(OWNER, c.id, {
+        amountMinor: 12345,
+        idempotencyKey: 'adv2-r1',
+      }),
+      ctx.svc.createRefund(OWNER, c.id, {
+        amountMinor: 12345,
+        idempotencyKey: 'adv2-r2',
+      }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    // Stale requested (crash, no provider id) does not reserve.
+    const ctx2 = make(fakeAdapter());
+    await ctx2.svc.enable(OWNER);
+    const c2 = await ctx2.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      amountMinor: undefined,
+      idempotencyKey: 'key-adv2-stale',
+    });
+    await ctx2.svc.receiveWebhook(body, raw, sig);
+    ctx2.refunds.rows.push({
+      id: 'stale-req',
+      checkoutSessionId: c2.id,
+      amountMinor: 12345,
+      status: 'requested',
+      providerRefundId: null,
+      idempotencyKey: 'stale-key',
+      createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+    });
+    const ok = await ctx2.svc.createRefund(OWNER, c2.id, {
+      amountMinor: 12345,
+      idempotencyKey: 'adv2-fresh',
+    });
+    expect(ok.status).toBe('pending');
+    const rec = await ctx2.svc.reconciliation(OWNER);
+    expect(rec.exceptions.refundRequestedStale).toContain('stale-req');
+  });
+
+  it('adv2 P1: two card sessions settling concurrently credit once; cancelled order is exception with refund path', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const c = await ctx.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      purpose: 'booking' as never,
+      referenceId: 'booking-1',
+      amountMinor: undefined,
+      idempotencyKey: 'key-adv2-book',
+    });
+    ctx.sessions.rows.push({
+      ...ctx.sessions.rows[0],
+      id: 'session-adv2-sib',
+      providerSessionId: 'prov-adv2-sib',
+      status: 'pending',
+      settlementStatus: 'pending',
+      paidAt: null,
+    });
+    const mk = (id: string, sid: string) => {
+      const body = {
+        id,
+        type: 'checkout.paid',
+        data: { sessionId: sid, amountMinor: 5000, currency: 'EGP' },
+      };
+      const raw = Buffer.from(JSON.stringify(body));
+      return {
+        body,
+        raw,
+        sig:
+          'sha256=' +
+          createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+            .update(raw)
+            .digest('hex'),
+      };
+    };
+    const a = mk('evt-adv2-a', 'prov-booking-1');
+    const b = mk('evt-adv2-b', 'prov-adv2-sib');
+    await Promise.all([
+      ctx.svc.receiveWebhook(a.body, a.raw, a.sig),
+      ctx.svc.receiveWebhook(b.body, b.raw, b.sig),
+    ]);
+    expect(ctx.bookings.rows[0].paidAmount).toBe(50);
+    expect(
+      ctx.sessions.rows.filter((r) => r.settlementStatus === 'settled'),
+    ).toHaveLength(1);
+    expect(
+      ctx.sessions.rows.filter((r) => r.settlementStatus === 'exception'),
+    ).toHaveLength(1);
+    void c;
+    // Cancelled order: no resurrection, refund path open.
+    const ctx2 = make(fakeAdapter());
+    await ctx2.svc.enable(OWNER);
+    const c2 = await ctx2.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      amountMinor: undefined,
+      idempotencyKey: 'key-adv2-cancel',
+    });
+    ctx2.orders.rows[0].status = 'cancelled';
+    const w = mk('evt-adv2-cancel', 'prov-order-1');
+    const body2 = {
+      ...w.body,
+      data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' },
+    };
+    const raw2 = Buffer.from(JSON.stringify(body2));
+    const sig2 =
+      'sha256=' +
+      createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+        .update(raw2)
+        .digest('hex');
+    await ctx2.svc.receiveWebhook(body2, raw2, sig2);
+    expect(ctx2.orders.rows[0].status).toBe('cancelled');
+    expect(ctx2.sessions.rows[0].settlementStatus).toBe('exception');
+    const refund = await ctx2.svc.createRefund(OWNER, c2.id, {
+      amountMinor: 12345,
+      idempotencyKey: 'adv2-cancel-refund',
+    });
+    expect(refund.status).toBe('pending');
+  });
+
+  it('adv2 P1: failed/stale webhook claim is reprocessed on retry, not duplicate forever', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    await ctx.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      amountMinor: undefined,
+      idempotencyKey: 'key-adv2-wh',
+    });
+    ctx.events.rows.push({
+      id: 'evt-row-stale',
+      provider: 'generic_hosted',
+      providerEventId: 'evt-adv2-retry',
+      eventType: 'checkout.paid',
+      status: 'ignored',
+      reason: 'failed-retryable',
+      createdAt: new Date(),
+    });
+    const body = {
+      id: 'evt-adv2-retry',
+      type: 'checkout.paid',
+      data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' },
+    };
+    const raw = Buffer.from(JSON.stringify(body));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+        .update(raw)
+        .digest('hex');
+    const res = await ctx.svc.receiveWebhook(body, raw, sig);
+    expect(res.duplicate).toBe(false);
+    expect(ctx.orders.rows[0].paymentStatus).toBe('paid');
   });
 
   const sign = (body: unknown) => {

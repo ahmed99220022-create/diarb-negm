@@ -7550,6 +7550,31 @@ export class OpsService {
           order: { createdAt: 'ASC' },
         })
       : [];
+    // Money-adversarial-2 P2: orphan bookings (vendorId null)
+    // resolve through their resource's vendor, like every other
+    // report — employee commission dropped them entirely.
+    if (vendorIds.length) {
+      const resRows = await this.resources.find({
+        where: { vendorId: In(vendorIds) },
+      });
+      const orphans = resRows.length
+        ? await this.bookings.find({
+            where: {
+              vendorId: IsNull(),
+              resourceId: In(resRows.map((r) => r.id)),
+            },
+            order: { createdAt: 'ASC' },
+          })
+        : [];
+      const resVendor = new Map(resRows.map((r) => [r.id, r.vendorId]));
+      for (const b of orphans) {
+        const vId = b.resourceId ? resVendor.get(b.resourceId) : null;
+        if (vId && vendorIds.includes(vId)) {
+          b.vendorId = vId;
+          bookings.push(b);
+        }
+      }
+    }
     const bookingsByVendor = new Map<string, typeof bookings>();
     for (const b of bookings) {
       if (!b.vendorId || !isSoldBookingStatus(b.status)) continue;

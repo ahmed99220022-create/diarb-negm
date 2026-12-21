@@ -7717,10 +7717,7 @@ export class PeopleService {
       // غير التأجير عمولته صفر بنيويًا — التفصيلة لما كوّن الإجمالي.
       .filter((r) => r.commission !== 0);
     const detailTotal = round2(
-      [...orderRows, ...bookingRows].reduce(
-        (sum, r) => sum + r.commission,
-        0,
-      ),
+      [...orderRows, ...bookingRows].reduce((sum, r) => sum + r.commission, 0),
     );
     return {
       vendorId: v.id,
@@ -10093,20 +10090,13 @@ export class PeopleService {
     if (!amountMonthly || amountMonthly <= 0) {
       throw new BadRequestException('الاشتراك ده ملوش مبلغ شهري يتسجل له دفع');
     }
-    // A month already paid in the ledger cannot be paid twice — the
-    // confirm path checks the same condition (see below).
-    const paidMonths = new Set(
-      (
-        await this.payments.find({
-          where: { vendorId: s.vendorId },
-        })
-      )
-        .filter((p) => p.kind === 'subscription')
-        .map((p) => this.monthOf(new Date(p.paidAt))),
-    );
-    if (paidMonths.has(this.monthOf(new Date()))) {
-      throw new ConflictException('الشهر ده مدفوع للنشاط ده أصلًا');
-    }
+    // Money-adversarial-2 P2: NO calendar-month block here. The
+    // rolling model buys a window from current coverage end, so
+    // paying twice in one calendar month legitimately buys two
+    // windows (early renewal / arrears catch-up) — the old
+    // paidAt-month check trapped manual recording until next
+    // month. Double-submit protection is the idempotency key
+    // above + the per-vendor money lock on this path.
     return this.finalizeSubscriptionPayment(s, {
       method,
       admin,

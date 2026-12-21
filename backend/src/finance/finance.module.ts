@@ -1197,6 +1197,30 @@ export class FinanceService {
     const bookings = await this.bookings.find({
       where: vendorIds.map((id) => ({ vendorId: id })),
     });
+    // Money-adversarial-2 P2: orphan bookings (vendorId null)
+    // belong to their resource's vendor — they fell out of
+    // employee commission entirely. Resolve like vendorAccount.
+    {
+      const resRows = await this.resources.find({
+        where: { vendorId: In(vendorIds) },
+      });
+      const orphans = resRows.length
+        ? await this.bookings.find({
+            where: {
+              vendorId: IsNull(),
+              resourceId: In(resRows.map((r) => r.id)),
+            },
+          })
+        : [];
+      const resVendor = new Map(resRows.map((r) => [r.id, r.vendorId]));
+      for (const b of orphans) {
+        const vId = b.resourceId ? resVendor.get(b.resourceId) : null;
+        if (vId && vendorIds.includes(vId)) {
+          b.vendorId = vId;
+          bookings.push(b);
+        }
+      }
+    }
     const refundRows = await this.refunds
       .createQueryBuilder('r')
       .where('r."vendorId" IN (:...vids)', { vids: vendorIds })
@@ -2184,13 +2208,34 @@ export class FinanceService {
             o.createdAt,
           );
           const cod = isCodPaymentMethod(o.paymentMethod);
+          // Money-adversarial-2 P2: a full refund CANCELS a
+          // non-delivered order, so isSoldOrderStatus alone made
+          // the cross-period reversal 0 while the original
+          // period kept the commission. A cancelled order whose
+          // money was collected (paid/partially_paid/refunded)
+          // reverses too, capped at what was collected.
+          const collectedForReversal =
+            o.paymentStatus === 'paid' ||
+            o.paymentStatus === 'partially_paid' ||
+            o.paymentStatus === 'refunded'
+              ? Math.max(
+                  0,
+                  Math.min(
+                    entry.amount,
+                    entry.originalTotal ?? Number(o.total),
+                  ),
+                )
+              : 0;
           const reversal =
-            isSoldOrderStatus(o.status) &&
+            (isSoldOrderStatus(o.status) || collectedForReversal > 0) &&
             accrues &&
             (!cod
               ? isDirectPaymentMethod(o.paymentMethod)
-              : o.status === 'delivered')
-              ? -commissionOf(entry.amount, rate)
+              : o.status === 'delivered' || collectedForReversal > 0)
+              ? -commissionOf(
+                  Math.min(entry.amount, collectedForReversal || entry.amount),
+                  rate,
+                )
               : 0;
           const cu = missUserById.get(o.userId);
           lines.push({
@@ -2290,13 +2335,24 @@ export class FinanceService {
             b.createdAt,
           );
           const cod = isCodPaymentMethod(b.paymentMethod);
+          // Same cancelled-after-refund reversal as orders above,
+          // capped at the confirmed paid amount.
+          const bookingCollected =
+            Number(b.paidAmount ?? 0) > 0
+              ? Number(b.paidAmount)
+              : b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
+                ? Number(b.totalPrice)
+                : 0;
           const reversal =
-            isSoldBookingStatus(b.status) &&
+            (isSoldBookingStatus(b.status) || bookingCollected > 0) &&
             bAccrues &&
             (!cod
               ? isDirectPaymentMethod(b.paymentMethod)
-              : b.status === 'completed')
-              ? -commissionOf(entry.amount, bRate)
+              : b.status === 'completed' || bookingCollected > 0)
+              ? -commissionOf(
+                  Math.min(entry.amount, bookingCollected || entry.amount),
+                  bRate,
+                )
               : 0;
           const cu = missUserById.get(b.userId);
           lines.push({
@@ -5942,8 +5998,7 @@ export class FinanceService {
         // يطابق فلترًا مُمرَّرًا أبدًا.
         if (opts.narrow) {
           const det0 = detailsOf(r);
-          const str = (x: unknown) =>
-            typeof x === 'string' && x ? x : null;
+          const str = (x: unknown) => (typeof x === 'string' && x ? x : null);
           const rowVendorId =
             str(det0.vendorId) ||
             (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined) ||
@@ -5951,9 +6006,7 @@ export class FinanceService {
           const rowCustomerId =
             str(det0.customerId) ||
             str(det0.userId) ||
-            (r.resourceId
-              ? customerOfResource.get(r.resourceId)
-              : undefined) ||
+            (r.resourceId ? customerOfResource.get(r.resourceId) : undefined) ||
             null;
           const rowCourierId =
             str(det0.courierId) ||

@@ -93,6 +93,7 @@ import {
 } from './card-gateway-credentials';
 import type { CardGatewayCredentials } from './card-gateway-credentials';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import { runReceiptSerialized } from '../receipt-atomicity';
 export {
   CARD_GATEWAY_SETTINGS_KEY,
   CARD_GATEWAY_PROVIDER_GENERIC,
@@ -135,6 +136,40 @@ export const CARD_GATEWAY_DEFAULT_SETTINGS: CardGatewaySettings = {
   activatedAt: null,
   activatedBy: null,
 };
+
+/** Money-adversarial-2: a refund row stuck at 'requested' (crash
+ *  between insert and the gateway answer, no provider id) used to
+ *  reserve against the cap FOREVER. After this TTL it is stale:
+ *  it no longer reserves and surfaces in reconciliation. A
+ *  'pending' row HAS a provider id — the gateway owns it and it
+ *  reserves until its webhook lands. */
+export const CARD_REFUND_REQUESTED_TTL_MS = 60 * 60 * 1000;
+export function isStaleRequestedCardRefund(
+  r: { status?: string | null; createdAt?: Date | string | null },
+  now: number = Date.now(),
+): boolean {
+  if (r.status !== 'requested' || !r.createdAt) return false;
+  const t = new Date(r.createdAt).getTime();
+  return Number.isFinite(t) && now - t > CARD_REFUND_REQUESTED_TTL_MS;
+}
+/** Minor units reserved by in-flight card refunds (requested
+ *  fresh + pending) — the cap a new refund must respect. */
+export function reservedCardRefundMinor(
+  rows: Array<{
+    status?: string | null;
+    amountMinor?: number | null;
+    createdAt?: Date | string | null;
+  }>,
+  now: number = Date.now(),
+): number {
+  return rows
+    .filter(
+      (r) =>
+        r.status === 'pending' ||
+        (r.status === 'requested' && !isStaleRequestedCardRefund(r, now)),
+    )
+    .reduce((sum, r) => sum + Math.max(0, Number(r.amountMinor ?? 0)), 0);
+}
 
 export interface HostedCheckoutInput {
   sessionId: string;
@@ -911,6 +946,27 @@ export class CardGatewayService {
     return Math.round(minor) / 100;
   }
 
+  /** Money-adversarial-2: serialize a money transition per key —
+   *  in-process mutex + a Postgres advisory xact lock held for the
+   *  callback (effects run on the normal repos; the lock tx only
+   *  excludes other processes). Legacy unit fakes without
+   *  ds.transaction get the in-process mutex alone. */
+  private async withMoneyLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return runReceiptSerialized([key], async () => {
+      const ds = this.ds as DataSource & {
+        transaction?: DataSource['transaction'];
+      };
+      if (typeof ds.transaction !== 'function') return fn();
+      return ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+        return fn();
+      });
+    });
+  }
+
   /** المبلغ المستحق يُحسب من السيرفر من المعاملة نفسها — العميل
    *  لا يحدد المبلغ أبدًا. كل أنواع المعاملات: طلب/حجز/اشتراك/
    *  عمولة/إعلان مدفوع. اشتراك وعمولة شركة التوصيل يمران كنشاط
@@ -1055,8 +1111,21 @@ export class CardGatewayService {
     return bad('نوع معاملة غير معروف');
   }
 
-  /** تسوية داخلية بعد تأكيد webhook فقط — مرة واحدة لكل جلسة. */
+  /** تسوية داخلية بعد تأكيد webhook فقط — مرة واحدة لكل جلسة.
+   *  Money-adversarial-2 P1: two sessions for the same transaction
+   *  settling concurrently both passed the sibling read-then-write
+   *  check and credited twice — the whole settle (sibling check +
+   *  claim + effect) now runs under one per-transaction lock. */
   private async settlePaid(session: CardGatewayCheckoutSession): Promise<void> {
+    return this.withMoneyLock(
+      `card-settle:${session.purpose}:${session.referenceId}`,
+      () => this.settlePaidLocked(session),
+    );
+  }
+
+  private async settlePaidLocked(
+    session: CardGatewayCheckoutSession,
+  ): Promise<void> {
     if (session.settlementStatus === 'settled') return;
     // Money-adversarial 2026-12-21: multiple checkout sessions for
     // the SAME transaction/stage must settle ONCE. A sibling session
@@ -1096,7 +1165,26 @@ export class CardGatewayService {
         { id: session.id, settlementStatus: 'pending' },
         { settlementStatus: 'settling' },
       );
-      if ((claim.affected ?? 0) !== 1) return;
+      if ((claim.affected ?? 0) !== 1) {
+        // A 'settling' claim abandoned by a crashed process must
+        // not strand the money forever: reclaim it once stale.
+        const fresh = await this.sessions.findOne({
+          where: { id: session.id },
+        });
+        const staleAt = fresh?.updatedAt
+          ? new Date(fresh.updatedAt).getTime()
+          : 0;
+        if (
+          fresh?.settlementStatus !== 'settling' ||
+          Date.now() - staleAt < 5 * 60 * 1000
+        )
+          return;
+        const reclaim = await claimRepo.update(
+          { id: session.id, settlementStatus: 'settling' },
+          { settlementStatus: 'settling' },
+        );
+        if ((reclaim.affected ?? 0) !== 1) return;
+      }
       session.settlementStatus = 'settling';
     }
     const amount = this.egp(session.amountMinor);
@@ -1106,6 +1194,14 @@ export class CardGatewayService {
         const repo = this.repo(Order);
         const o = await repo.findOne({ where: { id: session.referenceId } });
         if (!o) throw new Error('order-missing');
+        // Money-adversarial-2 P1: card money landing on a
+        // cancelled/refunded order must NOT resurrect it to
+        // confirmed/paid — it stays an exception for owner
+        // reconciliation and the card-refund path returns it to
+        // the customer (session status is 'paid', so createRefund
+        // accepts it; reconciliation lists paidNotSettled).
+        if (o.status === 'cancelled' || o.paymentStatus === 'refunded')
+          throw new Error('order-cancelled-card-exception');
         if (session.metadata.stage === 'balance') {
           o.balancePaidMethod = 'online';
           o.balancePaidAt = now;
@@ -1126,6 +1222,12 @@ export class CardGatewayService {
         const repo = this.repo(Booking);
         const b = await repo.findOne({ where: { id: session.referenceId } });
         if (!b) throw new Error('booking-missing');
+        if (
+          b.status === 'cancelled' ||
+          b.status === 'no_show' ||
+          b.paymentStatus === 'refunded'
+        )
+          throw new Error('booking-cancelled-card-exception');
         b.paidAmount =
           Math.round((Number(b.paidAmount || 0) + amount) * 100) / 100;
         b.paidOnlineAmount =
@@ -1221,6 +1323,7 @@ export class CardGatewayService {
   private async applyRefundToTransaction(
     session: CardGatewayCheckoutSession,
     amountMinor: number,
+    eventKey?: string,
   ) {
     const amount = this.egp(amountMinor);
     const now = new Date();
@@ -1244,7 +1347,9 @@ export class CardGatewayService {
         String(session.metadata?.vendorId ?? '');
       if (parent && vendorId) {
         const refundsRepo = this.repo(RefundRequest);
-        const reference = `card-session:${session.id}:${session.refundedMinor}`;
+        const reference = eventKey
+          ? `card-session:${session.id}:event:${eventKey}`
+          : `card-session:${session.id}:${session.refundedMinor}`;
         const existing = await refundsRepo.findOne({
           where: { originalReference: reference },
         });
@@ -1341,7 +1446,14 @@ export class CardGatewayService {
     }
   }
 
-  /** استرداد مالك فقط + step-up؛ لا يُنجز إلا بتأكيد webhook. */
+  /** استرداد مالك فقط + step-up؛ لا يُنجز إلا بتأكيد webhook.
+   *  Money-adversarial-2 P0: in-flight refunds (requested/pending)
+   *  RESERVE against the cap — two different idempotency keys for
+   *  the full amount used to both pass and the gateway executed
+   *  both. The reserve row is inserted under a per-session lock
+   *  before the gateway call, so a concurrent create always sees
+   *  it. Stale 'requested' rows (no provider id, past TTL) no
+   *  longer reserve. */
   async createRefund(
     user: AuthedUser,
     sessionId: string,
@@ -1351,101 +1463,118 @@ export class CardGatewayService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
-    const session = await this.sessions.findOne({ where: { id: sessionId } });
-    if (!session || !['paid', 'partially_refunded'].includes(session.status)) {
-      throw new BadRequestException('الجلسة دي مش مدفوعة عشان تسترد');
-    }
-    const refunds = this.repo(CardGatewayRefund);
-    const existing = await refunds.findOne({
-      where: {
-        checkoutSessionId: sessionId,
-        idempotencyKey: dto.idempotencyKey,
-      },
-    });
-    if (existing) return existing;
-    // Money already refunded through the wallet ledger for this
-    // order/booking (excluding this session's own card-refund rows)
-    // reserves against the card refund — one pot of money, one exit.
-    let walletRefundedMinor = 0;
-    if (session.purpose === 'order' || session.purpose === 'booking') {
-      const rows = await this.repo(RefundRequest).find({
-        where:
-          session.purpose === 'order'
-            ? { orderId: session.referenceId }
-            : { bookingId: session.referenceId },
-      });
-      walletRefundedMinor = rows
-        .filter(
-          (r) =>
-            [
-              'approved',
-              'cash_pending_admin',
-              'settled_cash',
-              'settled_wallet',
-              'settled_customer',
-              'disputed',
-            ].includes(r.status) &&
-            !String(r.originalReference ?? '').startsWith(
-              `card-session:${session.id}:`,
-            ),
-        )
-        .reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
-    }
-    const amountMinor =
-      dto.amountMinor ??
-      session.amountMinor -
-        (session.refundedMinor || 0) -
-        (session.disputedMinor || 0) -
-        walletRefundedMinor;
-    if (
-      amountMinor <= 0 ||
-      (session.refundedMinor || 0) +
-        (session.disputedMinor || 0) +
-        walletRefundedMinor +
-        amountMinor >
-        session.amountMinor
-    ) {
-      throw new BadRequestException('مبلغ الاسترداد أكبر من المدفوع المتبقي');
-    }
-    const adapter = this.adapter(await this.readSettings());
+    const adapter = this.adapter(settings);
     if (!adapter?.createRefund)
       throw new ServiceUnavailableException('البوابة لا تدعم الاسترداد من هنا');
-    let row = await refunds.save(
-      refunds.create({
-        checkoutSessionId: sessionId,
-        requestedBy: user.id,
-        amountMinor,
-        currency: session.currency,
-        status: 'requested',
-        provider: adapter.provider,
-        providerRefundId: null,
-        idempotencyKey: dto.idempotencyKey,
-        reason: dto.reason?.slice(0, 255) ?? null,
-        succeededAt: null,
-      }),
+    const reserved = await this.withMoneyLock(
+      `card-refund:${sessionId}`,
+      async () => {
+        const session = await this.sessions.findOne({
+          where: { id: sessionId },
+        });
+        if (
+          !session ||
+          !['paid', 'partially_refunded'].includes(session.status)
+        ) {
+          throw new BadRequestException('الجلسة دي مش مدفوعة عشان تسترد');
+        }
+        const refunds = this.repo(CardGatewayRefund);
+        const existing = await refunds.findOne({
+          where: {
+            checkoutSessionId: sessionId,
+            idempotencyKey: dto.idempotencyKey,
+          },
+        });
+        if (existing) return { session, row: existing, replay: true };
+        // Money already refunded through the wallet ledger for this
+        // order/booking (excluding this session's own card-refund
+        // rows) reserves against the card refund — one pot, one exit.
+        let walletRefundedMinor = 0;
+        if (session.purpose === 'order' || session.purpose === 'booking') {
+          const rows = await this.repo(RefundRequest).find({
+            where:
+              session.purpose === 'order'
+                ? { orderId: session.referenceId }
+                : { bookingId: session.referenceId },
+          });
+          walletRefundedMinor = rows
+            .filter(
+              (r) =>
+                [
+                  'approved',
+                  'cash_pending_admin',
+                  'settled_cash',
+                  'settled_wallet',
+                  'settled_customer',
+                  'disputed',
+                ].includes(r.status) &&
+                !String(r.originalReference ?? '').startsWith(
+                  `card-session:${session.id}:`,
+                ),
+            )
+            .reduce(
+              (sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100),
+              0,
+            );
+        }
+        const inFlight = reservedCardRefundMinor(
+          await refunds.find({ where: { checkoutSessionId: sessionId } }),
+        );
+        const taken =
+          (session.refundedMinor || 0) +
+          (session.disputedMinor || 0) +
+          walletRefundedMinor +
+          inFlight;
+        const amountMinor = dto.amountMinor ?? session.amountMinor - taken;
+        if (amountMinor <= 0 || taken + amountMinor > session.amountMinor) {
+          throw new BadRequestException(
+            'مبلغ الاسترداد أكبر من المدفوع المتبقي',
+          );
+        }
+        const row = await refunds.save(
+          refunds.create({
+            checkoutSessionId: sessionId,
+            requestedBy: user.id,
+            amountMinor,
+            currency: session.currency,
+            status: 'requested',
+            provider: adapter.provider,
+            providerRefundId: null,
+            idempotencyKey: dto.idempotencyKey,
+            reason: dto.reason?.slice(0, 255) ?? null,
+            succeededAt: null,
+          }),
+        );
+        return { session, row, replay: false };
+      },
     );
+    if (reserved.replay) return reserved.row;
+    const { session } = reserved;
+    let row = reserved.row;
     try {
       const out = await adapter.createRefund({
         sessionId,
         providerSessionId: session.providerSessionId ?? '',
-        amountMinor,
+        amountMinor: row.amountMinor,
         currency: session.currency,
         idempotencyKey: dto.idempotencyKey,
         reason: dto.reason,
       });
       row.providerRefundId = out.providerRefundId;
-      row.status = /succeed|complete/i.test(out.status) ? 'pending' : 'pending';
-      row = await refunds.save(row);
+      row.status = 'pending';
+      row = await this.repo(CardGatewayRefund).save(row);
     } catch {
       row.status = 'failed';
-      await refunds.save(row).catch(() => undefined);
+      await this.repo(CardGatewayRefund)
+        .save(row)
+        .catch(() => undefined);
       throw new ServiceUnavailableException(
         'ماقدرناش نطلب الاسترداد من البوابة دلوقتي',
       );
     }
     await this.log(user.id, 'card_gateway.refund_requested', {
       sessionId,
-      amountMinor,
+      amountMinor: row.amountMinor,
     });
     return row;
   }
@@ -1512,7 +1641,17 @@ export class CardGatewayService {
           )
           .map((s) => s.id),
         refundPending: refunds
-          .filter((r) => r.status === 'pending')
+          .filter(
+            (r) =>
+              r.status === 'pending' ||
+              (r.status === 'requested' && !isStaleRequestedCardRefund(r)),
+          )
+          .map((r) => r.id),
+        // Stale 'requested' rows no longer reserve (TTL above) —
+        // surfaced here so the owner can verify at the gateway
+        // that no refund actually went out.
+        refundRequestedStale: refunds
+          .filter((r) => isStaleRequestedCardRefund(r))
           .map((r) => r.id),
         disputesOpen: disputes
           .filter((d) => d.status === 'open')
@@ -1552,8 +1691,21 @@ export class CardGatewayService {
     };
   }
 
-  /** إنشاء جلسة دفع مستضافة — 404 وهي مقفولة، فلا تظهر أصلًا. */
+  /** إنشاء جلسة دفع مستضافة — 404 وهي مقفولة، فلا تظهر أصلًا.
+   *  Money-adversarial-2: serialized per transaction — two
+   *  concurrent creates both passed the live-sibling check and
+   *  minted two payable pages for the same stage. */
   async createCheckout(user: AuthedUser, dto: CreateCardCheckoutDto) {
+    return this.withMoneyLock(
+      `card-settle:${dto.purpose}:${dto.referenceId}`,
+      () => this.createCheckoutLocked(user, dto),
+    );
+  }
+
+  private async createCheckoutLocked(
+    user: AuthedUser,
+    dto: CreateCardCheckoutDto,
+  ) {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
     const adapter = this.adapter(settings);
@@ -1784,7 +1936,30 @@ export class CardGatewayService {
     const duplicate = await this.events.findOne({
       where: { provider, providerEventId },
     });
-    if (duplicate) return { received: true, duplicate: true };
+    if (duplicate) {
+      // Money-adversarial-2 P1: claim-before-effect was
+      // at-most-once forever — a crash/throw after the claim
+      // stranded the event and every provider retry read as
+      // 'duplicate'. A failed claim, or a 'processing' claim
+      // stale past 10 minutes (crashed process), is taken over
+      // and reprocessed; effects are idempotent (settle claim,
+      // refund marker/row status, dispute row).
+      const staleProcessing =
+        duplicate.reason === 'processing' &&
+        duplicate.createdAt &&
+        Date.now() - new Date(duplicate.createdAt).getTime() > 10 * 60 * 1000;
+      if (duplicate.reason !== 'failed-retryable' && !staleProcessing)
+        return { received: true, duplicate: true };
+      const evRepo = this.events as Repository<CardGatewayWebhookEvent> & {
+        delete?: (c: Record<string, unknown>) => Promise<unknown>;
+        rows?: unknown[];
+      };
+      if (evRepo.delete) await evRepo.delete({ id: duplicate.id });
+      else if (Array.isArray(evRepo.rows)) {
+        const i = evRepo.rows.indexOf(duplicate);
+        if (i >= 0) evRepo.rows.splice(i, 1);
+      }
+    }
 
     const session =
       (await this.sessions.findOne({
@@ -1830,7 +2005,41 @@ export class CardGatewayService {
       claimRow.checkoutSessionId = session?.id ?? null;
       return this.events.save(claimRow);
     };
+    try {
+      return await this.receiveWebhookEffects(
+        session,
+        provider,
+        providerEventId,
+        eventType,
+        data,
+        record,
+      );
+    } catch (e) {
+      // Release the claim as retryable so the provider's retry
+      // reprocesses instead of reading 'duplicate' forever.
+      claimRow.status = 'ignored';
+      claimRow.reason = 'failed-retryable';
+      await this.events.save(claimRow).catch(() => undefined);
+      throw e;
+    }
+  }
 
+  private async receiveWebhookEffects(
+    session: CardGatewayCheckoutSession | null,
+    provider: string,
+    providerEventId: string,
+    eventType: string,
+    data: UnknownRecord,
+    record: (
+      status: 'processed' | 'ignored',
+      reason: string | null,
+    ) => Promise<CardGatewayWebhookEvent>,
+  ): Promise<{
+    received: boolean;
+    duplicate?: boolean;
+    ignored?: boolean;
+    status?: string;
+  }> {
     if (!session || session.provider !== provider) {
       await record('ignored', 'unknown-session');
       return { received: true, ignored: true };
@@ -1850,159 +2059,183 @@ export class CardGatewayService {
       return { received: true, ignored: true };
     }
     if (isRefund || isDispute) {
-      const amt =
-        Number.isFinite(amountMinor) && amountMinor > 0
-          ? amountMinor
-          : session.amountMinor;
-      if (currency && currency !== session.currency) {
-        await record('ignored', 'amount-or-currency-mismatch');
-        return { received: true, ignored: true };
-      }
-      if (isRefund) {
-        const refunds = this.repo(CardGatewayRefund);
-        const providerRefundId = textValue(
-          data.providerRefundId ?? data.refundId,
-        ).trim();
-        const row = providerRefundId
-          ? await refunds.findOne({ where: { providerRefundId } })
-          : null;
-        if (/succeed|complete|paid/.test(normalized)) {
-          if (row?.status !== 'succeeded') {
-            const capped = Math.min(
-              amt,
-              session.amountMinor - (session.refundedMinor || 0),
-            );
-            if (capped > 0) {
-              session.refundedMinor = (session.refundedMinor || 0) + capped;
-              session.status =
-                session.refundedMinor >= session.amountMinor
-                  ? 'refunded'
-                  : 'partially_refunded';
-              await this.sessions.save(session);
-              await this.applyRefundToTransaction(session, capped);
+      // Serialize refund/dispute effects per session: two events
+      // racing read-modify-write on refundedMinor lost increments.
+      return this.withMoneyLock(`card-refund:${session.id}`, async () => {
+        const amt =
+          Number.isFinite(amountMinor) && amountMinor > 0
+            ? amountMinor
+            : session.amountMinor;
+        if (currency && currency !== session.currency) {
+          await record('ignored', 'amount-or-currency-mismatch');
+          return { received: true, ignored: true };
+        }
+        if (isRefund) {
+          const refunds = this.repo(CardGatewayRefund);
+          const providerRefundId = textValue(
+            data.providerRefundId ?? data.refundId,
+          ).trim();
+          const row = providerRefundId
+            ? await refunds.findOne({ where: { providerRefundId } })
+            : null;
+          if (/succeed|complete|paid/.test(normalized)) {
+            if (row?.status !== 'succeeded') {
+              // Retry after a crash mid-effect: the ledger marker
+              // for this event proves the increment already landed.
+              const marker =
+                session.purpose === 'order' || session.purpose === 'booking'
+                  ? await this.repo(RefundRequest).findOne({
+                      where: {
+                        originalReference: `card-session:${session.id}:event:${providerEventId}`,
+                      },
+                    })
+                  : null;
+              const capped = marker
+                ? 0
+                : Math.min(
+                    amt,
+                    session.amountMinor - (session.refundedMinor || 0),
+                  );
+              if (capped > 0) {
+                session.refundedMinor = (session.refundedMinor || 0) + capped;
+                session.status =
+                  session.refundedMinor >= session.amountMinor
+                    ? 'refunded'
+                    : 'partially_refunded';
+                await this.sessions.save(session);
+                await this.applyRefundToTransaction(
+                  session,
+                  capped,
+                  providerEventId,
+                );
+              }
+              if (row) {
+                row.status = 'succeeded';
+                row.succeededAt = new Date();
+                await refunds.save(row);
+              }
+              await this.log(session.userId, 'card_gateway.refund_succeeded', {
+                sessionId: session.id,
+                amountMinor: amt,
+              });
             }
-            if (row) {
-              row.status = 'succeeded';
-              row.succeededAt = new Date();
+          } else if (/fail|declin/.test(normalized)) {
+            if (row && row.status !== 'succeeded') {
+              row.status = 'failed';
               await refunds.save(row);
             }
-            await this.log(session.userId, 'card_gateway.refund_succeeded', {
+            await this.log(session.userId, 'card_gateway.refund_failed', {
               sessionId: session.id,
               amountMinor: amt,
             });
+          } else {
+            await record('ignored', 'unsupported-event');
+            return { received: true, ignored: true };
           }
-        } else if (/fail|declin/.test(normalized)) {
-          if (row && row.status !== 'succeeded') {
-            row.status = 'failed';
-            await refunds.save(row);
-          }
-          await this.log(session.userId, 'card_gateway.refund_failed', {
-            sessionId: session.id,
-            amountMinor: amt,
-          });
         } else {
-          await record('ignored', 'unsupported-event');
-          return { received: true, ignored: true };
-        }
-      } else {
-        const disputes = this.repo(CardGatewayDispute);
-        const providerDisputeId = textValue(
-          data.providerDisputeId ?? data.disputeId ?? providerEventId,
-        ).trim();
-        let d = await disputes.findOne({
-          where: { provider, providerDisputeId },
-        });
-        if (!d)
-          d = await disputes.save(
-            disputes.create({
-              checkoutSessionId: session.id,
-              provider,
-              providerDisputeId,
-              amountMinor: amt,
-              currency: session.currency,
-              status: 'open',
-              reason:
-                typeof data.reason === 'string'
-                  ? data.reason.slice(0, 128)
+          const disputes = this.repo(CardGatewayDispute);
+          const providerDisputeId = textValue(
+            data.providerDisputeId ?? data.disputeId ?? providerEventId,
+          ).trim();
+          let d = await disputes.findOne({
+            where: { provider, providerDisputeId },
+          });
+          if (!d)
+            d = await disputes.save(
+              disputes.create({
+                checkoutSessionId: session.id,
+                provider,
+                providerDisputeId,
+                amountMinor: amt,
+                currency: session.currency,
+                status: 'open',
+                reason:
+                  typeof data.reason === 'string'
+                    ? data.reason.slice(0, 128)
+                    : null,
+                evidenceDueAt: data.evidenceDueAt
+                  ? new Date(
+                      typeof data.evidenceDueAt === 'string' ||
+                        typeof data.evidenceDueAt === 'number'
+                        ? data.evidenceDueAt
+                        : NaN,
+                    )
                   : null,
-              evidenceDueAt: data.evidenceDueAt
-                ? new Date(
-                    typeof data.evidenceDueAt === 'string' ||
-                      typeof data.evidenceDueAt === 'number'
-                      ? data.evidenceDueAt
-                      : NaN,
-                  )
-                : null,
-              decidedAt: null,
-            }),
-          );
-        if (/won/.test(normalized)) {
-          d.status = 'won';
-          d.decidedAt = new Date();
-          session.disputedMinor = Math.max(
-            0,
-            (session.disputedMinor || 0) - d.amountMinor,
-          );
-          session.status =
-            session.refundedMinor >= session.amountMinor
-              ? 'refunded'
-              : session.refundedMinor > 0
-                ? 'partially_refunded'
-                : 'paid';
-        } else if (/lost/.test(normalized)) {
-          if (d.status !== 'lost') {
-            d.status = 'lost';
+                decidedAt: null,
+              }),
+            );
+          if (/won/.test(normalized)) {
+            d.status = 'won';
             d.decidedAt = new Date();
             session.disputedMinor = Math.max(
               0,
               (session.disputedMinor || 0) - d.amountMinor,
             );
-            const capped = Math.min(
-              d.amountMinor,
-              session.amountMinor - (session.refundedMinor || 0),
-            );
-            session.refundedMinor =
-              (session.refundedMinor || 0) + Math.max(0, capped);
             session.status =
               session.refundedMinor >= session.amountMinor
                 ? 'refunded'
-                : 'partially_refunded';
-            await this.sessions.save(session);
-            if (capped > 0)
-              await this.applyRefundToTransaction(session, capped);
+                : session.refundedMinor > 0
+                  ? 'partially_refunded'
+                  : 'paid';
+          } else if (/lost/.test(normalized)) {
+            if (d.status !== 'lost') {
+              d.status = 'lost';
+              d.decidedAt = new Date();
+              session.disputedMinor = Math.max(
+                0,
+                (session.disputedMinor || 0) - d.amountMinor,
+              );
+              const capped = Math.min(
+                d.amountMinor,
+                session.amountMinor - (session.refundedMinor || 0),
+              );
+              session.refundedMinor =
+                (session.refundedMinor || 0) + Math.max(0, capped);
+              session.status =
+                session.refundedMinor >= session.amountMinor
+                  ? 'refunded'
+                  : 'partially_refunded';
+              await this.sessions.save(session);
+              if (capped > 0)
+                await this.applyRefundToTransaction(
+                  session,
+                  capped,
+                  providerEventId,
+                );
+            }
+          } else if (/closed/.test(normalized)) {
+            d.status = 'closed';
+            d.decidedAt = new Date();
+            session.disputedMinor = Math.max(
+              0,
+              (session.disputedMinor || 0) - d.amountMinor,
+            );
+            if (session.status === 'disputed') session.status = 'paid';
+          } else {
+            d.status = 'open';
+            session.disputedMinor = Math.min(
+              session.amountMinor,
+              (session.disputedMinor || 0) + amt,
+            );
+            session.status = 'disputed';
           }
-        } else if (/closed/.test(normalized)) {
-          d.status = 'closed';
-          d.decidedAt = new Date();
-          session.disputedMinor = Math.max(
-            0,
-            (session.disputedMinor || 0) - d.amountMinor,
+          await disputes.save(d);
+          await this.sessions.save(session);
+          await this.log(
+            session.userId,
+            d.status === 'won'
+              ? 'card_gateway.dispute_won'
+              : d.status === 'lost'
+                ? 'card_gateway.dispute_lost'
+                : d.status === 'closed'
+                  ? 'card_gateway.dispute_closed'
+                  : 'card_gateway.dispute_open',
+            { sessionId: session.id, amountMinor: amt },
           );
-          if (session.status === 'disputed') session.status = 'paid';
-        } else {
-          d.status = 'open';
-          session.disputedMinor = Math.min(
-            session.amountMinor,
-            (session.disputedMinor || 0) + amt,
-          );
-          session.status = 'disputed';
         }
-        await disputes.save(d);
-        await this.sessions.save(session);
-        await this.log(
-          session.userId,
-          d.status === 'won'
-            ? 'card_gateway.dispute_won'
-            : d.status === 'lost'
-              ? 'card_gateway.dispute_lost'
-              : d.status === 'closed'
-                ? 'card_gateway.dispute_closed'
-                : 'card_gateway.dispute_open',
-          { sessionId: session.id, amountMinor: amt },
-        );
-      }
-      await record('processed', null);
-      return { received: true, duplicate: false, status: session.status };
+        await record('processed', null);
+        return { received: true, duplicate: false, status: session.status };
+      });
     }
 
     let next: CardGatewayCheckoutSession['status'] | null = null;
