@@ -55,6 +55,7 @@ import {
   Param,
   Query,
   Res,
+  Req,
   ForbiddenException,
   NotFoundException,
   ConflictException,
@@ -1162,6 +1163,24 @@ export class UploadsService {
     }
   }
 
+  /** Adv5 P1-3: delete / sweep / private-download each get their
+   *  own budget — previously only uploads were limited, so a signed
+   *  private link could be hammered for egress and delete/sweep
+   *  (each a storage listing + reference scan) spammed freely. */
+  async assertPhotoActionRate(
+    key: string,
+    limit: number,
+    message: string,
+  ): Promise<void> {
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(key, limit, 60 * 60 * 1000))) {
+      throw new NestHttpException(
+        { statusCode: 429, code: 'photo-rate-limited', message },
+        429,
+      );
+    }
+  }
+
   async uploadPhoto(
     userId: string,
     file: UploadedPhotoFile,
@@ -1285,15 +1304,16 @@ export class UploadsService {
     const prev = this.uploadLocks.get(userId) ?? Promise.resolve();
     let release!: () => void;
     const mine = new Promise<void>((r) => (release = r));
-    this.uploadLocks.set(
-      userId,
-      prev.then(() => mine),
-    );
+    const chained = prev.then(() => mine);
+    this.uploadLocks.set(userId, chained);
     await prev;
     try {
       return await fn();
     } finally {
       release();
+      // Adv5 P2-1: entries delete themselves (map leaked per user).
+      if (this.uploadLocks.get(userId) === chained)
+        this.uploadLocks.delete(userId);
     }
   }
 
@@ -1305,14 +1325,36 @@ export class UploadsService {
   ): Promise<Array<StorageObjectEntry & { bucket: string }>> {
     this.requireConfigured();
     const out: Array<StorageObjectEntry & { bucket: string }> = [];
+    const seen = new Set<string>();
+    const add = (bucket: string, entries: StorageObjectEntry[]) => {
+      for (const e of entries) {
+        const path = e.path.slice(bucket.length + 1);
+        const k = `${bucket}:${path}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ ...e, bucket, path });
+      }
+    };
     for (const kind of PHOTO_KINDS) {
       const bucket = isSensitivePhotoKind(kind)
         ? PRIVATE_PHOTO_BUCKET
         : PHOTO_BUCKET;
       const entries: StorageObjectEntry[] = [];
       await this.walkBucketObjects(bucket, `${kind}/${userId}`, entries);
-      for (const e of entries)
-        out.push({ ...e, bucket, path: e.path.slice(bucket.length + 1) });
+      add(bucket, entries);
+    }
+    // Adv5 P2-7: legacy rx/ (sensitive — may sit in either bucket)
+    // and avatar/ orphans count toward quota and are sweepable;
+    // new uploads of those kinds stay refused (PHOTO_KINDS).
+    for (const bucket of [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET]) {
+      const entries: StorageObjectEntry[] = [];
+      await this.walkBucketObjects(bucket, `rx/${userId}`, entries);
+      add(bucket, entries);
+    }
+    {
+      const entries: StorageObjectEntry[] = [];
+      await this.walkBucketObjects(PHOTO_BUCKET, `avatar/${userId}`, entries);
+      add(PHOTO_BUCKET, entries);
     }
     return out;
   }
@@ -1397,6 +1439,11 @@ export class UploadsService {
    *  by mistake) — only while no authoritative record references
    *  it. A referenced receipt/document is evidence and stays. */
   async deleteOwnPhoto(userId: string, urlOrPath: unknown) {
+    await this.assertPhotoActionRate(
+      `photo-delete:${userId}`,
+      30,
+      'حذفت صور كتير في وقت قصير — استنى شوية وحاول تاني',
+    );
     const raw = typeof urlOrPath === 'string' ? urlOrPath.trim() : '';
     const path =
       extractStoragePath(raw, [userId]) ??
@@ -1429,6 +1476,11 @@ export class UploadsService {
     userId: string,
     minAgeMs: number = 24 * 60 * 60 * 1000,
   ): Promise<{ scanned: number; deleted: number; kept: number }> {
+    await this.assertPhotoActionRate(
+      `photo-sweep:${userId}`,
+      1,
+      'تنظيف الصور غير المستخدمة مرة واحدة في الساعة — حاول بعد شوية',
+    );
     const own = await this.listOwnObjects(userId);
     const cutoff = Date.now() - minAgeMs;
     let deleted = 0;
@@ -1921,6 +1973,7 @@ export class UploadsController {
     @Query('b') bucket: string,
     @Query('exp') exp: string,
     @Query('sig') sig: string,
+    @Req() req: { ip?: string },
     @Res() res: ExpressResponse,
   ) {
     const path = `${kind}/${userId}/${file}`;
@@ -1929,6 +1982,20 @@ export class UploadsController {
         'رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق',
       );
     }
+    // Adv5 P1-3: rate-limit AFTER signature verification (an
+    // unsigned attacker cannot burn the budget): per-path global
+    // cap protects egress even across IPs; per-IP cap bounds one
+    // client across all private photos.
+    await this.uploads.assertPhotoActionRate(
+      `photo-private:${path}`,
+      60,
+      'الصورة دي اتفتحت كتير في وقت قصير — حاول بعد شوية',
+    );
+    await this.uploads.assertPhotoActionRate(
+      `photo-private-ip:${req?.ip ?? 'unknown'}`,
+      300,
+      'طلبات صور خاصة كتير في وقت قصير — حاول بعد شوية',
+    );
     await this.uploads.assertPrivatePhotoLinkLive(path);
     const { body, contentType } = await this.uploads.downloadPrivate(
       bucket,

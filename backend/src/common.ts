@@ -531,9 +531,17 @@ export class JwtAuthGuard implements CanActivate {
           ['PUT', '/push/preferences'],
           ['DELETE', '/notifications'],
           ['POST', '/notifications/read-all'],
+          // Adv5 P1-4: personal identity/consent actions — objecting
+          // to / finalising a phone claim and accepting/rejecting a
+          // team invitation are the employee's own decisions, never
+          // the impersonating owner's.
+          ['POST', '/auth/phone-claim/object'],
+          ['POST', '/auth/phone-claim/finalize'],
         ].some(([m, p]) => m === method && path === p) ||
         (method === 'DELETE' && path.startsWith('/notifications/')) ||
         (method === 'POST' && /^\/notifications\/[^/]+\/read$/.test(path)) ||
+        (method === 'POST' &&
+          /^\/team-invitations\/[^/]+\/(accept|reject)$/.test(path)) ||
         // Phase2 track B: impersonation must not enumerate or revoke
         // the employee's real device sessions either. Segment-
         // bounded prefix on the NORMALISED path (not includes,

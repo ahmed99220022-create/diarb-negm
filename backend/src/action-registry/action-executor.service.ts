@@ -101,6 +101,10 @@ export class ActionExecutorService {
    *  refusal always stands; this counter + the structured error log
    *  are the visible trace that the audit trail has a hole. */
   refusalAuditFailures = 0;
+  /** Adv5 P1-2: refusals past the per-user audit budget — counted,
+   *  not written, so probing cannot flood the audit table. */
+  refusalAuditSuppressed = 0;
+  private refusalHits = new Map<string, number[]>();
   /** Replay-audit writes that failed twice (see logReplay). The
    *  replay itself has no execution effect, but a hole in the trail
    *  is counted + logged, never silently swallowed. */
@@ -157,7 +161,18 @@ export class ActionExecutorService {
     // (P2-9) — propose-only لا ينفّذ أبدًا وnever لا يقترب.
     const actorKindClaim = (user as { actorKind?: string } | null)?.actorKind;
     const roleClaim = (user as { role?: string } | null)?.role;
-    if (actorKindClaim === 'assistant' || roleClaim === 'assistant') {
+    // Adv5 P2-3: normalised claim matching — 'Assistant', 'ai-agent',
+    // 'smart_assistant', 'bot' etc. are assistant actors too, not
+    // only the exact literal.
+    const isAssistantClaim = (v?: string) => {
+      const n = String(v ?? '')
+        .toLowerCase()
+        .replace(/[^a-z]/g, '');
+      return (
+        n.includes('assistant') || n === 'ai' || n === 'agent' || n === 'bot'
+      );
+    };
+    if (isAssistantClaim(actorKindClaim) || isAssistantClaim(roleClaim)) {
       if (!assistantMay(def, mode))
         throw new ForbiddenException(
           'المساعد مش مخوّل ينفّذ الفعل ده — الاقتراح بس، والتنفيذ لإنسان مخوّل',
@@ -228,6 +243,21 @@ export class ActionExecutorService {
     return { db, actorKind: 'executor' };
   }
 
+  /** Adv5 P1-2: cap an audit payload's serialised size. */
+  private capAuditPayload(value: unknown, maxBytes: number): unknown {
+    try {
+      const json = JSON.stringify(value) ?? '';
+      if (json.length <= maxBytes) return value;
+      return {
+        truncated: true,
+        bytes: json.length,
+        preview: json.slice(0, Math.min(512, maxBytes)),
+      };
+    } catch {
+      return { truncated: true, bytes: -1 };
+    }
+  }
+
   private async log(
     actor: { id?: string; name?: string | null },
     def: ActionDef,
@@ -241,10 +271,10 @@ export class ActionExecutorService {
         action: `${def.audit.action}.${outcome}`,
         resourceType: 'action_registry',
         resourceId: def.id,
-        details: redactForAudit(details, def.audit.redact) as Record<
-          string,
-          unknown
-        >,
+        details: this.capAuditPayload(
+          redactForAudit(details, def.audit.redact),
+          8192,
+        ) as Record<string, unknown>,
       }),
     );
   }
@@ -264,11 +294,39 @@ export class ActionExecutorService {
     actionId?: string,
     outcome: 'refused' | 'failed' = 'refused',
   ): Promise<void> {
+    // Adv5 P1-2: at most 30 refusal-audit rows/minute/user; beyond
+    // that the refusal stands but no row is written (counted).
+    const nowMs = Date.now();
+    const rKey = user?.id ?? 'anonymous';
+    const recentRefusals = (this.refusalHits.get(rKey) ?? []).filter(
+      (t) => nowMs - t < 60_000,
+    );
+    if (recentRefusals.length >= 30) {
+      this.refusalAuditSuppressed++;
+      if (this.refusalAuditSuppressed === 1)
+        console.error(
+          JSON.stringify({
+            event: 'action_refusal_audit_suppressed',
+            userId: rKey,
+          }),
+        );
+      this.refusalHits.set(rKey, recentRefusals);
+      return;
+    }
+    recentRefusals.push(nowMs);
+    this.refusalHits.set(rKey, recentRefusals);
+    if (this.refusalHits.size > 500) {
+      for (const [k, v] of this.refusalHits)
+        if (!v.some((t) => nowMs - t < 60_000)) this.refusalHits.delete(k);
+    }
     const details = {
       phase,
       risk: def?.risk ?? null,
       ownerOnlyInvariant: def ? riskAtLeast(def.risk, 'high') : null,
-      input: redactForAudit(input, def?.audit.redact ?? []),
+      input: this.capAuditPayload(
+        redactForAudit(input, def?.audit.redact ?? []),
+        2048,
+      ),
       reason:
         err instanceof Error
           ? scrubSecretText(err.message).slice(0, 300)
@@ -294,7 +352,10 @@ export class ActionExecutorService {
               action: 'action.unknown.refused',
               resourceType: 'action_registry',
               resourceId: (actionId ?? 'unknown').slice(0, 128),
-              details: redactForAudit(details) as Record<string, unknown>,
+              details: this.capAuditPayload(
+                redactForAudit(details),
+                4096,
+              ) as Record<string, unknown>,
             }),
           );
         }
@@ -604,6 +665,12 @@ export class ActionExecutorService {
   }
 
   private rateLimit(def: ActionDef, userId: string): void {
+    // Adv5 P2-1: sweep stale keys so the map cannot grow unbounded.
+    if (this.hits.size > 500) {
+      const cutoff = Date.now() - 600_000;
+      for (const [k, v] of this.hits)
+        if (!v.some((t) => t > cutoff)) this.hits.delete(k);
+    }
     const { max, windowMs } = RATE_LIMITS[def.risk];
     const key = `${userId}:${def.id}`;
     const now = Date.now();
@@ -888,11 +955,18 @@ export class ActionExecutorService {
       }
 
       handlerStarted = true;
-      const result = redactForAudit(
-        await handler.execute(user, input, meta),
-        def.audit.redact,
-      );
+      const rawResult = await handler.execute(user, input, meta);
+      // Adv5 P2-2: the effect has landed the instant the handler
+      // returns — mark done BEFORE redaction, so a redact failure
+      // can never be recorded as a refusal / release the claim.
       handlerDone = true;
+      handlerResult = { executed: true };
+      let result: unknown;
+      try {
+        result = redactForAudit(rawResult, def.audit.redact);
+      } catch {
+        result = { executed: true };
+      }
       handlerResult = result;
 
       // Executed audit with one retry. A double failure must NOT

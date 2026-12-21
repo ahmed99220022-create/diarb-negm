@@ -51,6 +51,7 @@ import {
 import { prepareNotification, statusAr } from '../notification-copy';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { ProductImportRateGuard } from '../import-rate.guard';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Reflector } from '@nestjs/core';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -9043,7 +9044,7 @@ export class VendorsController {
     };
   }
   /** معاينة الاستيراد بلا كتابة (مطابقة + تحقق + تكرار). */
-  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @UseGuards(JwtAuthGuard, CreateProductGuard, ProductImportRateGuard)
   @UseFilters(ProductImportMulterFilter)
   @UseInterceptors(
     FileInterceptor('file', {
@@ -9075,7 +9076,7 @@ export class VendorsController {
       u.role === 'admin',
     );
   }
-  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @UseGuards(JwtAuthGuard, CreateProductGuard, ProductImportRateGuard)
   @UseFilters(ProductImportMulterFilter)
   @UseInterceptors(
     FileInterceptor('file', {

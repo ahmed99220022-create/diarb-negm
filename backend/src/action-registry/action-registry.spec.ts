@@ -369,9 +369,13 @@ function makeExecutor(
       findOne: ({ where }: { where: Record<string, string> }) => {
         if (entity?.name === 'User')
           return Promise.resolve(users[where.id] ?? null);
-        if (entity?.name === 'RoleEntity' && where.id && opts.granted)
+        if (
+          entity?.name === 'RoleEntity' &&
+          (where.id || where.name) &&
+          opts.granted
+        )
           return Promise.resolve({
-            id: where.id,
+            id: where.id ?? where.name,
             name: 'preparer',
             permissions: opts.granted,
           });

@@ -30,6 +30,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { PermissionsImportRateGuard } from '../import-rate.guard';
 import type { Response } from 'express';
 import {
   parseProductImportFile,
@@ -8025,6 +8026,21 @@ export class OpsService {
     await assertCanActOnUser(this.ds, user, targetUserId);
   }
 
+  /** Adv5 P1-2: an ACTIVE employee record vouches an unverified
+   *  account past every activation gate. A delegate holding
+   *  employees.manage could pre-register a victim's email with his
+   *  own password, link an active record, and log in without ever
+   *  proving the inbox/phone. Linking/creating/reactivating an
+   *  active record for a fully unverified account is therefore
+   *  platform-owner only (the owner vouches in person). */
+  private async assertLinkableEmployeeAccount(
+    user: AuthedUser,
+    target: User,
+  ): Promise<void> {
+    if (!target.emailVerified && !target.phoneVerified)
+      await assertPlatformOwnerOnly(this.ds, user);
+  }
+
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
     // إنشاء سجل موظف بكود المسار employees.manage (المالك أو
     // ممنوحه) — السجل وحده لا يمنح صلاحيات؛ إسناد الدور لمالك
@@ -8036,6 +8052,7 @@ export class OpsService {
       throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
+    await this.assertLinkableEmployeeAccount(user, u);
     await this.assertEmployeeDelegateTarget(user, u.id);
     // Fix round 4, G2: one employee record per user, enforced here —
     // the entity carries no DB unique index on userId, so a second
@@ -8227,6 +8244,21 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
+    // Adv5 P2-2: accountStatus is an enum, never free text saved
+    // verbatim through Object.assign.
+    if (
+      dto.accountStatus !== undefined &&
+      !['active', 'suspended', 'terminated'].includes(dto.accountStatus)
+    )
+      throw new BadRequestException(
+        'حالة حساب الموظف لازم تكون نشط أو موقوف أو منتهي',
+      );
+    // Adv5 P1-2: reactivating a record re-vouches the account —
+    // same owner-only rule for a fully unverified account.
+    if (dto.accountStatus === 'active' && e.accountStatus !== 'active') {
+      const linked = await this.users.findOne({ where: { id: e.userId } });
+      if (linked) await this.assertLinkableEmployeeAccount(user, linked);
+    }
     // دورة حياة الموظف (2026-12-15): إنهاء الخدمة نهائي — الرجوع
     // للعمل إعادة تعيين صريحة (سجل/دعوة جديدة + إسناد دور)، مش قلب
     // الحالة لـ active في صمت بعد ما الإنهاء سحب الدور. تكرار
@@ -8345,10 +8377,12 @@ export class OpsService {
     // suspending/terminating an employee revokes ALL his sessions at
     // once — like account suspension — not only his staff powers on
     // the next request. Reactivation never resurrects old sessions.
+    // Adv5 P2-2: re-suspending/re-terminating also revokes — the
+    // person may hold live customer sessions minted meanwhile.
+    void prevAccountStatus;
     if (
-      (dto.accountStatus === 'suspended' ||
-        dto.accountStatus === 'terminated') &&
-      prevAccountStatus !== dto.accountStatus
+      dto.accountStatus === 'suspended' ||
+      dto.accountStatus === 'terminated'
     ) {
       await revokeAllUserSessions(
         this.ds,
@@ -8378,10 +8412,15 @@ export class OpsService {
       const linked = await this.users.findOne({ where: { id: e.userId } });
       if (linked && linked.customRoleId) {
         roleCleared = true;
-        linked.customRoleId = null;
-        linked.scopeVendorId = null;
-        linked.customRoleExpiresAt = null;
-        await this.users.save(linked);
+        // Adv5 P2-10e: field-scoped update, never a stale full save.
+        await this.users.update(
+          { id: linked.id },
+          {
+            customRoleId: null,
+            scopeVendorId: null,
+            customRoleExpiresAt: null,
+          },
+        );
       }
     }
     // Employee record/permission change: force reconnect+resync.
@@ -8458,10 +8497,10 @@ export class OpsService {
     let roleCleared = false;
     if (linked && linked.customRoleId) {
       roleCleared = true;
-      linked.customRoleId = null;
-      linked.scopeVendorId = null;
-      linked.customRoleExpiresAt = null;
-      await this.users.save(linked);
+      await this.users.update(
+        { id: linked.id },
+        { customRoleId: null, scopeVendorId: null, customRoleExpiresAt: null },
+      );
     }
     try {
       this.realtime?.closeUser(e.userId, 'permissions-changed');
@@ -8560,6 +8599,7 @@ export class OpsService {
       }
     }
     if (target) {
+      await this.assertLinkableEmployeeAccount(user, target);
       // ربط حساب موجود: لا نفسه ولا المالك ولا مديره ولا الأعلى.
       await this.assertEmployeeDelegateTarget(user, target.id);
       const dup = await this.employees.findOne({
@@ -8719,9 +8759,14 @@ export class OpsService {
     await assertCanActOnUser(this.ds, user, u.id);
     await assertNotSelfDealing(this.ds, user, u.id);
     const tempPassword = this.makeTempPassword();
-    u.passwordHash = await bcrypt.hash(tempPassword, 10);
-    u.mustChangePassword = true;
-    await this.users.save(u);
+    // Adv5 P2-10e: field-scoped update only.
+    await this.users.update(
+      { id: u.id },
+      {
+        passwordHash: await bcrypt.hash(tempPassword, 10),
+        mustChangePassword: true,
+      },
+    );
     // Revoke every already-issued token: the old password's sessions
     // must die with it, not linger behind the mustChangePassword gate.
     // revokeAllUserSessions also bumps tokenVersion (no double bump).
@@ -8777,9 +8822,13 @@ export class OpsService {
     // موظف بصلاحيات أعلى منه مش مديره المباشر).
     await assertCanActOnUser(this.ds, user, u.id);
     await assertNotSelfDealing(this.ds, user, u.id);
-    u.passwordHash = await bcrypt.hash(newPassword, 10);
-    u.mustChangePassword = true;
-    await this.users.save(u);
+    await this.users.update(
+      { id: u.id },
+      {
+        passwordHash: await bcrypt.hash(newPassword, 10),
+        mustChangePassword: true,
+      },
+    );
     // Revoke every already-issued token (see tempPasswordForEmployee).
     // revokeAllUserSessions also bumps tokenVersion (no double bump).
     await revokeAllUserSessions(this.ds, u.id, 'employee-password-reset');
@@ -9658,6 +9707,7 @@ export class VendorTeamController {
     );
     res.send(buf);
   }
+  @UseGuards(PermissionsImportRateGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: {
@@ -9678,6 +9728,7 @@ export class VendorTeamController {
   ) {
     return this.svc.previewPermissionsImport(id, u, file);
   }
+  @UseGuards(PermissionsImportRateGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: {

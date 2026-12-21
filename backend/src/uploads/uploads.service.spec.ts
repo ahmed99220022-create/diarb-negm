@@ -34,6 +34,8 @@ const JPEG = Buffer.from([
   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01,
   0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00,
   0x64, 0x00, 0x64, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+  // SOS + entropy + EOI (sanitizer fail-closes on truncated JPEGs)
+  0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x7f, 0xff, 0xd9,
 ]);
 
 function okResponse(status = 200, body: unknown = {}) {
@@ -219,7 +221,8 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   it('uploadPhoto() maps png/webp to the right extension', async () => {
     const { svc } = serviceWithFakeStorage(true);
     // U-1: fixtures carry parseable dimensions (PNG IHDR 100x100).
-    const pngBuf = Buffer.alloc(33);
+    const pngBuf = Buffer.alloc(57); // IHDR + IDAT + IEND
+    pngBuf.writeUInt32BE(13, 8);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(
       pngBuf,
       0,
@@ -227,6 +230,8 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     pngBuf.write('IHDR', 12, 'ascii');
     pngBuf.writeUInt32BE(100, 16);
     pngBuf.writeUInt32BE(100, 20);
+    pngBuf.write('IDAT', 37, 'ascii');
+    pngBuf.write('IEND', 49, 'ascii');
     // Blocker-avatar-rx: png/webp extension mapping is exercised on
     // ACCEPTED kinds — 'avatar'/'rx' uploads are now rejected (matrix
     // in the blocker-avatar-rx describe below).
@@ -237,12 +242,17 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     );
     expect(png.path).toMatch(/^product\/u1\//);
     expect(png.path).toMatch(/\.png$/);
-    const webpBuf = Buffer.alloc(30); // VP8X canvas 100x100
+    const webpBuf = Buffer.alloc(44); // VP8X canvas 100x100 + VP8L
     webpBuf.write('RIFF', 0, 'ascii');
+    webpBuf.writeUInt32LE(36, 4);
     webpBuf.write('WEBP', 8, 'ascii');
     webpBuf.write('VP8X', 12, 'ascii');
+    webpBuf.writeUInt32LE(10, 16);
     webpBuf[24] = 99;
     webpBuf[27] = 99;
+    webpBuf.write('VP8L', 30, 'ascii');
+    webpBuf.writeUInt32LE(5, 34);
+    webpBuf[38] = 0x2f;
     const webp = await svc.uploadPhoto(
       'u1',
       {

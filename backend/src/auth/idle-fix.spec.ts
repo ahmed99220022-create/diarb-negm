@@ -412,7 +412,9 @@ describe('backdated sessions still refresh when cap+idle unset', () => {
       },
     );
     expect(delivered.refreshToken).toBeUndefined();
-    expect(headers['Set-Cookie']).toContain(`Max-Age=${400 * 24 * 3600}`);
+    expect(String(headers['Set-Cookie'])).toContain(
+      `Max-Age=${400 * 24 * 3600}`,
+    );
   });
 });
 

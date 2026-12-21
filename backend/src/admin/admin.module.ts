@@ -811,6 +811,12 @@ export class AdminService {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الدور إجباري');
+    // Adv5 P2-10c: base rows are seeded and edited, never created —
+    // a second 'customer'/'admin' row would shadow the real one.
+    if (isBaseRoleName(name))
+      throw new BadRequestException(
+        'الدور الأساسي موجود أصلًا ويتعدّل ولا يُنشأ من جديد — اختر اسمًا مخصصًا',
+      );
     const permissions = this.permsOf(dto.permissions);
     this.assertBackupNotOnBaseRole(name, permissions);
     const existing = await this.roles.findOne({ where: { name } });
@@ -869,6 +875,13 @@ export class AdminService {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('اسم الدور إجباري');
       if (name !== r.name) {
+        // Adv5 P2-10c: no renaming a custom role INTO a base name,
+        // and no renaming a base row AWAY (holders would silently
+        // lose the capacity union and the row becomes ambiguous).
+        if (isBaseRoleName(name) || isBaseRoleName(r.name))
+          throw new BadRequestException(
+            'اسم الدور الأساسي ثابت — الأدوار الأساسية تتعدّل صلاحياتها ولا تُعاد تسميتها، والدور المخصص ما يبقاش باسم أساسي',
+          );
         const clash = await this.roles.findOne({ where: { name } });
         if (clash)
           throw new ConflictException(
@@ -1088,10 +1101,15 @@ export class AdminService {
       : null;
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
-    u.customRoleId = role ? role.id : null;
-    u.scopeVendorId = dto.scopeVendorId ?? null;
-    u.customRoleExpiresAt = role ? roleExpiresAt : null;
-    const saved = await this.users.save(u);
+    // Adv5 P2-10e: field-scoped update — a stale full-entity save
+    // could resurrect tokenVersion/status changed meanwhile.
+    const fields = {
+      customRoleId: role ? role.id : null,
+      scopeVendorId: dto.scopeVendorId ?? null,
+      customRoleExpiresAt: role ? roleExpiresAt : null,
+    };
+    await this.users.update({ id: u.id }, fields);
+    const saved = { ...u, ...fields };
     // Role assign/revoke: force open streams to reconnect+resync
     // under the new permission set (retryable, not dead-token).
     try {

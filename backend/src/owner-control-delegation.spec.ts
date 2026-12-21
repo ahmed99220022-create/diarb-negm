@@ -129,7 +129,7 @@ function mockDs(opts: Opts = {}): DataSource {
       find: () => Promise.resolve([]),
       findOne: (q?: RepoQuery) =>
         Promise.resolve(
-          q?.where?.id === 'role-1'
+          q?.where?.id === 'role-1' || q?.where?.name === 'role-1'
             ? {
                 id: 'role-1',
                 name: 'scoped-staff',

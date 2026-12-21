@@ -117,6 +117,10 @@ export function validateActionDef(def: ActionDef): void {
         `${def.id}: permission actor needs a specific dotted permission code`,
       );
   }
+  // Adv5 P2-3: assistant:'execute' on an owner-only action would
+  // invite impersonating the owner — propose-only at most.
+  if (def.actor === 'owner-only' && def.assistant === 'execute')
+    problems.push(`${def.id}: assistant may not execute owner-only actions`);
   if (def.actor !== 'permission' && def.permission)
     problems.push(
       `${def.id}: permission code only allowed for permission actor`,
@@ -271,7 +275,10 @@ export function redactForAudit(
   extraKeys: string[] = [],
 ): unknown {
   const extra = new Set(extraKeys.map((k) => k.toLowerCase()));
-  const walk = (v: unknown, key?: string): unknown => {
+  // Adv5 P2-2: depth/item/string caps + cycle guard — a crafted
+  // nested/cyclic input must not blow the stack or the audit row.
+  const seen = new WeakSet<object>();
+  const walk = (v: unknown, key?: string, depth = 0): unknown => {
     if (
       key &&
       (key.toLowerCase() === 'key' ||
@@ -279,12 +286,29 @@ export function redactForAudit(
         extra.has(key.toLowerCase()))
     )
       return '[redacted]';
-    if (typeof v === 'string') return scrubSecretText(v);
-    if (Array.isArray(v)) return v.map((x) => walk(x));
+    if (typeof v === 'string') {
+      const clean = scrubSecretText(v);
+      return clean.length > 8192 ? clean.slice(0, 8192) + '…' : clean;
+    }
+    if (Array.isArray(v)) {
+      if (depth >= 10) return '[truncated]';
+      if (seen.has(v)) return '[circular]';
+      seen.add(v);
+      const out = v.slice(0, 100).map((x) => walk(x, undefined, depth + 1));
+      if (v.length > 100) out.push(`[+${v.length - 100} more]`);
+      seen.delete(v);
+      return out;
+    }
     if (v && typeof v === 'object') {
+      if (depth >= 10) return '[truncated]';
+      if (seen.has(v)) return '[circular]';
+      seen.add(v);
       const out: Record<string, unknown> = {};
-      for (const [k, x] of Object.entries(v as Record<string, unknown>))
-        out[k] = walk(x, k);
+      const entries = Object.entries(v as Record<string, unknown>);
+      for (const [k, x] of entries.slice(0, 100))
+        out[k] = walk(x, k, depth + 1);
+      if (entries.length > 100) out['[truncatedKeys]'] = entries.length - 100;
+      seen.delete(v);
       return out;
     }
     return v;
@@ -292,16 +316,32 @@ export function redactForAudit(
   return walk(value);
 }
 
-function canonical(value: unknown): string {
+function canonical(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): string {
   if (value === null || typeof value !== 'object')
     return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : 1));
-  return `{${entries
-    .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
-    .join(',')}}`;
+  if (depth >= 20) return '"[truncated]"';
+  if (seen.has(value)) return '"[circular]"';
+  seen.add(value);
+  let out: string;
+  if (Array.isArray(value)) {
+    out = `[${value
+      .slice(0, 1000)
+      .map((v) => canonical(v, depth + 1, seen))
+      .join(',')}]`;
+  } else {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    out = `{${entries
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v, depth + 1, seen)}`)
+      .join(',')}}`;
+  }
+  seen.delete(value);
+  return out;
 }
 
 /** Preview fingerprint binding action + exact input + the handler's
@@ -345,7 +385,7 @@ export const ACTION_DEFS: ActionDef[] = [
       properties: {},
     },
     audit: { action: 'action.provider.status', redact: [] },
-    assistant: 'execute',
+    assistant: 'propose-only',
     handler: 'expansion-center.getStatus',
   },
   {
