@@ -488,7 +488,7 @@ describe('money2: settlement snapshot consistency (RC-F1)', () => {
         refundsAmt: 500,
         net: 50,
       }),
-    ).rejects.toThrow(/صافي التسوية لازم يكون أكبر من صفر/);
+    ).rejects.toThrow(/مفيش مبلغ محصّل لدى المنصة/);
   });
 });
 

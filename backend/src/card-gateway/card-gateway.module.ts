@@ -65,6 +65,7 @@ import {
   CardGatewayWebhookEvent,
   CardGatewayRefund,
   CardGatewayDispute,
+  RefundRequest,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -1057,6 +1058,47 @@ export class CardGatewayService {
   /** تسوية داخلية بعد تأكيد webhook فقط — مرة واحدة لكل جلسة. */
   private async settlePaid(session: CardGatewayCheckoutSession): Promise<void> {
     if (session.settlementStatus === 'settled') return;
+    // Money-adversarial 2026-12-21: multiple checkout sessions for
+    // the SAME transaction/stage must settle ONCE. A sibling session
+    // already settled (customer opened two hosted pages and paid
+    // both) makes this one an exception for owner reconciliation —
+    // its money is a duplicate charge to refund at the gateway,
+    // never a second internal credit.
+    const stage = String(session.metadata?.stage ?? '');
+    const siblings = await this.sessions.find({
+      where: { purpose: session.purpose, referenceId: session.referenceId },
+    });
+    const settledSibling = siblings.find(
+      (x) =>
+        x.purpose === session.purpose &&
+        x.referenceId === session.referenceId &&
+        x.id !== session.id &&
+        x.settlementStatus === 'settled' &&
+        String(x.metadata?.stage ?? '') === stage,
+    );
+    if (settledSibling) {
+      session.settlementStatus = 'exception';
+      await this.sessions.save(session);
+      return;
+    }
+    // Atomic claim pending -> settling: a concurrent duplicate
+    // webhook for THIS session loses here instead of settling twice
+    // (the event dedupe row is also claimed before effects now).
+    const claimRepo = this
+      .sessions as Repository<CardGatewayCheckoutSession> & {
+      update?: (
+        criteria: Record<string, unknown>,
+        partial: Record<string, unknown>,
+      ) => Promise<{ affected?: number }>;
+    };
+    if (claimRepo.update) {
+      const claim = await claimRepo.update(
+        { id: session.id, settlementStatus: 'pending' },
+        { settlementStatus: 'settling' },
+      );
+      if ((claim.affected ?? 0) !== 1) return;
+      session.settlementStatus = 'settling';
+    }
     const amount = this.egp(session.amountMinor);
     const now = new Date();
     try {
@@ -1183,26 +1225,70 @@ export class CardGatewayService {
     const amount = this.egp(amountMinor);
     const now = new Date();
     const full = session.refundedMinor >= session.amountMinor;
-    if (session.purpose === 'order') {
-      const repo = this.repo(Order);
-      const o = await repo.findOne({ where: { id: session.referenceId } });
-      if (o) {
-        o.refundAmount =
-          Math.round((Number(o.refundAmount || 0) + amount) * 100) / 100;
-        o.refundedAt = now;
-        if (full) o.paymentStatus = 'refunded';
-        await repo.save(o);
+    if (session.purpose === 'order' || session.purpose === 'booking') {
+      // Money-adversarial 2026-12-21: a card refund enters the ONE
+      // refund ledger as a settled RefundRequest (no wallet credit
+      // — the gateway already returned the money to the card), so
+      // the wallet-refund cap, commission (net of approved refunds)
+      // and settlements all see it. Without this row the customer
+      // could ALSO take a full wallet refund for the same money,
+      // and a partial card refund never reached commission.
+      const repo = this.repo(
+        session.purpose === 'order' ? Order : Booking,
+      ) as Repository<Order & Booking>;
+      const parent = await repo.findOne({
+        where: { id: session.referenceId },
+      });
+      const vendorId =
+        (parent as { vendorId?: string | null } | null)?.vendorId ??
+        String(session.metadata?.vendorId ?? '');
+      if (parent && vendorId) {
+        const refundsRepo = this.repo(RefundRequest);
+        const reference = `card-session:${session.id}:${session.refundedMinor}`;
+        const existing = await refundsRepo.findOne({
+          where: { originalReference: reference },
+        });
+        if (!existing) {
+          await refundsRepo.save(
+            refundsRepo.create({
+              requestNumber: `RF-CARD-${session.id.slice(0, 8)}-${session.refundedMinor}`,
+              userId: session.userId,
+              vendorId,
+              kind: session.purpose,
+              orderId: session.purpose === 'order' ? session.referenceId : null,
+              bookingId:
+                session.purpose === 'booking' ? session.referenceId : null,
+              amount,
+              deliveryFeeIncluded: false,
+              originalMethod: 'card_gateway',
+              originalReference: reference,
+              rule: 'admin_direct',
+              ruleLabelAr: 'استرداد بطاقة عبر بوابة الدفع',
+              reason: 'card_gateway_refund',
+              status: 'settled_customer',
+              cashHold: false,
+            } as RefundRequest),
+          );
+        }
       }
-    } else if (session.purpose === 'booking') {
-      const repo = this.repo(Booking);
-      const b = await repo.findOne({ where: { id: session.referenceId } });
-      if (b) {
-        b.paidAmount = Math.max(
-          0,
-          Math.round((Number(b.paidAmount || 0) - amount) * 100) / 100,
-        );
-        if (full) b.paymentStatus = 'refunded';
-        await repo.save(b);
+      if (session.purpose === 'order') {
+        const o = parent as Order | null;
+        if (o) {
+          o.refundAmount =
+            Math.round((Number(o.refundAmount || 0) + amount) * 100) / 100;
+          o.refundedAt = now;
+          if (full) o.paymentStatus = 'refunded';
+          await this.repo(Order).save(o);
+        }
+      } else {
+        const b = parent as Booking | null;
+        if (b) {
+          // paidAmount stays the collected amount; the refund row
+          // above is the deduction (bookingMoney nets it once).
+          // Reducing paidAmount too would subtract the refund twice.
+          if (full) b.paymentStatus = 'refunded';
+          await this.repo(Booking).save(b);
+        }
       }
     } else if (session.purpose === 'advertisement') {
       const repo = this.repo(AdCampaign);
@@ -1277,15 +1363,45 @@ export class CardGatewayService {
       },
     });
     if (existing) return existing;
+    // Money already refunded through the wallet ledger for this
+    // order/booking (excluding this session's own card-refund rows)
+    // reserves against the card refund — one pot of money, one exit.
+    let walletRefundedMinor = 0;
+    if (session.purpose === 'order' || session.purpose === 'booking') {
+      const rows = await this.repo(RefundRequest).find({
+        where:
+          session.purpose === 'order'
+            ? { orderId: session.referenceId }
+            : { bookingId: session.referenceId },
+      });
+      walletRefundedMinor = rows
+        .filter(
+          (r) =>
+            [
+              'approved',
+              'cash_pending_admin',
+              'settled_cash',
+              'settled_wallet',
+              'settled_customer',
+              'disputed',
+            ].includes(r.status) &&
+            !String(r.originalReference ?? '').startsWith(
+              `card-session:${session.id}:`,
+            ),
+        )
+        .reduce((sum, r) => sum + Math.round(Number(r.amount ?? 0) * 100), 0);
+    }
     const amountMinor =
       dto.amountMinor ??
       session.amountMinor -
         (session.refundedMinor || 0) -
-        (session.disputedMinor || 0);
+        (session.disputedMinor || 0) -
+        walletRefundedMinor;
     if (
       amountMinor <= 0 ||
       (session.refundedMinor || 0) +
         (session.disputedMinor || 0) +
+        walletRefundedMinor +
         amountMinor >
         session.amountMinor
     ) {
@@ -1490,6 +1606,34 @@ export class CardGatewayService {
       return this.sessionView(existing);
     }
 
+    // Money-adversarial 2026-12-21: one live hosted session per
+    // transaction+stage. A second create (new idempotency key)
+    // returns the still-open session instead of minting a parallel
+    // payable page; an already-settled sibling refuses outright.
+    {
+      const stage = String(metadata.stage ?? '');
+      const siblings = await this.sessions.find({
+        where: { purpose: dto.purpose, referenceId: dto.referenceId },
+      });
+      const sameStage = siblings.filter(
+        (x) =>
+          x.purpose === dto.purpose &&
+          x.referenceId === dto.referenceId &&
+          String(x.metadata?.stage ?? '') === stage,
+      );
+      if (sameStage.some((x) => x.settlementStatus === 'settled')) {
+        throw new ConflictException('المعاملة دي اتدفعت بالفعل');
+      }
+      const live = sameStage.find(
+        (x) =>
+          ['created', 'pending'].includes(x.status) &&
+          x.amountMinor === amountMinor &&
+          x.hostedCheckoutUrl &&
+          (!x.expiresAt || new Date(x.expiresAt).getTime() > Date.now()),
+      );
+      if (live) return this.sessionView(live);
+    }
+
     let session = await this.sessions.save(
       this.sessions.create({
         userId: user.id,
@@ -1506,6 +1650,9 @@ export class CardGatewayService {
         metadata,
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
         paidAt: null,
+        refundedMinor: 0,
+        disputedMinor: 0,
+        settlementStatus: 'pending',
       }),
     );
 
@@ -1647,21 +1794,42 @@ export class CardGatewayService {
     const payloadHash = sha256(
       rawBody ?? Buffer.from(JSON.stringify(body ?? {})),
     );
-    const record = async (
-      status: 'processed' | 'ignored',
-      reason: string | null,
-    ) =>
-      this.events.save(
+    // Money-adversarial 2026-12-21: claim the event row BEFORE any
+    // money effect. The unique (provider, providerEventId) insert
+    // is the atomic dedupe — a concurrent duplicate webhook loses
+    // here and returns duplicate, instead of both settling and the
+    // loser failing on the record insert AFTER the effect. A claim
+    // stuck at reason='processing' surfaces in reconciliation
+    // ignoredEvents for owner follow-up.
+    let claimRow: CardGatewayWebhookEvent;
+    try {
+      claimRow = await this.events.save(
         this.events.create({
           provider,
           providerEventId,
           eventType,
           checkoutSessionId: session?.id ?? null,
           payloadHash,
-          status,
-          reason,
+          status: 'ignored',
+          reason: 'processing',
         }),
       );
+    } catch (e) {
+      const code =
+        (e as { code?: string; driverError?: { code?: string } }).driverError
+          ?.code ?? (e as { code?: string }).code;
+      if (code === '23505') return { received: true, duplicate: true };
+      throw e;
+    }
+    const record = async (
+      status: 'processed' | 'ignored',
+      reason: string | null,
+    ) => {
+      claimRow.status = status;
+      claimRow.reason = reason;
+      claimRow.checkoutSessionId = session?.id ?? null;
+      return this.events.save(claimRow);
+    };
 
     if (!session || session.provider !== provider) {
       await record('ignored', 'unknown-session');

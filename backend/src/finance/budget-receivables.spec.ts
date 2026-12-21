@@ -67,6 +67,29 @@ describe('budget-receivables (pure)', () => {
     );
   });
 
+  it('اشتراك ملغي: المتأخر التاريخي باقٍ ولا متأخرات جديدة بعد الإلغاء', () => {
+    const items = subscriptionArrears({
+      vendorId: 'v1',
+      vendorName: 'مطعم',
+      planName: 'أساسية',
+      planPrice: 500,
+      priceHistory: [],
+      subs: [
+        {
+          startsAt: '2026-10-01',
+          endsAt: '2026-11-15',
+          status: 'cancelled',
+        },
+      ],
+      payments: [],
+      revenueModel: 'subscription',
+      today: '2027-03-08',
+    });
+    // Oct + Nov (cancellation month) only — Dec..Mar accrue nothing.
+    expect(items.map((i) => i.ref)).toEqual(['2026-10', '2026-11']);
+    expect(items.map((i) => i.amount)).toEqual([500, 500]);
+  });
+
   it('اشتراك متأخر: سعر الشهر من سجل الأسعار لا السعر الحالي', () => {
     const items = subscriptionArrears({
       vendorId: 'v1',
@@ -224,6 +247,27 @@ describe('budget-receivables (pure)', () => {
       150,
     );
     expect(codCashHeld({ ...base, walletCreditApplied: 250 })).toBeNull();
+    // split_cash: deposit online, balance 150 cash at the door is
+    // courier-held vendor money (was: zero debt).
+    const split = codCashHeld({
+      ...base,
+      paymentStatus: 'partially_paid',
+      paymentModeSnapshot: 'split_cash',
+      balanceMethod: 'cash_on_delivery',
+      balanceDue: 150,
+    })!;
+    expect(split.amount).toBe(150);
+    expect(split.debtorId).toBe(base.delivery.courierId);
+    // split_online balance is not courier cash.
+    expect(
+      codCashHeld({
+        ...base,
+        paymentStatus: 'partially_paid',
+        paymentModeSnapshot: 'split_online',
+        balanceMethod: 'online',
+        balanceDue: 150,
+      }),
+    ).toBeNull();
   });
 
   it('مسترد معلّق: pending/approved/cash_pending_admin بمبلغ > 0؛ المُسوّى والمرفوض والصفر خارجها', () => {

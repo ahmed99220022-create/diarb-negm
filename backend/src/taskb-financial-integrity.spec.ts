@@ -325,7 +325,7 @@ describe('Task-B settlement piastre rounding (RC-F1 server recalc)', () => {
                       id: OID,
                       vendorId: VID,
                       status: 'delivered',
-                      paymentMethod: 'instapay',
+                      paymentMethod: 'card_gateway',
                       paymentStatus: 'paid',
                       total: orderTotal,
                       subtotal: orderTotal,
@@ -343,6 +343,7 @@ describe('Task-B settlement piastre rounding (RC-F1 server recalc)', () => {
               role: 'admin',
               accountStatus: 'active',
               fullName: 'مالك',
+              email: 'owner@example.test',
             }),
           find: () => Promise.resolve([]),
         };
@@ -388,6 +389,7 @@ describe('Task-B settlement piastre rounding (RC-F1 server recalc)', () => {
     return { s, created };
   }
   const admin = { id: UID, role: 'admin' } as never;
+  process.env.PLATFORM_OWNER_EMAIL = 'owner@example.test';
 
   it('client net 0.001 with no source money computes 0 and is rejected', async () => {
     const { s, created } = build(null);
@@ -399,7 +401,7 @@ describe('Task-B settlement piastre rounding (RC-F1 server recalc)', () => {
         refundsAmt: 0,
         net: 0.001,
       }),
-    ).rejects.toThrow('صافي التسوية لازم يكون أكبر من صفر');
+    ).rejects.toThrow('مفيش مبلغ محصّل لدى المنصة');
     expect(created).toHaveLength(0);
   });
 

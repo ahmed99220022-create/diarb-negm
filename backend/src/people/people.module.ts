@@ -219,6 +219,7 @@ import {
   oldestUnpaidMonth,
   paidWithinDays,
   commissionSettlementDuePeriod,
+  subscriptionMonthAccrues,
 } from './subscription-math';
 import { computeCompanyBilling } from './delivery-company-math';
 import {
@@ -229,7 +230,10 @@ import {
   reconcileOpenStatements,
   type VendorTermsRow,
 } from './vendor-terms-math';
-import { computeCourierStatement } from './courier-statement';
+import {
+  computeCourierStatement,
+  courierCashHeldForOrder,
+} from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { publishInvalidation, INVALIDATE_TIERS } from '../scale/pubsub';
 import {
@@ -3570,8 +3574,9 @@ export class PeopleService {
         const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
           .map((id) => orderById.get(id))
           .filter((o): o is Order => !!o);
-        const cashOrders = group.filter(
-          (o) => o.paymentStatus === 'pending_cod',
+        const cashHeldTotal = group.reduce(
+          (sum, o) => sum + courierCashHeldForOrder(o),
+          0,
         );
         return {
           deliveryId: d.id,
@@ -3583,13 +3588,9 @@ export class PeopleService {
             : null,
           fee: Number(d.fee),
           deliveredAt: d.deliveredAt!,
-          orderPaymentStatus: cashOrders.length
-            ? 'pending_cod'
-            : (anchor?.paymentStatus ?? null),
-          orderTotal: cashOrders.reduce(
-            (s, o) => s + (Number(o.total) || 0),
-            0,
-          ),
+          orderPaymentStatus:
+            cashHeldTotal > 0 ? 'pending_cod' : (anchor?.paymentStatus ?? null),
+          orderTotal: cashHeldTotal,
         };
       }),
       { from, to },
@@ -6479,6 +6480,9 @@ export class PeopleService {
     const termsHist = ctx.termsHistoryByVendor?.get(v.id) ?? [];
     const dueForMonth = (mm: string): number => {
       if (!sub) return 0;
+      // Cancelled subscription: no accrual after the cancellation
+      // month (historical due survives). See subscription-math.
+      if (!subscriptionMonthAccrues(subs, mm)) return 0;
       const planPriceAt = latestPlan
         ? this.priceAtMonthFor(
             latestPlan.id,

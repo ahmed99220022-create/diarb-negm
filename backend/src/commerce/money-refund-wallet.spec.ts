@@ -13,6 +13,8 @@ import {
   approvedRefundCapAmount,
   supplementaryRefundAmount,
   bookingConfirmedPaidAmount,
+  refundCapRemaining,
+  repriceRxPaymentPlan,
   walletLockKey,
   orderNumber,
 } from './commerce.module';
@@ -215,6 +217,63 @@ describe('1) الباقي المستحق بعد استرداد جزئي/رفض �
     ];
     expect(approvedRefundCapAmount(rows)).toBe(10);
     expect(70 - approvedRefundCapAmount(rows)).toBe(60);
+    // One-basis cap (money-adversarial 2026-12-21): legacy reduced
+    // total 70 with the same rows also leaves exactly 60.
+    expect(refundCapRemaining(70, rows, false)).toBe(60);
+  });
+  it('سقف كلي: طلب 200 وجزئي 50 لا يفتح استردادًا مباشرًا 200 (المجموع لا يعدّي المحصّل)', () => {
+    const rows = [{ amount: 50, status: 'approved', partialOfferId: UUID }];
+    // Historical basis: amountDueNow snapshot still says 200
+    // collected, total already reduced to 150.
+    expect(refundCapRemaining(200, rows, true)).toBe(150);
+    expect(refundCapRemaining(200, rows, true)).toBeLessThan(200);
+    // After the max direct refund, nothing remains.
+    expect(
+      refundCapRemaining(
+        200,
+        [...rows, { amount: 150, status: 'approved' }],
+        true,
+      ),
+    ).toBe(0);
+  });
+  it('إعادة تسعير روشتة بعد اختيار الدفع تحدّث العربون والباقي', () => {
+    // Split vendor, fixed deposit 50: 100 -> 200 keeps deposit 50,
+    // balance grows 50 -> 150 (receipt expected stays the deposit).
+    expect(
+      repriceRxPaymentPlan(
+        { paymentMethod: 'instapay', paymentModeSnapshot: 'split_cash' },
+        { depositAmount: 50 },
+        200,
+      ),
+    ).toEqual({
+      amountDueNow: 50,
+      balanceDue: 150,
+      balanceMethod: 'cash_on_delivery',
+    });
+    // Online-full / legacy prepaid: due-now follows the new price
+    // (was: stuck at the old 100, settling 200 in full for 100).
+    expect(
+      repriceRxPaymentPlan(
+        { paymentMethod: 'instapay', paymentModeSnapshot: 'online_full' },
+        { depositAmount: 50 },
+        200,
+      ),
+    ).toEqual({ amountDueNow: 200, balanceDue: 0, balanceMethod: null });
+    expect(
+      repriceRxPaymentPlan(
+        { paymentMethod: 'instapay', paymentModeSnapshot: null },
+        null,
+        200,
+      ),
+    ).toEqual({ amountDueNow: 200, balanceDue: 0, balanceMethod: null });
+    // No method chosen yet: plan is set at method-choice time.
+    expect(
+      repriceRxPaymentPlan(
+        { paymentMethod: null, paymentModeSnapshot: null },
+        null,
+        200,
+      ),
+    ).toBeNull();
   });
 
   function refundTx(rows: Row[]) {

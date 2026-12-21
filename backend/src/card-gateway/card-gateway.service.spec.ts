@@ -42,12 +42,42 @@ function repo<T extends Row>(rows: T[] = []) {
     find: jest.fn(() => Promise.resolve([...rows])),
     create: jest.fn((x: T) => ({ ...x })),
     save: jest.fn((x: T) => {
+      // Mirror the DB unique (provider, providerEventId) on webhook
+      // events so concurrent-duplicate tests exercise the claim.
+      const ev = x as Row;
+      if (
+        ev.provider &&
+        ev.providerEventId &&
+        rows.some(
+          (r) =>
+            r !== x &&
+            r.id !== ev.id &&
+            (r as Row).provider === ev.provider &&
+            (r as Row).providerEventId === ev.providerEventId,
+        )
+      ) {
+        return Promise.reject(
+          Object.assign(new Error('unique'), { code: '23505' }),
+        );
+      }
       if (!x.id) x.id = `id-${++seq}`;
       const i = rows.findIndex((r) => r.id === x.id);
       if (i >= 0) rows[i] = x;
       else rows.push(x);
       return Promise.resolve(x);
     }),
+    update: jest.fn(
+      (criteria: Record<string, unknown>, partial: Record<string, unknown>) => {
+        let affected = 0;
+        for (const r of rows) {
+          if (Object.entries(criteria).every(([k, v]) => (r as Row)[k] === v)) {
+            Object.assign(r as Row, partial);
+            affected++;
+          }
+        }
+        return Promise.resolve({ affected });
+      },
+    ),
   };
 }
 
@@ -55,7 +85,7 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
   const config = repo<Row>();
   const audit = repo<Row>();
   const users = repo<Row>([
-    { id: 'owner-1', role: 'admin', fullName: 'المالك' },
+    { id: 'owner-1', role: 'admin', fullName: 'المالك', email: 'owner@example.test' },
     { id: 'emp-1', role: 'customer', fullName: 'موظف' },
     { id: 'cust-1', role: 'customer', fullName: 'عميل' },
     { id: 'vend-1', role: 'vendor', fullName: 'تاجر' },
@@ -128,6 +158,7 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
   const adPayments = repo<Row>();
   const refunds = repo<Row>();
   const disputes = repo<Row>();
+  const refundRequests = repo<Row>();
   const byName: Record<string, ReturnType<typeof repo<Row>>> = {
     Order: orders,
     Vendor: vendors,
@@ -139,6 +170,7 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
     AdPayment: adPayments,
     CardGatewayRefund: refunds,
     CardGatewayDispute: disputes,
+    RefundRequest: refundRequests,
   };
   const ds = {
     query: jest.fn(() =>
@@ -183,6 +215,7 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
     adPayments,
     refunds,
     disputes,
+    refundRequests,
   };
 }
 
@@ -219,6 +252,7 @@ const ENV_KEYS = [
   'CARD_GATEWAY_CHECKOUT_BASE_URL',
   'CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY',
   'JWT_SECRET',
+  'PLATFORM_OWNER_EMAIL',
 ];
 let savedEnv: Record<string, string | undefined> = {};
 beforeEach(() => {
@@ -227,6 +261,9 @@ beforeEach(() => {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
+  // Platform-owner identity is email-bound (2026-12-21): the fake
+  // owner row carries this address.
+  process.env.PLATFORM_OWNER_EMAIL = 'owner@example.test';
 });
 afterEach(() => {
   for (const k of ENV_KEYS) {
@@ -391,6 +428,110 @@ describe('card gateway OFF hidden foundation', () => {
         .digest('hex');
     await svc.receiveWebhook(late, raw2, sig2);
     expect(sessions.rows[0].status).toBe('paid');
+  });
+
+  it('money-adversarial: second checkout for same transaction reuses live session; concurrent duplicate webhook settles once', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const bookingDto = {
+      ...DTO,
+      purpose: 'booking' as never,
+      referenceId: 'booking-1',
+      amountMinor: undefined,
+      idempotencyKey: 'key-book-1',
+    };
+    const a = await ctx.svc.createCheckout(CUSTOMER, bookingDto);
+    const b = await ctx.svc.createCheckout(CUSTOMER, {
+      ...bookingDto,
+      idempotencyKey: 'key-book-2',
+    });
+    // No parallel payable page for the same deposit stage.
+    expect(b.id).toBe(a.id);
+    expect(ctx.sessions.rows).toHaveLength(1);
+    const body = {
+      id: 'evt-conc',
+      type: 'checkout.paid',
+      data: { sessionId: 'prov-booking-1', amountMinor: 5000, currency: 'EGP' },
+    };
+    const raw = Buffer.from(JSON.stringify(body));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+        .update(raw)
+        .digest('hex');
+    const results = await Promise.all([
+      ctx.svc.receiveWebhook(body, raw, sig),
+      ctx.svc.receiveWebhook(body, raw, sig),
+    ]);
+    expect(results.filter((r) => r.duplicate)).toHaveLength(1);
+    // Deposit credited exactly once, not twice.
+    expect(ctx.bookings.rows[0].paidAmount).toBe(50);
+    expect(ctx.sessions.rows[0].settlementStatus).toBe('settled');
+  });
+
+  it('money-adversarial: sibling session paid later does not settle twice; wallet refund caps card refund', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const c = await ctx.svc.createCheckout(CUSTOMER, {
+      ...DTO,
+      amountMinor: undefined,
+      idempotencyKey: 'key-sib-1',
+    });
+    const signBody = (body: unknown) => {
+      const raw = Buffer.from(JSON.stringify(body));
+      return {
+        raw,
+        sig:
+          'sha256=' +
+          createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
+            .update(raw)
+            .digest('hex'),
+      };
+    };
+    let body = {
+      id: 'evt-sib-1',
+      type: 'checkout.paid',
+      data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' },
+    };
+    let x = signBody(body);
+    await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    expect(ctx.orders.rows[0].paymentStatus).toBe('paid');
+    // A parallel session minted before the guard (or at the
+    // gateway) also gets paid: exception, no second settlement.
+    ctx.sessions.rows.push({
+      ...ctx.sessions.rows[0],
+      id: 'session-sibling',
+      providerSessionId: 'prov-sibling',
+      status: 'pending',
+      settlementStatus: 'pending',
+      paidAt: null,
+    });
+    body = {
+      id: 'evt-sib-2',
+      type: 'checkout.paid',
+      data: { sessionId: 'prov-sibling', amountMinor: 12345, currency: 'EGP' },
+    };
+    x = signBody(body);
+    await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    const sibling = ctx.sessions.rows.find((r) => r.id === 'session-sibling')!;
+    expect(sibling.settlementStatus).toBe('exception');
+    // Wallet already refunded the full amount: card refund refused.
+    ctx.refundRequests.rows.push({
+      id: 'rf-wallet-1',
+      kind: 'order',
+      orderId: 'order-1',
+      amount: 123.45,
+      status: 'settled_wallet',
+      originalReference: 'receipt-1',
+    });
+    await expect(
+      ctx.svc.createRefund(OWNER, c.id, {
+        amountMinor: 100,
+        idempotencyKey: 'r-after-wallet',
+      }),
+    ).rejects.toThrow('أكبر من المدفوع');
   });
 
   const sign = (body: unknown) => {
@@ -562,6 +703,16 @@ describe('card gateway OFF hidden foundation', () => {
     expect(ctx.sessions.rows[0].status).toBe('partially_refunded');
     expect(ctx.sessions.rows[0].refundedMinor).toBe(2345);
     expect(ctx.orders.rows[0].refundAmount).toBe(23.45);
+    // Partial card refund enters the one refund ledger (settled,
+    // no wallet credit) so wallet cap + commission see it.
+    expect(ctx.refundRequests.rows).toHaveLength(1);
+    expect(ctx.refundRequests.rows[0]).toMatchObject({
+      kind: 'order',
+      orderId: 'order-1',
+      amount: 23.45,
+      status: 'settled_customer',
+      originalMethod: 'card_gateway',
+    });
     body = {
       id: 'e-disp',
       type: 'dispute.created',

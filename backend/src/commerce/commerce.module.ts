@@ -107,6 +107,8 @@ import {
   AdCampaign,
   SupportTicket,
   PartialOffer,
+  CardGatewayCheckoutSession,
+  CardGatewayRefund,
   RoleEntity,
   VendorTeamMember,
   vendorPaymentMode,
@@ -664,6 +666,106 @@ export function approvedRefundCapAmount(
   );
 }
 /** الباقي المستحق فوق ما حُسب أصلًا (0 = لا طلب تكميلي). */
+/** Money-adversarial 2026-12-21 — ONE refund-cap basis. The old
+ *  cap excluded partial-offer refunds while orderCollectedAmount
+ *  returned the ORIGINAL collected amount (amountDueNow snapshot),
+ *  so order 200 + partial 50 + direct 200 refunded 250 of 200
+ *  collected. The basis must match the rows subtracted from it:
+ *  - historical basis (snapshot amountDueNow = original collected):
+ *    subtract ALL approved refunds, partial included;
+ *  - legacy basis (collected derived from the already-reduced
+ *    total): basis = reduced total + partial approved, subtract
+ *    all — algebraically the old exclusion, so the original case
+ *    (100, partial 30, admin 10 -> remaining 60) is unchanged. */
+export const APPROVED_REFUND_STATUSES = [
+  'approved',
+  'cash_pending_admin',
+  'settled_cash',
+  'settled_wallet',
+  'settled_customer',
+  'disputed',
+];
+export function approvedRefundTotalAmount(
+  rows: Parameters<typeof approvedRefundCapAmount>[0],
+): number {
+  return round2(
+    rows
+      .filter((r) => APPROVED_REFUND_STATUSES.includes(r.status ?? ''))
+      .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
+  );
+}
+export function refundCapBasis(
+  collected: number,
+  rows: Parameters<typeof approvedRefundCapAmount>[0],
+  historicalBasis: boolean,
+): number {
+  if (historicalBasis) return round2(collected);
+  const partialApproved = round2(
+    rows
+      .filter(
+        (r) =>
+          r.partialOfferId && APPROVED_REFUND_STATUSES.includes(r.status ?? ''),
+      )
+      .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
+  );
+  return round2(collected + partialApproved);
+}
+export function refundCapRemaining(
+  collected: number,
+  rows: Parameters<typeof approvedRefundCapAmount>[0],
+  historicalBasis: boolean,
+): number {
+  return round2(
+    refundCapBasis(collected, rows, historicalBasis) -
+      approvedRefundTotalAmount(rows),
+  );
+}
+/** orderCollectedAmount is the ORIGINAL collected amount when a
+ *  payment-mode snapshot or amountDueNow survives partial-offer
+ *  total reduction; otherwise it is the reduced total itself. */
+export function orderCollectedBasisIsHistorical(o: {
+  paymentModeSnapshot?: string | null;
+  amountDueNow?: number | string | null;
+}): boolean {
+  return o.paymentModeSnapshot != null || Number(o.amountDueNow ?? 0) > 0;
+}
+/** Money-adversarial 2026-12-21 — re-pricing an Rx order AFTER the
+ *  customer chose a payment method must recompute the payment plan:
+ *  priceOrder used to update total only, so 100 -> 200 left
+ *  amountDueNow=100 and a 100 receipt settled a 200 order in full.
+ *  The snapshot mode (not the vendor's current mode) prices the new
+ *  total; a legacy/no-snapshot Rx order is prepaid in full. */
+export function repriceRxPaymentPlan(
+  o: {
+    paymentMethod?: string | null;
+    paymentModeSnapshot?: string | null;
+  },
+  vendor: { depositAmount?: number | string | null } | null | undefined,
+  price: number,
+): {
+  amountDueNow: number;
+  balanceDue: number;
+  balanceMethod: string | null;
+} | null {
+  if (!o.paymentMethod) return null;
+  const tot = round2(Math.max(0, price));
+  if (!o.paymentModeSnapshot) {
+    return { amountDueNow: tot, balanceDue: 0, balanceMethod: null };
+  }
+  const plan = resolveOrderPaymentPlan(
+    {
+      paymentMode: o.paymentModeSnapshot as never,
+      depositAmount: vendor?.depositAmount ?? 0,
+    },
+    o.paymentMethod as never,
+    tot,
+  );
+  return {
+    amountDueNow: plan.dueNow,
+    balanceDue: plan.balance,
+    balanceMethod: plan.balanceMethod,
+  };
+}
 export function supplementaryRefundAmount(
   entitlement: number,
   rows: Parameters<typeof refundAccountedAmount>[0],
@@ -6289,6 +6391,15 @@ export class CommerceService {
     // pays); the history row says so. Once paid/confirmed, the status
     // gate above already blocks any change.
     const wasPriced = Number(o.total) > 0;
+    // A submitted receipt evidences payment of the OLD price —
+    // re-pricing under it would settle a different total than the
+    // customer paid. Reject/confirm that receipt first.
+    if (o.receiptStatus === 'pending') {
+      throw new ConflictException(
+        'فيه إيصال دفع معلّق على الروشتة دي بالمبلغ القديم — راجع الإيصال الأول (تأكيد أو رفض) قبل ما تغيّر السعر',
+      );
+    }
+    const rxPlan = repriceRxPaymentPlan(o, v, price);
     const itemsText =
       typeof body?.itemsText === 'string'
         ? body.itemsText.trim().slice(0, 1000)
@@ -6309,7 +6420,18 @@ export class CommerceService {
         status: 'awaiting_payment_confirmation',
         paymentStatus: 'awaiting_payment_confirmation',
       },
-      { subtotal: price, total: price, ...(itemsText ? { notes } : {}) },
+      {
+        subtotal: price,
+        total: price,
+        ...(rxPlan
+          ? {
+              amountDueNow: rxPlan.amountDueNow,
+              balanceDue: rxPlan.balanceDue,
+              balanceMethod: rxPlan.balanceMethod as never,
+            }
+          : {}),
+        ...(itemsText ? { notes } : {}),
+      },
     );
     if (!claim.affected) {
       throw new ConflictException(
@@ -6318,6 +6440,11 @@ export class CommerceService {
     }
     o.subtotal = price;
     o.total = price;
+    if (rxPlan) {
+      o.amountDueNow = rxPlan.amountDueNow;
+      o.balanceDue = rxPlan.balanceDue;
+      o.balanceMethod = rxPlan.balanceMethod as never;
+    }
     o.notes = notes;
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id,
@@ -8477,15 +8604,17 @@ export class CommerceService {
     // محفظة مطبق على غير مدفوع يُعكس ذريًا قبل الحذف (idempotent
     // كالإلغاء) فلا يضيع.
     {
-      const collected = orderMoneyCollected(o)
-        ? orderCollectedAmount(o)
-        : 0;
+      const collected = orderMoneyCollected(o) ? orderCollectedAmount(o) : 0;
       if (collected > 0) {
         const refundRows = await this.refunds.find({
           where: { orderId: o.id },
         });
-        const refunded = approvedRefundCapAmount(refundRows);
-        if (round2(collected - refunded) > 0.005) {
+        const remainingCollected = refundCapRemaining(
+          collected,
+          refundRows,
+          orderCollectedBasisIsHistorical(o),
+        );
+        if (remainingCollected > 0.005) {
           throw new ConflictException(
             'ماينفعش تمسح الطلب ده: فيه مبلغ محصّل لسه ما اتستردش للعميل — اعمل الاسترداد أو سوِّيه الأول وبعدين امسح',
           );
@@ -8732,8 +8861,21 @@ export class CommerceService {
             .filter((r) => APPROVED.includes(r.status))
             .reduce((sum, r) => sum + Number(r.amount ?? 0), 0),
         );
-        const priorApproved = approvedRefundCapAmount(priorRows);
-        const remaining = round2(total - priorApproved);
+        const priorApproved = approvedRefundTotalAmount(priorRows);
+        const capBasis = refundCapBasis(
+          total,
+          priorRows,
+          orderCollectedBasisIsHistorical(o),
+        );
+        // Card refund requested/pending at the gateway is money
+        // already leaving — a wallet refund on top would double-pay
+        // (card OFF today; this is the activation guard).
+        const pendingCard = await this.pendingCardRefundAmount(
+          em,
+          'order',
+          o.id,
+        );
+        const remaining = round2(capBasis - priorApproved - pendingCard);
         // MoneyWF audit: explicit raw-body amount is piastre-exact
         // or rejected (same policy as commission cash-paid) —
         // 10.005 silently rounding to a 10.01 wallet credit pays
@@ -8755,7 +8897,7 @@ export class CommerceService {
           );
         }
         cumulative = round2(priorApprovedAll + refundAmount);
-        partial = round2(priorApproved + refundAmount) < total;
+        partial = round2(priorApproved + refundAmount) < capBasis;
         o.refundAmount = cumulative;
         o.refundReason = reason ?? o.refundReason ?? undefined;
         o.refundedAt = new Date();
@@ -12861,6 +13003,32 @@ export class CommerceService {
       : 0;
   }
 
+  /** Card-gateway refunds requested/pending for an order/booking
+   *  (EGP). Succeeded card refunds create a settled RefundRequest
+   *  row (card-gateway module) and are counted there; pending ones
+   *  must still reserve against the wallet-refund cap or the same
+   *  money leaves twice. Card is OFF today — activation guard. */
+  private async pendingCardRefundAmount(
+    em: EntityManager,
+    kind: 'order' | 'booking',
+    referenceId: string,
+  ): Promise<number> {
+    const sessions = await em.find(CardGatewayCheckoutSession, {
+      where: { purpose: kind, referenceId },
+    });
+    if (!sessions.length) return 0;
+    const ids = new Set(sessions.map((x) => x.id));
+    const refunds = await em.find(CardGatewayRefund, {});
+    const minor = refunds
+      .filter(
+        (r) =>
+          ids.has(r.checkoutSessionId) &&
+          ['requested', 'pending'].includes(r.status),
+      )
+      .reduce((sum, r) => sum + Number(r.amountMinor ?? 0), 0);
+    return round2(minor / 100);
+  }
+
   /** مستحق استرداد طلب من المحصّل فعلًا (تدقيق فلوس 2026-12-15):
    *  عربون الجزئي قبل التسليم لا الإجمالي، ناقص ما استُرد جزئيًا
    *  أصلًا (قبول جزئي قلّل الإجمالي ودفع/خصم جزءًا — الباقي فقط
@@ -14951,7 +15119,11 @@ export class CommerceService {
         // سقف صفر يُفرض (كان يُتخطى عند cap=0 فيمر أي مبلغ).
         const capKnown = !!(parentOrder || parentBooking);
         const cap = parentOrder
-          ? orderCollectedAmount(parentOrder)
+          ? refundCapBasis(
+              orderCollectedAmount(parentOrder),
+              siblings,
+              orderCollectedBasisIsHistorical(parentOrder),
+            )
           : parentBooking
             ? bookingConfirmedPaidAmount(parentBooking)
             : Math.max(
@@ -14959,10 +15131,17 @@ export class CommerceService {
                 ...siblings.map((x) => Number(x.originalTotal ?? 0)),
                 Number(r.originalTotal ?? 0),
               );
-        const approvedOthers = approvedRefundCapAmount(
-          siblings.filter((x) => x.id !== r.id),
+        const approvedOthers = round2(
+          approvedRefundTotalAmount(siblings.filter((x) => x.id !== r.id)) +
+            (parentId
+              ? await this.pendingCardRefundAmount(
+                  qr.manager,
+                  r.kind === 'order' ? 'order' : 'booking',
+                  parentId,
+                )
+              : 0),
         );
-        const capAmount = r.partialOfferId ? 0 : Number(r.amount);
+        const capAmount = Number(r.amount);
         if (
           (capKnown || cap > 0) &&
           round2(approvedOthers + capAmount) > round2(cap) + 0.005
@@ -25409,7 +25588,12 @@ export class CommerceService {
             .filter((r) => APPROVED.includes(r.status))
             .reduce((sum, r) => sum + Number(r.amount ?? 0), 0),
         );
-        const remaining = round2(collected - priorApproved);
+        const pendingCard = await this.pendingCardRefundAmount(
+          em,
+          'booking',
+          b.id,
+        );
+        const remaining = round2(collected - priorApproved - pendingCard);
         // MoneyWF audit: explicit raw-body amount is piastre-exact
         // or rejected (same policy as commission cash-paid) —
         // 10.005 silently rounding to a 10.01 wallet credit pays

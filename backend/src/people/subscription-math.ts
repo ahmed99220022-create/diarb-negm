@@ -431,3 +431,39 @@ export function commissionSettlementDuePeriod(
   if (lastSettledPeriod >= prev) return null;
   return prev;
 }
+
+/** Money-adversarial 2026-12-21 — a cancelled subscription stops
+ *  accruing. cancelVendorSubscription sets status='cancelled' and
+ *  endsAt=today, but the arrears math kept pricing every month up
+ *  to the current month forever (and paying a cancelled sub is
+ *  refused, so the debt could never be settled). Months after a
+ *  cancelled row's endsAt month owe 0 unless a later subscription
+ *  row starts on/before that month; historical months up to and
+ *  including the cancellation month keep their due. */
+export interface SubscriptionSpan {
+  startsAt?: string | Date | null;
+  endsAt?: string | Date | null;
+  status?: string | null;
+}
+const spanMonth = (v: string | Date | null | undefined): string | null => {
+  if (!v) return null;
+  const d = v instanceof Date ? dayKeyLocal(v) : String(v).slice(0, 10);
+  return /^\d{4}-\d{2}/.test(d) ? d.slice(0, 7) : null;
+};
+export function subscriptionMonthAccrues(
+  subs: SubscriptionSpan[],
+  month: string,
+): boolean {
+  for (const s of subs) {
+    if (s.status !== 'cancelled') continue;
+    const endMonth = spanMonth(s.endsAt);
+    if (!endMonth || month <= endMonth) continue;
+    const restarted = subs.some((x) => {
+      if (x === s) return false;
+      const startMonth = spanMonth(x.startsAt);
+      return !!startMonth && startMonth > endMonth && startMonth <= month;
+    });
+    if (!restarted) return false;
+  }
+  return true;
+}

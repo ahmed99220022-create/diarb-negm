@@ -108,7 +108,10 @@ import {
   teamRowGrantsWithToggles,
 } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
-import { computeCourierStatement } from '../people/courier-statement';
+import {
+  computeCourierStatement,
+  courierCashHeldForOrder,
+} from '../people/courier-statement';
 import {
   transactionCommissionTerms,
   type VendorTermsRow,
@@ -1385,9 +1388,8 @@ export class FinanceService {
     const orderById = new Map(orders.map((o) => [o.id, o]));
     const deliveriesFiltered = narrow
       ? deliveries.filter((d) => {
-          const group = (d.groupOrderIds?.length
-            ? d.groupOrderIds
-            : [d.orderId]
+          const group = (
+            d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]
           )
             .map((id) => orderById.get(id))
             .filter(Boolean) as Order[];
@@ -1417,8 +1419,9 @@ export class FinanceService {
           )
             .map((id) => orderById.get(id))
             .filter(Boolean) as Order[];
-          const cashOrders = group.filter(
-            (o) => o.paymentStatus === 'pending_cod',
+          const cashHeldTotal = group.reduce(
+            (sum, o) => sum + courierCashHeldForOrder(o),
+            0,
           );
           return {
             deliveryId: d.id,
@@ -1428,13 +1431,11 @@ export class FinanceService {
             vendorName: null,
             fee: Number(d.fee),
             deliveredAt: d.deliveredAt!,
-            orderPaymentStatus: cashOrders.length
-              ? 'pending_cod'
-              : (anchor?.paymentStatus ?? null),
-            orderTotal: cashOrders.reduce(
-              (s, o) => s + (Number(o.total) || 0),
-              0,
-            ),
+            orderPaymentStatus:
+              cashHeldTotal > 0
+                ? 'pending_cod'
+                : (anchor?.paymentStatus ?? null),
+            orderTotal: cashHeldTotal,
           };
         }),
         { from: range.from, to: range.to },
@@ -6174,7 +6175,11 @@ export class FinanceService {
             planName: plan?.nameAr ?? null,
             planPrice: plan ? Number(plan.priceMonthly) : null,
             priceHistory: histByPlan.get(latest.planId) ?? [],
-            subs: vSubs.map((s) => ({ startsAt: s.startsAt })),
+            subs: vSubs.map((s) => ({
+              startsAt: s.startsAt,
+              endsAt: s.endsAt ?? null,
+              status: s.status ?? null,
+            })),
             payments: (paysByVendor.get(v.id) ?? []).map((p) => ({
               periodStart: p.periodStart,
               paidAt: p.paidAt,
@@ -6253,7 +6258,17 @@ export class FinanceService {
 
     // ---- 3) نقدية COD بحوزة شركة توصيل (ليه) ----
     const codOrders = await this.orders.find({
-      where: { status: 'delivered', paymentStatus: 'pending_cod' },
+      where: [
+        { status: 'delivered', paymentStatus: 'pending_cod' },
+        // split_cash balance collected in cash at the door is
+        // courier-held vendor money too (paymentStatus stays
+        // partially_paid — see courierCashHeldForOrder).
+        {
+          status: 'delivered',
+          paymentStatus: 'partially_paid',
+          paymentModeSnapshot: 'split_cash',
+        },
+      ],
     });
     if (codOrders.length && scope.kind !== 'customer') {
       // طلبات المجموعة: التوصيلة الواحدة تحمل groupOrderIds وorderId
@@ -6332,6 +6347,9 @@ export class FinanceService {
           orderStatus: o.status,
           paymentStatus: o.paymentStatus,
           paymentMethod: o.paymentMethod ?? null,
+          paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+          balanceMethod: o.balanceMethod ?? null,
+          balanceDue: Number(o.balanceDue ?? 0),
           delivery: {
             courierId: d.courierId,
             deliveredAt: d.deliveredAt ?? null,

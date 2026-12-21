@@ -2,7 +2,11 @@
 // مستحقاته، ونقدية COD اللي لسه بحوزته ذمته للتاجر، والنطاق
 // بالتاريخ يضيّق الصفوف. الحساب نقي — الخدمة مسؤولة عن تغذّيه
 // بتوصيلات المندوب نفسه بس (لا شركة ولا تاجر ولا مندوب تاني).
-import { computeCourierStatement, courierCashHeld } from './courier-statement';
+import {
+  computeCourierStatement,
+  courierCashHeld,
+  courierCashHeldForOrder,
+} from './courier-statement';
 import type { CourierStatementDeliveryInput } from './courier-statement';
 
 const D = (
@@ -101,5 +105,41 @@ describe('computeCourierStatement — الكشف المنفصل', () => {
     ]);
     expect(s.rows.map((r) => r.deliveryId)).toEqual(['early', 'late']);
     expect(s.rows[1].fee).toBe(10.01);
+  });
+});
+
+describe('courierCashHeldForOrder — split_cash balance is courier debt', () => {
+  const split = {
+    status: 'delivered',
+    paymentStatus: 'partially_paid',
+    paymentModeSnapshot: 'split_cash',
+    balanceMethod: 'cash_on_delivery',
+    balanceDue: 150,
+    total: 200,
+    walletCreditApplied: 0,
+  };
+  it('split_cash delivered: balance 150 held (was zero)', () => {
+    expect(courierCashHeldForOrder(split)).toBe(150);
+  });
+  it('split_online / not delivered / no balance: zero', () => {
+    expect(
+      courierCashHeldForOrder({
+        ...split,
+        paymentModeSnapshot: 'split_online',
+        balanceMethod: 'online',
+      }),
+    ).toBe(0);
+    expect(courierCashHeldForOrder({ ...split, status: 'on_way' })).toBe(0);
+    expect(courierCashHeldForOrder({ ...split, balanceDue: 0 })).toBe(0);
+  });
+  it('pending_cod: whole total minus wallet credit', () => {
+    expect(
+      courierCashHeldForOrder({
+        status: 'delivered',
+        paymentStatus: 'pending_cod',
+        total: 250,
+        walletCreditApplied: 100,
+      }),
+    ).toBe(150);
   });
 });

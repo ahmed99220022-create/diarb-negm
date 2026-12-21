@@ -68,6 +68,40 @@ export function courierCashHeld(input: {
   return amount > 0 ? amount : 0;
 }
 
+/** Money-adversarial 2026-12-21 — cash a courier holds for ONE
+ *  delivered order. pending_cod (cash_full): the whole merchant
+ *  total minus wallet credit. split_cash: the deposit was paid
+ *  online and the balanceDue was collected in cash at the door —
+ *  that balance is the vendor's money in the courier's hand, but
+ *  paymentStatus stays partially_paid, so every pending_cod-only
+ *  surface showed it as zero debt. split_online/cash balance paid
+ *  online and pickup balances never touch a courier: 0. */
+export function courierCashHeldForOrder(o: {
+  status?: string | null;
+  paymentStatus?: string | null;
+  paymentModeSnapshot?: string | null;
+  balanceMethod?: string | null;
+  balanceDue?: number | string | null;
+  total?: number | string | null;
+  walletCreditApplied?: number | string | null;
+}): number {
+  if (o.status !== 'delivered') return 0;
+  if (o.paymentStatus === 'pending_cod') {
+    return Math.max(
+      0,
+      round2(Number(o.total ?? 0) - Number(o.walletCreditApplied ?? 0)),
+    );
+  }
+  if (
+    o.paymentModeSnapshot === 'split_cash' &&
+    o.balanceMethod === 'cash_on_delivery' &&
+    (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'paid')
+  ) {
+    return Math.max(0, round2(Number(o.balanceDue ?? 0)));
+  }
+  return 0;
+}
+
 export function computeCourierStatement(
   deliveries: CourierStatementDeliveryInput[],
   range: { from?: string | null; to?: string | null } = {},

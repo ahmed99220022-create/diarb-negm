@@ -17,6 +17,7 @@ import {
   SEED_ARREARS_RESET_STARTS_AT,
   subscriptionGraceDaysOf,
   DEFAULT_SUBSCRIPTION_GRACE_DAYS,
+  subscriptionMonthAccrues,
 } from './subscription-math';
 
 describe('unpaidMonths', () => {
@@ -637,5 +638,33 @@ describe('rolling model (Ahmed 2026-12-09: a month activates from the confirm cl
         false,
       );
     });
+  });
+});
+
+describe('subscriptionMonthAccrues (cancelled subscription stops accruing)', () => {
+  const cancelled = [
+    { startsAt: '2026-10-01', endsAt: '2026-11-15', status: 'cancelled' },
+  ];
+  it('historical months up to cancellation month accrue, later months do not', () => {
+    expect(subscriptionMonthAccrues(cancelled, '2026-10')).toBe(true);
+    expect(subscriptionMonthAccrues(cancelled, '2026-11')).toBe(true);
+    expect(subscriptionMonthAccrues(cancelled, '2026-12')).toBe(false);
+    expect(subscriptionMonthAccrues(cancelled, '2027-06')).toBe(false);
+  });
+  it('a later restart resumes accrual from its start month only', () => {
+    const subs = [
+      ...cancelled,
+      { startsAt: '2027-02-01', endsAt: null, status: 'active' },
+    ];
+    expect(subscriptionMonthAccrues(subs, '2027-01')).toBe(false);
+    expect(subscriptionMonthAccrues(subs, '2027-02')).toBe(true);
+  });
+  it('active subscription accrues normally', () => {
+    expect(
+      subscriptionMonthAccrues(
+        [{ startsAt: '2026-10-01', endsAt: null, status: 'active' }],
+        '2027-06',
+      ),
+    ).toBe(true);
   });
 });

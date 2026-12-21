@@ -46,7 +46,11 @@
 //   (إضافة موثقة: سجل قائم على main، والمنصة مدينة به للتاجر).
 import { round2, isSoldOrderStatus } from './finance-buckets';
 import { commissionOf } from '../money';
-import { unpaidMonths, priceAtMonth } from '../people/subscription-math';
+import {
+  unpaidMonths,
+  priceAtMonth,
+  subscriptionMonthAccrues,
+} from '../people/subscription-math';
 import {
   vendorSubscriptionDueForMonth,
   owedSubscriptionMonths,
@@ -132,7 +136,11 @@ export interface SubscriptionArrearsInput {
     validTo?: Date | string | null;
   }[];
   /** صفوف الاشتراك (الأقدم أولًا). */
-  subs: { startsAt: string | Date | null }[];
+  subs: {
+    startsAt: string | Date | null;
+    endsAt?: string | Date | null;
+    status?: string | null;
+  }[];
   /** مدفوعات الاشتراك (kind = 'subscription' فقط). */
   payments: {
     periodStart?: string | Date | null;
@@ -190,19 +198,23 @@ export function subscriptionArrears(
     firstMonth = paidMonths[0];
   if (!firstMonth) return [];
   const dueForMonth = (mm: string): number =>
-    vendorSubscriptionDueForMonth(
-      input.termsHistory ?? [],
-      {
-        revenueModel: input.revenueModel ?? 'subscription',
-        amountMonthly: priceAtMonth(
-          input.priceHistory,
-          Number(input.planPrice ?? 0),
+    // Cancelled subscription accrues nothing after its endsAt
+    // month (mirror buildSubscriptionSummary exactly).
+    !subscriptionMonthAccrues(input.subs, mm)
+      ? 0
+      : vendorSubscriptionDueForMonth(
+          input.termsHistory ?? [],
+          {
+            revenueModel: input.revenueModel ?? 'subscription',
+            amountMonthly: priceAtMonth(
+              input.priceHistory,
+              Number(input.planPrice ?? 0),
+              mm,
+            ),
+            commissionPercent: Number(input.commissionPercent ?? 0),
+          },
           mm,
-        ),
-        commissionPercent: Number(input.commissionPercent ?? 0),
-      },
-      mm,
-    );
+        );
   const dueMonthsAll = owedSubscriptionMonths(
     unpaidMonths(firstMonth, [], currentMonth),
     dueForMonth,
@@ -326,6 +338,9 @@ export interface CodCashHeldInput {
   orderStatus: string;
   paymentStatus: string;
   paymentMethod: string | null;
+  paymentModeSnapshot?: string | null;
+  balanceMethod?: string | null;
+  balanceDue?: number | null;
   /** مهمة التوصيل المعيّنة (null = بلا مندوب معيّن — لا شركة مدينة). */
   delivery: {
     courierId: string | null;
@@ -340,12 +355,24 @@ export interface CodCashHeldInput {
  *  بحوزة المندوب/شركته. بلا مهمة توصيل لا يوجد حائز للنقدية فلا بند. */
 export function codCashHeld(input: CodCashHeldInput): ReceivableItem | null {
   if (input.orderStatus !== 'delivered') return null;
-  if (input.paymentStatus !== 'pending_cod') return null;
   if (!input.delivery || !input.delivery.courierId) return null;
-  const amount = Math.max(
-    0,
-    round2((Number(input.total) || 0) - Number(input.walletCreditApplied ?? 0)),
-  );
+  // pending_cod: whole merchant total. split_cash: only the cash
+  // balance collected at the door (deposit was online) — same
+  // definition as courierCashHeldForOrder.
+  const amount =
+    input.paymentStatus === 'pending_cod'
+      ? Math.max(
+          0,
+          round2(
+            (Number(input.total) || 0) - Number(input.walletCreditApplied ?? 0),
+          ),
+        )
+      : input.paymentModeSnapshot === 'split_cash' &&
+          input.balanceMethod === 'cash_on_delivery' &&
+          (input.paymentStatus === 'partially_paid' ||
+            input.paymentStatus === 'paid')
+        ? Math.max(0, round2(Number(input.balanceDue ?? 0)))
+        : 0;
   if (!(amount > 0)) return null;
   const dueDate = dayKey(input.delivery.deliveredAt) ?? input.today;
   return {
@@ -784,13 +811,9 @@ export function filterReceivableItems(
   const vendorRestriction =
     narrow?.vendorNameIds || allowedVendorIds
       ? new Set(
-          [...(narrow?.vendorNameIds ?? [])].filter(
-            (id) => !allowedVendorIds || allowedVendorIds.has(id),
-          ).concat(
-            narrow?.vendorNameIds
-              ? []
-              : [...(allowedVendorIds ?? [])],
-          ),
+          [...(narrow?.vendorNameIds ?? [])]
+            .filter((id) => !allowedVendorIds || allowedVendorIds.has(id))
+            .concat(narrow?.vendorNameIds ? [] : [...(allowedVendorIds ?? [])]),
         )
       : null;
   if (!vendorRestriction) return kept;

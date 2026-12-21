@@ -16,6 +16,9 @@ const OID = '11111111-1111-4111-8111-111111111111';
 const BID = '44444444-4444-4444-8444-444444444444';
 const RID = '55555555-5555-4555-8555-555555555555';
 const admin = { id: UID, role: 'admin' } as never;
+// Platform-owner identity is email-bound; the fake owner row
+// carries this address (four-eyes exemption is owner-only).
+process.env.PLATFORM_OWNER_EMAIL = 'owner@example.test';
 
 type Row = Record<string, unknown>;
 
@@ -42,6 +45,7 @@ function build(
           status: 'active',
           accountStatus: 'active',
           fullName: 'مالك',
+          email: 'owner@example.test',
           customRoleId: null,
           scopeVendorId: null,
         });
@@ -137,7 +141,7 @@ const orderRow = (): Row => ({
   id: OID,
   vendorId: VID,
   status: 'delivered',
-  paymentMethod: 'instapay',
+  paymentMethod: 'card_gateway',
   paymentStatus: 'paid',
   total: 1000,
   subtotal: 1000,
@@ -149,7 +153,7 @@ const bookingRow = (): Row => ({
   id: BID,
   vendorId: VID,
   status: 'completed',
-  paymentMethod: 'instapay',
+  paymentMethod: 'card_gateway',
   paymentStatus: 'paid',
   totalPrice: 500,
   paidAmount: 500,
@@ -204,17 +208,20 @@ describe('RC-F1 settlement server recalculation', () => {
       refundsAmt: 0,
       net: 99999,
     });
-    // 1500 paid − 200 refund − 100 commission owed − 300 prior paid
-    // − 100 review reserved = 800. Client 99999 must not survive.
+    // Calc v2 (money-adversarial 2026-12-21): 1500 platform-held
+    // (card) − 200 platform-held refund − 300 prior paid − 100
+    // review reserved = 900. Commission owed 100 is informational
+    // only (still payable via dues, never netted). Client 99999
+    // must not survive.
     expect(created).toMatchObject({
       sales: 1500,
       refundsAmt: 200,
       commissionAmt: 100,
-      net: 800,
+      net: 900,
       period: '2026-12',
       periodStart: '2026-12-01',
       periodEnd: '2026-12-31',
-      calcVersion: 1,
+      calcVersion: 2,
     });
     expect(String(created.fingerprint)).toMatch(/^[0-9a-f]{64}$/);
     const lines = rowsOf('SettlementLine').filter(
@@ -223,7 +230,7 @@ describe('RC-F1 settlement server recalculation', () => {
     expect(lines.length).toBeGreaterThanOrEqual(5);
     expect(
       Math.round(lines.reduce((a, l) => a + Number(l.amount), 0) * 100) / 100,
-    ).toBe(800);
+    ).toBe(900);
     expect(
       rowsOf('AuditLog').some((a) => a.action === 'settlement.created'),
     ).toBe(true);
@@ -243,7 +250,7 @@ describe('RC-F1 settlement server recalculation', () => {
         sales: 5000,
         net: 5000,
       }),
-    ).rejects.toThrow(/صافي التسوية/);
+    ).rejects.toThrow(/محصّل لدى المنصة/);
   });
 
   it('blocks overlapping paid/review periods and legacy undated review with 409', async () => {
@@ -316,6 +323,26 @@ describe('RC-F1 settlement server recalculation', () => {
     expect(
       rowsOf('AuditLog').some((a) => a.action === 'settlement.marked_paid'),
     ).toBe(true);
+  });
+
+  it('P0: vendor-collected sales are never paid out again (1000 sales, 100 commission owed)', async () => {
+    const order = { ...orderRow(), paymentMethod: 'instapay' };
+    const { svc, rowsOf } = build(
+      { Order: [order], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 100, paid: 0 },
+    );
+    // The vendor already collected the 1000 from the customer and
+    // owes 100 commission via dues — a 900 payout would pay his
+    // sales twice. No platform-held money = no settlement at all.
+    await expect(
+      svc.create(admin, {
+        vendorId: VID,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+      }),
+    ).rejects.toThrow(/محصّل لدى المنصة/);
+    expect(rowsOf('Settlement')).toHaveLength(0);
+    expect(rowsOf('SettlementLine')).toHaveLength(0);
   });
 
   it('delete of a review settlement removes its lines and audits atomically', async () => {

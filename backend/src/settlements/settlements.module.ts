@@ -1,37 +1,33 @@
-// Financial settlements (R35 F-LocalOnly, D-71; RC-F1 2026-12-18).
+// Financial settlements (R35 F-LocalOnly, D-71; RC-F1 2026-12-18;
+// money-adversarial fix 2026-12-21, calc v2).
 //
-// A settlement is the owner's record that a vendor's net dues for a
-// period were paid out: one open-or-paid row per vendor + period.
-// RC-F1: the amounts are RECOMPUTED BY THE SERVER — client-sent
-// sales/refundsAmt/net are ignored (they were stored verbatim before,
-// so a fake net was accepted as money owed). Canonical balance:
-//   net = Σpaid (orderMoney/bookingMoney, finance-buckets)
-//       − Σapproved refunds
-//       − max(0, commissionAccrued − commissionPaid)
-//           (PeopleService.subscriptionSummary — the ONE commission
-//            truth; no second formula is copied here)
-//       − Σprior paid settlements − Σreview-reserved settlements.
-// Source rows are cumulative up to periodEnd (Cairo day) when dates
-// are given; prior/reserved deductions are what make each new
-// settlement the incremental balance, so no pound is settled twice.
-// Money-medium 2026-12-21 (item 6): EVERY component is bounded by
-// periodEnd — commission accrued/paid through periodEnd only (was:
-// lifetime, so a December settlement created in January deducted
-// January commission), and only prior settlements whose own period
-// ends on/before this periodEnd deduct (a future-period settlement
-// never reduces an earlier period created later). Create/mark-paid/
-// delete also take the commission-pay advisory lock, so a commission
-// payment can never interleave with the fingerprint recompute.
-// DECISION (documented): subscription dues owed are NOT deducted —
-// the subscription is a separate ledger the vendor pays on its own
-// schedule (statements/reminders/suspension); netting it into a
-// payout would silently forgive arrears. Only commission owed is
-// netted, per the approved RC-F1 formula.
-// Every component is a signed settlement_lines row; their canonical
-// SHA-256 fingerprint is re-verified at mark-paid (source changed →
-// Arabic 409, delete + recreate). Audit rows are written inside the
-// same transaction as create/mark-paid/delete; the vendor
-// notification fires only after commit.
+// DIRECTION (the P0 fix): customer money for every live payment
+// method goes DIRECTLY to the vendor (entities.ts: "the platform
+// never holds customer money") — the vendor already has his sales
+// and owes the platform commission through the dues ledger. A
+// settlement payout of (sales - refunds - commission) therefore
+// paid the vendor his sales a SECOND time while the commission
+// stayed owed. Calc v2 settles ONLY money the platform actually
+// holds: card_gateway collections (gateway settles to the platform
+// merchant account; card is OFF today, so normally there is nothing
+// to pay out and create() refuses with that explanation).
+//   net = platform-held collected (card orders/bookings)
+//       - approved refunds of that platform-held money (capped per
+//         source at what the platform held for it)
+//       - prior paid settlements - review-reserved settlements.
+// Vendor-collected sales/refunds and commission owed are reported
+// on the row (sales/refundsAmt/commissionAmt) as information only:
+// commission is NOT netted here (it stays payable through the dues
+// ledger — netting it without crediting that ledger charged it
+// twice), and subscription dues likewise stay a separate ledger.
+// Amounts are recomputed by the server; client sales/refundsAmt/net
+// are ignored. Source rows are cumulative up to periodEnd (Cairo
+// day); prior/reserved deductions make each settlement incremental.
+// Every money-moving component is a signed settlement_lines row
+// (sum = net); their SHA-256 fingerprint is re-verified at
+// mark-paid. Audit rows are inside the same transaction; the vendor
+// notification fires only after commit. Create/mark-paid/delete
+// take the commission-pay advisory lock as before.
 import {
   Module,
   Injectable,
@@ -142,7 +138,7 @@ export class CreateSettlementDto {
   net?: number;
 }
 
-const CALC_VERSION = 1;
+const CALC_VERSION = 2;
 /** Approved-refund statuses — same set PeopleService/finance use. */
 const APPROVED_REFUND_STATUSES = [
   'approved',
@@ -274,6 +270,11 @@ function presentSettlement(s: Settlement, lines?: CalcLine[]) {
     calcVersion: s.calcVersion ?? null,
     ...(lines ? { lines } : {}),
     status: s.status,
+    // Calc v2 direction is explicit: the platform pays the vendor
+    // ONLY platform-held (card) money; vendor-collected sales and
+    // commission owed are informational, never netted into net.
+    direction: 'platform_to_vendor',
+    commissionDeducted: false,
     createdBy: s.createdBy ?? null,
     paidDate: s.paidDate ?? null,
     paidBy: s.paidBy ?? null,
@@ -343,6 +344,10 @@ export class SettlementsService {
     }
     const lines: CalcLine[] = [];
     let sales = 0;
+    // Calc v2: only card_gateway money is platform-held. Everything
+    // else was collected by the vendor himself and must never be
+    // paid out again here.
+    const heldByKey = new Map<string, number>();
     const orders = await tx
       .getRepository(Order)
       .find({ where: { vendorId: vendor.id } });
@@ -369,12 +374,15 @@ export class SettlementsService {
       });
       if (m.paid > 0) {
         sales = round2(sales + m.paid);
-        lines.push({
-          kind: 'order_paid',
-          sourceType: 'order',
-          sourceId: o.id,
-          amount: m.paid,
-        });
+        if (o.paymentMethod === 'card_gateway') {
+          heldByKey.set(`o:${o.id}`, m.paid);
+          lines.push({
+            kind: 'platform_held_order',
+            sourceType: 'order',
+            sourceId: o.id,
+            amount: m.paid,
+          });
+        }
       }
     }
     const bookings = await tx
@@ -397,26 +405,48 @@ export class SettlementsService {
       });
       if (m.paid > 0) {
         sales = round2(sales + m.paid);
-        lines.push({
-          kind: 'booking_paid',
-          sourceType: 'booking',
-          sourceId: b.id,
-          amount: m.paid,
-        });
+        // Card booking: the tracked online portion is what the
+        // gateway settled to the platform; cash balance is the
+        // vendor's own collection.
+        const held =
+          b.paymentMethod === 'card_gateway'
+            ? Math.min(m.paid, round2(m.paidOnline ?? m.paid))
+            : 0;
+        if (held > 0) {
+          heldByKey.set(`b:${b.id}`, held);
+          lines.push({
+            kind: 'platform_held_booking',
+            sourceType: 'booking',
+            sourceId: b.id,
+            amount: held,
+          });
+        }
       }
     }
     let refundsAmt = 0;
+    const refundDeductedByKey = new Map<string, number>();
     for (const r of approved) {
       if (!within(r.createdAt)) continue;
       const amount = Math.max(0, round2(Number(r.amount ?? 0)));
       if (amount <= 0) continue;
       refundsAmt = round2(refundsAmt + amount);
-      lines.push({
-        kind: 'refund_approved',
-        sourceType: 'refund',
-        sourceId: r.id,
-        amount: -amount,
-      });
+      // Only the platform-held slice of a refund reduces a payout,
+      // capped at what the platform held for that order/booking —
+      // a wallet refund of vendor-collected money is the vendor's
+      // own ledger, never a platform deduction.
+      const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
+      const held = heldByKey.get(key) ?? 0;
+      const already = refundDeductedByKey.get(key) ?? 0;
+      const deduct = Math.max(0, Math.min(amount, round2(held - already)));
+      if (deduct > 0) {
+        refundDeductedByKey.set(key, round2(already + deduct));
+        lines.push({
+          kind: 'refund_platform_held',
+          sourceType: 'refund',
+          sourceId: r.id,
+          amount: -deduct,
+        });
+      }
     }
     let commissionAmt = 0;
     if (this.people) {
@@ -430,13 +460,10 @@ export class SettlementsService {
       );
       commissionAmt = settlementCommissionOwed(summary, periodEnd);
     }
-    if (commissionAmt > 0)
-      lines.push({
-        kind: 'commission_owed',
-        sourceType: 'commission',
-        sourceId: vendor.id,
-        amount: -commissionAmt,
-      });
+    // commissionAmt is informational only in calc v2: it remains
+    // payable through the dues ledger and is never netted into the
+    // payout (netting without crediting that ledger charged the
+    // vendor twice). No settlement line is emitted for it.
     const prior = await tx
       .getRepository(Settlement)
       .find({ where: { vendorId: vendor.id } });
@@ -698,7 +725,7 @@ export class SettlementsService {
         );
         if (!(calc.net > 0))
           throw new BadRequestException(
-            `صافي التسوية لازم يكون أكبر من صفر — الصافي المحسوب من السجل دلوقتي ${calc.net} جنيه، مفيش مستحق يتصرف`,
+            `مفيش مبلغ محصّل لدى المنصة يتصرف للنشاط ده — الصافي المحسوب ${calc.net} جنيه. مبيعات النشاط بيحصّلها التاجر بنفسه من العميل، والتسوية بتصرف بس اللي المنصة حصّلته فعلًا (بطاقة)، والعمولة المستحقة بتتدفع من مستحقات العمولة لوحدها`,
           );
         const repo = tx.getRepository(Settlement);
         const saved = await repo.save(
