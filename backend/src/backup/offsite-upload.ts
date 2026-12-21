@@ -18,7 +18,13 @@ import { createHash, createHmac } from 'crypto';
 import type { OffsiteExportPlan } from './backup-automation';
 import { parseEnvBool } from '../env-bool';
 import { isLocalDevEnv, isProductionLike } from '../prod-env';
-import { isPublicHostLiteral, resolvePublicHost } from '../ssrf-guard';
+import {
+  fetchPinnedPublicUrl,
+  isLoopbackHostLiteral,
+  isPublicHostLiteral,
+  SsrfBlockedError,
+  type DnsLookupFn,
+} from '../ssrf-guard';
 
 export interface OffsiteDestination {
   endpoint: string;
@@ -195,6 +201,9 @@ export class OffsiteUploader {
     private readonly dest: OffsiteDestination,
     private readonly fetchFn: FetchFn = fetch,
     private readonly now: () => Date = () => new Date(),
+    /** Test seam for the pinned path's DNS (rebinding negatives);
+     *  production construction passes none. */
+    private readonly pinnedOpts: { lookupFn?: DnsLookupFn } = {},
   ) {}
 
   private urlFor(key: string): URL {
@@ -210,18 +219,75 @@ export class OffsiteUploader {
     );
   }
 
-  private dnsChecked = false;
-  private async assertPublicDestination(): Promise<void> {
-    // Real network + production: the endpoint hostname must also
-    // RESOLVE public (DNS-rebinding/internal answer refused).
-    // Injected fetch (tests) skips DNS.
-    if (this.dnsChecked || this.fetchFn !== fetch) return;
-    this.dnsChecked = true;
-    if (!isProductionLike()) return;
-    const host = new URL(this.dest.endpoint).hostname;
-    await resolvePublicHost(host).catch(() => {
-      throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
-    });
+  /** Sec-adv4 P2-2: EVERY real request goes through
+   *  fetchPinnedPublicUrl on the ACTUAL request URL — resolve
+   *  once, every answer public, connect to that pinned IP,
+   *  redirects never followed, default port only. The old shape
+   *  resolved the endpoint host once per instance (dnsChecked)
+   *  then let fetch re-resolve (TOCTOU rebinding window), and
+   *  with virtual-host style the real host (bucket.endpoint) was
+   *  never DNS-checked at all — signed PUT/DELETE requests could
+   *  land on an internal address. Loopback stays reachable only
+   *  for an explicitly local target in a local-dev env (the
+   *  loopback test double parseOffsiteDestination allows).
+   *  Injected fetch (tests) keeps the old seam untouched. */
+  private async transport(
+    method: string,
+    url: URL,
+    signedHeaders: Record<string, string>,
+    body: Buffer | null,
+    errLabel: string,
+    maxBytes: number,
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    header: (name: string) => string | null;
+    text: () => Promise<string>;
+  }> {
+    if (this.fetchFn !== fetch) {
+      let res: Response;
+      try {
+        res = await this.fetchFn(url.toString(), {
+          method,
+          headers: signedHeaders,
+          body: body ? new Uint8Array(body) : undefined,
+          signal: AbortSignal.timeout(120_000),
+          redirect: 'error',
+        });
+      } catch {
+        throw new Error(`offsite-upload-failed:${errLabel}-network`);
+      }
+      return {
+        ok: res.ok,
+        status: res.status,
+        header: (name) => res.headers.get(name),
+        text: () => res.text(),
+      };
+    }
+    try {
+      const res = await fetchPinnedPublicUrl(url.toString(), {
+        method,
+        headers: signedHeaders,
+        body: body ?? undefined,
+        timeoutMs: 120_000,
+        maxBytes,
+        allowLoopback: isLocalDevEnv() && isLoopbackHostLiteral(url.hostname),
+        lookupFn: this.pinnedOpts.lookupFn,
+      });
+      return {
+        ok: res.ok,
+        status: res.status,
+        header: (name) => {
+          const v = res.headers[name.toLowerCase()];
+          return Array.isArray(v) ? v.join(', ') : (v ?? null);
+        },
+        text: () => Promise.resolve(res.body.toString('utf8')),
+      };
+    } catch (e) {
+      if (e instanceof SsrfBlockedError)
+        throw new Error('offsite-destination-invalid:BACKUP_OFFSITE_ENDPOINT');
+      throw new Error(`offsite-upload-failed:${errLabel}-network`);
+    }
   }
 
   private async request(
@@ -229,8 +295,12 @@ export class OffsiteUploader {
     key: string,
     body: Buffer | null,
     headers: Record<string, string> = {},
-  ): Promise<Response> {
-    await this.assertPublicDestination();
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    header: (name: string) => string | null;
+    text: () => Promise<string>;
+  }> {
     const url = this.urlFor(key);
     const signed = signS3Request({
       method,
@@ -242,22 +312,17 @@ export class OffsiteUploader {
       secretAccessKey: this.dest.secretAccessKey,
       date: this.now(),
     });
-    delete signed.host; // fetch sets Host itself
-    let res: Response;
-    try {
-      res = await this.fetchFn(url.toString(), {
-        method,
-        headers: signed,
-        body: body ? new Uint8Array(body) : undefined,
-        signal: AbortSignal.timeout(120_000),
-        redirect: 'error',
-      });
-    } catch {
-      throw new Error(`offsite-upload-failed:${method.toLowerCase()}-network`);
-    }
+    delete signed.host; // transport sets Host itself
+    const res = await this.transport(
+      method,
+      url,
+      signed,
+      body,
+      method.toLowerCase(),
+      1024 * 1024,
+    );
     if (!res.ok) {
-      // Drain best-effort; status only, never the body (may echo keys).
-      await res.text().catch(() => undefined);
+      // Status only, never the body (may echo keys).
       throw new Error(
         `offsite-upload-failed:${method.toLowerCase()}-http-${res.status}`,
       );
@@ -272,7 +337,6 @@ export class OffsiteUploader {
 
   /** List keys under a prefix (S3 ListObjectsV2, paginated). */
   async listKeys(prefix: string, maxPages = 100): Promise<string[]> {
-    await this.assertPublicDestination();
     const keys: string[] = [];
     let token: string | null = null;
     for (let page = 0; page < maxPages; page++) {
@@ -294,19 +358,15 @@ export class OffsiteUploader {
         date: this.now(),
       });
       delete signed.host;
-      let res: Response;
-      try {
-        res = await this.fetchFn(url.toString(), {
-          method: 'GET',
-          headers: signed,
-          signal: AbortSignal.timeout(120_000),
-          redirect: 'error',
-        });
-      } catch {
-        throw new Error('offsite-upload-failed:list-network');
-      }
+      const res = await this.transport(
+        'GET',
+        url,
+        signed,
+        null,
+        'list',
+        16 * 1024 * 1024,
+      );
       if (!res.ok) {
-        await res.text().catch(() => undefined);
         throw new Error(`offsite-upload-failed:list-http-${res.status}`);
       }
       const xml = await res.text();
@@ -366,8 +426,8 @@ export class OffsiteUploader {
       });
       putKeys.push(plan.manifestKey);
       const head = await this.request('HEAD', plan.objectKey, null);
-      const headSize = Number(head.headers.get('content-length') ?? NaN);
-      const headSha = head.headers.get('x-amz-meta-sha256');
+      const headSize = Number(head.header('content-length') ?? NaN);
+      const headSha = head.header('x-amz-meta-sha256');
       if (headSize !== body.length || headSha !== sha256) {
         throw new Error('offsite-upload-failed:verify-mismatch');
       }

@@ -22,6 +22,7 @@
 // offsite export is deferred until after the restore, so B2 is
 // outside the gate window entirely.
 import { parseRestoreGateMaxMinutes } from './backup-math';
+import { normalizePathForRateLimit } from '../rate-limit-window';
 
 let activeSince: number | null = null;
 let deadlineMs: number | null = null;
@@ -92,9 +93,15 @@ export function restoreWriteGateMiddleware() {
   ): void => {
     if (activeSince === null) return next();
     if (READ_METHODS.has((req.method ?? 'GET').toUpperCase())) return next();
-    const path = (req.path ?? req.url ?? '').toLowerCase();
+    // Sec-adv4 P2-3: same normalization as the auth allowlist
+    // (case/encoded/dot/;param/backslash/duplicate + trailing
+    // slash) with EQUALITY, never endsWith — the owner's
+    // restore-cancel emergency button must stay reachable in every
+    // spelling Express routes to it, and no other path may ride
+    // the exemption by suffix.
+    const path = normalizePathForRateLimit(String(req.path ?? req.url ?? ''));
     if (path === '/health' || path.startsWith('/health/')) return next();
-    if (path.endsWith('/admin/backups/restore-cancel')) return next();
+    if (path === '/admin/backups/restore-cancel') return next();
     res.set('Retry-After', '60');
     res.status(503).json({
       statusCode: 503,

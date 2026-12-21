@@ -31,10 +31,32 @@ import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
 import { requestRestoreCancel } from './restore-write-gate';
+import { normalizePathForRateLimit } from '../rate-limit-window';
 import { UploadsModule } from '../uploads/uploads.module';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Sec-adv4 P2-3: metadata-read classification for BackupGuard.
+ *  Normalize first (case/encoded/dot/;param/backslash/duplicate +
+ *  trailing slash — every spelling Express routes here), then
+ *  EQUALITY against the three metadata reads. The old
+ *  case-sensitive regex classified GET /ADMIN/BACKUPS/STATUS as
+ *  'full' for a granted delegate (fail-closed, but the same root
+ *  as adv3 P1). Download and every other route classify 'full'
+ *  in all spellings. */
+export function isBackupMetadataRead(
+  method: string | undefined,
+  rawPath: string | undefined,
+): boolean {
+  const path = normalizePathForRateLimit(String(rawPath ?? ''));
+  return (
+    String(method ?? '').toUpperCase() === 'GET' &&
+    (path === '/admin/backups' ||
+      path === '/admin/backups/status' ||
+      path === '/admin/backups/restore-history')
+  );
+}
 
 @Injectable()
 export class BackupGuard implements CanActivate {
@@ -79,9 +101,10 @@ export class BackupGuard implements CanActivate {
     // only the metadata reads (status/list/restore-history) may
     // pass on an explicit grant. Anything unrecognised under this
     // controller is treated as 'full' (fail closed).
-    const isMetadataRead =
-      req.method === 'GET' &&
-      /\/admin\/backups(\/(status|restore-history))?\/?$/.test(req.path);
+    const isMetadataRead = isBackupMetadataRead(
+      req.method,
+      req.path ?? req.url,
+    );
     const verdict = backupAccessAllowed({
       userRole: dbUser?.role ?? null,
       userStatus: dbUser?.status ?? null,

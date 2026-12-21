@@ -2207,6 +2207,21 @@ export class CardGatewayService {
         currency: textValue(rawData.currency),
         status,
         transactionId,
+        // Sec-adv4 P2-4: dispute identity must be STABLE across
+        // statuses. It used to fall back to providerEventId
+        // (transactionId:status:amount), so CHARGEBACK and
+        // CHARGEBACK_LOST/WON created two dispute rows: the open
+        // row never closed, disputedMinor stayed reserved and the
+        // settlement reserve deducted twice for one dispute.
+        // Derived from the SIGNED transactionId only (no unsigned
+        // dispute field is trusted); event dedupe above still
+        // includes status+amount, so open and resolution are
+        // distinct events acting on ONE dispute row. A genuinely
+        // new dispute on the same transaction after a terminal
+        // state is ignored+logged by the state machine until a
+        // signed dispute id is verified at activation (card OFF,
+        // real Kashier payload NOT RUN).
+        providerDisputeId: `kashier:${transactionId}`,
       };
       providerSessionId = merchantOrderId;
       providerEventId = `${transactionId}:${status.toUpperCase()}:${amountMinor}`;
@@ -2495,6 +2510,23 @@ export class CardGatewayService {
           let d = await disputes.findOne({
             where: { provider, providerDisputeId },
           });
+          if (!d && data.transactionId) {
+            // Sec-adv4 P2-4 legacy heal: a dispute opened before
+            // this fix carries the old per-status id
+            // (transactionId:STATUS:amount). Adopt that OPEN row
+            // for this session instead of creating a second one
+            // that leaves the first open (and reserved) forever.
+            const txPrefix = `${textValue(data.transactionId).trim()}:`;
+            const siblings = await disputes.find({
+              where: { checkoutSessionId: session.id, provider },
+            });
+            d =
+              siblings.find(
+                (x) =>
+                  x.status === 'open' &&
+                  String(x.providerDisputeId ?? '').startsWith(txPrefix),
+              ) ?? null;
+          }
           const wanted = /won/.test(normalized)
             ? 'won'
             : /lost/.test(normalized)
