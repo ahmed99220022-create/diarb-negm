@@ -1,8 +1,8 @@
 -- validation/orphan-scan.sql — READ-ONLY. Counts, per classified
 -- relationship column that has a single parent table
--- (fk-classification.json: all A/B/C/E rows = 181 columns;
+-- (fk-classification.json: all A/B/C/E rows = 189 columns;
 -- users.customRoleId is included deliberately so legacy role-NAME
--- values show up, 182 scanned in all. The 21 D-non-fk columns with no parent table
+-- values show up, 190 scanned in all. The 23 D-non-fk columns with no parent table
 -- (polymorphic/grouping/zone-enum) cannot be orphan-scanned and
 -- stay app-enforced):
 --   orphans     = non-null values with no parent row

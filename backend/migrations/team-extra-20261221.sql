@@ -43,7 +43,12 @@ BEGIN
        WHERE t.scope = 'employee'
          AND NOT EXISTS (
            SELECT 1 FROM public.vendor_team_members m
-            WHERE m."vendorId" = t."vendorId" AND m."userId" = t."userId");
+            -- vendor_team_members ids are varchar, option_toggles
+            -- ids are uuid: compare as text (coverage-DB chain
+            -- verification 2026-12-21: bare = raised 42883 and
+            -- stopped run-all at this file).
+            WHERE m."vendorId" = t."vendorId"::text
+              AND m."userId" = t."userId"::text);
     END IF;
     DELETE FROM public.option_toggles
      WHERE scope = 'vendor' AND enabled = true
@@ -67,7 +72,10 @@ BEGIN
     ALTER TABLE public.vendor_team_invitations ENABLE ROW LEVEL SECURITY;
   END IF;
 
-  IF to_regclass('public.users') IS NOT NULL THEN
+  IF to_regclass('public.users') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'users'
+                    AND column_name = 'email') THEN
     IF EXISTS (
       SELECT 1 FROM public.users
        WHERE email IS NOT NULL AND btrim(email) <> ''

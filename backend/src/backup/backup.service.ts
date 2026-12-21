@@ -241,6 +241,18 @@ export const EXCLUDED_TABLES = [
   // claim whose objection window expired during downtime, and
   // the sweep then moved the number with no objection window.
   'phone_claims',
+  // Coverage P1-9 (2026-12-21): session/OTP/lockout hashes are
+  // auth runtime state, preserved+cleared by in-app restore
+  // (RESTORE_CLEAR_TABLES) — carrying them in every backup file
+  // only put live session/refresh/OTP hashes at rest in B2 and
+  // let an isolated restore resurrect them. Excluded now; the
+  // restore tool recreates them empty and never inserts rows
+  // from a pre-exclusion backup (RUNTIME_CLEAR_TABLES there).
+  'auth_sessions',
+  'auth_refresh_tokens',
+  'otp_codes',
+  'logout_nonces',
+  'auth_lockout_counters',
 ];
 /** Adv5-backup P2-4: the manifest must state the REAL reason per
  *  excluded table (was 'backup storage itself' for all). */
@@ -253,6 +265,16 @@ export const EXCLUDED_TABLE_REASONS: Record<string, string> = {
     'runtime idempotency claims (restoring them would resurrect stale replays)',
   phone_claims:
     'auth runtime state (a restored pending claim would move a phone number with no objection window)',
+  auth_sessions:
+    'auth runtime state (session hashes must not sit in backup files or be resurrected by a restore; recreated empty, everyone signs in again)',
+  auth_refresh_tokens:
+    'auth runtime state (refresh-token hashes must not sit in backup files or be resurrected by a restore; recreated empty)',
+  otp_codes:
+    'auth runtime state (OTP code hashes and pending-credential hashes must not sit in backup files; recreated empty)',
+  logout_nonces:
+    'auth runtime state (logout-nonce hashes; recreated empty, tokenVersion remains the kill switch)',
+  auth_lockout_counters:
+    'auth runtime state (login lockout counters; recreated empty)',
 };
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];

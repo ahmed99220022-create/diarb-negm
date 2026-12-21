@@ -2,9 +2,9 @@
  "_about": "FK classification for every relationship column (*Id + *By actor columns) in src/entities.ts. Generated 2026-12-12 (ultimate-db-hardening) and guarded by src/fk-classification.spec.ts: a new relationship column must be classified here before it ships.",
  "_classes": {
   "A-existing-fk": "FK already created by TypeORM relation metadata (5).",
-  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (31).",
-  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (103).",
-  "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app (21 have no parent table to orphan-scan; users.customRoleId is scanned) (22).",
+  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (34).",
+  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (108).",
+  "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app (23 have no parent table to orphan-scan; users.customRoleId is scanned) (24).",
   "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (42)."
  },
  "_counts": {

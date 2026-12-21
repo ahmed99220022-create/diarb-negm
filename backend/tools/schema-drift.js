@@ -16,7 +16,7 @@
  *  This is the pre-deploy gate for the synchronize-off workflow:
  *  run migrations, run this, deploy only on exit 0. It never writes.
  *  Statements that merely DROP hardening/SQL-only objects synchronize
- *  does not know about (FK_dbh_/CK_dbh_ constraints, quantity-type
+ *  does not know about (FK_dbh_/CK_dbh_/CK_cov_ constraints, quantity-type
  *  checks, the platform-backup chunk FK from platform-backup.sql /
  *  BackupService.ensureSchema, named SQL-only indexes) are reported
  *  as EXPECTED, not drift — they are the proof hardening is present.
@@ -86,7 +86,7 @@ async function main() {
     // IDX_recurring_*, IDX_platform_backups_*) are declared in
     // entities.ts since blocker-drift, so dropping them IS drift.
     const EXPECTED_DROP =
-      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(UQ_settlements_vendor_period|UQ_couriers_user_id|UQ_platform_backups_)/;
+      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_|CK_cov_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(UQ_settlements_vendor_period|UQ_couriers_user_id|UQ_users_email_lower|UQ_team_invitations_pending|UQ_platform_backups_)/;
     // Gated estate-fee deprecation: exactly these 6 kept columns on
     // ad_campaigns, one DROP COLUMN statement each, nothing else.
     const EXPECTED_ESTATE_DROP =

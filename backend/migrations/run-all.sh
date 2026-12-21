@@ -210,6 +210,18 @@ CONVERGENT=(
   # above would leave production unable to boot (RLS gate: missing).
   # Also stays in FILES for chain order + checksum immutability.
   platform-backup.sql
+  # Coverage-DB (2026-12-21): status/date CHECKs + conditional
+  # unique guards re-checked every run (a skipped guard warns
+  # every run instead of being recorded applied once) + VALIDATE
+  # attempts for every NOT VALID constraint + legacy RLS window.
+  coverage-db-convergent.sql
+  # Deny-all RLS sweep dual-listed convergent (coverage P2-1):
+  # an interrupted chain or a table created after the chain-end
+  # sweep must not wait for the next boot to lose PUBLIC/anon/
+  # authenticated grants. Also stays in FILES (penultimate) for
+  # chain order + checksum immutability; content unchanged, so
+  # no convergent-checksum token is needed for this listing.
+  rls-deny-all-tables.sql
 )
 
 # Adv4 P2-9: refuse a transaction-mode pooler URL — the session
@@ -290,7 +302,7 @@ q "DO \$\$ BEGIN IF to_regprocedure('uuid_generate_v4()') IS NULL THEN CREATE FU
 # RLS in the same breath as creation (AGENTS.md rule: every new
 # table enables RLS in its own migration) — schema_migrations is
 # not an entity table, so rls.ts at boot never covers it.
-q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text; ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;" || exit 1
+q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text; ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY; REVOKE ALL ON TABLE schema_migrations FROM PUBLIC; DO \$\$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY['anon','authenticated'] LOOP IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('REVOKE ALL ON TABLE public.schema_migrations FROM %I', r); END IF; END LOOP; END \$\$;" || exit 1
 
 # INVALID-index repair (R4 partial-failure, 2026-12-17): a failed
 # CREATE INDEX CONCURRENTLY (8 chain files use it) leaves an INVALID

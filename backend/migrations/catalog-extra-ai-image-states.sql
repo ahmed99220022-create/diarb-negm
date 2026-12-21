@@ -8,7 +8,7 @@
 -- decision (no forever base64 beside publishedUrl / after rejection);
 -- this file also clears already-decided rows once. Indexes on
 -- (vendorId, state) and (vendorId, dayKey) already exist from
--- ai-product-image-variants.sql — re-asserted idempotently here.
+-- ai-product-image-variants.sql.
 -- No new table (RLS already enabled on ai_product_image_variants in
 -- its own migration; re-asserted below). Additive, idempotent,
 -- empty-DB safe.
@@ -21,11 +21,12 @@ CREATE TABLE IF NOT EXISTS public.ai_product_image_variants (
   state varchar(16) NOT NULL DEFAULT 'preview',
   provider varchar(32) NOT NULL,
   prompt text NOT NULL,
-  "imageData" text NOT NULL,
+  "imageData" text,
   "publishedUrl" varchar,
   "dayKey" varchar(10) NOT NULL,
   "decidedBy" uuid,
   "decidedAt" timestamptz,
+  "expiresAt" timestamptz,
   "createdAt" timestamptz NOT NULL DEFAULT now(),
   "updatedAt" timestamptz NOT NULL DEFAULT now()
 );
@@ -34,13 +35,24 @@ ALTER TABLE public.ai_product_image_variants
   DROP CONSTRAINT IF EXISTS "CHK_ai_image_variant_state";
 ALTER TABLE public.ai_product_image_variants
   ADD CONSTRAINT "CHK_ai_image_variant_state"
-  CHECK (state IN ('generating', 'preview', 'approved', 'rejected', 'failed'));
-CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_vendor_state"
-  ON public.ai_product_image_variants ("vendorId", state);
-CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_vendor_day"
-  ON public.ai_product_image_variants ("vendorId", "dayKey");
+  CHECK (state IN ('generating', 'preview', 'approved', 'rejected', 'failed', 'expired'));
+-- Indexes IDX_ai_image_variants_vendor_state/_vendor_day are
+-- owned by ai-product-image-variants.sql (earlier in the chain);
+-- not re-created here: verify-chain forbids duplicate index
+-- names across chain files (coverage-DB verification).
+-- Final-state parity (coverage P2-7): this file's CREATE/CHECK
+-- match the state assistant-extra-20261221.sql (later in the
+-- chain) converges to — 'expired' allowed, imageData nullable,
+-- expiresAt present — so re-running THIS file alone after
+-- assistant-extra cannot regress the constraint and break
+-- 'expired' rows. ADD COLUMN covers a table created by the
+-- older ai-product-image-variants.sql shape.
+ALTER TABLE public.ai_product_image_variants
+  ADD COLUMN IF NOT EXISTS "expiresAt" timestamptz;
+ALTER TABLE public.ai_product_image_variants
+  ALTER COLUMN "imageData" DROP NOT NULL;
 -- Retention: decided rows keep no base64 preview.
 UPDATE public.ai_product_image_variants
    SET "imageData" = ''
  WHERE state IN ('approved', 'rejected', 'failed')
-   AND "imageData" <> '';
+   AND "imageData" IS NOT NULL AND "imageData" <> '';

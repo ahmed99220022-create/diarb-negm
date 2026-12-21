@@ -55,6 +55,19 @@ describe('db constraints coverage', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
     expect(classB.length).toBe(34); // +card gateway (4) +RC-F1 settlement_lines.settlementId +auth-extra phone_claims (2)
     for (const c of classB) {
+      // Coverage P2-9: platform_backup_chunks.backupId is the one
+      // class-B column whose FK is NOT FK_dbh_-owned —
+      // FK_platform_backup_chunks_backup (platform-backup.sql,
+      // recreated convergently in ultimate-db-hardening.sql) is
+      // the single owner; a second FK_dbh_ twin only had to be
+      // kept in sync by hand.
+      if (c.table === 'platform_backup_chunks' && c.column === 'backupId') {
+        expect(hardening).toContain('FK_platform_backup_chunks_backup');
+        expect(
+          fkRows.find((f) => f.table === c.table && f.column === c.column),
+        ).toBeUndefined();
+        continue;
+      }
       const fk = fkRows.find(
         (f) => f.table === c.table && f.column === c.column,
       );
@@ -62,8 +75,9 @@ describe('db constraints coverage', () => {
       expect(fk!.target).toBe(c.target);
       expect(fk!.onDelete).toBe(c.deletePolicy);
     }
-    // No unclassified hardening FK either.
-    expect(fkRows.length).toBe(classB.length);
+    // No unclassified hardening FK either (34 class-B minus the
+    // platform_backup_chunks exception above).
+    expect(fkRows.length).toBe(classB.length - 1);
   });
 
   it('orphan-scan covers every column with a single parent table', () => {
@@ -144,7 +158,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(34); // +card gateway (4) +RC-F1 settlement_lines +auth-extra phone_claims (2)
+    expect(fkRows.length).toBe(33); // 34 class-B minus platform_backup_chunks (FK_platform_backup_chunks_backup-owned, coverage P2-9)
     expect(ckRows.length).toBe(146); // +card gateway (5) +RC-F1 (2) +audit_log.seq +adv6 stage2/pre-stage numeric CHECKs (14)
   });
 });

@@ -80,3 +80,29 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_audit_actor_trgm
   ON audit_log USING gin ((translate("actorName", 'أإآةى', 'ااهي')) gin_trgm_ops);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_audit_resource_trgm
   ON audit_log USING gin ((translate("resourceName", 'أإآةى', 'ااهي')) gin_trgm_ops);
+
+-- Coverage P2-5 (2026-12-21): relationship columns on hot paths
+-- with no index starting on them (orphan cleanup, category tree,
+-- zone/address lookups, doctor assignment, fee-matrix reverse
+-- lookup, favorite target). favorites.targetId gets its own
+-- leading-column index: the existing (targetType, targetId) and
+-- (userId, targetType, targetId) indexes cannot serve a
+-- targetId-only lookup. CONCURRENTLY + IF NOT EXISTS like the
+-- rest of this file; tables/columns all exist by this chain
+-- position (fresh-schema baseline + clinic-emergency).
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_categories_parent
+  ON categories ("parentId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_addresses_zone
+  ON addresses ("zoneId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_orders_address
+  ON orders ("addressId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_orders_delivery_group
+  ON orders ("deliveryGroupId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_resources_category
+  ON bookable_resources ("categoryId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_resources_assigned
+  ON bookable_resources ("assignedUserId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_fee_matrix_destination
+  ON delivery_fee_matrix ("destinationZoneId");
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cap_favorites_target
+  ON favorites ("targetId");

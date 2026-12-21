@@ -20,7 +20,11 @@ ALTER TABLE IF EXISTS support_tickets
 DO $$
 BEGIN
   IF to_regclass('public.support_tickets') IS NOT NULL
-     AND to_regclass('public.refund_requests') IS NOT NULL THEN
+     AND to_regclass('public.refund_requests') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public'
+                    AND table_name = 'refund_requests'
+                    AND column_name = 'disputeTicketId') THEN
     UPDATE support_tickets t
        SET "disputeKind" = 'refund',
            "disputeRefId" = r.id::text
@@ -48,8 +52,12 @@ BEGIN
   END IF;
 END $$;
 
-CREATE INDEX IF NOT EXISTS "IDX_tickets_dispute_kind_ref"
-  ON support_tickets ("disputeKind", "disputeRefId");
+DO $$ BEGIN
+  IF to_regclass('public.support_tickets') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS "IDX_tickets_dispute_kind_ref"
+      ON support_tickets ("disputeKind", "disputeRefId");
+  END IF;
+END $$;
 
 DO $$
 BEGIN
@@ -67,9 +75,13 @@ BEGIN
   END IF;
 END $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS "IDX_reviews_user_order_unique"
-  ON reviews ("userId", "orderId")
-  WHERE "orderId" IS NOT NULL;
+DO $$ BEGIN
+  IF to_regclass('public.reviews') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS "IDX_reviews_user_order_unique"
+      ON reviews ("userId", "orderId")
+      WHERE "orderId" IS NOT NULL;
+  END IF;
+END $$;
 
 ALTER TABLE IF EXISTS support_tickets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS reviews ENABLE ROW LEVEL SECURITY;

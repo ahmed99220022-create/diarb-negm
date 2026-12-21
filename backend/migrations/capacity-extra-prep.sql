@@ -21,6 +21,10 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 -- Audit search columns (also added by audit-hash-chain.sql, which
 -- runs convergent AFTER this file; add-if-missing so the indexes
 -- in capacity-extra-indexes.sql never fail on a fresh chain).
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar(255);
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar(255);
+-- Unbounded varchar on purpose (coverage P1-6): the entity and
+-- the fresh-schema baseline are unbounded, so a varchar(255)
+-- here would make the column type depend on which path created
+-- it first and drift forever.
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar;
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar;
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;

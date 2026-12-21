@@ -46,7 +46,11 @@ BEGIN
       ('recurring_reminder_alerts', 'categoryId', 'expense_categories', 'SET NULL', 'FK_dbh_recurring_reminder_alerts_categoryId'),
       ('budgets', 'categoryId', 'expense_categories', 'RESTRICT', 'FK_dbh_budgets_categoryId'),
       ('budget_alerts', 'categoryId', 'expense_categories', 'CASCADE', 'FK_dbh_budget_alerts_categoryId'),
-      ('platform_backup_chunks', 'backupId', 'platform_backups', 'CASCADE', 'FK_dbh_platform_backup_chunks_backupId'),
+      -- platform_backup_chunks.backupId deliberately NOT here
+      -- (coverage P2-9): FK_platform_backup_chunks_backup
+      -- (platform-backup.sql, recreated convergently below) is
+      -- the single owner; the former FK_dbh_ twin is dropped by
+      -- coverage-db-convergent.sql when the owner FK exists.
       -- Auth/session registries (class B in fk-classification.json;
       -- classified CASCADE/SET NULL there but no migration ever
       -- created these FKs, so deleting a user/session left live
@@ -311,9 +315,10 @@ END $$;
 -- ON DELETE CASCADE, validated when no orphan chunks exist,
 -- NOT VALID (still enforcing new writes; validation/
 -- validate-constraints.sql picks it up) when orphans would
--- otherwise block the whole migration run. The FK_dbh_ twin above
--- stays: it is the hardening-owned copy, this is the named
--- backup-owned one ensureSchema looks for. Rollback file does not
+-- otherwise block the whole migration run. This is the ONLY FK
+-- on the column (coverage P2-9 removed the FK_dbh_ twin from
+-- the list above; coverage-db-convergent.sql drops it where it
+-- already exists). Rollback file does not
 -- drop this constraint (it predates hardening).
 DO $$
 BEGIN

@@ -249,7 +249,17 @@ describe('backup P1-3/P2-4 phone_claims + manifest honesty', () => {
       PHONE_CLAIMS_DDL: string;
       phoneClaimsTableToCreate: (names: string[]) => string[];
     };
-    expect(tool.RUNTIME_CLEAR_TABLES).toEqual(['phone_claims']);
+    // Coverage P1-9 (2026-12-21) extended the runtime-clear set
+    // to the session/OTP/lockout tables (hashes excluded from
+    // backups, never resurrected by a restore).
+    expect(tool.RUNTIME_CLEAR_TABLES).toEqual([
+      'phone_claims',
+      'auth_sessions',
+      'auth_refresh_tokens',
+      'otp_codes',
+      'logout_nonces',
+      'auth_lockout_counters',
+    ]);
     expect(tool.phoneClaimsTableToCreate([])).toEqual(['phone_claims']);
     expect(tool.phoneClaimsTableToCreate(['phone_claims'])).toEqual([]);
     expect(tool.PHONE_CLAIMS_DDL).toContain('ENABLE ROW LEVEL SECURITY');

@@ -157,13 +157,15 @@ FILES=(
   ultimate-db-hardening.sql
   audit-append-only.sql
   audit-hash-chain.sql
+  coverage-db-convergent.sql
 )
 
 # FILES above mirrors run-all.sh exactly: its chain FILES followed by
-# its convergent-only files (ultimate-db-hardening.sql and
-# audit-append-only.sql and audit-hash-chain.sql, the last three
-# entries). platform-backup.sql
-# is dual-listed in run-all.sh (chain position for order/checksum
+# its convergent-only files (ultimate-db-hardening.sql,
+# audit-append-only.sql, audit-hash-chain.sql and
+# coverage-db-convergent.sql, the last four entries).
+# platform-backup.sql and rls-deny-all-tables.sql
+# are dual-listed in run-all.sh (chain position for order/checksum
 # immutability + CONVERGENT re-assertion, because its tables are
 # excluded from backups and a restored registry row is not proof
 # they exist), so it already appears in its chain position above.
@@ -172,11 +174,12 @@ FILES=(
 # re-run by design. Derive the expected counts from the list itself
 # so adding a migration cannot leave stale hardcoded numbers behind
 # (the old 67 rows / 65 skips assertions did exactly that).
-CONVERGENT_COUNT=4
+CONVERGENT_COUNT=6
 # Convergent files NOT also in the chain: only these reduce the
 # second-run SKIP count below the registry row count (the
-# dual-listed platform-backup.sql still SKIPs in the chain loop).
-CONVERGENT_ONLY_COUNT=3
+# dual-listed platform-backup.sql and rls-deny-all-tables.sql
+# still SKIP in the chain loop).
+CONVERGENT_ONLY_COUNT=4
 EXPECTED_ROWS=${#FILES[@]}
 EXPECTED_SKIPS=$((EXPECTED_ROWS - CONVERGENT_ONLY_COUNT))
 

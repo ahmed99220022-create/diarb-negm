@@ -41,9 +41,9 @@ ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "prevHash" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "entryHash" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "environment" varchar(64);
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "buildSha" varchar(64);
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar(255);
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorRole" varchar(255);
-ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar(255);
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorName" varchar;
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "actorRole" varchar;
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS "resourceName" varchar;
 CREATE SEQUENCE IF NOT EXISTS public.audit_log_seq;
 DO $$
 BEGIN

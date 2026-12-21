@@ -90,6 +90,18 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'phone_claims',
 ];
 /** من المحفوظة: جداول جلسات تُمسح بعد الاستعادة (تسجيل دخول جديد للكل). */
+/** Coverage P1-9 (2026-12-21): tables that postdate older
+ *  backups and hold only transient queue state. A backup taken
+ *  before the table existed must stay restorable: the table is
+ *  absent from the backup, so compatibility does not reject it
+ *  and the execute path leaves the CURRENT rows untouched
+ *  (preserved). A backup that DOES carry the table replaces it
+ *  like normal app data — booking_waitlist is deliberately not
+ *  in RESTORE_PRESERVE_TABLES/EXCLUDED_TABLES (sec-backup adv6:
+ *  normal app data in backups). */
+export const RESTORE_OPTIONAL_TABLES: readonly string[] = [
+  'booking_waitlist',
+];
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'auth_sessions',
   'auth_refresh_tokens',
@@ -646,7 +658,11 @@ export function restoreCompatibilityProblems(
       problems.push(`table ${t.name} columns differ from current schema`);
   }
   for (const name of current.keys()) {
-    if (!replaceNames.has(name) && !RESTORE_PRESERVE_TABLES.includes(name))
+    if (
+      !replaceNames.has(name) &&
+      !RESTORE_PRESERVE_TABLES.includes(name) &&
+      !RESTORE_OPTIONAL_TABLES.includes(name)
+    )
       problems.push(`table ${name} in current schema but not in backup`);
   }
   return problems;
@@ -1508,6 +1524,12 @@ export class OwnerRestoreService {
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'أثناء الاستعادة الكتابة من التطبيق هتقف مؤقتًا برسالة واضحة (503) والقراءة شغالة، عشان الاستعادة تكمل من غير فقد. أي كتابة داخلية تتسلل هتوقف الاستعادة قبل أي مسح وتتعاد مرة تلقائيًا. إشعارات النظام في الفترة دي ممكن تتمسح.',
         'المعاينة دي لمرة واحدة وصالحة 10 دقائق ليك انت بس — لو الرد ضاع عاين من جديد، نفس المعاينة مش هتتنفذ مرتين.',
+        ...(!replace.some((t) => t.name === 'booking_waitlist') &&
+        current.has('booking_waitlist')
+          ? [
+              'النسخة دي أقدم من جدول قائمة الانتظار (booking_waitlist) فمش موجود فيها — صفوف قائمة الانتظار الحالية هتفضل زي ما هي ومش هتتمسح بالاستعادة دي.',
+            ]
+          : []),
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
       ],
@@ -1541,6 +1563,12 @@ export class OwnerRestoreService {
         'A safety backup of the current state is taken first, so you can go back.',
         'During the restore, app writes pause with a clear retryable 503 (reads keep working) so it can complete without loss. A write that bypasses the gate aborts before any wipe and retries once automatically. System notifications in that window may be wiped.',
         'This preview is single-use, valid 10 minutes, for you only — if the response is lost, preview again; the same preview never executes twice.',
+        ...(!replace.some((t) => t.name === 'booking_waitlist') &&
+        current.has('booking_waitlist')
+          ? [
+              'This backup predates the booking waitlist table, so it does not carry it — current booking_waitlist rows are preserved untouched by this restore.',
+            ]
+          : []),
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
       ],
