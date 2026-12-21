@@ -230,8 +230,29 @@ function svc<T>(
   Object.assign(s, fields);
   // Tier-1 step-up (auth/stepup-coverage): fee/plan setters require
   // a fresh proof — default the harness session to stepped-up.
+  if (!s.audit) {
+    s.audit = {
+      create: (x: unknown) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    };
+  }
   if (!s.ds) {
     s.ds = {
+      // Food-extra F-09 locked-row tx: findOne delegates to the
+      // resources repo fake, save is identity.
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          query: () => Promise.resolve([]),
+          findOne: () =>
+            (
+              s.resources as { findOne?: () => Promise<unknown> } | undefined
+            )?.findOne?.() ?? Promise.resolve(null),
+          save: (x: unknown) => Promise.resolve(x),
+          create: (_e: unknown, x: unknown) => x,
+          getRepository: () => ({
+            findOne: () => Promise.resolve(null),
+          }),
+        }),
       query: (sql: string) =>
         Promise.resolve(
           sql.includes('FROM auth_sessions')

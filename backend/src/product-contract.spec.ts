@@ -192,6 +192,12 @@ function makeService(
     ) =>
       Promise.resolve(
         cb({
+          // Food-extra F-09: locked-row update via tx.findOne/tx.save.
+          findOne: () => Promise.resolve(product),
+          save: (x: Record<string, unknown>) => {
+            saved.push(x);
+            return Promise.resolve(x);
+          },
           getRepository: () => ({
             create: (x: Record<string, unknown>) => x,
             save: (rows: Array<Record<string, unknown>>) => {
@@ -655,7 +661,7 @@ describe('R1 team7 — حدود المقاسات/الوحدة يدويًا زي 
         ...GOOD,
         sizes: hugeSizes,
       }),
-    ).rejects.toThrow(/المقاسات طويلة أوي/);
+    ).rejects.toThrow(/المقاسات (طويلة|كتيرة) أوي/);
     await expect(
       a.svc.createProduct(VENDOR_ID, 'owner-1', {
         ...GOOD,
@@ -666,7 +672,7 @@ describe('R1 team7 — حدود المقاسات/الوحدة يدويًا زي 
     const b = makeService();
     await expect(
       b.svc.updateProduct(PRODUCT_ID, 'owner-1', { sizes: hugeSizes }),
-    ).rejects.toThrow(/المقاسات طويلة أوي/);
+    ).rejects.toThrow(/المقاسات (طويلة|كتيرة) أوي/);
     await expect(
       b.svc.updateProduct(PRODUCT_ID, 'owner-1', { unit: 'parsec' }),
     ).rejects.toThrow(/وحدة البيع مش معروفة/);

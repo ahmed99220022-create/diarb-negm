@@ -162,11 +162,13 @@ describe('حساب التاجر — الاسترداد الجزئي مرة وا�
           type Qb = {
             where: () => Qb;
             andWhere: () => Qb;
+            orderBy: () => Qb;
             getMany: () => Promise<Array<Record<string, unknown>>>;
           };
           const qb: Qb = {
             where: () => qb,
             andWhere: () => qb,
+            orderBy: () => qb,
             getMany: () =>
               Promise.resolve([
                 {
