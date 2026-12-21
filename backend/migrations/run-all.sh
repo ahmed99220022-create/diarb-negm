@@ -136,6 +136,7 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  assistant-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

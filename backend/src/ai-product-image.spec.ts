@@ -34,6 +34,8 @@ describe('ai-product-image foundation (OFF by default)', () => {
       enabled: true,
       provider: 'cloudflare',
       dailyLimitPerActivity: 3,
+      dailyLimitGlobal: 50,
+      dailyLimitPerOwner: 10,
     });
   });
 

@@ -1915,6 +1915,9 @@ function dnClearLocalSessionDrafts(){
   try{ sessionStorage.removeItem('dnScreen_v1'); }catch(e){}
   try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
   try{ ASST = []; HELPCHAT = []; }catch(e){} /* محادثة المساعد ما تتورّثش لحساب تاني على نفس الجهاز */
+  try{ ORDER_CHAT = {}; }catch(e){ void e; } /* كاش شات الطلب ما يتورّثش على جهاز مشترك */
+  try{ AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0}; }catch(e){ void e; }
+  try{ if(typeof ASST_VOICE !== 'undefined' && ASST_VOICE){ ASST_VOICE.speak = false; ASST_VOICE.note = ''; if(typeof asstStopVoice === 'function') asstStopVoice(); } }catch(e){ void e; }
   try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
 }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
@@ -3116,7 +3119,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       name: p.nameAr || '', nameAr: p.nameAr || '', nameEn: p.nameEn || '', kind: p.kind || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
       desc: p.description || '', descAr: p.descriptionAr || p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#4b3ca3', icon: seedCat.icon || 'box', orders: 0,
-      img: p.imageUrl || '', cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
+      img: p.imageUrl || '', imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
       sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : [])
     };
   });
@@ -10760,7 +10763,7 @@ function sellRouteHTML(){
    الافتراضية الداخلية. عند التفعيل: توليد = معاينة معلّقة موسومة،
    ولا نشر إلا بزر موافقة صريح (الخادم يرفعها وينشرها على المنتج
    عند التعديل، أو ترجع رابطًا يُحفظ مع المنتج عند الإضافة). */
-var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null};
+var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0};
 function aiImgPanelHTML(){
   return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
     + '<label>صورة بالذكاء الاصطناعي (اختياري)</label>'
@@ -10772,10 +10775,10 @@ function aiImgRender(){
   var msg = {
     loading:'بنراجع حالة توليد الصور…',
     disabled:'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
-    idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.',
+    idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر. اسم المنتج ووصفه هيتبعتوا لمزوّد توليد الصور الخارجي عشان يعمل الصورة.',
     generating:'بنولّد الصورة… استنى شوية.',
     preview:'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.',
-    approved:'تم اعتماد الصورة، وهتظهر مع المنتج.',
+    approved:'تم اعتماد الصورة بوسم «صورة مولّدة بالذكاء الاصطناعي». لو المنتج لسه جديد، هتظهر بعد ما تحفظه.',
     rejected:'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
     failed:'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
     quota_exhausted:'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.'
@@ -10803,25 +10806,43 @@ function aiImgRender(){
   h += '</div>';
   el.innerHTML = h;
 }
+function aiImgCtxOk(biz, prod, ctx){
+  var curBiz = (typeof VENDOR_BIZ !== 'undefined') ? VENDOR_BIZ : null;
+  var curProd = (typeof editingProd !== 'undefined' && editingProd) ? editingProd : null;
+  return AI_IMG.biz === biz && AI_IMG.prod === prod && AI_IMG.ctx === ctx && curBiz === biz && curProd === prod;
+}
 function aiImgInit(){
   var biz = (typeof VENDOR_BIZ !== 'undefined') ? VENDOR_BIZ : null;
   var prod = (typeof editingProd !== 'undefined' && editingProd) ? editingProd : null;
   if(!biz || !document.getElementById('pf-ai-body')) return;
   if(AI_IMG.biz === biz && AI_IMG.prod === prod && AI_IMG.state !== 'loading'){ aiImgRender(); return; }
-  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod};
+  var ctx = (AI_IMG.ctx || 0) + 1;
+  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod, ctx:ctx};
   aiImgRender();
   apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
-    if(AI_IMG.biz !== biz) return;
+    if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.quotaRemaining = (r && r.quotaRemaining != null) ? r.quotaRemaining : null;
-    var pend = (r && r.pending && r.pending[0]) || null;
-    if(pend && (!prod || pend.productId === prod)){
-      AI_IMG.state = 'preview'; AI_IMG.variantId = pend.variantId; AI_IMG.imageUrl = pend.imageUrl;
+    /* المعلّقة المطابقة لهذا النموذج بس: منتج موجود يطابق productId،
+       ومنتج جديد يطابق معلّقة بلا منتج — لا أول معلّقة وخلاص. */
+    var pend = null;
+    ((r && r.pending) || []).forEach(function(x){
+      if(pend) return;
+      if(prod ? x.productId === prod : !x.productId) pend = x;
+    });
+    if(pend){
+      AI_IMG.state = 'preview'; AI_IMG.variantId = pend.variantId; AI_IMG.imageUrl = null;
+      aiImgRender();
+      apiGet('/vendors/' + biz + '/products/ai-image/' + pend.variantId + '/preview').then(function(pr){
+        if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== pend.variantId) return;
+        AI_IMG.imageUrl = (pr && pr.imageUrl) || null;
+        aiImgRender();
+      }).catch(function(){});
     } else {
       AI_IMG.state = (r && r.enabled) ? 'idle' : 'disabled';
+      aiImgRender();
     }
-    aiImgRender();
   }).catch(function(){
-    if(AI_IMG.biz !== biz) return;
+    if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.state = 'disabled'; aiImgRender();
   });
 }
@@ -10830,37 +10851,47 @@ function aiImgGenerate(){
   var descEl = document.getElementById('pf-desc');
   var name = nameEl ? nameEl.value.trim() : '';
   if(!name){ toast('اكتب اسم المنتج الأول عشان نولّد له صورة.', true); return; }
+  var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx;
   AI_IMG.state = 'generating'; aiImgRender();
-  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/generate', {
+  dnCreatePost('/vendors/' + biz + '/products/ai-image/generate', {
     nameAr: name, description: descEl ? descEl.value.trim() : '',
-    productId: AI_IMG.prod || undefined
+    productId: prod || undefined
   }).then(function(r){
+    if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.state = (r && r.state) || 'failed';
     AI_IMG.variantId = (r && r.variantId) || null;
     AI_IMG.imageUrl = (r && r.imageUrl) || null;
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
   }).catch(function(err){
+    if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.state = 'failed'; aiImgRender();
     toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
   });
 }
 function aiImgApprove(){
   if(!AI_IMG.variantId) return;
-  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/approve', {})
+  var nameEl = document.getElementById('pf-name');
+  var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : 'المنتج ده';
+  if(!window.confirm('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟')) return;
+  var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
+  dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {})
   .then(function(r){
+    if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== vid) return;
     AI_IMG.state = 'approved';
     AI_IMG.imageUrl = (r && r.imageUrl) || AI_IMG.imageUrl;
     if(AI_IMG.imageUrl && typeof IMG_TMP !== 'undefined') IMG_TMP.pf = AI_IMG.imageUrl;
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
-    toast('تم اعتماد الصورة المولّدة — هتظهر مع المنتج.');
+    toast(prod ? 'تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.' : 'تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.');
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نعتمد الصورة — حاول مرة أخرى.'), true); });
 }
 function aiImgReject(){
   if(!AI_IMG.variantId) return;
-  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/reject', {})
+  var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
+  dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/reject', {})
   .then(function(){
+    if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== vid) return;
     AI_IMG.state = 'rejected'; AI_IMG.variantId = null; AI_IMG.imageUrl = null;
     aiImgRender();
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نرفض الصورة — حاول مرة أخرى.'), true); });
@@ -15238,11 +15269,17 @@ function orderChatRenderBox(orderId){
   }
   /* حقل الكتابة يُعاد بناؤه بس إن تغيّرت حالته (نشط/منتهي/بلا
      مندوب) — حتى لا يفقد المستخدم ما يكتبه عند كل تحديث رسائل. */
-  var footKey = (d.readOnly?'ro':(d.hasCourier?(d.canSend?'send':'ro'):'nocourier'));
+  var footKey = (d.readOnly?'ro':(d.hasCourier?(d.canSend?'send':'ro'):'nocourier')) + (d.hasMore?'|more':'') + '|' + (d.hiddenBeforeAssignment||0);
   if(footEl && st.footKey !== footKey){
     st.footKey = footKey;
-    footEl.innerHTML = orderChatFootHTML(orderId, d)
-      + '<div class="form-actions" style="margin-top:6px"><button class="btn btn-ghost btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">تحديث المحادثة</button></div>';
+    footEl.innerHTML =
+      (d.hiddenBeforeAssignment ? '<p class="small muted" style="margin:6px 0 0">رسائل قبل إسنادك للمهمة مش ظاهرة لك حفاظًا على خصوصية العميل.</p>' : '')
+      + '<p class="small muted" style="margin:6px 0 0">' + esc(d.reviewNoticeAr || 'إدارة المنصة ممكن تراجع المحادثة للدعم وحل النزاعات — متكتبش بيانات حساسة أو أرقام تليفونات.') + '</p>'
+      + orderChatFootHTML(orderId, d)
+      + '<div class="form-actions" style="margin-top:6px;gap:6px;flex-wrap:wrap">'
+      + (d.hasMore ? '<button class="btn btn-ghost btn-sm" onclick="orderChatLoadOlder(\''+escJs(orderId)+'\')">رسائل أقدم</button>' : '')
+      + '<button class="btn btn-ghost btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">تحديث المحادثة</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="orderChatReport(\''+escJs(orderId)+'\')">إبلاغ الإدارة عن المحادثة</button></div>';
   }
 }
 function orderChatLoad(orderId, force){
@@ -15258,6 +15295,27 @@ function orderChatLoad(orderId, force){
     orderChatRenderBox(orderId);
   });
 }
+function orderChatLoadOlder(orderId){
+  var st = ORDER_CHAT[orderId] || {};
+  if(!st.data || !st.data.nextBefore || st.loading) return;
+  st.loading = true;
+  apiGet('/orders/'+orderId+'/chat?before='+encodeURIComponent(st.data.nextBefore)).then(function(d){
+    st.loading = false;
+    if(d && d.messages){
+      st.data.messages = d.messages.concat(st.data.messages || []);
+      st.data.hasMore = d.hasMore; st.data.nextBefore = d.nextBefore;
+      st.footKey = null;
+    }
+    orderChatRenderBox(orderId);
+  }).catch(function(){ st.loading = false; toast('ماقدرناش نجيب الرسائل الأقدم.', true); });
+}
+function orderChatReport(orderId){
+  apiPost('/orders/'+orderId+'/chat/report', {}).then(function(r){
+    toast((r && r.messageAr) || 'وصل بلاغك للإدارة.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نبعت البلاغ.', true); });
+}
+window.orderChatLoadOlder = orderChatLoadOlder;
+window.orderChatReport = orderChatReport;
 function orderChatSend(orderId){
   var input = document.getElementById('chat-input-'+orderId);
   if(!input) return;
@@ -15279,7 +15337,7 @@ function orderChatHTML(orderId, otherLabel){
   if(!orderId) return '';
   var st = ORDER_CHAT[orderId] = ORDER_CHAT[orderId] || {};
   st.otherLabel = otherLabel || 'مسؤول التوصيل';
-  setTimeout(function(){ orderChatLoad(orderId); }, 0);
+  setTimeout(function(){ orderChatLoad(orderId, true); }, 0); /* الكاش للعرض بس — الحالة تتجدد من الخادم دايمًا */
   var cached = st.data ? st.data : null;
   return '<section class="chat-box" id="chat-box-'+orderId+'"><h4>محادثة الطلب — مع '+esc(st.otherLabel)+'</h4>'
     + '<div class="chat-msgs" id="chat-msgs-'+orderId+'">'
@@ -19221,13 +19279,13 @@ function redeemPoints(){
 /* ================= Phase 5: help center (mine tab) ================= */
 var HELPCHAT = [];
 var FAQS = [
-  {q:'إزاي ألغي حجز ملعب وأسترد فلوسي؟', a:'من «حسابي — طلباتي وحجوزاتي» اضغط «إلغاء الحجز» بجانب الحجز، هتظهر نسبة الاسترداد حسب الوقت المتبقي (كامل قبل أكثر من 48 ساعة، 50% قبل 48 ساعة وأكثر من 24 ساعة، ولا استرداد قبل 24 ساعة أو أقل)، وبعدين اطلب الاسترداد من نفس المكان وسيُراجع في الإدارة.'},
-  {q:'هل الدفع هنا حقيقي؟', a:'البيانات المعروضة محفوظة على المنصة. الدفع نفسه مباشر لصاحب النشاط: تحوّل من تطبيقك إلى بيانات دفع صاحب النشاط المسجلة (محفظة أو إنستا باي أو حساب بنكي)، ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته. المنصة لا تستلم الأموال ولا تحتفظ بها؛ إيراد المنصة الاشتراك الشهري بس.'},
+  {q:'إزاي ألغي حجز ملعب وأسترد فلوسي؟', a:'من «حسابي — طلباتي وحجوزاتي» اضغط «إلغاء الحجز» بجانب الحجز، هتظهر لك نسبة الاسترداد وسياسة الإلغاء الخاصة بالنشاط قبل التأكيد، وبعدين اطلب الاسترداد من نفس المكان وسيُراجع في الإدارة. الاسترداد بيكون على قد اللي دفعته فعلًا بس، وبيروح لمحفظة الاسترداد الخاصة بنفس النشاط لحد ما تأكد الاستلام.'},
+  {q:'هل الدفع هنا حقيقي؟', a:'الدفع حسب الطرق اللي النشاط عارضها: كاش، أو محفظة الاسترداد الداخلية عند نفس النشاط، أو تحويل مباشر لصاحب النشاط (محفظة أو إنستا باي أو حساب بنكي) ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام. كل نشاط بيختار طرقه بنفسه، فاللي ظاهر عند التأكيد هو المتاح فعلًا.'},
   {q:'نشرت إعلانًا ولم يظهر — ليه؟', a:'كل إعلان جديد يمر بمراجعة الإدارة قبل النشر لحماية المستخدمين من الإعلانات الوهمية. تابع حالة إعلانك (قيد المراجعة / منشور / مرفوض مع السبب) من صفحة القسم أو «إعلاناتي».'},
   {q:'بياناتي الطبية مين يقدر يشوفها؟', a:'اسم المريض وسبب الزيارة لا يظهران إلا للطبيب المعني وللإدارة بس — لا يظهران لأي صاحب نشاط آخر داخل المنصة.'}
 ];
 window.__helpFaqOpen = -1;
-var PRIVACY_TEXT = 'سياسة الخصوصية (نص مختصر): نجمع بس البيانات اللازمة لتنفيذ طلبك أو حجزك داخل المنصة (الاسم، رقم الهاتف، العنوان، تفاصيل الطلب). بيانات المرضى (الاسم وسبب الزيارة) لا تُعرض إلا للطبيب المعني والإدارة. لا نبيع بياناتك لأي طرف ثالث، ولا نخزّن بيانات بطاقات بنكية. بيانات دفع صاحب النشاط (رقم المحفظة أو الحساب أو إنستا باي) لا تظهر للعامة — تظهر بس للمستخدم في سياق الدفع لطلبه ولصاحب النشاط نفسه في لوحته. تقدر تطلب مسح بياناتك من مركز المساعدة في أي وقت.';
+var PRIVACY_TEXT = 'سياسة الخصوصية (نص مختصر): نجمع بس البيانات اللازمة لتنفيذ طلبك أو حجزك داخل المنصة (الاسم، رقم الهاتف، العنوان، تفاصيل الطلب). بيانات المرضى (الاسم وسبب الزيارة) لا تُعرض إلا للطبيب المعني والإدارة. لا نبيع بياناتك لأي طرف ثالث، ولا نخزّن بيانات بطاقات بنكية. بيانات دفع صاحب النشاط (رقم المحفظة أو الحساب أو إنستا باي) لا تظهر للعامة — تظهر بس للمستخدم في سياق الدفع لطلبه ولصاحب النشاط نفسه في لوحته. المساعد الصوتي بيستخدم خدمة التعرف على الصوت في متصفحك (في كروم ممكن الصوت يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. اسم ووصف المنتج بيتبعتوا لمزوّد توليد الصور الخارجي لو التاجر طلب توليد صورة. محادثة الطلب بين العميل والمندوب، وإدارة المنصة ممكن تراجعها للدعم وحل النزاعات. تقدر تطلب مسح بياناتك من مركز المساعدة في أي وقت.';
 function w4IsViewingTicket(c){
   if(!c) return false;
   var meta = (typeof W4 !== 'undefined' && W4 && W4.ticketMeta) ? (W4.ticketMeta[c.id] || {}) : {};
@@ -19284,7 +19342,7 @@ function renderHelpTab(){
     + '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>الردود هنا آلية على الأسئلة الشائعة بس.</b> لتواصل مباشر مع الإدارة افتح تذكرة من الأسفل.</span></div>'
     + '<section class="card" style="padding:16px 18px"><div class="chat-log" id="helpLog">'
     + (HELPCHAT.length ? HELPCHAT.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') : '<div class="chat-msg bot">أهلًا بيك في مركز مساعدة ديرب نجم. اسألني عن: الحجز، الدفع، الاسترداد، الكوبونات، الإعلانات…</div>')
-    + '</div><div class="chat-row"><input id="help-input" aria-label="اكتب سؤالك لمركز المساعدة" placeholder="اكتب سؤالك هنا…" onkeydown="if(event.key===\'Enter\')helpSend()" /><button class="btn btn-green" onclick="helpSend()">إرسال</button></div></section>';
+    + '</div><div class="chat-row"><input id="help-input" maxlength="500" aria-label="اكتب سؤالك لمركز المساعدة" placeholder="اكتب سؤالك هنا…" onkeydown="if(event.key===\'Enter\')helpSend()" /><button class="btn btn-green" onclick="helpSend()">إرسال</button></div></section>';
   if(typeof accountActive==='function' && !accountActive()){
     h += '<section class="card" style="padding:18px;margin-bottom:14px"><b>محتاج تفتح تذكرة دعم؟</b><p class="muted">سجّل دخولك عشان التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة.</p><div class="form-actions"><button class="btn btn-green" onclick="openLogin()">تسجيل الدخول</button><button class="btn btn-gold" onclick="openRegister()">إنشاء حساب جديد</button></div></section>';
   } else {
@@ -19330,18 +19388,19 @@ function renderHelpTab(){
 }
 function helpSend(){
   var inp = document.getElementById('help-input');
-  var q = inp.value.trim(); if(!q) return;
+  var q = inp.value.trim().slice(0, 500); if(!q) return;
   HELPCHAT.push({from:'me', html: esc(q)});
   HELPCHAT.push({from:'bot', html: helpAnswer(q)});
+  if(HELPCHAT.length > 50) HELPCHAT = HELPCHAT.slice(-50);
   render();
   var log = document.getElementById('helpLog'); if(log) log.scrollTop = log.scrollHeight;
 }
 function helpAnswer(q){
   var Q = normAr(q);
-  if(Q.indexOf('استرداد')>-1 || Q.indexOf('استرجع')>-1 || Q.indexOf('رجع')>-1) return 'الاسترداد يتم من «حسابي — طلباتي وحجوزاتي»: ألغِ الطلب أو الحجز الأول وبعدين اضغط «طلب استرداد» بجواره، وسيُراجع في الإدارة ويُضاف المبلغ المعتمد لمحفظتك. النسب حسب سياسة الإلغاء المعلنة قبل الدفع.';
+  if(Q.indexOf('استرداد')>-1 || Q.indexOf('استرجع')>-1 || Q.indexOf('رجع')>-1) return 'الاسترداد يتم من «حسابي — طلباتي وحجوزاتي»: ألغِ الطلب أو الحجز الأول وبعدين اضغط «طلب استرداد» بجواره، وسيُراجع في الإدارة والاسترداد على قد اللي دفعته فعلًا بس، وبيروح لمحفظة الاسترداد الخاصة بنفس النشاط لحد ما تأكد إنك استلمته. النسب حسب سياسة الإلغاء المعلنة قبل الدفع وسياسة النشاط نفسه.';
   if(Q.indexOf('حجز')>-1 || Q.indexOf('احجز')>-1) return 'الحجز متاح من صفحات الأنشطة: الملاعب من قسم «الملاعب والرياضة»، الأطباء من «الأطباء والعيادات»، الطاولات من صفحة أي مطعم. كل الحجوزات تظهر في «حسابي — طلباتي وحجوزاتي» ويمكن إلغاؤها من هناك.';
-  if(Q.indexOf('دفع')>-1 || Q.indexOf('ادفع')>-1) return 'الدفع في هذا النموذج مباشر لصاحب النشاط: تختار من الطرق المسجلة لدى صاحب النشاط (محفظة، إنستا باي، تحويل بنكي) وتحوّل إليه على طول من تطبيقك، ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته. ماينفعش دفع نفس الطلب مرتين أبدًا.';
-  if(Q.indexOf('نقاط')>-1 || Q.indexOf('ولاء')>-1) return 'برنامج النقاط والمكافآت غير مفعّل دلوقتي في المنصة — لا يظهر لأحد إلا بقرار من مالك المنصة.';
+  if(Q.indexOf('دفع')>-1 || Q.indexOf('ادفع')>-1) return 'الدفع حسب الطرق اللي النشاط عارضها وقت التأكيد: كاش، أو محفظة الاسترداد الداخلية عند نفس النشاط، أو تحويل مباشر لصاحب النشاط (محفظة، إنستا باي، تحويل بنكي) ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته. ماينفعش دفع نفس الطلب مرتين أبدًا.';
+  if(Q.indexOf('نقاط')>-1 || Q.indexOf('ولاء')>-1) return (typeof loyaltyVisibleForCustomer === 'function' && loyaltyVisibleForCustomer()) ? 'برنامج النقاط مفعّل لحسابك — شوف رصيدك وقواعد الكسب والاستبدال من «حسابي — نقاطي ومكافآتي».' : 'برنامج النقاط والمكافآت مش ظاهر لحسابك دلوقتي — بيظهر بس لو مالك المنصة فعّله لك.';
   if(Q.indexOf('كوبون')>-1) return 'الكوبونات تُدخل من حقل «كوبون خصم» داخل السلة قبل إتمام الطلب — إن كان الكود مفعّلًا يُخصم من إجمالي طلبك على طول.';
   if(Q.indexOf('اعلان')>-1 || Q.indexOf('انشر')>-1) return 'انشر إعلانك من قسم «العقارات» أو «الإعلانات المبوبة» — يدخل مراجعة الإدارة الأول (قيد المراجعة) وبعدين يُنشر بعد الاعتماد أو يُرفض مع السبب.';
   if(Q.indexOf('تقييم')>-1) return 'التقييم متاح بس بعد عملية مكتملة مع النشاط داخل التطبيق (طلب تم تسليمه أو حجز مدفوع ومؤكد) — حمايةً من التقييمات الوهمية.';
@@ -21724,11 +21783,13 @@ function opsRemindBooking(refKind, refId){
 }
 /* ================= Phase 5: smart assistant (demo chat over real demo data) ================= */
 var ASST = [];
-/* ---- المحادثة الصوتية (Web Speech API المدمجة في المتصفح بس — بلا خادم ولا مفاتيح ولا حسابات) ----
+/* ---- المحادثة الصوتية (Web Speech API في المتصفح — في كروم التعرف
+   ممكن يروح لخدمة المتصفح/جوجل، وده معلن للمستخدم قبل أول تشغيل؛
+   الصوت مش بيتبعت لخادم المنصة) ----
    حالة الصوت تعيش هنا خارج openAssistant لأنها تعيد بناء النافذة مع كل سؤال:
    listening = هل نستمع الآن، speak = هل نطق الردود مفعّل، recog = كائن التعرف الجاري، note = رسالة قصيرة داخل النافذة.
-   القاعدة: لا نطق أبدًا قبل أي تفاعل من المستخدم؛ يُفعَّل النطق لوحده بعد أول استخدام للمايك،
-   والأسئلة المكتوبة وحدها لا تنطق إلا إذا كان زر «صوت الرد» مفعّلًا. */
+   القاعدة: لا إرسال تلقائي ولا نطق تلقائي — النص المتعرف عليه يظهر
+   للمراجعة الأول، والنطق بس بزر «صوت الرد» باختيار المستخدم. */
 var ASST_VOICE = {
   listening: false,
   speak: false,
@@ -21749,7 +21810,7 @@ function asstVoiceNoteHtml(){
   if(ASST_VOICE.listening) return '<div class="asst-voice-note live" id="asst-voice-note">🎙️ أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.</div>';
   if(!ASST_VOICE.supported) return '<div class="asst-voice-note" id="asst-voice-note">المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم. المساعد بالكتابة يعمل كالمعتاد.</div>';
   if(ASST_VOICE.note) return '<div class="asst-voice-note'+(ASST_VOICE.noteErr?' err':'')+'" id="asst-voice-note">'+esc(ASST_VOICE.note)+'</div>';
-  return '<div class="asst-voice-note" id="asst-voice-note"></div>';
+  return '<div class="asst-voice-note" id="asst-voice-note">'+(asstEn()?'Voice recognition runs in your browser (in Chrome your voice may go to the browser/Google service) — it is not sent to the platform server. Recognised text appears for review before sending.':'التعرف على الصوت بيتم في متصفحك (في كروم صوتك ممكن يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. النص اللي هيتسمع هيظهر لك تراجعه قبل الإرسال.')+'</div>';
 }
 /* تحديث أزرار الصوت وسطر الحالة في مكانها دون إعادة بناء الشاشة */
 function asstVoiceUi(){
@@ -21779,11 +21840,12 @@ function asstStartListen(){
     txt = txt.trim();
     ASST_VOICE.listening = false; ASST_VOICE.recog = null;
     if(txt){
-      /* أول استخدام ناجح للمايك يفعّل نطق الردود لوحده (ويمكن كتمه بزر «صوت الرد») */
-      ASST_VOICE.speak = true;
-      ASST_VOICE.note = ''; ASST_VOICE.noteErr = false;
+      /* مراجعة قبل الإرسال، ولا تفعيل نطق تلقائي (P1-8) */
+      ASST_VOICE.note = asstEn() ? 'Review the text, then tap Ask.' : 'راجع النص وبعدين دوس «اسأل».';
+      ASST_VOICE.noteErr = false;
       var inp = document.getElementById('asst-input');
-      if(inp){ inp.value = txt; asstSend(); }
+      if(inp){ inp.value = txt.slice(0, 500); try{ inp.focus(); }catch(e){ void e; } }
+      asstVoiceUi();
     } else {
       asstSetNote('لم أسمع سؤالًا واضحًا — حاول مرة أخرى.', true);
     }
@@ -22001,7 +22063,8 @@ function asstChips(){
       try{ if(typeof teamCan==='function' && teamCan('viewBookings')) qs.push('How do I reschedule a booking?'); }catch(e){}
       qs.push('Why can’t I see some sections?'); }
     else if(r === 'courier') qs = ['How do I accept a delivery task?','How do I deliver and confirm delivery?','How do I change my availability?'];
-    else if(r === 'admin' || r === 'staff') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
+    else if(r === 'admin') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
+    else if(r === 'staff') qs = ['Where do I review join requests?','Where are the reports?','Why can’t I see some sections?'];
     else if(r === 'guest') qs = ['How do I order?','How do I create an account?','How do I pay and upload a receipt?','I need a children doctor'];
     else qs = ['How do I order?','Where do I track my order?','How do I pay and upload a receipt?','How do I cancel or request a refund?','How does my wallet work?','I need a children doctor'];
     return qs.map(function(q){ return '<button onclick="asstAsk(\'' + escJs(q) + '\')">' + q + '</button>'; }).join('');
@@ -22014,7 +22077,8 @@ function asstChips(){
     try{ if(typeof teamCan==='function' && teamCan('viewBookings')) qs.push('أغيّر موعد حجز إزاي؟'); }catch(e){}
     qs.push('ليه في حاجات مش ظاهرة ليا؟'); }
   else if(r === 'courier') qs = ['أقبل مهمة توصيل إزاي؟','أسلّم الطلب وأثبت التسليم إزاي؟','أغيّر حالتي متاح أو مشغول إزاي؟'];
-  else if(r === 'admin' || r === 'staff') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
+  else if(r === 'admin') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
+  else if(r === 'staff') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','ليه في حاجات مش ظاهرة ليا؟'];
   else if(r === 'guest') qs = ['أطلب إزاي؟','أعمل حساب إزاي؟','أدفع وأرفع الإيصال إزاي؟','عاوز دكتور أطفال'];
   else qs = ['أطلب إزاي؟','أتابع طلبي فين؟','أدفع وأرفع الإيصال إزاي؟','ألغي طلبي أو أطلب استرداد إزاي؟','محفظتي فيها كام وأستخدمها إزاي؟','عاوز دكتور أطفال'];
   return qs.map(function(q){ return '<button onclick="asstAsk(\'' + escJs(q) + '\')">' + q + '</button>'; }).join('');
@@ -22028,12 +22092,12 @@ function asstVendorBtn(tab, label){
   /* الموظف: الزر بس لو التبويب من صلاحيته فعلًا — غير كده شرح بلا زر */
   var r = asstRole();
   if(r === 'employee'){
-    var perm = {orders:'viewOrders', bookings:'viewBookings', products:null, payments:'viewPayments', reports:null, hours:null}[tab];
+    var perm = {orders:'viewOrders', bookings:'viewBookings', payments:'viewPayments'}[tab];
     var ok = false;
     try{
       if(tab === 'products') ok = (typeof teamCanAnyProduct === 'function') && teamCanAnyProduct();
       else if(perm) ok = (typeof teamCan === 'function') && teamCan(perm);
-      else ok = true;
+      else ok = false; /* تقارير/مواعيد/أي تبويب بلا خريطة صلاحية: لا زر */
     }catch(e){}
     if(!ok) return '<br /><span class="muted">' + (asstEn() ? 'This section is outside your permissions, so it stays hidden. Ask the business owner to enable it for you from My team.' : 'الجزء ده مش من صلاحياتك، عشان كده مش ظاهر لك. اطلب من صاحب النشاط يفعّله لك من «فريقي».') + '</span>';
   }
@@ -22051,6 +22115,7 @@ function asstGuideAnswerEn(Q){
   if(r==='customer'||r==='guest'){
     if(has('create an account','sign up','register'))return asstSteps('Create your account:',['Tap Sign in and choose create account.','Enter your name, mobile number, and password.','Confirm with the activation code, then order and track from My account.'],asstBtn('Create account',"if(typeof openRegister==='function')openRegister()"));
     if(has('how do i order','order'))return asstSteps('Order in 3 steps:',['Open a section and choose a business.','Add the product to the cart and review quantity.','Confirm and choose a payment method the business offers.'],asstBtn('Browse sections','goHome()'));
+    if(r==='guest'&&has('track','wallet','payment','address'))return asstSteps('That needs your account:',['Create an account or sign in first.','Your orders, wallet and addresses then appear in My account.'],asstBtn('Create account',"if(typeof openRegister==='function')openRegister()"));
     if(has('track'))return asstSteps('Track your order:',['Open My account.','Open Track my order or My orders and bookings.','You will see every status step.'],asstMineBtn('tracking','Open tracking'));
     if(has('cancel','refund'))return asstSteps('Cancellation and refund:',['Open the order from My orders and bookings.','Choose cancel or refund and write the reason.','Refunds cover only money actually paid, with notifications at each step.'],asstMineBtn('orders','Open my orders'));
     if(has('wallet'))return asstSteps('Your wallet:',['Open My account — My wallet.','Each business balance is separate.','Balance increases only when real refund money returns.'],asstMineBtn('wallet','Open my wallet'));
@@ -22072,7 +22137,8 @@ function asstGuideAnswerEn(Q){
     if(has('reports','sales'))return asstSteps('Your reports:',['Open My reports.','Filter by date, customer, or status.','The headline total equals the detail rows below.'],asstVendorBtn('reports','Open my reports'));
   }
   if(r==='courier'&&has('delivery','task','availability'))return asstSteps('Delivery task:',['Accept it from the task list.','Follow Received, On the way, Delivered in order.','Enter the delivery code when required.'],asstBtn('Open delivery tasks',"if(typeof w15OpenPanel==='function')w15OpenPanel('courier')"));
-  if((r==='admin'||r==='staff')&&has('join','reports','activate','freeze'))return 'From the platform owner dashboard: review join requests, follow reports, and use the Expansion centre to test, activate, or freeze services. Every action is audit-logged.';
+  if(r==='admin'&&has('join','reports','activate','freeze'))return 'From the platform owner dashboard: review join requests, follow reports, and use the Expansion centre to test, activate, or freeze services. Every action is audit-logged.';
+  if(r==='staff'&&has('join','reports','activate','freeze','hidden'))return 'You see only the sections your permissions cover. Activating or freezing services is for the platform owner alone; ask him for anything outside your permissions.';
   return null;
 }
 
@@ -22080,6 +22146,9 @@ function asstGuideAnswer(Q){
   if(asstEn()){ var _en=asstGuideAnswerEn(Q.toLowerCase()); if(_en) return _en; }
   var r = asstRole();
   var has = function(){ for(var i = 0; i < arguments.length; i++){ if(Q.indexOf(arguments[i]) > -1) return true; } return false; };
+  /* نيات محددة قبل الكلمات العامة (P2-10): «ألغي حسابي» مش استرداد */
+  if(has('الغي حسابي','حذف حسابي','امسح حسابي','delete my account')) return 'مفيش زر حذف حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.' + asstBtn('افتح مركز المساعدة','mineTab=\'help\';goMine()');
+  if((r === 'customer' || r === 'guest') && has('اشتراكي','ادفع اشتراك')) return 'الاشتراك الشهري ده بتاع أصحاب الأنشطة، مش العملاء. انت كعميل بتدفع قيمة طلبك أو حجزك بس بالطريقة اللي النشاط عارضها.';
   /* «أعمل إيه؟» — قائمة البداية حسب الدور */
   if(has('اعمل ايه','ابدأ منين','مش فاهم','ساعدني','help me','what should i do')){
     if(r === 'vendor' || r === 'company') return asstSteps('ابدأ من دول بالترتيب:', ['شوف «الطلبات» الجديدة ورد عليها.','أكّد أي إيصال تحويل مستني في «مدفوعات نشاطي».','ضيف أو عدّل منتجاتك، واتأكد إن مواعيد العمل صح.'], asstVendorBtn('orders','افتح الطلبات'));
@@ -22091,9 +22160,17 @@ function asstGuideAnswer(Q){
   if(r === 'customer' || r === 'guest'){
     if(has('اعمل حساب','انشاء حساب','اسجل حساب','تسجيل حساب')) return asstSteps('تعمل حسابك:', ['اضغط تسجيل الدخول واختار إنشاء حساب.','اكتب اسمك ورقم موبايلك وكلمة المرور.','أكّد بكود التفعيل، وبعدها تطلب وتتابع من «حسابي».'], asstBtn('إنشاء حساب','if(typeof openRegister===\'function\')openRegister()'));
     if(has('اطلب ازاي','اطلب','اشتري','order how')) return asstSteps('تطلب في 3 خطوات:', ['افتح القسم واختار النشاط.','ضيف المنتج في السلة وراجع الكمية.','أكّد الطلب واختار طريقة الدفع اللي النشاط عارضها.'], asstBtn('تصفح الأقسام','goHome()'));
+    if(r === 'guest' && has('اتابع','تتبع','محفظتي','محفظه','مدفوعاتي','عنواني','عناويني')) return asstSteps('دي حاجات حسابك:', ['اعمل حساب أو سجّل دخولك الأول.', 'بعدها هتلاقي طلباتك ومحفظتك وعناوينك في «حسابي».'], asstBtn('إنشاء حساب','if(typeof openRegister===\'function\')openRegister()'));
     if(has('اتابع','تتبع','طلبي فين','وصل فين','track')) return asstSteps('تتابع طلبك كده:', ['افتح «حسابي».','ادخل «تتبع طلبي» أو «طلباتي وحجوزاتي».','هتلاقي حالة الطلب وخطواته أول بأول.'], asstMineBtn('tracking','افتح تتبع طلبي'));
     if(has('الغي','استرداد','ارجع فلوسي','refund','cancel')) return asstSteps('الإلغاء والاسترداد:', ['افتح الطلب من «طلباتي وحجوزاتي».','اختار الإلغاء أو طلب الاسترداد واكتب السبب.','الاسترداد بيكون على قد اللي دفعته فعلًا، وبيوصلك إشعار بكل خطوة.'], asstMineBtn('orders','افتح طلباتي'));
-    if(has('محفظتي','محفظه','wallet')) return asstSteps('محفظتك:', ['افتح «حسابي — محفظتي».','هتلاقي رصيدك عند كل نشاط لوحده.','الرصيد بيزيد بس لما يرجع لك مبلغ استرداد حقيقي.'], asstMineBtn('wallet','افتح محفظتي'));
+    if(has('محفظتي','محفظه','wallet')){
+      var _w = null;
+      try{ _w = (typeof W4 !== 'undefined' && W4) ? W4.walletSrv : null; }catch(e){ void e; }
+      if(_w && _w.totalBalance != null && !isNaN(Number(_w.totalBalance))){
+        return 'محفظتك فيها <b>' + esc(egp(_w.totalBalance)) + '</b> رصيد مسترد' + (_w.spendableBalance != null ? '، القابل للصرف دلوقتي <b>' + esc(egp(_w.spendableBalance)) + '</b>' : '') + ' — وكل نشاط رصيده لوحده ومش بيتصرف عند نشاط تاني. الرصيد بيزيد بس لما يرجع لك مبلغ استرداد حقيقي.' + asstMineBtn('wallet','افتح محفظتي');
+      }
+      return asstSteps('محفظتك:', ['افتح «حسابي — محفظتي» وهتلاقي الرقم بالظبط عند كل نشاط لوحده.','الرصيد بيزيد بس لما يرجع لك مبلغ استرداد حقيقي.'], asstMineBtn('wallet','افتح محفظتي'));
+    }
     if(has('ادفع','ايصال','رفع الايصال','pay','receipt')) return asstSteps('الدفع ورفع الإيصال:', ['في تأكيد الطلب اختار طريقة الدفع اللي النشاط عارضها: كاش أو محفظة أو إنستا باي أو حساب بنكي.','لو حوّلت، ارفع صورة الإيصال من نفس الطلب.','النشاط بيأكد الاستلام ويوصلك إشعار.'], asstMineBtn('payments','افتح مدفوعاتي'));
     if(has('عنواني','عناويني','address')) return asstSteps('عناوينك:', ['افتح «حسابي — عناويني».','ضيف عنوانك وحدد مكانك على الخريطة لو حابب.','العنوان المحفوظ بيظهر لك جاهز وقت الطلب.'], asstMineBtn('addresses','افتح عناويني'));
     if(has('انضم','ابيع','افتح نشاط','join','sell')) return asstSteps('تفتح نشاطك:', ['افتح «حسابي — الانضمام للمنصة».','املأ بيانات نشاطك وابعت الطلب.','بعد الاعتماد هتظهر لك لوحة نشاطك وتضيف منتجاتك.'], asstMineBtn('join','افتح الانضمام للمنصة'));
@@ -22117,7 +22194,8 @@ function asstGuideAnswer(Q){
     if(has('طرق الدفع','بيانات الدفع','payment method')) return asstSteps('طرق الدفع بتاعتك:', ['افتح «بيانات الدفع الخاصة بي».','اختار الطرق اللي تقبلها: كاش أو محفظة أو إنستا باي أو حساب بنكي.','احفظ، والعميل هيشوف اللي اخترته بس.'], asstVendorBtn('paydetails','افتح بيانات الدفع'));
   }
   if(r === 'courier' && has('مهمه','توصيل','اسلم','delivery')) return asstSteps('مهمة التوصيل:', ['اقبل المهمة من قائمة المهام.','امشِ بالترتيب: «تم الاستلام» وبعدين «على الطريق» وبعدين «تم التسليم».','لو العميل عنده كود تسليم، دخّله وقت التسليم.'], asstBtn('افتح مهام التوصيل','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'courier\')'));
-  if((r === 'admin' || r === 'staff') && has('انضمام','تقارير','تفعيل','تجميد')) return 'من لوحة مالك المنصة: طلبات الانضمام للاعتماد، والتقارير للمتابعة، ومركز التوسع لتفعيل أو تجميد أي خدمة بعد اختبارها. كل إجراء بيتسجل في سجل العمليات.';
+  if(r === 'admin' && has('انضمام','تقارير','تفعيل','تجميد')) return 'من لوحة مالك المنصة: طلبات الانضمام للاعتماد، والتقارير للمتابعة، ومركز التوسع لتفعيل أو تجميد أي خدمة بعد اختبارها. كل إجراء بيتسجل في سجل العمليات.';
+  if(r === 'staff' && has('انضمام','تقارير','تفعيل','تجميد','مش ظاهر')) return 'انت بتشوف الأقسام اللي صلاحياتك بتغطيها بس. تفعيل أو تجميد الخدمات لمالك المنصة لوحده، وأي حاجة بره صلاحياتك اطلبها منه.';
   return null;
 }
 function openAssistant(){
@@ -22127,12 +22205,12 @@ function openAssistant(){
   if(sp && !sp.classList.contains('hide')) return;
   var fabEl = document.getElementById('asstFab'); if(fabEl) fabEl.style.display='none';
   var h = '<button class="x" onclick="closeModal()" aria-label="'+(asstEn()?'Close':'إغلاق')+'">✕</button><h3>'+(asstEn()?'Smart assistant':'المساعد الذكي')+'</h3>'
-    + '<p class="muted small" style="margin-top:0">' + esc(asstContextLine()) + (asstEn()?' I answer only from app data and never invent information.':' بيجاوب من بيانات التطبيق بس ولا يختلق أي بيانات.')+'</p>'
+    + '<p class="muted small" style="margin-top:0">' + esc(asstContextLine()) + (asstEn()?' I answer from the latest app data with fixed rules — availability and prices are confirmed at booking or checkout.':' بيجاوب من آخر بيانات وصلت للتطبيق وبقواعد ثابتة — التوفر والأسعار تتأكد عند الحجز أو الطلب.')+'</p>'
     + '<div class="chip-row">' + asstChips() + '</div>'
     + '<div class="chat-log" id="asstLog">'
     + (ASST.length ? ASST.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') :  '<div class="chat-msg bot">'+(asstEn()?'Hello! I am your Diarb Negm assistant. Ask me about any step in the app, or tap a ready question above.':'أهلًا بيك! أنا مساعدك في ديرب نجم. اسألني عن أي خطوة جوه التطبيق وأشرحها لك ببساطة، أو دوس سؤال جاهز فوق.')+'</div>')
     + '</div>'
-    + '<div class="chat-row"><input id="asst-input" aria-label="'+(asstEn()?'Type your question for the smart assistant':'اكتب سؤالك للمساعد الذكي')+'" placeholder="'+(asstEn()?'Type your question…':'اكتب سؤالك بالعربي…')+'" onkeydown="if(event.key===\'Enter\')asstSend()" />'
+    + '<div class="chat-row"><input id="asst-input" maxlength="500" aria-label="'+(asstEn()?'Type your question for the smart assistant':'اكتب سؤالك للمساعد الذكي')+'" placeholder="'+(asstEn()?'Type your question…':'اكتب سؤالك بالعربي…')+'" onkeydown="if(event.key===\'Enter\')asstSend()" />'
     + asstMicBtnHtml()
     + asstSpkBtnHtml()
     + '<button class="btn btn-green" onclick="asstSend()">'+(asstEn()?'Ask':'اسأل')+'</button></div>'
@@ -22146,9 +22224,11 @@ function asstSend(){
   asstAsk(q);
 }
 function asstAsk(q){
+  q = String(q || '').slice(0, 500);
   ASST.push({from:'me', html: esc(q)});
   var ans = asstAnswer(q);
   ASST.push({from:'bot', html: ans});
+  if(ASST.length > 50) ASST = ASST.slice(-50);
   openAssistant();
   asstSpeak(ans);
 }
@@ -22170,8 +22250,34 @@ function asstOutingsBiz(){
   var any = (S.businesses||[]).filter(function(x){ return x.cat==='outings' && x.active; });
   return any.length ? any[0] : null;
 }
+/* فهم تاريخ/ساعة الملعب والألعاب (P1-9): الساعة من «الساعة N» بس،
+   والتاريخ من بكرة/بعد بكرة، وساعة عدّت النهاردة مش «متاحة». */
+function asstSlotParse(q, Q){
+  var dayOff = 0, dayLabel = 'النهاردة';
+  if(Q.indexOf('بعد بكره')>-1 || Q.indexOf('بعد غد')>-1){ dayOff = 2; dayLabel = 'بعد بكرة'; }
+  else if(Q.indexOf('بكره')>-1 || Q.indexOf('غدا')>-1 || /tomorrow/.test(String(q).toLowerCase())){ dayOff = 1; dayLabel = 'بكرة'; }
+  var m = String(q).match(/(?:الساعة|ساعة|at)\s*(\d{1,2})(?::(\d{2}))?\s*(صباح|صباحًا|مساء|مساءً|am|pm)?/i);
+  var hour = null;
+  if(m){
+    hour = parseInt(m[1], 10);
+    var ap = (m[3] || '').toLowerCase();
+    if(ap.indexOf('مساء')>-1 || ap === 'pm'){ if(hour < 12) hour += 12; }
+    else if(ap.indexOf('صباح')>-1 || ap === 'am'){ if(hour === 12) hour = 0; }
+    else if(hour < 12) hour += 12;
+    if(hour < 0 || hour > 23) hour = null; /* «الساعة 24/99» مش فترة */
+  }
+  return {dayOff: dayOff, dayLabel: dayLabel, hour: hour, date: dateISO(dayOff)};
+}
 function asstAnswer(q){
   var Q = normAr(q);
+  /* جسر كلمات إنجليزية لفروع الكتالوج (P2-10) */
+  var _ql = String(q || '').toLowerCase();
+  if(/\bdoctor|clinic\b/.test(_ql)) Q += ' دكتور';
+  if(/\bpharmacy|medicine\b/.test(_ql)) Q += ' صيدليه';
+  if(/\bmobile|phone\b/.test(_ql)) Q += ' موبايل';
+  if(/\bpitch|field|football\b/.test(_ql)) Q += ' ملعب';
+  if(/\bjob|jobs|work\b/.test(_ql)) Q += ' وظيفه';
+  if(/\brestaurant|food\b/.test(_ql)) Q += ' مطعم';
   var _guide = asstGuideAnswer(Q); if(_guide) return _guide;
   /* تحية — يرد السلام الأول */
   var _greetOnly = Q.length < 30 && !/عاوز|دكتور|ملعب|صيدليه|مطعم|موبايل|سباك|طلب|حجز/.test(Q);
@@ -22195,7 +22301,7 @@ function asstAnswer(q){
   });
   if(namedBiz){
     var nc = (typeof catOf==='function') ? catOf(namedBiz.cat) : null;
-    var nrt = (typeof namedBiz.rating==='number') ? namedBiz.rating.toFixed(1) : (namedBiz.rating || '—');
+    var nrt = (typeof namedBiz.rating==='number') ? namedBiz.rating.toFixed(1) : esc(String(namedBiz.rating || '—'));
     if(asstEn()) return 'Business “<b>'+esc(namedBiz.name)+'</b>” — '+(nc ? esc(nc.name) : '')+' — '+esc(namedBiz.area)+' — Working hours: '+esc(namedBiz.hours || '—')+' — Rating: ★ '+nrt+'.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(namedBiz.id)+'\')">View business</button>';
     return 'نشاط «<b>'+esc(namedBiz.name)+'</b> — '+(nc ? esc(nc.name) : '')+' — '+esc(namedBiz.area)+' — مواعيد العمل: '+esc(namedBiz.hours || '—')+' — التقييم: ★ '+nrt+'.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(namedBiz.id)+'\')">عرض النشاط</button>';
   }
@@ -22207,59 +22313,46 @@ function asstAnswer(q){
     biz.forEach(function(x){ var c = (typeof catOf==='function') ? catOf(x.cat) : null; h += '<br /><b>'+esc(x.name)+'</b> — '+esc(c?c.name:'')+' — '+esc(x.area); });
     return h + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">' + (asstEn() ? 'Browse all sections' : 'تصفح كل الأقسام') + '</button>';
   }
-  /* Field availability */
-  if(Q.indexOf('ملعب')>-1){
-    var b = asstFieldBiz();
+  /* Field availability — مشروطة بآخر بيانات، وبتاريخ/ساعة صريحين */
+  if(Q.indexOf('ملعب')>-1 || Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || (Q.indexOf('خروج')>-1 && Q.indexOf('حساب')<0) || Q.indexOf('العاب')>-1){
+    var isGames = Q.indexOf('ملعب')<0;
+    var b = isGames ? asstOutingsBiz() : asstFieldBiz();
     if(!b) return asstNoResult();
-    var f = S.fields[b.id] || null;
-    var m = q.match(/(\d{1,2})/);
-    var hour = m ? parseInt(m[1],10) : 20;
-    if(hour<12) hour += 12;
-    var today = dateISO(0);
-    var booked = slotBooked(b.id, today, hour);
-    var off = !!(f && f.disabledSlots && f.disabledSlots.indexOf(hour)>-1);
-    if(!f) return '«'+esc(b.name)+'» — مواعيد وأسعار الملعب تظهر في صفحة الملعب.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
-    if(off) return 'ملعب «'+esc(b.name)+'» مغلق في فترة '+fmtHour(hour)+' اليوم بقرار إدارة الملعب. جرّب ساعة أخرى من صفحة الملعب.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">فتح صفحة الملعب</button>';
-    if(booked) return 'للأسف فترة '+fmtHour(hour)+' اليوم في «'+esc(b.name)+'» <b>محجوزة بالفعل</b>. الفترات الأخرى المتاحة تظهر في صفحة الملعب — اختر منها ما يناسبك.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
-    return 'خبر كويس: «'+esc(b.name)+'» متاح اليوم '+fmtHour(hour)+' بسعر '+egp(slotPrice(f || {dayPrice:null, nightPrice:null, nightFrom:18}, hour))+' للساعة. احجز على طول قبل ما حد تاني ياخد الفترة.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">احجز الملعب الآن</button>';
-  }
-  /* Outings & games availability — نفس فرع الملعب أعلاه بصياغة المكان
-     (ملاهي أطفال/بلايستيشن/بولينج/خروجات/ألعاب) */
-  if(Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || (Q.indexOf('خروج')>-1 && Q.indexOf('حساب')<0) || Q.indexOf('العاب')>-1 || Q.indexOf('ألعاب')>-1){
-    var ob = asstOutingsBiz();
-    if(!ob) return asstNoResult();
-    var of = (S.outings && S.outings[ob.id]) || null;
-    var om = q.match(/(\d{1,2})/);
-    var ohour = om ? parseInt(om[1],10) : 20;
-    if(ohour<12) ohour += 12;
-    var otoday = dateISO(0);
-    var obooked = slotBooked(ob.id, otoday, ohour);
-    var ooff = !!(of && of.disabledSlots && of.disabledSlots.indexOf(ohour)>-1);
-    if(!of) return '«'+esc(ob.name)+'» — مواعيد وأسعار المكان تظهر في صفحة المكان.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(ob.id)+'\')">عرض الفترات المتاحة والحجز</button>';
-    if(ooff) return 'مكان الألعاب «'+esc(ob.name)+'» مغلق في فترة '+fmtHour(ohour)+' اليوم بقرار إدارة المكان. جرّب ساعة أخرى من صفحة المكان.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(ob.id)+'\')">فتح صفحة المكان</button>';
-    if(obooked) return 'للأسف فترة '+fmtHour(ohour)+' اليوم في «'+esc(ob.name)+'» <b>محجوزة بالفعل</b>. الفترات الأخرى المتاحة تظهر في صفحة المكان — اختر منها ما يناسبك.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(ob.id)+'\')">عرض الفترات المتاحة والحجز</button>';
-    return 'خبر كويس: «'+esc(ob.name)+'» متاح اليوم '+fmtHour(ohour)+' بسعر '+egp(slotPrice(of || {dayPrice:null, nightPrice:null, nightFrom:18}, ohour))+' للساعة. احجز على طول قبل ما حد تاني ياخد الفترة.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(ob.id)+'\')">احجز مكان الألعاب الآن</button>';
+    var f = isGames ? ((S.outings && S.outings[b.id]) || null) : (S.fields[b.id] || null);
+    var others = (S.businesses||[]).filter(function(x){ return x.cat===(isGames?'outings':'sports') && x.active && x.id!==b.id; }).slice(0,2);
+    var othersTxt = others.length ? '<br /><span class="muted">وفيه كمان: ' + others.map(function(x){ return esc(x.name); }).join('، ') + ' — افتح القسم وقارن بنفسك.</span>' : '';
+    var sp = asstSlotParse(q, Q);
+    if(sp.hour == null) return '«'+esc(b.name)+'» — قولي اليوم والساعة اللي عاوزها (مثال: بكرة الساعة 8 مساءً) وأراجع لك الفترة، أو شوف كل الفترات في صفحته.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
+    var nowH = new Date().getHours();
+    if(sp.dayOff === 0 && sp.hour <= nowH) return 'فترة '+fmtHour(sp.hour)+' النهاردة عدّت خلاص. جرّب ساعة جاية أو بكرة من صفحة «'+esc(b.name)+'».'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">فتح الصفحة</button>';
+    if(!f) return '«'+esc(b.name)+'» — مواعيد وأسعار '+(isGames?'المكان':'الملعب')+' تظهر في صفحته، والتأكيد النهائي عند الحجز.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
+    var booked = slotBooked(b.id, sp.date, sp.hour);
+    var off = !!(f.disabledSlots && f.disabledSlots.indexOf(sp.hour)>-1);
+    if(off) return '«'+esc(b.name)+'» مغلق في فترة '+fmtHour(sp.hour)+' '+sp.dayLabel+' بقرار الإدارة حسب آخر تحديث. جرّب ساعة أخرى من صفحته.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">فتح الصفحة</button>';
+    if(booked) return 'للأسف فترة '+fmtHour(sp.hour)+' '+sp.dayLabel+' في «'+esc(b.name)+'» <b>محجوزة</b> حسب آخر بيانات وصلت للتطبيق. الفترات الأخرى في صفحته.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
+    return 'حسب آخر بيانات وصلت للتطبيق، «'+esc(b.name)+'» شكله متاح '+sp.dayLabel+' '+fmtHour(sp.hour)+' بسعر '+esc(egp(slotPrice(f, sp.hour)))+' للساعة — والتأكيد النهائي بيبان وانت بتحجز.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">احجز الآن</button>';
   }
   /* Doctor by specialty */
   if(Q.indexOf('دكتور')>-1 || Q.indexOf('طبيب')>-1 || Q.indexOf('عياده')>-1){
     var specs = ['اطفال','اسنان','عيون','جلديه','عظام','باطنه','تقويم','نسا','قلب','مخ','اعصاب','انف','اذن','مسالك','جراحه'];
     var found = null;
     specs.forEach(function(s){ if(Q.indexOf(s)>-1) found = s; });
+    if(!found && /(دكتور|طبيب)\s+\S+/.test(Q) && Q.indexOf('دكتور كويس')<0 && Q.indexOf('احسن دكتور')<0 && Q.indexOf('افضل دكتور')<0) return 'التخصص اللي طلبته مش ظاهر في دليل الأطباء عندي — مش هعرض لك كل الأطباء على إنهم النتيجة. جرّب تخصص تاني أو تصفح الدليل.' + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'doctors\')">دليل الأطباء</button>';
     var docs = (S.doctors||[]).filter(function(d){ var b = bizOf(d.biz); if(!b || !b.active) return false; if(!found) return true; return normAr(d.spec||'').indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }).slice(0,5);
     if(!docs.length) return asstNoResult();
-    var h = 'دي النتائج الحقيقية من دليل أطباء التطبيق:<br />';
+    var hd = 'دي نتائج من دليل أطباء التطبيق حسب آخر تحديث — المواعيد المتاحة بتتأكد في صفحة الحجز:<br />';
     docs.forEach(function(d){
       var b = bizOf(d.biz);
-      h += '<br /><b>'+esc(d.name)+'</b> — '+esc(d.spec)+' — الكشف '+egp(d.fee)+' — '+esc(b?b.name:'');
+      hd += '<br /><b>'+esc(d.name)+'</b> — '+esc(d.spec)+' — الكشف '+esc(egp(d.fee))+' — '+esc(b?b.name:'');
     });
-    return h + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'doctors\')">احجز موعد من دليل الأطباء</button>';
+    return hd + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'doctors\')">احجز موعد من دليل الأطباء</button>';
   }
   /* Cheapest mobile shop */
   if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); if(p.qtyOut || p.stock===0) return false; return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
     if(!phones.length) return asstNoResult();
     var best = phones[0]; var bb = bizOf(best.biz);
-    return 'أرخص موبايل على المنصة من بين '+phones.length+' هاتفًا معروضًا: <b>'+esc(best.name)+'</b> بسعر <b>'+egp(best.price)+'</b> في محل «'+esc(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
+    return 'أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين '+phones.length+' منتج معروض، حسب آخر تحديث ومن غير توصيل، والسعر النهائي عند الطلب): <b>'+esc(best.name)+'</b> بسعر <b>'+esc(egp(best.price))+'</b> في محل «'+esc(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
   }
   /* Home service provider */
   var svcHit = null;
@@ -22273,15 +22366,15 @@ function asstAnswer(q){
     });
     if(!provs.length) return asstNoResult();
     var h2 = 'مقدمو خدمة «'+esc(svcHit)+'» المسجلون على المنصة:<br />';
-    provs.slice(0,5).forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+egp(p.price); });
+    provs.slice(0,5).forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+esc(egp(p.price)); });
     return h2 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'homesvc\')">اطلب الخدمة واستقبل العروض</button>';
   }
   /* Open pharmacy */
   if(Q.indexOf('صيدليه')>-1 || Q.indexOf('صيدلية')>-1 || Q.indexOf('دواء')>-1 || Q.indexOf('دوا')>-1){
-    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && String(x.hours||'').indexOf('24')>-1; });
-    var list = open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active; });
+    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && /(24\s*ساعة|24\/7|طول اليوم|٢٤)/.test(String(x.hours||'')); });
+    var list = (open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active; })).slice(0,5);
     if(!list.length) return asstNoResult();
-    var h3 = 'الصيدليات المسجلة في التطبيق:<br />';
+    var h3 = (open24.length ? 'صيدليات مسجلة إنها فاتحة 24 ساعة (حسب مواعيدها المسجلة — أكّد من صفحتها قبل ما تروح):<br />' : 'الصيدليات المسجلة في التطبيق ومواعيدها المسجلة (مش ضمان إنها فاتحة دلوقتي):<br />');
     list.forEach(function(x){ h3 += '<br /><b>'+esc(x.name)+'</b> — '+esc(x.area)+' — مواعيدها: '+esc(x.hours||'—'); });
     return h3 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'pharmacy\')">ابحث عن دواء أو ارفع روشتة</button>';
   }
@@ -22296,7 +22389,9 @@ function asstAnswer(q){
   /* Jobs */
   if(Q.indexOf('وظيفه')>-1 || Q.indexOf('شغل')>-1){
     if(S.jobsList.length) return asstJobsAnswer();
+    if(window.__asstJobsRetryAt && Date.now() < window.__asstJobsRetryAt) return 'لسه بحاول أجيب الوظائف من المنصة — استنى شوية وجرّب تاني، أو تصفح قسم الوظائف على طول.' + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'jobs\')">قسم الوظائف</button>';
     if(window.__API_BOOT && typeof w8LoadJobs === 'function'){
+      window.__asstJobsRetryAt = Date.now() + 60000;
       w8LoadJobs().then(function(){
         try{
           var last = ASST[ASST.length - 1];
@@ -27410,6 +27505,7 @@ function prodCard(p, showBiz){
     + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;width:100%;cursor:pointer;--dn-accent:'+(p.color||'#4b3ca3')+'">'+off+imgHtml+'</button>'
     + '<div class="prod-body"><button type="button" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;background:none;padding:0;font:inherit;font-weight:800;color:inherit;text-align:start;cursor:pointer">'+dnContentSpan(p.nameAr || p.name, p.nameEn)+'</button> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
+    + (p.imgAi ? '<span class="pill pill-new">صورة مولّدة بالذكاء الاصطناعي</span>' : '')
     + '<p>'+dnContentSpan(p.descAr != null ? p.descAr : p.desc, p.descEn)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+esc(p.id)+'">المقاس</label><select id="size-'+esc(p.id)+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+esc(s)+'">'+esc(s)+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="prod-foot"><span class="price">'+egp(p.price)+'</span>'+(unitLabel(p.unit)?' <span class="small muted">/ '+unitLabel(p.unit)+'</span>':'')
@@ -27440,7 +27536,7 @@ function tryAlsoCartIds(bizId){
 /* ملخص منتج من الخادم (nameAr/imageUrl) -> شكل منتج محلي (name/img)
    عشان prodCard و«أضف للسلة» يشتغلوا عليه زي أي منتج في الصفحة. */
 function tryAlsoLocalProduct(s, bizId){
-  return {id:s.id, biz:bizId, name:s.nameAr, nameAr:s.nameAr||'', nameEn:s.nameEn||'', desc:s.description||'', descAr:s.description||'', descEn:s.descriptionEn||'', price:s.price, oldPrice:(s.oldPrice==null?null:s.oldPrice), img:s.imageUrl || defaultProductImg({name:s.nameAr, desc:s.description||'', biz:bizId, kind:s.kind}), unit:s.unit, stock:s.stock, quantityType:(s.quantityType==='open'?'open':'limited'), kind:s.kind, active:true, reviewStatus:'approved'};
+  return {id:s.id, biz:bizId, name:s.nameAr, nameAr:s.nameAr||'', nameEn:s.nameEn||'', desc:s.description||'', descAr:s.description||'', descEn:s.descriptionEn||'', price:s.price, oldPrice:(s.oldPrice==null?null:s.oldPrice), img:s.imageUrl || defaultProductImg({name:s.nameAr, desc:s.description||'', biz:bizId, kind:s.kind}), imgAi: !!s.imageAiGenerated, unit:s.unit, stock:s.stock, quantityType:(s.quantityType==='open'?'open':'limited'), kind:s.kind, active:true, reviewStatus:'approved'};
 }
 function tryAlsoFetch(bizId){
   if(!bizId || TRY_ALSO.biz===bizId) return;
@@ -31440,7 +31536,7 @@ function srvProductToLocal(p){
     desc: p.description || '', descAr: p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock),
     quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
     color: (ex && ex.color) || (seedCat ? seedCat.color : '#4b3ca3'), icon: (seedCat ? seedCat.icon : 'box'), orders: (ex && ex.orders) || 0,
-    img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
+    img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), imgAi: !!p.imageAiGenerated, cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
     sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : ((ex && Array.isArray(ex.sizes) && ex.sizes.length) ? ex.sizes.slice() : []))
   };
 }
@@ -51329,8 +51425,8 @@ function w15SwitchVendorBiz(id){
    حرفيًا، تُبنى هنا لتصل سواء جاءت متزامنة أو بعد جلب عند الطلب */
 function asstJobsAnswer(){
   if(!S.jobsList.length) return asstNoResult();
-  var h5 = 'يوجد '+S.jobsList.length+' وظائف متاحة الآن، منها:<br />';
-  S.jobsList.slice(0,3).forEach(function(j){ h5 += '<br /><b>'+esc(j.title)+'</b> — '+esc(j.employer)+' — '+egp(j.salary); });
+  var h5 = 'فيه '+S.jobsList.length+' وظيفة ظاهرة في آخر قائمة وصلت للتطبيق (ممكن تكون مفلترة أو اتغيرت — التأكيد في قسم الوظائف)، منها:<br />';
+  S.jobsList.slice(0,3).forEach(function(j){ h5 += '<br /><b>'+esc(j.title)+'</b> — '+esc(j.employer)+' — '+esc(egp(j.salary)); });
   return h5 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'jobs\')">تصفح الوظائف وقدّم</button>';
 }
 /* R16-MISC/P10A-1: الأقسام التي يملك فيها المستخدم الحالي نشاط
@@ -55406,7 +55502,7 @@ var DICT = {
 'التفعيل يثبت رابط الواجهة الجديد بعد نجاح فتحه؛ السابق يفضل محفوظ للرجوع.':'Activation confirms the new frontend link after it opens successfully; the previous one stays saved for rollback.',
 'التفعيل يجهز التحليلات من غير إرسال بيانات حساسة؛ التجميد يوقف القياس الجديد.':'Activation prepares analytics without sending sensitive data; freezing stops new measurement.',
 'التفعيل يجهز التخزين الجديد؛ نقل الصور القديمة يحتاج نسخ وفحص قبل إيقاف السابق.':'Activation prepares the new storage; moving old images needs copying and checking before switching the previous one off.',
-'التفعيل يجهز المزود؛ أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.':'Activation prepares the provider; any generated image still waits for the vendor approval before publishing.',
+'التجميد هنا يوقف توليد الصور فورًا حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.':'Freezing here stops image generation immediately even if server settings are enabled. Actually enabling generation also requires the server variables (AI_PRODUCT_IMAGE_*) — this slot alone does not turn it on. Any generated image still waits for the vendor approval before publishing.',
 'التفعيل يجهز مزود SMS؛ الإرسال الفعلي يحتاج ربط واختبار ورصيد عند المزود.':'Activation prepares the SMS provider; actual sending needs connection, testing and provider credit.',
 'التفعيل يجهز مزود الإيميل الجديد بعد اكتمال بياناته؛ الإرسال الحقيقي يتبدل بعد اختبار وصول آمن.':'Activation prepares the new email provider once its details are complete; real sending switches after a safe delivery test.',
 'التفعيل يجهز وجهة النسخ الجديدة؛ لا تعتبر النسخة الخارجية كاملة إلا بعد نجاح نسخ واسترجاع تجريبي.':'Activation prepares the new backup destination; the external backup only counts as complete after a successful test backup and restore.',
@@ -55472,7 +55568,7 @@ var DICT = {
 'رقم المشروع Project ID — اختياري':'Project ID — optional',
 'رقم تعريف رقم الهاتف Phone Number ID — اختياري':'Phone Number ID — optional',
 'صور المنتجات والإيصالات والمستندات':'Product images, receipts and documents',
-'صور المنتجات والترجمة والمساعدة الذكية':'Product images, translation and smart assistance',
+'صور المنتجات بالذكاء الاصطناعي (المساعد والترجمة محليان بلا مزوّد)':'AI product images (the assistant and translation are local, with no provider)',
 'عرض العناوين وفتح الاتجاهات وتحديد المواقع':'Showing addresses, opening directions and locating places',
 'غير مربوطة':'Not connected',
 'غير مربوطة — مقفولة ومخفية':'Not connected — switched off and hidden',
@@ -63802,11 +63898,12 @@ var DICT = {
 'اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ لوحده مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.':'Enter the number and press “Activate” — the number is saved on its own with the press. The first “Activate” press before linking opens the activation page (Meta) ready just for confirmation — the number, templates and webhook are prepared in advance. Cost at Meta\'s price for Egypt: a transaction message ~0.19 EGP, and the first 1,000 service messages per month are free.',
 'أي مستخدم يرسل طلب «عايز أوصّل طلبات» من صفحة «حسابي — الانضمام للمنصة»، ومالك المنصة وحده هو من يعتمد الطلب يدوي من لوحة التحكم؛ وبعد الاعتماد يُكمل صاحب الحساب بيانات التوصيل الخاصة به فتظهر له المهام. لا توجد أي طريقة أخرى للانضمام أو لتفعيل التوصيل ذاتيًا.':'Any user sends a «I want to deliver orders» request from the «My account — Join the platform» page, and only the platform owner approves the request manually from the control panel; after approval, the account holder completes their delivery details and tasks appear for them. There is no other way to join or to enable delivery by yourself.',
 'سجّل شركات التوصيل هنا؛ يختار منها المندوب عند التسجيل («تبع شركة ولا حر»). لكل شركة نموذج محاسبة زي التجار: اشتراك شهري و/أو عمولة % من أجرة طلبات مناديبها المنفذة فعلًا — والمبالغ يحددها المالك ويغيّرها في أي وقت، والتغيير يسري من تاريخه لقدام مش بأثر رجعي.':'Register delivery companies here; the courier chooses one of them when registering («With a company or freelance»). Each company has an accounting model like merchants: a monthly subscription and/or a commission % of the fee for its couriers\' actually completed orders — the amounts are set by the owner and can be changed at any time, and changes apply from their date forward, not retroactively.',
-'الدفع في هذا النموذج مباشر لصاحب النشاط: تختار من الطرق المسجلة لدى صاحب النشاط (محفظة، إنستا باي، تحويل بنكي) وتحوّل إليه على طول من تطبيقك، ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته. ماينفعش دفع نفس الطلب مرتين أبدًا.':'Payment in this model is direct to the business owner: choose from the methods registered with the business owner (wallet, InstaPay, bank transfer) and transfer to them straight from your app, and your order remains «Awaiting payment receipt confirmation» until the business owner confirms receipt from their dashboard. The same order can never be paid twice.',
+'الدفع حسب الطرق اللي النشاط عارضها وقت التأكيد: كاش، أو محفظة الاسترداد الداخلية عند نفس النشاط، أو تحويل مباشر لصاحب النشاط (محفظة، إنستا باي، تحويل بنكي) ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته. ماينفعش دفع نفس الطلب مرتين أبدًا.':'Payment follows the methods the business offers at confirmation: cash, the internal refund wallet at the same business, or a direct transfer to the business owner (wallet, InstaPay, bank transfer), and your order stays «Awaiting payment receipt confirmation» until the owner confirms from their dashboard. The same order can never be paid twice.',
 'هذا النموذج يعمل بالكامل داخل متصفح المستخدم بلا خادم، فماينفعش منع التلاعب عبر أدوات المتصفح تقنيًا — بدلًا من ذلك يراقب النظام وضع «تصرّف كموظف» كل 5 ثوانٍ، وأي تغيير خارج المسار الرسمي يُعاد لوحده إلى القيمة المعتمدة ويُسجَّل في سجل العمليات مع تنبيه.':'This model runs entirely in the user\'s browser with no server, so tampering through browser tools cannot technically be prevented — instead, the system monitors “Act as employee” mode every 5 seconds, and any change outside the official path is automatically reverted to the approved value and recorded in the operations log with an alert.',
 'بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ. البلاغ الذي تمت مراجعته يمكن مسحه نهائي من القائمة (يبقى قرار المراجعة مسجلًا في سجل التدقيق).':'User reports about fake or violating ads and about violating content on business pages. Review each report and take action: block the ad, disable the violating business, or ignore the report. A reviewed report can be permanently deleted from the list (the review decision remains recorded in the audit log).',
 'برنامج النقاط والمكافآت مخفي تمام عن كل الأدوار (مستخدم، صاحب نشاط، موظف) ولا يظهر في أي شاشة. البيانات ومنطق النقاط ما زالا موجودين في النظام — من هنا بس (مالك المنصة) تقدر تظهره بعدين للي تختاره، وتحديد قيمة النقاط والمكافآت المتاحة وشروط الاستبدال.':'The points and rewards program is completely hidden from all roles (user, business owner, employee) and does not appear on any screen. The points data and logic still exist in the system — only from here (platform owner) can you show it later to whomever you choose, and set the points value, available rewards, and redemption terms.',
-'من «حسابي — طلباتي وحجوزاتي» اضغط «إلغاء الحجز» بجانب الحجز، هتظهر نسبة الاسترداد حسب الوقت المتبقي (كامل قبل أكثر من 48 ساعة، 50% قبل 48 ساعة وأكثر من 24 ساعة، ولا استرداد قبل 24 ساعة أو أقل)، وبعدين اطلب الاسترداد من نفس المكان وسيُراجع في الإدارة.':'From «My account — My orders and bookings», tap «Cancel booking» next to the booking; the refund percentage will appear based on the time remaining (full refund more than 48 hours before, 50% between 48 and 24 hours before, and no refund 24 hours or less before), then request the refund from the same place and it will be reviewed by the administration.',
+'من «حسابي — طلباتي وحجوزاتي» اضغط «إلغاء الحجز» بجانب الحجز، هتظهر لك نسبة الاسترداد وسياسة الإلغاء الخاصة بالنشاط قبل التأكيد، وبعدين اطلب الاسترداد من نفس المكان وسيُراجع في الإدارة. الاسترداد بيكون على قد اللي دفعته فعلًا بس، وبيروح لمحفظة الاسترداد الخاصة بنفس النشاط لحد ما تأكد الاستلام.':'From «My account — My orders and bookings», tap «Cancel booking» next to the booking; the refund percentage and the business cancellation policy appear before you confirm, then request the refund from the same place for administration review. Refunds cover only what you actually paid and go to the refund wallet at the same business until you confirm receipt.',
+'الدفع حسب الطرق اللي النشاط عارضها: كاش، أو محفظة الاسترداد الداخلية عند نفس النشاط، أو تحويل مباشر لصاحب النشاط (محفظة أو إنستا باي أو حساب بنكي) ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام. كل نشاط بيختار طرقه بنفسه، فاللي ظاهر عند التأكيد هو المتاح فعلًا.':'Payment follows the methods the business offers: cash, the internal refund wallet at the same business, or a direct transfer to the business owner (wallet, InstaPay or bank account), and your order stays «Awaiting payment receipt confirmation» until the owner confirms. Each business chooses its own methods, so what shows at confirmation is what is actually available.',
 'مقفلة ومخفية عن العملاء والتجار والموظفين. اختر البوابة، الصق المطلوب في خاناته، انسخ رابط الإشعارات للوحة البوابة، وبعدها اضغط «تفعيل الآن» — هيحفظ ويختبر ويفعّل على طول. بيانات البطاقة نفسها العميل بيدخلها في صفحة البوابة، ومش بتوصل للمنصة أبدًا.':'Locked and hidden from customers, merchants, and employees. Choose the gateway, paste what is required into its fields, copy the notifications URL to the gateway dashboard, then tap «Activate now» — it will save, test, and activate right away. The card details themselves are entered by the customer on the gateway page and never reach the platform.',
 'التاجر اللي عليه اشتراك الشهر الحالي بس بيتوقف بعد كام يوم من أول الشهر — غيّر المدة في أي وقت وتسري على الإيقافات الجاية بس؛ اللي اتوقف قبل كده بيفضل موقوف لحد ما يدفع. (0 يعني الإيقاف من أول يوم، و60 يعني عمليًا مفيش إيقاف على الشهر الحالي لوحده.':'A trader who owes only the current month\'s subscription is suspended a few days after the start of the month — change the period at any time and it applies to future suspensions only; anyone already suspended stays suspended until they pay. (0 means suspension from the first day, and 60 means practically no suspension for the current month alone.',
 'إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.':'Managing paid commercial ads (per section 14 of the friend\'s guide): one monthly package (30 days — 200 EGP), review before publishing, stop at any time, and clear labelling with the word “Ad” or “Sponsored”. Homepage banners (bn1) and classified ads stay in their tabs and are not touched here.',

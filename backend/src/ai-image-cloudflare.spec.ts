@@ -17,7 +17,11 @@ const fakeFetch =
       headers: { get: () => type },
       json: () => Promise.resolve(body),
       arrayBuffer: () =>
-        Promise.resolve(new TextEncoder().encode('imgbytes').buffer),
+        Promise.resolve(
+          new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+          ]).buffer,
+        ),
     });
 
 const ON = {
@@ -58,14 +62,18 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
     let seen: { url: string; headers: Record<string, string> } | null = null;
     const fetchFn: AiFetch = async (url, init) => {
       seen = { url, headers: init.headers };
-      return fakeFetch(200, { result: { image: 'aGVsbG8=' } })(url, init);
+      return fakeFetch(200, {
+        result: { image: '/9j/4AAQSkZJRgAAAAAAAAAAAAAAAAAAAAAAAAAA' },
+      })(url, init);
     };
     const p = createCloudflareAiImageProvider(
       { accountId: 'acct-test', apiToken: 'token-test', model: '@cf/x' },
       fetchFn,
     );
     const out = await p.generate('prompt', new AbortController().signal);
-    expect(out.imageUrl).toBe('data:image/jpeg;base64,aGVsbG8=');
+    expect(out.imageUrl).toBe(
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    );
     expect(seen!.url).toContain('/accounts/acct-test/ai/run/@cf/x');
     expect(seen!.headers.Authorization).toBe('Bearer token-test');
   });
@@ -103,7 +111,9 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
 
     const on = resolveAiImageProvider(
       ON,
-      fakeFetch(200, { result: { image: 'aGVsbG8=' } }),
+      fakeFetch(200, {
+        result: { image: '/9j/4AAQSkZJRgAAAAAAAAAAAAAAAAAAAAAAAAAA' },
+      }),
     );
     const r1 = await generatePendingAiImage({
       ...on,

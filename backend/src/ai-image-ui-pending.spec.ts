@@ -62,7 +62,13 @@ type SvcApi = {
   ) => Promise<AiResult>;
 };
 type Where = {
-  where: { id?: string; vendorId?: string; dayKey?: string; state?: string };
+  where: {
+    id?: string;
+    vendorId?: string;
+    dayKey?: string;
+    state?: string;
+    publishedUrl?: string;
+  };
 };
 
 function makeSvc() {
@@ -76,19 +82,47 @@ function makeSvc() {
     count: ({ where }: Where) =>
       Promise.resolve(
         variants.filter(
-          (r) => r.vendorId === where.vendorId && r.dayKey === where.dayKey,
+          (r) =>
+            (where.vendorId === undefined || r.vendorId === where.vendorId) &&
+            (where.dayKey === undefined || r.dayKey === where.dayKey) &&
+            (where.state === undefined || r.state === where.state),
         ).length,
       ),
     find: ({ where }: Where) =>
       Promise.resolve(
         variants.filter(
-          (r) => r.vendorId === where.vendorId && r.state === where.state,
+          (r) =>
+            (where.vendorId === undefined || r.vendorId === where.vendorId) &&
+            (where.state === undefined || r.state === where.state),
         ),
       ),
     findOne: ({ where }: Where) =>
-      Promise.resolve(variants.find((r) => r.id === where.id) ?? null),
+      Promise.resolve(
+        variants.find(
+          (r) =>
+            (where.id === undefined || r.id === where.id) &&
+            (where.vendorId === undefined || r.vendorId === where.vendorId) &&
+            (where.state === undefined || r.state === where.state) &&
+            (where.publishedUrl === undefined ||
+              r.publishedUrl === where.publishedUrl),
+        ) ?? null,
+      ),
+    update: (
+      criteria: { id: string; state?: string },
+      patch: Record<string, unknown>,
+    ) => {
+      const r = variants.find(
+        (x) =>
+          x.id === criteria.id &&
+          (criteria.state === undefined || x.state === criteria.state),
+      );
+      if (!r) return Promise.resolve({ affected: 0 });
+      Object.assign(r, patch);
+      return Promise.resolve({ affected: 1 });
+    },
     create: (x: VariantRow): VariantRow => ({
       id: `55555555-5555-4555-8555-${String(variants.length + 1).padStart(12, '0')}`,
+      createdAt: new Date(),
       ...x,
     }),
     save: (r: VariantRow) => {

@@ -1101,6 +1101,10 @@ export class Product {
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   oldPrice?: number | null;
   @Column({ nullable: true }) imageUrl?: string;
+  /** الصورة الحالية مولّدة بالذكاء الاصطناعي — وسمها يصل للعميل
+   *  ولا يضيع عند النشر (فحص المساعد P1-3). أي صورة يرفعها التاجر
+   *  بنفسه تُصفّر العلم في مسار الكتابة. */
+  @Column({ type: 'boolean', default: false }) imageAiGenerated!: boolean;
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
   /** نوع الكمية (أحمد 2026-12-10): 'limited' مخزون حقيقي ينقص مع
@@ -2049,6 +2053,10 @@ export class Delivery {
    *  pre-existing rows (synchronize default). */
   @Column({ type: 'jsonb', default: [] }) declinedCourierIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
+  /** لحظة إسناد المندوب الحالي — شات الطلب يحجب عن البديل ما قبلها
+   *  (P1-6). null في صفوف قديمة = بلا حجب (لا تاريخ معروف). */
+  @Column({ type: 'timestamptz', nullable: true })
+  courierAssignedAt?: Date | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   fee!: number;
@@ -4717,7 +4725,7 @@ export class PointsLedgerEntry {
 @Entity('ai_product_image_variants')
 @Check(
   'CHK_ai_image_variant_state',
-  `"state" IN ('preview', 'approved', 'rejected')`,
+  `"state" IN ('generating', 'preview', 'approved', 'rejected', 'failed', 'expired')`,
 )
 @Index('IDX_ai_image_variants_vendor_state', ['vendorId', 'state'])
 @Index('IDX_ai_image_variants_vendor_day', ['vendorId', 'dayKey'])
@@ -4728,11 +4736,16 @@ export class AiProductImageVariant {
   @Column({ type: 'uuid', nullable: true }) productId?: string | null;
   @Column({ type: 'uuid' }) requestedBy!: string;
   @Column({ type: 'varchar', length: 16, default: 'preview' })
-  state!: 'preview' | 'approved' | 'rejected';
+  state!:
+    'generating' | 'preview' | 'approved' | 'rejected' | 'failed' | 'expired';
   @Column({ type: 'varchar', length: 32 }) provider!: string;
   @Column({ type: 'text' }) prompt!: string;
-  /** data-URL المعاينة المعلّقة — لا تُعرض إلا لصاحب النشاط/فريقه. */
-  @Column({ type: 'text' }) imageData!: string;
+  /** data-URL المعاينة المعلّقة — لا تُعرض إلا لصاحب النشاط/فريقه.
+   *  null أثناء الحجز (generating) وبعد الفشل/الانتهاء/الرفض حتى
+   *  لا تحتفظ القاعدة بصور ميتة (P1-1/P1-11). */
+  @Column({ type: 'text', nullable: true }) imageData?: string | null;
+  /** انتهاء المعاينة المعلّقة (7 أيام) — بعدها expired بلا صورة. */
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   /** رابط التخزين العام بعد الموافقة والنشر فقط. */
   @Column({ type: 'varchar', nullable: true }) publishedUrl?: string | null;
   /** يوم القاهرة YYYY-MM-DD لحصة التوليد اليومية الدائمة. */

@@ -82,6 +82,10 @@ export interface AiImageConfig {
   provider: 'none' | 'cloudflare' | 'pollinations' | 'selfhosted';
   /** حد يومي لكل نشاط حتى لا تُستنزف الحصة المجانية المشتركة. */
   dailyLimitPerActivity: number;
+  /** سقف يومي عام للتطبيق كله (كل الأنشطة) — حصة المزوّد مشتركة. */
+  dailyLimitGlobal: number;
+  /** سقف يومي لكل مالك عبر كل أنشطته وموظفيه. */
+  dailyLimitPerOwner: number;
 }
 
 // بحث 2026-12-15: Cloudflare Workers AI وحده مجاني بلا بطاقة وقابل
@@ -105,15 +109,29 @@ export function aiImageConfigFromEnv(
     : 'none';
   const enabled =
     env.AI_PRODUCT_IMAGE_ENABLED === 'true' && provider !== 'none';
-  const rawLimit = Number(env.AI_PRODUCT_IMAGE_DAILY_LIMIT);
-  const dailyLimitPerActivity =
-    Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100
-      ? rawLimit
-      : 3; // الحصة المجانية كلها عشرات الصور يوميًا
+  const clamp = (raw: string | undefined, def: number, max: number) => {
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 && n <= max ? n : def;
+  };
+  // الحصة المجانية كلها عشرات الصور يوميًا: الافتراضي محافظ، وأي
+  // قيمة غريبة ترجع للافتراضي لا لسقف مفتوح.
+  const dailyLimitPerActivity = clamp(env.AI_PRODUCT_IMAGE_DAILY_LIMIT, 3, 100);
+  const dailyLimitGlobal = clamp(
+    env.AI_PRODUCT_IMAGE_GLOBAL_DAILY_LIMIT,
+    50,
+    500,
+  );
+  const dailyLimitPerOwner = clamp(
+    env.AI_PRODUCT_IMAGE_OWNER_DAILY_LIMIT,
+    10,
+    200,
+  );
   return {
     enabled,
     provider: enabled ? provider : 'none',
     dailyLimitPerActivity,
+    dailyLimitGlobal,
+    dailyLimitPerOwner,
   };
 }
 
@@ -129,11 +147,32 @@ export interface AiImagePromptInput {
  * الاسم العربي يمر كما هو (المزوّد يترجم داخليًا أو يُرفض الطلب
  * بأمان)، والقالب الإنجليزي ثابت حتى تكون النتيجة متوقعة.
  */
+// حقن البرومبت (فحص المساعد 2026-12-21 P1-3): اسم/وصف المنتج نص
+// حر من التاجر، فلا يمر طلب يطلب أشخاصًا/شعارات/نصوصًا/علامات —
+// القالب وحده لا يكفي لأن المدخل قد ينافس التعليمات اللاحقة.
+// الرفض صريح (null) بدل تعقيم صامت يغيّر المنتج.
+const AI_PROMPT_BLOCKED =
+  /(امرأة|امراه|رجل|شخص|أشخاص|اشخاص|وجه|عارضة|عارضه|موديل|يلبس|تلبس|لابس|شعار|لوجو|علامة تجارية|علامه تجاريه|نص مكتوب|اكتب|حروف|واترمارك|woman|women|man\b|person|people|face|model wearing|wearing|logo|brand|trademark|watermark|text saying|letters|nike|adidas|apple logo|samsung|gucci|zara)/i;
+export function aiPromptBlocked(text: string): boolean {
+  return AI_PROMPT_BLOCKED.test(String(text ?? ''));
+}
+function cleanPromptPart(v: string | null | undefined, max: number): string {
+  // أسطر/اقتباسات/محارف تحكم تُزال حتى لا تُبنى تعليمة ثانية.
+  return String(v ?? '')
+    .split('')
+    .map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch))
+    .join('')
+    .replace(/["“”«»`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
 export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
-  const name = (input.nameAr ?? '').trim().slice(0, 120);
+  const name = cleanPromptPart(input.nameAr, 120);
   if (!name) return null;
-  const desc = (input.description ?? '').trim().slice(0, 240);
-  const cat = (input.categoryName ?? '').trim().slice(0, 60);
+  const desc = cleanPromptPart(input.description, 240);
+  const cat = cleanPromptPart(input.categoryName, 60);
+  if (aiPromptBlocked(`${name} ${desc} ${cat}`)) return null;
   return [
     `Professional e-commerce product photo of: ${name}.`,
     desc ? `Details: ${desc}.` : '',

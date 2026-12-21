@@ -134,6 +134,7 @@ FILES=(
   gap-ops-g-pending-escalation.sql
   rc-f1-settlement-recalc.sql
   action-idempotency.sql
+  assistant-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

@@ -3252,7 +3252,10 @@ export class AdminService {
             (
               await tx
                 .getRepository(Delivery)
-                .update({ courierId: courier.id }, { courierId: null })
+                .update(
+                  { courierId: courier.id },
+                  { courierId: null, courierAssignedAt: null },
+                )
             ).affected,
           );
         }
