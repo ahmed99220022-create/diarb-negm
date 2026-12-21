@@ -324,8 +324,10 @@ describe('script blocks', () => {
     for (const line of HTML.split('\n')) {
       const t = line.trim();
       if (t === '<script>') cur = [];
-      else if (t === '</script>' && cur) {
-        blocks.push(cur.join('\n'));
+      else if (t.startsWith('<script>') && !t.endsWith('</script>'))
+        cur = [t.slice(8)];
+      else if (cur && t.endsWith('</script>')) {
+        blocks.push([...cur, t.slice(0, -9)].join('\n'));
         cur = null;
       } else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>'))

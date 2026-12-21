@@ -109,6 +109,8 @@ type EnvDefaults = {
   toast: (msg: string, err?: boolean) => void;
   render: () => void;
   confirm: () => boolean;
+  dnConfirm: (msg?: unknown) => Promise<boolean>;
+  dnPrompt: (msg?: unknown, def?: unknown) => Promise<string | null>;
   document: {
     getElementById: (id: string) => El | null;
     querySelector: (sel: string) => El | null;
@@ -259,6 +261,8 @@ function makeEnv(
       calls.order.push('render');
     },
     confirm: () => true,
+    dnConfirm: () => Promise.resolve(true),
+    dnPrompt: () => Promise.resolve(''),
     document: {
       getElementById: (id: string) => els[id] || null,
       querySelector: (sel: string) => (overrides.query || {})[sel] || null,
@@ -741,6 +745,8 @@ describe('مودال المدة ونداءات الـAPI', () => {
     e.saveTeamWindow();
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.apiPost).toHaveLength(1);
     expect(e.calls.apiPost[0].p).toBe('/vendors/biz-1/team/m1/windows');
     expect(e.calls.apiPost[0].body).toEqual({
@@ -767,12 +773,16 @@ describe('مودال المدة ونداءات الـAPI', () => {
     e.saveTeamWindow();
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.apiPost[0].body.code).toBeNull();
     expect(e.calls.apiPost[0].body.effect).toBe('deny');
   });
   it('إنهاء المدة: DELETE windows/:id بعد تأكيد', async () => {
     const e = makeEnv({ team: [member], biz });
     e.endTeamWindow('m1', 'w1');
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     expect(e.calls.apiDelete).toEqual(['/vendors/biz-1/team/m1/windows/w1']);
@@ -796,6 +806,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     e.setTeamPerm('m1', 'viewPayments', true);
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.apiPatch[0].p).toBe('/vendors/biz-1/team/m1');
     expect(e.calls.apiPatch[0].body.permissions).toEqual(
       expect.arrayContaining([
@@ -808,13 +820,17 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     expect(e.calls.toast[0].msg).toContain('اتفعّلت «عرض المدفوعات والتسويات»');
     expect(e.calls.toast[0].msg).toContain('بشكل دائم');
   });
-  it('صلاحية حساسة بلا تأكيد لا تُحفظ', () => {
+  it('صلاحية حساسة بلا تأكيد لا تُحفظ', async () => {
     const e = makeEnv({
       team: [mkMember()],
       biz,
-      env: { confirm: () => false },
+      env: { dnConfirm: () => Promise.resolve(false) },
     });
     e.setTeamPerm('m1', 'viewPayments', true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.apiPatch).toHaveLength(0);
   });
   it('خطأ الحفظ: إعادة مزامنة من الخادم قبل الرسم، لا قيمة متفائلة', async () => {
@@ -829,6 +845,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.order).toContain('sync');
     expect(e.calls.order.lastIndexOf('render')).toBeGreaterThan(
       e.calls.order.indexOf('sync'),
@@ -838,6 +856,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
   it('بريسيت عضو يحفظ خارج القسم ولا يمسه', async () => {
     const e = makeEnv({ team: [mkMember()], biz });
     e.applyTeamMemberPreset('m1', 'cashier');
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     const perms = e.calls.apiPatch[0].body.permissions;
@@ -862,6 +882,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     };
     const e = makeEnv({ team: [], biz, els });
     e.addTeamMember();
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     expect(e.calls.dnCreatePost[0].p).toBe('/vendors/biz-1/team-invitations');
@@ -913,6 +935,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     // Persistent Arabic unavailable state, not just a toast:
     expect(e.TEAM_UI.inviteError).toContain('قناة الدعوة غير متاحة دلوقتي');
     expect(e.TEAM_UI.inviteError).toContain('محفوظة زي ما هي');
@@ -933,6 +957,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     // Retry with the same data succeeds and clears the draft:
     fail = false;
     e.addTeamMember();
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -1005,6 +1031,8 @@ describe('الدعوات المعلّقة — حالات وإلغاء', () => {
     expect(h).toContain('عرض استردادات النشاط مفعّل لفترة');
     expect(h).toContain("i1CancelInvitation('biz-1','inv1')");
     e.i1CancelInvitation('biz-1', 'inv1');
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     expect(e.calls.apiDelete).toContain('/vendors/biz-1/team-invitations/inv1');

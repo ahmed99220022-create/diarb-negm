@@ -260,7 +260,8 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     const lines = html.split('\n').map((l) => l.trim());
     const inline =
       (html.includes('<script>try{var _t') ? 1 : 0) +
-      (html.includes('<script>try{var _l') ? 1 : 0);
+      (html.includes('<script>try{var _l') ? 1 : 0) +
+      (html.includes('<script>/* PWA') ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inline;
     const closes = lines.filter((l) => l === '</script>').length + inline;
     expect(opens).toBe(45); // + batchgaps wallet-accounts/permissions-import block

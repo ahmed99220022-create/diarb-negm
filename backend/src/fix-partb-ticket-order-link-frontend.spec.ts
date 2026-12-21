@@ -51,6 +51,16 @@ type TicketRow = {
 function makeCtx(complaints: TicketRow[]) {
   const sandbox: Record<string, unknown> = {
     console,
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')
@@ -213,7 +223,7 @@ describe('Part-B D4 — order number links its ticket', () => {
       'try{ window.adminOrdersBookings',
     );
     expect(ordersList).toContain(
-      "onclick=\"w4OpsShowOrder(\\'' + sid + '\\')\"",
+      "onclick=\"w4OpsShowOrder(\\'' + escJs(sid) + '\\')\"",
     );
     expect(ordersList).toContain('title="فتح الطلب"');
     // Ticket rows (staff list + customer «تذاكري») use the link helper.
