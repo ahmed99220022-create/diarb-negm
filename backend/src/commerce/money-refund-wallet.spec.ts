@@ -10,6 +10,7 @@
 import {
   CommerceService,
   refundAccountedAmount,
+  approvedRefundCapAmount,
   supplementaryRefundAmount,
   bookingConfirmedPaidAmount,
   walletLockKey,
@@ -201,6 +202,19 @@ describe('1) الباقي المستحق بعد استرداد جزئي/رفض �
         { amount: 50, status: 'approved', partialOfferId: UUID },
       ]),
     ).toBe(50);
+  });
+  it('سقف الاسترداد الإداري: العرض الجزئي لا يُخصم من الإجمالي المخفَّض مرتين', () => {
+    // إجمالي أصلي 100، عرض جزئي معتمد 30 قلّل الإجمالي إلى 70،
+    // واسترداد إداري سابق 10: المحسوب على السقف 10 فقط،
+    // فالباقي القابل للاسترداد 60 لا 30.
+    const rows = [
+      { amount: 30, status: 'approved', partialOfferId: UUID },
+      { amount: 10, status: 'approved' },
+      { amount: 5, status: 'pending' },
+      { amount: 7, status: 'rejected' },
+    ];
+    expect(approvedRefundCapAmount(rows)).toBe(10);
+    expect(70 - approvedRefundCapAmount(rows)).toBe(60);
   });
 
   function refundTx(rows: Row[]) {

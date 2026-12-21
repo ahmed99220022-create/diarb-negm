@@ -637,6 +637,31 @@ export function refundAccountedAmount(
       .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
   );
 }
+/** المعتمد المحسوب على سقف الباقي: استرداد العرض الجزئي مستثنى
+ *  لأنه قلّل إجمالي الطلب أصلًا، فخصمه من السقف المحسوب على
+ *  الإجمالي المخفَّض يخصمه مرتين. يبقى داخل refundAmount
+ *  التراكمي المعروض فقط. */
+export function approvedRefundCapAmount(
+  rows: Array<{
+    amount?: number | string | null;
+    status?: string | null;
+    partialOfferId?: string | null;
+  }>,
+): number {
+  const approved = [
+    'approved',
+    'cash_pending_admin',
+    'settled_cash',
+    'settled_wallet',
+    'settled_customer',
+    'disputed',
+  ];
+  return round2(
+    rows
+      .filter((r) => !r.partialOfferId && approved.includes(r.status ?? ''))
+      .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
+  );
+}
 /** الباقي المستحق فوق ما حُسب أصلًا (0 = لا طلب تكميلي). */
 export function supplementaryRefundAmount(
   entitlement: number,
@@ -8651,7 +8676,7 @@ export class CommerceService {
             .filter((r) => APPROVED.includes(r.status))
             .reduce((sum, r) => sum + Number(r.amount ?? 0), 0),
         );
-        const priorApproved = priorApprovedAll;
+        const priorApproved = approvedRefundCapAmount(priorRows);
         const remaining = round2(total - priorApproved);
         // MoneyWF audit: explicit raw-body amount is piastre-exact
         // or rejected (same policy as commission cash-paid) —
@@ -14725,23 +14750,13 @@ export class CommerceService {
               ...siblings.map((x) => Number(x.originalTotal ?? 0)),
               Number(r.originalTotal ?? 0),
             );
-        const approvedOthers = siblings
-          .filter(
-            (x) =>
-              x.id !== r.id &&
-              [
-                'approved',
-                'cash_pending_admin',
-                'settled_cash',
-                'settled_wallet',
-                'settled_customer',
-                'disputed',
-              ].includes(x.status),
-          )
-          .reduce((sum, x) => sum + Number(x.amount ?? 0), 0);
+        const approvedOthers = approvedRefundCapAmount(
+          siblings.filter((x) => x.id !== r.id),
+        );
+        const capAmount = r.partialOfferId ? 0 : Number(r.amount);
         if (
           cap > 0 &&
-          round2(approvedOthers + Number(r.amount)) > round2(cap) + 0.005
+          round2(approvedOthers + capAmount) > round2(cap) + 0.005
         ) {
           throw new BadRequestException(
             'مجموع الاستردادات هيعدّي المبلغ المدفوع أصلًا — راجع الاستردادات السابقة الأول',
