@@ -52,11 +52,14 @@ describe('Team16 R1 — واجهة/PWA', () => {
     expect(sizes).toContain('512x512');
   });
 
-  it('صور القوائم كسولة التحميل، وSW فيه fetch شبكي بلا كاش', () => {
+  it('صور القوائم كسولة التحميل، وSW شبكي مع قشرة أوفلاين فقط', () => {
     const lazy = (HTML.match(/loading="lazy" decoding="async"/g) || []).length;
     expect(lazy).toBeGreaterThanOrEqual(8);
     expect(SW).toContain("addEventListener('fetch'");
-    expect(SW).not.toContain('caches.open');
-    expect(SW).not.toContain('cache.put');
+    // PWA P1-6: only the shell document is cached (network-first
+    // navigations); API/data responses are never cached.
+    expect(SW).toContain('dn-shell-v1');
+    expect(SW).toContain("event.request.mode === 'navigate'");
+    expect(SW).not.toContain('/orders');
   });
 });

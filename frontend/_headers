@@ -24,9 +24,17 @@
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
 /index.html
   Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/404.html
+  Cache-Control: no-cache
+/privacy.html
+  Cache-Control: no-cache
+/version.json
+  Cache-Control: no-store
 /sw.js
   Cache-Control: no-cache
 /manifest.webmanifest
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=3600, stale-while-revalidate=3600
 /*.png
-  Cache-Control: public, max-age=604800
+  Cache-Control: public, max-age=86400, stale-while-revalidate=86400

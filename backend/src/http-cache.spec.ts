@@ -11,6 +11,8 @@ import {
   etagFor,
   ifNoneMatchMatches,
   publicCacheRule,
+  isSensitivePrivatePath,
+  PUBLIC_CACHE_RULES,
 } from './http-cache';
 
 interface RawRes {
@@ -143,6 +145,14 @@ describe('http-cache: middleware على Express حقيقي', () => {
       privateCalls += 1;
       res.json(bigList);
     });
+    app.get('/private-list', (_req, res) => {
+      res.json(bigList);
+    });
+    app.get('/download-bare', (_req, res) => {
+      // No Cache-Control from the handler (financial report shape).
+      res.setHeader('Content-Disposition', 'attachment; filename="r.csv"');
+      res.json(bigList);
+    });
     app.get('/health', (_req, res) => res.json({ ok: true }));
     app.get('/boom', (_req, res) => res.status(500).json({ message: 'خطأ' }));
     app.get('/download', (_req, res) => {
@@ -162,8 +172,8 @@ describe('http-cache: middleware على Express حقيقي', () => {
   });
 
   it('gzip: الرد الكبير بيتضغط وبيتفك لنفس الجسم، مع Vary وETag مختلف', async () => {
-    const identity = await raw(port, '/orders/mine');
-    const gz = await raw(port, '/orders/mine', { 'Accept-Encoding': 'gzip' });
+    const identity = await raw(port, '/private-list');
+    const gz = await raw(port, '/private-list', { 'Accept-Encoding': 'gzip' });
     expect(identity.headers['content-encoding']).toBeUndefined();
     expect(gz.headers['content-encoding']).toBe('gzip');
     expect(gz.body.length).toBeLessThan(identity.body.length / 3);
@@ -177,34 +187,35 @@ describe('http-cache: middleware على Express حقيقي', () => {
   it('الرد الصغير مبيتضغطش، وgzip;q=0 بيتمنع', async () => {
     const small = await raw(port, '/health', { 'Accept-Encoding': 'gzip' });
     expect(small.headers['content-encoding']).toBeUndefined();
-    const refused = await raw(port, '/orders/mine', {
+    const refused = await raw(port, '/private-list', {
       'Accept-Encoding': 'gzip;q=0',
     });
     expect(refused.headers['content-encoding']).toBeUndefined();
   });
 
   it('ETag/304: إعادة التحقق بترد فاضية، والغلط بيرد 200', async () => {
-    const first = await raw(port, '/orders/mine', {
+    const first = await raw(port, '/private-list', {
       'Accept-Encoding': 'gzip',
     });
     const etag = first.headers.etag as string;
-    const reval = await raw(port, '/orders/mine', {
+    const reval = await raw(port, '/private-list', {
       'Accept-Encoding': 'gzip',
       'If-None-Match': etag,
     });
     expect(reval.status).toBe(304);
     expect(reval.body.length).toBe(0);
     expect(reval.headers.etag).toBe(etag);
-    const wrong = await raw(port, '/orders/mine', {
+    const wrong = await raw(port, '/private-list', {
       'If-None-Match': '"nope"',
     });
     expect(wrong.status).toBe(200);
     expect(wrong.body.length).toBeGreaterThan(0);
   });
 
-  it('الخاص: private, no-cache — عمره ما يبقى public', async () => {
+  it('الخاص الحساس: private, no-store — عمره ما يبقى public ولا يتخزن على الجهاز', async () => {
     const r = await raw(port, '/orders/mine', { Authorization: 'Bearer x' });
-    expect(r.headers['cache-control']).toBe('private, no-cache');
+    expect(r.headers['cache-control']).toBe('private, no-store');
+    expect(r.headers.etag).toBeUndefined();
     expect(privateCalls).toBeGreaterThan(0);
   });
 
@@ -266,10 +277,23 @@ describe('http-cache: middleware على Express حقيقي', () => {
   });
 
   it('HEAD: هيدرز بس، وContent-Length بيطابق GET (الجسم بيتحذف قبلنا)', async () => {
-    const get = await raw(port, '/orders/mine');
-    const head = await raw(port, '/orders/mine', {}, 'HEAD');
+    const get = await raw(port, '/private-list');
+    const head = await raw(port, '/private-list', {}, 'HEAD');
     expect(head.body.length).toBe(0);
     expect(head.headers['content-length']).toBe(get.headers['content-length']);
     expect(head.headers['cache-control']).toBe('private, no-cache');
+  });
+
+  it('PWA P2-8/P2-10: تنزيل بلا ترويسة ياخد no-store، وقدم القوائم العامة محدود', async () => {
+    const dl = await raw(port, '/download-bare', { 'Accept-Encoding': 'gzip' });
+    expect(dl.headers['cache-control']).toBe('private, no-store');
+    expect(isSensitivePrivatePath('/wallet/me')).toBe(true);
+    expect(isSensitivePrivatePath('/finance/reports')).toBe(true);
+    expect(isSensitivePrivatePath('/products')).toBe(false);
+    for (const rule of PUBLIC_CACHE_RULES) {
+      expect(rule.maxAgeSec + rule.swrSec).toBeLessThanOrEqual(60);
+    }
+    const pub = await raw(port, '/products');
+    expect(pub.headers['cache-control']).toContain('stale-while-revalidate=30');
   });
 });

@@ -48,6 +48,11 @@ export const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 export interface PublicCacheRule {
   pattern: RegExp;
   maxAgeSec: number;
+  /** PWA P2-10: bounded stale window. Price/stock/open-state lists
+   *  may be at most maxAge+swr old (<=60s total); the rest get no
+   *  stale serving at all. Previously SWR was 2x maxAge (90-180s,
+   *  15min for the refund policy). */
+  swrSec: number;
 }
 
 /** القوائم العامة اللي بتتقرأ من غير تسجيل وردّها واحد لكل الضيوف.
@@ -55,26 +60,62 @@ export interface PublicCacheRule {
  *  /delivery-companies (بيانات أشخاص)، مفيش أي حاجة فيها حالة
  *  مستخدم. الـTTL قصير لأن الأسعار/المخزون/الفتح بيتغيروا. */
 export const PUBLIC_CACHE_RULES: PublicCacheRule[] = [
-  { pattern: /^\/categories$/, maxAgeSec: 60 },
-  { pattern: /^\/vendors$/, maxAgeSec: 30 },
-  { pattern: /^\/vendors\/[^/]+$/, maxAgeSec: 30 },
-  { pattern: /^\/vendors\/[^/]+\/products$/, maxAgeSec: 30 },
-  { pattern: /^\/products$/, maxAgeSec: 30 },
-  { pattern: /^\/products\/[^/]+$/, maxAgeSec: 30 },
-  { pattern: /^\/resources$/, maxAgeSec: 30 },
-  { pattern: /^\/banners$/, maxAgeSec: 60 },
-  { pattern: /^\/news$/, maxAgeSec: 60 },
-  { pattern: /^\/jobs$/, maxAgeSec: 60 },
-  { pattern: /^\/drugs$/, maxAgeSec: 60 },
-  { pattern: /^\/reviews$/, maxAgeSec: 30 },
-  { pattern: /^\/delivery-fees(\/matrix)?$/, maxAgeSec: 60 },
-  { pattern: /^\/public-settings$/, maxAgeSec: 60 },
-  { pattern: /^\/ads\/(active|types|areas|packages)$/, maxAgeSec: 60 },
-  { pattern: /^\/refunds\/policy$/, maxAgeSec: 300 },
+  { pattern: /^\/categories$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/vendors$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/vendors\/[^/]+$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/vendors\/[^/]+\/products$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/products$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/products\/[^/]+$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/resources$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/banners$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/news$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/jobs$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/drugs$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/reviews$/, maxAgeSec: 30, swrSec: 30 },
+  { pattern: /^\/delivery-fees(\/matrix)?$/, maxAgeSec: 60, swrSec: 0 },
+  { pattern: /^\/public-settings$/, maxAgeSec: 60, swrSec: 0 },
+  {
+    pattern: /^\/ads\/(active|types|areas|packages)$/,
+    maxAgeSec: 60,
+    swrSec: 0,
+  },
+  { pattern: /^\/refunds\/policy$/, maxAgeSec: 60, swrSec: 0 },
 ];
 
 export function publicCacheRule(path: string): PublicCacheRule | undefined {
   return PUBLIC_CACHE_RULES.find((r) => r.pattern.test(path));
+}
+
+/** PWA P2-8: personal/financial surfaces must not sit in the browser
+ *  HTTP cache on a shared device after logout. `private, no-cache`
+ *  still stores the body on disk (revalidation only); these paths get
+ *  `private, no-store`. Other private GETs keep no-cache + ETag. */
+const SENSITIVE_PRIVATE_PREFIXES = [
+  '/auth',
+  '/orders',
+  '/bookings',
+  '/wallet',
+  '/finance',
+  '/reports',
+  '/admin',
+  '/notifications',
+  '/push',
+  '/subscriptions',
+  '/payments',
+  '/refunds',
+  '/tickets',
+  '/favorites',
+  '/addresses',
+  '/couriers',
+  '/delivery-companies',
+  '/users',
+  '/me',
+];
+export function isSensitivePrivatePath(path: string): boolean {
+  const p = path.toLowerCase();
+  return SENSITIVE_PRIVATE_PREFIXES.some(
+    (pre) => p === pre || p.startsWith(`${pre}/`),
+  );
 }
 
 /** PHASE3-PERF: cache key with query params in canonical (sorted)
@@ -335,7 +376,8 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   // hit. A leader that errors / does not cache wakes waiters, which
   // then proceed normally; a 10s cap bounds the wait either way.
   const inFlight = new Map<string, Promise<void>>();
-  const publicCc = (maxAgeSec: number) => publicCacheControl(maxAgeSec, cdn);
+  const publicCc = (rule: PublicCacheRule) =>
+    publicCacheControl(rule.maxAgeSec, rule.swrSec, cdn);
   const cdnHeaders = (): Record<string, string> | undefined =>
     cdn
       ? {
@@ -397,7 +439,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
           gzipped: hit.gzipped,
           contentType: hit.contentType,
           status: 200,
-          cacheControl: publicCc(rule.maxAgeSec),
+          cacheControl: publicCc(rule),
           vary: ['Accept-Encoding', 'Authorization', 'Cookie'],
           wantGzip,
           isGetLike,
@@ -445,13 +487,13 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       const origEndHead = boundMethod(res.end, res);
       res.end = (chunk?: ResponseChunk | EndCallback, ...rest: unknown[]) => {
         res.end = origEndHead;
-        if (!res.getHeader?.('Cache-Control')) {
+        if (!res.getHeader?.('Cache-Control') || isSensitivePrivatePath(path)) {
           res.setHeader(
             'Cache-Control',
-            res.statusCode >= 400
-              ? 'no-store'
+            res.statusCode >= 400 || isSensitivePrivatePath(path)
+              ? 'private, no-store'
               : rule
-                ? publicCc(rule.maxAgeSec)
+                ? publicCc(rule)
                 : 'private, no-cache',
           );
         }
@@ -543,6 +585,15 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         (contentType !== '' && !COMPRESSIBLE.test(contentType)) ||
         body.length > MAX_BUFFER_BYTES;
       if (bypass) {
+        // PWA P2-8: downloads (financial CSV/XLSX reports) bypass the
+        // cache layer — stamp an explicit no-store instead of relying
+        // on browser defaults, unless the handler already chose one.
+        if (
+          res.getHeader?.('Content-Disposition') &&
+          !existingCc.includes('no-store')
+        ) {
+          res.setHeader('Cache-Control', 'private, no-store');
+        }
         if (headArgs && !res.headersSent) origWriteHead(...headArgs);
         return origEnd(body, cb);
       }
@@ -553,13 +604,16 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       if (cacheable && rule && cacheKey) {
         cache.set(cacheKey, { body, contentType, maxAgeSec: rule.maxAgeSec });
       }
-      const cacheControl = existingCc
-        ? existingCc
-        : cacheable && rule
-          ? publicCc(rule.maxAgeSec)
-          : status >= 400 || !isGetLike || path.toLowerCase().startsWith('/auth/')
-            ? 'no-store'
-            : 'private, no-cache';
+      const cacheControl =
+        isSensitivePrivatePath(path) && !cacheable
+          ? 'private, no-store'
+          : existingCc
+            ? existingCc
+            : cacheable && rule
+              ? publicCc(rule)
+              : status >= 400 || !isGetLike
+                ? 'no-store'
+                : 'private, no-cache';
 
       void serveBody(req, res, {
         body,
@@ -589,9 +643,10 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
 
 function publicCacheControl(
   maxAgeSec: number,
+  swrSec: number,
   cdn?: { sMaxAgeSec: number; staleWhileRevalidateSec: number },
 ): string {
-  const base = `public, max-age=${maxAgeSec}, stale-while-revalidate=${maxAgeSec * 2}`;
+  const base = `public, max-age=${maxAgeSec}, stale-while-revalidate=${swrSec}`;
   return cdn
     ? `${base}, s-maxage=${cdn.sMaxAgeSec}, stale-if-error=${cdn.staleWhileRevalidateSec}`
     : base;
@@ -641,7 +696,7 @@ async function serveBody(
   // ETag/304 للقراءات الناجحة بس؛ إعادة التحقق بعد ما الـauth
   // والـguards اشتغلوا خلاص (الـmiddleware بيغلّف الرد، مش بيسبقه)
   // إلا في حالة كاش القوائم العامة وهي أصلًا من غير credentials.
-  if (a.isGetLike && a.status === 200) {
+  if (a.isGetLike && a.status === 200 && !a.cacheControl.includes('no-store')) {
     const etag = etagFor(a.body, useGzip ? 'gzip' : 'identity');
     res.setHeader('ETag', etag);
     const ifNoneMatch = req.headers?.['if-none-match'];

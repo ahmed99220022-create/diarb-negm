@@ -365,18 +365,29 @@ function fcmTopic(tag: string): string | undefined {
  *  (defence in depth; a future SW change must not reopen it). */
 export function safePushUrl(raw: string | undefined): string {
   const u = String(raw ?? '').trim();
-  if (!u || u.length > 500) return '/';
+  // PWA P1-5: the app home is './' (relative to the SW scope), never
+  // '/' — on GitHub Pages '/' is the origin root, outside the
+  // /diarb-negm/ scope, so the SW fell back to home and every
+  // notification destination was lost.
+  if (!u || u.length > 500 || u === '/') return './';
   if (
-    !u.startsWith('/') ||
-    u.startsWith('//') ||
     u.includes('\\') ||
     [...u].some((c) => {
       const n = c.charCodeAt(0);
       return n <= 0x1f || n === 0x7f;
     })
   )
-    return '/';
-  return u;
+    return './';
+  // In-app hash destinations built by notification-copy.ts
+  // ('./#notif/<kind>/<id>') and the bare-hash spelling.
+  const hash = u.startsWith('./#') ? u.slice(2) : u.startsWith('#') ? u : null;
+  if (hash !== null) {
+    return /^#[A-Za-z0-9][A-Za-z0-9/_-]{0,200}$/.test(hash)
+      ? `./${hash}`
+      : './';
+  }
+  if (u.startsWith('/') && !u.startsWith('//')) return u;
+  return './';
 }
 
 /** Slice without splitting a surrogate pair (emoji) at the cut. */
@@ -1777,7 +1788,7 @@ export class PushService {
     return this.sendToUser(userId, {
       title: 'ديرب نجم — إشعار تجريبي',
       body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
-      url: '/',
+      url: './',
     });
   }
 }

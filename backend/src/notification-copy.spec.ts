@@ -240,7 +240,7 @@ describe('R4-D446 وجهة push وactionKind', () => {
   });
   it('بلا وجهة حقيقية: fallback الجذر فقط، ولا روابط خارجية/javascript', () => {
     expect(prepareNotification('u1', 'account', 'تنبيه', 'نص', {}).url).toBe(
-      '/',
+      './',
     );
     expect(
       notificationDestination('order', { orderId: 'javascript:alert(1)' }),
@@ -248,7 +248,7 @@ describe('R4-D446 وجهة push وactionKind', () => {
     expect(
       notificationDestination('order', { orderId: 'https://evil.example' }),
     ).toBeNull();
-    expect(notificationDestinationUrl(null)).toBe('/');
+    expect(notificationDestinationUrl(null)).toBe('./');
     expect(
       prepareNotification('u1', 'budget_alert', 'ميزانية', 'نص', {}).url,
     ).toBe('./#notif/finance/budget-alerts');

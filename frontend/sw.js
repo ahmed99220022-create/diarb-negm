@@ -1,10 +1,16 @@
 /* Diarb Negm — service worker (R55, Web Push via VAPID).
  *
- * This worker does ONE job: receive push messages and show them as
- * notifications. It is deliberately NOT a cache/offline worker — the
- * app is a live marketplace and a stale cache would serve old
- * prices, old order states and old code (the R52 stale-tab guard
- * exists precisely because of that risk).
+ * Jobs: (1) receive push messages and show them as notifications;
+ * (2) PWA P1-6 offline shell: cache ONLY the app shell document
+ * (index.html — code, no account/catalog data; all data comes from
+ * the API) network-first, so an installed app opened with no
+ * coverage shows the Arabic UI (queue badge, drafts, cart) instead
+ * of a browser error page. API and every other request stay
+ * network-only: no prices, order states or responses are ever
+ * cached (the R52 stale-tab guard exists precisely for that risk),
+ * and a successful navigation always replaces the cached shell, so
+ * the shell can only be served when the network is unreachable and
+ * the version guard prompts on reconnect if a newer build shipped.
  *
  * DEPLOY: the file must be served from the SAME directory as
  * index.html (./sw.js, scope ./) so its scope is the app's subpath
@@ -14,43 +20,139 @@
  * HTML instead of JavaScript.
  *
  * PUSH FLOW: the browser vendor's push service (FCM / Mozilla /
- * Apple) POSTs an encrypted payload → the browser decrypts it and
- * fires 'push' here → we show a notification. Tapping it opens (or
- * focuses) the URL carried in the payload (default: the app home).
+ * Apple) POSTs an encrypted payload, the browser decrypts it and
+ * fires 'push' here, we show a notification. Tapping it focuses an
+ * open app tab and navigates it to the payload URL (default: the
+ * app home), or opens a new window when none is open.
  */
+var DN_SHELL_CACHE = 'dn-shell-v1';
+function dnShellUrl() {
+  return new URL('./', self.registration.scope).href;
+}
 /* R62-followup — activate updates immediately: without skipWaiting the
  * new worker stays "waiting" until every tab controlled by the old
  * worker is closed, so a phone that keeps the app open keeps running
- * the OLD worker (and its old single shared tag) after a deploy. With
- * skipWaiting + clients.claim the new worker takes over on the next
- * navigation, even with the app open. Safe here: this worker only shows
- * notifications, it caches nothing. */
+ * the OLD worker after a deploy. With skipWaiting + clients.claim the
+ * new worker takes over on the next navigation, even with the app
+ * open. */
 self.addEventListener('install', function (event) {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    Promise.all([
+      self.skipWaiting(),
+      /* Precache the shell so the FIRST offline open works too.
+         Best-effort: a failed precache must not block activation —
+         the fetch handler refreshes the shell on every successful
+         navigation anyway. */
+      caches
+        .open(DN_SHELL_CACHE)
+        .then(function (cache) {
+          return cache.add(dnShellUrl());
+        })
+        .catch(function () {
+          /* offline install: shell caches on first navigation */
+        }),
+    ]),
+  );
 });
 self.addEventListener('activate', function (event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    Promise.all([
+      self.clients.claim(),
+      caches
+        .keys()
+        .then(function (names) {
+          return Promise.all(
+            names
+              .filter(function (n) {
+                return n !== DN_SHELL_CACHE;
+              })
+              .map(function (n) {
+                return caches.delete(n);
+              }),
+          );
+        })
+        .catch(function () {
+          /* cache cleanup is best-effort */
+        }),
+    ]),
+  );
 });
 
-/* Team16 R1 — fetch handler شبكي صرف (بلا أي كاش): غيابه كان يمنع
- * معيار قابلية التثبيت (installability) في متصفحات تشترط fetch
- * handler، رغم اكتمال manifest والأيقونات. لا نخزّن شيئًا إطلاقًا
- * — كل طلب يذهب للشبكة كما هو، فلا أسعار/حالات/كود قديم أبدًا
- * (نفس مبرر عدم الكاش في رأس الملف). */
+/* Team16 R1 + PWA P1-6 — fetch handler: navigations are
+ * network-first with the cached shell as the offline fallback;
+ * every other same-origin GET is network-only (installability
+ * fetch handler, zero data caching). Cross-origin (API/fonts) is
+ * never intercepted. */
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
-  /* AUDIT-UI: لا نعترض طلبات API/الخطوط عبر النطاقات — الاعتراض بلا كاش
-     لا يضيف شيئًا هناك ويضيف نقطة فشل؛ يكفي نفس النطاق لقابلية التثبيت. */
   try {
     if (new URL(event.request.url).origin !== self.location.origin) return;
   } catch {
+    return;
+  }
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then(function (res) {
+          /* Refresh the shell from every successful navigation so
+             the offline copy tracks the latest deploy. Only HTML
+             inside our scope is stored, under the shell URL. */
+          try {
+            var scope = self.registration.scope;
+            var ct = res.headers.get('content-type') || '';
+            if (
+              res.ok &&
+              ct.indexOf('text/html') !== -1 &&
+              event.request.url.indexOf(scope) === 0
+            ) {
+              var copy = res.clone();
+              caches
+                .open(DN_SHELL_CACHE)
+                .then(function (cache) {
+                  return cache.put(dnShellUrl(), copy);
+                })
+                .catch(function () {
+                  /* shell refresh is best-effort */
+                });
+            }
+          } catch {
+            /* never break the navigation for the shell cache */
+          }
+          return res;
+        })
+        .catch(function () {
+          return caches
+            .open(DN_SHELL_CACHE)
+            .then(function (cache) {
+              return cache.match(dnShellUrl());
+            })
+            .then(function (hit) {
+              if (hit) return hit;
+              /* No shell yet (never loaded online): honest Arabic
+                 offline page instead of a browser error. */
+              return new Response(
+                '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+                  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+                  '<title>ديرب نجم — مفيش اتصال</title></head>' +
+                  '<body style="font-family:sans-serif;text-align:center;padding:48px 20px">' +
+                  '<h1>مفيش اتصال بالإنترنت</h1>' +
+                  '<p>افتح التطبيق مرة وانت متصل عشان يشتغل بعد كده من غير شبكة، وحاول تاني أول ما الاتصال يرجع.</p>' +
+                  '</body></html>',
+                {
+                  status: 503,
+                  headers: { 'Content-Type': 'text/html; charset=utf-8' },
+                },
+              );
+            });
+        }),
+    );
     return;
   }
   event.respondWith(fetch(event.request));
 });
 
 self.addEventListener('push', function (event) {
-  var data = { title: 'ديرب نجم', body: '', url: '/' };
+  var data = { title: 'ديرب نجم', body: '', url: './' };
   try {
     if (event.data) {
       var parsed = event.data.json();
@@ -66,19 +168,10 @@ self.addEventListener('push', function (event) {
   }
   var options = {
     body: data.body || 'عندك تحديث جديد في ديرب نجم.',
-    // R4-D431: real icons generated from the embedded logo; they ship
-    // next to index.html/sw.js via tools/stamp-version.sh (relative to
-    // the worker scope, so /diarb-negm/ subpath stays correct).
     icon: new URL('icon-192.png', self.registration.scope).href,
     badge: new URL('favicon.png', self.registration.scope).href,
     dir: 'rtl',
     lang: 'ar',
-    // R62 — per-event tag: a single shared tag ('diarb-negm') made every
-    // notification replace the previous one, so 3 test pushes showed as
-    // one. The backend sends a tag per order/event (order-<id>); when no
-    // tag arrives, use a fresh unique one so distinct pushes stack
-    // instead of collapsing. Same-order updates share a tag and still
-    // replace each other, which is the wanted behaviour.
     tag:
       data.tag ||
       'dn-' +
@@ -88,8 +181,6 @@ self.addEventListener('push', function (event) {
     renotify: true,
     data: { url: data.url },
   };
-  /* PERF-PUSH (2026-12-12): بلّغ التبويبات المفتوحة عشان تحدّث
-     إشعاراتها وطلباتها على طول، بدل استطلاع دوري سريع. */
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(data.title, options),
@@ -111,12 +202,48 @@ self.addEventListener('push', function (event) {
   );
 });
 
+/* PWA P2-2 — the browser rotated/expired the subscription: resubscribe
+ * with the same applicationServerKey and hand the new endpoint+keys to
+ * any open tab, which re-registers it for the signed-in account. With
+ * no tab open, the page re-verifies ownership on next boot/login
+ * (dnPushSyncOwnership), so a dead endpoint never stays enabled. */
+self.addEventListener('pushsubscriptionchange', function (event) {
+  var oldSub = event.oldSubscription;
+  var key =
+    oldSub && oldSub.options ? oldSub.options.applicationServerKey : null;
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      .then(function (sub) {
+        var plain = sub && sub.toJSON ? sub.toJSON() : null;
+        return self.clients
+          .matchAll({ type: 'window', includeUncontrolled: true })
+          .then(function (list) {
+            list.forEach(function (client) {
+              try {
+                client.postMessage({
+                  type: 'dn-push-resubscribe',
+                  endpoint: plain ? plain.endpoint : sub.endpoint,
+                  keys: plain ? plain.keys : null,
+                });
+              } catch {
+                /* tab gone */
+              }
+            });
+          });
+      })
+      .catch(function () {
+        /* permission revoked etc.: page ownership sync will surface it */
+      }),
+  );
+});
+
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  var url = (event.notification.data && event.notification.data.url) || '/';
+  var url = (event.notification.data && event.notification.data.url) || './';
   var target = new URL(url, self.registration.scope).href;
-  /* AUDIT-UI: رابط إشعار خارج نطاق التطبيق لا يُفتح أبدًا (تصيّد) —
-     نرجع لبداية نطاق التطبيق. */
+  /* AUDIT-UI: a notification URL outside the app scope is never
+     opened (phishing) — fall back to the app home. */
   try {
     /* ADV3: same-origin is not enough on a shared origin (GitHub
        Pages) — the target must stay inside this app's scope. */
@@ -133,9 +260,37 @@ self.addEventListener('notificationclick', function (event) {
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(function (list) {
-        for (var i = 0; i < list.length; i++) {
-          if (list[i].url === target && 'focus' in list[i])
-            return list[i].focus();
+        /* PWA P2-3: focus ANY open in-scope tab and navigate it to
+           the destination — exact-URL matching opened a fresh tab
+           on almost every tap. */
+        var inScope = list.filter(function (c) {
+          return c.url && c.url.indexOf(self.registration.scope) === 0;
+        });
+        var client = inScope[0] || list[0];
+        if (client) {
+          var focusIt = function () {
+            return 'focus' in client ? client.focus() : undefined;
+          };
+          if (client.url === target) return focusIt();
+          if ('navigate' in client) {
+            return client
+              .navigate(target)
+              .then(focusIt)
+              .catch(function () {
+                try {
+                  client.postMessage({ type: 'dn-open-url', url: target });
+                } catch {
+                  /* tab gone */
+                }
+                return focusIt();
+              });
+          }
+          try {
+            client.postMessage({ type: 'dn-open-url', url: target });
+          } catch {
+            /* tab gone */
+          }
+          return focusIt();
         }
         if (self.clients.openWindow) return self.clients.openWindow(target);
         return undefined;
