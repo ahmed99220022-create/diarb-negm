@@ -41,6 +41,23 @@ describe('headline SQL fragments are the ones admin.module runs', () => {
     expect(admin).not.toContain('const collectedOrderTotalSql = `GREATEST');
     expect(admin).not.toContain("oc.slug IN ('restaurants','fashion'");
   });
+  it('adv-extra: admin aggregates share pv category, non-cancelled courier EXISTS, scalar 400', () => {
+    // P2-2: every booking aggregate resolves category through the
+    // product vendor too (headline select/filter, detail, windows,
+    // paidByDay) — no surface left on r/v only.
+    expect(admin).not.toContain(
+      'COALESCE(r."categoryId"::text, v."categoryId"::text, \'unknown\')',
+    );
+    expect(
+      admin.split('pv."categoryId"::text').length - 1,
+    ).toBeGreaterThanOrEqual(5);
+    // P1-2: cancelled delivery never attributes in admin either.
+    expect(admin).toContain("d8.status <> 'cancelled'");
+    // P2-3: repeated filter param validated before .trim() paths.
+    expect(admin).toContain('assertScalarReportFilters(opts)');
+    // P2-6: scoped bookings counter resolves vendor via resource.
+    expect(admin).toContain('COALESCE(b."vendorId", r."vendorId") = $1::text');
+  });
   it('fragments carry every gate branch the mirrors implement', () => {
     for (const frag of [
       "'split_cash', 'split_online'",
@@ -48,11 +65,19 @@ describe('headline SQL fragments are the ones admin.module runs', () => {
       "'cash_on_delivery', 'cash_on_site'",
       'COALESCE(rf.amt, 0)',
       'COALESCE(rf.orig, o.total)',
+      // adv-extra P1-1: unpaid split_online balance gate in SQL
+      'o."balancePaidAt" IS NULL',
+      'o."paymentModeSnapshot" = \'split_online\'',
     ])
       expect(COLLECTED_ORDER_TOTAL_SQL).toContain(frag);
     expect(ORDER_COMMISSION_SQL).toContain("'card_gateway'");
     expect(ORDER_COMMISSION_SQL).toContain('ROUND((');
     expect(BOOKING_COMMISSION_SQL).toContain("'rental'");
+    // adv-extra P1-3: snapshot decides alone, no OR with live type
+    expect(BOOKING_COMMISSION_SQL).toContain(
+      'COALESCE(b."resourceType", r."type") = \'rental\'',
+    );
+    expect(BOOKING_COMMISSION_SQL).not.toContain('OR r."type"');
     expect(BOOKING_COMMISSION_SQL).toContain("b.status = 'completed'");
   });
 });
@@ -76,56 +101,72 @@ describe('order commission: SQL mirror == finance orderMoney', () => {
     null,
   ];
   const payStatuses = ['paid', 'partially_paid', 'refunded', 'unpaid'];
-  const modes: (string | null)[] = [null, 'split_cash', 'split_online', 'cash_full'];
-  it('matrix: status x method x paymentStatus x mode x refund', () => {
+  const modes: (string | null)[] = [
+    null,
+    'split_cash',
+    'split_online',
+    'cash_full',
+  ];
+  it('matrix: status x method x paymentStatus x mode x refund x balancePaidAt', () => {
     let checked = 0;
     for (const status of statuses)
       for (const paymentMethod of methods)
         for (const paymentStatus of payStatuses)
           for (const paymentModeSnapshot of modes)
-            for (const refundAmt of [0, 25.5, 500]) {
-              const total = 200;
-              const amountDueNow =
-                paymentModeSnapshot?.startsWith('split') ? 80 : 0;
-              const balanceDue =
-                paymentModeSnapshot?.startsWith('split') ? 120 : 0;
-              const sql = orderCommissionTs(
-                {
+            for (const refundAmt of [0, 25.5, 500])
+              for (const balancePaidAt of [null, '2026-12-21T10:00:00Z']) {
+                const total = 200;
+                const amountDueNow = paymentModeSnapshot?.startsWith('split')
+                  ? 80
+                  : 0;
+                const balanceDue = paymentModeSnapshot?.startsWith('split')
+                  ? 120
+                  : 0;
+                const sql = orderCommissionTs(
+                  {
+                    status,
+                    paymentStatus,
+                    paymentMethod,
+                    paymentModeSnapshot,
+                    total,
+                    amountDueNow,
+                    balanceDue,
+                    refundAmt,
+                    balancePaidAt,
+                    refundOrig: refundAmt > 0 ? total : null,
+                    slug: 'restaurants',
+                  },
+                  vendor,
+                  GLOBAL_PCT,
+                );
+                const ts = orderMoney({
                   status,
-                  paymentStatus,
                   paymentMethod,
-                  paymentModeSnapshot,
+                  paymentStatus,
                   total,
+                  subtotal: total,
+                  cashOnDeliveryFee: 0,
+                  approvedRefundAmount: refundAmt,
+                  commissionRate: 10,
+                  commissionAccrues: true,
+                  paidTotal: total,
+                  paymentModeSnapshot,
                   amountDueNow,
                   balanceDue,
+                  balancePaidAt,
+                }).commission;
+                expect({
+                  status,
+                  paymentMethod,
+                  paymentStatus,
+                  paymentModeSnapshot,
                   refundAmt,
-                  refundOrig: refundAmt > 0 ? total : null,
-                  slug: 'restaurants',
-                },
-                vendor,
-                GLOBAL_PCT,
-              );
-              const ts = orderMoney({
-                status,
-                paymentMethod,
-                paymentStatus,
-                total,
-                subtotal: total,
-                cashOnDeliveryFee: 0,
-                approvedRefundAmount: refundAmt,
-                commissionRate: 10,
-                commissionAccrues: true,
-                paidTotal: total,
-                paymentModeSnapshot,
-                amountDueNow,
-                balanceDue,
-              }).commission;
-              expect({ status, paymentMethod, paymentStatus, paymentModeSnapshot, refundAmt, sql }).toEqual(
-                expect.objectContaining({ sql: ts }),
-              );
-              checked++;
-            }
-    expect(checked).toBe(7 * 6 * 4 * 4 * 3);
+                  balancePaidAt,
+                  sql,
+                }).toEqual(expect.objectContaining({ sql: ts }));
+                checked++;
+              }
+    expect(checked).toBe(7 * 6 * 4 * 4 * 3 * 2);
   });
 
   it('collected total: split delivered uses dueNow+balanceDue floor total', () => {
@@ -211,8 +252,18 @@ describe('booking commission: SQL mirror == finance bookingMoney', () => {
   it('matrix: status x method x paymentStatus x paidAmount x refund', () => {
     let checked = 0;
     for (const status of ['pending', 'confirmed', 'completed', 'cancelled'])
-      for (const paymentMethod of ['instapay', 'card_gateway', 'cash_on_delivery', null])
-        for (const paymentStatus of ['paid', 'partially_paid', 'refunded', 'unpaid'])
+      for (const paymentMethod of [
+        'instapay',
+        'card_gateway',
+        'cash_on_delivery',
+        null,
+      ])
+        for (const paymentStatus of [
+          'paid',
+          'partially_paid',
+          'refunded',
+          'unpaid',
+        ])
           for (const paidAmount of [0, 60, 200])
             for (const refundAmt of [0, 20, 500]) {
               const sql = bookingCommissionTs(
@@ -238,12 +289,96 @@ describe('booking commission: SQL mirror == finance bookingMoney', () => {
                 commissionRate: 10,
                 commissionAccrues: true,
               }).commission;
-              expect({ status, paymentMethod, paymentStatus, paidAmount, refundAmt, sql }).toEqual(
-                expect.objectContaining({ sql: ts }),
-              );
+              expect({
+                status,
+                paymentMethod,
+                paymentStatus,
+                paidAmount,
+                refundAmt,
+                sql,
+              }).toEqual(expect.objectContaining({ sql: ts }));
               checked++;
             }
     expect(checked).toBe(4 * 4 * 4 * 3 * 3);
+  });
+
+  it('adv-extra P1-1: delivered split_online, balance unpaid = deposit only (8 not 20)', () => {
+    const base = {
+      status: 'delivered',
+      paymentMethod: 'instapay',
+      paymentModeSnapshot: 'split_online',
+      total: 200,
+      amountDueNow: 80,
+      balanceDue: 120,
+      slug: 'restaurants',
+    };
+    expect(
+      orderCommissionTs(
+        { ...base, paymentStatus: 'partially_paid' },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(8);
+    expect(
+      orderCommissionTs(
+        {
+          ...base,
+          paymentStatus: 'partially_paid',
+          balancePaidAt: '2026-12-21T10:00:00Z',
+        },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(20);
+    expect(
+      orderCommissionTs({ ...base, paymentStatus: 'paid' }, vendor, GLOBAL_PCT),
+    ).toBe(20);
+    // split_cash delivered: cash at the door, full even unpaid-online
+    expect(
+      orderCommissionTs(
+        {
+          ...base,
+          paymentModeSnapshot: 'split_cash',
+          paymentStatus: 'partially_paid',
+        },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(20);
+  });
+
+  it('adv-extra P1-3: resourceType snapshot decides rental alone', () => {
+    const base = {
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      paymentMethod: 'instapay',
+      totalPrice: 200,
+      paidAmount: 200,
+    };
+    // snapshot court, live resource since changed to rental: 0
+    expect(
+      bookingCommissionTs(
+        { ...base, resourceType: 'court', resourceKind: 'rental' },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(0);
+    // snapshot rental, live resource court: still accrues
+    expect(
+      bookingCommissionTs(
+        { ...base, resourceType: 'rental', resourceKind: 'court' },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(20);
+    // legacy no snapshot: live type decides
+    expect(
+      bookingCommissionTs(
+        { ...base, resourceType: null, resourceKind: 'rental' },
+        vendor,
+        GLOBAL_PCT,
+      ),
+    ).toBe(20);
   });
 
   it('non-rental bookings never accrue in SQL (resource gate)', () => {

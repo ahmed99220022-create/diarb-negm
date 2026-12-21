@@ -31,6 +31,42 @@ export interface ReportFilterOpts {
   __scopeVendorId?: string;
 }
 
+/** Every scalar report-filter query field. A repeated param
+ *  (`?vendorId=a&vendorId=b`) or bracket param (`?vendorId[]=a`)
+ *  reaches the service as an array/object — every `.trim()` below
+ *  then threw TypeError = 500 on a trivial input (adv-extra P2-3).
+ *  Callers validate with this first and answer an Arabic 400. */
+export const REPORT_FILTER_FIELDS = [
+  'category',
+  'vendorId',
+  'ownerId',
+  'from',
+  'to',
+  'vendorName',
+  'activity',
+  'activityId',
+  'customerId',
+  'customerName',
+  'courierId',
+  'courierName',
+  'companyId',
+  'companyName',
+  'company',
+  'timeFrom',
+  'timeTo',
+] as const;
+
+export function assertScalarReportFilters(
+  opts: ReportFilterOpts | null | undefined,
+): void {
+  if (!opts || typeof opts !== 'object') return;
+  for (const field of REPORT_FILTER_FIELDS) {
+    const v = (opts as Record<string, unknown>)[field];
+    if (v !== undefined && v !== null && typeof v !== 'string')
+      throw new Error(`INVALID_REPORT_FILTER_PARAM:${field}`);
+  }
+}
+
 // Arabic-insensitive folding for owner name search (priorities
 // audit 2026-12-15): «احمد» must find «أحمد», «صيدليه» finds
 // «صيدلية», «موسى»/«موسي» and diacritics/tatweel never hide a row.
@@ -58,6 +94,8 @@ export const nameMatches = (haystack: unknown, needle: string): boolean => {
 
 /** Validate HH:MM (24h). Returns the normalised value or null. */
 export function parseClockTime(raw: string | undefined): string | null {
+  if (raw != null && typeof raw !== 'string')
+    throw new Error('INVALID_REPORT_FILTER_PARAM:time');
   if (raw == null || String(raw).trim() === '') return null;
   const m = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(
     String(raw).trim(),
@@ -120,6 +158,8 @@ export function resolveCategoryId(
   raw: string | undefined,
   cats: CategoryRow[],
 ): string | null {
+  if (raw != null && typeof raw !== 'string')
+    throw new Error('INVALID_REPORT_FILTER_PARAM:category');
   if (!raw) return null;
   const v = raw.trim();
   if (!v) return null;
@@ -165,6 +205,7 @@ export function resolveReportFilters(
     categories?: CategoryRow[];
   },
 ): ResolvedReportFilters {
+  assertScalarReportFilters(opts);
   const userById = new Map(data.users.map((u) => [u.id, u]));
   let vendorNameIds: Set<string> | null = null;
   if (opts.vendorName?.trim()) {
@@ -390,6 +431,7 @@ export function reportFiltersEcho(
   opts: ReportFilterOpts,
   categoryId: string | null,
 ) {
+  assertScalarReportFilters(opts);
   return {
     category: opts.category ?? null,
     categoryId: categoryId ?? null,
@@ -413,6 +455,7 @@ export function reportFiltersEcho(
 
 /** True when any narrow (non-date) report filter was supplied. */
 export function hasNarrowReportFilters(opts: ReportFilterOpts): boolean {
+  assertScalarReportFilters(opts);
   return !!(
     opts.vendorName?.trim() ||
     opts.activity?.trim() ||
@@ -475,4 +518,82 @@ export function financeRowMatches(
     if (f.timeTo && t > f.timeTo) return false;
   }
   return true;
+}
+
+/** Delivery attribution for report courier/company filters
+ *  (adv-extra P1-2/P2-5). One delivery job covers the anchor order
+ *  AND every groupOrderIds member — reading only the anchor dropped
+ *  non-anchor members from finance courier filters while admin SQL
+ *  (EXISTS over orderId OR groupOrderIds) kept them. A cancelled
+ *  delivery never attributes (reassignment: cancelled courier A then
+ *  delivered courier B — the order is B's, deterministically, not
+ *  "last row wins" in unspecified DB order). Among live candidates
+ *  the delivered one wins, then in-flight, then pending; ties break
+ *  by latest createdAt, then id — same answer on every run. */
+export interface DeliveryAttributionRow {
+  id?: string | null;
+  orderId: string;
+  groupOrderIds?: string[] | null;
+  courierId?: string | null;
+  status?: string | null;
+  deliveredAt?: Date | string | null;
+  createdAt?: Date | string | null;
+}
+
+const deliveryRank = (status: string | null | undefined): number =>
+  status === 'delivered'
+    ? 3
+    : status === 'picked_up' || status === 'on_way' || status === 'accepted'
+      ? 2
+      : 1;
+
+const timeMs = (d: Date | string | null | undefined): number => {
+  if (!d) return 0;
+  const t = d instanceof Date ? d.getTime() : new Date(d).getTime();
+  return Number.isFinite(t) ? t : 0;
+};
+
+export function deliveryCoversOrder(
+  d: DeliveryAttributionRow,
+  orderId: string,
+): boolean {
+  return d.orderId === orderId || (d.groupOrderIds ?? []).includes(orderId);
+}
+
+/** The one delivery that attributes an order to a courier, or null. */
+export function pickOrderDelivery<T extends DeliveryAttributionRow>(
+  deliveries: readonly T[],
+  orderId: string,
+): T | null {
+  let best: T | null = null;
+  for (const d of deliveries) {
+    if (d.status === 'cancelled' || !d.courierId) continue;
+    if (!deliveryCoversOrder(d, orderId)) continue;
+    if (!best) {
+      best = d;
+      continue;
+    }
+    const rankDiff = deliveryRank(d.status) - deliveryRank(best.status);
+    const timeDiff = timeMs(d.createdAt) - timeMs(best.createdAt);
+    const idDiff = String(d.id ?? '').localeCompare(String(best.id ?? ''));
+    if (
+      rankDiff > 0 ||
+      (rankDiff === 0 && (timeDiff > 0 || (timeDiff === 0 && idDiff > 0)))
+    )
+      best = d;
+  }
+  return best;
+}
+
+/** orderId -> courierId for every covered order (anchor + group). */
+export function courierByOrderId(
+  deliveries: readonly DeliveryAttributionRow[],
+  orderIds: readonly string[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const id of orderIds) {
+    const d = pickOrderDelivery(deliveries, id);
+    if (d?.courierId) out.set(id, d.courierId);
+  }
+  return out;
 }

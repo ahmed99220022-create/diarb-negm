@@ -35,13 +35,22 @@ export const BOOKING_ACCRUES_SQL = `CASE WHEN th.kind = 'trial' THEN FALSE WHEN 
 // orderMoney. rf = مجمع الاستردادات المعتمدة (refundJoinSql).
 // تدقيق فلوس 2026-12-15: طلب جزئي قبل التسليم محصّله العربون
 // (amountDueNow) لا الإجمالي — نفس orderCollectedAmount/orderMoney.
-export const COLLECTED_ORDER_TOTAL_SQL = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'partially_paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
+// adv-extra P1-1 (2026-12-21): split_online مسلَّم وباقيه لم يُدفع
+// أونلاين (لا balancePaidAt وحالته ليست paid) محصّله العربون فقط —
+// التسليم وحده لا يحصّل باقيًا أونلاين (عكس split_cash: كاش عند
+// الباب). كان SQL يحسب الإجمالي كاملًا فعمولة headline ‏20 مقابل
+// finance ‏8 لنفس الطلب، وspec التكافؤ نفسه كان يفشل على المرشح.
+export const COLLECTED_ORDER_TOTAL_SQL = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'partially_paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' AND o."paymentModeSnapshot" = 'split_online' AND o."balancePaidAt" IS NULL AND o."paymentStatus" <> 'paid' THEN (CASE WHEN COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE o.total END) WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
 export const refundJoinSql = (idExpr: string) =>
   `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
 // R2-D102: ROUND لكل سطر قبل الجمع — نفس commissionOf في money.ts.
 // عمولة الحجز لتأجير السيارات بس، وعمولة الطلب لأقسام البيع الستة
 // بس (oc.slug في استعلام الطلبات).
-export const BOOKING_COMMISSION_SQL = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${BOOKING_ACCRUES_SQL}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer','card_gateway') END) THEN ROUND(GREATEST(0, (CASE WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${BOOKING_PCT_SQL}) / 100, 2) ELSE 0 END`;
+// adv-extra P1-3: لقطة resourceType تحسم وحدها إن وُجدت (نفس
+// finance `b.resourceType ?? r?.type`) — كان OR في SQL يجعل حجز
+// court تغيّر مورده لاحقًا إلى rental يأخذ عمولة headline ‏20
+// مقابل finance ‏0.
+export const BOOKING_COMMISSION_SQL = `CASE WHEN b.status IN ('confirmed','completed') AND COALESCE(b."resourceType", r."type") = 'rental' AND (${BOOKING_ACCRUES_SQL}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer','card_gateway') END) THEN ROUND(GREATEST(0, (CASE WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${BOOKING_PCT_SQL}) / 100, 2) ELSE 0 END`;
 export const ORDER_COMMISSION_SQL = `CASE WHEN oc.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets','shops') AND (${ORDER_ACCRUES_SQL}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer','card_gateway') END) THEN ROUND((${COLLECTED_ORDER_TOTAL_SQL}) * (${ORDER_PCT_SQL}) / 100, 2) ELSE 0 END`;
 
 // ---------- TS mirrors (branch-for-branch) ----------
@@ -85,8 +94,7 @@ export function orderPctTs(
   if (accruesSnapshot !== null && accruesSnapshot !== undefined)
     return num(snapshot);
   if (snapshot !== null && snapshot !== undefined) return num(snapshot);
-  if (th?.kind)
-    return histAccruesTs(th) ? num(th.commissionPercent) : 0;
+  if (th?.kind) return histAccruesTs(th) ? num(th.commissionPercent) : 0;
   return commissionPctTs(v, globalPct);
 }
 export function bookingPctTs(
@@ -100,8 +108,7 @@ export function bookingPctTs(
   if (accruesSnapshot !== null && accruesSnapshot !== undefined)
     return num(snapshot);
   if (snapshot !== null && snapshot !== undefined) return num(snapshot);
-  if (th?.kind)
-    return histAccruesTs(th) ? num(th.commissionPercent) : 0;
+  if (th?.kind) return histAccruesTs(th) ? num(th.commissionPercent) : 0;
   if (!v.exists) return 0;
   return commissionPctTs(v, globalPct);
 }
@@ -124,6 +131,8 @@ export interface CollectedOrderInput {
   total: number;
   amountDueNow?: number | string | null;
   balanceDue?: number | string | null;
+  /** split_online balance actually paid online (P1-1). */
+  balancePaidAt?: Date | string | null;
   /** rf.amt — approved refund sum; rf.orig — original total snapshot. */
   refundAmt?: number | null;
   refundOrig?: number | null;
@@ -136,12 +145,16 @@ export function collectedOrderTotalTs(o: CollectedOrderInput): number {
       o.paymentModeSnapshot === 'split_online'
     ) {
       base =
-        o.status === 'delivered'
-          ? Math.max(
-              o.total,
-              num(o.amountDueNow) + num(o.balanceDue),
-            )
-          : num(o.amountDueNow);
+        o.status === 'delivered' &&
+        o.paymentModeSnapshot === 'split_online' &&
+        !o.balancePaidAt &&
+        o.paymentStatus !== 'paid'
+          ? num(o.amountDueNow) > 0
+            ? num(o.amountDueNow)
+            : o.total
+          : o.status === 'delivered'
+            ? Math.max(o.total, num(o.amountDueNow) + num(o.balanceDue))
+            : num(o.amountDueNow);
     } else if (
       o.status !== 'delivered' &&
       o.paymentModeSnapshot === 'cash_full'
@@ -211,7 +224,13 @@ export function orderCommissionTs(
     return 0;
   return commissionOf(
     collectedOrderTotalTs(o),
-    orderPctTs(o.commissionRateSnapshot, v, globalPct, o.terms, o.commissionAccruesSnapshot),
+    orderPctTs(
+      o.commissionRateSnapshot,
+      v,
+      globalPct,
+      o.terms,
+      o.commissionAccruesSnapshot,
+    ),
   );
 }
 
@@ -241,7 +260,7 @@ export function bookingCommissionTs(
     : DIRECT_METHODS.includes(b.paymentMethod ?? '');
   if (
     !['confirmed', 'completed'].includes(b.status) ||
-    !(b.resourceType === 'rental' || b.resourceKind === 'rental') ||
+    (b.resourceType ?? b.resourceKind) !== 'rental' ||
     !accruesTs(b.commissionAccruesSnapshot, v, b.terms) ||
     !gate
   )
@@ -258,6 +277,12 @@ export function bookingCommissionTs(
         : 0;
   return commissionOf(
     Math.max(0, round2(paidBase - num(b.refundAmt))),
-    bookingPctTs(b.commissionRateSnapshot, v, globalPct, b.terms, b.commissionAccruesSnapshot),
+    bookingPctTs(
+      b.commissionRateSnapshot,
+      v,
+      globalPct,
+      b.terms,
+      b.commissionAccruesSnapshot,
+    ),
   );
 }
