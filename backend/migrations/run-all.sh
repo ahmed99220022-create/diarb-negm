@@ -216,6 +216,9 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # Reliability7 (2026-12-21): owner-alert dedupe unique index
+  # (no new table; notifications RLS re-asserted in-file).
+  reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

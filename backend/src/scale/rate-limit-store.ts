@@ -132,15 +132,18 @@ export function distributedGlobalRateLimitMiddleware(
     next: () => void,
   ): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
-    if (path === '/health') return next();
+    if (path === '/health' || path === '/health/ready') return next();
     if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();
     const ip = String(req?.ip ?? req?.socket?.remoteAddress ?? 'unknown');
     const sub = unverifiedJwtSubject(req?.headers?.authorization);
     void (async () => {
       const ipOk = await store.hit(`ip:${ip}`, ipLimit, windowMs);
       const userOk =
-        // Coverage P2-16: per-USER budget is global, not per-IP.
-        !sub || (await store.hit(`u:${sub}`, userLimit, windowMs));
+        // Reliability7 P1-4: the sub is decoded WITHOUT signature
+        // verification, so the budget key MUST include the IP (as
+        // the in-process limiter always did) — a forged JWT naming
+        // a victim must not burn the victim's budget globally.
+        !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
       if (!ipOk || !userOk) {
         res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
         res.status(429).json({

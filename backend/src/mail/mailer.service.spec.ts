@@ -341,7 +341,7 @@ describe('MailerService (R49 IPv4)', () => {
       ).toBe(false);
     });
 
-    it('Gmail send failure is a 503, not a bare 500, and does not fall through to SMTP/file (F26)', async () => {
+    it('Gmail send failure is a 503, not a bare 500, and never falls through to file (F26; SMTP fallback is reliability7 P1-5 when configured)', async () => {
       gmailEnv();
       stubFetch({ sendStatus: 403 });
       const svc = new MailerService();
@@ -397,7 +397,8 @@ describe('MailerService (R49 IPv4)', () => {
           'ا ا',
         );
         const assertion = expect503(p);
-        await jest.advanceTimersByTimeAsync(15_000);
+        // Reliability7 P1-5: 2 attempts x 15s timeout + backoff.
+        await jest.advanceTimersByTimeAsync(31_000);
         await assertion;
       } finally {
         jest.useRealTimers();

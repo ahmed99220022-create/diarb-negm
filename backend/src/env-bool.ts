@@ -88,6 +88,7 @@ export const OPS_BOOL_ENV_VARS = [
   'SCHEDULER_ENABLED',
   'SEED',
   'MAIL_SECURE',
+  'OPS_ALERT_WEBHOOK_ENABLED',
 ] as const;
 
 /** Ops switch with fallback; invalid throws naming the variable. */
@@ -107,6 +108,12 @@ export function opsBool(
 
 /** Coverage-seed S1/S2: demo seed + boot heals run ONLY on explicit
  *  SEED=true (default off; production boot refuses SEED=true). */
-export function seedHealEnabled(env: Record<string,string|undefined> = process.env): boolean {
-  try { return opsBool(env, 'SEED', false); } catch { return false; }
+export function seedHealEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  try {
+    return opsBool(env, 'SEED', false);
+  } catch {
+    return false;
+  }
 }

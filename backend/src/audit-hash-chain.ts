@@ -1058,14 +1058,14 @@ async function runAuditChainVerificationLocked(
          SELECT u.id, 'audit_chain_stale',
                 'تحقق سلسلة سجل التدقيق كان قديم',
                 'فحص سلسلة التدقيق كان متأخر أو واقف ورجع اشتغل — راجع إن المجدول شغال على نسخة واحدة على الأقل.',
-                jsonb_build_object('dedupeKey', $1::text)
+                jsonb_build_object('dedupeKey', $1::text, 'dedupeWindow', $2::bigint)
            FROM users u
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
                WHERE n."userId" = u.id::text AND n.type = 'audit_chain_stale'
                  AND n.data->>'dedupeKey' = $1)`,
-        [dedupeKey],
+        [dedupeKey, Math.floor(now.getTime() / (7 * 24 * 3600_000))],
       );
     } catch {
       /* recorded status + log remain */
@@ -1085,14 +1085,14 @@ async function runAuditChainVerificationLocked(
          SELECT u.id, 'audit_chain_broken',
                 'سلسلة سجل التدقيق مكسورة',
                 'فحص سلسلة التدقيق لقى كسر — راجع حالة التحقق فورًا، البيانات ممكن تكون اتعدلت بره التطبيق.',
-                jsonb_build_object('dedupeKey', $1::text, 'brokenAtSeq', $2::bigint)
+                jsonb_build_object('dedupeKey', $1::text, 'dedupeWindow', $3::bigint, 'brokenAtSeq', $2::bigint)
            FROM users u
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
                WHERE n."userId" = u.id::text AND n.type = 'audit_chain_broken'
                  AND n.data->>'dedupeKey' = $1)`,
-        [dedupeKey, result.brokenAtSeq],
+        [dedupeKey, result.brokenAtSeq, Math.floor(now.getTime() / (7 * 24 * 3600_000))],
       );
     } catch {
       /* recorded status + log remain */

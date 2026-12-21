@@ -90,6 +90,11 @@ import {
 } from './realtime-capacity';
 import { maskPrivateForPush } from './private-mask';
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
+import {
+  recordOpsOutcome,
+  resolveDrainTimeoutMs,
+  sanitizeBoundedInt,
+} from '../reliability';
 export { maskPrivateForPush, maskPhonesForPush } from './private-mask';
 
 /** DI token for the push sender so unit tests can substitute a fake
@@ -475,7 +480,10 @@ export class RealtimeService {
   // reconnect with Last-Event-ID recovers missed signals on this
   // replica; cross-replica still needs Redis bus (documented).
   private replaySeq = new Map<string, number>();
-  private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
+  private replayRing = new Map<
+    string,
+    { seq: number; event: RealtimeEvent }[]
+  >();
 
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
     this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
@@ -680,7 +688,11 @@ export class RealtimeService {
       // gone / non-active / forced password change => all streams;
       // tokenVersion moved => only streams bound to a stale one;
       // session revoked/expired => only streams bound to that sid.
-      if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' || u.mustChangePassword) {
+      if (
+        !u ||
+        effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' ||
+        u.mustChangePassword
+      ) {
         invalid.set(b.userId, 'all');
         continue;
       }
@@ -728,7 +740,8 @@ export class RealtimeService {
         const osess = ib.impSid ? sessById.get(ib.impSid) : undefined;
         const live =
           !!owner &&
-          effectiveAccountStatus(owner.status, owner.statusExpiresAt) === 'active' &&
+          effectiveAccountStatus(owner.status, owner.statusExpiresAt) ===
+            'active' &&
           owner.role === 'admin' &&
           ib.impTv !== null &&
           (owner.tokenVersion ?? 0) === ib.impTv &&
@@ -929,7 +942,11 @@ export class RealtimeService {
     }
   }
 
-  private deliverLocal(userId: string, event: RealtimeEvent, seq?: number): number {
+  private deliverLocal(
+    userId: string,
+    event: RealtimeEvent,
+    seq?: number,
+  ): number {
     if (
       event.kind === REALTIME_REVOKE_KIND ||
       event.kind === REALTIME_REVOKE_SESSION_KIND
@@ -937,7 +954,11 @@ export class RealtimeService {
       return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
-    const msg: MessageEvent = { type: 'dn', data: event, ...(seq ? { id: String(seq) } : {}) } as MessageEvent;
+    const msg: MessageEvent = {
+      type: 'dn',
+      data: event,
+      ...(seq ? { id: String(seq) } : {}),
+    };
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -954,10 +975,17 @@ export class RealtimeService {
     // Coverage-seed E2: signal-only channel carries no record ids —
     // strip id suffixes from tags (order-<uuid> -> order).
     const cleanTag = event.tag
-      ? String(event.tag).replace(/[-:][0-9a-f]{8}-[0-9a-f-]{27,}.*$/i, '').replace(/[-:]\d{4,}.*$/, '').slice(0, 64)
+      ? String(event.tag)
+          .replace(/[-:][0-9a-f]{8}-[0-9a-f-]{27,}.*$/i, '')
+          .replace(/[-:]\d{4,}.*$/, '')
+          .slice(0, 64)
       : null;
     event = { ...event, tag: cleanTag };
-    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    if (
+      event.kind === REALTIME_REVOKE_KIND ||
+      event.kind === REALTIME_REVOKE_SESSION_KIND
+    )
+      return this.deliverLocal(userId, event);
     const seq = (this.replaySeq.get(userId) ?? 0) + 1;
     this.replaySeq.set(userId, seq);
     const ring = this.replayRing.get(userId) ?? [];
@@ -966,7 +994,8 @@ export class RealtimeService {
     this.replayRing.set(userId, ring);
     if (this.replayRing.size > 5000) {
       const first = this.replayRing.keys().next().value as string;
-      this.replayRing.delete(first); this.replaySeq.delete(first);
+      this.replayRing.delete(first);
+      this.replaySeq.delete(first);
     }
     const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be
@@ -1232,11 +1261,17 @@ export class RealtimeService {
     // the flush timer/grace close bounds it like any signal.
     // Replay missed signals (E3) before live heartbeat starts.
     if (opts.lastEventId) {
-      const missed = (this.replayRing.get(userId) ?? []).filter((i) => i.seq > (opts.lastEventId ?? 0));
+      const missed = (this.replayRing.get(userId) ?? []).filter(
+        (i) => i.seq > (opts.lastEventId ?? 0),
+      );
       // Defer until the caller subscribes (Subject has no replay).
       const t = setTimeout(() => {
         for (const item of missed)
-          this.enqueue(entry, `replay|${item.seq}`, { type: 'dn', data: item.event, id: String(item.seq) } as MessageEvent);
+          this.enqueue(entry, `replay|${item.seq}`, {
+            type: 'dn',
+            data: item.event,
+            id: String(item.seq),
+          });
       }, 0);
       (t as { unref?: () => void }).unref?.();
     }
@@ -1332,6 +1367,13 @@ export class PushService {
   // Global-scale: bounded/shared job queue when
   // SCALE_QUEUE_ENABLED=true, else null = direct awaited sends.
   private queue: JobQueue | null = sharedQueue();
+  /** Reliability7 P2-8/P1-6: direct (queue-OFF) sends are bounded
+   *  by a semaphore instead of unbounded awaited fan-out in the
+   *  request path, tracked for shutdown drain. */
+  private directInFlight = new Set<Promise<unknown>>();
+  private directRunning = 0;
+  private directWaiters: Array<() => void> = [];
+  private directClosed = false;
 
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
@@ -1703,7 +1745,9 @@ export class PushService {
                 : undefined,
           },
         );
+        recordOpsOutcome('whatsapp', true);
       } catch {
+        recordOpsOutcome('whatsapp', false);
         /* best-effort — bell + push continue */
       }
     }
@@ -1803,6 +1847,64 @@ export class PushService {
   }
 
   private async sendToUserDirect(
+    userId: string,
+    payload: PushPayload,
+    opts: { skipRealtime?: boolean; allowInactive?: boolean } = {},
+  ): Promise<{
+    subscriptions: number;
+    sent: number;
+    failed: number;
+    results: PushSendResult[];
+  }> {
+    const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
+    if (this.directClosed) throw new Error('push service shutting down');
+    if (this.directRunning >= cap) {
+      await new Promise<void>((resolve) => this.directWaiters.push(resolve));
+      if (this.directClosed) throw new Error('push service shutting down');
+    }
+    this.directRunning += 1;
+    const work = this.sendToUserDirectInner(userId, payload, opts);
+    this.directInFlight.add(work);
+    try {
+      const res = await work;
+      if (res.sent > 0) recordOpsOutcome('push', true);
+      else if (res.failed > 0) recordOpsOutcome('push', false);
+      return res;
+    } catch (e) {
+      recordOpsOutcome('push', false);
+      throw e;
+    } finally {
+      this.directInFlight.delete(work);
+      this.directRunning -= 1;
+      const next = this.directWaiters.shift();
+      if (next) next();
+    }
+  }
+
+  /** Reliability7 P1-6: queue.close() finally has a caller, and
+   *  direct sends drain bounded by the shutdown budget. */
+  async onModuleDestroy(): Promise<void> {
+    this.directClosed = true;
+    for (const w of this.directWaiters.splice(0)) w();
+    const budget = resolveDrainTimeoutMs();
+    const drain = (async () => {
+      if (this.queue) await this.queue.close();
+      await Promise.allSettled([...this.directInFlight]);
+    })();
+    let settled = false;
+    await Promise.race([
+      drain.then(() => {
+        settled = true;
+      }),
+      new Promise((r) => setTimeout(r, budget)),
+    ]);
+    if (!settled)
+      this.logger.error(
+        `push shutdown drain deadline ${budget}ms reached — queue/direct sends may be cut`,
+      );
+  }
+
+  private async sendToUserDirectInner(
     userId: string,
     payload: PushPayload,
     opts: { skipRealtime?: boolean; allowInactive?: boolean } = {},
@@ -2039,17 +2141,35 @@ export class PushController {
     }
   }
 
-  private async admissionClassFor(user: AuthedUser): Promise<RealtimeAdmissionClass> {
+  private async admissionClassFor(
+    user: AuthedUser,
+  ): Promise<RealtimeAdmissionClass> {
     try {
-      const db = this.ds ? await this.ds.getRepository(User).findOne({ where: { id: user.id }, select: { id: true, role: true, email: true, scopeVendorId: true } }) : null;
+      const db = this.ds
+        ? await this.ds.getRepository(User).findOne({
+            where: { id: user.id },
+            select: {
+              id: true,
+              role: true,
+              email: true,
+              scopeVendorId: true,
+            },
+          })
+        : null;
       if (db) {
         if (isPlatformOwnerIdentity(db)) return 'owner';
         if (db.role === 'vendor' || db.scopeVendorId) return 'vendor';
         if (db.role === 'courier') return 'courier';
         return 'customer';
       }
-    } catch { /* fall through to claim-based */ }
-    return user.role === 'vendor' ? 'vendor' : user.role === 'courier' ? 'courier' : 'customer';
+    } catch {
+      /* fall through to claim-based */
+    }
+    return user.role === 'vendor'
+      ? 'vendor'
+      : user.role === 'courier'
+        ? 'courier'
+        : 'customer';
   }
 
   /** Public: the frontend needs the public key to subscribe, and the
