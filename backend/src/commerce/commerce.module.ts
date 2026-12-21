@@ -20276,7 +20276,10 @@ export class CommerceService {
       .createQueryBuilder('r')
       .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
       .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
-      .orderBy('r."createdAt"', 'ASC')
+      // sections7-proof: unquoted property path — the quoted form
+      // breaks TypeORM's distinct-alias pagination subquery
+      // (column distinctAlias.r_"createdAt" does not exist, 500).
+      .orderBy('r.createdAt', 'ASC')
       .addOrderBy('r.id', 'ASC')
       .take(take)
       .skip(skip);

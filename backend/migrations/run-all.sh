@@ -216,6 +216,9 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # sections7 proof (2026-12-21): 'expired' status CHECK union for
+  # service_requests/viewing_requests (ADV7 P2-S1/P2-N6 writes).
+  sections7-expired-status-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
