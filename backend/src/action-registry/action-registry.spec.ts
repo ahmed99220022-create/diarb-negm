@@ -1228,7 +1228,7 @@ describe('action executor: durable idempotency + refusal audit (Hassan P0)', () 
       }),
     ).rejects.toThrow(/مدخلات مختلفة/);
     shared.set(key(OWNER_ID, 'k-busy'), {
-      fingerprint: previewHash('provider.status', {}, null),
+      fingerprint: previewHash('provider.status', {}, { previewHash: null }),
       status: 'in_progress',
       result: null,
       expired: false,
@@ -1245,7 +1245,7 @@ describe('action executor: durable idempotency + refusal audit (Hassan P0)', () 
 
   it('stale in-progress lease is taken over by CAS; expired record re-claims', async () => {
     const shared = new Map<string, Record<string, unknown>>();
-    const fp = previewHash('provider.status', {}, null);
+    const fp = previewHash('provider.status', {}, { previewHash: null });
     shared.set(key(OWNER_ID, 'k-stale'), {
       fingerprint: fp,
       status: 'in_progress',
@@ -1271,6 +1271,84 @@ describe('action executor: durable idempotency + refusal audit (Hassan P0)', () 
     });
     expect(fresh.result).toEqual({ services: [] });
     expect(w.calls).toEqual(['status', 'status']);
+  });
+
+  it('same key with a different previewHash conflicts, never replays', async () => {
+    const shared = new Map<string, Record<string, unknown>>();
+    shared.set(key(OWNER_ID, 'k-preview'), {
+      fingerprint: previewHash('provider.status', {}, { previewHash: 'a' }),
+      status: 'completed',
+      result: { services: ['old'] },
+      expired: false,
+      stale: false,
+    });
+    const w = makeExecutor({ sharedIdem: shared });
+    await expect(
+      w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'k-preview',
+        previewHash: 'b',
+      }),
+    ).rejects.toThrow(/مدخلات مختلفة/);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('replay-audit double failure is counted, replay still returns cached', async () => {
+    const shared = new Map<string, Record<string, unknown>>();
+    shared.set(key(OWNER_ID, 'k-replay-audit'), {
+      fingerprint: previewHash('provider.status', {}, { previewHash: null }),
+      status: 'completed',
+      result: { services: [] },
+      expired: false,
+      stale: false,
+    });
+    const w = makeExecutor({ sharedIdem: shared, auditFails: true });
+    const spy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      const replay = await w.executor.execute(w.owner, 'provider.status', {
+        input: {},
+        idempotencyKey: 'k-replay-audit',
+      });
+      expect(replay.result).toEqual({ services: [] });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(w.executor.replayAuditFailures).toBe(1);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('typed phrase is re-proved before any replay is handed back', async () => {
+    const w = makeExecutor();
+    const def = baseDef({
+      id: 'test.idempotent',
+      risk: 'medium',
+      stepUp: false,
+      confirm: 'typed-phrase',
+      confirmPhrases: ['تمام'],
+      idempotent: true,
+    });
+    w.executor.registry = {
+      get: (id: string) => (id === def.id ? def : undefined),
+      list: () => [def],
+    } as never;
+    let ran = 0;
+    w.executor.registerHandler('test.idempotent', {
+      execute: () => Promise.resolve({ ran: ++ran }),
+    });
+    const env = { input: {}, idempotencyKey: 'k-phrase', confirmText: 'تمام' };
+    await w.executor.execute(w.owner, 'test.idempotent', env);
+    // Same key, wrong phrase: refused before replay, handler not re-run.
+    await expect(
+      w.executor.execute(w.owner, 'test.idempotent', {
+        ...env,
+        confirmText: 'غلط',
+      }),
+    ).rejects.toThrow(/كلمة التأكيد/);
+    const replay = await w.executor.execute(w.owner, 'test.idempotent', env);
+    expect(replay.result).toEqual({ ran: 1 });
+    expect(ran).toBe(1);
   });
 
   it('idempotency DB failure fails closed, handler untouched', async () => {

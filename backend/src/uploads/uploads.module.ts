@@ -1257,46 +1257,86 @@ export class UploadsService {
     return [...new Set(out)];
   }
 
+  /** Read-only bucket listing with size metadata for restore
+   *  reconcile: names every object under `prefix` (paginated,
+   *  recursive to kind/user/file depth) and mutates nothing.
+   *  Bucket is a closed list; paths come back "bucket/path". */
+  async listBucketObjectsReadOnly(
+    bucket: string,
+    prefix = '',
+  ): Promise<{ path: string; sizeBytes: number | null }[]> {
+    if (bucket !== PHOTO_BUCKET && bucket !== PRIVATE_PHOTO_BUCKET)
+      throw new NotFoundException('الصورة غير موجودة');
+    const entries: { path: string; sizeBytes: number | null }[] = [];
+    await this.walkBucketObjects(bucket, prefix, entries);
+    const byPath = new Map(entries.map((e) => [e.path, e]));
+    return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+  }
+
   private async listBucketObjects(
     bucket: string,
     prefix: string,
     out: string[],
   ): Promise<void> {
+    const entries: { path: string; sizeBytes: number | null }[] = [];
+    await this.walkBucketObjects(bucket, prefix, entries);
+    for (const e of entries) out.push(e.path.slice(bucket.length + 1));
+  }
+
+  private async walkBucketObjects(
+    bucket: string,
+    prefix: string,
+    out: { path: string; sizeBytes: number | null }[],
+  ): Promise<void> {
     const cfg = this.requireConfigured();
     const walk = async (p: string, depth: number): Promise<void> => {
-      const res = await this.storageFetch(
-        `${cfg.url}/storage/v1/object/list/${bucket}`,
-        {
-          method: 'POST',
-          headers: {
-            ...this.storageHeaders(cfg),
-            'Content-Type': 'application/json',
+      // Paginate: a folder with >1000 objects must not silently
+      // truncate the listing (reconcile would call real files
+      // missing, reset would leave objects behind).
+      for (let offset = 0; ; offset += 1000) {
+        const res = await this.storageFetch(
+          `${cfg.url}/storage/v1/object/list/${bucket}`,
+          {
+            method: 'POST',
+            headers: {
+              ...this.storageHeaders(cfg),
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ prefix: p, limit: 1000, offset }),
           },
-          body: JSON.stringify({ prefix: p, limit: 1000 }),
-        },
-      );
-      if (!res.ok) {
-        this.logStorageErrorText(
-          'object list',
-          res.status,
-          await this.readBodyText(res),
         );
-        throw new BadGatewayException({
-          statusCode: 502,
-          code: 'photo-storage-error',
-          message: `عرض الصور فشل (HTTP ${res.status}) — حاول مرة أخرى`,
-        });
-      }
-      const rows = (await res.json().catch(() => [])) as {
-        name?: string;
-        id?: string | null;
-      }[];
-      for (const row of rows) {
-        if (!row?.name) continue;
-        const full = `${p}${row.name}`;
-        // مجلد (id null) = انزل درجة أعمق؛ ملف (id موجود) = كائن.
-        if (row.id == null && depth < 2) await walk(`${full}/`, depth + 1);
-        else if (row.id != null) out.push(full);
+        if (!res.ok) {
+          this.logStorageErrorText(
+            'object list',
+            res.status,
+            await this.readBodyText(res),
+          );
+          throw new BadGatewayException({
+            statusCode: 502,
+            code: 'photo-storage-error',
+            message: `عرض الصور فشل (HTTP ${res.status}) — حاول مرة أخرى`,
+          });
+        }
+        const rows = (await res.json().catch(() => [])) as {
+          name?: string;
+          id?: string | null;
+          metadata?: { size?: number | null } | null;
+        }[];
+        for (const row of rows) {
+          if (!row?.name) continue;
+          const full = `${p}${row.name}`;
+          // مجلد (id null) = انزل درجة أعمق؛ ملف (id موجود) = كائن.
+          if (row.id == null && depth < 2) await walk(`${full}/`, depth + 1);
+          else if (row.id != null)
+            out.push({
+              path: `${bucket}/${full}`,
+              sizeBytes:
+                typeof row.metadata?.size === 'number'
+                  ? row.metadata.size
+                  : null,
+            });
+        }
+        if (rows.length < 1000) break;
       }
     };
     await walk(prefix, 0);

@@ -488,6 +488,44 @@ describe('external media reconcile read-only (Hassan P0)', () => {
     expect(reconcileExternalMediaReadOnly(doc, []).status).toBe('unknown');
   });
 
+  it('empty object is corrupt; storageReconcile names missing, deletes nothing', async () => {
+    const doc = docWithPhoto();
+    const empty = reconcileExternalMediaReadOnly(doc, [
+      { path: 'photos/a/b.jpg', sizeBytes: 0 },
+    ]);
+    expect(empty.status).toBe('mismatch');
+    expect(empty.corrupt).toEqual(['photos/a/b.jpg']);
+
+    const listed: string[] = [];
+    const uploads = {
+      configured: () => true,
+      listBucketObjectsReadOnly: (bucket: string) => {
+        listed.push(bucket);
+        return Promise.resolve(
+          bucket === 'photos'
+            ? [{ path: 'photos/extra.jpg', sizeBytes: 5 }]
+            : [],
+        );
+      },
+    };
+    const svc = new OwnerRestoreService(
+      {} as never,
+      {} as never,
+      uploads as never,
+    );
+    const rec = await svc.storageReconcile(doc);
+    expect(rec.status).toBe('mismatch');
+    expect(rec.missing).toEqual(['photos/a/b.jpg']);
+    expect(rec.extra).toEqual(['photos/extra.jpg']);
+    expect(listed.sort()).toEqual(['photos', 'photos-private']);
+
+    // Unconfigured storage is unknown, never a silent match.
+    const bare = new OwnerRestoreService({} as never, {} as never);
+    const unknown = await bare.storageReconcile(doc);
+    expect(unknown.status).toBe('unknown');
+    expect(unknown.problems.join(' ')).toMatch(/not configured/);
+  });
+
   it('idempotency records preserved-then-cleared on restore, never replaced', () => {
     expect(RESTORE_PRESERVE_TABLES).toContain('action_idempotency_records');
     expect(RESTORE_CLEAR_TABLES).toContain('action_idempotency_records');
