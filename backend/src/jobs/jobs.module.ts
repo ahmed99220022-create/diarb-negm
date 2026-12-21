@@ -75,6 +75,101 @@ import { parsePagination } from '../pagination';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Security review 2026-12-21: server-side CV type verification by
+ *  MAGIC BYTES. The frontend accept=".pdf,.doc,.docx,image/*" was the
+ *  only check — any file (HTML/SVG/script/executable) could be stored
+ *  as cvData and later opened by the employer. Accepted, matching the
+ *  UI promise (PDF or image, plus the .doc/.docx it also offers):
+ *  PDF (%PDF-), legacy DOC (OLE2), DOCX (ZIP carrying
+ *  word/document.xml — a plain ZIP/XLSX is refused), JPEG/PNG/WebP.
+ *  The declared data-URL MIME must match the sniffed type. */
+export function sniffCvType(buf: Buffer): string | null {
+  if (!buf || buf.length < 4) return null;
+  if (buf.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0xd0 &&
+    buf[1] === 0xcf &&
+    buf[2] === 0x11 &&
+    buf[3] === 0xe0 &&
+    buf[4] === 0xa1 &&
+    buf[5] === 0xb1 &&
+    buf[6] === 0x1a &&
+    buf[7] === 0xe1
+  )
+    return 'application/msword';
+  if (
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    buf[2] === 0x03 &&
+    buf[3] === 0x04
+  ) {
+    return buf.includes(Buffer.from('word/document.xml'))
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : null;
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+    return 'image/jpeg';
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  )
+    return 'image/png';
+  if (
+    buf.length >= 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  )
+    return 'image/webp';
+  return null;
+}
+
+const CV_MIME_ALIASES: Record<string, string[]> = {
+  'application/pdf': ['application/pdf'],
+  'application/msword': ['application/msword'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+    'application/octet-stream',
+  ],
+  'image/jpeg': ['image/jpeg', 'image/jpg'],
+  'image/png': ['image/png'],
+  'image/webp': ['image/webp'],
+};
+
+/** Validate a CV data URL; returns the canonical data URL to store
+ *  (declared MIME rewritten to the sniffed type) or throws Arabic 400. */
+export function validateCvDataUrl(cvData: string): string {
+  const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(cvData.trim());
+  if (!m) {
+    throw new BadRequestException(
+      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word أو صورة',
+    );
+  }
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(m[2].replace(/\s/g, ''), 'base64');
+  } catch {
+    throw new BadRequestException(
+      'ملف السيرة الذاتية غير صالح — ارفع ملف PDF أو Word أو صورة',
+    );
+  }
+  if (!buf.length || buf.length > 2 * 1024 * 1024) {
+    throw new BadRequestException('ملف السيرة الذاتية كبير أوي — أقصاه 2 ميجا');
+  }
+  const sniffed = sniffCvType(buf);
+  const declared = m[1].trim().toLowerCase();
+  if (!sniffed || !(CV_MIME_ALIASES[sniffed] ?? []).includes(declared)) {
+    throw new BadRequestException(
+      'نوع ملف السيرة الذاتية غير مقبول — ارفع ملف PDF أو Word أو صورة صحيحة',
+    );
+  }
+  return `data:${sniffed};base64,${m[2].replace(/\s/g, '')}`;
+}
+
 export class CreateJobDto {
   @IsString() @MaxLength(128) vendorId!: string;
   @IsString() @MaxLength(255) title!: string;
@@ -90,7 +185,7 @@ export class ApplyJobDto {
   @IsString() @MaxLength(32) phone!: string;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35 (S4-D03/D-55): the CV filename the applicant attached… */
-  @IsOptional() @IsString() @MaxLength(1000000) cv?: string;
+  @IsOptional() @IsString() @MaxLength(255) cv?: string;
   /** …and the CV FILE itself as a data URL (text column — the file
    *  content, not just its name; capped at 2 MB by the frontend,
    *  3,000,000 chars here as the backstop). */
@@ -584,7 +679,11 @@ export class JobsService {
           // used to be whitelisted away, so the employer saw name +
           // phone only — and a bare filename with no file to open).
           cvFileName: dto.cv?.trim() || undefined,
-          cvData: dto.cvData?.trim() || undefined,
+          // Magic-bytes type check (see validateCvDataUrl): a
+          // disguised HTML/SVG/executable CV is a 400, never stored.
+          cvData: dto.cvData?.trim()
+            ? validateCvDataUrl(dto.cvData)
+            : undefined,
           summary: dto.summary?.trim() || undefined,
         }),
       );

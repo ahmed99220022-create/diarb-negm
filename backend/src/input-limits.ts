@@ -86,6 +86,87 @@ export function assertRealDateStr(date: unknown, labelAr = 'التاريخ'): vo
   }
 }
 
+/** Minimum length for a NEW password (security review 2026-12-21:
+ *  6 was too weak). SET/CHANGE only — login/current-password checks
+ *  never apply it, so existing accounts keep signing in. */
+export const MIN_PASSWORD_LENGTH = 8;
+
+/** Small common-password blocklist (no external service / dependency).
+ *  Compared case-insensitively, and again with trailing digits/symbols
+ *  stripped, so `Password123!` is caught as `password`. */
+const COMMON_PASSWORDS = new Set([
+  'password',
+  'passw0rd',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty',
+  'qwerty123',
+  'abc12345',
+  '11111111',
+  '00000000',
+  'iloveyou',
+  'admin123',
+  'letmein1',
+  'welcome1',
+  'football',
+  'baseball',
+  'sunshine',
+  'princess',
+  'dragon123',
+  'monkey123',
+  'shadow12',
+  'superman',
+  'batman123',
+  'login123',
+  'starwars',
+  'whatever',
+  'freedom1',
+  'trustno1',
+  'diarbnegm',
+  'diarb123',
+  'egypt123',
+  'cairo123',
+  'ahmed123',
+  'mohamed1',
+  'mahmoud1',
+  'password1',
+  'password123',
+  'p@ssw0rd',
+  'changeme',
+  'secret123',
+  'abcd1234',
+]);
+
+/** Password SET/CHANGE strength guard: length + common-password +
+ *  trivial-pattern rejection. Deliberately NOT applied at login. */
+export function assertPasswordStrength(password: unknown): void {
+  assertPasswordByteCap(password);
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+    throw new BadRequestException(
+      `كلمة المرور لازم تكون ${MIN_PASSWORD_LENGTH} حروف على الأقل — اختر كلمة أطول`,
+    );
+  }
+  const lower = password.toLowerCase();
+  const stripped = lower.replace(/[0-9!@#$%^&*._-]+$/g, '');
+  const allSame = /^(.)\1+$/.test(password);
+  const sequentialDigits =
+    /^\d+$/.test(password) &&
+    ('01234567890'.includes(password) ||
+      '09876543210'.includes(password) ||
+      /^0+$/.test(password));
+  if (
+    COMMON_PASSWORDS.has(lower) ||
+    COMMON_PASSWORDS.has(stripped) ||
+    allSame ||
+    sequentialDigits
+  ) {
+    throw new BadRequestException(
+      'كلمة المرور دي شائعة وسهلة التخمين — اختر كلمة مختلفة مش معروفة',
+    );
+  }
+}
+
 /** Password SET/CHANGE guard: reject past bcrypt's 72-byte truncation
  *  point so two different passwords can never become equivalent, and
  *  a giant input never reaches the hasher. Deliberately NOT applied

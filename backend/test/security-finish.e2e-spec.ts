@@ -967,7 +967,7 @@ describe('security-finish: rate limits + input handling + secrets', () => {
     expect(first.status).toBe(404);
   });
 
-  it('activation-code resend is rate-limited: immediate resend is 429', async () => {
+  it('activation-code resend is enumeration-uniform and rate-limited', async () => {
     const phone = freshPhone();
     const reg = await req('POST', '/auth/register', undefined, {
       phone,
@@ -975,10 +975,24 @@ describe('security-finish: rate limits + input handling + secrets', () => {
       fullName: 'اختبار عميل أمني ثان',
     });
     expect(reg.status).toBe(201);
+    // Security review 2026-12-21: first resend answers the SAME
+    // generic body for a real unactivated number and an unknown one
+    // (no shape/429 differential to enumerate accounts with)…
     const resend = await req('POST', '/auth/resend-phone-code', undefined, {
       phone,
     });
-    expect(resend.status).toBe(429);
+    const unknown = await req('POST', '/auth/resend-phone-code', undefined, {
+      phone: freshPhone(),
+    });
+    expect(resend.status).toBe(unknown.status);
+    expect(Object.keys(resend.body).sort()).toEqual(
+      Object.keys(unknown.body).sort(),
+    );
+    // …and an immediate repeat is 429 for both alike.
+    const again = await req('POST', '/auth/resend-phone-code', undefined, {
+      phone,
+    });
+    expect(again.status).toBe(429);
   });
 
   it('injection strings are inert: no 500, no extra rows, literal echo only', async () => {
