@@ -101,6 +101,10 @@ export function parseClockTime(raw: string | undefined): string | null {
     String(raw).trim(),
   );
   if (!m) throw new Error('INVALID_CLOCK_TIME');
+  // adv5 admin P2-6: seconds were silently dropped, so 10:00:45
+  // filtered from 10:00:00. The one definition is whole minutes,
+  // inclusive both ends — non-zero seconds are a 400, :00 is fine.
+  if (m[3] && m[3] !== '00') throw new Error('INVALID_CLOCK_TIME');
   return `${m[1]}:${m[2]}`;
 }
 

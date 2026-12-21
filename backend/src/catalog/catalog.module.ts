@@ -180,7 +180,6 @@ import { syncNewsSectionBase } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
-  paginateArray,
   slimProductForList,
 } from '../pagination';
 import {
@@ -6718,6 +6717,17 @@ export class CatalogService {
     if (!ownVendor && !isAdmin) {
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
         WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
+      // adv5 P2-14: frozen / non-activated vendors' products stayed
+      // public while their ads/jobs hid. SQL mirror of
+      // activationPowersOn's state/trial core (pending-terms fee
+      // pause is enforced exactly on getProduct).
+      qb.andWhere(
+        `COALESCE(v."activityFrozen", false) = false
+         AND (v."activationState" IS NULL OR v."activationState" = 'active'
+              OR (v."activationState" = 'trial'
+                  AND v."trialEndsAt" IS NOT NULL
+                  AND v."trialEndsAt" >= CURRENT_DATE))`,
+      );
     }
     if (opts?.favoritesFirst && caller) {
       qb.orderBy(
@@ -6760,6 +6770,17 @@ export class CatalogService {
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (!isCategoryActive(cat))
+        throw new NotFoundException('المنتج غير موجود');
+      if (
+        isActivityFrozen(v) ||
+        !activationPowersOn(
+          v.activationState,
+          v.trialEndsAt,
+          dayStr(new Date())!,
+          v.status,
+          normalizePendingTerms(v.pendingTerms),
+        )
+      )
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(
@@ -6811,11 +6832,17 @@ export class CatalogService {
         throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
-    // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
-    if (v.status === 'suspended')
-      throw new BadRequestException(
-        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
-      );
+    // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's
+    // stock — by the vendor/team. adv5 P2-14: the platform owner
+    // could delete but not edit a suspended vendor's product;
+    // admin edits are allowed (same as delete).
+    if (v.status === 'suspended') {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      if (!actor || actor.role !== 'admin')
+        throw new BadRequestException(
+          'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+        );
+    }
     // تجميد النشاط (أحمد 2026-12-11): لا تعديل منتج ولا خفض/تغيير
     // سعر للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
     if (isActivityFrozen(v)) {

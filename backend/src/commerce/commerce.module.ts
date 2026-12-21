@@ -210,7 +210,7 @@ import {
   assertMoneyPositive,
 } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
-import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
+import { parsePagination, slimHeavyFields } from '../pagination';
 import {
   PermissionsGuard,
   RequirePermissions,
@@ -18947,6 +18947,7 @@ export class CommerceService {
     if (!v) return false;
     if (requester && (requester.id === v.ownerId || requester.role === 'admin'))
       return true;
+    if (isActivityFrozen(v)) return false;
     const cat = v.categoryId
       ? await this.categories.findOne({ where: { id: v.categoryId } })
       : null;
@@ -18963,37 +18964,32 @@ export class CommerceService {
     // clinic (150 / 09:00–17:00, created first). Without an order the
     // DB may return any doctor resource first.
     // Fix round 15 (R-07) — presented (both follow-up casings).
-    const rows = await this.resources.find({
-      where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) },
-      order: { createdAt: 'ASC' },
-    });
-    if (!rows.length) return [];
-    // Visibility in bulk: vendor + category maps, no N+1.
-    const vids = [...new Set(rows.map((r) => r.vendorId))];
-    const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
-    const vendorById = new Map(vs.map((v) => [v.id, v]));
-    const catIds = [...new Set(vs.map((v) => v.categoryId).filter(Boolean))];
-    const cats = catIds.length
-      ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
-      : [];
-    const catById = new Map(cats.map((c) => [c.id, c]));
-    const visible = rows.filter((r) => {
-      const v = vendorById.get(r.vendorId);
-      if (!v) return false;
-      if (
-        requester &&
-        (requester.id === v.ownerId || requester.role === 'admin')
-      )
-        return true;
-      return resourcePubliclyVisible(
-        v.status,
-        catById.get(v.categoryId) ?? null,
+    // adv5 P2-6/P2-14: visibility + pagination in SQL. The old
+    // path loaded EVERY resource, filtered in memory, then paged.
+    // Public = approved + category active + not frozen; the owning
+    // vendor and admin see their own/all. Activation-powers exact
+    // check stays on booking paths (assertVendorActivatedForBooking).
+    const pg = parsePagination(page);
+    const qb = this.resources
+      .createQueryBuilder('r')
+      .leftJoin('vendors', 'v', 'v.id = r."vendorId"')
+      .orderBy('r."createdAt"', 'ASC')
+      .addOrderBy('r.id', 'ASC')
+      .take(pg.take)
+      .skip(pg.skip);
+    if (vendorId) qb.andWhere('r."vendorId" = :vendorId', { vendorId });
+    if (type) qb.andWhere('r.type = :type', { type });
+    if (requester?.role !== 'admin') {
+      qb.andWhere(
+        `((v.status = 'approved' AND COALESCE(v."activityFrozen", false) = false
+           AND EXISTS (SELECT 1 FROM categories c
+             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))
+          ${requester ? 'OR v."ownerId" = :requesterId' : ''})`,
+        requester ? { requesterId: requester.id } : {},
       );
-    });
-    // ترقيم صفحات بعد مرشح الظهور (الافتراضي 100، سقف 500).
-    return paginateArray(visible, parsePagination(page)).map((r) =>
-      presentResource(r),
-    );
+    }
+    const rows = await qb.getMany();
+    return rows.map((r) => presentResource(r));
   }
   /** Ungated read for INTERNAL flows (createBooking re-checks vendor
    *  status/category itself and must keep its precise Arabic errors;
@@ -19667,6 +19663,27 @@ export class CommerceService {
         'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
       );
     }
+    // adv5 P2-13: booked slots were public for ANY vendor (suspended/
+    // pending/frozen/government/news/disabled section) and any date.
+    const cat = v.categoryId
+      ? await this.categories.findOne({ where: { id: v.categoryId } })
+      : null;
+    if (
+      v.status !== 'approved' ||
+      isActivityFrozen(v) ||
+      !cat ||
+      cat.isActive === false ||
+      ['government', 'news'].includes(cat.slug)
+    )
+      throw new NotFoundException('النشاط غير موجود');
+    const day = date as string;
+    if (day < cairoTodayStr() || day > addCalendarDays(cairoTodayStr(), 90))
+      return {
+        vendorId,
+        vendorName: v.nameAr,
+        date: day,
+        bookedStartTimes: [],
+      };
     const rows = await this.viewingRequests.find({
       where: [
         { vendorId, date, status: 'pending' },
@@ -19769,6 +19786,19 @@ export class CommerceService {
     // إصلاح اشتراكات إضافية P1-1: نفس بوابة تفعيل الطلبات —
     // معلّق/واقف على الشروط أو تجربة منتهية لا يستقبل معاينة.
     await this.assertVendorActivatedForBooking(v.id);
+    // adv5 P2-13: section gate — disabled/government/news sections
+    // take no viewing requests (ads/products already refused them).
+    {
+      const cat = v.categoryId
+        ? await this.categories.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (!cat || cat.isActive === false)
+        throw new BadRequestException('القسم ده معطّل حاليًا');
+      if (['government', 'news'].includes(cat.slug))
+        throw new BadRequestException(
+          'لا يمكن طلب معاينة في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+        );
+    }
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       // R55: a non-UUID resourceId must 400 like an unknown resource UUID here, never reach Postgres as a uuid cast and 500.
@@ -19805,10 +19835,33 @@ export class CommerceService {
         'تاريخ المعاينة ماينفعش يكون بعد أكتر من 90 يوم من النهاردة',
       );
     }
+    // adv5 P1-8: past pending/confirmed requests expired lazily and
+    // never counted — 10 stale rows used to block the user forever.
+    try {
+      await this.viewingRequests
+        .createQueryBuilder()
+        .update(ViewingRequest)
+        .set({ status: 'expired' })
+        .where('"userId" = :uid', { uid: user.id })
+        .andWhere('status IN (:...st)', { st: ['pending', 'confirmed'] })
+        .andWhere('date < :today', { today: cairoTodayStr() })
+        .execute();
+    } catch {
+      /* lazy expiry is best-effort; the date-filtered count below
+         is the actual gate */
+    }
     const activeMine = await this.viewingRequests.count({
       where: [
-        { userId: user.id, status: 'pending' },
-        { userId: user.id, status: 'confirmed' },
+        {
+          userId: user.id,
+          status: 'pending',
+          date: MoreThanOrEqual(cairoTodayStr()),
+        },
+        {
+          userId: user.id,
+          status: 'confirmed',
+          date: MoreThanOrEqual(cairoTodayStr()),
+        },
       ],
     });
     if (activeMine >= 10 && user.role !== 'admin') {
@@ -19883,8 +19936,16 @@ export class CommerceService {
         ]);
         const activeInTx = await tx.count(ViewingRequest, {
           where: [
-            { userId: user.id, status: 'pending' },
-            { userId: user.id, status: 'confirmed' },
+            {
+              userId: user.id,
+              status: 'pending',
+              date: MoreThanOrEqual(cairoTodayStr()),
+            },
+            {
+              userId: user.id,
+              status: 'confirmed',
+              date: MoreThanOrEqual(cairoTodayStr()),
+            },
           ],
         });
         if (activeInTx >= 10 && user.role !== 'admin') {
@@ -20304,6 +20365,13 @@ export class CommerceService {
       newEnd = addMinutes(newStart, slotMinutes);
       const startMin = toMinutes(newStart);
       const endMin = startMin + slotMinutes;
+      if (vr.purpose === 'meeting') {
+        // adv5 P2-13: reschedule enforced no meeting hours while
+        // creation requires 8-22.
+        const h = Number(newStart.slice(0, 2));
+        if (h < 8 || h > 22)
+          throw new BadRequestException('مواعيد المقابلة من 8 صباحًا لـ10 مساءً');
+      }
       if (vr.purpose !== 'meeting') {
         if (!hours) {
           throw new BadRequestException(
@@ -20396,9 +20464,19 @@ export class CommerceService {
         throw e;
       }
     } else {
-      // ملاحظات فقط: حفظ بلا قفل موعد (لا تغيير في الحجز).
-      if (dto.notes !== undefined) vr.notes = dto.notes;
-      await this.viewingRequests.save(vr);
+      // adv5 P2-13: notes-only full save could stomp a concurrent
+      // cancellation or resurrect a deleted row. CAS on status.
+      if (dto.notes !== undefined) {
+        const upd = await this.viewingRequests.update(
+          { id: vr.id, status: vr.status },
+          { notes: dto.notes },
+        );
+        if (!upd.affected)
+          throw new ConflictException(
+            'حالة طلب المعاينة اتغيرت في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+          );
+        vr.notes = dto.notes;
+      }
     }
     const saved = vr;
     const v = await this.vendors.findOne({ where: { id: vr.vendorId } });

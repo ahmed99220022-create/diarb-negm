@@ -151,8 +151,8 @@ describe('admin reports: booking refunds + collected-money cards (source pins)',
 
 describe('finance scope confinement (source pin)', () => {
   it('budget fallthrough branch is guarded by !scopeVendorId', () => {
-    expect(finance).toContain(
-      "if (!eff.scopeVendorId && (eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage')))",
-    );
+    expect(finance).toContain('!adminFinanceVetoed &&');
+    expect(finance).toContain('!eff.scopeVendorId &&');
+    expect(finance).toContain("eff.permissions.includes('budget.view') ||");
   });
 });

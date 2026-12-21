@@ -14,10 +14,18 @@ export interface CatalogCaller {
   /** Vendor-scoped employee: never platform-wide, whatever codes. */
   scopeVendorId: string | null;
   isAdmin: boolean;
+  /** adv5 P2-1: every vendor in scope is owned by the caller
+   *  (assertCanExport's vendor rule). Team-only scope = false. */
+  ownsAllScopedVendors?: boolean;
+  /** Scoped employee delegated admin.reports (may export his scope). */
+  scopedReportsDelegate?: boolean;
+  /** Codes vetoed for this caller (second admin; owner = none). */
+  vetoedCodes?: string[];
 }
 
 type Access =
   | 'scoped' // any signed-in caller, rows confined to his scope
+  | 'budget' // compare/cashflow: admin or budget.view/manage unscoped
   | 'costs' // assertCanViewCosts: admin or budget.*/expenses.* unscoped
   | 'expenses_view'
   | 'budget_view'
@@ -75,8 +83,8 @@ const ENTRIES: Omit<
     path: '/finance/compare',
     exportPath: null,
     exportXlsxPath: null,
-    access: 'scoped',
-    permissions: ['admin.reports', 'budget.view'],
+    access: 'budget',
+    permissions: ['budget.view', 'budget.manage'],
   },
   {
     id: 'finance-cashflow',
@@ -84,8 +92,8 @@ const ENTRIES: Omit<
     path: '/finance/cashflow',
     exportPath: null,
     exportXlsxPath: null,
-    access: 'scoped',
-    permissions: ['admin.reports', 'budget.view'],
+    access: 'budget',
+    permissions: ['budget.view', 'budget.manage'],
   },
   {
     id: 'receivables',
@@ -150,24 +158,51 @@ const ENTRIES: Omit<
 
 function allowedFor(access: Access, c: CatalogCaller): boolean {
   const p = c.permissions;
-  const has = (...codes: string[]) =>
-    c.isAdmin || p.includes('*') || codes.some((x) => p.includes(x));
+  const vetoed = new Set(c.vetoedCodes ?? []);
+  // adv5 P2-1: a vetoed code opens nothing, even via admin/'*'.
+  const has = (...codes: string[]) => {
+    const live = codes.filter((x) => !vetoed.has(x));
+    if (!live.length) return false;
+    if (c.isAdmin) return true;
+    if (p.includes('*')) return true;
+    return live.some((x) => p.includes(x));
+  };
   switch (access) {
     case 'scoped':
       return true;
     case 'wallet':
       return c.scopeKind !== 'courier';
+    case 'budget':
+      return !c.scopeVendorId && has('budget.view', 'budget.manage');
     // Mirrors assertCanViewCosts exactly, incl. the scoped denial.
     case 'costs':
       return (
         !c.scopeVendorId &&
         has('budget.view', 'budget.manage', 'expenses.view', 'expenses.manage')
       );
+    // Guard codes are platform-only: a vendor-scoped holder is
+    // confined/denied by PermissionsGuard, catalog must agree.
     case 'expenses_view':
-      return has('expenses.view');
+      return !c.scopeVendorId && has('expenses.view');
     case 'budget_view':
-      return has('budget.view');
+      return !c.scopeVendorId && has('budget.view');
   }
+}
+
+function exportAllowedFor(
+  e: { id: string; access: Access },
+  c: CatalogCaller,
+): boolean {
+  if (e.access === 'costs') return allowedFor('costs', c);
+  // assertCanExport: all-scope sensitive; customer/courier own
+  // non-sensitive (report/ledger only — receivables refuses them);
+  // vendor scope only when every scoped vendor is his own, or a
+  // scoped admin.reports delegate inside his scope. Team-only
+  // payments.view viewing never exports.
+  if (c.scopeKind === 'all') return true;
+  if (c.scopeKind === 'customer' || c.scopeKind === 'courier')
+    return e.id !== 'receivables';
+  return !!c.ownsAllScopedVendors || !!c.scopedReportsDelegate;
 }
 
 export function reportCatalog(caller: CatalogCaller): ReportCatalogEntry[] {
@@ -185,16 +220,7 @@ export function reportCatalog(caller: CatalogCaller): ReportCatalogEntry[] {
       // courier/scoped employee who may VIEW his dues may not
       // export them, so the catalog must not promise the button.
       exportAllowed:
-        allowed &&
-        e.exportPath !== null &&
-        (e.id !== 'receivables' ||
-          caller.isAdmin ||
-          caller.permissions.includes('*') ||
-          (!caller.scopeVendorId &&
-            (caller.scopeKind === 'vendor' ||
-              caller.permissions.some((x) =>
-                ['admin.reports', 'budget.view', 'budget.manage'].includes(x),
-              )))),
+        allowed && e.exportPath !== null && exportAllowedFor(e, caller),
       scope: caller.scopeKind,
     };
   });

@@ -181,6 +181,7 @@ FILES=(
   # table; existing tables keep their RLS, sweep below re-asserts).
   wallet-extra-coupons-points-booking.sql
   assistant-extra-20261221.sql
+  classifieds-admin-adv5-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
