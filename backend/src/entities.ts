@@ -1292,6 +1292,12 @@ export class Order {
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   discount!: number;
   @Column({ type: 'varchar', nullable: true }) couponCode?: string | null;
+  /** Wallet-extra P1-4: coupon terms snapshot at creation, so a
+   *  partial accept re-prices the discount on the remaining basket
+   *  (pct) even if the coupon was later edited/deleted. */
+  @Column({ type: 'varchar', nullable: true }) couponType?: string | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  couponValue?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   deliveryFee!: number;
   /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
@@ -1762,6 +1768,12 @@ export class Booking {
   paidOnlineAmount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   paidCashAmount!: number;
+  /** Wallet-extra P2-4: refund-wallet credit spent on THIS booking at
+   *  creation (same per-vendor wallet as orders) — part of paidAmount,
+   *  reversed if the booking is cancelled before payment completes.
+   *  Never set by the client. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  walletCreditApplied!: number;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' })
   status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
@@ -3259,6 +3271,16 @@ export class Coupon {
   @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) descriptionAr?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  /** Wallet-extra P1-2 (2026-12-21): usage caps — null = unlimited
+   *  (explicit owner choice), a number is enforced server-side at
+   *  order creation under the coupon row lock, counting non-cancelled
+   *  orders carrying this code. DIARB10 is seeded first-order-only,
+   *  once per customer. */
+  @Column({ type: 'int', nullable: true }) maxUses?: number | null;
+  @Column({ type: 'int', nullable: true }) maxUsesPerUser?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  minSubtotal?: number | null;
+  @Column({ type: 'boolean', default: false }) firstOrderOnly!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3988,6 +4010,9 @@ export class WalletLedgerEntry {
    *  backfill. */
   @Column({ type: 'varchar', nullable: true }) requestNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
+  /** Wallet-extra P2-4: booking a wallet_spend/reversal belongs to
+   *  (orderId stays null for booking spends). */
+  @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
   @Column({ type: 'varchar' }) kind!:
     | 'refund_credit'
     | 'wallet_spend'
@@ -4688,6 +4713,7 @@ export class OptionToggle {
  *  الحركات، والإلغاء حركة عكسية لا حذف. idempotencyKey يمنع التكرار. */
 @Entity('points_ledger_entries')
 @Index('IDX_points_ledger_user', ['userId', 'createdAt'])
+@Unique('UQ_points_ledger_user_idempotency', ['userId', 'idempotencyKey'])
 @Check(
   'points_ledger_entries_kind_check',
   `"kind" IN ('earn','redeem','reverse','expire','adjust')`,
@@ -4702,7 +4728,9 @@ export class PointsLedgerEntry {
   @Column({ type: 'int' }) points!: number;
   @Column({ type: 'varchar', nullable: true }) sourceType: string | null;
   @Column({ type: 'varchar', nullable: true }) sourceId: string | null;
-  @Column({ unique: true }) idempotencyKey!: string;
+  /** Unique per user (wallet-extra P2-7), not globally: one user's
+   *  predictable key must never block another user's entry. */
+  @Column() idempotencyKey!: string;
   @Column({ type: 'varchar', nullable: true }) note: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }

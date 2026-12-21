@@ -724,6 +724,59 @@ export function refundCapRemaining(
 /** orderCollectedAmount is the ORIGINAL collected amount when a
  *  payment-mode snapshot or amountDueNow survives partial-offer
  *  total reduction; otherwise it is the reduced total itself. */
+/** Wallet-extra P1-4 — partial accept re-prices the coupon on the
+ *  REMAINING basket. The old code subtracted the removed items'
+ *  pre-discount value from the post-discount total (100 basket, 50%
+ *  coupon, paid 50, remove a 40 item -> total 10, refund 40; the
+ *  customer kept 60 of goods for 10). Correct: remaining 60 at 50%
+ *  = 30, reduction/refund 20. Fixed coupons keep their value
+ *  (capped at the remaining subtotal). Legacy orders without a
+ *  coupon snapshot scale the stored discount proportionally. */
+export function partialAcceptReprice(
+  o: {
+    subtotal?: number | string | null;
+    total?: number | string | null;
+    discount?: number | string | null;
+    couponType?: string | null;
+    couponValue?: number | string | null;
+  },
+  removedValue: number,
+): {
+  removedValue: number;
+  newSubtotal: number;
+  newDiscount: number;
+  newTotal: number;
+  totalReduction: number;
+} {
+  const subtotal = Math.max(0, round2(Number(o.subtotal ?? 0)));
+  const total = Math.max(0, round2(Number(o.total ?? 0)));
+  const discount = Math.max(0, round2(Number(o.discount ?? 0)));
+  const removed = round2(
+    Math.max(0, Math.min(round2(removedValue || 0), subtotal)),
+  );
+  const newSubtotal = round2(subtotal - removed);
+  let newDiscount: number;
+  if (o.couponType && o.couponValue != null) {
+    newDiscount = computeCouponDiscount(
+      { type: o.couponType, value: Number(o.couponValue) },
+      newSubtotal,
+    );
+  } else if (discount > 0 && subtotal > 0) {
+    newDiscount = round2(
+      Math.min(newSubtotal, (discount * newSubtotal) / subtotal),
+    );
+  } else {
+    newDiscount = Math.min(discount, newSubtotal);
+  }
+  const newTotal = round2(Math.max(0, newSubtotal - newDiscount));
+  return {
+    removedValue: removed,
+    newSubtotal,
+    newDiscount,
+    newTotal,
+    totalReduction: round2(Math.max(0, total - newTotal)),
+  };
+}
 export function orderCollectedBasisIsHistorical(o: {
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
@@ -1734,6 +1787,9 @@ export class CreateBookingDto {
    *  retry after a lost response) returns the ORIGINAL booking
    *  instead of double-booking / 409ing on its own slot. */
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
+  /** Wallet-extra P2-4: refund-wallet credit auto-applies to the
+   *  amount due now (like orders); false opts out. */
+  @IsOptional() @IsBoolean() useWalletCredit?: boolean;
 }
 /** Fix round 8 (service bookings) — a priced service booked directly
  *  from a vendor's service product (home services, courses, car
@@ -1756,6 +1812,7 @@ export class CreateServiceBookingDto {
   @IsOptional() @IsString() @MaxLength(128) quoteId?: string;
   /** Sections audit (offline): same contract as CreateBookingDto. */
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
+  @IsOptional() @IsBoolean() useWalletCredit?: boolean;
 }
 /** Day-part labels for service bookings (the frontend's createSvcBooking
  *  offers morning/afternoon/evening slots). HH:MM passes through. */
@@ -5109,8 +5166,17 @@ export class CommerceService {
         throw new BadRequestException(
           'الكوبون لا يسري على طلبات الروشتة — لا يوجد مبلغ يُخصم منه بعد',
         );
-      coupon = (await this.coupons.resolveForOrder(couponCode, 0, vendor.id))
-        .coupon;
+      coupon = (
+        await this.coupons.resolveForOrder(
+          couponCode,
+          0,
+          vendor.id,
+          undefined,
+          {
+            userId: user.id,
+          },
+        )
+      ).coupon;
     }
     // R35 fix (S9-D2, P0) — pharmacy purchases are PREPAID ONLY (spec:
     // «الدفع المسبق إلزامي… الشراء من الصيدليات: دفع مسبق كامل قبل
@@ -5479,6 +5545,7 @@ export class CommerceService {
               subtotal,
               vendor.id,
               tx,
+              { userId: user.id },
             )
           ).coupon;
         }
@@ -5557,6 +5624,8 @@ export class CommerceService {
           // never discounted.
           discount: coupon ? computeCouponDiscount(coupon, subtotal) : 0,
           couponCode: coupon ? coupon.code : null,
+          couponType: coupon ? coupon.type : null,
+          couponValue: coupon ? Number(coupon.value) : null,
           total: coupon
             ? round2(subtotal - computeCouponDiscount(coupon, subtotal))
             : subtotal,
@@ -8006,6 +8075,7 @@ export class CommerceService {
             subtotal,
             v.id,
             tx,
+            { userId: orderInTx.userId, excludeOrderId: orderInTx.id },
           );
           discount = d;
         } catch {
@@ -10281,7 +10351,16 @@ export class CommerceService {
     // كامل-بس وفيه سطر جزئي قديم مسجّل → نرفض بدل ما نطالب
     // بالإجمالي كاملًا فوق الجزئي. submitBookingReceipt وmarkBookingPaid
     // الاتنين بيعدّوا من هنا.
-    if (mode === 'online_full' && paid > 0 && paid < total - 0.005) {
+    // Wallet-extra P2-4: a partial paidAmount that is exactly the
+    // wallet credit is legitimate — the receipt expected is the
+    // remainder, not a legacy-partial refusal.
+    const walletPaid = round2(Number(bk.walletCreditApplied ?? 0));
+    if (
+      mode === 'online_full' &&
+      paid > 0 &&
+      paid < total - 0.005 &&
+      Math.abs(paid - walletPaid) > 0.005
+    ) {
       throw new BadRequestException(
         'هذا الحجز مسجّل عليه دفعة جزئية قديمة — راجع الإدارة',
       );
@@ -10289,7 +10368,8 @@ export class CommerceService {
     if (r?.type === 'hall') {
       // القاعة: التاجر الكامل-بس بياخد الإجمالي كاملًا (العربون
       // متجاوز)؛ التاجر المقسّط بياخد عربون المورد ثم الباقي.
-      if (mode === 'online_full') return { expected: total, stage: 'full' };
+      if (mode === 'online_full')
+        return { expected: round2(total - paid), stage: 'full' };
       const deposit = this.hallDepositFor(bk, r);
       const depositPaid = Number(bk.depositPaid ?? 0);
       if (
@@ -10297,7 +10377,11 @@ export class CommerceService {
         deposit < total - 0.005 &&
         depositPaid < deposit - 0.005
       ) {
-        return { expected: deposit, stage: 'deposit', alsoAccepts: total };
+        return {
+          expected: round2(deposit - depositPaid),
+          stage: 'deposit',
+          alsoAccepts: round2(total - paid),
+        };
       }
       // الباقي كاش عند الحضور (split_cash): مفيش إيصال أونلاين
       // للباقي — التاجر بيأكد استلام الكاش عند الحضور.
@@ -10309,14 +10393,19 @@ export class CommerceService {
       return { expected: round2(total - paid), stage: 'balance' };
     }
     // الطاولة: إجماليها هو العربون نفسه — التقسيم مبيغيّرش حاجة.
-    if (r?.type === 'table') return { expected: total, stage: 'full' };
+    if (r?.type === 'table')
+      return { expected: round2(total - paid), stage: 'full' };
     if (isSplitPaymentMode(mode)) {
       // عربون التاجر (لقطة الحجز — من التاجر وقت الإنشاء).
       const dep = this.vendorDepositFor(bk, r, vendor);
       if (dep >= 10 && dep < total - 0.005) {
         const depPaid = Number(bk.depositPaid ?? 0);
         if (depPaid < dep - 0.005) {
-          return { expected: dep, stage: 'deposit', alsoAccepts: total };
+          return {
+            expected: round2(dep - depPaid),
+            stage: 'deposit',
+            alsoAccepts: round2(total - paid),
+          };
         }
         // الباقي كاش عند الحضور (split_cash): مفيش إيصال أونلاين
         // للباقي — التاجر بيأكد استلام الكاش عند الحضور.
@@ -10329,7 +10418,7 @@ export class CommerceService {
       }
       // عربون ناقص/تالف/أكبر من الإجمالي → نرجع للكامل (دفاع).
     }
-    return { expected: total, stage: 'full' };
+    return { expected: round2(total - paid), stage: 'full' };
   }
 
   /** R35-HALLS (D-02): the shared tail of a vendor-confirmed booking
@@ -14343,37 +14432,40 @@ export class CommerceService {
     tx: EntityManager,
     userId: string,
     vendorId: string,
-    orderId: string,
+    orderId: string | null,
     total: number,
+    bookingId?: string | null,
   ): Promise<number> {
     // القفل قبل قراءة الرصيد: طلبان متزامنان لنفس العميل عند نفس
     // النشاط يتسلسلان، والتاني يقرأ الرصيد بعد خصم الأول.
     await this.lockWallet(tx, userId, vendorId);
-    // D-3: spendable balance from SQL SUM (negative alarms + reads 0,
-    // so a broken ledger spends nothing); rows load only for the FIFO
-    // per-request plan once there is something to spend.
     const balance = await this.walletBalance(userId, vendorId, tx);
     if (balance <= 0 || round2(total) <= 0) return 0;
-    const entries = await tx.find(WalletLedgerEntry, {
-      where: { userId, vendorId },
-    });
+    // Wallet-extra P2-6: per-request remaining via SQL aggregate —
+    // the old plan loaded every ledger entry of the wallet.
+    const remainingRows = await tx.query<
+      Array<{ refundRequestId: string; bal: string }>
+    >(
+      `SELECT "refundRequestId", SUM(amount) AS bal FROM wallet_ledger
+        WHERE "userId" = $1 AND "vendorId" = $2
+          AND "refundRequestId" IS NOT NULL
+        GROUP BY "refundRequestId"`,
+      [userId, vendorId],
+    );
+    const remainingByRequest = new Map<string, bigint>(
+      remainingRows.map((r) => [r.refundRequestId, toPiasters(r.bal)]),
+    );
     // R35 (refunds D7 / D-04) — a request HELD for cash payout is NOT
-    // spent here: its money is on its way out as cash, and spending it
-    // on a later order between the handover and the photo proof would
-    // pay the vendor twice. Only approved + unheld requests are
-    // consumable (cash_pending_admin was already excluded the same way).
+    // spent here. Only approved + unheld requests are consumable.
     const requests = await tx.find(RefundRequest, {
       where: { userId, vendorId, status: 'approved', cashHold: false },
       order: { createdAt: 'ASC' },
     });
-    // Plan the FIFO consumption in memory first (no partial writes).
     const plan: { r: RefundRequest; take: number }[] = [];
     let toSpend = Math.min(balance, round2(total));
     for (const r of requests) {
       if (toSpend <= 0) break;
-      const remainingP = entries
-        .filter((e) => e.refundRequestId === r.id)
-        .reduce((s, e) => s + toPiasters(e.amount), 0n);
+      const remainingP = remainingByRequest.get(r.id) ?? 0n;
       if (remainingP < 0n) {
         await this.alarmNegativeLedger(
           { kind: 'request', refundRequestId: r.id, userId, vendorId },
@@ -14388,7 +14480,6 @@ export class CommerceService {
     }
     const applied = plan.reduce((s, p) => s + p.take, 0);
     if (applied <= 0) return 0;
-    // Fix round 21 (Z4): snapshot the vendor name on every spend row.
     const vendorName = await this.merchantNameOf(vendorId);
     let running = balance;
     for (const { r, take } of plan) {
@@ -14398,22 +14489,21 @@ export class CommerceService {
           userId,
           vendorId,
           refundRequestId: r.id,
-          orderId,
+          orderId: orderId ?? undefined,
+          bookingId: bookingId ?? undefined,
           vendorName,
-          // Fix round 25 (Z4): snapshot the request number (see
-          // creditWalletForApproved).
           requestNumber: r.requestNumber,
           kind: 'wallet_spend',
           amount: -take,
           balanceAfter: running,
-          note: `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الطلب الجديد`,
+          note: bookingId
+            ? `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الحجز الجديد`
+            : `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الطلب الجديد`,
         }),
       );
-      const remainingP =
-        entries
-          .filter((e) => e.refundRequestId === r.id)
-          .reduce((s, e) => s + toPiasters(e.amount), 0n) - toPiasters(take);
-      const remaining = fromPiasters(remainingP);
+      const remaining = fromPiasters(
+        (remainingByRequest.get(r.id) ?? 0n) - toPiasters(take),
+      );
       if (remaining <= 0) {
         r.status = 'settled_wallet';
         r.settledAt = new Date();
@@ -14421,6 +14511,56 @@ export class CommerceService {
       }
     }
     return round2(applied);
+  }
+
+  /** Wallet-extra P2-4: spend the per-vendor refund wallet on a
+   *  new booking's amount due now (deposit stage or full total),
+   *  inside the creation transaction. Cash-full bookings skip it
+   *  (no online due — same rule as COD orders). Wallet money is
+   *  confirmed paid (the vendor already holds it): it lands in
+   *  paidAmount/depositPaid, and a fully covered due-now confirms
+   *  the booking exactly like a confirmed receipt. */
+  private async applyWalletToBookingTx(
+    tx: EntityManager,
+    b: Booking,
+    vendorId: string,
+    mode: VendorPaymentMode,
+    depositDue: number,
+  ): Promise<number> {
+    const total = round2(Number(b.totalPrice ?? 0));
+    if (mode === 'cash_full' || total <= 0) return 0;
+    const dep = cappedDepositAmount(depositDue, total);
+    const dueNow = dep > 0 && dep < total - 0.005 ? dep : total;
+    const applied = await this.applyWalletCreditTx(
+      tx,
+      b.userId,
+      vendorId,
+      null,
+      dueNow,
+      b.id,
+    );
+    if (applied <= 0) return 0;
+    b.walletCreditApplied = round2(
+      Number(b.walletCreditApplied ?? 0) + applied,
+    );
+    b.paidAmount = round2(Number(b.paidAmount ?? 0) + applied);
+    if (dep > 0) {
+      b.depositPaid = Math.min(
+        dep,
+        round2(Number(b.depositPaid ?? 0) + applied),
+      );
+    }
+    if (Number(b.paidAmount) >= total - 0.005) {
+      b.status = 'confirmed';
+      b.paymentStatus = 'paid';
+      if (!b.paidAt) b.paidAt = new Date();
+    } else if (dep > 0 && Number(b.depositPaid ?? 0) >= dep - 0.005) {
+      b.status = 'confirmed';
+      b.paymentStatus = 'partially_paid';
+      if (!b.paidAt) b.paidAt = new Date();
+    }
+    await tx.save(b);
+    return applied;
   }
 
   /** Reverse a wallet spend: an order that consumed refund credit
@@ -14531,23 +14671,41 @@ export class CommerceService {
   /** «محفظتي» — the customer's refunds-only wallet: total balance,
    *  per-business balances (which business owes how much), the full
    *  ledger, and refund requests still awaiting admin review. */
-  async getWallet(user: AuthedUser) {
-    const entries = await this.ledger.find({
+  async getWallet(
+    user: AuthedUser,
+    page?: { limit?: number; offset?: number },
+  ) {
+    // Wallet-extra P2-6: balances/spendable are SQL aggregates and
+    // the ledger page is bounded (default 200, max 500) — the old
+    // read loaded every entry + every refund of the user.
+    const limit = Math.min(
+      500,
+      Math.max(1, Math.floor(Number(page?.limit ?? 200)) || 200),
+    );
+    const offset = Math.max(0, Math.floor(Number(page?.offset ?? 0)) || 0);
+    const [entries, entriesTotal] = await this.ledger.findAndCount({
       where: { userId: user.id },
       order: { createdAt: 'DESC' },
+      take: limit,
+      skip: offset,
     });
-    const vendorIds = [...new Set(entries.map((e) => e.vendorId))];
+    const vendorAgg = await this.ds.query<
+      Array<{ vendorId: string; bal: string; vendorName: string | null }>
+    >(
+      `SELECT "vendorId", SUM(amount) AS bal,
+              (ARRAY_AGG("vendorName" ORDER BY "createdAt" DESC)
+                 FILTER (WHERE "vendorName" IS NOT NULL))[1] AS "vendorName"
+         FROM wallet_ledger WHERE "userId" = $1 GROUP BY "vendorId"`,
+      [user.id],
+    );
+    const vendorIds = vendorAgg.map((r) => r.vendorId);
     const vendors = vendorIds.length
       ? await this.vendors.find({ where: vendorIds.map((id) => ({ id })) })
       : [];
     const vById = new Map(vendors.map((v) => [v.id, v]));
-    const byVendorP = new Map<string, bigint>();
-    for (const e of entries) {
-      byVendorP.set(
-        e.vendorId,
-        (byVendorP.get(e.vendorId) ?? 0n) + toPiasters(e.amount),
-      );
-    }
+    const byVendorP = new Map<string, bigint>(
+      vendorAgg.map((r) => [r.vendorId, toPiasters(r.bal)]),
+    );
     // D-3: a negative per-business total alarms instead of vanishing
     // behind the > 0 display filter below (API shape unchanged).
     for (const [vendorId, piasters] of byVendorP) {
@@ -14559,48 +14717,32 @@ export class CommerceService {
     const byVendor = new Map(
       [...byVendorP].map(([k, v]) => [k, fromPiasters(v)]),
     );
-    // Fix round 21 (Z4): the name comes from the per-entry snapshot
-    // first — a deleted business has no live row to join against.
-    // Pre-round-21 rows (vendorName null) still use the live join.
-    const snapName = new Map<string, string>();
-    for (const e of entries) {
-      if (e.vendorName && !snapName.has(e.vendorId))
-        snapName.set(e.vendorId, e.vendorName);
-    }
+    const snapName = new Map<string, string>(
+      vendorAgg
+        .filter((r) => r.vendorName)
+        .map((r) => [r.vendorId, r.vendorName as string]),
+    );
     const vendorNameOf = (vendorId: string, fallback?: string | null) =>
       snapName.get(vendorId) ?? vById.get(vendorId)?.nameAr ?? fallback ?? null;
-    // منخفضة: إجمالي «قابل للصرف» لا يجمع المعلق/المتنازع/المحجوز
-    // — القابل فعلًا (applyWalletCreditTx) معتمد غير محجوز فقط.
-    // المتبقي لكل طلب من دفتره؛ حالته تقرر قابل/محجوز، والمعلّق
-    // قبل الاعتماد لا يدخل الرصيد أصلًا ويظهر منفصلًا.
-    const allRequestsForWallet = await this.refunds.find({
-      where: { userId: user.id },
-    });
-    const statusByRequest = new Map(allRequestsForWallet.map((r) => [r.id, r]));
-    const remainingByRequestP = new Map<string, bigint>();
-    for (const e of entries) {
-      if (!e.refundRequestId) continue;
-      remainingByRequestP.set(
-        e.refundRequestId,
-        (remainingByRequestP.get(e.refundRequestId) ?? 0n) +
-          toPiasters(e.amount),
-      );
-    }
-    // القابل حرفيًا ما يصرفه applyWalletCreditTx: متبقي طلبات
-    // approved غير محجوزة فقط — كل ما عداه (متنازع/كاش معلّق/
-    // محجوز/يتيم) محجوز في العرض، لا قابل.
-    const spendableByVendor = new Map<string, number>();
-    for (const [rid, piastres] of remainingByRequestP) {
-      if (piastres <= 0n) continue;
-      const r = statusByRequest.get(rid);
-      if (r && r.status === 'approved' && !r.cashHold)
-        spendableByVendor.set(
-          r.vendorId,
-          round2(
-            (spendableByVendor.get(r.vendorId) ?? 0) + fromPiasters(piastres),
-          ),
-        );
-    }
+    // Spendable = remaining of approved unheld requests only,
+    // aggregated in SQL per vendor (same rule applyWalletCreditTx
+    // spends by); everything else is held in the display.
+    const spendableRows = await this.ds.query<
+      Array<{ vendorId: string; bal: string }>
+    >(
+      `SELECT r."vendorId" AS "vendorId", SUM(t.bal) AS bal FROM (
+         SELECT "refundRequestId", SUM(amount) AS bal
+           FROM wallet_ledger
+          WHERE "userId" = $1 AND "refundRequestId" IS NOT NULL
+          GROUP BY "refundRequestId" HAVING SUM(amount) > 0) t
+       JOIN refund_requests r ON r.id::text = t."refundRequestId"
+       WHERE r.status = 'approved' AND r."cashHold" = false
+       GROUP BY r."vendorId"`,
+      [user.id],
+    );
+    const spendableByVendor = new Map<string, number>(
+      spendableRows.map((r) => [r.vendorId, round2(Number(r.bal ?? 0))]),
+    );
     const perVendor = [...byVendor.entries()]
       .filter(([, b]) => b > 0)
       .map(([vendorId, balance]) => {
@@ -14628,38 +14770,34 @@ export class CommerceService {
         { userId: user.id, status: 'cash_pending_admin' },
       ],
       order: { createdAt: 'DESC' },
+      take: 200,
     });
-    // Refund loop §2 — استردادات معتمدة بانتظار دفع التاجر أو تأكيد
-    // العميل (أو متنازع عليها): المال في المحفظة لكنه معلّق — قسم
-    // مستقل في «محفظتي» يوضح للعميل مَن لسه مدفعش. المتبقي > 0 فقط
-    // (المُسوَّى بالكامل لا يظهر).
     const awaitingRequests = await this.refunds.find({
       where: [
         { userId: user.id, status: 'approved' },
         { userId: user.id, status: 'disputed' },
       ],
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     const awaitingRefunds = (
       await this.presentRefunds(awaitingRequests)
     ).filter((r) => (r.remainingBalance ?? 0) > 0);
-    const allMyRefunds = await this.refunds.find({
-      where: { userId: user.id },
-    });
-    const reqNumbers = new Map(
-      allMyRefunds.map((r) => [r.id, r.requestNumber]),
-    );
-    // Refund loop §2 — تفصيلة الطلب/الحجز على كل قيد دفتر مرتبط
-    // باسترداد (المبلغ + التاجر + رقم الطلب + الأصناف + التاريخ +
-    // المبلغ الأصلي)، حتى يعرف العميل كل جنيه من مين وعن إيه.
-    const detailByRequest = new Map<string, unknown>();
-    for (const rid of [
+    // Request numbers/details only for the page's entries.
+    const pageRequestIds = [
       ...new Set(
         entries.map((e) => e.refundRequestId).filter((x): x is string => !!x),
       ),
-    ]) {
-      const rr = allMyRefunds.find((r) => r.id === rid);
-      if (rr) detailByRequest.set(rid, await this.orderDetailFor(rr));
+    ];
+    const pageRefunds = pageRequestIds.length
+      ? await this.refunds.find({
+          where: pageRequestIds.map((id) => ({ id })),
+        })
+      : [];
+    const reqNumbers = new Map(pageRefunds.map((r) => [r.id, r.requestNumber]));
+    const detailByRequest = new Map<string, unknown>();
+    for (const rr of pageRefunds) {
+      detailByRequest.set(rr.id, await this.orderDetailFor(rr));
     }
     return {
       userId: user.id,
@@ -14672,15 +14810,15 @@ export class CommerceService {
           .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
       ),
       perVendor,
+      entriesTotal,
+      entriesLimit: limit,
+      entriesOffset: offset,
+      hasMoreEntries: offset + entries.length < entriesTotal,
       entries: entries.map((e) => ({
         ...e,
         amount: Number(e.amount),
         balanceAfter: Number(e.balanceAfter),
         vendorName: vendorNameOf(e.vendorId, e.vendorName),
-        // Fix round 25 (Z4): the number comes from the per-entry
-        // snapshot first — a deleted business's refund-request row
-        // no longer takes the history's reference with it.
-        // Pre-round-25 rows (snapshot null) still use the live join.
         requestNumber: e.refundRequestId
           ? (e.requestNumber ?? reqNumbers.get(e.refundRequestId) ?? null)
           : null,
@@ -16815,8 +16953,13 @@ export class CommerceService {
     });
     const unavailableValue = unavailable.reduce((s, x) => s + x.lineTotal, 0);
     const balanceNow = Math.max(0, Number(o.balanceDue ?? 0));
-    const newTotal = Math.max(0, round2(Number(o.total) - unavailableValue));
-    const balanceAfter = Math.max(0, round2(balanceNow - unavailableValue));
+    // Wallet-extra P1-4: the proposed refund is the TOTAL reduction
+    // after re-pricing the coupon on the remaining basket, not the
+    // removed items' pre-discount value.
+    const reprice = partialAcceptReprice(o, unavailableValue);
+    const reduction = reprice.totalReduction;
+    const newTotal = reprice.newTotal;
+    const balanceAfter = Math.max(0, round2(balanceNow - reduction));
     // Total refunds after acceptance must not exceed collected
     // minus what the remaining goods still cost the customer —
     // otherwise a prior settled refund + this partial refund
@@ -16833,12 +16976,12 @@ export class CommerceService {
                 Math.max(0, round2(newTotal - balanceAfter)),
             ),
           )
-        : unavailableValue;
+        : reduction;
     const proposedRefund = round2(
       Math.min(
-        unavailableValue,
+        reduction,
         Number(o.total),
-        round2(Math.min(unavailableValue, balanceNow) + refundPortionCap),
+        round2(Math.min(reduction, balanceNow) + refundPortionCap),
       ),
     );
     const offer = await this.partialOffers.save(
@@ -17009,16 +17152,12 @@ export class CommerceService {
         // النقدي للمحفظة هو الفائض فوق الباقي بس. قبل الإصلاح كان
         // طلب جزئي (عربون 50، باقي 150) يسترد قيمة الصنف كاملة
         // (150) في المحفظة والباقي لسه مستحقًا كاملًا عند التسليم.
-        const removedCapped = round2(
-          Math.max(
-            0,
-            Math.min(
-              removedTotal,
-              Number(offerTx.proposedRefund),
-              Number(oTx.total),
-            ),
-          ),
-        );
+        // Wallet-extra P1-4: re-price the coupon on the remaining
+        // basket (snapshot terms) — the reduction of the payable
+        // total, not the removed items' gross value, drives the
+        // balance drop and the wallet refund.
+        const reprice = partialAcceptReprice(oTx, removedTotal);
+        const removedCapped = reprice.totalReduction;
         const balanceBefore = Math.max(0, round2(Number(oTx.balanceDue ?? 0)));
         // Re-cap under the order lock (settled refunds included —
         // the live check above only blocks pending/approved):
@@ -17053,8 +17192,9 @@ export class CommerceService {
           ),
         );
         const totalBefore = Number(oTx.total);
-        oTx.total = round2(Number(oTx.total) - removedCapped);
-        oTx.subtotal = round2(Number(oTx.subtotal) - removedCapped);
+        oTx.total = reprice.newTotal;
+        oTx.subtotal = reprice.newSubtotal;
+        oTx.discount = reprice.newDiscount;
         oTx.balanceDue = round2(Math.max(0, balanceBefore - removedCapped));
         await tx.save(oTx);
         let refundRequest: RefundRequest | null = null;
@@ -17105,7 +17245,9 @@ export class CommerceService {
             details: {
               orderNumber: oTx.orderNumber,
               offerId: offerTx.id,
-              removedTotal: removedCapped,
+              removedTotal: reprice.removedValue,
+              totalReduction: removedCapped,
+              newDiscount: reprice.newDiscount,
               refundAmount,
               balanceDueAfter: oTx.balanceDue,
               refundRequestId: refundRequest?.id ?? null,
@@ -21094,6 +21236,7 @@ export class CommerceService {
       // exactly like the order card (live check 6).
       customerAddress: contact.customerAddress,
       cashOnDeliveryFee: 0,
+      walletCreditApplied: round2(Number(b.walletCreditApplied ?? 0)),
       onlinePayableTotal: Number(b.totalPrice),
       // R35-HALLS (D-02): the hall deposit terms ride on every
       // booking read, so the UI prices the staged receipts without a
@@ -21152,7 +21295,7 @@ export class CommerceService {
           dep < total - 0.005 &&
           Number(b.depositPaid ?? 0) < dep - 0.005
         )
-          return round2(dep);
+          return round2(dep - Number(b.depositPaid ?? 0));
         return Math.max(0, round2(total - paid));
       })(),
       balanceDue: Math.max(
@@ -22066,6 +22209,17 @@ export class CommerceService {
           followUpOrdinal,
         });
         await tx.save(b);
+        if (dto.useWalletCredit !== false) {
+          const depDue =
+            bkMode === 'online_full'
+              ? 0
+              : r.type === 'hall' || r.type === 'table'
+                ? cappedDepositAmount(b.vendorDepositAmount ?? 0, totalPrice)
+                : Number(b.vendorDepositAmount ?? 0) >= 10
+                  ? cappedDepositAmount(b.vendorDepositAmount ?? 0, totalPrice)
+                  : 0;
+          await this.applyWalletToBookingTx(tx, b, vendor.id, bkMode, depDue);
+        }
         if (bkIdemKey) {
           await tx.save(
             tx.create(PaymentConfirmation, {
@@ -22539,147 +22693,146 @@ export class CommerceService {
       // Workflows rerun (2026-12-14): a chosen quote also rides the
       // transaction — its claim must commit atomically with the
       // booking (see below), never as a plain save afterwards.
-      created =
-        isLesson || svcIdemKey || quote
-          ? await this.ds.transaction(async (tx) => {
-              // Serialise concurrent lesson bookings for this vendor+date.
-              // Concurrency audit 2026-12-15: lock/read the neighbouring
-              // days too (ordered, like resource bookings) — a 23:30
-              // lesson spills past midnight and must clash with a 00:00
-              // lesson next day, which a same-date-only check missed.
-              for (const d of [
-                shiftDateStr(dto.date, -1),
-                dto.date,
-                shiftDateStr(dto.date, 1),
-              ]) {
-                await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-                  `lesson:${vendor.id}:${d}`,
-                ]);
-              }
-              const live: Array<
-                Booking & { startMin: number; endMin: number }
-              > = [];
-              for (const off of [-1, 0, 1]) {
-                const rows = await tx.find(Booking, {
-                  where: {
-                    vendorId: vendor.id,
-                    date: shiftDateStr(dto.date, off),
-                    status: In(['confirmed', 'awaiting_payment_confirmation']),
-                  },
-                });
-                live.push(
-                  ...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })),
-                );
-              }
-              const sMin = minutesOf(startTime);
-              const eMinRaw = minutesOf(endTime);
-              const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
-              // Capacity is a LESSON rule only — a keyed non-lesson
-              // service booking rides this transaction solely so the
-              // booking + idempotency record commit atomically.
-              if (
-                isLesson &&
-                !capacityAllows(
-                  live,
-                  sMin,
-                  eMin,
-                  lessonCap.half,
-                  lessonCap.hour,
+      created = await this.ds.transaction(async (tx) => {
+        // Serialise concurrent lesson bookings for this vendor+date.
+        // Concurrency audit 2026-12-15: lock/read the neighbouring
+        // days too (ordered, like resource bookings) — a 23:30
+        // lesson spills past midnight and must clash with a 00:00
+        // lesson next day, which a same-date-only check missed.
+        for (const d of [
+          shiftDateStr(dto.date, -1),
+          dto.date,
+          shiftDateStr(dto.date, 1),
+        ]) {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `lesson:${vendor.id}:${d}`,
+          ]);
+        }
+        const live: Array<Booking & { startMin: number; endMin: number }> = [];
+        for (const off of [-1, 0, 1]) {
+          const rows = await tx.find(Booking, {
+            where: {
+              vendorId: vendor.id,
+              date: shiftDateStr(dto.date, off),
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          live.push(...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })));
+        }
+        const sMin = minutesOf(startTime);
+        const eMinRaw = minutesOf(endTime);
+        const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
+        // Capacity is a LESSON rule only — a keyed non-lesson
+        // service booking rides this transaction solely so the
+        // booking + idempotency record commit atomically.
+        if (
+          isLesson &&
+          !capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)
+        ) {
+          throw new ConflictException(
+            lessonCap.half === 1 && lessonCap.hour === 1
+              ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
+              : {
+                  statusCode: 409,
+                  message:
+                    'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                  error: 'Conflict',
+                  reason: 'lesson_capacity_reached',
+                  maxBookingsPerHalfHour: lessonCap.half,
+                  maxBookingsPerHour: lessonCap.hour,
+                },
+          );
+        }
+        // Workflows rerun (2026-12-14): claim the quote and its
+        // request conditionally INSIDE this transaction. Before,
+        // both were plain-saved after the booking landed: two
+        // concurrent chooses (different/no idempotency keys) both
+        // read the quote 'open', both created bookings at the
+        // quoted price, and the request's bookingId was
+        // last-writer-wins; a request cancelled meanwhile was
+        // silently resurrected to 'confirmed' by the full-entity
+        // save. Now exactly one choose commits; the loser rolls
+        // back its booking and gets an Arabic 409.
+        if (quote && quoteRequest) {
+          const qClaim = await tx.update(
+            ServiceRequestQuote,
+            { id: quote.id, status: 'open' },
+            { status: 'chosen' },
+          );
+          if (!qClaim.affected) {
+            throw new ConflictException(
+              'عرض السعر ده اتختار أو اتقفل خلاص — حدّث الصفحة وحاول مرة أخرى',
+            );
+          }
+          const rClaim = await tx.update(
+            ServiceRequest,
+            [
+              { id: quoteRequest.id, status: 'open' as const },
+              {
+                id: quoteRequest.id,
+                status: In(['accepted', 'assigned']),
+                vendorId: quote.vendorId,
+              },
+              {
+                id: quoteRequest.id,
+                status: In(['accepted', 'assigned']),
+                vendorId: IsNull(),
+              },
+            ],
+            { status: 'confirmed' },
+          );
+          if (!rClaim.affected) {
+            throw new ConflictException(
+              'طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى',
+            );
+          }
+        }
+        if (quote && quoteRequest) {
+          // The competition is over: no other quote stays open on
+          // a confirmed request.
+          await tx.update(
+            ServiceRequestQuote,
+            { requestId: quoteRequest.id, status: 'open' },
+            { status: 'withdrawn' },
+          );
+        }
+        const b = tx.create(
+          Booking,
+          isLesson ? { ...row, resourceType: 'lesson' } : row,
+        );
+        await tx.save(b);
+        if (quote && quoteRequest) {
+          await tx.update(
+            ServiceRequest,
+            { id: quoteRequest.id },
+            { bookingId: b.id },
+          );
+        }
+        if (svcIdemKey) {
+          await tx.save(
+            tx.create(PaymentConfirmation, {
+              kind: 'booking_create',
+              orderId: b.id,
+              idempotencyKey: svcIdemKey,
+              actorId: user.id,
+              amount: Number(b.totalPrice),
+            }),
+          );
+        }
+        await tx.save(b);
+        if (dto.useWalletCredit !== false) {
+          const depDue =
+            isSplitPaymentMode(svcMode) &&
+            Number(b.vendorDepositAmount ?? 0) >= 10
+              ? cappedDepositAmount(
+                  b.vendorDepositAmount ?? 0,
+                  Number(b.totalPrice),
                 )
-              ) {
-                throw new ConflictException(
-                  lessonCap.half === 1 && lessonCap.hour === 1
-                    ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
-                    : {
-                        statusCode: 409,
-                        message:
-                          'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
-                        error: 'Conflict',
-                        reason: 'lesson_capacity_reached',
-                        maxBookingsPerHalfHour: lessonCap.half,
-                        maxBookingsPerHour: lessonCap.hour,
-                      },
-                );
-              }
-              // Workflows rerun (2026-12-14): claim the quote and its
-              // request conditionally INSIDE this transaction. Before,
-              // both were plain-saved after the booking landed: two
-              // concurrent chooses (different/no idempotency keys) both
-              // read the quote 'open', both created bookings at the
-              // quoted price, and the request's bookingId was
-              // last-writer-wins; a request cancelled meanwhile was
-              // silently resurrected to 'confirmed' by the full-entity
-              // save. Now exactly one choose commits; the loser rolls
-              // back its booking and gets an Arabic 409.
-              if (quote && quoteRequest) {
-                const qClaim = await tx.update(
-                  ServiceRequestQuote,
-                  { id: quote.id, status: 'open' },
-                  { status: 'chosen' },
-                );
-                if (!qClaim.affected) {
-                  throw new ConflictException(
-                    'عرض السعر ده اتختار أو اتقفل خلاص — حدّث الصفحة وحاول مرة أخرى',
-                  );
-                }
-                const rClaim = await tx.update(
-                  ServiceRequest,
-                  [
-                    { id: quoteRequest.id, status: 'open' as const },
-                    {
-                      id: quoteRequest.id,
-                      status: In(['accepted', 'assigned']),
-                      vendorId: quote.vendorId,
-                    },
-                    {
-                      id: quoteRequest.id,
-                      status: In(['accepted', 'assigned']),
-                      vendorId: IsNull(),
-                    },
-                  ],
-                  { status: 'confirmed' },
-                );
-                if (!rClaim.affected) {
-                  throw new ConflictException(
-                    'طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى',
-                  );
-                }
-              }
-              if (quote && quoteRequest) {
-                // The competition is over: no other quote stays open on
-                // a confirmed request.
-                await tx.update(
-                  ServiceRequestQuote,
-                  { requestId: quoteRequest.id, status: 'open' },
-                  { status: 'withdrawn' },
-                );
-              }
-              const b = tx.create(
-                Booking,
-                isLesson ? { ...row, resourceType: 'lesson' } : row,
-              );
-              await tx.save(b);
-              if (quote && quoteRequest) {
-                await tx.update(
-                  ServiceRequest,
-                  { id: quoteRequest.id },
-                  { bookingId: b.id },
-                );
-              }
-              if (svcIdemKey) {
-                await tx.save(
-                  tx.create(PaymentConfirmation, {
-                    kind: 'booking_create',
-                    orderId: b.id,
-                    idempotencyKey: svcIdemKey,
-                    actorId: user.id,
-                    amount: Number(b.totalPrice),
-                  }),
-                );
-              }
-              return b;
-            })
-          : await this.bookings.save(this.bookings.create(row));
+              : 0;
+          await this.applyWalletToBookingTx(tx, b, vendor.id, svcMode, depDue);
+        }
+        return b;
+      });
     } catch (e) {
       // MoneyWF audit: same-key concurrent replay can lose on the
       // lesson-capacity / quote-claim ConflictException, not only
@@ -29782,8 +29935,15 @@ export class WalletController {
    *  balance — POST /wallet/topup does not exist (404). */
   @RequirePermissions('wallet.view')
   @Get('mine')
-  mine(@CurrentUser() u: AuthedUser) {
-    return this.svc.getWallet(u);
+  mine(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.getWallet(u, {
+      limit: limit === undefined ? undefined : Number(limit),
+      offset: offset === undefined ? undefined : Number(offset),
+    });
   }
 }
 

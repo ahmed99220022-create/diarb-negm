@@ -217,7 +217,7 @@ describe('commerce/main source pins', () => {
     );
     expect(commerce).toContain('tx.findOne(AppConfig');
     expect(commerce).toMatch(
-      /resolveForOrder\(\s*couponCode,\s*subtotal,\s*vendor\.id,\s*tx,?\s*\)/,
+      /resolveForOrder\(\s*couponCode,\s*subtotal,\s*vendor\.id,\s*tx,\s*\{ userId: user\.id \},?\s*\)/,
     );
   });
   it('restock is an atomic claim + increment, not read-modify-write', () => {

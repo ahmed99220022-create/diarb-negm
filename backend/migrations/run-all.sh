@@ -136,6 +136,10 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Wallet-extra (2026-12-21): coupon caps + DIARB10 tombstone +
+  # points per-user idempotency + booking wallet credit (no new
+  # table; existing tables keep their RLS, sweep below re-asserts).
+  wallet-extra-coupons-points-booking.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

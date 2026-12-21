@@ -518,6 +518,7 @@ export class SettlementsService {
         paymentMethod: b.paymentMethod ?? null,
         balanceMethod: b.balanceMethod ?? null,
         paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+        walletCreditApplied: Number(b.walletCreditApplied ?? 0),
         paidCashAmount: Number(b.paidCashAmount ?? 0),
         commissionRate: 0,
         commissionAccrues: false,

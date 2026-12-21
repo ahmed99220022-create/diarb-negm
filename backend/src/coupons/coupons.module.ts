@@ -44,11 +44,13 @@ import {
   IsNumber,
   IsBoolean,
   IsIn,
+  IsInt,
+  Min,
   MinLength,
   MaxLength,
   Max,
 } from 'class-validator';
-import { Coupon, Vendor, User, AuditLog } from '../entities';
+import { Coupon, Vendor, User, AuditLog, AppConfig } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import {
@@ -114,6 +116,15 @@ export class CreateCouponDto {
   /** Optional expiry (ISO date/datetime). Null/omitted = never expires. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string;
   @IsOptional() @IsBoolean() active?: boolean;
+  /** Wallet-extra P1-2 caps: null/omitted = unlimited. */
+  @IsOptional() @IsInt() @Min(1) @Max(100000000) maxUses?: number | null;
+  @IsOptional() @IsInt() @Min(1) @Max(1000000) maxUsesPerUser?: number | null;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  minSubtotal?: number | null;
+  @IsOptional() @IsBoolean() firstOrderOnly?: boolean;
 }
 
 export class UpdateCouponDto {
@@ -127,6 +138,14 @@ export class UpdateCouponDto {
   @IsOptional() @IsString() @MaxLength(128) vendorId?: string | null;
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
   @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsInt() @Min(1) @Max(100000000) maxUses?: number | null;
+  @IsOptional() @IsInt() @Min(1) @Max(1000000) maxUsesPerUser?: number | null;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  minSubtotal?: number | null;
+  @IsOptional() @IsBoolean() firstOrderOnly?: boolean;
 }
 
 // شكل الكوبون كما يُرسل للواجهة (بلا حقول داخلية).
@@ -146,10 +165,53 @@ function presentCoupon(c: Coupon) {
     descriptionEn: c.descriptionEn ?? null,
     active: c.active,
     vendorId: c.vendorId ?? null,
+    maxUses: c.maxUses ?? null,
+    maxUsesPerUser: c.maxUsesPerUser ?? null,
+    minSubtotal: c.minSubtotal == null ? null : Number(c.minSubtotal),
+    firstOrderOnly: !!c.firstOrderOnly,
     expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
   };
+}
+
+/** 23:59:59 Africa/Cairo on YYYY-MM-DD as a UTC Date (DST-aware via
+ *  Intl offset resolution; two passes settle the offset at that
+ *  local time). Pure — unit-pinned. */
+export function cairoEndOfDayUtc(day: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo',
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const offsetAt = (utcMs: number): number => {
+    const parts = Object.fromEntries(
+      fmt.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value]),
+    );
+    const asUtc = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour) % 24,
+      Number(parts.minute),
+      Number(parts.second),
+    );
+    return asUtc - utcMs;
+  };
+  const localAsUtc = Date.UTC(y, mo - 1, d, 23, 59, 59);
+  let utc = localAsUtc - offsetAt(localAsUtc);
+  utc = localAsUtc - offsetAt(utc);
+  return new Date(utc);
 }
 
 @Injectable()
@@ -159,45 +221,90 @@ export class CouponsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
-  /** D7 seed: DIARB10 (10% off, platform-wide, active) must keep
-   *  working — the old local demo coupon customers already know.
-   *  Idempotent (creates it only when no coupon with that code
-   *  exists); also runs lazily at the top of the public list, so the
-   *  live DB gets it even if a boot heal was skipped. */
-  // بذرة الإصلاح: تأكد من وجود كوبون DIARB10 الافتراضي (10%) دون تكراره إن وُجد.
+  /** D7 seed: DIARB10 (10% off, first order, once per customer).
+   *  Wallet-extra P1-1: the seed runs ONCE per database, guarded by
+   *  the app_config tombstone `coupons_seed_diarb10_v1` (migration
+   *  wallet-extra-coupons-points-booking.sql backfills it on existing
+   *  DBs). Deleting or renaming DIARB10 afterwards is FINAL — the
+   *  old heal resurrected it on the next public GET /coupons, and
+   *  two concurrent first visits raced into a 23505 500. Boot-only
+   *  now (main.ts); the public list never writes. */
+  // بذرة DIARB10 مرة واحدة بس لكل قاعدة (علامة دائمة) — حذفها أو تغيير كودها نهائي وميرجعش لوحده.
   async healCouponsSeed() {
-    const existing = await this.coupons.findOne({ where: { code: 'DIARB10' } });
-    if (existing) return { seeded: false, reason: 'DIARB10 already exists' };
-    await this.coupons.save(
-      this.coupons.create({
-        code: 'DIARB10',
-        type: 'pct',
-        value: 10,
-        description: 'خصم 10% على أول طلب',
-        active: true,
-      }),
-    );
-    return { seeded: true, code: 'DIARB10' };
+    const marker = await this.config.findOne({
+      where: { key: 'coupons_seed_diarb10_v1' },
+    });
+    if (marker)
+      return { seeded: false, reason: 'DIARB10 seed already decided' };
+    const existing = await this.coupons.findOne({
+      where: { code: 'DIARB10' },
+    });
+    let seeded = false;
+    if (!existing) {
+      try {
+        await this.coupons.save(
+          this.coupons.create({
+            code: 'DIARB10',
+            type: 'pct',
+            value: 10,
+            description: 'خصم 10% على أول طلب',
+            active: true,
+            firstOrderOnly: true,
+            maxUsesPerUser: 1,
+          }),
+        );
+        seeded = true;
+      } catch (e) {
+        // Concurrent boot replica won the insert — that is success.
+        if (!(
+          e instanceof QueryFailedError &&
+          (e as QueryFailedError & { code?: string }).code === '23505'
+        ))
+          throw e;
+      }
+    }
+    try {
+      await this.config.save(
+        this.config.create({
+          key: 'coupons_seed_diarb10_v1',
+          value: { seeded: true },
+          description:
+            'DIARB10 seed already decided — deleting/renaming it is final',
+        }),
+      );
+    } catch (e) {
+      if (!(
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ))
+        throw e;
+    }
+    return seeded
+      ? { seeded: true, code: 'DIARB10' }
+      : { seeded: false, reason: 'DIARB10 already exists' };
   }
 
   private isExpired(c: Coupon): boolean {
     return !!c.expiresAt && new Date(c.expiresAt).getTime() <= Date.now();
   }
 
-  /** Public read: active, unexpired coupons only, in creation order.
-   *  The home / loyalty tab shows these; inactive or expired coupons
-   *  never leak to customers. */
-  // الكوبونات المفعّلة فقط — هي ما يراه العميل.
+  /** Public read: active, unexpired PLATFORM coupons only.
+   *  Wallet-extra P1-1/P2-1: no heal/write on this unauthenticated
+   *  path, and vendor-scoped coupons are private to that activity —
+   *  listing them here handed every visitor the merchant's code. */
+  // الكوبونات العامة المفعّلة بس — كوبون نشاط معين خاص بيه ومبيظهرش للعامة، والقراءة دي مبتكتبش حاجة.
   async listActive() {
-    await this.healCouponsSeed();
     const rows = await this.coupons.find({
       where: { active: true },
       order: { createdAt: 'ASC' },
     });
-    return rows.filter((c) => !this.isExpired(c)).map(presentCoupon);
+    return rows
+      .filter((c) => !c.vendorId && !this.isExpired(c))
+      .map(presentCoupon);
   }
 
   /** Owner admin list: everything, including inactive/expired. */
@@ -274,6 +381,59 @@ export class CouponsService {
     if (type === 'fixed') assertMoneyCap(value, 'قيمة الكوبون');
   }
 
+  /** Wallet-extra P1-2/P1-3: caps are positive integers / a money
+   *  floor, and a 100% coupon (zero-total orders) is a platform-owner
+   *  act — a coupons.manage employee may discount, never give the
+   *  goods away; every change is audit-logged below either way. */
+  private validateCaps(
+    dto: {
+      maxUses?: number | null;
+      maxUsesPerUser?: number | null;
+      minSubtotal?: number | null;
+    },
+    type: string,
+    value: number,
+    user?: AuthedUser,
+  ) {
+    for (const [field, v] of [
+      ['maxUses', dto.maxUses],
+      ['maxUsesPerUser', dto.maxUsesPerUser],
+    ] as const) {
+      if (v !== undefined && v !== null && (!Number.isInteger(v) || v < 1))
+        throw new BadRequestException(
+          `حد استخدام الكوبون (${field}) لازم يكون عددًا صحيحًا واحدًا على الأقل أو فاضيًا بلا حد`,
+        );
+    }
+    if (
+      dto.minSubtotal !== undefined &&
+      dto.minSubtotal !== null &&
+      (!(dto.minSubtotal >= 0) || !Number.isFinite(dto.minSubtotal))
+    )
+      throw new BadRequestException('الحد الأدنى للسلة لازم يكون صفرًا أو أكتر');
+    if (dto.minSubtotal != null)
+      assertMoneyCap(dto.minSubtotal, 'الحد الأدنى للسلة');
+    if (type === 'pct' && value >= 100 && user && user.role !== 'admin')
+      throw new ForbiddenException(
+        'كوبون 100% (طلب بصفر) لمالك المنصة بس — موظف الكوبونات يقدر يعمل خصم أقل من 100%',
+      );
+  }
+
+  private couponSnapshot(c: Coupon) {
+    return {
+      code: c.code,
+      type: c.type,
+      value: Number(c.value),
+      description: c.description ?? null,
+      active: c.active,
+      vendorId: c.vendorId ?? null,
+      maxUses: c.maxUses ?? null,
+      maxUsesPerUser: c.maxUsesPerUser ?? null,
+      minSubtotal: c.minSubtotal == null ? null : Number(c.minSubtotal),
+      firstOrderOnly: !!c.firstOrderOnly,
+      expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
+    };
+  }
+
   private parseExpiry(expiresAt?: string | null): Date | null | undefined {
     if (expiresAt === undefined) return undefined;
     if (expiresAt === null || expiresAt === '') return null;
@@ -286,6 +446,17 @@ export class CouponsService {
         'تاريخ انتهاء الصلاحية غير صحيح — اكتب تاريخًا حقيقيًا',
       );
     }
+    // Wallet-extra P2-7: a date-only expiry means «valid through
+    // that day» in Egypt — `new Date('2026-12-31')` is midnight UTC
+    // (02:00/03:00 Cairo), killing the coupon at dawn on its last
+    // day. Resolve to 23:59:59 Africa/Cairo via Intl (DST-aware).
+    const trimmed = expiresAt.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const endUtc = cairoEndOfDayUtc(trimmed);
+      if (!endUtc)
+        throw new BadRequestException('تاريخ انتهاء الصلاحية غير صحيح');
+      return endUtc;
+    }
     const d = new Date(expiresAt);
     if (Number.isNaN(d.getTime()))
       throw new BadRequestException('تاريخ انتهاء الصلاحية غير صحيح');
@@ -297,6 +468,7 @@ export class CouponsService {
     const code = normalizeCouponCode(dto.code);
     if (!code) throw new BadRequestException('كود الكوبون مطلوب');
     this.validateValue(dto.type, dto.value);
+    this.validateCaps(dto, dto.type, dto.value, user);
     const vendorId = await this.assertVendorScope(dto.vendorId);
     await this.assertCouponScope(user, vendorId);
     const expiry = this.parseExpiry(dto.expiresAt);
@@ -309,6 +481,10 @@ export class CouponsService {
           description: dto.description?.trim() || undefined,
           active: dto.active !== false,
           vendorId: vendorId ?? null,
+          maxUses: dto.maxUses ?? null,
+          maxUsesPerUser: dto.maxUsesPerUser ?? null,
+          minSubtotal: dto.minSubtotal ?? null,
+          firstOrderOnly: !!dto.firstOrderOnly,
           expiresAt: expiry ?? null,
         }),
       );
@@ -322,11 +498,7 @@ export class CouponsService {
             resourceType: 'coupon',
             resourceId: saved.id,
             resourceName: saved.code,
-            details: {
-              code: saved.code,
-              type: saved.type,
-              value: Number(saved.value),
-            },
+            details: { after: this.couponSnapshot(saved) },
           }),
         );
       }
@@ -349,6 +521,10 @@ export class CouponsService {
     const c = await this.coupons.findOne({ where: { id } });
     if (!c) throw new NotFoundException('الكوبون غير موجود');
     await this.assertCouponScope(user, c.vendorId);
+    // Wallet-extra P1-3: snapshot BEFORE any mutation — update used
+    // to write no audit row at all (raise to 100%, use, restore,
+    // zero trace). The after-snapshot + actor land below.
+    const before = this.couponSnapshot(c);
     if (
       dto.vendorId !== undefined &&
       (dto.vendorId || null) !== (c.vendorId ?? null)
@@ -373,6 +549,7 @@ export class CouponsService {
     const nextValue = dto.value ?? Number(c.value);
     if (dto.type !== undefined || dto.value !== undefined)
       this.validateValue(nextType, nextValue);
+    this.validateCaps(dto, nextType, nextValue, user);
     if (dto.type !== undefined) c.type = dto.type;
     if (dto.value !== undefined) c.value = dto.value;
     if (dto.description !== undefined)
@@ -382,8 +559,27 @@ export class CouponsService {
     if (dto.expiresAt !== undefined)
       c.expiresAt = this.parseExpiry(dto.expiresAt) ?? null;
     if (dto.active !== undefined) c.active = dto.active;
+    if (dto.maxUses !== undefined) c.maxUses = dto.maxUses;
+    if (dto.maxUsesPerUser !== undefined) c.maxUsesPerUser = dto.maxUsesPerUser;
+    if (dto.minSubtotal !== undefined) c.minSubtotal = dto.minSubtotal;
+    if (dto.firstOrderOnly !== undefined) c.firstOrderOnly = dto.firstOrderOnly;
     try {
-      return presentCoupon(await this.coupons.save(c));
+      const saved = await this.coupons.save(c);
+      if (user) {
+        const dbUser = await this.users.findOne({ where: { id: user.id } });
+        await this.audit.save(
+          this.audit.create({
+            actorId: user.id,
+            actorName: dbUser?.fullName ?? null,
+            action: 'coupon.updated',
+            resourceType: 'coupon',
+            resourceId: saved.id,
+            resourceName: saved.code,
+            details: { before, after: this.couponSnapshot(saved) },
+          }),
+        );
+      }
+      return presentCoupon(saved);
     } catch (e) {
       if (
         e instanceof QueryFailedError &&
@@ -436,6 +632,7 @@ export class CouponsService {
     subtotal: number,
     vendorId?: string,
     manager?: EntityManager,
+    opts?: { userId?: string; excludeOrderId?: string },
   ): Promise<{ coupon: Coupon; discount: number }> {
     const normalized = normalizeCouponCode(code);
     if (!normalized) throw new BadRequestException('كود الكوبون مطلوب');
@@ -446,7 +643,10 @@ export class CouponsService {
     // on the coupon row, so a concurrent deactivate/value-change
     // cannot commit between validation and the order commit that
     // spends the discount — the update waits, or it landed first and
-    // this read sees it and rejects.
+    // this read sees it and rejects. The same lock serialises the
+    // usage-cap counts below against concurrent order creation:
+    // the loser blocks here until the winner commits, then counts
+    // the winner's order.
     const c = manager
       ? await manager.findOne(Coupon, {
           where: { code: normalized },
@@ -463,13 +663,82 @@ export class CouponsService {
       );
     if (this.isExpired(c))
       throw new BadRequestException('انتهت صلاحية كوبون «' + c.code + '»');
-    // Scope is enforced only when the caller knows the vendor (order
-    // creation always does); a vendor-less preview skips it — the
-    // checkout re-validates per vendor before any discount lands.
-    if (c.vendorId && vendorId && c.vendorId !== vendorId) {
+    // Wallet-extra P2-2: scope is strict — a vendor coupon previewed
+    // without its vendor used to pass and only fail at checkout.
+    if (c.vendorId && c.vendorId !== vendorId) {
       throw new BadRequestException(
         'كوبون «' + c.code + '» لا يسري على هذا النشاط',
       );
+    }
+    // Wallet-extra P1-2 caps. minSubtotal is skipped on the pre-tx
+    // probe (subtotal 0 = «not priced yet»); the in-tx call and the
+    // preview carry the real subtotal and enforce it.
+    if (
+      c.minSubtotal != null &&
+      subtotal > 0 &&
+      subtotal < Number(c.minSubtotal)
+    )
+      throw new BadRequestException(
+        'كوبون «' +
+          c.code +
+          '» يسري على سلة من ' +
+          Number(c.minSubtotal) +
+          ' جنيه فأكتر',
+      );
+    const needsUsage =
+      c.maxUses != null || c.maxUsesPerUser != null || c.firstOrderOnly;
+    if (needsUsage) {
+      const q = (
+        sql: string,
+        params: unknown[],
+      ): Promise<Array<{ n: number }>> =>
+        manager
+          ? manager.query<Array<{ n: number }>>(sql, params)
+          : this.ds.query<Array<{ n: number }>>(sql, params);
+      const exclude = opts?.excludeOrderId ?? null;
+      if (c.maxUses != null) {
+        const rows = await q(
+          `SELECT count(*)::int AS n FROM orders
+            WHERE "couponCode" = $1 AND status <> 'cancelled'
+              AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+          [c.code, exclude],
+        );
+        if (Number(rows?.[0]?.n ?? 0) >= c.maxUses)
+          throw new BadRequestException(
+            'كوبون «' + c.code + '» وصل لحد الاستخدام الأقصى وخلص',
+          );
+      }
+      if (c.maxUsesPerUser != null || c.firstOrderOnly) {
+        if (!opts?.userId)
+          throw new BadRequestException(
+            'كوبون «' + c.code + '» محتاج تسجيل دخول للتحقق من حد استخدامه',
+          );
+        if (c.maxUsesPerUser != null) {
+          const rows = await q(
+            `SELECT count(*)::int AS n FROM orders
+              WHERE "couponCode" = $1 AND "userId" = $2
+                AND status <> 'cancelled'
+                AND ($3::uuid IS NULL OR id <> $3::uuid)`,
+            [c.code, opts.userId, exclude],
+          );
+          if (Number(rows?.[0]?.n ?? 0) >= c.maxUsesPerUser)
+            throw new BadRequestException(
+              'استخدمت كوبون «' + c.code + '» قبل كده — حدّه مرة واحدة لكل عميل',
+            );
+        }
+        if (c.firstOrderOnly) {
+          const rows = await q(
+            `SELECT count(*)::int AS n FROM orders
+              WHERE "userId" = $1 AND status <> 'cancelled'
+                AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+            [opts.userId, exclude],
+          );
+          if (Number(rows?.[0]?.n ?? 0) > 0)
+            throw new BadRequestException(
+              'كوبون «' + c.code + '» لأول طلب بس — وعندك طلبات قبل كده',
+            );
+        }
+      }
     }
     return { coupon: c, discount: computeCouponDiscount(c, subtotal) };
   }
@@ -478,11 +747,18 @@ export class CouponsService {
    *  UX only — the discount that actually lands is recomputed at
    *  order creation from the order's own subtotal. */
   // معاينة تحقق سريعة للكوبون قبل تأكيد الطلب: صالح أم لا، وكم الخصم.
-  async validatePreview(code: string, subtotal: number, vendorId?: string) {
+  async validatePreview(
+    code: string,
+    subtotal: number,
+    vendorId?: string,
+    userId?: string,
+  ) {
     const { coupon, discount } = await this.resolveForOrder(
       code,
       subtotal,
       vendorId,
+      undefined,
+      { userId },
     );
     return {
       code: coupon.code,
@@ -490,6 +766,11 @@ export class CouponsService {
       value: Number(coupon.value),
       description: coupon.description ?? null,
       vendorId: coupon.vendorId ?? null,
+      maxUses: coupon.maxUses ?? null,
+      maxUsesPerUser: coupon.maxUsesPerUser ?? null,
+      minSubtotal:
+        coupon.minSubtotal == null ? null : Number(coupon.minSubtotal),
+      firstOrderOnly: !!coupon.firstOrderOnly,
       expiresAt: coupon.expiresAt
         ? new Date(coupon.expiresAt).toISOString()
         : null,
@@ -513,6 +794,7 @@ export class CouponsController {
   @UseGuards(JwtAuthGuard)
   @Get('validate')
   validate(
+    @CurrentUser() u: AuthedUser,
     @Query('code') code?: string,
     @Query('subtotal') subtotal?: string,
     @Query('vendorId') vendorId?: string,
@@ -521,7 +803,7 @@ export class CouponsController {
     if (!code) throw new BadRequestException('كود الكوبون مطلوب');
     if (!Number.isFinite(st) || st < 0)
       throw new BadRequestException('المجموع الفرعي لازم يكون رقم صفر أو أكتر');
-    return this.svc.validatePreview(code, st, vendorId || undefined);
+    return this.svc.validatePreview(code, st, vendorId || undefined, u?.id);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -561,7 +843,9 @@ export class CouponsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Coupon, Vendor, User, AuditLog])],
+  imports: [
+    TypeOrmModule.forFeature([Coupon, Vendor, User, AuditLog, AppConfig]),
+  ],
   providers: [CouponsService],
   controllers: [CouponsController],
   exports: [CouponsService],

@@ -17,6 +17,7 @@ export interface WalletLedgerRow {
   vendorId: string;
   refundRequestId?: string | null;
   orderId?: string | null;
+  bookingId?: string | null;
   kind: string;
   amount: number | string;
   balanceAfter: number | string;
@@ -149,9 +150,9 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
       r.kind === 'refund_credit' && r.refundRequestId
         ? `duplicate_refund_credit:${r.refundRequestId}`
         : (r.kind === 'wallet_spend' || r.kind === 'spend_reversal') &&
-            r.orderId &&
+            (r.orderId || r.bookingId) &&
             r.refundRequestId
-          ? `duplicate_${r.kind}:${r.orderId}:${r.refundRequestId}`
+          ? `duplicate_${r.kind}:${r.orderId ?? r.bookingId}:${r.refundRequestId}`
           : null;
     if (dupKind) {
       const list = dupKeys.get(dupKind) ?? [];

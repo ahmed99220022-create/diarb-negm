@@ -2361,8 +2361,13 @@ export class AdminService {
       count(VendorTeamMember, { userId: u.id }),
       count(PushSubscription, { userId: u.id }),
     ]);
+    // Wallet-extra P2-5: per-(user,vendor) absolute balances — a
+    // +100 at one vendor and -100 (broken ledger) at another used
+    // to net to zero and pass the delete guard, erasing both debts.
     const walletRow = await this.ds.query<Array<{ bal: string | number }>>(
-      'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1',
+      `SELECT COALESCE(SUM(ABS(bal)),0) AS bal FROM (
+         SELECT SUM(amount) AS bal FROM wallet_ledger
+          WHERE "userId" = $1 GROUP BY "vendorId") t`,
       [u.id],
     );
     return {
@@ -2608,6 +2613,28 @@ export class AdminService {
               `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
             );
           }
+          // Wallet-extra P2-3 (mirror of vendor delete): approved/
+          // disputed refunds and non-zero wallet balances of OTHER
+          // customers at his vendor would be stranded unspendable
+          // by deleting the owner/vendor — settle first.
+          const approvedOther = await tx.getRepository(RefundRequest).count({
+            where: {
+              vendorId: v.id,
+              userId: Not(id),
+              status: In(['approved', 'disputed']),
+            },
+          });
+          const vendorWalletRows = await tx.query<Array<{ bal: string }>>(
+            `SELECT SUM(amount) AS bal FROM wallet_ledger
+              WHERE "vendorId" = $1 AND "userId" <> $2
+              GROUP BY "userId" HAVING ABS(SUM(amount)) > 0.004`,
+            [v.id, id],
+          );
+          if (approvedOther > 0 || vendorWalletRows.length > 0) {
+            throw new ConflictException(
+              `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده عملاء برصيد محفظة/استرداد معتمد (${vendorWalletRows.length} عميل برصيد) — سوّي الأرصدة دي الأول وبعدين امسح`,
+            );
+          }
           // R64 (D3) — القاعدة المتماثلة للحجوزات: حجز مؤكد أو بانتظار
           // تأكيد الدفع لعميل آخر على هذا النشاط يمنع الحذف (حجوزاته
           // هو لا تمنع أبدًا — مثل طلباته). التعريف الحي هو تعريف
@@ -2649,8 +2676,12 @@ export class AdminService {
         // balance (ledger rows deleted below), his unsettled own
         // refund, and then 500 on the card-session RESTRICT FK.
         // Refuse 409 BEFORE anything is deleted; settle first.
+        // Wallet-extra P2-5: absolute per-vendor balances, never a
+        // cross-vendor net (see preview state).
         const walletRow = await tx.query<Array<{ bal: string | number }>>(
-          'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1',
+          `SELECT COALESCE(SUM(ABS(bal)),0) AS bal FROM (
+             SELECT SUM(amount) AS bal FROM wallet_ledger
+              WHERE "userId" = $1 GROUP BY "vendorId") t`,
           [id],
         );
         const walletBal = Number(walletRow?.[0]?.bal ?? 0);
@@ -4334,6 +4365,18 @@ export class AdminService {
       }
     } else if (key === 'loyalty') {
       const o = asObj(value, 'القيمة لازم تكون بيانات صحيحة');
+      // Wallet-extra P1-5: points stay OFF/hidden owner-only until a
+      // real server ledger writer + spend path exist. Turning the
+      // old local-only UI on promised unspendable points (infinite
+      // referral, promo balance nothing reads) — refuse it here so
+      // no client can enable it; rates may still be prepared.
+      if (
+        o.visible === true ||
+        (o.audience !== undefined && o.audience !== 'none')
+      )
+        bad(
+          'برنامج النقاط مقفل ومخفي دلوقتي — لا يظهر لأحد لحد ما يتوصل دفتر نقاط خادمي حقيقي بقرار مالك المنصة',
+        );
       if (o.visible !== undefined && typeof o.visible !== 'boolean')
         bad('حالة الظهور لازم تكون نعم أو لا');
       if (
@@ -4344,9 +4387,21 @@ export class AdminService {
         )
       )
         bad('الجمهور لازم يكون الكل أو محددين أو لا أحد');
+      // Wallet-extra P2-7: sane ceilings (was 1e9) + integer points.
+      const caps = {
+        earnPer100: 1000,
+        redeemRate: 10000,
+        redeemMin: 1000000,
+      } as const;
       for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
-        if (o[f] !== undefined && !numIn(o[f], 0, 1e9))
-          bad(`قيمة ${f} لازم تكون رقمًا صفر أو أكتر`);
+        if (o[f] !== undefined && !numIn(o[f], 0, caps[f]))
+          bad(`قيمة ${f} لازم تكون رقمًا بين صفر و${caps[f]}`);
+        if (
+          o[f] !== undefined &&
+          f !== 'redeemRate' &&
+          !Number.isInteger(o[f])
+        )
+          bad(`قيمة ${f} لازم تكون عددًا صحيحًا`);
       }
       if (
         o.audienceIds !== undefined &&

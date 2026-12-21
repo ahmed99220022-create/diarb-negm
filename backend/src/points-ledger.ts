@@ -1,5 +1,8 @@
 // دفتر النقاط — منطق نقي، مقفل افتراضيًا (ADM-030 مخفي مالك فقط).
 // لا كسب ولا استبدال ولا عرض ما دام visible=false؛ التفعيل قرار مالك.
+// Wallet-extra P1-5: visible=true is refused server-side (admin
+// config) and ignored in the frontend until a real server ledger
+// writer + spend path exist — points stay OFF, hidden, owner-only.
 export interface LoyaltyConfig {
   visible?: boolean;
   earnPer100?: number;
@@ -37,5 +40,10 @@ export function redeemEntry(
     !(rate > 0)
   )
     return null;
-  return { points: -want, egp: Math.floor(want / 100) * rate };
+  // Wallet-extra P2-7: deduct ONLY the whole hundreds that are
+  // paid for — 199 points used to burn all 199 for the value of
+  // 100, silently destroying 99. The remainder stays in balance.
+  const ptsUsed = Math.floor(want / 100) * 100;
+  if (ptsUsed < 100 || ptsUsed < min) return null;
+  return { points: -ptsUsed, egp: (ptsUsed / 100) * rate };
 }

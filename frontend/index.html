@@ -6314,19 +6314,31 @@ function openCart(){
      server-validated discount yet — re-validate it silently once per
      code, so the cart never shows a stale «applied» code with a 0
      discount; a code the server now rejects is dropped with a toast. */
-  if(window.__API_BOOT && S.cartCoupon && !(S.cartCouponDiscount > 0) && window.__w9couponValidatedFor !== S.cartCoupon){
-    window.__w9couponValidatedFor = S.cartCoupon;
-    (function(code){
-      apiGet('/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+cartSubtotal()).then(function(v){
-        S.cartCouponDiscount = Number(v.discount) || 0;
-        try{ openCart(); }catch(e){}
-      }).catch(function(){
-        S.cartCoupon = null; S.cartCouponDiscount = 0;
-        try{ w9SaveSignedCart(); }catch(e){}
-        toast('الكوبون «'+code+'» مبقاش صالحًا — أُزيل من السلة.', true);
-        try{ openCart(); }catch(e){}
-      });
-    })(S.cartCoupon);
+  if(window.__API_BOOT && S.cartCoupon){
+    /* Wallet-extra P2-2: re-validate whenever the target vendor or
+       its subtotal changed (cart edits used to keep a stale
+       displayed discount), with the vendor scope sent. */
+    var _cbiz = (typeof cartCouponTargetBiz === 'function') ? cartCouponTargetBiz() : null;
+    var _csub = _cbiz ? (cartVendorSubtotals().byBiz[_cbiz] || 0) : cartSubtotal();
+    var _csig = S.cartCoupon+'|'+(_cbiz||'')+'|'+_csub;
+    if(window.__w9couponValidatedFor !== _csig){
+      window.__w9couponValidatedFor = _csig;
+      (function(code, bid, sub){
+        var url = '/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+sub
+          + (bid ? '&vendorId='+encodeURIComponent(bid) : '');
+        apiGet(url).then(function(v){
+          S.cartCouponDiscount = Number(v.discount) || 0;
+          if(v.vendorId) S.cartCouponVendorId = v.vendorId;
+          try{ openCart(); }catch{}
+        }).catch(function(){
+          S.cartCoupon = null; S.cartCouponDiscount = 0; S.cartCouponVendorId = null;
+          window.__w9couponValidatedFor = null;
+          try{ w9SaveSignedCart(); }catch{}
+          toast('الكوبون «'+code+'» مبقاش صالحًا لسلتك الحالية — أُزيل من السلة.', true);
+          try{ openCart(); }catch{}
+        });
+      })(S.cartCoupon, _cbiz, _csub);
+    }
   }
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>سلة الطلبات وإتمام الطلب</h3><p class="muted small" style="margin-top:0">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</p>';
   /* BATCH4-TRANSACTION: signed-in cart = delivery-details step
@@ -13405,7 +13417,7 @@ function adminLoyalty(){
   var L = loyaltySettings();
   var h = '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">النقاط والمكافآت — مخفية دلوقتي <span class="pill pill-off">لا يراها أحد</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">برنامج النقاط والمكافآت مخفي تمام عن كل الأدوار (مستخدم، صاحب نشاط، موظف) ولا يظهر في أي شاشة. البيانات ومنطق النقاط ما زالا موجودين في النظام — من هنا بس (مالك المنصة) تقدر تظهره بعدين للي تختاره، وتحديد قيمة النقاط والمكافآت المتاحة وشروط الاستبدال.</p>'
-    + '<div class="field"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="loy-visible" '+(L.visible?'checked':'')+' style="width:18px;height:18px;accent-color:var(--link)" /> إظهار برنامج النقاط والمكافآت للمستخدمين</label></div>'
+    + '<div class="field"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="loy-visible" disabled style="width:18px;height:18px;accent-color:var(--link)" /> إظهار برنامج النقاط والمكافآت للمستخدمين (مقفل لحد توصيل دفتر نقاط خادمي حقيقي)</label></div>'
     + '<div class="field" style="margin-top:10px"><label>لمن يُظهر؟</label><div class="radio-cards">'
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="all"'+(L.audience==='all'?' checked':'')+' /> كل المستخدمين</label>'
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="specific"'+(L.audience==='specific'?' checked':'')+' /> مستخدمين محددون (أدناه)</label>'
@@ -13426,9 +13438,10 @@ function adminLoyalty(){
 function saveLoyaltySettings(){
   if(guardCode('admin.config','تعديل إعدادات النقاط والمكافآت')) return;
   var L = loyaltySettings();
-  L.visible = !!(document.getElementById('loy-visible')||{}).checked;
-  var aud = document.querySelector('input[name="loy-aud"]:checked');
-  L.audience = aud ? aud.value : 'none';
+  /* Wallet-extra P1-5: cannot be switched on from here either —
+     the server refuses visible=true until points are wired. */
+  L.visible = false;
+  L.audience = 'none';
   L.audienceIds = [];
   document.querySelectorAll('.loy-cust:checked').forEach(function(cb){ L.audienceIds.push(cb.value); });
   var e = parseFloat((document.getElementById('loy-earn')||{value:''}).value);
@@ -15731,12 +15744,36 @@ function findCoupon(code){
   S.coupons.forEach(function(x){ if(x.code.toLowerCase()===String(code).trim().toLowerCase()) c = x; });
   return c;
 }
+/* Wallet-extra P2-2: a coupon belongs to ONE vendor's order in a
+   multi-vendor cart — validate/display/send it against that vendor
+   and that vendor's subtotal, never the whole cart / first order. */
+function cartVendorSubtotals(){
+  var out = {}, order = [];
+  (S.cart||[]).forEach(function(c){ var pr = prodOf(c.pid); if(!pr) return;
+    if(out[pr.biz] === undefined){ out[pr.biz] = 0; order.push(pr.biz); }
+    out[pr.biz] += lineUnit(c)*c.qty; });
+  return {byBiz: out, order: order};
+}
+function cartCouponTargetBiz(){
+  var g = cartVendorSubtotals();
+  if(!g.order.length) return null;
+  if(S.cartCouponVendorId && g.byBiz[S.cartCouponVendorId] !== undefined) return S.cartCouponVendorId;
+  var known = S.cartCoupon ? findCoupon(S.cartCoupon) : null;
+  if(known && known.vendorId && g.byBiz[known.vendorId] !== undefined) return known.vendorId;
+  return g.order[0];
+}
 function couponDiscount(){
   /* Fix round 2 (D7): in API mode the discount is the SERVER-validated
-     preview for the current cart (set by applyCoupon via
-     GET /coupons/validate) — never a local computation, and never a
-     client claim at checkout (the server recomputes it per order). */
-  if(typeof window !== 'undefined' && window.__API_BOOT) return (typeof S.cartCouponDiscount === 'number' && S.cartCouponDiscount > 0) ? S.cartCouponDiscount : 0;
+     preview (GET /coupons/validate) — never a local computation.
+     Wallet-extra P2-2: capped at the target vendor's CURRENT
+     subtotal; openCart re-validates on every cart signature. */
+  if(typeof window !== 'undefined' && window.__API_BOOT){
+    if(!(typeof S.cartCouponDiscount === 'number' && S.cartCouponDiscount > 0)) return 0;
+    var biz = cartCouponTargetBiz();
+    if(!biz) return 0;
+    var sub = cartVendorSubtotals().byBiz[biz] || 0;
+    return Math.min(S.cartCouponDiscount, sub);
+  }
   if(!S.cartCoupon) return 0;
   var c = findCoupon(S.cartCoupon);
   if(!c || !c.active) return 0;
@@ -15753,22 +15790,41 @@ function w9ApplyCouponCode(code){
   code = String(code || '').trim().toUpperCase();
   if(!code){ toast('أدخل كود الكوبون الأول.', true); return; }
   if(window.__API_BOOT){
-    var sub = cartSubtotal();
-    apiGet('/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+sub).then(function(v){
-      S.cartCoupon = v.code;
-      S.cartCouponDiscount = Number(v.discount) || 0;
-      saveState(); openCart();
-      try{ w9SaveSignedCart(); }catch(e){}
-      toast('طُبّق كوبون «'+v.code+'» — خصم '+egp(S.cartCouponDiscount)+' من طلبك.');
-    }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نتطبيق الكوبون.', true); });
+    /* Wallet-extra P2-2: validate per vendor (scope + that vendor's
+       subtotal). A vendor-scoped coupon fails on other vendors and
+       lands on its own; a platform coupon lands on the first. */
+    var g = cartVendorSubtotals();
+    var bizIds = g.order.length ? g.order : [null];
+    var lastErr = null;
+    var tryBiz = function(i){
+      if(i >= bizIds.length){
+        toast((lastErr && lastErr.message) || 'ماقدرناش نطبّق الكوبون على أي نشاط في السلة.', true);
+        return;
+      }
+      var bid = bizIds[i];
+      var sub = bid ? (g.byBiz[bid] || 0) : cartSubtotal();
+      var url = '/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+sub
+        + (bid ? '&vendorId='+encodeURIComponent(bid) : '');
+      apiGet(url).then(function(v){
+        S.cartCoupon = v.code;
+        S.cartCouponVendorId = v.vendorId || bid || null;
+        S.cartCouponDiscount = Number(v.discount) || 0;
+        window.__w9couponValidatedFor = v.code+'|'+(S.cartCouponVendorId||'')+'|'+sub;
+        saveState(); openCart();
+        try{ w9SaveSignedCart(); }catch{}
+        toast('طُبّق كوبون «'+v.code+'» — خصم '+egp(S.cartCouponDiscount)+' من طلبك.');
+      }).catch(function(e){ lastErr = e; tryBiz(i+1); });
+    };
+    tryBiz(0);
     return;
   }
   var c = findCoupon(code);
   if(!c){ toast('كوبون «'+code+'» غير موجود في كوبونات المنصة.', true); return; }
   if(!c.active){ toast('كوبون «'+c.code+'» معطّل دلوقتي من الإدارة.', true); return; }
   S.cartCoupon = c.code;
+  S.cartCouponVendorId = c.vendorId || cartCouponTargetBiz();
   saveState(); openCart();
-  try{ w9SaveSignedCart(); }catch(e){}
+  try{ w9SaveSignedCart(); }catch{}
   toast('طُبّق كوبون «'+c.code+'» — خصم '+egp(couponDiscount())+' من طلبك.');
 }
 function applyCoupon(){
@@ -15776,8 +15832,8 @@ function applyCoupon(){
   w9ApplyCouponCode(code);
 }
 function clearCoupon(){
-  S.cartCoupon = null; S.cartCouponDiscount = 0; saveState(); openCart();
-  try{ w9SaveSignedCart(); }catch(e){}
+  S.cartCoupon = null; S.cartCouponDiscount = 0; S.cartCouponVendorId = null; window.__w9couponValidatedFor = null; saveState(); openCart();
+  try{ w9SaveSignedCart(); }catch{}
   toast('أُزيل الكوبون من السلة.');
 }
 /* Fix round 2 (D7) — server coupons in API mode: the list comes from
@@ -19194,6 +19250,7 @@ function useCouponInCart(couponId){
 }
 function useReferral(){
   if(!loyaltyVisibleForCustomer()){ toast('برنامج النقاط غير مفعّل دلوقتي.', true); return; }
+  if(S.referralUsed){ toast('استخدمت هدية الدعوة من قبل — مرة واحدة بس.', true); return; }
   var code = document.getElementById('ref-code').value.trim().toUpperCase();
   if(!code){ toast('أدخل كود الدعوة الأول.', true); return; }
   if(code==='DIARB-AHMED-2026'){ toast('هذا كودك أنت — أدخل كود صديق آخر.', true); return; }
@@ -22409,10 +22466,10 @@ function loyaltySettings(){
   return S.settings.loyalty;
 }
 function loyaltyVisibleForCustomer(){
-  var L = loyaltySettings();
-  if(!L.visible) return false;
-  if(L.audience === 'all') return true;
-  if(L.audience === 'specific') return (L.audienceIds || []).indexOf(S.currentCustomerId || 'cu1') > -1;
+  /* Wallet-extra P1-5: points stay OFF/hidden owner-only until a
+     real server ledger writer + spend path exist. The old local
+     balance/referral/redeem promised unspendable points, so even a
+     stored visible=true (legacy config) shows nothing to anyone. */
   return false;
 }
 /* ---- Permissions & visibility ---- */
@@ -34594,7 +34651,7 @@ placeOrder = function(){
         + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — ماينفعش تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
         + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
         : '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>لا عنوان توصيل محفوظ.</b> اختار «استلام من المحل» لكل نشاط تحت عشان تأكد الطلب من غير عنوان — أو ضيف عنوان من «حسابي — عناويني» لو عايز توصيل.</span></div>')      + '<div id="w3-phone-step">' + w3PhoneStepHTML() + '</div>'
-      + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» — خصم '+egp(couponDiscount())+' يُحتسب على أول طلب عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).</span></div>' : '');
+      + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» — خصم '+egp(couponDiscount())+' يُحتسب على طلب النشاط صاحب الكوبون عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).</span></div>' : '');
     bizIds.forEach(function(bid, i){
       var items = groups[bid];
       var sub = items.reduce(function(a,g){ return a + lineUnit(g.c)*g.c.qty; },0);
@@ -34603,11 +34660,11 @@ placeOrder = function(){
         + '<div class="small">'+items.map(function(g){ return esc(g.p.name)+' ×'+g.c.qty+(g.c.size ? ' (مقاس '+esc(g.c.size)+')' : ''); }).join(' + ')+'</div>'
         + '<div class="kv"><span>قيمة المنتجات</span><b class="price">'+egp(sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الاستلام</label><div style="display:flex;gap:14px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="delivery" checked onchange="w3DeliveryTypeChanged()" /> توصيل إلى عنواني</label><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="pickup" onchange="w3DeliveryTypeChanged()" /> استلام من المحل — بلا رسوم توصيل</label></div><p class="small muted" id="w3dt-note-'+bid+'" style="margin:6px 0 0">'+(addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختار «استلام من المحل».')+'</p></div>'
-        + '<div class="kv"><span>رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'        + ((i===0 && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
-        + '<div class="kv"><span class="w3-paywhen-label" data-biz="'+bid+'">المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
+        + '<div class="kv"><span>رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'        + ((bid===cartCouponTargetBiz() && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
+        + '<div class="kv"><span class="w3-paywhen-label" data-biz="'+bid+'">المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((bid===cartCouponTargetBiz() && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل كاش)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
-        + ((b && b.paymentMode) ? w3BookingPolicyNoteHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), null, 'التسليم/الاستلام') : dnPayPlanCardHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), dnPick('التسليم/الاستلام','delivery/pickup')))
+        + ((b && b.paymentMode) ? w3BookingPolicyNoteHTML(b, Math.max(0, sub - (bid===cartCouponTargetBiz() ? couponDiscount() : 0)), null, 'التسليم/الاستلام') : dnPayPlanCardHTML(b, Math.max(0, sub - (bid===cartCouponTargetBiz() ? couponDiscount() : 0)), dnPick('التسليم/الاستلام','delivery/pickup')))
         + w3MethodOptionsHTML((b && b.paymentMode) ? w3BookingPayMethods(b, methodsList[i]) : methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
         + ((b && b.cat === 'pharmacy') ? '<p class="small muted" style="margin:6px 0 0">الدفع مسبق إلزامي لطلبات الصيدلية — لا يوجد دفع عند الاستلام.</p>' : '')
         + '</div></section>';
@@ -34726,7 +34783,7 @@ function w3SubmitCheckout(){
            multiply across vendors; a pct coupon is identical either
            way). The server re-validates the code and computes the
            discount from that order's own subtotal. */
-        var _couponForThis = (!window.__w3couponSent && S.cartCoupon) ? S.cartCoupon : '';
+        var _couponForThis = (!window.__w3couponSent && S.cartCoupon && bid===cartCouponTargetBiz()) ? S.cartCoupon : ''; /* Wallet-extra P2-2: coupon rides its own vendor's order only */
         var _notes = notesParts.join(' | ') || '';
         var _idemFp = [bid, isPickup ? 'pickup' : 'delivery', method,
           items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || '') + ':' + ((it.extras||[]).join('+')); }).join(','),
@@ -35836,12 +35893,12 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
        فلا يطابقها /followup/i. */
     if(e && e.status===409 && (e.code==='FOLLOWUPS_EXHAUSTED' || (e.data && e.data.reason)==='followups_exhausted' || /followup/i.test(e.message||''))){
       toast('الإعادات خلصت ولازم كشف جديد — احجز كشفًا جديدًا.', true);
-      try{ DOC.reason='new'; }catch(_e){}
+      try{ DOC.reason='new'; }catch{}
       return;
     }
     if(e && e.status===409 && (e.data && e.data.reason)==='followup_requires_consultation'){
       toast('الإعادة تتطلب كشفًا جديدًا الأول عند هذا الطبيب — احجز كشفًا جديدًا.', true);
-      try{ DOC.reason='new'; }catch(_e){}
+      try{ DOC.reason='new'; }catch{}
       return;
     }
     if(e && e.status===400 && (e.data && e.data.reason)==='followup_price_missing'){
@@ -37355,8 +37412,10 @@ function w4SyncConfig(){
       var __loy = W4.config.loyalty;
       if(__loy && typeof __loy === 'object'){
         var __L = loyaltySettings();
-        if(typeof __loy.visible === 'boolean') __L.visible = !!__loy.visible;
-        if(__loy.audience === 'all' || __loy.audience === 'specific' || __loy.audience === 'none') __L.audience = __loy.audience;
+        /* Wallet-extra P1-5: a stored visible=true is neutralised —
+           points stay OFF/hidden until server wiring exists. */
+        __L.visible = false;
+        __L.audience = 'none';
         if(Array.isArray(__loy.audienceIds)) __L.audienceIds = __loy.audienceIds;
         ['earnPer100','redeemRate','redeemMin'].forEach(function(f){ if(typeof __loy[f] === 'number' && __loy[f] >= 0) __L[f] = __loy[f]; });
         if(!__L.visible) __L.audience = 'none';
@@ -47808,12 +47867,12 @@ if(__w7orig_w3SubmitBooking){
          فلا يطابقها /followup/i. */
       if(e && e.status===409 && (e.code==='FOLLOWUPS_EXHAUSTED' || (e.data && e.data.reason)==='followups_exhausted' || /followup/i.test(e.message||''))){
         toast('الإعادات خلصت ولازم كشف جديد — احجز كشفًا جديدًا.', true);
-        try{ DOC.reason='new'; }catch(_e){}
+        try{ DOC.reason='new'; }catch{}
         return;
       }
       if(e && e.status===409 && (e.data && e.data.reason)==='followup_requires_consultation'){
         toast('الإعادة تتطلب كشفًا جديدًا الأول عند هذا الطبيب — احجز كشفًا جديدًا.', true);
-        try{ DOC.reason='new'; }catch(_e){}
+        try{ DOC.reason='new'; }catch{}
         return;
       }
       if(e && e.status===400 && (e.data && e.data.reason)==='followup_price_missing'){
@@ -64359,6 +64418,7 @@ var DICT = {
 '» نهائي. المصروفات المولَّدة منها قبل اليوم تبقى في تقرير المصروفات. هل أنت متأكد؟':'» permanently. Expenses generated from it before today remain in the expenses report. Are you sure?',
 '— الحجوزات مفيش عليها عمولة. أي تعديل في المبلغ أو النسبة بييجي من مالك المنصة بس.':'— there is no commission on bookings. Any change to the amount or rate comes only from the platform owner.',
 'يُحتسب على أول طلب عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).':'Calculated on the first order at creation (the final discount is calculated on the platform from that order\'s value).',
+'يُحتسب على طلب النشاط صاحب الكوبون عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).':'Calculated on the coupon vendor\'s order at creation (the final discount is calculated on the platform from that order\'s value).',
 'رقم التحويل الخاص بطلبك موجود في تفاصيل الطلب نفسه — افتح «طلباتي» وبعدين الطلب «':'The transfer number for your order is in the order details themselves — open “My orders” then the order “',
 '. فعّل أو عطّل أي فترة: الفترة المعطّلة تختفي على طول من خيارات الحجز عند المرضى.':'. Enable or disable any slot: a disabled slot disappears immediately from patients\' booking options.',
 '_pfMoreOpen?\'إخفاء التفاصيل الإضافية\':\'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين':'_pfMoreOpen?\'Hide additional details\':\'More details (optional — you can complete them later',
