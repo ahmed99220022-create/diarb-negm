@@ -196,6 +196,17 @@ def _step_up_access(tok):
         return None
 
 def call(method, path, token=None, body=None, timeout=180):
+    # Legacy vendor hard-delete contract (2026-12-21): DELETE
+    # /vendors/:id requires {confirmText, previewHash} from
+    # GET /vendors/:id/delete-preview with the same token. Inject
+    # it transparently (like step-up) when the caller sent no body;
+    # a non-owner preview refuses and the bare call then 403s as
+    # before. Explicit bodies pass through untouched (negatives).
+    if (method == "DELETE" and body is None and token
+            and re.fullmatch(r"/vendors/[0-9a-fA-F-]{36}", path or "")):
+        _ps, _pv = call("GET", path + "/delete-preview", token)
+        if _ps == 200 and isinstance(_pv, dict) and _pv.get("previewHash"):
+            body = {"confirmText": "احذف", "previewHash": _pv["previewHash"]}
     if token:
         token = _maybe_refresh_expiring(_resolve_access(token))
     status, resp, headers = _call_once(method, path, token, body, timeout)
@@ -11398,8 +11409,11 @@ if _r64_dept.get("id"):
           any(r.get("resourceId") == _r64_dept["id"] for r in _r64_audit("department.deleted")))
 
 # --- (g) reset modes ---
-def _r64_preview(mode):
-    s, b = call("GET", f"/admin/reset-preview?mode={mode}", admin)
+def _r64_preview(mode, keep_ids=None):
+    q = f"/admin/reset-preview?mode={mode}"
+    if keep_ids is not None:
+        q += "&keepIds=" + urllib.parse.quote(",".join(keep_ids))
+    s, b = call("GET", q, admin)
     assert s == 200, (s, b)
     return b
 def _r64_reset(body):
@@ -11416,7 +11430,7 @@ def _r64_reset(body):
     body.setdefault("confirmText", "احذف")
     if "previewHash" not in body:
         if body.get("mode") in ("demo", "factory"):
-            body["previewHash"] = _r64_preview(body["mode"])["previewHash"]
+            body["previewHash"] = _r64_preview(body["mode"], body.get("keepIds"))["previewHash"]
         else:
             body["previewHash"] = "0" * 64
     return call("POST", "/admin/reset", admin, body, timeout=120)

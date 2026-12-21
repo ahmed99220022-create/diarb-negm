@@ -106,7 +106,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/backups is guarded by BackupGuard (owner or explicitly granted backup access) plus password step-up, so permission is null because no permission decorator is declared. It still lacks the registry high-risk contract (true owner-only execution, bound preview and unified audit), so it stays pending migration and disabled in the registry.',
+      'POST /admin/backups is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). Password step-up also applies in the handler. The granted admin.backup may only list/read status/history (preparation), never create/download/delete. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'DELETE',
@@ -117,7 +117,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'DELETE /admin/backups/:id is guarded by BackupGuard (owner or explicitly granted backup access) plus password step-up, so permission is null because no permission decorator is declared. Deleting a recovery copy still lacks the registry high-risk contract, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/backups/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). Password step-up also applies in the handler. The granted admin.backup may only list/read status/history (preparation), never create/download/delete. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -128,7 +128,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'GET /admin/backups/:id/download exports a full backup under BackupGuard (owner or explicitly granted backup access) plus password step-up, so permission is null because no permission decorator is declared. The exfiltration risk still lacks the registry high-risk contract, so it stays pending migration and disabled in the registry.',
+      'GET /admin/backups/:id/download is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). Password step-up also applies in the handler. The granted admin.backup may only list/read status/history (preparation), never create/download/delete. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -161,7 +161,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/broadcast is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/broadcast is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -183,7 +183,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/checkout/:id/reconcile is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/card-gateway/checkout/:id/reconcile is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -194,7 +194,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/checkout/:id/refunds is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/card-gateway/checkout/:id/refunds is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -205,7 +205,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/credentials is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/card-gateway/credentials is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -227,7 +227,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/card-gateway/enable is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/card-gateway/enable is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -271,7 +271,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'company_tasks.delete',
     justification:
-      'DELETE /admin/company-tasks/:id is a pre-registry high-risk route guarded only by grantable permission company_tasks.delete as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/company-tasks/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -293,7 +293,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'POST /admin/config is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/config is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'DELETE',
@@ -304,7 +304,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'couriers.delete',
     justification:
-      'DELETE /admin/courier-companies/:company is a pre-registry high-risk route guarded only by grantable permission couriers.delete as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/courier-companies/:company is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -337,7 +337,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'DELETE /admin/delivery-companies/:id has no permission decorator (permission=null); the service performs a DB-role owner check for delivery-company management/billing. That service check is not the registry contract, so this high route stays pending migration and disabled in the registry.',
+      'DELETE /admin/delivery-companies/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'PATCH',
@@ -370,7 +370,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/delivery-companies/:id/payments has no permission decorator (permission=null); the service performs a DB-role owner check for delivery-company management/billing. That service check is not the registry contract, so this high route stays pending migration and disabled in the registry.',
+      'POST /admin/delivery-companies/:id/payments is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -403,7 +403,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.delivery_fees',
     justification:
-      'DELETE /admin/delivery-fee-matrix/:id is a pre-registry high-risk route guarded only by grantable permission admin.delivery_fees as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/delivery-fee-matrix/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -436,7 +436,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.delivery_fees',
     justification:
-      'DELETE /admin/delivery-fees/:id is a pre-registry high-risk route guarded only by grantable permission admin.delivery_fees as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/delivery-fees/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'PATCH',
@@ -480,7 +480,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'departments.manage',
     justification:
-      'DELETE /admin/departments/:id is a pre-registry high-risk route guarded only by grantable permission departments.manage as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/departments/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'PATCH',
@@ -513,7 +513,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'employee_commissions.manage',
     justification:
-      'POST /admin/employee-commissions/:employeeId/mark-paid is a pre-registry high-risk route guarded only by grantable permission employee_commissions.manage as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/employee-commissions/:employeeId/mark-paid is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -546,7 +546,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'employees.manage',
     justification:
-      'DELETE /admin/employees/:id is a pre-registry high-risk route guarded only by grantable permission employees.manage as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/employees/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -612,7 +612,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'employees.manage',
     justification:
-      'POST /admin/employees/:id/reset-password is a pre-registry high-risk route guarded only by grantable permission employees.manage as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/employees/:id/reset-password is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -623,7 +623,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'employees.manage',
     justification:
-      'POST /admin/employees/:id/temp-password is a pre-registry high-risk route guarded only by grantable permission employees.manage as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/employees/:id/temp-password is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -678,7 +678,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/hosting/payment/initiate has no permission decorator (permission=null); the service requires hosting.pay (owner passes via wildcard). A grantable hosting.pay check is not registry owner-only high-risk execution, so it stays pending migration and disabled in the registry.',
+      'POST /admin/hosting/payment/initiate is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -711,7 +711,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/hosting/switch/request has no permission decorator (permission=null); the service requires hosting.pay (owner passes via wildcard). A grantable hosting.pay check is not registry owner-only high-risk execution, so it stays pending migration and disabled in the registry.',
+      'POST /admin/hosting/switch/request is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -744,7 +744,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.config',
     justification:
-      'DELETE /admin/option-toggles is a pre-registry high-risk route guarded only by grantable permission admin.config as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/option-toggles is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -887,7 +887,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.reset',
     justification:
-      'POST /admin/reset remains a legacy destructive route below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.reset or the wildcard may only preview/prepare, and replay is refused for non-owners), with a password check, a typed phrase re-proven before replay, and a fingerprint-bound reset-preview (drift 409). It is disabled in the registry pending migration; this entry does not enable it.',
+      'POST /admin/reset remains a legacy destructive route below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.reset or the wildcard may only preview/prepare, and replay is refused for non-owners), with a password check re-proven before replay, replay bound to actor+mode+keepIds, a typed phrase, and an actor-bound expiring fingerprint-bound reset-preview with keepIds inside the token and ID-level plan state (drift/expiry/other-actor 409). It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'GET',
@@ -898,7 +898,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.reset',
     justification:
-      'GET /admin/reset-preview is a pre-registry read guarded by grantable permission admin.reset. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
+      'GET /admin/reset-preview is the bound-preview preparation read for the legacy reset, guarded by explicit admin.reset (or the owner; wildcard/other-admin refused in the service); keepIds are bound inside its actor-bound expiring token. It does not enable execution through the registry.',
   },
   {
     method: 'GET',
@@ -942,7 +942,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.roles',
     justification:
-      'DELETE /admin/roles/:id is a pre-registry high-risk route guarded only by grantable permission admin.roles as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/roles/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'PATCH',
@@ -964,7 +964,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.seed_demo',
     justification:
-      'POST /admin/seed-demo is a pre-registry high-risk route guarded only by grantable permission admin.seed_demo as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/seed-demo is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -986,7 +986,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.storage',
     justification:
-      'GET /admin/storage-preview is the bound-preview preparation read for the legacy storage delete, guarded by grantable permission admin.storage; it only reports object existence and a fingerprint, and does not enable execution through the registry.',
+      'GET /admin/storage-preview is the bound-preview preparation read for the legacy storage delete, guarded by explicit admin.storage (or the owner; wildcard/other-admin refused in the service); it reports bucket copies with size/etag/mimetype/lastModified where available and an actor-bound expiring fingerprint, and does not enable execution through the registry.',
   },
   {
     method: 'DELETE',
@@ -997,7 +997,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.storage',
     justification:
-      'DELETE /admin/storage/*path remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.storage or the wildcard refused), with step-up, a typed phrase, a fingerprint-bound storage-preview (drift 409), and a fail-closed pre-audit before deletion. It is disabled in the registry pending migration; this entry does not enable it.',
+      'DELETE /admin/storage/*path remains legacy destructive below the registry standard: execution is now true owner-only in the backend (DB admin + owner email; granted admin.storage or the wildcard refused), with step-up, a typed phrase, an actor-bound expiring fingerprint-bound storage-preview over size/etag state re-verified under the platform destructive lock (drift/expiry/other-actor 409), and a fail-closed pre-audit before deletion. It is disabled in the registry pending migration; this entry does not enable it.',
   },
   {
     method: 'DELETE',
@@ -1008,7 +1008,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'user_reports.delete',
     justification:
-      'DELETE /admin/user-reports/:id is a pre-registry high-risk route guarded only by grantable permission user_reports.delete as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/user-reports/:id is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -1030,7 +1030,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'GET /admin/users/:id/delete-preview is the bound-preview preparation read for the legacy user hard-delete, guarded by grantable permission admin.users; it only reports identity, cascade counts and a fingerprint, and does not enable execution through the registry.',
+      'GET /admin/users/:id/delete-preview is the bound-preview preparation read for the legacy user hard-delete, guarded by explicit admin.users (or the owner; wildcard/other-admin refused in the service); it only reports identity, cascade counts and an actor-bound expiring fingerprint, and does not enable execution through the registry.',
   },
   {
     method: 'DELETE',
@@ -1074,7 +1074,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.roles',
     justification:
-      'POST /admin/users/:id/assign-role is a pre-registry high-risk route guarded only by grantable permission admin.roles as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/users/:id/assign-role is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'PATCH',
@@ -1118,7 +1118,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'POST /admin/users/:id/grant is a pre-registry high-risk route guarded only by grantable permission admin.users as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/users/:id/grant is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -1129,7 +1129,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'POST /admin/users/:id/reset-password is a pre-registry high-risk route guarded only by grantable permission admin.users as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/users/:id/reset-password is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -1162,7 +1162,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'DELETE /admin/users/:id/sessions/:sessionId is a pre-registry high-risk route guarded only by grantable permission admin.users as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'DELETE /admin/users/:id/sessions/:sessionId is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -1195,7 +1195,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: 'admin.users',
     justification:
-      'POST /admin/users/:id/unlock-online-pay is a pre-registry high-risk route guarded only by grantable permission admin.users as inventoried; do not assume step-up, phrase or bound preview. Under the owner-only invariant a permission may prepare but never execute high risk, so it stays pending migration and disabled in the registry.',
+      'POST /admin/users/:id/unlock-online-pay is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -1250,7 +1250,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/whatsapp/enable has no permission decorator (permission=null); the service calls assertOwnerOrGranted with admin.config. That grantable legacy check is not the registry high contract, so it stays pending migration and disabled in the registry.',
+      'POST /admin/whatsapp/enable is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',
@@ -1261,7 +1261,7 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/whatsapp/sender-number has no permission decorator (permission=null); the service calls assertOwnerOrGranted with admin.config. That grantable legacy check is not the registry high contract, so it stays pending migration and disabled in the registry.',
+      'POST /admin/whatsapp/sender-number is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'GET',
@@ -1286,6 +1286,17 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
       'GET /orders/receipt-reject-review is a pre-registry read guarded by grantable permission admin.reports. It may expose admin data, so migration must preserve that permission and response filtering as a read ActionDef; until then it is pending migration and not enabled through the registry.',
   },
   {
+    method: 'GET',
+    path: '/vendors/:id/delete-preview',
+    kind: 'legacy',
+    risk: 'read',
+    status: 'legacy-pending-migration',
+    enabled: false,
+    permission: 'vendors.manage',
+    justification:
+      'GET /vendors/:id/delete-preview is the bound-preview preparation read for the legacy vendor hard-delete, guarded by explicit vendors.manage (or the owner; wildcard/other-admin refused in the service); it only reports identity, cascade counts and an actor-bound expiring fingerprint, and does not enable execution through the registry.',
+  },
+  {
     method: 'DELETE',
     path: '/vendors/:id',
     kind: 'legacy',
@@ -1294,6 +1305,6 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     enabled: false,
     permission: null,
     justification:
-      'DELETE /vendors/:id hard-deletes a business and its cascade outside /admin/*, so it is inventoried here explicitly rather than escaping classification by path. Execution is true owner-only in the backend (assertDestructiveOwnerOnly: DB admin + owner email, re-read every call, before step-up or any effect); no grantable permission decorator is declared, hence permission=null, and a granted vendors.manage, wildcard, another admin or the vendor owner never executes it. It still lacks the registry destructive contract (typed phrase and bound previewHash), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
+      'DELETE /vendors/:id hard-deletes a business and its cascade outside /admin/*, so it is inventoried here explicitly rather than escaping classification by path. Execution is true owner-only in the backend (assertDestructiveOwnerOnly: DB admin + owner email, re-read every call, before step-up or any effect, plus the legacy owner-only interceptor); no grantable permission decorator is declared, hence permission=null, and a granted vendors.manage, wildcard, another admin or the vendor owner never executes it. It now also carries the typed phrase and an actor-bound expiring bound previewHash (GET /vendors/:id/delete-preview, explicit vendors.manage preparation) re-verified under the platform destructive lock with a fail-closed pre-audit (vendor.delete_started). It remains legacy pending migration and disabled in the registry; listing it here does not enable it',
   },
 ];

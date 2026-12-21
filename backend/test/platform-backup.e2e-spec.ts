@@ -284,10 +284,13 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect((await req('GET', '/admin/backups', granted.token)).status).toBe(
       200,
     );
+    // Legacy closure (2026-12-21): granted admin.backup is
+    // preparation/read only — list above stays 200, but download
+    // (high execution / exfiltration) is owner-only 403.
     const dl = await fetch(`${BASE}/admin/backups/${backupId}/download`, {
       headers: { Authorization: `Bearer ${granted.token}` },
     });
-    expect(dl.status).toBe(200);
+    expect(dl.status).toBe(403);
     await dl.arrayBuffer();
     const revoke = await req(
       'POST',

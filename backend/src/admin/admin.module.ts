@@ -168,6 +168,7 @@ import {
   assertOwnerOrGranted,
   assertPlatformOwnerOnly,
   assertDestructiveOwnerOnly,
+  assertExplicitPrepare,
   isManagerOf,
   assertCanActOnUser,
   isAdminOnlyPermission,
@@ -2394,7 +2395,9 @@ export class AdminService {
   /** Bound preview (grantable preparation): identity + counts,
    *  fingerprinted for the execute call. */
   async deleteUserPreview(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+    // Explicit admin.users preparation (or owner); wildcard /
+    // another admin never prepares (2026-12-21).
+    await assertExplicitPrepare(this.ds, admin, 'admin.users');
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
@@ -7038,8 +7041,21 @@ export class AdminController {
    *  وقاعدة الحسابات القائمة. بلا كلمة مرور (قراءة فقط). */
   @RequirePermissions('admin.reset')
   @Get('reset-preview')
-  resetPreview(@Query('mode') mode: string, @CurrentUser() u: AuthedUser) {
-    return this.resetSvc.preview(u, mode as 'demo' | 'factory');
+  resetPreview(
+    @Query('mode') mode: string,
+    @Query('keepIds') keepIds: string | undefined,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    // keepIds travel inside the bound preview token: the frontend
+    // re-previews whenever the keep selection changes.
+    const parsed =
+      keepIds === undefined
+        ? undefined
+        : keepIds
+            .split(',')
+            .map((k) => k.trim())
+            .filter(Boolean);
+    return this.resetSvc.preview(u, mode as 'demo' | 'factory', parsed);
   }
   /** إعادة تعيين بيانات المنصة (مالك فقط؛ 409 أثناء تشغيل آخر؛
    *  كلمة مرور إجبارية؛ requestId يعيد النتيجة المخزنة). */

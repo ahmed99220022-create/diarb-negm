@@ -16,6 +16,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { LegacyHighOwnerInterceptor } from './legacy-high-owner.interceptor';
 import type { Request } from 'express';
 import { CurrentUser, JwtAuthGuard } from '../common';
 import type { AuthedUser } from '../common';
@@ -73,7 +75,12 @@ export class ActionRegistryController {
     BackupModule,
   ],
   controllers: [ActionRegistryController],
-  providers: [ActionExecutorService],
+  providers: [
+    ActionExecutorService,
+    // Legacy high/destructive execution owner-only closure: runs
+    // after route guards, before every inventoried legacy handler.
+    { provide: APP_INTERCEPTOR, useClass: LegacyHighOwnerInterceptor },
+  ],
   exports: [ActionExecutorService],
 })
 export class ActionRegistryModule implements OnModuleInit {
@@ -93,11 +100,15 @@ export class ActionRegistryModule implements OnModuleInit {
         this.expansion.saveDraft(user, input as unknown as ExpansionDraftDto),
     });
     ex.registerHandler('provider.activate', {
-      preview: (user, input) =>
+      // Delegate-prepare: the executor already verified the explicit
+      // preparePermission; the service re-verifies it itself instead
+      // of asserting owner (which 403'd every legitimate preparer).
+      preview: (user, input, ctx) =>
         this.expansion.previewProviderAction(
           user,
           String(input.serviceId),
           'activate',
+          ctx?.preparePermission,
         ),
       previewState: async (user, input) =>
         (
@@ -111,11 +122,12 @@ export class ActionRegistryModule implements OnModuleInit {
         this.expansion.activate(user, { serviceId: String(input.serviceId) }),
     });
     ex.registerHandler('provider.rollback', {
-      preview: (user, input) =>
+      preview: (user, input, ctx) =>
         this.expansion.previewProviderAction(
           user,
           String(input.serviceId),
           'rollback',
+          ctx?.preparePermission,
         ),
       previewState: async (user, input) =>
         (
@@ -129,10 +141,18 @@ export class ActionRegistryModule implements OnModuleInit {
         this.expansion.rollback(user, { serviceId: String(input.serviceId) }),
     });
     ex.registerHandler('backup.restore', {
-      preview: async (user, input) => {
+      preview: async (user, input, ctx) => {
         const backupId = String(input.backupId);
-        const data = await this.restore.preview(user, backupId);
-        const state = await this.restore.previewState(user, backupId);
+        const data = await this.restore.preview(
+          user,
+          backupId,
+          ctx?.preparePermission,
+        );
+        const state = await this.restore.previewState(
+          user,
+          backupId,
+          ctx?.preparePermission,
+        );
         return { data, state };
       },
       previewState: (user, input) =>

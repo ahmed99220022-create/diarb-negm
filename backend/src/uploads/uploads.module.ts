@@ -727,6 +727,14 @@ export const STORAGE_KIND_PREFIXES = [
   'document/',
 ] as const;
 
+export interface StorageObjectEntry {
+  path: string;
+  sizeBytes: number | null;
+  etag?: string | null;
+  mimetype?: string | null;
+  lastModified?: string | null;
+}
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -1257,6 +1265,44 @@ export class UploadsService {
     return [...new Set(out)];
   }
 
+  /** Detailed listing (size/etag/mimetype/lastModified where the
+   *  storage API provides them) for the bound storage-delete
+   *  preview: existence alone cannot distinguish "same object" from
+   *  "replaced object at the same path". Paths are bucket-relative
+   *  with the bucket named separately; sensitive kinds check both
+   *  buckets, mirroring removeObject. Listing failure throws —
+   *  callers fail closed, never a silent "unknown". */
+  async listObjectsDetailed(
+    prefix: string,
+  ): Promise<Array<StorageObjectEntry & { bucket: string }>> {
+    this.requireConfigured();
+    const kind = prefix.split('/')[0];
+    const buckets = isSensitivePhotoKind(kind)
+      ? [PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET]
+      : [PHOTO_BUCKET];
+    const out: Array<StorageObjectEntry & { bucket: string }> = [];
+    for (const bucket of buckets) {
+      const entries: StorageObjectEntry[] = [];
+      try {
+        await this.walkBucketObjects(bucket, prefix, entries);
+      } catch (e) {
+        if (bucket === buckets[buckets.length - 1] && out.length === 0)
+          throw e;
+        continue;
+      }
+      for (const e of entries)
+        out.push({
+          ...e,
+          bucket,
+          path: e.path.slice(bucket.length + 1),
+        });
+    }
+    const byKey = new Map(out.map((e) => [`${e.bucket}/${e.path}`, e]));
+    return [...byKey.values()].sort((a, b) =>
+      `${a.bucket}/${a.path}`.localeCompare(`${b.bucket}/${b.path}`),
+    );
+  }
+
   /** Read-only bucket listing with size metadata for restore
    *  reconcile: names every object under `prefix` (paginated,
    *  recursive to kind/user/file depth) and mutates nothing.
@@ -1264,10 +1310,10 @@ export class UploadsService {
   async listBucketObjectsReadOnly(
     bucket: string,
     prefix = '',
-  ): Promise<{ path: string; sizeBytes: number | null }[]> {
+  ): Promise<StorageObjectEntry[]> {
     if (bucket !== PHOTO_BUCKET && bucket !== PRIVATE_PHOTO_BUCKET)
       throw new NotFoundException('الصورة غير موجودة');
-    const entries: { path: string; sizeBytes: number | null }[] = [];
+    const entries: StorageObjectEntry[] = [];
     await this.walkBucketObjects(bucket, prefix, entries);
     const byPath = new Map(entries.map((e) => [e.path, e]));
     return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
@@ -1278,7 +1324,7 @@ export class UploadsService {
     prefix: string,
     out: string[],
   ): Promise<void> {
-    const entries: { path: string; sizeBytes: number | null }[] = [];
+    const entries: StorageObjectEntry[] = [];
     await this.walkBucketObjects(bucket, prefix, entries);
     for (const e of entries) out.push(e.path.slice(bucket.length + 1));
   }
@@ -1286,7 +1332,7 @@ export class UploadsService {
   private async walkBucketObjects(
     bucket: string,
     prefix: string,
-    out: { path: string; sizeBytes: number | null }[],
+    out: StorageObjectEntry[],
   ): Promise<void> {
     const cfg = this.requireConfigured();
     const walk = async (p: string, depth: number): Promise<void> => {
@@ -1320,7 +1366,13 @@ export class UploadsService {
         const rows = (await res.json().catch(() => [])) as {
           name?: string;
           id?: string | null;
-          metadata?: { size?: number | null } | null;
+          metadata?: {
+            size?: number | null;
+            eTag?: string | null;
+            mimetype?: string | null;
+            lastModified?: string | null;
+          } | null;
+          updated_at?: string | null;
         }[];
         for (const row of rows) {
           if (!row?.name) continue;
@@ -1334,6 +1386,10 @@ export class UploadsService {
                 typeof row.metadata?.size === 'number'
                   ? row.metadata.size
                   : null,
+              etag: row.metadata?.eTag ?? null,
+              mimetype: row.metadata?.mimetype ?? null,
+              lastModified:
+                row.metadata?.lastModified ?? row.updated_at ?? null,
             });
         }
         if (rows.length < 1000) break;

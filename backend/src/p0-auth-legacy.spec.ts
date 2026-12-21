@@ -121,7 +121,7 @@ describe('P0 auth/legacy — handlers enforce it before any effect', () => {
 
   it('storage: owner-only, step-up, fail-closed pre-audit, then delete', () => {
     const i = reset.indexOf('async deleteStorageObject(');
-    const body = reset.slice(i, i + 1600);
+    const body = reset.slice(i, i + 3200);
     expect(body).not.toContain("assertOwner(admin, 'admin.storage')");
     const order = [
       'assertDestructiveOwnerOnly(this.ds, admin)',
@@ -134,11 +134,11 @@ describe('P0 auth/legacy — handlers enforce it before any effect', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it('reset preview stays grantable preparation (not execution)', () => {
+  it('reset preview stays explicit-grant preparation (not execution)', () => {
     const i = reset.indexOf('async preview(');
     expect(i).toBeGreaterThan(-1);
-    expect(reset.slice(i, i + 400)).toContain(
-      "assertOwner(admin, 'admin.reset')",
+    expect(reset.slice(i, i + 700)).toContain(
+      "assertExplicitPrepare(this.ds, admin, 'admin.reset')",
     );
   });
 });

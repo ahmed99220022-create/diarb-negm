@@ -1872,8 +1872,12 @@ export async function assertPlatformOwnerOnly(
   ds: DataSource | EntityManager,
   user: AuthedUser,
 ): Promise<void> {
-  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (db?.role === 'admin') return;
+  const db = user?.id
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
+  // Owner identity, not any admin (2026-12-21 legacy closure): a
+  // second admin account must not grant/revoke platform permissions.
+  if (isPlatformOwnerRow(db)) return;
   throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
 }
 
@@ -1887,6 +1891,18 @@ export function platformOwnerEmail(): string {
   return (
     (process.env.PLATFORM_OWNER_EMAIL ?? '').trim().toLowerCase() ||
     DEFAULT_PLATFORM_OWNER_EMAIL
+  );
+}
+
+/** True only for the Platform Owner identity row: DB role admin AND
+ *  the owner email. Shared by every owner-only execution check so
+ *  "admin" alone can never drift back into meaning "owner". */
+export function isPlatformOwnerRow(
+  db: { role?: string | null; email?: string | null } | null | undefined,
+): boolean {
+  return (
+    db?.role === 'admin' &&
+    (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
   );
 }
 
@@ -1911,12 +1927,53 @@ export async function assertDestructiveOwnerOnly(
   const db = user?.id
     ? await ds.getRepository(User).findOne({ where: { id: user.id } })
     : null;
-  if (
-    db?.role === 'admin' &&
-    (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
-  )
-    return;
+  if (isPlatformOwnerRow(db)) return;
   throw new ForbiddenException(DESTRUCTIVE_OWNER_ONLY);
+}
+
+export const HIGH_RISK_OWNER_ONLY =
+  'الإجراء الحساس ده تنفيذُه لمالك المنصة بس — الصلاحية الممنوحة تحضير وقراءة بس، مش تنفيذ';
+
+/** Legacy high-risk EXECUTION (2026-12-21, Claude+Hassan closure):
+ *  the 33 inventoried legacy high routes execute for the Platform
+ *  Owner identity alone (DB admin + owner email, re-read per call).
+ *  A granted permission, the wildcard '*', or another admin account
+ *  may only prepare/read through the non-high routes. Enforced
+ *  centrally by LegacyHighOwnerInterceptor from the classification
+ *  inventory, and directly where a service needs it. Fail-closed. */
+export async function assertHighRiskOwnerOnly(
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+): Promise<void> {
+  const db = user?.id
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
+  if (isPlatformOwnerRow(db)) return;
+  throw new ForbiddenException(HIGH_RISK_OWNER_ONLY);
+}
+
+/** Explicit preparation grant for high/destructive previews: the
+ *  Platform Owner, or an UNSCOPED holder of the exact named code.
+ *  The wildcard '*' alone, another admin account, a scoped vendor
+ *  employee, or a base-role code never prepares — preparation is a
+ *  deliberate named grant, mirroring the registry preparePermission
+ *  rule (executor assertActor). Returns the actor kind. */
+export async function assertExplicitPrepare(
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+  permission: string,
+): Promise<'owner' | 'preparer'> {
+  const db = user?.id
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
+  if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
+  if (isPlatformOwnerRow(db)) return 'owner';
+  const eff = await effectivePermissions(ds, user, db);
+  if (!eff.scopeVendorId && eff.permissions.includes(permission))
+    return 'preparer';
+  throw new ForbiddenException(
+    'تحضير الإجراء ده محتاج صلاحية صريحة بالاسم — التنفيذ لمالك المنصة بس',
+  );
 }
 
 /** منح صلاحيات موظفي نشاط (تاجر أو شركة توصيل): صاحب النشاط نفسه
