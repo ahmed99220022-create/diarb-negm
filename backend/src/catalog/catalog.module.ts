@@ -6414,7 +6414,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
                 vendorId: r.vendorId,
                 imageUrl: r.publishedUrl,
               },
-              { imageUrl: null, imageAiGenerated: false },
+              // Product.imageUrl is typed string|undefined but the
+              // column is nullable; null is the revoke write.
+              {
+                imageUrl: null,
+                imageAiGenerated: false,
+              } as unknown as Partial<Product>,
             )
             .catch(() => undefined);
         }
