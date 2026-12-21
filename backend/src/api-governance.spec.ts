@@ -57,7 +57,7 @@ interface Route {
 // Adv3 merge: +2 reviewed routes (POST /admin/backups/restore-cancel,
 // POST orders/:id/courier-cash-settled) — 568 -> 570 routes.
 const SURFACE_SHA256 =
-  '31e1bc40ba00c177611d8bf97818883bb4624a49654d001b1e495f1b06312938';
+  '7b998f66f72f2f7e445279c8e96562905542f048d208fe2d9f489652a4fc27fa';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes
@@ -176,6 +176,7 @@ describe('api-governance: route inventory', () => {
         'GET /delivery-fees',
         'GET /delivery-fees/matrix',
         'GET /drugs',
+        'GET /gov-directory',
         'GET /health',
         'GET /health/ready',
         'GET /jobs',

@@ -10512,9 +10512,10 @@ function saveHallPrices(){
     });
   });
   if(deposit > cheapest){ toast('العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة ('+egp(cheapest)+') — أدخل مبلغًا أصغر.', true); return; }
+  /* P2-4: طلب واحد ذري — المصفوفة والعربون وساعة الليل معًا. */
+  body.depositAmount = deposit;
+  body.nightFromHour = nightFrom;
   apiPatch('/resources/' + pol.resourceId + '/hall-pricing', body).then(function(){
-    return apiPatch('/resources/' + pol.resourceId, {nightFromHour: nightFrom, depositAmount: deposit});
-  }).then(function(){
     EVENT_POLICIES[b.id] = EVENT_POLICIES[b.id] || {};
     var saved = {}; for(var k in body) saved[k] = body[k];
     saved.customized = true; saved.nightFromHour = nightFrom; saved.depositAmount = deposit;
@@ -18660,9 +18661,11 @@ function newsExtraHTML(){
   if(!S.newsItems.length) return h + '<div class="empty">لا توجد أخبار منشورة بعد.</div>';
   h += '<div class="grid" style="gap:12px">';
   S.newsItems.forEach(function(n){
-    h += '<article class="card" style="padding:16px 18px"><div style="display:flex;gap:9px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.12rem">'+esc(n.title)+'</b><span class="pill pill-new">'+esc(n.cat)+'</span></div>'
-      + '<p style="margin:7px 0;color:var(--ink-2)">'+esc(n.body)+'</p>'
-      + '<div class="biz-meta"><span>'+icon('clock')+esc(n.date)+'</span><span>المصدر: '+esc(n.source)+'</span></div></article>';
+    h += '<article class="card" style="padding:16px 18px"><div style="display:flex;gap:9px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.12rem">'+dnContentSpan(n.titleAr||n.title, n.titleEn)+'</b><span class="pill pill-new">'+dnContentSpan(n.catAr||n.cat, n.catEn)+'</span></div>'
+      + '<p style="margin:7px 0;color:var(--ink-2)">'+dnContentSpan(n.bodyAr||n.body, n.bodyEn)+'</p>'
+      + '<div class="biz-meta"><span>'+icon('clock')+esc(n.eventDate?String(n.eventDate).slice(0,10):n.date)+'</span>'
+      + (n.location ? '<span>'+icon('pin')+dnContentSpan(n.locationAr||n.location, n.locationEn)+'</span>' : '')
+      + '<span>'+dnPick('المصدر: ','Source: ')+dnContentSpan(n.sourceAr||n.source, n.sourceEn)+'</span></div></article>';
   });
   return h + '</div>';
 }
@@ -20910,6 +20913,10 @@ var editingNews = null;
    item never left the owner's device. The server list is the truth;
    on failure the local list stays as the fallback. */
 var W4_NEWS_SYNCED = false;
+var W4_NEWS_GEN = 0;
+function w4MapNews(n){
+  return {id: n.id, serverId: n.id, title: n.title, titleAr: n.titleAr || null, titleEn: n.titleEn || null, body: n.body, bodyAr: n.bodyAr || null, bodyEn: n.bodyEn || null, source: n.source, sourceAr: n.sourceAr || null, sourceEn: n.sourceEn || null, cat: n.cat || 'أخبار المدينة', catAr: n.catAr || null, catEn: n.catEn || null, eventDate: n.eventDate || null, location: n.location || null, locationAr: n.locationAr || null, locationEn: n.locationEn || null, expiresAt: n.expiresAt || null, date: w3FmtCairoDate(n.createdAt), time: n.createdAt || ''};
+}
 function w4SyncNews(force){
   if(!window.__API_BOOT) return Promise.resolve();
   /* GAP-1 (audit-exec): the public list is gated server-side on
@@ -20917,18 +20924,23 @@ function w4SyncNews(force){
      owner can manage news while the section is hidden. */
   var _adminNews = false;
   try{ _adminNews = (typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('cats','w')); }catch(e){}
+  /* P1-4: جيل مزامنة — استجابة قديمة (عامة/فارغة) ما تمسحش قائمة
+     إدارة أحدث ولا serverId. */
+  var gen = ++W4_NEWS_GEN;
   return dnGetDeduped(_adminNews ? '/news/admin' : '/news', !!force).then(function(list){
+    if(gen !== W4_NEWS_GEN) return S.newsItems;
     var arr = Array.isArray(list) ? list : [];
-    /* R35 merge: ONE news sync — F-Jobs' serverId (the edit/delete
-       paths PATCH/DELETE by serverId) + F-Ads' date derived from
-       createdAt (the OpsModule NewsItem has no date column). */
-    S.newsItems = arr.map(function(n){
-      return {id: n.id, serverId: n.id, title: n.title, body: n.body, source: n.source, cat: n.cat || 'أخبار المدينة', date: w3FmtCairoDate(n.createdAt), time: n.createdAt || ''};
-    });
+    S.newsItems = arr.map(w4MapNews);
     W4_NEWS_SYNCED = true;
     saveState();
     return S.newsItems;
-  }).catch(function(){ return S.newsItems; });
+  }).catch(function(){
+    if(gen !== W4_NEWS_GEN) return S.newsItems;
+    /* فشل المزامنة ما يسيبش خبر محذوف/قسم مخفي ظاهر وقابل للبحث. */
+    S.newsItems = [];
+    W4_NEWS_SYNCED = false;
+    return S.newsItems;
+  });
 }
 function adminNews(){
   /* GAP-1 (audit-exec): re-sync the admin read when the tab opens
@@ -20947,6 +20959,9 @@ function adminNews(){
     + '<div class="field"><label for="nw-title">العنوان *</label><input id="nw-title" aria-required="true" value="'+esc(en?en.title:'')+'" placeholder="عنوان الخبر" /></div>'
     + '<div class="field"><label for="nw-cat">التصنيف</label><select id="nw-cat">'+['أخبار المدينة','أخبار القرى','فعاليات','أنشطة رياضية','مناسبات عامة','مبادرات خيرية'].map(function(c){ return '<option value="'+esc(c)+'"'+(en&&en.cat===c?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="nw-source">مصدر الخبر * (إلزامي)</label><input id="nw-source" aria-required="true" value="'+esc(en?en.source:'')+'" placeholder="مثال: إدارة الوحدة الصحية بصفط زريق" /></div>'
+    + '<div class="field"><label for="nw-event-date">تاريخ الفعالية (لو فعالية)</label><input id="nw-event-date" type="date" value="'+esc(en&&en.eventDate?String(en.eventDate).slice(0,10):'')+'" /></div>'
+    + '<div class="field"><label for="nw-location">مكان الفعالية</label><input id="nw-location" value="'+esc(en?en.location||'':'')+'" placeholder="مثال: قاعة مركز الشباب" /></div>'
+    + '<div class="field"><label for="nw-expires">انتهاء العرض</label><input id="nw-expires" type="date" value="'+esc(en&&en.expiresAt?String(en.expiresAt).slice(0,10):'')+'" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="nw-body">نص الخبر *</label><textarea id="nw-body" aria-required="true" rows="3" placeholder="تفاصيل الخبر…">'+esc(en?en.body:'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveNews()">'+(en?'حفظ التعديل':'نشر الخبر')+'</button>'
     + (en ? '<button class="btn btn-ghost" onclick="editingNews=null;render()">إلغاء التعديل</button>' : '')
@@ -20966,25 +20981,35 @@ function saveNews(){
   var cat = document.getElementById('nw-cat').value;
   var source = document.getElementById('nw-source').value.trim();
   var body = document.getElementById('nw-body').value.trim();
+  var evDateEl = document.getElementById('nw-event-date');
+  var evLocEl = document.getElementById('nw-location');
+  var evExpEl = document.getElementById('nw-expires');
+  var eventDate = evDateEl && evDateEl.value ? evDateEl.value : null;
+  var evLocation = evLocEl ? evLocEl.value.trim() : '';
+  var expiresAt = evExpEl && evExpEl.value ? evExpEl.value : null;
   if(!title || !body){ toast('أدخل عنوان الخبر ونصه.', true); return; }
   if(!source){ toast('مصدر الخبر إلزامي — مابننشرش أخبار من غير مصدر موثوق.', true); return; }
   /* R35 (D-44): the news item is published to the SERVER (POST/PATCH
      /news) — it survives reload and other devices. No silent
      local-only «publish». */
   if(window.__API_BOOT){
-    var payload = {title:title, body:body, source:source, cat:cat};
+    var payload = {title:title, body:body, source:source, cat:cat, eventDate:eventDate, location:evLocation || null, expiresAt:expiresAt};
     var done = function(){
       var wasEdit = !!editingNews;
       addLog((wasEdit ? 'عدّل المالك الخبر «' : 'نشر المالك خبرًا جديد: «')+title+'» — المصدر: '+source+'.');
       editingNews = null;
-      w4SyncNews(true).then(function(){ try{ render(); }catch(e){} });
+      w4SyncNews(true).then(function(){ try{ render(); }catch(_e){ void _e; } });
       toast(wasEdit ? 'تم حفظ تعديل الخبر.' : 'نُشر الخبر «'+title+'» — يظهر الآن في قسم الأخبار والفعاليات مع مصدره.');
     };
     if(editingNews){
       var en2 = S.newsItems.filter(function(x){ return x.id===editingNews; })[0];
       var sid = en2 && en2.serverId;
       if(sid){ apiPatch('/news/'+sid, payload).then(done).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ تعديل الخبر.', true); }); }
-      else { dnCreatePost('/news', payload).then(done).catch(function(e){ toast((e&&e.message)||'ماقدرناش ننشر الخبر.', true); }); }
+      else {
+        /* P1-4: تعديل بلا serverId ما يتحولش لخبر مكرر — مزامنة أولًا. */
+        toast('قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب التعديل تاني.', true);
+        w4SyncNews(true).then(function(){ try{ render(); }catch(_e){ void _e; } });
+      }
     }else{
       dnCreatePost('/news', payload).then(done).catch(function(e){ toast((e&&e.message)||'ماقدرناش ننشر الخبر.', true); });
     }    return;
@@ -21014,6 +21039,12 @@ function deleteNews(id){
       saveState(); render();
       toast('حُذف الخبر نهائي.');
     }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نمسح الخبر.', true); });    return;
+  }
+  if(window.__API_BOOT){
+    /* P1-4: حذف محلي بلا serverId كان بيرجع عند المزامنة. */
+    toast('قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب المسح تاني.', true);
+    w4SyncNews(true).then(function(){ try{ render(); }catch(_e){ void _e; } });
+    return;
   }
   S.newsItems = S.newsItems.filter(function(x){ return x.id!==id; });
   if(editingNews===id) editingNews = null;
@@ -52450,41 +52481,74 @@ function w45GovDefaults(){
     {id: 'gov-emg-1', group: 'أرقام طوارئ', name: 'أرقام طوارئ عامة', details: 'الشرطة 122 — الإسعاف 123 — المطافئ 180 — طوارئ الكهرباء 121', icon: 'phone'}
   ];
 }
+var W45_GOV_SYNCED = false;
+var W45_GOV_SYNCING = null;
+function w45SyncGov(force){
+  if(!window.__API_BOOT) return Promise.resolve();
+  if(W45_GOV_SYNCED && !force) return Promise.resolve();
+  if(W45_GOV_SYNCING && !force) return W45_GOV_SYNCING;
+  W45_GOV_SYNCING = dnGetDeduped('/gov-directory', !!force).then(function(r){
+    W45_GOV_SYNCING = null;
+    if(r && Array.isArray(r.entries)){
+      /* قائمة محفوظة فاضية تفضل فاضية — المحذوف ما يرجعش. */
+      S.govDirectory = r.entries;
+      W45_GOV_SYNCED = true;
+    }
+    return S.govDirectory;
+  }).catch(function(){ W45_GOV_SYNCING = null; return S.govDirectory; });
+  return W45_GOV_SYNCING;
+}
 function w45GovDir(){
   try{
     if(typeof S !== 'undefined' && S){
-      if(!S.govDirectory || !S.govDirectory.length) S.govDirectory = w45GovDefaults();
+      if(!Array.isArray(S.govDirectory)) S.govDirectory = w45GovDefaults();
+      if(window.__API_BOOT && !W45_GOV_SYNCED && Date.now() - (window.__w45GovTryAt || 0) > 30000){
+        window.__w45GovTryAt = Date.now();
+        w45SyncGov().then(function(){ try{ render(); }catch(_e){ void _e; } });
+      }
       return S.govDirectory;
     }
   }catch(e){}
   return w45GovDefaults();
 }
-function w45GovSave(){
-  try{ if(typeof saveState === 'function') saveState(); }catch(e){}
+function w45GovSave(next, okMsg){
+  /* P1-1: الحفظ على الخادم (PUT /gov-directory) — التعديل يوصل كل
+     المستخدمين ويفضل بعد التحديث. الفشل يرجّع نسخة الخادم. */
+  if(!window.__API_BOOT){ S.govDirectory = next; render(); toast(okMsg); return; }
+  apiPut('/gov-directory', {entries: next}).then(function(r){
+    S.govDirectory = (r && Array.isArray(r.entries)) ? r.entries : next;
+    W45_GOV_SYNCED = true;
+    render(); toast(okMsg);
+  }).catch(function(e){
+    w45SyncGov(true).then(function(){ try{ render(); }catch(_e){ void _e; } });
+    toast((e && e.message) || 'ماقدرناش نحفظ الدليل الحكومي على المنصة.', true);
+  });
 }
 function w45GovAdd(){
+  if(guardCode('categories.manage','تعديل الدليل الحكومي')) return;
   var name = (document.getElementById('w45-gov-name') || {}).value || '';
   var details = (document.getElementById('w45-gov-details') || {}).value || '';
   var group = (document.getElementById('w45-gov-group') || {}).value || '';
   name = name.trim(); group = group.trim(); details = details.trim();
   if(!name || !group){ toast('اكتب اسم الجهة ومجموعتها.', true); return; }
-  var list = w45GovDir();
+  var list = w45GovDir().slice();
   list.push({id: 'gov-' + Date.now(), group: group, name: name, details: details, icon: 'landmark'});
-  w45GovSave(); render(); toast('تمت إضافة الجهة إلى الدليل الحكومي.');
+  w45GovSave(list, 'تمت إضافة الجهة إلى الدليل الحكومي.');
 }
 function w45GovDel(id){
-  if(typeof guardOwnerOnly === 'function' && guardCode('categories.manage','تعديل الدليل الحكومي')) return;
-  var list = w45GovDir();
+  if(guardCode('categories.manage','تعديل الدليل الحكومي')) return;
+  var list = w45GovDir().slice();
   for(var i = 0; i < list.length; i++){
     if(list[i].id === id){
       var nm = list[i].name;
       list.splice(i, 1);
-      w45GovSave(); render(); toast('تم مسح «' + nm + '» من الدليل الحكومي.');
+      w45GovSave(list, 'تم مسح «' + nm + '» من الدليل الحكومي.');
       return;
     }
   }
 }
 function w45GovEdit(id){
+  if(guardCode('categories.manage','تعديل الدليل الحكومي')) return;
   var list = w45GovDir(), e = null;
   list.forEach(function(x){ if(x.id === id) e = x; });
   if(!e) return;
@@ -52495,7 +52559,9 @@ function w45GovEdit(id){
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45GovSaveEdit(\'' + escJs(id) + '\')">حفظ</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function w45GovSaveEdit(id){
-  var list = w45GovDir(), e = null;
+  if(guardCode('categories.manage','تعديل الدليل الحكومي')) return;
+  var list = w45GovDir().map(function(x){ return {id:x.id, group:x.group, name:x.name, details:x.details||'', icon:x.icon||'landmark'}; });
+  var e = null;
   list.forEach(function(x){ if(x.id === id) e = x; });
   if(!e) return;
   var g = (document.getElementById('w45-gov-e-group') || {}).value || '';
@@ -52503,7 +52569,8 @@ function w45GovSaveEdit(id){
   var d = (document.getElementById('w45-gov-e-details') || {}).value || '';
   if(!n.trim() || !g.trim()){ toast('اسم الجهة ومجموعتها مطلوبان.', true); return; }
   e.group = g.trim(); e.name = n.trim(); e.details = d.trim();
-  w45GovSave(); closeModal(); render(); toast('تم حفظ تعديل الجهة.');
+  closeModal();
+  w45GovSave(list, 'تم حفظ تعديل الجهة.');
 }
 
 /* --- F1: one owner business edit form (PATCH /vendors/:id) --- */
@@ -55091,9 +55158,7 @@ function dnLoadCatalog(){
     }).catch(function(){ return null; });
   }catch(e){}
   try{
-    if(typeof dnGetDeduped === 'function') dnGetDeduped('/news').then(function(list){
-      if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: (typeof w3FmtCairoDate === 'function' ? w3FmtCairoDate(n.createdAt) : '')}; });
-    }).catch(function(){ return null; });
+    if(typeof w4SyncNews === 'function') w4SyncNews().catch(function(){ return null; });
   }catch(e){}
   __dnCatalogPromise = Promise.resolve(vendorsJob).then(function(list){
     __dnCatalogPromise = null;

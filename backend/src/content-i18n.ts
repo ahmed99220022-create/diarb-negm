@@ -1264,6 +1264,8 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['subtype', 'subtypeEn'],
   ['name', 'nameEn'],
   ['experience', 'experienceEn'],
+  ['source', 'sourceEn'],
+  ['cat', 'catEn'],
 ];
 
 function arabicTwinKey(primaryKey: string): string {

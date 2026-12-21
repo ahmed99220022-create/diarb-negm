@@ -2931,7 +2931,18 @@ export class NewsItem {
   @Column({ type: 'text', nullable: true }) bodyEn?: string | null;
   @Column({ type: 'text', nullable: true }) bodyAr?: string | null;
   @Column() source!: string;
+  @Column({ type: 'varchar', nullable: true }) sourceEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) sourceAr?: string | null;
   @Column({ type: 'varchar', nullable: true }) cat?: string | null;
+  @Column({ type: 'varchar', nullable: true }) catEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) catAr?: string | null;
+  /** فعالية: تاريخ/مكان/انتهاء (news-events-extra P2-3) — خبر عادي
+   *  بلا قيم؛ فعالية منتهية (expiresAt فات) لا تظهر للعامة. */
+  @Column({ type: 'timestamptz', nullable: true }) eventDate?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) location?: string | null;
+  @Column({ type: 'varchar', nullable: true }) locationEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) locationAr?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   @Column({ nullable: true }) publishedBy?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;

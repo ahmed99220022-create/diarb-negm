@@ -219,6 +219,13 @@ import {
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import { expansionPublicLinks } from '../expansion-center/expansion-center.module';
 import { pickAllowed } from '../update-whitelist';
+import {
+  NEWS_CATEGORIES,
+  isNewsCategory,
+  GOV_DIRECTORY_DEFAULTS,
+  cleanGovDirectory,
+  parseGovDirectory,
+} from '../news-events-extra';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
   isSafePublicImageUrl,
@@ -547,6 +554,10 @@ export class NewsDto {
   @IsString() @MaxLength(10000) body!: string;
   @IsString() @MaxLength(255) source!: string;
   @IsOptional() @IsString() @MaxLength(255) cat?: string;
+  /** فعالية (P2-3): تاريخها ومكانها ووقت انتهاء عرضها. */
+  @IsOptional() @IsDateString() eventDate?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) location?: string | null;
+  @IsOptional() @IsDateString() expiresAt?: string | null;
 }
 /** R35 F-Ads (suite fix): PATCH /news/:id is a PARTIAL update — the
  *  E2E (and any editor) may send only the changed field. The create
@@ -558,6 +569,13 @@ export class UpdateNewsDto {
   @IsOptional() @IsString() @MaxLength(10000) body?: string;
   @IsOptional() @IsString() @MaxLength(255) source?: string;
   @IsOptional() @IsString() @MaxLength(255) cat?: string;
+  @IsOptional() @IsDateString() eventDate?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) location?: string | null;
+  @IsOptional() @IsDateString() expiresAt?: string | null;
+}
+/** دليل الحكومة (P1-1): حفظ القائمة كاملة ذريًا في app_config. */
+export class GovDirectoryDto {
+  @IsArray() @ArrayMaxSize(200) entries!: unknown[];
 }
 export class AdPackagesDto {
   @IsArray() @ArrayMaxSize(10) packages!: {
@@ -5145,6 +5163,68 @@ export class OpsService {
    *  section was hidden, so a guest could read hidden-section
    *  content straight from the API). Managers keep the full list
    *  through GET /news/admin below. */
+  /** P2-2: public/admin news shape — never publishedBy or raw rows. */
+  private presentNews(n: NewsItem) {
+    const f = fillContentI18nOnRead(
+      n as unknown as Record<string, unknown>,
+    ) as unknown as NewsItem;
+    return {
+      id: f.id,
+      title: f.title,
+      titleAr: f.titleAr ?? null,
+      titleEn: f.titleEn ?? null,
+      body: f.body,
+      bodyAr: f.bodyAr ?? null,
+      bodyEn: f.bodyEn ?? null,
+      source: f.source,
+      sourceAr: f.sourceAr ?? null,
+      sourceEn: f.sourceEn ?? null,
+      cat: f.cat ?? null,
+      catAr: f.catAr ?? null,
+      catEn: f.catEn ?? null,
+      eventDate: f.eventDate ?? null,
+      location: f.location ?? null,
+      locationAr: f.locationAr ?? null,
+      locationEn: f.locationEn ?? null,
+      expiresAt: f.expiresAt ?? null,
+      createdAt: f.createdAt,
+      updatedAt: f.updatedAt,
+    };
+  }
+  private cleanNewsFields(dto: NewsDto | UpdateNewsDto) {
+    if (dto.cat !== undefined && dto.cat !== null && dto.cat.trim()) {
+      if (!isNewsCategory(dto.cat))
+        throw new BadRequestException(
+          `تصنيف الخبر لازم يكون واحد من: ${NEWS_CATEGORIES.join('، ')}`,
+        );
+    }
+    const eventDate =
+      dto.eventDate === undefined
+        ? undefined
+        : dto.eventDate
+          ? new Date(dto.eventDate)
+          : null;
+    const expiresAt =
+      dto.expiresAt === undefined
+        ? undefined
+        : dto.expiresAt
+          ? new Date(dto.expiresAt)
+          : null;
+    if (eventDate && Number.isNaN(eventDate.getTime()))
+      throw new BadRequestException('تاريخ الفعالية غير صحيح');
+    if (expiresAt && Number.isNaN(expiresAt.getTime()))
+      throw new BadRequestException('تاريخ انتهاء العرض غير صحيح');
+    if (eventDate && expiresAt && expiresAt < eventDate)
+      throw new BadRequestException(
+        'انتهاء عرض الفعالية ماينفعش يكون قبل تاريخها',
+      );
+    // فعالية بلا انتهاء صريح: تنتهي بعد يوم من تاريخها تلقائيًا.
+    const autoExpiry =
+      eventDate && expiresAt === undefined
+        ? new Date(eventDate.getTime() + 24 * 3600 * 1000)
+        : expiresAt;
+    return { eventDate, expiresAt: autoExpiry };
+  }
   async listNews(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     const store = await loadOwnerOptionsStore(this.config);
     let visible: boolean;
@@ -5157,11 +5237,15 @@ export class OpsService {
     }
     if (!visible) return [];
     const pg = parsePagination(page);
-    return this.news.find({
+    const rows = await this.news.find({
       order: { createdAt: 'DESC' },
       take: pg.take,
       skip: pg.skip,
     });
+    const now = Date.now();
+    return rows
+      .filter((n) => !n.expiresAt || new Date(n.expiresAt).getTime() > now)
+      .map((n) => this.presentNews(n));
   }
   /** Manager read (GET /news/admin, categories.manage): the full list
    *  regardless of the visibility toggle, so the owner can manage
@@ -5172,11 +5256,12 @@ export class OpsService {
     page?: unknown;
   }) {
     const pg = parsePagination(page, 200);
-    return this.news.find({
+    const rows = await this.news.find({
       order: { createdAt: 'DESC' },
       take: pg.take,
       skip: pg.skip,
     });
+    return rows.map((n) => this.presentNews(n));
   }
   async createNews(user: AuthedUser, dto: NewsDto) {
     if (!dto.title?.trim() || !dto.body?.trim())
@@ -5185,26 +5270,60 @@ export class OpsService {
       throw new BadRequestException(
         'المصدر إجباري — مفيش خبر من غير مصدر موثوق',
       );
-    return this.news.save(
+    const clean = this.cleanNewsFields(dto);
+    const saved = await this.news.save(
       this.news.create({
         title: dto.title.trim(),
         body: dto.body.trim(),
         source: dto.source.trim(),
         cat: dto.cat?.trim() || undefined,
+        eventDate: clean.eventDate ?? null,
+        location: dto.location?.trim() || null,
+        expiresAt: clean.expiresAt ?? null,
         publishedBy: user.id,
       }),
     );
+    // P2-1: نشر الخبر صف تدقيق (كان الحذف بس).
+    await this.log(user.id, 'news.created', 'news', saved.id, {
+      titleAr: saved.title,
+      source: saved.source,
+      cat: saved.cat ?? null,
+    });
+    return this.presentNews(saved);
   }
-  async updateNews(id: string, dto: UpdateNewsDto) {
+  async updateNews(id: string, dto: UpdateNewsDto, user?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
     const n = await this.news.findOne({ where: { id } });
     if (!n) throw new NotFoundException('الخبر غير موجود');
+    const before = {
+      title: n.title,
+      body: n.body,
+      source: n.source,
+      cat: n.cat ?? null,
+    };
+    const clean = this.cleanNewsFields(dto);
     if (dto.title?.trim()) n.title = dto.title.trim();
     if (dto.body?.trim()) n.body = dto.body.trim();
     if (dto.source?.trim()) n.source = dto.source.trim();
     if (dto.cat !== undefined) n.cat = dto.cat?.trim() || undefined;
-    return this.news.save(n);
+    if (clean.eventDate !== undefined) n.eventDate = clean.eventDate;
+    if (dto.location !== undefined) n.location = dto.location?.trim() || null;
+    if (clean.expiresAt !== undefined) n.expiresAt = clean.expiresAt;
+    const saved = await this.news.save(n);
+    // P2-1: تعديل الخبر صف تدقيق بالنص قبل/بعد.
+    if (user)
+      await this.log(user.id, 'news.updated', 'news', id, {
+        titleAr: saved.title,
+        before,
+        after: {
+          title: saved.title,
+          body: saved.body,
+          source: saved.source,
+          cat: saved.cat ?? null,
+        },
+      });
+    return this.presentNews(saved);
   }
   async deleteNews(id: string, user: AuthedUser) {
     // حذف الخبر بكود المسار categories.manage (كان news.delete
@@ -5219,6 +5338,50 @@ export class OpsService {
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     await this.log(user.id, 'news.deleted', 'news', id, { titleAr: n.title });
     return { deleted: true, id };
+  }
+  // ---------------- GOV DIRECTORY (P1-1) ----------------
+  /** Server-stored directory: defaults only until first owner save;
+   *  a saved empty list stays empty (deletions never resurrect). */
+  async getGovDirectory() {
+    const row = await this.config.findOne({
+      where: { key: 'gov_directory' },
+    });
+    const parsed = parseGovDirectory(row?.value);
+    return { entries: parsed ?? GOV_DIRECTORY_DEFAULTS, saved: !!parsed };
+  }
+  async saveGovDirectory(user: AuthedUser, dto: GovDirectoryDto) {
+    await assertOwnerOrGranted(this.ds, user, ['categories.manage']);
+    const entries = cleanGovDirectory(dto.entries);
+    if (!entries)
+      throw new BadRequestException(
+        'بيانات الدليل الحكومي غير صحيحة — راجع أسماء الجهات ومجموعاتها',
+      );
+    const row = await this.config.findOne({
+      where: { key: 'gov_directory' },
+    });
+    if (row) {
+      row.value = { entries };
+      await this.config.save(row);
+    } else {
+      await this.config.save(
+        this.config.create({
+          key: 'gov_directory',
+          value: { entries },
+          description: 'Government directory (owner-managed)',
+        }),
+      );
+    }
+    await this.log(
+      user.id,
+      'gov_directory.updated',
+      'gov_directory',
+      'gov_directory',
+      {
+        count: entries.length,
+        names: entries.map((e) => e.name),
+      },
+    );
+    return { entries, saved: true };
   }
   /** Public active ads — only approved, PAID campaigns inside
    *  their date window are served. R35 F-Ads (D-05, BINDING): the old
@@ -8569,15 +8732,33 @@ export class NewsController {
   @Patch(':id')
   update(
     @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: UpdateNewsDto,
   ) {
-    return this.svc.updateNews(id, dto);
+    return this.svc.updateNews(id, dto, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('categories.manage')
   @Delete(':id')
   remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteNews(id, u);
+  }
+}
+
+@Controller('gov-directory')
+export class GovDirectoryController {
+  constructor(private svc: OpsService) {}
+  @Get() list() {
+    return this.svc.getGovDirectory();
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Put()
+  save(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: GovDirectoryDto,
+  ) {
+    return this.svc.saveGovDirectory(u, dto);
   }
 }
 
@@ -8790,6 +8971,7 @@ export class OpsAdminController {
     OpsCenterController,
     AdsController,
     NewsController,
+    GovDirectoryController,
     MyOrdersController,
     OpsAdminController,
     PublicSettingsController,

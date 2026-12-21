@@ -69,6 +69,14 @@ import {
 import { Type } from 'class-transformer';
 import { paymentProof } from '../payment-proof';
 import {
+  RESOURCE_TYPES,
+  resourceTypeAllowedInSlug,
+  VIEWING_MAX_PENDING_PER_USER,
+  VIEWING_MAX_PENDING_PER_USER_VENDOR,
+  VIEWING_HORIZON_DAYS,
+  VIEWING_PENDING_TTL_HOURS,
+} from '../news-events-extra';
+import {
   Order,
   OrderItem,
   OrderStatusHistory,
@@ -1492,8 +1500,9 @@ export function hallPriceFor(
     autumn: { day: p.autumnDayPrice, night: p.autumnNightPrice },
   };
   const seasonalPrice = seasonal[season][timeOfDay];
+  // P2-4: خلية موسمية صفر قديمة لا تتغلب على الأساسي.
   const basePrice =
-    seasonalPrice != null
+    seasonalPrice != null && Number(seasonalPrice) > 0
       ? Number(seasonalPrice)
       : Number(timeOfDay === 'day' ? p.dayPrice : p.nightPrice);
   const premium = Number(p.thursdayPremiumPercent ?? 20);
@@ -1785,7 +1794,7 @@ export class RejectReceiptDto {
 }
 export class CreateResourceDto {
   @IsString() @MaxLength(128) categoryId!: string;
-  @IsString() @MaxLength(255) type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
+  @IsIn([...RESOURCE_TYPES]) type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
   /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
    *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
   @IsOptional() @IsString() @MaxLength(255) subtype?: string | null;
@@ -2058,6 +2067,12 @@ export class HallPricingDto {
   @Max(99999999.99)
   autumnNightPrice?: number;
   @IsOptional() @IsNumber() @Max(1000) thursdayPremiumPercent?: number;
+  /** P2-4: عربون/ساعة ليل في نفس الطلب الذري (كانا طلبًا ثانيًا). */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Max(99999999.99)
+  depositAmount?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(23) nightFromHour?: number;
 }
 /** Viewing/inspection hours (note 23) — set by the ACTIVITY OWNER.
  *  days: JS getUTCDay numbers (0 = Sunday … 6 = Saturday). */
@@ -17493,6 +17508,13 @@ export class CommerceService {
         'المورد لازم يكون في قسم نشاطك — التاجر قسم واحد بس',
       );
     }
+    // P2-7: نوع المورد مربوط بقسمه (قاعة للمناسبات، طبيب للعيادات…)
+    // — نشاط مطاعم ما يعملش hall ونشاط مناسبات ما يعملش doctor.
+    if (!resourceTypeAllowedInSlug(vendorSlug, dto.type)) {
+      throw new BadRequestException(
+        'نوع المورد ده مش من أنواع قسم نشاطك — اختر النوع الخاص بقسمك',
+      );
+    }
     const {
       dayPricePerUnit,
       followupCount: _lcCount,
@@ -18275,10 +18297,24 @@ export class CommerceService {
     if (r.type !== 'hall')
       throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || v.ownerId !== user.id) {
-      throw new ForbiddenException('تحديد أسعار القاعة لصاحبها بس');
+    if (!v) throw new ForbiddenException('تحديد أسعار القاعة لصاحبها بس');
+    // P2-4: منح hall-pricing.manage كان ميتًا — صاحب النشاط، أو
+    // موظف فريقه الممنوح (بنطاق المورد)، أو مالك المنصة.
+    if (
+      v.ownerId === user.id ||
+      user.role === 'admin' ||
+      (await this.teamMemberHasPermForResource(
+        user.id,
+        v.id,
+        'hall-pricing.manage',
+        r.id,
+      ))
+    ) {
+      return v;
     }
-    return v;
+    throw new ForbiddenException(
+      'تحديد أسعار القاعة لصاحبها أو موظف مخوّل بضبط أسعار القاعات بس',
+    );
   }
   /** The activity OWNER sets his viewing hours / viewing requests
    *  (notes 23 + 25): the caller must own the vendor, or be admin. */
@@ -18303,12 +18339,48 @@ export class CommerceService {
       dto.autumnNightPrice,
     ];
     for (const n of nums) {
-      if (n != null && (!Number.isFinite(n) || n < 0)) {
+      // P2-4: سعر صفر (أساسي أو خلية موسمية) كان بيحجز القاعة
+      // بإجمالي صفر مؤكد تلقائيًا — كل سعر مكتوب لازم > 0.
+      if (n != null && (!Number.isFinite(n) || n <= 0)) {
         throw new BadRequestException(
-          'أسعار القاعة لازم تكون أرقام صفر أو أكتر',
+          'أسعار القاعة لازم تكون أكبر من صفر — الخلية الفاضية بتاخد السعر الأساسي',
         );
       }
       if (n != null) assertMoneyCap(n, 'سعر القاعة'); // R4-D462
+    }
+    if (
+      dto.depositAmount != null &&
+      (!Number.isFinite(dto.depositAmount) || dto.depositAmount <= 0)
+    ) {
+      throw new BadRequestException('عربون القاعة لازم يكون أكبر من صفر');
+    }
+    if (dto.depositAmount != null)
+      assertMoneyCap(dto.depositAmount, 'عربون القاعة');
+    if (
+      dto.nightFromHour != null &&
+      (!Number.isInteger(dto.nightFromHour) ||
+        dto.nightFromHour < 0 ||
+        dto.nightFromHour > 23)
+    ) {
+      throw new BadRequestException('ساعة بدء الليلي لازم تكون من 0 لـ23');
+    }
+    // العربون مايتجاوزش أرخص سعر فعلي (موسمي أو أساسي) — فحص خادم.
+    if (dto.depositAmount != null && dto.dayPrice && dto.nightPrice) {
+      const cells = [
+        dto.winterDayPrice ?? dto.dayPrice,
+        dto.winterNightPrice ?? dto.nightPrice,
+        dto.springDayPrice ?? dto.dayPrice,
+        dto.springNightPrice ?? dto.nightPrice,
+        dto.summerDayPrice ?? dto.dayPrice,
+        dto.summerNightPrice ?? dto.nightPrice,
+        dto.autumnDayPrice ?? dto.dayPrice,
+        dto.autumnNightPrice ?? dto.nightPrice,
+      ];
+      if (dto.depositAmount > Math.min(...cells)) {
+        throw new BadRequestException(
+          'العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة',
+        );
+      }
     }
     if (dto.dayPrice == null || dto.nightPrice == null) {
       throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
@@ -18343,29 +18415,48 @@ export class CommerceService {
     // تجميد النشاط: أسعار القاعة تغيير سعر — ممنوع وقت التجميد.
     assertActivityNotFrozen(hallVendor);
     this.validateHallPricingDto(dto);
-    const existing = await this.hallPricing.findOne({ where: { resourceId } });
-    const row = existing ?? this.hallPricing.create({ resourceId });
-    row.dayPrice = dto.dayPrice;
-    row.nightPrice = dto.nightPrice;
-    row.winterDayPrice = dto.winterDayPrice ?? null;
-    row.winterNightPrice = dto.winterNightPrice ?? null;
-    row.springDayPrice = dto.springDayPrice ?? null;
-    row.springNightPrice = dto.springNightPrice ?? null;
-    row.summerDayPrice = dto.summerDayPrice ?? null;
-    row.summerNightPrice = dto.summerNightPrice ?? null;
-    row.autumnDayPrice = dto.autumnDayPrice ?? null;
-    row.autumnNightPrice = dto.autumnNightPrice ?? null;
-    row.thursdayPremiumPercent = dto.thursdayPremiumPercent ?? 20;
-    const saved = await this.hallPricing.save(row);
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        action: 'hall-pricing.set',
-        resourceType: 'hall_pricing',
-        resourceId: saved.id,
-        details: { resourceId, vendorId: r.vendorId },
-      }),
-    );
+    // P2-4: المصفوفة + العربون/ساعة الليل في معاملة واحدة — فشل
+    // أي جزء يرجّع الكل (كانا طلبين متتاليين من الواجهة).
+    const saved = await this.ds.transaction(async (tx) => {
+      const existing = await tx.findOne(HallPricing, {
+        where: { resourceId },
+      });
+      const row = existing ?? tx.create(HallPricing, { resourceId });
+      row.dayPrice = dto.dayPrice;
+      row.nightPrice = dto.nightPrice;
+      row.winterDayPrice = dto.winterDayPrice ?? null;
+      row.winterNightPrice = dto.winterNightPrice ?? null;
+      row.springDayPrice = dto.springDayPrice ?? null;
+      row.springNightPrice = dto.springNightPrice ?? null;
+      row.summerDayPrice = dto.summerDayPrice ?? null;
+      row.summerNightPrice = dto.summerNightPrice ?? null;
+      row.autumnDayPrice = dto.autumnDayPrice ?? null;
+      row.autumnNightPrice = dto.autumnNightPrice ?? null;
+      row.thursdayPremiumPercent = dto.thursdayPremiumPercent ?? 20;
+      const savedRow = await tx.save(row);
+      if (dto.depositAmount != null || dto.nightFromHour != null) {
+        const res = await tx.findOne(BookableResource, {
+          where: { id: resourceId },
+        });
+        if (res) {
+          if (dto.depositAmount != null) res.depositAmount = dto.depositAmount;
+          if (dto.nightFromHour != null) res.nightFromHour = dto.nightFromHour;
+          await tx.save(res);
+          r.depositAmount = res.depositAmount;
+          r.nightFromHour = res.nightFromHour;
+        }
+      }
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          action: 'hall-pricing.set',
+          resourceType: 'hall_pricing',
+          resourceId: savedRow.id,
+          details: { resourceId, vendorId: r.vendorId },
+        }),
+      );
+      return savedRow;
+    });
     return presentHallPricing(r, saved);
   }
   /** Price quote: given a hall + date + day/night, the correct price
@@ -18647,6 +18738,13 @@ export class CommerceService {
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (v.status !== 'approved')
       throw new BadRequestException('النشاط لسه مش معتمد');
+    // P1-3: قسم معطّل = لا معاينة/مقابلة، ولا حجز ذات.
+    await assertVendorCategoryActive(v, this.categories);
+    if (user.role !== 'admin' && v.ownerId === user.id) {
+      throw new ForbiddenException(
+        'ده نشاطك — ماينفعش تحجز معاينة/مقابلة عند نفسك',
+      );
+    }
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       // R55: a non-UUID resourceId must 400 like an unknown resource UUID here, never reach Postgres as a uuid cast and 500.
@@ -18675,6 +18773,17 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (vwPastErr) throw new BadRequestException(vwPastErr);
+    // P1-3: أفق حجز أقصى — خانات بعيدة لشهور كانت بتتقفل بلا سقف.
+    {
+      const horizonMs =
+        Date.parse(`${dto.date}T00:00:00Z`) -
+        Date.parse(`${cairoTodayStr()}T00:00:00Z`);
+      if (horizonMs > VIEWING_HORIZON_DAYS * 24 * 3600 * 1000) {
+        throw new BadRequestException(
+          `مواعيد المعاينة/المقابلة بتتحجز لحد ${VIEWING_HORIZON_DAYS} يوم قدام بس`,
+        );
+      }
+    }
     const purpose = dto.purpose ?? 'viewing';
     const hours = await this.viewingHours.findOne({
       where: { vendorId: v.id },
@@ -18725,8 +18834,76 @@ export class CommerceService {
         );
       }
     }
+    if (purpose === 'meeting') {
+      // P1-3: المقابلة مقابلة صاحب قاعة عندك حجز عنده — مش خانة
+      // حرة لأي نشاط في أي وقت (03:00) بلا حجز.
+      if (!resource || resource.type !== 'hall') {
+        throw new BadRequestException(
+          'موعد المقابلة لقاعة محجوزة عند النشاط ده بس',
+        );
+      }
+      if (startMin < 9 * 60 || endMin > 21 * 60) {
+        throw new BadRequestException(
+          'مواعيد مقابلة صاحب القاعة من 09:00 لـ21:00',
+        );
+      }
+      if ((startMin - 9 * 60) % slotMinutes !== 0) {
+        throw new BadRequestException(
+          `مواعيد المقابلة بتبدأ كل ${slotMinutes} دقيقة من 09:00`,
+        );
+      }
+      const hallBooking = await this.bookings.findOne({
+        where: {
+          userId: user.id,
+          vendorId: v.id,
+          resourceId: resource.id,
+          status: In(['confirmed', 'awaiting_payment_confirmation']),
+        },
+        order: { date: 'DESC' },
+      });
+      if (!hallBooking || String(hallBooking.date).slice(0, 10) < dto.date) {
+        throw new BadRequestException(
+          'موعد مقابلة صاحب القاعة بيتحجز بعد حجز القاعة نفسه — احجز القاعة الأول',
+        );
+      }
+    }
     try {
       const created = await this.ds.transaction(async (tx) => {
+        // P1-3: قفل استشاري لنفس النشاط+اليوم (سباق بدايتين
+        // مختلفتين متداخلتين كان بيعدّي)، وانتهاء المعلقة القديمة،
+        // وسقف معلقة للمستخدم — كله جوه المعاملة.
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `viewing:${v.id}:${dto.date}`,
+        ]);
+        const ttlCutoff = new Date(
+          Date.now() - VIEWING_PENDING_TTL_HOURS * 3600 * 1000,
+        );
+        await tx.update(
+          ViewingRequest,
+          { status: 'pending', createdAt: LessThan(ttlCutoff) },
+          { status: 'cancelled' },
+        );
+        await tx.update(
+          ViewingRequest,
+          { status: 'pending', date: LessThan(cairoTodayStr()) },
+          { status: 'cancelled' },
+        );
+        const myPending = await tx.count(ViewingRequest, {
+          where: { userId: user.id, status: 'pending' },
+        });
+        if (myPending >= VIEWING_MAX_PENDING_PER_USER) {
+          throw new BadRequestException(
+            `عندك ${VIEWING_MAX_PENDING_PER_USER} طلبات معاينة/مقابلة معلقة — استنى رد النشاط أو ألغِ واحد الأول`,
+          );
+        }
+        const myPendingHere = await tx.count(ViewingRequest, {
+          where: { userId: user.id, vendorId: v.id, status: 'pending' },
+        });
+        if (myPendingHere >= VIEWING_MAX_PENDING_PER_USER_VENDOR) {
+          throw new BadRequestException(
+            'عندك طلبات معلقة عند النشاط ده بالفعل — استنى رده الأول',
+          );
+        }
         // R35-HALLS (D-06): overlap guard on [start, end) against
         // every pending/confirmed request for this vendor + date
         // (viewings AND meetings share the owner's time). Each stored
@@ -21462,6 +21639,12 @@ export class CommerceService {
         'هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط',
       );
     }
+    // P2-7: مورد قديم نوعه مش من قسم نشاطه ما يتحجزش API.
+    if (!resourceTypeAllowedInSlug(_bkCat.slug, r.type)) {
+      throw new BadRequestException(
+        'المورد ده مش من أنواع قسم النشاط — الحجز غير متاح له',
+      );
+    }
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
     // online payment (online_full / split_*). A vendor whose policy is
@@ -21545,6 +21728,15 @@ export class CommerceService {
     // deposit) even with a product attached.
     let product: Product | null = null;
     if (dto.productId) {
+      // P0-1: productId سعرُه بيحل محل تعريفة المورد — مسموح بس
+      // للملاعب/الخروجات (مطابقة سعر تحت) وخدمات بلا مورد سعرها
+      // المنتج. قاعة/طبيب/تأجير/طاولة/درس: تعريفتهم من المورد/
+      // المصفوفة، وإرفاق منتج رخيص كان بيحجز الفترة بسعره.
+      if (r.type !== 'field' && r.type !== 'outings') {
+        throw new BadRequestException(
+          'حجز المورد ده سعره من تعريفة المورد نفسه — ماينفعش إرفاق منتج بسعر مختلف',
+        );
+      }
       // R55: a non-UUID productId must 400 like an unknown product UUID
       // here, never reach Postgres as a uuid cast and 500.
       if (!UUID_RE.test(dto.productId))
@@ -21552,6 +21744,9 @@ export class CommerceService {
       product = await this.products.findOne({ where: { id: dto.productId } });
       if (!product || product.vendorId !== r.vendorId) {
         throw new BadRequestException('المنتج غير موجود عند النشاط ده');
+      }
+      if (product.isAvailable === false) {
+        throw new BadRequestException('المنتج ده مش متاح دلوقتي');
       }
     }
 
@@ -21790,6 +21985,13 @@ export class CommerceService {
       for (let k = 0; k < hours; k++)
         totalPrice += hourPrice(addMinutes(dto.startTime, k * 60));
       totalPrice = round2(totalPrice);
+    }
+    // P2-4: قاعة/تأجير بإجمالي صفر (تعريفة قديمة صفر) لا تُحجز
+    // مؤكدة مجانًا — صاحبها يضبط سعرًا صحيحًا الأول.
+    if ((r.type === 'hall' || r.type === 'rental') && !(totalPrice > 0)) {
+      throw new BadRequestException(
+        'سعر الحجز ده مش مضبوط من صاحب النشاط — ماينفعش الحجز دلوقتي',
+      );
     }
     // R35 (D-02, staged hall deposit) — the deposit flow belongs to
     // F-Halls: this branch charges the FULL matrix price, exactly as
@@ -22294,6 +22496,20 @@ export class CommerceService {
     });
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('المنتج غير موجود عند النشاط ده');
+    }
+    // P2-7: حجز خدمة لخدمة متاحة بس، ومش لنشاطك بنفسك.
+    if (user.role !== 'admin' && vendor.ownerId === user.id) {
+      throw new ForbiddenException(
+        'ده نشاطك — ماينفعش تحجز خدمة نشاطك بنفس حسابك',
+      );
+    }
+    if (product.kind !== 'service') {
+      throw new BadRequestException(
+        'المنتج ده مش خدمة قابلة للحجز — اختر خدمة من خدمات النشاط',
+      );
+    }
+    if (product.isAvailable === false) {
+      throw new BadRequestException('الخدمة دي مش متاحة دلوقتي');
     }
     // R35 (D-46): choosing a vendor quote — validate the quote and
     // price the booking at the QUOTED price, not the catalog price.

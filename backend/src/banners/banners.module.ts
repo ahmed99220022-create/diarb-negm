@@ -113,7 +113,27 @@ export class BannersService {
       .then((rows) => rows.map(presentBanner));
   }
 
-  async create(dto: CreateBannerDto) {
+  private async auditBanner(
+    user: AuthedUser | undefined,
+    action: string,
+    b: Banner,
+    details: Record<string, unknown> = {},
+  ) {
+    if (!user) return;
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: dbUser?.fullName ?? null,
+        action,
+        resourceType: 'banner',
+        resourceId: b.id,
+        resourceName: b.title,
+        details: { title: b.title, text: b.text, ...details },
+      }),
+    );
+  }
+  async create(dto: CreateBannerDto, user?: AuthedUser) {
     const b = this.banners.create({
       title: dto.title.trim(),
       text: dto.text.trim(),
@@ -121,10 +141,13 @@ export class BannersService {
       sortOrder: dto.sortOrder ?? 0,
       active: true,
     });
-    return presentBanner(await this.banners.save(b));
+    const saved = await this.banners.save(b);
+    // P2-1: إنشاء البانر صف تدقيق (كان الحذف بس).
+    await this.auditBanner(user, 'banner.created', saved);
+    return presentBanner(saved);
   }
 
-  async update(id: string, rawDto: UpdateBannerDto) {
+  async update(id: string, rawDto: UpdateBannerDto, user?: AuthedUser) {
     const dto = pickAllowed(rawDto, [
       'title',
       'text',
@@ -136,6 +159,7 @@ export class BannersService {
     if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('البانر غير موجود');
+    const before = { title: b.title, text: b.text, active: b.active };
     if (dto.title !== undefined) b.title = dto.title.trim();
     if (dto.text !== undefined) b.text = dto.text.trim();
     if (dto.color !== undefined)
@@ -144,7 +168,10 @@ export class BannersService {
         : '#11603f';
     if (dto.sortOrder !== undefined) b.sortOrder = dto.sortOrder;
     if (dto.active !== undefined) b.active = dto.active;
-    return presentBanner(await this.banners.save(b));
+    const saved = await this.banners.save(b);
+    // P2-1: تعديل البانر صف تدقيق بالنص قبل/بعد.
+    await this.auditBanner(user, 'banner.updated', saved, { before });
+    return presentBanner(saved);
   }
 
   /** حذف البانر: المالك أو ممنوح كود المسار ads.manage (تفويض
@@ -199,10 +226,10 @@ export class BannersController {
   @RequirePermissions('ads.manage')
   @Post()
   create(
-    @CurrentUser() _u: AuthedUser,
+    @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: CreateBannerDto,
   ) {
-    return this.svc.create(dto);
+    return this.svc.create(dto, u);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -210,10 +237,10 @@ export class BannersController {
   @Patch(':id')
   update(
     @Param('id') id: string,
-    @CurrentUser() _u: AuthedUser,
+    @CurrentUser() u: AuthedUser,
     @Body() dto: UpdateBannerDto,
   ) {
-    return this.svc.update(id, dto);
+    return this.svc.update(id, dto, u);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)

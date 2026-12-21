@@ -133,6 +133,9 @@ FILES=(
   # Money-adv3 P2-6: orders.courierCashSettledAt column (no new
   # table; orders RLS already enabled, deny-all sweep below).
   money-adv3-courier-cash-settled.sql
+  # News/events-extra: news_items event/expiry + i18n columns.
+  news-events-extra.sql
+  money-medium-receipt-photo-unfetchable.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
