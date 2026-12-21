@@ -24,7 +24,8 @@ if ! command -v psql >/dev/null 2>&1; then
   # not fall back to http.
   sudo -n sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://ubuntu.mirror.constant.com|' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
   sudo -n apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive sudo -n apt-get install -y -qq postgresql postgresql-contrib
+  # Adv8 P2-1: pin the PG major (script already assumes cluster 16).
+  DEBIAN_FRONTEND=noninteractive sudo -n apt-get install -y -qq postgresql-16 postgresql-contrib-16
 fi
 sudo -n pg_ctlcluster 16 main start || true
 sleep 1

@@ -25,3 +25,8 @@ id_ed25519*
 *.enc
 __pycache__
 *.pyc
+
+# Adv8 P2-7: archives never enter the build context. (.npmrc is
+# deliberately NOT excluded: the build needs engine-strict.)
+*.tar.gz
+*.tgz

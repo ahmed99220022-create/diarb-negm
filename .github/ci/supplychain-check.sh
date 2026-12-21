@@ -15,7 +15,14 @@
 #      GitHub/Slack/Stripe/npm tokens, JWTs). Tripwire only, not a
 #      replacement for GitHub secret scanning + push protection
 #      (repo settings — see SECURITY.md);
-#   4. the vendored OCR assets (frontend/vendor/tesseract-*/) do
+#   4. every Trivy step pins the same Trivy binary version
+#      (adv8 P1-1), every `docker build` context/-f path in CI
+#      exists (adv8 P0/P1-5: a deleted hf-space context passed
+#      this script), no curl/wget pipe-to-shell in CI, apt
+#      installs in workflows carry a version pin, cimg/node tags
+#      match .nvmrc, and every continue-on-error step in ci.yml
+#      has a REVIEW-BY ledger entry (adv8 P1-4);
+#   5. the vendored OCR assets (frontend/vendor/tesseract-*/) do
 #      not match their SHA256SUMS, a Dockerfile node tag drifts
 #      from .nvmrc, or frontend/index.html/_headers reference a CDN
 #      package@version missing from .github/ci/frontend-cdn-deps.txt
@@ -80,28 +87,6 @@ for f in $wf_files; do
   ' "$f" || fail=1
 done
 
-# 2. Docker images digest-pinned, files discovered from git:
-# every tracked Dockerfile*/compose file + workflows + CircleCI.
-img_files=$(git ls-files | grep -E '(^|/)(Dockerfile[^/]*|[^/]*compose[^/]*\.ya?ml)$' || true)
-img_files="$img_files
-$wf_files
-.circleci/config.yml"
-# Per-checkout persist-credentials (coverage-infra P1-5): each
-# checkout step's own block (until the next step) must carry
-# persist-credentials: false — a comment or another step's line
-# must not compensate for a missing one.
-for wf in .github/workflows/*.yml; do
-  awk '
-    /^[[:space:]]*-[[:space:]]+(name:|uses:)/ {
-      if (incheckout && !persist) { print FILENAME": checkout step without persist-credentials: false"; bad=1 }
-      incheckout=0; persist=0
-    }
-    /uses:[[:space:]]*actions\/checkout@/ { incheckout=1 }
-    incheckout && /persist-credentials:[[:space:]]*false/ { persist=1 }
-    END { if (incheckout && !persist) { print FILENAME": checkout step without persist-credentials: false"; bad=1 } exit bad }
-  ' "$wf" || err "persist-credentials missing on a checkout in $wf"
-done
-
 # 2. Docker images digest-pinned.
 # Discover image-bearing files instead of a fixed list
 # (coverage-infra P1-5): any tracked Dockerfile*/compose/workflow/
@@ -112,7 +97,7 @@ img_files=$(git ls-files | grep -E '(^|/)(Dockerfile[^/]*|docker-compose[^/]*\.y
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   case "$line" in
-    *'${{'*|*'<<'*) continue ;; # templated, cannot pin statically
+    *'${{'*|*'<<'*) err "templated image reference cannot be digest-verified statically: $line"; continue ;;
   esac
   if ! printf '%s' "$line" | grep -qE '@sha256:[0-9a-f]{64}([[:space:]]|$)'; then
     err "image not digest-pinned (@sha256:<64hex>): $line"
@@ -138,7 +123,7 @@ patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30
 generic_patterns='Bearer[[:space:]]+[A-Za-z0-9._-]{30,}|(password|passwd|secret|api[_-]?key|access[_-]?token)[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9+/=_-]{16,}["'"'"']'
 # Fake/placeholder values documented in-repo must not trip the
 # generic password= pattern; filter hit LINES, not whole files.
-allow_re='ci-fake|CHANGE_ME|example|invalid|placeholder|process\.env|\$\{|\$[A-Z_]|getenv|environ|sync: false|aaa\.bbb\.ccc|x-perf|dummy|fake|127\.0\.0\.1|localhost|@host[:/]|@h/|@postgres:|signature|redact|://user:(pass|s3)'
+allow_re='ci-fake|CHANGE_ME|example\.(com|org|net)|@example|invalid-token|placeholder|process\.env|\$\{|\$[A-Z_]|getenv|environ|sync: false|aaa\.bbb\.ccc|x-perf|dummy|fake|127\.0\.0\.1|localhost|@host[:/]|@h/|@postgres:|signature|redact|://user:(pass|s3)'
 hits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|zip|pdf|woff2?)$' \
   | grep -zvE '^frontend/vendor/' \
   | grep -zvE '^(backend/package-lock\.json|\.github/ci/supplychain-check\.sh)$' \
@@ -152,6 +137,13 @@ done
 if [ -n "$real_hits" ]; then
   err "possible leaked secret in tracked file(s):$real_hits"
 fi
+# Vendored assets (adv8 P1-5): excluded above only because wasm
+# blobs false-positive the AKIA/JWT arms; scan them with the
+# remaining high-confidence patterns so a real key/token planted
+# in vendor/ still fails. Their bytes are also SHA256SUMS-pinned.
+vendor_patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|sbp_[A-Za-z0-9]{20,}|postgres(ql)?://[^:/@[:space:]]+:[^@[:space:]]{8,}@|redis://[^:/@[:space:]]+:[^@[:space:]]{8,}@'
+vhits=$(git ls-files -z -- frontend/vendor | xargs -0 grep -lE -e "$vendor_patterns" 2>/dev/null || true)
+[ -z "$vhits" ] || err "possible leaked secret in vendored file(s): $vhits"
 ghits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|zip|pdf|woff2?|gz)$' \
   | grep -zvE '^(backend/package-lock\.json|\.github/ci/supplychain-check\.sh)$' \
   | grep -zvE '\.spec\.ts$|^backend/test/' \
@@ -180,11 +172,15 @@ cdn_inventory=".github/ci/frontend-cdn-deps.txt"
 if [ ! -f "$cdn_inventory" ]; then
   err "missing $cdn_inventory"
 else
+  # Adv8 P1-5: scan every non-vendor frontend html/js/_headers
+  # (sw.js, offline/privacy, tests harnesses included), not just
+  # index.html + _headers.
+  fe_files=$(git ls-files frontend | grep -v '^frontend/vendor/' | grep -E '\.(html|js)$|_headers$')
   found=$(grep -rhoE "https://(cdn\.jsdelivr\.net/npm|unpkg\.com|cdnjs\.cloudflare\.com/ajax/libs)/(@[^/\"]+/)?[^/@\"]+@[^/\"' ;)]+" \
-      frontend/index.html frontend/_headers 2>/dev/null \
+      $fe_files 2>/dev/null \
     | sed -E 's#^https://[^/]+/(npm/|ajax/libs/)?##' | sort -u)
   for host in fonts.googleapis.com fonts.gstatic.com; do
-    if grep -q "$host" frontend/index.html frontend/_headers 2>/dev/null; then
+    if grep -q "$host" $fe_files 2>/dev/null; then
       found="$found
 $host"
     fi
@@ -217,18 +213,55 @@ ls frontend/vendor/tesseract-*/SHA256SUMS >/dev/null 2>&1 \
 # together; .nvmrc moves in the same reviewed change.
 nvmrc=$(tr -d ' \t\r\n' < .nvmrc)
 for df in $(git ls-files | grep -E '(^|/)Dockerfile[^/]*$'); do
-  grep -hE '^FROM node:' "$df" | while IFS= read -r line; do
-    case "$line" in
-      "FROM node:${nvmrc}-"*|"FROM node:${nvmrc}@"*|"FROM node:${nvmrc} "*) ;;
+  grep -hE '^FROM (--platform=[^[:space:]]+[[:space:]]+)?node:' "$df" | while IFS= read -r line; do
+    tag=$(printf '%s' "$line" | sed -E 's/^FROM (--platform=[^[:space:]]+[[:space:]]+)?node:([^@[:space:]]+).*/\2/')
+    case "$tag" in
+      "${nvmrc}"|"${nvmrc}-"*) ;;
       *) echo "SUPPLYCHAIN FAIL: $df node tag drifts from .nvmrc ($nvmrc): $line"; exit 1 ;;
     esac
   done || fail=1
+done
+# CircleCI executor node tag must match .nvmrc too (adv8 P2-4:
+# Dependabot has no CircleCI ecosystem, drift was invisible).
+for tag in $(grep -hoE 'cimg/node:[^@[:space:]]+' .circleci/config.yml | sort -u); do
+  [ "$tag" = "cimg/node:${nvmrc}" ] || err "CircleCI $tag drifts from .nvmrc ($nvmrc)"
 done
 
 # 7. Render must not auto-deploy ahead of CI (P1-7).
 grep -q 'autoDeploy: false' render.yaml || err "render.yaml autoDeploy is not false"
 
+# 8. Adv8 P1-1/P1-5: Trivy binary pinned identically on every
+# Trivy step; docker build contexts exist; no pipe-to-shell
+# downloads; workflow apt installs version-pinned; report-only
+# steps carry REVIEW-BY (P1-4).
+trivy_versions=$(grep -hA8 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml \
+  | grep -E '^[[:space:]]*version:' | sed -E 's/.*version:[[:space:]]*//; s/[[:space:]]*#.*//; s/[[:space:]]+$//' | sort -u)
+trivy_steps=$(grep -hc 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml | awk '{n+=$1} END {print n}')
+trivy_pinned=$(grep -hA8 'uses: aquasecurity/trivy-action@' .github/workflows/*.yml | grep -cE '^[[:space:]]*version:[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+' || true)
+[ "$trivy_steps" = "$trivy_pinned" ] || err "Trivy steps $trivy_steps but only $trivy_pinned pin a version (adv8 P1-1)"
+[ "$(printf '%s\n' "$trivy_versions" | grep -c .)" -le 1 ] || err "Trivy versions diverge across steps: $trivy_versions"
+for ctx in $(grep -rhoE 'docker build [^|&;]*' .github/workflows/*.yml .circleci/config.yml 2>/dev/null \
+    | sed -E 's/docker build//; s/-t [^[:space:]]+//g; s/--tag[= ][^[:space:]]+//g' \
+    | tr ' ' '\n' | grep -vE '^(-|$)' | sort -u); do
+  [ -e "$ctx" ] || err "docker build context does not exist: $ctx (adv8 P0 class)"
+done
+pipe_hits=$(grep -hnE '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash)\b' \
+  .github/workflows/*.yml .circleci/config.yml 2>/dev/null || true)
+[ -z "$pipe_hits" ] || err "curl/wget pipe-to-shell in CI: $pipe_hits"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  pkgs=$(printf '%s' "$line" | sed -E 's/.*apt-get install//; s/--no-install-recommends//g; s/-[a-z]+//g; s/[)"'"'"']//g')
+  for pkg in $pkgs; do
+    case "$pkg" in *=*) ;; *) err "workflow apt install without version pin: $pkg ($line)" ;; esac
+  done
+done <<EOF
+$(grep -hE 'apt-get install' .github/workflows/*.yml 2>/dev/null)
+EOF
+coe=$(grep -c 'continue-on-error: true' .github/workflows/ci.yml || true)
+rev=$(grep -c 'REVIEW-BY' .github/workflows/ci.yml || true)
+[ "$rev" -ge "$coe" ] || err "ci.yml continue-on-error steps ($coe) exceed REVIEW-BY ledger entries ($rev) (adv8 P1-4)"
+
 if [ "$fail" = 0 ]; then
-  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, no leaked-secret patterns, CDN inventory matches, vendored OCR hashes match, node tag = .nvmrc, render autoDeploy off)"
+  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, Trivy version pinned, docker build contexts exist, no pipe-to-shell, apt pinned, no leaked-secret patterns, CDN inventory matches, vendored OCR hashes match, node/cimg tags = .nvmrc, report-only REVIEW-BY ledger, render autoDeploy off)"
 fi
 exit "$fail"
