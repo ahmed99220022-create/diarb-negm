@@ -20,6 +20,7 @@ import { sessionPolicyExpired } from './auth/session-policy';
 import { hashLogoutNonce } from './auth/logout-nonce';
 import { effectiveAccountStatus } from './grant-duration';
 import { accountStatusLoginMessageAr } from './account-suspension';
+import { isPlatformOwnerIdentity } from './platform-owner';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -187,6 +188,7 @@ export interface GuardAuthRows {
     id: string;
     status: string;
     role: Role;
+    email?: string | null;
     tokenVersion: number;
   } | null;
   impSession?: GuardAuthRows['session'];
@@ -210,7 +212,10 @@ export function impersonationLive(
     !!owner &&
     owner.id === payload.impBy &&
     owner.status === 'active' &&
-    owner.role === 'admin' &&
+    // Adversarial audit2 (2026-12-21): act-as is the Platform
+    // Owner identity alone — an imp token minted by (or for) a
+    // second admin dies here even if it predates the mint fix.
+    isPlatformOwnerIdentity(owner) &&
     (owner.tokenVersion ?? 0) === payload.impTv &&
     !!sess &&
     sess.id === payload.impSid &&
@@ -244,6 +249,7 @@ interface GuardAuthQueryRow {
   iu_id: string | null;
   iu_status: string;
   iu_role: Role;
+  iu_email: string | null;
   iu_tokenVersion: number;
   imps_id: string | null;
   imps_userId: string;
@@ -304,6 +310,7 @@ export async function loadGuardAuthRows(
               s."authTimeAt" AS "s_authTimeAt", s."createdAt" AS "s_createdAt",
               s."lastUsedAt" AS "s_lastUsedAt", s."tokenVersion" AS "s_tokenVersion",
               iu.id AS "iu_id", iu.status AS "iu_status", iu.role AS "iu_role",
+              iu.email AS "iu_email",
               iu."tokenVersion" AS "iu_tokenVersion",
               imps.id AS "imps_id", imps."userId" AS "imps_userId",
               imps."revokedAt" AS "imps_revokedAt", imps."expiresAt" AS "imps_expiresAt",
@@ -357,6 +364,7 @@ export async function loadGuardAuthRows(
             id: r.iu_id,
             status: r.iu_status,
             role: r.iu_role,
+            email: r.iu_email ?? null,
             tokenVersion: r.iu_tokenVersion,
           }
         : null,
@@ -420,7 +428,13 @@ export async function loadGuardAuthRows(
   if (payload.imp && payload.impBy) {
     impersonator = await ds.getRepository(User).findOne({
       where: { id: payload.impBy },
-      select: { id: true, status: true, role: true, tokenVersion: true },
+      select: {
+        id: true,
+        status: true,
+        role: true,
+        email: true,
+        tokenVersion: true,
+      },
     });
     if (payload.impSid) {
       impSession = (await ds.getRepository(AuthSession).findOne({
@@ -473,7 +487,14 @@ export class JwtAuthGuard implements CanActivate {
       // or revoked, never expired.
       throw new UnauthorizedException('جلستك انتهت — سجّل دخولك مرة أخرى');
     }
-    const path = String(req.path ?? req.url ?? '').split('?')[0];
+    // Adversarial audit2 (2026-12-21): Express routing is
+    // case-insensitive, so /AUTH/CHANGE-PASSWORD reached the
+    // handler while the impersonation deny-list (and the
+    // allowlist) compared case-sensitively and missed it.
+    // Normalise once; every comparison below is on this path.
+    const path = String(req.path ?? req.url ?? '')
+      .split('?')[0]
+      .toLowerCase();
     const method = String(req.method ?? '').toUpperCase();
     const allowlisted = AUTH_ALLOWLIST.some(
       (a) => a.method === method && path.endsWith(a.path),

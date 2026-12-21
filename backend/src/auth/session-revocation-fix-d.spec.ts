@@ -241,6 +241,8 @@ describe('Fix D §8: impersonation bound to owner session + tv', () => {
       id: OWNER,
       status: 'active',
       role: 'admin',
+      // Platform Owner identity (audit2: act-as is owner-only).
+      email: 'ahmed99220022@gmail.com',
       tokenVersion: 3,
       mustChangePassword: false,
       emailVerified: true,

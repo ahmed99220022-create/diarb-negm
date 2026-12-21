@@ -1718,6 +1718,26 @@ export class CardGatewayService {
         ? data.signatureKeys.map((k: unknown) => textValue(k)).sort()
         : [];
       if (!keys.length || !creds.apiKey) return false;
+      // Adversarial audit2 (2026-12-21): signatureKeys is
+      // sender-chosen — a replayed genuine webhook whose signed
+      // set omitted amount/status could be re-aimed by editing
+      // the unsigned fields the handler consumes. Every field
+      // receiveWebhook acts on must be inside the signed set,
+      // present in the payload, and listed once; anything else
+      // fails closed (card gateway is OFF until activation
+      // verifies the real Kashier payload against this list).
+      const required = [
+        'merchantOrderId',
+        'amount',
+        'status',
+        'transactionId',
+        'currency',
+      ];
+      if (
+        new Set(keys).size !== keys.length ||
+        required.some((k) => !keys.includes(k) || data[k] == null)
+      )
+        return false;
       const payload = keys
         .map((k) => k + '=' + encodeURIComponent(textValue(data[k])))
         .join('&');
