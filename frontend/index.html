@@ -1593,7 +1593,34 @@ var S = null;
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
 /* خانة الخادم في لوحة المالك: الرابط المفعّل بعد فحص صحة ناجح يتحفظ
    هنا ويتطبق من أول فتح جاي — لا تبديل مفاجئ وسط جلسة شغالة. */
-try{ var __dnApiOverride = localStorage.getItem('dn_api_base_override'); if(__dnApiOverride && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(:[0-9]+)?$/i.test(__dnApiOverride)) API_BASE = __dnApiOverride; }catch(e){}
+/* Fail-closed allowlist for dn_api_base_override (adversarial audit
+   2026-12-21): the override redirects EVERY request incl. passwords, so
+   only exact origins listed here are ever accepted — a value planted in
+   localStorage or served in public settings cannot point the app at an
+   arbitrary host, and an invalid stored value is purged on boot (no
+   manual clearing per user). Migrating the backend to a new origin
+   requires adding that exact origin here in a reviewed deploy BEFORE
+   activating it in the expansion centre; until then clients keep the
+   default. Local dev only: a page served from localhost/127.0.0.1 may
+   override to a loopback backend. */
+var DN_API_BASE_ALLOWLIST = ['https://diarb-negm-production.up.railway.app'];
+function dnApiBaseAllowed(v){
+  if(typeof v !== 'string') return false;
+  var s = v.replace(/\/+$/, '');
+  if(DN_API_BASE_ALLOWLIST.indexOf(s) > -1) return true;
+  try{
+    var h = String(location.hostname || '');
+    if((h === 'localhost' || h === '127.0.0.1') && /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?$/.test(s)) return true;
+  }catch(e){}
+  return false;
+}
+try{
+  var __dnApiOverride = localStorage.getItem('dn_api_base_override');
+  if(__dnApiOverride){
+    if(dnApiBaseAllowed(__dnApiOverride)) API_BASE = __dnApiOverride.replace(/\/+$/, '');
+    else localStorage.removeItem('dn_api_base_override');
+  }
+}catch(e){}
 /* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
@@ -3388,7 +3415,10 @@ function applyPublicSettings(ps){
       window.__expansionLinks = ps.expansionLinks;
       try{
         var __be = ps.expansionLinks.backend;
-        if(__be && __be.link && !__be.frozen) localStorage.setItem('dn_api_base_override', String(__be.link).replace(/\/$/,''));
+        var __beLink = (__be && __be.link) ? String(__be.link).replace(/\/+$/, '') : '';
+        /* Same fail-closed allowlist as boot: public settings can never
+           persist an arbitrary API host into clients. */
+        if(__beLink && !__be.frozen && dnApiBaseAllowed(__beLink)) localStorage.setItem('dn_api_base_override', __beLink);
         else localStorage.removeItem('dn_api_base_override');
       }catch(e){}
     }
@@ -11071,8 +11101,8 @@ function vendorAdsTab(b){
     + '</select></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…"></textarea></div>'
     + '<div class="field" style="grid-column:1/-1"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ar-ad', '') : '')+'</div>'
-    + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method" required aria-describedby="ar-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="ar-method-err"></div></div>'
     + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" required aria-describedby="ar-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="ar-receipt-err"></div></div>'
     + ownerPayDetailsBoxHTML('ar')
@@ -18168,7 +18198,7 @@ function listingsExtraHTML(kind){
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر هنا لأصحاب الأنشطة المسجلة والمعتمدة بس</b> — الإعلان يُنشر باسم نشاط معتمَد على المنصة باسم حسابك. إن ماعندكش نشاط معتمَد، سجّل نشاطك الأول من «أنا صاحب نشاط» في حسابك، وسيُرفض النشر هنا حتى اعتماده.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" aria-required="true" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
-    + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" aria-required="true" type="number" min="1" placeholder="1000" /></div>'
     + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')
     + '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>'
@@ -18319,7 +18349,7 @@ function homesvcExtraHTML(){
   var h = '<div class="sec-head"><h2>اطلب خدمة منزلية واستقبل عروض الأسعار</h2><span class="line"></span></div>'
     + ((typeof W8_HS_VENDOR!=='undefined' && W8_HS_VENDOR && bizOf(W8_HS_VENDOR)) ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>طلبك موجّه إلى «<b>'+esc(bizOf(W8_HS_VENDOR).name)+'</b>» — هتظهر عروضه بس عند الإرسال.</span></div>' : '')
     + '<section class="card form-card"><div class="form-grid">'
-    + '<div class="field"><label for="hs-type">نوع الخدمة</label><select id="hs-type">'+SVC_TYPES.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="hs-type">نوع الخدمة</label><select id="hs-type">'+SVC_TYPES.map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="hs-area">الموقع</label><input id="hs-area" placeholder="مثال: شارع النصر، ديرب نجم" /></div>'
     + '<div class="field"><label for="hs-date">التاريخ</label><input id="hs-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="hs-time">الوقت المناسب</label><select id="hs-time">'+times+'</select></div>'
@@ -18386,7 +18416,7 @@ function transportExtraHTML(){
   var h = '<div class="sec-head"><h2>اطلب توصيلًا أو احجز مندوب نقل</h2><span class="line"></span></div>'
     + ((typeof W8_TRN_VENDOR!=='undefined' && W8_TRN_VENDOR && bizOf(W8_TRN_VENDOR)) ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>طلبك موجّه إلى «<b>'+esc(bizOf(W8_TRN_VENDOR).name)+'</b>» — هتظهر عروضه بس عند الإرسال.</span></div>' : '')
     + '<section class="card form-card"><div class="form-grid">'
-    + '<div class="field"><label for="trn-type">نوع النقل</label><select id="trn-type">'+TRN_TYPES.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="trn-type">نوع النقل</label><select id="trn-type">'+TRN_TYPES.map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="trn-pickup">مكان الاستلام (من)</label><input id="trn-pickup" placeholder="مثال: شارع النصر، ديرب نجم" /></div>'
     + '<div class="field"><label for="trn-dest">مكان التوصيل (إلى)</label><input id="trn-dest" placeholder="مثال: قرية صفط زريق" /></div>'
     + '<div class="field"><label for="trn-date">التاريخ</label><input id="trn-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
@@ -19168,7 +19198,7 @@ function dnTicketsTabHTML(){
   }
   var form = '<div class="sec-head"><h2>فتح تذكرة دعم — شكوى أو اقتراح</h2><span class="line"></span></div>'
     + '<section class="card form-card dn-support-ticket-form"><div class="form-grid">'
-    + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option>شكوى</option><option>اقتراح</option><option>استفسار</option></select></div>'
+    + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option value="شكوى">شكوى</option><option value="اقتراح">اقتراح</option><option value="استفسار">استفسار</option></select></div>'
     + '<div class="field"><label for="cmp-subject">الموضوع *</label><input id="cmp-subject" aria-required="true" placeholder="عنوان مختصر" /></div></div>'
     + '<div class="form-grid" style="margin-top:10px">'
     + '<div class="field"><label for="cmp-kind">نوع المشكلة</label><select id="cmp-kind"><option value="order">طلب</option><option value="booking">حجز</option><option value="payment">دفع</option><option value="technical">فني</option><option value="other" selected>أخرى</option></select></div>'
@@ -19192,7 +19222,7 @@ function renderHelpTab(){
   } else {
   h += '<div class="sec-head"><h2>فتح تذكرة دعم — شكوى أو اقتراح</h2><span class="demo-badge">يصل للإدارة فعلًا</span><span class="line"></span></div>'
     + '<section class="card form-card dn-support-ticket-form"><div class="form-grid">'
-    + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option>شكوى</option><option>اقتراح</option><option>استفسار</option></select></div>'
+    + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option value="شكوى">شكوى</option><option value="اقتراح">اقتراح</option><option value="استفسار">استفسار</option></select></div>'
     + '<div class="field"><label for="cmp-subject">الموضوع *</label><input id="cmp-subject" aria-required="true" placeholder="عنوان مختصر" /></div></div>'
     + '<div class="form-grid" style="margin-top:10px">'
     + '<div class="field"><label for="cmp-kind">نوع المشكلة</label><select id="cmp-kind"><option value="order">طلب</option><option value="booking">حجز</option><option value="payment">دفع</option><option value="technical">فني</option><option value="other" selected>أخرى</option></select></div>'
@@ -20847,7 +20877,7 @@ function adminNews(){
   var h = '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>النشر من الإدارة بس</b> — مابننشرش أخبار رسمية من غير مصدر موثوق أو اعتماد من الإدارة. كل خبر لازم يكون معاه مصدره، ويظهر للمستخدمين مع مصدره.</span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">'+(en?'تعديل خبر':'إضافة خبر / فعالية')+'</h3><div class="form-grid">'
     + '<div class="field"><label for="nw-title">العنوان *</label><input id="nw-title" aria-required="true" value="'+esc(en?en.title:'')+'" placeholder="عنوان الخبر" /></div>'
-    + '<div class="field"><label for="nw-cat">التصنيف</label><select id="nw-cat">'+['أخبار المدينة','أخبار القرى','فعاليات','أنشطة رياضية','مناسبات عامة','مبادرات خيرية'].map(function(c){ return '<option'+(en&&en.cat===c?' selected':'')+'>'+c+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="nw-cat">التصنيف</label><select id="nw-cat">'+['أخبار المدينة','أخبار القرى','فعاليات','أنشطة رياضية','مناسبات عامة','مبادرات خيرية'].map(function(c){ return '<option value="'+esc(c)+'"'+(en&&en.cat===c?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="nw-source">مصدر الخبر * (إلزامي)</label><input id="nw-source" aria-required="true" value="'+esc(en?en.source:'')+'" placeholder="مثال: إدارة الوحدة الصحية بصفط زريق" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="nw-body">نص الخبر *</label><textarea id="nw-body" aria-required="true" rows="3" placeholder="تفاصيل الخبر…">'+esc(en?en.body:'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveNews()">'+(en?'حفظ التعديل':'نشر الخبر')+'</button>'
@@ -30064,7 +30094,7 @@ function openCustomerAd(){
     + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" required aria-describedby="ca-title-err" placeholder="مثال: افتتاح محل جديد في وسط البلد" /><div class="field-err" id="ca-title-err"></div></div>'
     + adPkgStaticHTML('ca')
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method" required aria-describedby="ca-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="ca-method-err"></div></div>'
     + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" required aria-describedby="ca-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="ca-receipt-err"></div></div>'
     + ownerPayDetailsBoxHTML('ca')    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
@@ -30175,7 +30205,7 @@ function renderCourierSetup(){
     + '<section class="card form-card"><div class="form-grid">'
     + '<div class="field"><label for="cs-name">الاسم بالكامل *</label><input id="cs-name" aria-required="true" value="'+esc(cu.name||'')+'" /></div>'
     + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="cs-vehicle">وسيلة التوصيل *</label><select id="cs-vehicle" aria-required="true"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>توكتوك</option><option>سيرًا على الأقدام</option></select></div>'
+    + '<div class="field"><label for="cs-vehicle">وسيلة التوصيل *</label><select id="cs-vehicle" aria-required="true"><option value="موتوسيكل">موتوسيكل</option><option value="دراجة">دراجة</option><option value="سيارة">سيارة</option><option value="توكتوك">توكتوك</option><option value="سيرًا على الأقدام">سيرًا على الأقدام</option></select></div>'
     + '<div class="field"><label for="cs-idno">رقم البطاقة (عند الحاجة)</label><input id="cs-idno" dir="ltr" placeholder="اختياري في النموذج" /></div>'
     + '<div class="field"><label for="cs-company">تبع شركة ولا حر؟ *</label><select id="cs-company" aria-required="true">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها، أو «حر» إن كنت تعمل لحسابك.</span></div>'
     + '<div class="field"><label for="cs-from">متاح من</label><input id="cs-from" type="time" value="09:00" /></div>'
@@ -30511,7 +30541,7 @@ function bookEvent(bizId){
         + (q.isThursday ? '<div class="kv"><span>منها زيادة الخميس</span><b class="price">+ '+egp(q.thursdayExtra != null ? q.thursdayExtra : Math.round(q.price - q.basePrice))+'</b></div>' : '')
         + (depShown != null ? '<div class="kv"><span>'+depLabel+'</span><b class="price" style="font-size:1.12rem">'+egp(depShown)+'</b></div>' : '')
         + '<div class="form-grid" style="margin-top:10px">'
-        + '<div class="field"><label for="evm-occ">نوع المناسبة *</label><select id="evm-occ" aria-required="true"><option>فرح</option><option>خطوبة</option><option>عيد ميلاد</option><option>مناسبة أخرى</option></select></div>'
+        + '<div class="field"><label for="evm-occ">نوع المناسبة *</label><select id="evm-occ" aria-required="true"><option value="فرح">فرح</option><option value="خطوبة">خطوبة</option><option value="عيد ميلاد">عيد ميلاد</option><option value="مناسبة أخرى">مناسبة أخرى</option></select></div>'
         + '<div class="field"><label for="evm-mdate">موعد مقابلة صاحب القاعة *</label><input id="evm-mdate" aria-required="true" type="date" min="'+dateISO(0)+'" max="'+date+'" value="'+dateISO(1)+'" /></div>'
         + '<div class="field"><label for="evm-mtime">وقت المقابلة</label><select id="evm-mtime">'+times+'</select></div>'
         + '</div>'
@@ -30773,8 +30803,8 @@ function listingsExtraHTML(kind){
   var types = (S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES); /* R35 F-Ads (D5/N36): estate uses the same full 26-type list — one merged section, not 5 types */
   var h = '<div class="sec-head"><h2>'+(isEst?'إعلانات العقارات المنشورة':'الإعلانات المبوبة المنشورة')+'</h2><span class="demo-badge">إعلانات معتمدة من الإدارة</span><span class="line"></span><p>'+pub.length+' إعلان</p></div>'
     + '<div class="card form-card" style="margin-bottom:12px"><div class="form-grid">'
-    + '<div class="field"><label for="lst-filter-type-'+kind+'">فلترة حسب النوع</label><select id="lst-filter-type-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'type\',this.value)"><option value="">كل الأنواع</option>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(__lstFilter.type===t?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="lst-filter-area-'+kind+'">فلترة حسب المنطقة</label><select id="lst-filter-area-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'area\',this.value)"><option value="">كل المناطق</option>'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(__lstFilter.area===a?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="lst-filter-type-'+kind+'">فلترة حسب النوع</label><select id="lst-filter-type-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'type\',this.value)"><option value="">كل الأنواع</option>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'"'+(__lstFilter.type===t?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="lst-filter-area-'+kind+'">فلترة حسب المنطقة</label><select id="lst-filter-area-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'area\',this.value)"><option value="">كل المناطق</option>'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(__lstFilter.area===a?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '</div></div>';
   if(!pub.length) h += '<div class="empty">لا توجد إعلانات منشورة بعد في هذا القسم.</div>';
   else { h += '<div class="grid biz-grid">'; pub.forEach(function(l){ h += listingCard(l, true); }); h += '</div>'; }
@@ -30782,9 +30812,9 @@ function listingsExtraHTML(kind){
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">إعلانك الجديد <b>لا يظهر للعموم على طول</b> — يدخل «قيد المراجعة» الأول ولا يُنشر إلا بعد اعتماد الإدارة. '+(isEst?'القسم ده مفيهوش حجز: حط السعر والوصف والمميزات ورقم التواصل، والاتفاق والدفع بيتم على طول بينك وبين المهتم.':'')+'</p>'
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر ولا يظهر للعموم إلا بعد اعتمادها. لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+(isEst ? 'العميل يقدر ينشر إعلان شقة/أرض/عقار أو سيارة مستعملة مرتين من غير تفعيل صلاحيات التاجر، وبعدها لازم يبعت طلب إنه يكون تاجر عشان يكمل نشر. ' : AD_PAY_NOTE)+'</span></div>'    + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" aria-required="true" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
-    + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" aria-required="true" type="number" min="1" placeholder="1000" /></div>'
-    + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" aria-required="true" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
+    + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" aria-required="true" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="lst-feat-'+kind+'">المميزات</label><input id="lst-feat-'+kind+'" placeholder="مثال: تشطيب سوبر لوكس، أسانسير، قريبة من الخدمات" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('lst-'+kind, '') : '')+'</div>'
@@ -31093,8 +31123,8 @@ function carsExtraHTML(){
     + '<div class="form-grid">'
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" aria-required="true" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
     + '<div class="field"><label for="car-cond">حالة العربية *</label><select id="car-cond" aria-required="true" onchange="var t=document.getElementById(\'car-type\'); if(t) t.value = (this.value===\'new\' ? \'سيارات جديدة\' : \'سيارات ومركبات\');"><option value="used"'+(f!=='new'?' selected':'')+'>مستعملة</option><option value="new"'+(f==='new'?' selected':'')+'>جديدة (زيرو)</option></select></div>'
-    + '<div class="field"><label for="car-type">النوع *</label><select id="car-type" aria-required="true">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(((f==='new' && t==='سيارات جديدة') || (f!=='new' && t==='سيارات ومركبات'))?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="car-type">النوع *</label><select id="car-type" aria-required="true">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'"'+(((f==='new' && t==='سيارات جديدة') || (f!=='new' && t==='سيارات ومركبات'))?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-price">السعر (ج.م) *</label><input id="car-price" aria-required="true" type="number" min="1" placeholder="500000" /></div>'
     + '<div class="field"><label for="car-feat">المميزات</label><input id="car-feat" placeholder="مثال: أوتوماتيك، تكييف، فحص كامل" /></div>'
     + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
@@ -50900,7 +50930,7 @@ if(__w11orig_submitJoin){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب الانضمام لتوصيل الطلبات</h3>'
       + '<div class="notice notice-red">' + icon('pin') + '<span><b>لازم الموقع (GPS) يفضل شغّال معاك طول الوقت وانت شغّال توصيل</b> — عشان لما حد يطلب أونلاين، صاحب النشاط يقدر يشوف مين أقرب واحد ليه ويبعت له الطلب. لو الموقع مقفول مش هتظهر في قائمة الأقرب ومش هتوصلك طلبات. إرسال هذا الطلب يتطلب تفعيل إذن الموقع من المتصفح — إن رفضت الإذن لن يُرسَل الطلب.</span></div>'
       + '<div class="form-grid" style="margin-top:12px">'
-      + '<div class="field"><label for="w11-jr-vehicle">وسيلة التوصيل</label><select id="w11-jr-vehicle"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>توكتوك</option><option>سيرًا على الأقدام</option></select></div>'
+      + '<div class="field"><label for="w11-jr-vehicle">وسيلة التوصيل</label><select id="w11-jr-vehicle"><option value="موتوسيكل">موتوسيكل</option><option value="دراجة">دراجة</option><option value="سيارة">سيارة</option><option value="توكتوك">توكتوك</option><option value="سيرًا على الأقدام">سيرًا على الأقدام</option></select></div>'
       + '<div class="field"><label for="w11-jr-zone">منطقة التغطية</label><select id="w11-jr-zone">' + zones + '</select></div>'
       + '<div class="field"><label for="w11-jr-license">رقم الرخصة / البطاقة (اختياري)</label><input id="w11-jr-license" dir="ltr" /></div>'
       + '<div class="field"><label for="w11-jr-company">شركة التوصيل التابع لها (اختياري — اتركه فارغ إن كنت تعمل حرًا)</label><input id="w11-jr-company" /></div>'
@@ -55298,7 +55328,7 @@ var DICT = {
 'اكتب مزود واتساب، غالبًا Meta WhatsApp Business.':'Enter the WhatsApp provider, usually Meta WhatsApp Business.',
 'التجميد يوقف إشعارات Push الجديدة ويخلي إشعارات داخل التطبيق شغالة.':'Freezing stops new push notifications and keeps in-app notifications working.',
 'التحليلات والمراقبة':'Analytics and monitoring',
-'التفعيل لا يتم إلا لو الخادم الجديد رد على فحص الصحة؛ تبديل حركة المستخدمين يتم في جولة نشر آمنة والسابق يفضل للرجوع.':'Activation only happens if the new server passes the health check; switching user traffic happens in a safe deployment round and the previous setup stays for rollback.',
+'التفعيل لا يتم إلا لو الخادم الجديد رد على فحص الصحة؛ تبديل حركة المستخدمين يتم في جولة نشر آمنة والسابق يفضل للرجوع. ولحماية كلمات السر، التطبيق لا يقبل أي خادم بديل إلا لو رابطه الدقيق مضاف لقائمة السماح في نسخة منشورة قبل التفعيل.':'Activation only happens if the new server passes the health check; switching user traffic happens in a safe deployment round and the previous setup stays for rollback. To protect passwords, the app only accepts an alternative server whose exact link was added to its allowlist in a published build before activation.',
 'التفعيل هنا يجهز بيانات واتساب؛ تشغيل الإرسال نفسه من خانة واتساب بعد ربط Meta، والتجميد يوقف الجديد.':'Activation here prepares the WhatsApp details; sending itself is switched on from the WhatsApp section after connecting Meta, and freezing stops new messages.',
 'التفعيل يبدل المرآة للرابط الجديد بعد نجاح فتحه، والتجميد يوقف الاعتماد عليها من غير مسحها.':'Activation switches the mirror to the new link after it opens successfully; freezing stops relying on it without deleting it.',
 'التفعيل يبدل رابط الخرائط الأساسي بعد نجاح فتحه؛ التجميد يخلي الخرائط الداخلية بس.':'Activation switches the main maps link after it opens successfully; freezing keeps only the built-in maps.',

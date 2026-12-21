@@ -24,9 +24,15 @@
 # skipped without TRANSLATION_*_TEST_DB_URL; run-e2e.sh creates one
 # fresh dedicated DB per translation suite on that sidecar and passes
 # A2_DB_URL + TRANSLATION_*_TEST_DB_URL to the jest process only).
-# Default pipeline = 6 parallel
-# jobs: unit + frontend + e2e shards 0-3. Python FULL is a 7th job in
-# its own workflow, only when explicitly requested (see parameters).
+# Default pipeline = 7 parallel
+# jobs: lint + unit + frontend + e2e shards 0-3. Python FULL is an 8th
+# job in its own workflow, only when explicitly requested (see
+# parameters): it is heavy and CircleCI credits are metered, so on
+# CircleCI it is a separate opt-in job — GitHub Actions runs the same
+# Python FULL by default on every gate push, so gate numbers for it
+# come from GitHub CI unless a CircleCI run was explicitly triggered.
+# Lint is a default job on both systems and fails the pipeline on any
+# eslint error (adversarial audit 2026-12-21: CI had no lint).
 
 version: 2.1
 
@@ -35,16 +41,15 @@ parameters:
     type: boolean
     default: false
     description: >-
-      Also run Python FULL (backend/test-e2e.py). Off by default; set to
-      true only when triggering the pipeline manually (CircleCI UI/API).
-  allow-python-full-after-cairo-day-7:
-    type: boolean
-    default: false
-    description: >-
-      Override the Cairo-day guard for Python FULL. On Cairo day >= 8
-      Python FULL is expected to fail at R14 (seeded vendors suspended
-      by the daily-job rule) — known pre-existing behavior, not a CI
-      defect — so the job refuses to run then unless this is true.
+      Also run Python FULL (backend/test-e2e.py) on CircleCI. Off by
+      default here only because CircleCI credits are metered and the
+      suite is heavy; GitHub Actions runs it by default on every gate
+      push. Set true when triggering the pipeline manually (CircleCI
+      UI/API) to get a CircleCI Python FULL result. The job raises the
+      global rate-limit caps to their hard ceilings (test stack only):
+      the suite bursts past the production 1200/min/IP default from one
+      IP, which used to surface as a 429 cascade around R14 and was
+      misread as a Cairo-day>=8 seed-suspension failure.
   only-e2e-suite:
     type: string
     default: ''
@@ -211,6 +216,30 @@ commands:
             exit 1
 
 jobs:
+  lint:
+    executor: node
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - npm-v1-{{ checksum "backend/package-lock.json" }}
+      - run:
+          name: Install backend dependencies (lint only, no build)
+          command: |
+            cd backend
+            npm ci
+          no_output_timeout: 30m
+      - save_cache:
+          key: npm-v1-{{ checksum "backend/package-lock.json" }}
+          paths:
+            - ~/.npm
+      - run:
+          name: Lint (eslint, backend + root tools/frontend/sw.js)
+          command: |
+            cd backend
+            npm run lint
+          no_output_timeout: 30m
+
   unit:
     executor: node
     steps:
@@ -303,26 +332,19 @@ jobs:
       DB_NAME: diarbnegm_ci_python
       E2E_BASE: http://127.0.0.1:3000
       PGPORT: '5432'
-      ALLOW_AFTER_CAIRO_DAY_7: << pipeline.parameters.allow-python-full-after-cairo-day-7 >>
+      # Test-stack only: Python FULL makes >1200 requests/min from one
+      # IP; at the production default the global limiter 429s
+      # mid-suite (R14, then cascade). Ceilings per
+      # backend/src/rate-limit-window.ts; prod config refuses values
+      # above them, so this cannot leak into production. Same values
+      # as the GitHub Actions python-full job.
+      GLOBAL_RATE_LIMIT_IP: '12000'
+      GLOBAL_RATE_LIMIT_USER: '6000'
     steps:
       - checkout
       - run:
           name: Prepare log file
           command: touch /tmp/python-full.log
-      - run:
-          name: Cairo-day guard (Python FULL expected to fail at R14 on day >= 8)
-          command: |
-            day=$(TZ=Africa/Cairo date +%d)
-            day=$((10#$day))
-            echo "Cairo day of month: $day"
-            if [ "$day" -ge 8 ] && [ "$ALLOW_AFTER_CAIRO_DAY_7" != "true" ]; then
-              echo "Refusing to run Python FULL on Cairo day $day (>= 8):"
-              echo "the daily-job rule suspends seeded vendors owing the"
-              echo "current month, so FULL is expected to fail at R14."
-              echo "Re-run before the 8th, or trigger with"
-              echo "allow-python-full-after-cairo-day-7=true to override."
-              exit 1
-            fi
       - require-shared-harness
       - ensure-tools:
           check: 'python3 curl psql'
@@ -354,6 +376,12 @@ jobs:
 workflows:
   heavy-suites:
     jobs:
+      - lint:
+          filters:
+            branches:
+              only:
+                - main
+                - /^ci-verify-.*/
       - unit:
           filters:
             branches:
@@ -367,7 +395,7 @@ workflows:
                 - main
                 - /^ci-verify-.*/
       # 4 parallel shard jobs, each on its own executor + Postgres.
-      # No `requires`: unit, frontend and all shards start together.
+      # No `requires`: lint, unit, frontend and all shards start together.
       - e2e:
           name: e2e-shard-<< matrix.shard >>
           matrix:
@@ -381,7 +409,9 @@ workflows:
 
   # Separate workflow, only on explicit manual trigger with
   # run-python-full=true (CircleCI UI "Trigger Pipeline" or API).
-  # A plain push never runs Python FULL.
+  # A plain CircleCI push never runs Python FULL (metered credits);
+  # GitHub Actions runs it by default — cite which system a Python
+  # FULL number came from.
   python-full:
     when: << pipeline.parameters.run-python-full >>
     jobs:

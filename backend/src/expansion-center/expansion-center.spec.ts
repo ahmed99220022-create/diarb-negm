@@ -537,6 +537,10 @@ describe('expansion center', () => {
       apiGet: () => Promise.resolve({}),
       esc: (v: unknown) =>
         typeof v === 'string' || typeof v === 'number' ? String(v) : '',
+      // adminServersControl escapes inline-handler args with escJs
+      // (added after this stub list; missing stub failed on 28a112e0).
+      escJs: (v: unknown) =>
+        typeof v === 'string' || typeof v === 'number' ? String(v) : '',
       render: () => undefined,
       s2pol: (v: string) => v,
       msT: (ar: string) => ar,

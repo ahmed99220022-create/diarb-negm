@@ -4,7 +4,11 @@ name: CI heavy suites
 # so local machines are not the bottleneck. Triggers are deliberately
 # narrow: manual dispatch, plus pushes to ci-github-actions (the
 # full-gate branch) and to explicit verification branches ci-verify-*
-# only — never main or fix branches automatically. Widening to main
+# only — never main or fix branches automatically. Every gate run
+# includes lint (fails on any eslint error) and Python FULL as its own
+# parallel job (test-stack rate-limit ceilings, see that job) — both
+# were missing/opt-in before the 2026-12-21 adversarial audit, so
+# their numbers were not CI numbers. Widening to main
 # pushes is a later coordinator decision.
 # NOTE: GitHub only registers workflow_dispatch from the default branch,
 # so until this file lands on main the working triggers are pushes:
@@ -16,10 +20,6 @@ name: CI heavy suites
 on:
   workflow_dispatch:
     inputs:
-      run_python_full:
-        description: 'Also run Python FULL (backend/test-e2e.py). The job raises the global rate-limit caps to their hard ceilings (test stack only): the suite bursts past the production 1200/min/IP default from one IP, which used to surface as a 429 cascade around R14 and was misread as a Cairo-day>=8 seed-suspension failure (the R45 guard in the suite settles seed dues before the daily job).'
-        type: boolean
-        default: false
       only_e2e_suite:
         description: 'PARTIAL gate: run only these Jest e2e suites, comma-separated (e.g. receipt-antifraud,vendor-activation). security-finish forced last. Empty = all discovered suites, sharded (full gate). A partial run is never a full gate.'
         type: string
@@ -61,6 +61,24 @@ env:
   CI_LOG_DIR: /tmp/dn-ci-logs
 
 jobs:
+  lint:
+    name: Lint (eslint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Lint (backend + root tools/frontend/sw.js)
+        run: npm run lint
+
   unit:
     name: Unit (jest, backend/src)
     runs-on: ubuntu-latest
@@ -203,8 +221,8 @@ jobs:
   # results, in its own shard and run order (security-finish once/last
   # incl. last result row; expected count derived from discovery at
   # this SHA, never hard-coded) and sums the per-suite TSV rows.
-  # 18 jobs run in parallel on push (unit + frontend + 16 e2e), 19 with
-  # Python FULL; with this summary the workflow total is 20 jobs max.
+  # 20 jobs run in parallel on push (lint + unit + frontend + 16 e2e +
+  # Python FULL); with this summary the workflow total is 21 jobs.
   # 16 shards = max useful parallelism
   # measured on run 48644989120 (per-shard setup 32-48s; slowest suite
   # recurring-orders 156.6s floors any shard containing it).
@@ -238,9 +256,14 @@ jobs:
           E2E_RESULT: ${{ needs.e2e.result }}
         run: bash .github/ci/run-summary.sh summary-input 16
 
+  # Python FULL runs by default on every gate trigger (push to
+  # ci-github-actions / ci-verify-* and manual dispatch), as its own
+  # parallel job: it is heavy but GitHub-hosted runners are free for
+  # this public repo, and gate numbers for it must come from CI
+  # (adversarial audit 2026-12-21). On CircleCI the same job stays
+  # opt-in (metered credits) — cite which system a number came from.
   python-full:
     name: Python FULL (test-e2e.py)
-    if: github.event_name == 'workflow_dispatch' && inputs.run_python_full
     runs-on: ubuntu-latest
     timeout-minutes: 120
     services:
