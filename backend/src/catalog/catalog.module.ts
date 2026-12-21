@@ -6990,7 +6990,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         await this.products
           .update(
             { id: row.productId, vendorId, imageUrl: up.url },
-            { imageUrl: oldImageUrl, imageAiGenerated: oldImageAi } as never,
+            {
+              imageUrl: oldImageUrl,
+              imageAiGenerated: oldImageAi,
+            } as never,
           )
           .catch(() => undefined);
       }
@@ -8223,26 +8226,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     createdAt: string;
     result: Record<string, unknown>;
   } | null> {
-    try {
-      const repo = (
-        manager
-          ? manager.getRepository(AppConfig as never)
-          : this.ds.getRepository(AppConfig)
-      ) as {
-        findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
-      };
-      if (typeof repo?.findOne !== 'function') return null;
-      const row = await repo.findOne({ where: { key } });
-      const value = row?.value as
-        { kind?: string; fingerprint?: string } | undefined;
-      if (!value || value.kind !== 'product-import-batch') return null;
-      return value as never;
-    } catch (e) {
-      // Notify7 P2-5: a read failure is NOT "no prior batch" —
-      // treating it as null could double-import / lose the undo
-      // record. Propagate; callers fail the operation honestly.
-      throw e;
-    }
+    // Notify7 P2-5: a read failure is NOT "no prior batch" —
+    // treating it as null could double-import / lose the undo
+    // record. No catch: propagate; callers fail honestly.
+    const repo = (
+      manager
+        ? manager.getRepository(AppConfig as never)
+        : this.ds.getRepository(AppConfig)
+    ) as {
+      findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
+    };
+    if (typeof repo?.findOne !== 'function') return null;
+    const row = await repo.findOne({ where: { key } });
+    const value = row?.value as
+      { kind?: string; fingerprint?: string } | undefined;
+    if (!value || value.kind !== 'product-import-batch') return null;
+    return value as never;
   }
   private async storeImportBatchRecord(
     key: string,
@@ -8417,8 +8416,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           const repo = manager.getRepository(entity) as unknown as {
             count?: (o: unknown) => Promise<number>;
           };
-          if (typeof repo?.count === 'function')
-            return repo.count({ where });
+          if (typeof repo?.count === 'function') return repo.count({ where });
           return this.ds.getRepository(entity).count({ where });
         };
         // Notify8 P1-4: linked beyond orders/bookings — favorites,
@@ -8516,24 +8514,24 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       };
       await this.storeImportBatchRecord(
         `product-import-batch:${batchId}`,
-        undoneRecord as unknown as Record<string, unknown>,
-        manager as never,
+        undoneRecord,
+        manager,
       );
       if (rec.idemKey)
         await this.storeImportBatchRecord(
           rec.idemKey,
-          undoneRecord as unknown as Record<string, unknown>,
-          manager as never,
+          undoneRecord,
+          manager,
         );
       const latest = await this.importBatchRecord(
         `product-import-latest:${vendorId}`,
-        manager as never,
+        manager,
       );
       if (latest && (latest as { batchId?: string }).batchId === batchId)
         await this.storeImportBatchRecord(
           `product-import-latest:${vendorId}`,
-          undoneRecord as unknown as Record<string, unknown>,
-          manager as never,
+          undoneRecord,
+          manager,
         );
     });
     for (const url of photos)
