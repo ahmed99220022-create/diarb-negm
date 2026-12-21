@@ -231,6 +231,7 @@ describe('adv7 P1-1/P1-3: ledger moves with status, same-status heals', () => {
     expect(res.healed).toBe(true);
     expect(payments).toHaveLength(1);
     expect(payments[0].amount).toBe(200);
+    expect(payments[0].source).toBe('live');
     expect(ads[0].paymentStatus).toBe('verified');
     // Idempotent: a second heal changes nothing.
     const again = await applyAdReview(null, env, {
@@ -332,6 +333,13 @@ describe('adv7 P2 pins', () => {
     // live race proof is in the classifieds7 proof report.
     const core = src('ad-review-tx.ts');
     expect(core).toContain('.orIgnore()');
+    // tsc regression (2026-12-22): the heal row must stay typed
+    // against AdPayment so `source` keeps its 'live'|'backfill'
+    // union on both insert paths — jest transpiles without
+    // type-checking, so only tsc + this pin catch a widening.
+    expect(core).toContain(
+      "'adId' | 'vendorId' | 'amount' | 'paidAt' | 'source'",
+    );
     const reports = src('reports/reports.module.ts');
     expect(reports).toContain('report-open:${user.id}:${dto.kind}:${targetId}');
     expect(reports).toContain('racedDup');

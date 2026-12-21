@@ -96,7 +96,14 @@ async function healLedger(
     // Insert only on approval: rejected→stopped must not resurrect
     // revenue; stopped keeps whatever approval recorded.
     if (status === 'approved' && paid && !rows.length) {
-      const row = {
+      // Typed against the entity so `source` stays the
+      // 'live' | 'backfill' union on BOTH insert paths below
+      // (QueryBuilder values + save(create())); an untyped row
+      // widens it to string and breaks tsc (2026-12-22).
+      const row: Pick<
+        AdPayment,
+        'adId' | 'vendorId' | 'amount' | 'paidAt' | 'source'
+      > = {
         adId: ad.id,
         vendorId: ad.vendorId,
         amount: Number(ad.paidAmount),
