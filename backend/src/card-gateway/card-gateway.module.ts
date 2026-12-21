@@ -201,6 +201,44 @@ export function reservedCardRefundMinor(
     .reduce((sum, r) => sum + Math.max(0, Number(r.amountMinor ?? 0)), 0);
 }
 
+/** Money-adv7 P1-1/P1-2/P2-7: settle-time due re-checks (pure,
+ *  unit-tested). A deposit session opened AFTER a partial wallet
+ *  cover charges only the NET deposit remainder, so depositPaid>0
+ *  is expected — reject only when the deposit is already complete
+ *  or this amount would push past the vendor deposit. */
+export function cardDepositSettleExcess(input: {
+  stage?: string | null;
+  amount: number;
+  depositPaid?: number | string | null;
+  vendorDepositAmount?: number | string | null;
+}): boolean {
+  if (input.stage !== 'deposit') return false;
+  const dep = Number(input.vendorDepositAmount ?? 0);
+  const paid = Number(input.depositPaid ?? 0);
+  if (!(dep > 0)) return paid > 0.005;
+  return paid + input.amount > dep + 0.005;
+}
+/** Current amount due on an order at settle time — same formula
+ *  resolveDue used at checkout creation, recomputed on the live
+ *  row so a reprice between page-open and webhook cannot settle
+ *  more than is owed now (excess = exception for gateway refund)
+ *  nor mark a raised total paid on a smaller card amount. */
+export function cardOrderCurrentDue(o: {
+  stage?: string | null;
+  total?: number | string | null;
+  amountDueNow?: number | string | null;
+  balanceDue?: number | string | null;
+  walletCreditApplied?: number | string | null;
+}): number {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  if (o.stage === 'balance') return r2(Math.max(0, Number(o.balanceDue ?? 0)));
+  const dueNow =
+    Number(o.amountDueNow ?? 0) > 0
+      ? Number(o.amountDueNow)
+      : Number(o.total ?? 0);
+  return r2(Math.max(0, dueNow - Number(o.walletCreditApplied ?? 0)));
+}
+
 export interface HostedCheckoutInput {
   sessionId: string;
   userId: string;
@@ -1548,13 +1586,21 @@ export class CardGatewayService {
       // Money-adv5 P1-3: deposit DUE is net of what already
       // covered the deposit (partial wallet spend) — charging
       // the full vendor deposit on top over-collected.
-      const deposit = Math.min(
-        remaining,
-        Math.max(
-          0,
-          Number(b.vendorDepositAmount || 0) - Number(b.depositPaid || 0),
-        ),
-      );
+      // Money-adv7 P1-5: vendorDepositAmount is now stamped even
+      // for online_full salon bookings (refund-band snapshot) —
+      // that stamp must NOT turn a full-payment booking into a
+      // deposit-stage card charge.
+      const deposit =
+        b.paymentMode === 'online_full' || b.paymentMode === 'cash_full'
+          ? 0
+          : Math.min(
+              remaining,
+              Math.max(
+                0,
+                Number(b.vendorDepositAmount || 0) -
+                  Number(b.depositPaid || 0),
+              ),
+            );
       const dueEgp =
         !balanceStage && deposit > 0 && deposit < remaining
           ? deposit
@@ -1778,11 +1824,41 @@ export class CardGatewayService {
         ) {
           throw new Error('order-already-paid-card-exception');
         }
+        // Money-adv7 P1-2: re-verify against the CURRENT due. A
+        // reprice down after the hosted page opened made this
+        // amount an over-collection with no exception/refund; a
+        // reprice up marked the order paid on too little.
+        const currentDue = cardOrderCurrentDue({
+          stage: String(session.metadata.stage ?? ''),
+          total: o.total,
+          amountDueNow: o.amountDueNow,
+          balanceDue: o.balanceDue,
+          walletCreditApplied: o.walletCreditApplied,
+        });
+        if (amount > currentDue + 0.005)
+          throw new Error('order-overpaid-card-exception');
+        const shortfall =
+          Math.round(Math.max(0, currentDue - amount) * 100) / 100;
         if (session.metadata.stage === 'balance') {
-          o.balancePaidMethod = 'online';
-          o.balancePaidAt = now;
-          o.paymentStatus = 'paid';
+          if (shortfall > 0.005) {
+            // Price rose after the balance page opened: collect
+            // what arrived, keep the rest as an online balance.
+            o.balanceDue = shortfall;
+            o.balanceMethod = 'online';
+            o.paymentStatus = 'partially_paid';
+          } else {
+            o.balanceDue = 0;
+            o.balancePaidMethod = 'online';
+            o.balancePaidAt = now;
+            o.paymentStatus = 'paid';
+          }
         } else {
+          if (shortfall > 0.005) {
+            o.balanceDue =
+              Math.round((Number(o.balanceDue || 0) + shortfall) * 100) /
+              100;
+            if (!o.balanceMethod) o.balanceMethod = 'online';
+          }
           o.paymentStatus =
             Number(o.balanceDue) > 0 ? 'partially_paid' : 'paid';
           if (o.status === 'awaiting_payment_confirmation')
@@ -1818,8 +1894,12 @@ export class CardGatewayService {
           b.paymentStatus === 'paid' ||
           remainingDue + 0.005 < amount ||
           (session.metadata.stage === 'balance' && b.balancePaidAt) ||
-          (session.metadata.stage === 'deposit' &&
-            Number(b.depositPaid || 0) > 0) ||
+          cardDepositSettleExcess({
+            stage: String(session.metadata.stage ?? ''),
+            amount,
+            depositPaid: b.depositPaid,
+            vendorDepositAmount: b.vendorDepositAmount,
+          }) ||
           (session.metadata.stage !== 'balance' &&
             b.receiptStatus === 'confirmed' &&
             b.receiptMethod &&
@@ -1849,9 +1929,27 @@ export class CardGatewayService {
               Number(b.depositPaid || 0) + amount,
             Math.round((Number(b.depositPaid || 0) + amount) * 100) / 100,
           );
+        const bookingShortfall =
+          Math.round(
+            Math.max(0, Number(b.totalPrice || 0) - b.paidAmount) * 100,
+          ) / 100;
         if (session.metadata.stage === 'balance') {
-          b.balancePaidMethod = 'online';
-          b.balancePaidAt = now;
+          if (bookingShortfall <= 0.005) {
+            b.balancePaidMethod = 'online';
+            b.balancePaidAt = now;
+          } else if (!b.balanceMethod) {
+            // Money-adv7 P2-7: price rose after the page opened —
+            // the remainder stays collectible online (balance
+            // checkout/receipt read balanceMethod), never a
+            // silently-paid booking with an orphan remainder.
+            b.balanceMethod = 'online';
+          }
+        } else if (
+          bookingShortfall > 0.005 &&
+          session.metadata.stage === 'full' &&
+          !b.balanceMethod
+        ) {
+          b.balanceMethod = 'online';
         }
         b.paymentStatus =
           b.paidAmount + 0.005 >= Number(b.totalPrice)

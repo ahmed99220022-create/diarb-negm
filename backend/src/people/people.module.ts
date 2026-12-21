@@ -8301,10 +8301,18 @@ export class PeopleService {
     );
   }
   /** R65 — per-model breakdown shared by listSubscribers totals and
-   *  duesSummary. Depths people P1-2: callers pass subscriber rows
-   *  PLUS commission-only debtors, so the commission bucket is real
-   *  money owed, never a structural zero hiding debt. */
-  private byModelBreakdown(rows: SubscriptionSummary[]) {
+   *  duesSummary. Union (stage4 merge): depths P1-2 callers pass
+   *  subscriber rows PLUS commission-only debtors in `rows` (counted,
+   *  so the commission bucket is real money owed, never a structural
+   *  zero hiding debt); money7 P2-4 additionally passes every other
+   *  eligible vendor as `extraCommissionRows` so commission owed/paid
+   *  of vendors outside `rows` (e.g. paid-only) also joins the bucket
+   *  and buckets sum to totalCommissionOwed. The extra loop dedupes
+   *  by vendorId against `rows`, so no vendor is counted twice. */
+  private byModelBreakdown(
+    rows: SubscriptionSummary[],
+    extraCommissionRows: SubscriptionSummary[] = [],
+  ) {
     const blank = () => ({
       vendorCount: 0,
       totalMonthly: 0,
@@ -8337,6 +8345,23 @@ export class PeopleService {
       b.totalCommissionPaid = round2(
         b.totalCommissionPaid + Number(r.commissionPaid ?? 0),
       );
+    }
+    const inRows = new Set(rows.map((r) => r.vendorId));
+    for (const r of extraCommissionRows) {
+      if (inRows.has(r.vendorId)) continue;
+      const m: string = r.revenueModel ?? 'subscription';
+      const b = out[m] ?? (out[m] = blank());
+      b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
+      b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+    }
+    // Money-adv7 P2-3: piastre-exact buckets (float sums drifted).
+    for (const b of Object.values(out)) {
+      b.totalMonthly = round2(b.totalMonthly);
+      b.totalPaidLifetime = round2(b.totalPaidLifetime);
+      b.totalPaidThisMonth = round2(b.totalPaidThisMonth);
+      b.totalOwed = round2(b.totalOwed);
+      b.totalCommissionOwed = round2(b.totalCommissionOwed);
+      b.totalCommissionPaid = round2(b.totalCommissionPaid);
     }
     return out;
   }
@@ -8473,6 +8498,7 @@ export class PeopleService {
       // R35 (B-D8): totalMonthly sums the DISPLAYED rows — the old
       // active/grace-only filter made the footer disagree with the
       // sum of the rows shown above it.
+      // Money-adv7 P2-3: piastre-exact totals.
       totalMonthly: round2(
         rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
       ),
@@ -8750,10 +8776,8 @@ export class PeopleService {
       totalPaidInPeriod: totalPaidThisMonth,
       count: rows.length,
       ownerCount: new Set(rows.map((r) => r.ownerId).filter(Boolean)).size,
-      // Depths P1-2: settled means NO subscription debt AND NO
-      // commission debt (overdue now includes commission debtors;
-      // the explicit total check keeps the invariant even if the
-      // overdue mapping changes).
+      // Depths P1-2 (stricter, kept over money7's overdue-only):
+      // settled means NO subscription debt AND NO commission debt.
       allSettled:
         overdue.length === 0 &&
         round2(
@@ -8764,8 +8788,16 @@ export class PeopleService {
             )
             .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
         ) <= 0,
-      // R65 + depths P1-2: byModel includes commission debtors.
-      byModel: this.byModelBreakdown([...rows, ...commDebtors]),
+      // Union: depths counts commission debtors in rows; money7 P2-4
+      // adds commission of every other eligible vendor via the
+      // deduped extra loop — buckets sum to totalCommissionOwed.
+      byModel: this.byModelBreakdown(
+        [...rows, ...commDebtors],
+        allRows.filter(
+          (r) =>
+            r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
+        ),
+      ),
     };
   }
   /** Batched summaries for vendor objects (business management):

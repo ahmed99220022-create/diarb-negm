@@ -31,6 +31,7 @@ import {
 } from '../product-quantity';
 import { isSafeProductImageUrl } from '../product-contract';
 import { round2 } from '../money';
+import { moneyHasValidScale } from '../education-resources';
 import { bilingualPair } from '../content-i18n';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -1132,6 +1133,12 @@ export function validateProductImport(
         `السعر «${short(priceRaw)}» مش رقم مفهوم — اكتبه أرقام بس زي 150 أو 150.50.`,
       );
     else if (round2(price) <= 0) errs.push('السعر لازم يكون أكبر من صفر.');
+    // Money-adv7 P2-8: >2 decimals rejected, never silently
+    // rounded (10.005 used to import as 10.01).
+    else if (!moneyHasValidScale(price))
+      errs.push(
+        'السعر لازم يكون بالقرش (خانتين عشريتين كحد أقصى زي 150.50) — راجع الرقم.',
+      );
     else if (price > 99999999.99) errs.push('السعر كبير أوي — راجع الرقم.');
 
     let oldPrice: number | null = null;
@@ -1143,6 +1150,10 @@ export function validateProductImport(
       else if (price !== null && round2(parsed) <= round2(price))
         errs.push(
           'السعر قبل الخصم لازم يكون أكبر من السعر الحالي — أو سيبه فاضي لو مفيش خصم.',
+        );
+      else if (!moneyHasValidScale(parsed))
+        errs.push(
+          'السعر قبل الخصم لازم يكون بالقرش (خانتين عشريتين كحد أقصى) — راجع الرقم.',
         );
       else if (parsed > 99999999.99)
         errs.push('السعر قبل الخصم كبير أوي — راجع الرقم.');
