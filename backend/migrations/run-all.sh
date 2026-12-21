@@ -213,6 +213,9 @@ FILES=(
   # recurring idempotency columns/indexes; RLS re-asserted in-file.
   coverage1-banners-recurring.sql
   coverage-service-20261221.sql
+  # Coverage-seed (2026-12-21): explicit isDemo marker columns +
+  # partial indexes; no new table, RLS sweep below re-asserts.
+  coverage-seed-demo-flag.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

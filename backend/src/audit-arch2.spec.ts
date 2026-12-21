@@ -180,8 +180,8 @@ describe('migration chain completeness', () => {
     const runAllUnique = [...new Set(runAll)];
     expect([...runAllUnique].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAllUnique);
-    expect(runAll.length).toBe(97); // 95 unique + 2 dual-listed
-    expect(verify.length).toBe(95); // +coverage-db-convergent.sql (2026-12-21)
+    expect(runAll.length).toBe(108); // 106 unique + 2 dual-listed (stage3 merge 2026-12-21)
+    expect(verify.length).toBe(106); // stage3 merge 2026-12-21 (incl. coverage-db-convergent + coverage-seed-demo-flag)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');
