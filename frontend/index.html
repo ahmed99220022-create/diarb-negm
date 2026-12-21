@@ -6534,9 +6534,17 @@ function expansionMapsBase(){
   if(!m || !m.link || m.frozen) return null;
   try{
     var u = new URL(String(m.link));
-    if(u.protocol !== 'https:' || u.username || u.password) return null;
+    if(u.protocol !== 'https:' || u.username || u.password || u.port) return null;
     if(DN_MAPS_HOSTS.indexOf(u.hostname) === -1) return null;
-    if(u.hostname.indexOf('google.com') !== -1 && u.pathname.indexOf('/maps') === 0) return null;
+    /* ADV3: pathname is allowlisted per host too — a maps override
+       must not become an arbitrary path (phishing) on an allowlisted
+       host. Root only, except Bing's /maps; Google /maps stays
+       refused (locationUrl appends /?q=, the search fallback is the
+       correct Google route). */
+    var DN_MAPS_PATHS = {'www.google.com':['','/'],'maps.google.com':['','/'],
+      'www.openstreetmap.org':['','/'],'openstreetmap.org':['','/'],
+      'maps.apple.com':['','/'],'www.bing.com':['','/','/maps','/maps/']};
+    if((DN_MAPS_PATHS[u.hostname] || []).indexOf(u.pathname) === -1) return null;
     return (u.origin + u.pathname).replace(/\/$/,'');
   }catch(e){ return null; }
 }
@@ -6757,7 +6765,7 @@ function bookingHTML(b){
     if(isOut) h += _priceField + _polNote;
     return h;
   }
-  h += '<div class="field dn-slot-field" style="margin-top:14px"><label>'+(isOut ? dnPick('الفترات المتاحة في '+esc(BK.date)+' — اختر فترة','Available slots on '+esc(BK.date)+' — pick one') : 'الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار')+'</label><div class="slot-grid">';
+  h += '<div class="field dn-slot-field" style="margin-top:14px"><label>'+(isOut ? dnPick('الفترات المتاحة في','Available slots on')+' '+esc(BK.date)+' — '+dnPick('اختر فترة','pick one') : 'الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار')+'</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var booked = slotBooked(b.id, BK.date, hr);
     var off = f.disabledSlots.indexOf(hr)>-1;
@@ -7049,6 +7057,8 @@ var DN_GUEST_ACTION_EN = {
   'حجز خدمة صيانة سيارات':'Book car maintenance',
   'نشر بيانات باحث عن عمل':'Publish job-seeker details',
   'حجز مناسبة':'Book an event', 'طلب موعد معاينة':'Request a viewing',
+  'حجز سيارة للإيجار':'Rent a car', 'طلب خدمة حكومية':'Request a government service',
+  'نشر إعلان سيارة':'Post a car ad', 'حجز مكان الألعاب':'Book the games area',
   'استفسار عن عقار':'Property inquiry'
 };
 function dnGuestActionEn(act){ return DN_GUEST_ACTION_EN[act] || act; }
@@ -7188,7 +7198,7 @@ function dnGuestGateAfterSignIn(){
   var act = '';
   try{ act = String(window.__dnGuestGateAction || ''); window.__dnGuestGateAction = ''; }catch(e){}
   if(!act) return false;
-  var msg = dnPick('سجّلت دخولك — «' + act + '» ما اتنفّذش لوحده. ارجع واضغط الزر بنفسك وراجع التفاصيل قبل التأكيد.',
+  var msg = dnPickContent('سجّلت دخولك — «' + act + '» ما اتنفّذش لوحده. ارجع واضغط الزر بنفسك وراجع التفاصيل قبل التأكيد.',
                    'You are signed in — “' + (typeof dnGuestActionEn === 'function' ? dnGuestActionEn(act) : act) + '” was not executed automatically. Go back, press the button yourself, and review the details before confirming.');
   if(typeof toastSticky === 'function') toastSticky(msg); else toast(msg);
   try{ if(view && view.page === 'guest-gate') render(); }catch(e){}
@@ -19638,7 +19648,7 @@ function msBroadcastSend(){
   apiPost('/admin/broadcast', {titleAr: MS_BROADCAST.title, bodyAr: MS_BROADCAST.body, audience: MS_BROADCAST.audience}).then(function(res){
     MS_BROADCAST.sending = false; MS_BROADCAST.confirming = false;
     MS_BROADCAST.title = ''; MS_BROADCAST.body = '';
-    toast(dnPick('اتبعت الإعلان لـ ' + (Number(res && res.sent) || 0) + ' حساب.', 'Announcement sent to ' + (Number(res && res.sent) || 0) + ' accounts.'));
+    toast(dnPickContent('اتبعت الإعلان لـ ' + (Number(res && res.sent) || 0) + ' حساب.', 'Announcement sent to ' + (Number(res && res.sent) || 0) + ' accounts.'));
     render();
   }).catch(function(e){
     MS_BROADCAST.sending = false;
@@ -27229,7 +27239,7 @@ function renderHome(){
 function w8SizeOptions(p){
   /* 1) explicit sizes on the product record itself (p.sizes) — first priority */
   if(p && Array.isArray(p.sizes) && p.sizes.length){
-    var seen0 = {}, out0 = [];
+    var seen0 = Object.create(null), out0 = [];
     p.sizes.forEach(function(x){ var v = String(x==null?'':x).trim(); if(v && !seen0[v]){ seen0[v]=1; out0.push(v); } });
     if(out0.length) return out0;
   }
@@ -27384,7 +27394,7 @@ function prodCard(p, showBiz){
     + '<div class="prod-body"><button type="button" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;background:none;padding:0;font:inherit;font-weight:800;color:inherit;text-align:start;cursor:pointer">'+dnContentSpan(p.nameAr || p.name, p.nameEn)+'</button> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
     + '<p>'+dnContentSpan(p.descAr != null ? p.descAr : p.desc, p.descEn)+'</p>'
-    + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
+    + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+esc(p.id)+'">المقاس</label><select id="size-'+esc(p.id)+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+esc(s)+'">'+esc(s)+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="prod-foot"><span class="price">'+egp(p.price)+'</span>'+(unitLabel(p.unit)?' <span class="small muted">/ '+unitLabel(p.unit)+'</span>':'')
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
@@ -66371,7 +66381,7 @@ function mergePickPairs(){
   if(ks.length === pickMergedCount) return;
   pickMergedCount = ks.length;
   for(var i=0;i<ks.length;i++){ if(/[\u0600-\u06FF]/.test(ks[i]) && !/[\u0600-\u06FF]/.test(reg[ks[i]]) && !Object.prototype.hasOwnProperty.call(DICT, ks[i])) DICT[ks[i]] = reg[ks[i]]; }
-  pickPhraseRes = ks.filter(function(k){return k.length>=4 && (/\s/.test(k) || /[:：«»()\/]/.test(k));})
+  pickPhraseRes = ks.filter(function(k){return Object.prototype.hasOwnProperty.call(DICT, k) && k.length>=4 && (/\s/.test(k) || /[:：«»()\/]/.test(k));})
     .sort(function(a,b){return b.length-a.length;})
     .map(function(k){
       var pre = new RegExp('^'+AR_LETTER).test(k) ? '(?<!'+AR_LETTER+')' : '';
@@ -66507,7 +66517,7 @@ function translateStringUncached(s){
   out = out.replace(/^(\d+) نشط دلوقتي$/, '$1 active now');
   out = out.replace(/^(\d+) نشطة دلوقتي$/, '$1 active now');
   for(var pi=0;pi<pickPhraseRes.length;pi++){
-    if(out.indexOf(pickPhraseRes[pi].k) !== -1) out = out.replace(pickPhraseRes[pi].re, DICT[pickPhraseRes[pi].k]);
+    if(out.indexOf(pickPhraseRes[pi].k) !== -1 && Object.prototype.hasOwnProperty.call(DICT, pickPhraseRes[pi].k)) out = out.replace(pickPhraseRes[pi].re, DICT[pickPhraseRes[pi].k]);
   }
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
@@ -66624,7 +66634,7 @@ function restoreAll(){
     if(ar.indexOf('ّ') !== -1) score += 10;
     return score;
   }
-  var rev = {};
+  var rev = Object.create(null);
   for(var k in DICT){
     if(!DICT[k]) continue;
     if(!(DICT[k] in rev) || revScore(k) < revScore(rev[DICT[k]])) rev[DICT[k]] = k;
@@ -66642,7 +66652,7 @@ function restoreAll(){
      whole-node, counted head/tail must be known UI strings, and
      phrase-length DICT values only (indexed by first token so the
      walk stays cheap). User content is skipped above, never here. */
-  var revPhrasesByHead = {};
+  var revPhrasesByHead = Object.create(null);
   for(var enVal in rev){
     if(enVal.length >= 4 && (/\s/.test(enVal) || /[:：]/.test(enVal))){
       var headTok = enVal.split(/[\s:：]/)[0];
@@ -66661,6 +66671,7 @@ function restoreAll(){
     day:'يوم',hours:'ساعات',hour:'ساعة',minutes:'دقائق',minute:'دقيقة',
     permissions:'صلاحيات',permission:'صلاحية',patients:'مرضى',patient:'مريض',
     items:'بنود',item:'بند',months:'شهور',month:'شهر',guests:'أشخاص'};
+  Object.setPrototypeOf(REV_UNITS, null);
   function reverseComposite(val){
     var core = val.trim();
     if(!core || !/[A-Za-z]/.test(core)) return val;
@@ -66681,7 +66692,7 @@ function restoreAll(){
       return val.replace(core, nm[1] + ' ' + REV_UNITS[nm[2]] + (/\bnew\b/.test(core) ? ' جديد' : ''));
     /* phrase-length UI strings inside a composite line */
     var out = val;
-    var seenTok = {};
+    var seenTok = Object.create(null);
     var toks = out.match(/[A-Za-z][A-Za-z'’-]*/g) || [];
     for(var ti = 0; ti < toks.length; ti++){
       var tok = toks[ti];

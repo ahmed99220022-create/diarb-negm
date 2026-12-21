@@ -14,16 +14,24 @@
 //
 // Legacy debt: the file predates linting, so a checked-in baseline
 // (tools/lint-frontend-inline-baseline.json) records the current
-// per-rule counts. This tool FAILS when any rule's count grows above
-// its baseline, when a rule with no baseline entry fires at all, or
-// on any fatal parse error. Counts may only shrink; when they do,
-// regenerate the baseline with --write-baseline in the same commit
-// so the ratchet keeps tightening. New code gets no allowance.
+// violations. ADV3: the baseline is a per-violation fingerprint
+// multiset (rule + message + trimmed source line; line numbers are
+// excluded so unrelated shifts stay green), not bare per-rule
+// counts — fixing one violation and adding a different one of the
+// same rule no longer nets to PASS. This tool FAILS on: a new or
+// grown fingerprint, a shrunk fingerprint/count (regenerate the
+// baseline in the same commit so the ratchet locks in — shrink is
+// a failure, not a note), a changed inline-block count, a rule
+// with no baseline entry, or any fatal parse error. A spec pins
+// the baseline count ceilings, so --write-baseline cannot quietly
+// raise them in the same commit. New code gets no allowance.
 //
-// Usage: node tools/lint-frontend-inline.mjs [--write-baseline] [htmlPath]
+// Usage: node tools/lint-frontend-inline.mjs [--write-baseline]
+//          [--baseline=<path>] [htmlPath]
 // Requires backend/node_modules (eslint, @eslint/js, globals) — the
 // CI lint job installs backend deps before running `npm run lint`,
 // which includes this tool.
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,11 +48,10 @@ const writeBaseline = args.includes('--write-baseline');
 const htmlPath =
   args.find((a) => !a.startsWith('--')) ??
   path.join(repoRoot, 'frontend', 'index.html');
-const baselinePath = path.join(
-  repoRoot,
-  'tools',
-  'lint-frontend-inline-baseline.json',
-);
+const baselineArg = args.find((a) => a.startsWith('--baseline='));
+const baselinePath = baselineArg
+  ? baselineArg.slice('--baseline='.length)
+  : path.join(repoRoot, 'tools', 'lint-frontend-inline-baseline.json');
 
 const html = fs.readFileSync(htmlPath, 'utf8');
 const totalLines = html.split('\n').length;
@@ -106,15 +113,42 @@ for (const x of messages) {
 const sortedCounts = Object.fromEntries(
   Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)),
 );
+// Per-violation fingerprints (multiset per rule).
+const fingerprintOf = (x) =>
+  createHash('sha256')
+    .update(
+      `${x.ruleId ?? '(no-rule)'}\0${x.message}\0${(lines[x.line - 1] ?? '').trim()}`,
+    )
+    .digest('hex')
+    .slice(0, 16);
+const fingerprints = {};
+for (const x of messages) {
+  if (x.fatal) continue;
+  const rule = x.ruleId ?? '(no-rule)';
+  fingerprints[rule] ??= {};
+  const fp = fingerprintOf(x);
+  fingerprints[rule][fp] = (fingerprints[rule][fp] ?? 0) + 1;
+}
+const sortedFingerprints = Object.fromEntries(
+  Object.entries(fingerprints)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([rule, fps]) => [
+      rule,
+      Object.fromEntries(
+        Object.entries(fps).sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    ]),
+);
 
 if (writeBaseline) {
   fs.writeFileSync(
     baselinePath,
     `${JSON.stringify(
       {
-        note: 'Per-rule eslint counts for frontend/index.html inline JS. Ratchet: counts may only shrink. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline',
+        note: 'Per-violation eslint fingerprints (rule+message+line) for frontend/index.html inline JS. Ratchet: fingerprints may only shrink; regenerate in the same commit. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline',
         blocks,
         counts: sortedCounts,
+        fingerprints: sortedFingerprints,
       },
       null,
       2,
@@ -132,14 +166,27 @@ for (const f of fatals) {
   console.error(`FATAL ${htmlPath}:${f.line}:${f.column} ${f.message}`);
 }
 
-let baseline = { counts: {} };
+let baseline = { counts: {}, fingerprints: {} };
 if (fs.existsSync(baselinePath)) {
   baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
+  if (!baseline.fingerprints) {
+    console.error(
+      'lint-frontend-inline: baseline has no fingerprints (pre-ADV3 format) — regenerate with --write-baseline',
+    );
+    failed = true;
+    baseline.fingerprints = {};
+  }
 } else {
   console.error(
     'lint-frontend-inline: baseline file missing — run with --write-baseline',
   );
   failed = true;
+}
+if (baseline.blocks !== blocks) {
+  failed = true;
+  console.error(
+    `lint-frontend-inline: inline block count changed ${baseline.blocks} -> ${blocks} — regenerate the baseline in the same commit if intended`,
+  );
 }
 
 const rules = new Set([
@@ -160,9 +207,39 @@ for (const rule of [...rules].sort()) {
       console.error(`  ${htmlPath}:${x.line}:${x.column} ${x.message}`);
     }
   } else if (now < allowed) {
-    console.log(
-      `lint-frontend-inline: ${rule} shrank ${allowed} -> ${now}; regenerate the baseline (--write-baseline) to lock this in`,
+    failed = true;
+    console.error(
+      `lint-frontend-inline: ${rule} shrank ${allowed} -> ${now}; regenerate the baseline (--write-baseline) in the same commit to lock this in`,
     );
+  }
+  // Fingerprint multiset: a swapped violation (same count, new
+  // fingerprint) fails here even when the count check passes.
+  const nowFps = sortedFingerprints[rule] ?? {};
+  const baseFps = baseline.fingerprints?.[rule] ?? {};
+  for (const fp of new Set([...Object.keys(nowFps), ...Object.keys(baseFps)])) {
+    const n = nowFps[fp] ?? 0;
+    const b = baseFps[fp] ?? 0;
+    if (n > b) {
+      failed = true;
+      console.error(
+        `lint-frontend-inline: ${rule} new violation fingerprint ${fp} (${b} -> ${n})`,
+      );
+      for (const x of messages
+        .filter(
+          (y) =>
+            !y.fatal &&
+            (y.ruleId ?? '(no-rule)') === rule &&
+            fingerprintOf(y) === fp,
+        )
+        .slice(0, 5)) {
+        console.error(`  ${htmlPath}:${x.line}:${x.column} ${x.message}`);
+      }
+    } else if (n < b) {
+      failed = true;
+      console.error(
+        `lint-frontend-inline: ${rule} fingerprint ${fp} shrank ${b} -> ${n}; regenerate the baseline (--write-baseline) in the same commit`,
+      );
+    }
   }
 }
 

@@ -25,6 +25,9 @@ import {
   PRODUCT_NAME_MAX,
   QuantityType,
   MAX_QUANTITY,
+  PRODUCT_SIZES_MAX_COUNT,
+  isValidProductSize,
+  PRODUCT_SIZE_INVALID_MESSAGE_AR,
 } from '../product-quantity';
 import { isSafeProductImageUrl } from '../product-contract';
 import { round2 } from '../money';
@@ -1108,6 +1111,12 @@ export function validateProductImport(
       : null;
     if (sizes && sizes.join('،').length > 255)
       errs.push('المقاسات طويلة أوي — قلّلها.');
+    // ADV3: same server-side size charset as the API write path —
+    // Excel must not be the markup-bearing back door.
+    if (sizes && sizes.length > PRODUCT_SIZES_MAX_COUNT)
+      errs.push('المقاسات كتيرة أوي — قلّلها.');
+    if (sizes && sizes.some((x) => !isValidProductSize(x)))
+      errs.push(PRODUCT_SIZE_INVALID_MESSAGE_AR);
 
     let kind: 'product' | 'service' = 'product';
     const kindRaw = cell(cells, 'kind');

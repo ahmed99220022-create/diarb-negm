@@ -15,6 +15,11 @@
 //                                    activity owner) and into B
 //   - owner positive controls    -> card status/reconciliation 200,
 //                                    registry provider.status execute
+//   - ADV3: registry EXECUTE negatives over real HTTP for the
+//     dangerous actions themselves (provider.rollback,
+//     provider.draft.save, backup.restore, provider.activate) for
+//     unauthenticated/customer/delegate/scoped actors — before,
+//     only the read-only provider.status execute was proven here.
 //                                    200, activity-owner import
 //                                    template 200. Nothing mutates
 //                                    money/config: no credentials are
@@ -54,7 +59,7 @@ async function req(
   try {
     body = JSON.parse(text) as Body;
   } catch {
-    body = { raw: text } as Body;
+    body = { raw: text };
   }
   return { status: res.status, body };
 }
@@ -148,6 +153,31 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     ],
     ['POST', `/admin/card-gateway/checkout/${SOME_UUID}/reconcile`, {}],
   ];
+
+  // ADV3: dangerous registry actions — execute must refuse every
+  // non-owner actor over real HTTP before input validation/effect
+  // (assertActor runs first in the executor), so an empty input is
+  // a sound probe: 401 unauthenticated, 403 for everyone else.
+  const dangerousExecute = [
+    'provider.rollback',
+    'provider.draft.save',
+    'backup.restore',
+    'provider.activate',
+  ];
+  const executeAttempts = async (
+    token: string | undefined,
+    tag: string,
+  ): Promise<number[]> => {
+    const statuses: number[] = [];
+    for (const action of dangerousExecute) {
+      const r = await req('POST', `/admin/actions/${action}/execute`, token, {
+        input: {},
+        idempotencyKey: `adv3-${tag}-${action}-${Date.now()}`,
+      });
+      statuses.push(r.status);
+    }
+    return statuses;
+  };
 
   beforeAll(async () => {
     const login = await req('POST', '/auth/login', undefined, {
@@ -255,12 +285,17 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     vendorB = await makeVendor(ownerB, 'صيدلية مسارات خطيرة ب');
 
     const member = await freshUser();
-    const inv = await req('POST', `/vendors/${vendorA}/team`, vendorOwner.token, {
-      name: member.name,
-      phone: member.phone,
-      role: 'manager',
-      permissions: ['vendor_team.manage'],
-    });
+    const inv = await req(
+      'POST',
+      `/vendors/${vendorA}/team`,
+      vendorOwner.token,
+      {
+        name: member.name,
+        phone: member.phone,
+        role: 'manager',
+        permissions: ['vendor_team.manage'],
+      },
+    );
     expect([200, 201]).toContain(inv.status);
     const acc = await req(
       'POST',
@@ -300,6 +335,9 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
         })
       ).status,
     ).toBe(401);
+    expect(await executeAttempts(undefined, 'unauth')).toEqual([
+      401, 401, 401, 401,
+    ]);
   });
 
   it('plain customer: 403 on expansion/card-gateway/import/execute', async () => {
@@ -323,6 +361,9 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
         })
       ).status,
     ).toBe(403);
+    expect(await executeAttempts(customer, 'customer')).toEqual([
+      403, 403, 403, 403,
+    ]);
   });
 
   it('admin.config delegate: guard passes, owner-only service refuses (403)', async () => {
@@ -342,6 +383,10 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
         })
       ).status,
     ).toBe(403);
+    // Preparation grants (admin.config/admin.backup) never execute.
+    expect(await executeAttempts(delegate, 'delegate')).toEqual([
+      403, 403, 403, 403,
+    ]);
   });
 
   it('scoped team member: cannot import into own vendor (not activity owner) nor another vendor', async () => {
@@ -371,12 +416,20 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     // Scoped actor on the registry execute path too.
     expect(
       (
-        await req('POST', '/admin/actions/provider.status/execute', scopedMember, {
-          input: {},
-          idempotencyKey: `adv2-scoped-${Date.now()}`,
-        })
+        await req(
+          'POST',
+          '/admin/actions/provider.status/execute',
+          scopedMember,
+          {
+            input: {},
+            idempotencyKey: `adv2-scoped-${Date.now()}`,
+          },
+        )
       ).status,
     ).toBe(403);
+    expect(await executeAttempts(scopedMember, 'scoped')).toEqual([
+      403, 403, 403, 403,
+    ]);
   });
 
   it('owner positive controls: card status/reconciliation + registry execute + import template', async () => {

@@ -131,9 +131,22 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     return lines.slice(start, end).join('\n');
   }
   const noSwallow = (b: string) => {
+    // ADV3: every known failure-swallowing shape, not just three:
+    // continue-on-error, `|| true/echo/:/exit 0`, `; exit 0`, a
+    // bare `exit 0`, step/job `if: false`, CircleCI `when: on_fail`
+    // as the gate step, `set +e`, and any other `|| <command>`
+    // fallback except the two fail-closed shapes used here
+    // (`|| { ...; exit 1; }` and the psql-install `|| (sudo ...)`).
     expect(b).not.toContain('continue-on-error');
-    expect(b).not.toContain('|| true');
+    expect(b).not.toMatch(/\|\|\s*(true|:|echo\b|exit\s+0)/);
+    expect(b).not.toMatch(/;\s*exit\s+0\b/);
+    expect(b).not.toMatch(/^\s*exit\s+0\s*$/m);
+    expect(b).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     expect(b).not.toContain('when: on_fail');
+    expect(b).not.toMatch(/\bset\s+\+e\b/);
+    for (const m of b.matchAll(/\|\|\s*(\S)/g)) {
+      expect(['{', '(']).toContain(m[1]);
+    }
   };
 
   it('both CI systems run lint as a default job that can fail', () => {
@@ -141,8 +154,13 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(ghLint).toContain('run: npm run lint');
     noSwallow(ghLint);
     const ccLint = block(cc, 'lint', 2);
-    expect(ccLint).toContain('npm run lint');
+    // ADV3: the exact command line, not a bare text mention.
+    expect(ccLint).toMatch(/^\s*npm run lint\s*$/m);
     noSwallow(ccLint);
+    noSwallow(block(gh, 'unit', 2).split('Summary')[0]);
+    noSwallow(block(gh, 'frontend', 2));
+    noSwallow(block(cc, 'unit', 2).split('log excerpt')[0]);
+    noSwallow(block(cc, 'frontend', 2));
     // The lint job is actually scheduled: heavy-suites lists it with
     // the gate branch filter, not just defined.
     const heavy = block(cc, 'heavy-suites', 2);
@@ -177,6 +195,7 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     const param = block(cc, 'run-python-full', 2);
     expect(param).toContain('default: true');
     const py = block(cc, 'python-full', 2);
+    noSwallow(py.split('log excerpt')[0]);
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -215,5 +234,34 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
       expect(runner).toContain(v);
     }
     expect(runner).toContain('summary fails');
+    // ADV3: a missing job result fails the summary (never ignored).
+    expect(runner).toContain('MISSING (not passed to summary)');
+    expect(runner).not.toContain('[ -n "$result" ]');
+    // ADV3: any skipped e2e test in any suite fails the shard.
+    const runE2e = fs.readFileSync(
+      path.join(root, '.github', 'ci', 'run-e2e.sh'),
+      'utf-8',
+    );
+    expect(runE2e).toContain('ANY skipped test in ANY suite fails');
+    expect(runE2e).not.toContain(
+      'app|translation-lifecycle-integration|translation-r2-no-updatedat-worker)',
+    );
+  });
+
+  it('ADV3: triggers cannot be narrowed away silently', () => {
+    // GitHub: exact push branches + manual dispatch, no path
+    // filters that could skip the gate on a gate branch.
+    expect(gh).toContain("branches: [ci-github-actions, 'ci-verify-*']");
+    expect(gh).toContain('workflow_dispatch:');
+    expect(gh).not.toMatch(/^\s*paths(-ignore)?:/m);
+    expect(gh).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
+    // CircleCI: every workflow job (lint/unit/frontend/e2e/
+    // python-full) keeps the main + ci-verify-* branch filter and
+    // no ignore filter narrows it further.
+    const workflows = cc.slice(cc.indexOf('\nworkflows:'));
+    expect(workflows.match(/- main/g)).toHaveLength(5);
+    expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(5);
+    expect(workflows).not.toContain('ignore:');
+    expect(cc).not.toContain('when: on_fail');
   });
 });

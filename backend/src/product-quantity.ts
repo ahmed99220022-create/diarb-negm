@@ -22,6 +22,24 @@
  *  لا تضف length للكيان: synchronize هيحاول يصغّر العمود عند
  *  الإقلاع ويفشل النشر. */
 export const PRODUCT_NAME_MAX = 255;
+/** ADV3 (stored-XSS closure): a product size is a short label
+ *  ('S', 'XL', '52', '38-40', 'مقاس كبير'), never markup. Every
+ *  write path (create/update via normalizeSizes, Excel import)
+ *  enforces this charset + per-size/count caps server-side; the
+ *  frontend also esc()s sizes when rendering the <option>s, so a
+ *  legacy/hostile stored value still cannot break out. */
+export const PRODUCT_SIZE_MAX = 32;
+export const PRODUCT_SIZES_MAX_COUNT = 50;
+const PRODUCT_SIZE_RE = /^[\p{L}\p{N}][\p{L}\p{N} .+\-/\u2013\u2014]*$/u;
+export function isValidProductSize(size: string): boolean {
+  return (
+    size.length >= 1 &&
+    size.length <= PRODUCT_SIZE_MAX &&
+    PRODUCT_SIZE_RE.test(size)
+  );
+}
+export const PRODUCT_SIZE_INVALID_MESSAGE_AR =
+  'المقاس شكله مش مظبوط — اكتب مقاسات قصيرة بس زي S أو XL أو 52 أو 38-40، من غير رموز أو علامات.';
 export const PRODUCT_DESCRIPTION_MAX = 2000;
 
 export type QuantityType = 'limited' | 'open';

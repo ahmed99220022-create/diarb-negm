@@ -317,21 +317,18 @@ for s in $SUITES; do
   # A zero-count row is only sound as a failure (verify_shards.py rejects
   # exit=0/total=0): Jest crashed without a Tests: line, or ran nothing.
   if [ "$t_total" -eq 0 ] && [ "$row_exit" -eq 0 ]; then row_exit=1; fi
-  # With the second API wired in, the app suite must execute every test:
-  # any skip means the API_BASE_FAIL wiring regressed — fail, don't pass
-  # with silently skipped R64 tests. Same for the two translation
-  # suites with their dedicated DBs wired in (CircleCI #350): any skip
-  # means the TRANSLATION_* wiring regressed. These three are the only
-  # suites with conditional describe.skip in backend/test.
-  case "$s" in
-    app|translation-lifecycle-integration|translation-r2-no-updatedat-worker)
-      t_skipped="$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '^[0-9]+' || true)"
-      if [ "${t_skipped:-0}" -ne 0 ]; then
-        echo "$s: $t_skipped skipped test(s) despite dedicated wiring — failing run" | tee -a "$SUMMARY"
-        row_exit=1
-      fi
-      ;;
-  esac
+  # ADV3: ANY skipped test in ANY suite fails the run. The wiring
+  # for every conditional suite is provided here (app's second API,
+  # the translation suites' dedicated DBs, r4fix-payment-terms'
+  # DATABASE_URL), and no suite has a legitimate skip — the old
+  # 3-suite allowlist let r4fix-payment-terms skip silently if its
+  # DATABASE_URL wiring broke, and any future conditional suite
+  # would have inherited that hole.
+  t_skipped="$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '^[0-9]+' || true)"
+  if [ "${t_skipped:-0}" -ne 0 ]; then
+    echo "$s: $t_skipped skipped test(s) despite dedicated wiring — failing run" | tee -a "$SUMMARY"
+    row_exit=1
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$row_exit" "$t_passed" "$t_failed" \
     "$t_total" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
   if [ $code -ne 0 ] || [ "$row_exit" -ne 0 ]; then

@@ -118,8 +118,14 @@ self.addEventListener('notificationclick', function (event) {
   /* AUDIT-UI: رابط إشعار خارج نطاق التطبيق لا يُفتح أبدًا (تصيّد) —
      نرجع لبداية نطاق التطبيق. */
   try {
-    if (new URL(target).origin !== self.location.origin)
-      target = self.registration.scope;
+    /* ADV3: same-origin is not enough on a shared origin (GitHub
+       Pages) — the target must stay inside this app's scope. */
+    var scope = self.registration.scope;
+    if (
+      new URL(target).origin !== self.location.origin ||
+      target.indexOf(scope) !== 0
+    )
+      target = scope;
   } catch {
     target = self.registration.scope;
   }

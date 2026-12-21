@@ -128,8 +128,12 @@ describe('DELETE /vendors/:id — classification + wiring pins', () => {
   });
 
   it('service: owner-only first, no grantable vendor assert in deleteVendor', () => {
+    // ADV3: scope to the method body (next method boundary), not a
+    // blind 1800-char window that breaks when neighbours grow.
     const i = catalog.indexOf('async deleteVendor(');
-    const body = catalog.slice(i, i + 1800);
+    const next = catalog.indexOf('\n  async ', i + 1);
+    expect(next).toBeGreaterThan(i);
+    const body = catalog.slice(i, next);
     expect(body).toContain('assertDestructiveOwnerOnly(this.ds, admin)');
     expect(body).not.toContain('assertOwnerOrGrantedForVendor');
     expect(body.indexOf('assertDestructiveOwnerOnly')).toBeLessThan(
@@ -138,18 +142,34 @@ describe('DELETE /vendors/:id — classification + wiring pins', () => {
   });
 
   it('controller: no grantable vendors.manage decorator on DELETE :id', () => {
-    const call = catalog.indexOf('return this.svc.deleteVendor(id, u, body ?? {});');
+    const call = catalog.indexOf(
+      'return this.svc.deleteVendor(id, u, body ?? {});',
+    );
     expect(call).toBeGreaterThan(-1);
     const i = catalog.lastIndexOf("@Delete(':id')", call);
     expect(i).toBeGreaterThan(-1);
-    const before = catalog.slice(Math.max(0, i - 700), i);
-    expect(before).not.toContain("@RequirePermissions('vendors.manage')");
-    expect(catalog.slice(i, i + 320)).toContain('this.svc.deleteVendor');
+    // ADV3: only the DELETE handler's OWN decorators (from its
+    // @UseGuards to the call) — the neighbouring delete-preview
+    // route legitimately carries vendors.manage for preparation
+    // and must not false-positive this pin.
+    const guards = catalog.lastIndexOf('@UseGuards', i);
+    expect(guards).toBeGreaterThan(-1);
+    const handler = catalog.slice(guards, call);
+    expect(handler).toContain("@Delete(':id')");
+    expect(handler).not.toContain('@RequirePermissions');
+    // ...while preparation stays explicitly grantable, by contrast.
+    const preview = catalog.indexOf("@Get(':id/delete-preview')");
+    expect(preview).toBeGreaterThan(-1);
+    expect(
+      catalog.slice(catalog.lastIndexOf('@UseGuards', preview), preview),
+    ).toContain("@RequirePermissions('vendors.manage')");
   });
 
   it('frontend: both delete-vendor handlers are owner-only, not grantable', () => {
     expect(html).not.toContain("guardCode('vendors.manage','مسح الأنشطة')");
     const hits = html.split("guardOwnerOnly('مسح الأنشطة')").length - 1;
-    expect(hits).toBe(2);
+    // ADV3: at least the two known handlers; an exact count broke
+    // on any legitimate third owner-only entry point.
+    expect(hits).toBeGreaterThanOrEqual(2);
   });
 });
