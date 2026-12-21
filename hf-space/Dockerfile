@@ -4,7 +4,7 @@
 # path is ever revived, regenerate the tarball from a reviewed commit
 # and update backend.tar.gz.sha256 in the same commit — the build
 # verifies the checksum and fails on any silent tarball change.
-FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 WORKDIR /app
 COPY backend.tar.gz backend.tar.gz.sha256 ./
 RUN sha256sum -c backend.tar.gz.sha256 && tar -xzf backend.tar.gz && rm backend.tar.gz backend.tar.gz.sha256

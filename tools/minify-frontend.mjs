@@ -252,8 +252,12 @@ async function main() {
   if (count(html, '__DN_BUILD__') > 0 && count(out, '__DN_BUILD__') === 0) {
     throw new Error('minify: __DN_BUILD__ version guard placeholder was lost');
   }
-  if (count(out, 'localhost') !== count(html, 'localhost')) {
-    throw new Error('minify: localhost reference count changed');
+  // Capacity-debt: comment stripping legitimately REMOVES localhost
+  // mentions (one lived in a JS comment, so equality made every
+  // minified publish fail on the current source). The guard's job
+  // is that minification never INTRODUCES a localhost reference.
+  if (count(out, 'localhost') > count(html, 'localhost')) {
+    throw new Error('minify: localhost reference count increased');
   }
   // عيّنة نص عربي: إن وُجدت في الإدخال يجب أن تبقى حرفيًا في الخرج.
   for (const sample of ['المنصة الخدمية', 'ديرب نجم']) {

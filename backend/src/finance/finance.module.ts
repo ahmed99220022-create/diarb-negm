@@ -681,70 +681,78 @@ export class FinanceService {
     const weekly = cashflowWeeklySeries(daily);
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
     // الاستحقاق = endsAt، والمبلغ = سعر الباقة الشهري الحالي.
-    /* Capacity-adv5 P1-2 (partial): narrow column selects on the
-     * whole-table reads below (full entities incl. image data URLs
-     * were loaded to use 2-4 fields) and a single-pass per-vendor
-     * last-paid map instead of filter+sort per vendor
-     * (O(vendors x payments)). Output values are unchanged; the
-     * unbounded owner reports themselves remain (truncating a
-     * financial report would corrupt it — SQL aggregation is the
-     * remaining fix, documented in the adv5 fix report). */
-    const subs = await this.ds.getRepository(Subscription).find({
-      select: {
-        vendorId: true,
-        planId: true,
-        endsAt: true,
-        status: true,
-        createdAt: true,
-      },
-      order: { createdAt: 'ASC' },
-    });
-    // تدقيق 2026-12-10: الاستحقاق القادم من نهاية التغطية المدفوعة
-    // (أبعد periodEnd في دفتر الاشتراك — النموذج المتدحرج) لا من
-    // endsAt صف الاشتراك التقويمي، وإلا ظهر المدفوع مستحقًا بدري.
-    const subPayRows = await this.subPayments.find({
-      where: { kind: 'subscription' },
-      select: { vendorId: true, amount: true, paidAt: true, periodEnd: true },
-    });
+    /* Capacity-debt (capacity-adv5 P1-2): the forecast inputs are
+     * SQL aggregates — latest subscription per vendor (DISTINCT
+     * ON), per-vendor paid-until + last positive payment (GROUP
+     * BY) — instead of loading every subscription/payment row.
+     * Tie semantics: latest by createdAt (id breaks ties
+     * deterministically; the old ASC scan let DB order decide),
+     * last positive payment by paidAt DESC, id ASC. Plans/vendors
+     * are fetched only for the vendors/plans actually referenced. */
+    const subs = await this.ds
+      .getRepository(Subscription)
+      .createQueryBuilder('s')
+      .distinctOn(['s.vendorId'])
+      .select([
+        's.vendorId',
+        's.planId',
+        's.endsAt',
+        's.status',
+        's.createdAt',
+      ])
+      .orderBy('s.vendorId', 'ASC')
+      .addOrderBy('s.createdAt', 'DESC')
+      .addOrderBy('s.id', 'DESC')
+      .getMany();
+    const payAgg = await this.subPayments
+      .createQueryBuilder('p')
+      .select('p.vendorId', 'vendorId')
+      .addSelect('MAX(p."periodEnd")', 'paidUntil')
+      .addSelect(
+        `(ARRAY_AGG(p.amount ORDER BY p."paidAt" DESC, p.id ASC) FILTER (WHERE p.amount > 0))[1]`,
+        'lastAmount',
+      )
+      .where(`p.kind = 'subscription'`)
+      .groupBy('p.vendorId')
+      .getRawMany<{
+        vendorId: string;
+        paidUntil: string | Date | null;
+        lastAmount: string | null;
+      }>();
     const paidUntilByVendor = new Map<string, Date>();
-    // Last positive payment per vendor (forecast price): first row
-    // wins ties on paidAt, matching the previous stable sort desc.
-    const lastPaidByVendor = new Map<
-      string,
-      { paidAtMs: number; amount: number }
-    >();
-    for (const p of subPayRows) {
-      if (Number(p.amount) > 0) {
-        const paidAtMs = new Date(p.paidAt).getTime();
-        const cur = lastPaidByVendor.get(p.vendorId);
-        if (!cur || paidAtMs > cur.paidAtMs)
-          lastPaidByVendor.set(p.vendorId, {
-            paidAtMs: isNaN(paidAtMs) ? -Infinity : paidAtMs,
-            amount: Number(p.amount),
-          });
+    const lastPaidByVendor = new Map<string, { amount: number }>();
+    for (const r of payAgg) {
+      if (r.paidUntil) {
+        const d = new Date(r.paidUntil);
+        if (!isNaN(d.getTime())) paidUntilByVendor.set(r.vendorId, d);
       }
-      if (!p.periodEnd) continue;
-      const d = new Date(p.periodEnd);
-      if (isNaN(d.getTime())) continue;
-      const prev = paidUntilByVendor.get(p.vendorId);
-      if (!prev || d > prev) paidUntilByVendor.set(p.vendorId, d);
+      if (r.lastAmount != null)
+        lastPaidByVendor.set(r.vendorId, { amount: Number(r.lastAmount) });
     }
+    const _planIds = [...new Set(subs.map((x) => x.planId))].filter(Boolean);
+    const _vendorIds = [...new Set(subs.map((x) => x.vendorId))].filter(
+      Boolean,
+    );
     const planById = new Map(
-      (await this.plans.find({ select: { id: true, priceMonthly: true } })).map(
-        (p) => [p.id, p],
-      ),
+      (_planIds.length
+        ? await this.plans.find({
+            where: _planIds.map((id) => ({ id })),
+            select: { id: true, priceMonthly: true },
+          })
+        : []
+      ).map((x) => [x.id, x]),
     );
     const vendorById = new Map(
-      (
-        await this.vendors.find({
-          select: { id: true, nameAr: true, revenueModel: true },
-        })
+      (_vendorIds.length
+        ? await this.vendors.find({
+            where: _vendorIds.map((id) => ({ id })),
+            select: { id: true, nameAr: true, revenueModel: true },
+          })
+        : []
       ).map((v) => [v.id, v]),
     );
-    const latestByVendor = new Map<string, Subscription>();
-    for (const s of subs) latestByVendor.set(s.vendorId, s);
     const inputs: DueSubscriptionInput[] = [];
-    for (const s of latestByVendor.values()) {
+    for (const s of subs) {
       const plan = planById.get(s.planId);
       const v = vendorById.get(s.vendorId);
       inputs.push({
@@ -1161,9 +1169,29 @@ export class FinanceService {
   ): Promise<
     Map<string, { amount: number; originalTotal: number | null; at: Date }>
   > {
+    // Capacity-debt (capacity-adv5 P1-2): the vendor scope filter
+    // used to run in JS after loading every approved refund (full
+    // entities incl. proof-image data URLs). Push it into SQL and
+    // select only the columns the map reads.
     const qb = this.refunds
       .createQueryBuilder('r')
+      .select([
+        'r.id',
+        'r.kind',
+        'r.orderId',
+        'r.bookingId',
+        'r.vendorId',
+        'r.userId',
+        'r.amount',
+        'r.originalTotal',
+        'r.reviewedAt',
+        'r.createdAt',
+      ])
       .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
+    if (scope.vendorIds && scope.vendorIds.length)
+      qb.andWhere('r."vendorId" IN (:...vids)', { vids: scope.vendorIds });
+    else if (scope.vendorIds && !scope.vendorIds.length)
+      qb.andWhere('1 = 0');
     if (range.start)
       qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', {
         start: range.start,
@@ -1667,7 +1695,9 @@ export class FinanceService {
       if (!v) throw new NotFoundException('النشاط غير موجود');
       vendorIds = [q.vendorId];
     } else {
-      vendorIds = (await this.vendors.find()).map((v) => v.id);
+      vendorIds = (
+        await this.vendors.find({ select: { id: true } })
+      ).map((v) => v.id);
     }
     if (!vendorIds.length) return { vendors: [] };
     const refunds = await this.approvedRefundMap(
@@ -1680,43 +1710,86 @@ export class FinanceService {
       },
       { start: null, end: null },
     );
+    /* Capacity-debt (capacity-adv5 P1-2): narrow columns on every
+     * read (orders/bookings/vendors carry receipt/photo data URLs),
+     * orphan bookings resolved by a SQL JOIN filtered to the
+     * scoped vendors (was: every orphan booking + every resource
+     * in JS), subscription/commission paid totals as a SQL GROUP
+     * BY, and ONE pass over orders/bookings accumulating per
+     * vendor (was filter-per-vendor: O(vendors x rows)). The
+     * per-vendor round2 accumulation order is unchanged. */
     const orderList = await this.orders.find({
       where: vendorIds.map((id) => ({ vendorId: id })),
+      select: {
+        id: true,
+        vendorId: true,
+        status: true,
+        paymentMethod: true,
+        paymentStatus: true,
+        total: true,
+        subtotal: true,
+        cashOnDeliveryFee: true,
+        deliveryFee: true,
+        paymentModeSnapshot: true,
+        amountDueNow: true,
+        balanceDue: true,
+        balancePaidAt: true,
+      },
     });
     const bookingList = await this.bookings.find({
       where: vendorIds.map((id) => ({ vendorId: id })),
+      select: {
+        id: true,
+        vendorId: true,
+        status: true,
+        paymentStatus: true,
+        totalPrice: true,
+        paidAmount: true,
+      },
     });
     // الحجوزات اليتيمة (vendorId null — G1) تُنسب عبر المورد، كما
     // يفعل التقرير، حتى لا تضيع مبيعاتها من الحساب.
     const resolvedVendorByBooking = new Map<string, string>();
-    const orphanBookings = await this.bookings.find({
-      where: { vendorId: IsNull() },
-    });
-    if (orphanBookings.length) {
-      const resIds = [
-        ...new Set(
-          orphanBookings
-            .map((b) => b.resourceId)
-            .filter((x): x is string => !!x),
-        ),
-      ];
-      const resRows = resIds.length
-        ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
-        : [];
-      const resById = new Map(resRows.map((r) => [r.id, r]));
-      for (const b of orphanBookings) {
-        const vId = b.resourceId ? resById.get(b.resourceId)?.vendorId : null;
-        if (vId && vendorIds.includes(vId)) {
-          resolvedVendorByBooking.set(b.id, vId);
-          bookingList.push(b);
-        }
-      }
+    const orphanRows = await this.bookings
+      .createQueryBuilder('b')
+      .innerJoin('bookable_resources', 'res', 'res.id = b."resourceId"')
+      .select([
+        'b.id AS id',
+        'b.status AS status',
+        'b."paymentStatus" AS "paymentStatus"',
+        'b."totalPrice" AS "totalPrice"',
+        'b."paidAmount" AS "paidAmount"',
+        'res."vendorId" AS "resolvedVendorId"',
+      ])
+      .where('b."vendorId" IS NULL')
+      .andWhere('res."vendorId" IN (:...vids)', { vids: vendorIds })
+      .getRawMany<{
+        id: string;
+        status: string;
+        paymentStatus: string;
+        totalPrice: string;
+        paidAmount: string | null;
+        resolvedVendorId: string;
+      }>();
+    for (const b of orphanRows) {
+      resolvedVendorByBooking.set(b.id, b.resolvedVendorId);
+      bookingList.push(b as never);
     }
-    const payRows = await this.subPayments.find({
-      where: vendorIds.map((id) => ({ vendorId: id })),
-    });
+    const payAgg = await this.subPayments
+      .createQueryBuilder('p')
+      .select('p.vendorId', 'vendorId')
+      .addSelect('p.kind', 'kind')
+      .addSelect('COALESCE(SUM(p.amount), 0)', 'total')
+      .where('p."vendorId" IN (:...vids)', { vids: vendorIds })
+      .groupBy('p.vendorId')
+      .addGroupBy('p.kind')
+      .getRawMany<{ vendorId: string; kind: string; total: string }>();
+    const paidByVendorKind = new Map<string, number>();
+    for (const r of payAgg)
+      paidByVendorKind.set(`${r.vendorId}|${r.kind}`, Number(r.total ?? 0));
     const vendorRows = await this.vendors.find({
       where: vendorIds.map((id) => ({ id })),
+      select: { id: true, nameAr: true },
     });
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
     const _dw = await this.deliveryWorkSection(
@@ -1734,57 +1807,68 @@ export class FinanceService {
         .filter((c) => c.vendorId)
         .map((c) => [c.vendorId as string, c]),
     );
+    const accByVendor = new Map<
+      string,
+      { sales: number; returns: number }
+    >();
+    const acc = (vid: string) => {
+      let a = accByVendor.get(vid);
+      if (!a) {
+        a = { sales: 0, returns: 0 };
+        accByVendor.set(vid, a);
+      }
+      return a;
+    };
+    for (const o of orderList) {
+      if (!o.vendorId) continue;
+      const m = orderMoney({
+        status: o.status,
+        paymentMethod: o.paymentMethod ?? null,
+        paymentStatus: o.paymentStatus,
+        total: Number(o.total),
+        subtotal: Number(o.subtotal),
+        cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+        approvedRefundAmount: refunds.get(`o:${o.id}`)?.amount ?? 0,
+        // تدقيق 2026-12-10: paid هو المستلم فعلًا (لقطة الأصلي
+        // للجزئي) — بلا اللقطة كان المرتجع الجزئي يُخصم مرتين
+        // من رصيد حساب التاجر (total مقلَّل + returns).
+        paidTotal: refunds.get(`o:${o.id}`)?.originalTotal ?? undefined,
+        paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+        amountDueNow: o.amountDueNow ?? null,
+        balanceDue: o.balanceDue ?? null,
+        balancePaidAt: o.balancePaidAt ?? null,
+        commissionRate: 0,
+        commissionAccrues: false,
+      });
+      const a = acc(o.vendorId);
+      a.sales = round2(a.sales + m.paid);
+      a.returns = round2(a.returns + m.refunded);
+    }
+    for (const b of bookingList) {
+      const vid =
+        (b.vendorId ?? null) ?? resolvedVendorByBooking.get(b.id) ?? null;
+      if (!vid) continue;
+      const m = bookingMoney({
+        status: b.status,
+        paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice),
+        paidAmount: Number(b.paidAmount ?? 0),
+        approvedRefundAmount: refunds.get(`b:${b.id}`)?.amount ?? 0,
+      });
+      const a = acc(vid);
+      a.sales = round2(a.sales + m.paid);
+      a.returns = round2(a.returns + m.refunded);
+    }
     const vendors = vendorIds.map((vid) => {
-      let sales = 0;
-      let returns = 0;
-      for (const o of orderList.filter((o) => o.vendorId === vid)) {
-        const m = orderMoney({
-          status: o.status,
-          paymentMethod: o.paymentMethod ?? null,
-          paymentStatus: o.paymentStatus,
-          total: Number(o.total),
-          subtotal: Number(o.subtotal),
-          cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-          approvedRefundAmount: refunds.get(`o:${o.id}`)?.amount ?? 0,
-          // تدقيق 2026-12-10: paid هو المستلم فعلًا (لقطة الأصلي
-          // للجزئي) — بلا اللقطة كان المرتجع الجزئي يُخصم مرتين
-          // من رصيد حساب التاجر (total مقلَّل + returns).
-          paidTotal: refunds.get(`o:${o.id}`)?.originalTotal ?? undefined,
-          paymentModeSnapshot: o.paymentModeSnapshot ?? null,
-          amountDueNow: o.amountDueNow ?? null,
-          balanceDue: o.balanceDue ?? null,
-          balancePaidAt: o.balancePaidAt ?? null,
-          commissionRate: 0,
-          commissionAccrues: false,
-        });
-        sales = round2(sales + m.paid);
-        returns = round2(returns + m.refunded);
-      }
-      for (const b of bookingList.filter(
-        (b) =>
-          (b.vendorId ?? null) === vid ||
-          resolvedVendorByBooking.get(b.id) === vid,
-      )) {
-        const m = bookingMoney({
-          status: b.status,
-          paymentStatus: b.paymentStatus,
-          totalPrice: Number(b.totalPrice),
-          paidAmount: Number(b.paidAmount ?? 0),
-          approvedRefundAmount: refunds.get(`b:${b.id}`)?.amount ?? 0,
-        });
-        sales = round2(sales + m.paid);
-        returns = round2(returns + m.refunded);
-      }
-      const mine = payRows.filter((p) => p.vendorId === vid);
+      const { sales, returns } = accByVendor.get(vid) ?? {
+        sales: 0,
+        returns: 0,
+      };
       const subscriptionPaid = round2(
-        mine
-          .filter((p) => p.kind === 'subscription')
-          .reduce((a, p) => a + Number(p.amount ?? 0), 0),
+        paidByVendorKind.get(`${vid}|subscription`) ?? 0,
       );
       const commissionPaid = round2(
-        mine
-          .filter((p) => p.kind === 'commission')
-          .reduce((a, p) => a + Number(p.amount ?? 0), 0),
+        paidByVendorKind.get(`${vid}|commission`) ?? 0,
       );
       const accountBalance = round2(
         sales - returns - subscriptionPaid - commissionPaid,

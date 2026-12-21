@@ -6,12 +6,14 @@
 # unpkg / cdnjs package@version that is not listed here, or if a
 # listed pin disappears (stale inventory). Bumping a version here
 # is a reviewed change (CODEOWNERS covers .github/).
-# NOTE: tesseract.js-core + ara/eng language data still load from
-# jsDelivr without SRI (the main script + worker are SRI/fetch
-# pinned in index.html). Self-hosting core+lang data with the
-# frontend is the remaining P1-1 fix — not done yet, do not claim
-# otherwise. Google Fonts CSS is dynamic (no SRI possible).
-tesseract.js@5.1.1
-tesseract.js-core@5.1.1
+# NOTE (2026-12-21, capacity-debt): tesseract.js@5.1.1 +
+# tesseract.js-core@5.1.1 + ara/eng language data are SELF-HOSTED
+# under frontend/vendor/tesseract-5.1.1/ (SHA256SUMS pinned,
+# verified by supplychain-check.sh, included in the SBOM by
+# .github/ci/sbom-merge.mjs) — they must NOT reappear as CDN
+# references; any jsDelivr/unpkg/cdnjs URL in the frontend fails
+# this gate unless deliberately re-inventoried here. Google Fonts
+# CSS is dynamic (no SRI possible) and remains the only runtime
+# CDN dependency.
 fonts.googleapis.com
 fonts.gstatic.com

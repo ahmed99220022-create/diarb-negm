@@ -65,9 +65,11 @@ describe('capacity-adv5 P1-2 cashflow single-pass + narrow selects', () => {
   });
 
   it('whole-table reads select only the fields used', () => {
-    expect(cashflow).toContain(
-      'select: { vendorId: true, amount: true, paidAt: true, periodEnd: true }',
-    );
+    // Capacity-debt superseded the narrow whole-table reads with
+    // SQL aggregation (DISTINCT ON + GROUP BY) — no payment rows
+    // are loaded at all now.
+    expect(cashflow).toContain('distinctOn');
+    expect(cashflow).toContain('ARRAY_AGG');
     expect(cashflow).toContain(
       'select: { id: true, nameAr: true, revenueModel: true }',
     );
@@ -107,8 +109,11 @@ describe('supply-adv5 P1-2/P2-1/P2-2/P2-5/P2-9 CI gates', () => {
     expect(sh).toContain('frontend-cdn-deps.txt');
     expect(sh).toContain('*.tar.gz');
     const inv = read('.github/ci/frontend-cdn-deps.txt');
-    expect(inv).toContain('tesseract.js@5.1.1');
-    expect(inv).toContain('tesseract.js-core@5.1.1');
+    // Capacity-debt: tesseract self-hosted — inventory records the
+    // closure and only Google Fonts remains a runtime CDN dep.
+    expect(inv).toContain('SELF-HOSTED');
+    expect(inv).toContain('fonts.googleapis.com');
+    expect(inv).not.toMatch(/^tesseract/m);
   });
 
   it('dependabot cooldown on every ecosystem; CODEOWNERS widened', () => {

@@ -6228,25 +6228,38 @@ export class PeopleService {
     const seen = new Set<string>();
     const key = (vendorId: string, kind: string, d: Date) =>
       vendorId + '|' + kind + '|' + dayStr(d);
-    for (const p of await this.payments.find())
+    // Capacity-debt: dedupe keys only — narrow columns on every
+    // whole-table read in this backfill (rows still unbounded by
+    // design: it reconstructs history and must see every key; the
+    // fix is column weight, documented in the capacity-debt report).
+    for (const p of await this.payments.find({
+      select: { vendorId: true, kind: true, paidAt: true },
+    }))
       seen.add(key(p.vendorId, p.kind, new Date(p.paidAt)));
     let inserted = 0;
     const entries = await this.audit.find({
       where: { action: 'subscription.cash_paid' },
       order: { createdAt: 'ASC' },
+      select: { action: true, resourceId: true, details: true, createdAt: true },
     });
     const commEntries = await this.audit.find({
       where: { action: 'commission.cash_paid' },
       order: { createdAt: 'ASC' },
+      select: { action: true, resourceId: true, details: true, createdAt: true },
     });
     // Fix round 6, I8 — the per-entry lookups below used to hit the DB
     // twice per audit line (subscription row + its plan). Preload both
     // tables once; the audit history is small and the maps are exact.
-    const allSubs = await this.subs.find({ order: { createdAt: 'ASC' } });
+    const allSubs = await this.subs.find({
+      order: { createdAt: 'ASC' },
+      select: { id: true, vendorId: true, planId: true, createdAt: true },
+    });
     const subById = new Map(allSubs.map((s) => [s.id, s]));
     const latestSubByVendor = new Map<string, Subscription>();
     for (const s of allSubs) latestSubByVendor.set(s.vendorId, s);
-    const allPlans = await this.plans.find();
+    const allPlans = await this.plans.find({
+      select: { id: true, priceMonthly: true },
+    });
     const planById = new Map(allPlans.map((p) => [p.id, p]));
     for (const e of [...entries, ...commEntries]) {
       const det = e.details ?? {};
@@ -6300,6 +6313,7 @@ export class PeopleService {
     }
     const paidSubs = await this.subs
       .createQueryBuilder('s')
+      .select(['s.id', 's.vendorId', 's.planId', 's.paidAt', 's.paymentMethod'])
       .where('s."paidAt" IS NOT NULL')
       .getMany();
     for (const s of paidSubs) {
@@ -8289,16 +8303,64 @@ export class PeopleService {
     // alone, 4 round trips per read). The probe also fires the
     // backfill/orphan heals when — and only when — they have work.
     await this.runSubscriptionHealsIfNeeded();
-    const vendors = await this.vendors.find({ order: { createdAt: 'DESC' } });
-    const couriers = await this.couriers.find({ order: { createdAt: 'DESC' } });
+    // Capacity-debt (capacity-adv5 P1-2): narrow columns (vendor/
+    // courier rows carry image data URLs) and ONLY the users these
+    // rows reference — this used to load EVERY user (incl. password
+    // hashes) on every call.
+    const vendors = await this.vendors.find({
+      order: { createdAt: 'DESC' },
+      select: {
+        id: true,
+        ownerId: true,
+        nameAr: true,
+        phone: true,
+        categoryId: true,
+        description: true,
+        status: true,
+        commissionPercent: true,
+        revenueModel: true,
+        createdAt: true,
+      },
+    });
+    const couriers = await this.couriers.find({
+      order: { createdAt: 'DESC' },
+      select: {
+        id: true,
+        userId: true,
+        note: true,
+        status: true,
+        vehicleType: true,
+        coverageAreas: true,
+        company: true,
+        gpsAcknowledged: true,
+        createdAt: true,
+      },
+    });
     const summaries = await this.subscriptionSummariesFor(
       vendors.map((v) => v.id),
     );
-    const users = await this.users.find();
+    const _jrUserIds = [
+      ...new Set([
+        ...vendors.map((v) => v.ownerId),
+        ...couriers.map((c) => c.userId),
+      ]),
+    ].filter(Boolean);
+    const users = _jrUserIds.length
+      ? await this.users.find({
+          where: _jrUserIds.map((id) => ({ id })),
+          select: {
+            id: true,
+            fullName: true,
+            gender: true,
+            phone: true,
+            email: true,
+          },
+        })
+      : [];
     const byId = new Map(users.map((u) => [u.id, u]));
     const _jrCats = await this.vendors.manager
       .getRepository(Category)
-      .find()
+      .find({ select: { id: true, slug: true } })
       .catch(() => [] as Category[]);
     const _jrSlugById = new Map(_jrCats.map((c) => [c.id, c.slug]));
     const out: JoinRequestRow[] = [];
@@ -13107,17 +13169,28 @@ export class PeopleService {
       order: { createdAt: 'DESC' },
     });
     if (!rows.length) return [];
+    // Capacity-debt (capacity-adv5 P1-2): only the referenced
+    // vendors/owners, narrow columns — was EVERY user row.
     const vendors = await this.vendors.find({
-      where: rows.map((r) => ({ id: r.vendorId })),
+      where: [...new Set(rows.map((r) => r.vendorId))].map((id) => ({ id })),
+      select: { id: true, nameAr: true, ownerId: true, categoryId: true },
     });
     const venById = new Map(vendors.map((x) => [x.id, x]));
-    const users = await this.users.find();
+    const _rcOwnerIds = [...new Set(vendors.map((v) => v.ownerId))].filter(
+      Boolean,
+    );
+    const users = _rcOwnerIds.length
+      ? await this.users.find({
+          where: _rcOwnerIds.map((id) => ({ id })),
+          select: { id: true, fullName: true, phone: true, gender: true },
+        })
+      : [];
     const userById = new Map(users.map((u) => [u.id, u]));
     // V5 receipt rows carry no category — resolve the slug here so the
     // row can carry the computed ownerTitle.
     const _rcCats = await this.vendors.manager
       .getRepository(Category)
-      .find()
+      .find({ select: { id: true, slug: true } })
       .catch(() => [] as Category[]);
     const _rcSlugById = new Map(_rcCats.map((c) => [c.id, c.slug]));
     return rows.map((r) => {
@@ -13148,25 +13221,47 @@ export class PeopleService {
     await this.assertOwner(user, 'subscriptions.manage');
     const pending = await this.listPendingSubscriptionReceipts();
     const pendingTotal = pending.reduce((a, r) => a + Number(r.amount ?? 0), 0);
-    const all = await this.payments.find();
-    const curMonth = this.monthOf(new Date());
-    const sumKind = (kind: string, month?: string) =>
-      all
-        .filter(
-          (p) =>
-            p.kind === kind &&
-            (!month || this.monthOf(new Date(p.paidAt)) === month),
-        )
-        .reduce((a, p) => a + Number(p.amount ?? 0), 0);
+    // Capacity-debt (capacity-adv5 P1-2): collected totals are one
+    // SQL aggregate instead of loading EVERY payment row into JS.
+    // Month bounds are the same local-calendar month monthOf()
+    // used: [first of month, first of next month) in server time.
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const agg = await this.payments
+      .createQueryBuilder('p')
+      .select(
+        `COALESCE(SUM(p.amount) FILTER (WHERE p.kind = 'subscription'), 0)`,
+        'subLife',
+      )
+      .addSelect(
+        `COALESCE(SUM(p.amount) FILTER (WHERE p.kind = 'commission'), 0)`,
+        'commLife',
+      )
+      .addSelect(
+        `COALESCE(SUM(p.amount) FILTER (WHERE p.kind = 'subscription' AND p."paidAt" >= :monthStart AND p."paidAt" < :monthEnd), 0)`,
+        'subMonth',
+      )
+      .addSelect(
+        `COALESCE(SUM(p.amount) FILTER (WHERE p.kind = 'commission' AND p."paidAt" >= :monthStart AND p."paidAt" < :monthEnd), 0)`,
+        'commMonth',
+      )
+      .setParameters({ monthStart, monthEnd })
+      .getRawOne<{
+        subLife: string;
+        commLife: string;
+        subMonth: string;
+        commMonth: string;
+      }>();
     return {
       pending,
       pendingTotal,
       pendingCount: pending.length,
       collected: {
-        subscriptionLifetime: sumKind('subscription'),
-        commissionLifetime: sumKind('commission'),
-        subscriptionThisMonth: sumKind('subscription', curMonth),
-        commissionThisMonth: sumKind('commission', curMonth),
+        subscriptionLifetime: Number(agg?.subLife ?? 0),
+        commissionLifetime: Number(agg?.commLife ?? 0),
+        subscriptionThisMonth: Number(agg?.subMonth ?? 0),
+        commissionThisMonth: Number(agg?.commMonth ?? 0),
       },
     };
   }

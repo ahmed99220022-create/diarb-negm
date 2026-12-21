@@ -197,19 +197,19 @@ describe('blocker-privacy — stored draft expiry + payment strip', () => {
 });
 
 describe('blocker-privacy — SRI + headers', () => {
-  it('tesseract script and worker are integrity-pinned, fail closed', () => {
+  it('tesseract is self-hosted + SRI-pinned, no CDN code in the OCR worker', () => {
+    // Capacity-debt (supply-adv5 P1-1 closed): script, worker, core
+    // WASM and language data are same-origin vendored bytes pinned
+    // by frontend/vendor/tesseract-5.1.1/SHA256SUMS.
     expect(HTML).toContain(
       "var W3_TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';",
     );
-    expect(HTML).toContain(
-      "var W3_TESS_WORKER_SRI = 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7';",
-    );
     expect(HTML).toContain('s.integrity = W3_TESS_SRI;');
-    expect(HTML).toContain('integrity: W3_TESS_WORKER_SRI');
+    expect(HTML).toContain("vendor/tesseract-5.1.1/");
+    expect(HTML).toContain("workerPath: w3TessBase() + 'worker.min.js'");
     expect(HTML).toContain('workerBlobURL: false');
-    expect(HTML).not.toContain(
-      "workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js'",
-    );
+    expect(HTML).not.toContain('cdn.jsdelivr.net');
+    expect(HTML).not.toContain('unpkg.com');
   });
 
   it('mirror headers: HSTS/COOP/CORP/no-referrer, mic allowed for self', () => {

@@ -15,3 +15,4 @@
 /backend/.npmrc @ahmed99220022-create
 /.nvmrc @ahmed99220022-create
 /tools/ @ahmed99220022-create
+/frontend/vendor/ @ahmed99220022-create

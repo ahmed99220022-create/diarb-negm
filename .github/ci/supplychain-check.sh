@@ -15,7 +15,9 @@
 #      GitHub/Slack/Stripe/npm tokens, JWTs). Tripwire only, not a
 #      replacement for GitHub secret scanning + push protection
 #      (repo settings — see SECURITY.md);
-#   4. frontend/index.html or frontend/_headers reference a CDN
+#   4. the vendored OCR assets (frontend/vendor/tesseract-*/) do
+#      not match their SHA256SUMS, a Dockerfile node tag drifts
+#      from .nvmrc, or frontend/index.html/_headers reference a CDN
 #      package@version missing from .github/ci/frontend-cdn-deps.txt
 #      (runtime deps npm audit/SBOM/Dependabot cannot see), or the
 #      inventory lists a pin that no longer appears (stale).
@@ -108,6 +110,7 @@ run_hits=$(git ls-files -z -- '*.sh' '*.yml' '*.yaml' \
 # plus the CONTENTS of tracked *.tar.gz archives.
 patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{27,}'
 hits=$(git ls-files -z | grep -zvE '\.(png|jpg|jpeg|gif|ico|gz|zip|pdf|woff2?|pyc)$' \
+  | grep -zvE '^frontend/vendor/' \
   | grep -zvE '^(backend/package-lock\.json|\.github/ci/supplychain-check\.sh)$' \
   | xargs -0 grep -lE -e "$patterns" 2>/dev/null || true)
 if [ -n "$hits" ]; then
@@ -147,10 +150,35 @@ $host"
   done
 fi
 
-# 5. Render must not auto-deploy ahead of CI (P1-7).
+# 5. Vendored frontend assets match their pinned hashes
+# (capacity-debt, supply-adv5 P1-1): self-hosted tesseract bytes
+# are verified, not trusted — any in-place edit fails the gate.
+for sums in frontend/vendor/*/SHA256SUMS; do
+  [ -f "$sums" ] || continue
+  (cd "$(dirname "$sums")" && sha256sum -c --quiet SHA256SUMS) \
+    || err "vendored asset hash mismatch: $sums"
+done
+ls frontend/vendor/tesseract-*/SHA256SUMS >/dev/null 2>&1 \
+  || err "vendored tesseract SHA256SUMS missing (self-hosted OCR unpinned)"
+
+# 6. Node version drift (supply-adv5 P2-8): every Dockerfile node
+# tag must name the exact .nvmrc version (digest pin alone hid
+# which patch production ran). Dependabot bumps tag+digest
+# together; .nvmrc moves in the same reviewed change.
+nvmrc=$(tr -d ' \t\r\n' < .nvmrc)
+for df in $(git ls-files | grep -E '(^|/)Dockerfile[^/]*$'); do
+  grep -hE '^FROM node:' "$df" | while IFS= read -r line; do
+    case "$line" in
+      "FROM node:${nvmrc}-"*|"FROM node:${nvmrc}@"*|"FROM node:${nvmrc} "*) ;;
+      *) echo "SUPPLYCHAIN FAIL: $df node tag drifts from .nvmrc ($nvmrc): $line"; exit 1 ;;
+    esac
+  done || fail=1
+done
+
+# 7. Render must not auto-deploy ahead of CI (P1-7).
 grep -q 'autoDeploy: false' render.yaml || err "render.yaml autoDeploy is not false"
 
 if [ "$fail" = 0 ]; then
-  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, no leaked-secret patterns, CDN inventory matches, render autoDeploy off)"
+  echo "supplychain-check: OK (actions SHA-pinned, checkout credentials off, images digest-pinned, no leaked-secret patterns, CDN inventory matches, vendored OCR hashes match, node tag = .nvmrc, render autoDeploy off)"
 fi
 exit "$fail"
