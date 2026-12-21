@@ -6988,13 +6988,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // before a later step (e.g. audit) failed.
       if (row.productId && oldImageUrl !== undefined) {
         await this.products
-          .update(
-            { id: row.productId, vendorId, imageUrl: up.url },
-            {
-              imageUrl: oldImageUrl,
-              imageAiGenerated: oldImageAi,
-            } as never,
-          )
+          .update({ id: row.productId, vendorId, imageUrl: up.url }, {
+            imageUrl: oldImageUrl,
+            imageAiGenerated: oldImageAi,
+          } as never)
           .catch(() => undefined);
       }
       await this.aiImageRepo()
@@ -8518,11 +8515,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         manager,
       );
       if (rec.idemKey)
-        await this.storeImportBatchRecord(
-          rec.idemKey,
-          undoneRecord,
-          manager,
-        );
+        await this.storeImportBatchRecord(rec.idemKey, undoneRecord, manager);
       const latest = await this.importBatchRecord(
         `product-import-latest:${vendorId}`,
         manager,
