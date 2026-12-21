@@ -95,6 +95,9 @@ export const BUCKET_AR: Record<string, string> = {
 /** حد أدنى من شكل رد GET /finance/report كما يبنيه report() —
  *  بنيوي فقط، حتى تبقى هذه الوحدة نقية بلا استيراد من الوحدة. */
 export interface ExportReportInput {
+  truncated?: boolean;
+  scanCap?: number;
+  truncatedWarningAr?: string | null;
   from: string | null;
   to: string | null;
   scope: string;
@@ -244,6 +247,16 @@ export function reportExportRows(
       ? 'لا شيء'
       : 'هاتف العميل (حساس — يحتاج صلاحية منفصلة)',
   ]);
+  // adv5 admin P1-2: the file must carry the truncation warning in
+  // its header — exported totals are capped-scan totals.
+  if (report.truncated)
+    rows.push([
+      'تحذير قطع البيانات',
+      report.truncatedWarningAr ??
+        'البيانات مقطوعة عند ' +
+          (report.scanCap ?? 20000) +
+          ' سطر لكل مصدر — الإجماليات مش كاملة، ضيّق الفترة',
+    ]);
   rows.push([]);
   // الإجماليات: نسخة حرفية من totals — لا رقم محسوب هنا.
   rows.push(['البند', 'القيمة (ج.م)']);

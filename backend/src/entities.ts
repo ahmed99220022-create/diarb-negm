@@ -129,6 +129,13 @@ export const ESTATE_AD_TYPES: string[] = [
   'أرض للبيع',
   'محل للإيجار',
   'مكتب إداري',
+  // adv5 classifieds P1-9: free-listings.ts already counted these
+  // three inside the free-two estate scope; omitting them here made
+  // a resident «عقارات» listing pay the package AND consume a free
+  // slot. One classification list for both rules.
+  'عقارات',
+  'أراضي',
+  'محلات',
 ];
 /** قسم السيارات (أحمد 2026-12-09) — «النوع» بتاع إعلانات بيع
  *  السيارات (مستعملة/جديدة): إعلان بيع سيارة بلا رسم نشر زي
@@ -175,7 +182,14 @@ export const AD_TYPES: string[] = [
 /** Viewing-request status: pending (new) / confirmed (owner confirmed
  *  the slot) / cancelled (customer or owner cancelled) / rejected
  *  (owner declined). Only pending/confirmed block the slot. */
-export type ViewingStatus = 'pending' | 'confirmed' | 'cancelled' | 'rejected';
+export type ViewingStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'cancelled'
+  | 'rejected'
+  // adv5 classifieds P1-8: a past pending/confirmed request expires
+  // instead of counting against the user forever.
+  | 'expired';
 export type EmployeeAccountStatus =
   'active' | 'suspended' | 'on_leave' | 'terminated';
 
@@ -3100,8 +3114,12 @@ export class CompanyTask {
 @Index(['createdAt'])
 export class Report {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  /** Display number, e.g. RP-101 (display only, not a key). */
-  @Column({ type: 'varchar' }) no!: string;
+  /** Display number, e.g. RP-101. adv5 admin P2-2: minted from a
+   *  sequence under a lock now, with this unique backstop — the old
+   *  RP-(101+count) duplicated under concurrency/deletion. */
+  @Index('UQ_reports_no', { unique: true })
+  @Column({ type: 'varchar' })
+  no!: string;
   @Column({ type: 'varchar' }) kind!: 'ad' | 'content';
   /** Ad id (kind 'ad') or vendor id (kind 'content'). */
   @Column({ type: 'varchar' }) targetId!: string;
@@ -3240,7 +3258,9 @@ export class AdCampaign {
   @Column({ type: 'timestamptz', nullable: true })
   escalationNotifiedAt?: Date | null;
   @Column({ nullable: true }) reviewedBy?: string;
-  @Column({ nullable: true }) reviewNote?: string;
+  // adv5 P2-5: review notes run to 2000 chars in the DTO — varchar(255)
+  // turned a long note into a raw DB 500.
+  @Column({ type: 'text', nullable: true }) reviewNote?: string;
   /** Gap ops G (2026-12-17): pending free-ad escalation stamp (see
    *  Vendor.pendingEscalatedAt). Paid ads escalate through the
    *  receipt sweep; free listings had no path at all. */
@@ -3412,8 +3432,16 @@ export class Job {
   @Column({ nullable: true }) location?: string;
   @Column({ nullable: true }) type?: string;
   @Column({ nullable: true }) salaryText?: string;
-  @Column({ nullable: true }) description?: string;
+  // adv5 jobs P1-3: DTO allows 5000 chars; varchar(255) 500'd a normal
+  // 300-char description. Text, twins included.
+  @Column({ type: 'text', nullable: true }) description?: string;
   @Column({ nullable: true }) specialization?: string;
+  // adv5 jobs P2-10: a filled job could never close — it received CVs
+  // forever. status 'open'|'closed' + optional expiry; list/apply
+  // honour both. Existing rows default open (synchronize/migration).
+  @Column({ type: 'varchar', default: 'open' }) status!: 'open' | 'closed';
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) closedAt?: Date | null;
   /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
   @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) titleAr?: string | null;
@@ -3425,8 +3453,8 @@ export class Job {
   @Column({ type: 'varchar', nullable: true }) typeAr?: string | null;
   @Column({ type: 'varchar', nullable: true }) salaryTextEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) salaryTextAr?: string | null;
-  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
-  @Column({ type: 'varchar', nullable: true }) descriptionAr?: string | null;
+  @Column({ type: 'text', nullable: true }) descriptionEn?: string | null;
+  @Column({ type: 'text', nullable: true }) descriptionAr?: string | null;
   @Column({ type: 'varchar', nullable: true }) specializationEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) specializationAr?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -3501,7 +3529,7 @@ export class JobApplication {
   @Column() userId!: string;
   @Column() name!: string;
   @Column() phone!: string;
-  @Column({ nullable: true }) notes?: string;
+  @Column({ type: 'text', nullable: true }) notes?: string;
   @Column({ type: 'varchar', default: 'review' }) status!:
     'review' | 'accepted' | 'rejected';
   @Column({ nullable: true }) cvFileName?: string;
@@ -3511,7 +3539,23 @@ export class JobApplication {
    *  sends the data URL (capped at 2 MB client-side); the employer
    *  opens it from the vendor inbox. No filename-only path survives. */
   @Column({ type: 'text', nullable: true }) cvData?: string;
-  @Column({ nullable: true }) summary?: string;
+  @Column({ type: 'text', nullable: true }) summary?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** adv5 jobs P1-5: application-attempt ledger. The 20/day cap used
+ *  to count live job_applications rows, so withdraw+reapply erased
+ *  the attempt and the cap (and the notification flood it guards)
+ *  was unbounded. One row per ACCEPTED application attempt; the cap
+ *  counts these, withdrawal never deletes them. Pruned by age in
+ *  the apply path (rows older than 48h are dead weight). */
+@Entity('job_application_attempts')
+@Index(['userId', 'createdAt'])
+@Index(['userId', 'jobId', 'createdAt'])
+export class JobApplicationAttempt {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() jobId!: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -3525,16 +3569,21 @@ export class SeekerProfile {
   @Column() name!: string;
   @Column() title!: string;
   @Column({ nullable: true }) specialization?: string;
-  @Column({ nullable: true }) experience?: string;
+  @Column({ type: 'text', nullable: true }) experience?: string;
+  // adv5 jobs P2-12: seeker profiles never expired, so stale phone
+  // numbers stayed listed to every signed-in user forever. A profile
+  // is listed for 90 days from its last save (renewed by re-saving);
+  // the row itself is kept for the owner to renew.
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
   @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) titleAr?: string | null;
   @Column({ type: 'varchar', nullable: true }) specializationEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) specializationAr?: string | null;
-  @Column({ type: 'varchar', nullable: true }) experienceEn?: string | null;
-  @Column({ type: 'varchar', nullable: true }) experienceAr?: string | null;
+  @Column({ type: 'text', nullable: true }) experienceEn?: string | null;
+  @Column({ type: 'text', nullable: true }) experienceAr?: string | null;
   @Column({ nullable: true }) phone?: string;
-  @Column({ nullable: true }) notes?: string;
+  @Column({ type: 'text', nullable: true }) notes?: string;
   /** Fix round 10 (J-1/J-7): the frontend seeker form sends `area`
    *  (default 'ديرب نجم') and `note` — the DTO used to whitelist them
    *  away, so both were silently dropped. `area` is a real column now;
@@ -5270,6 +5319,7 @@ export const ALL_ENTITIES = [
   EmployeeCommissionPayment,
   Job,
   JobApplication,
+  JobApplicationAttempt,
   SeekerProfile,
   PaymentReceipt,
   PaymentReferenceClaim,

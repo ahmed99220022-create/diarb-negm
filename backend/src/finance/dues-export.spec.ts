@@ -371,6 +371,9 @@ describe('dues export: sensitive gate separate from view', () => {
       permissions: [],
       scopeVendorId: null,
       isAdmin: false,
+      // adv5: finance passes ownership of every scoped vendor;
+      // team-only scope (owns=false) must not export.
+      ownsAllScopedVendors: true,
     });
     expect(vend.receivables.exportAllowed).toBe(true);
   });

@@ -48,7 +48,7 @@ describe('prio-reports fixes', () => {
   it('finance platform-wide budget scope excludes scoped employees', () => {
     const s = read('finance/finance.module.ts');
     expect(s).toMatch(
-      /if \(\s*!eff\.scopeVendorId &&[\s\S]{0,200}eff\.permissions\.includes\('budget\.view'\) \|\|\s*eff\.permissions\.includes\('budget\.manage'\)/,
+      /if \(\s*!adminFinanceVetoed &&\s*!eff\.scopeVendorId &&[\s\S]{0,200}eff\.permissions\.includes\('budget\.view'\) \|\|\s*eff\.permissions\.includes\('budget\.manage'\)/,
     );
   });
 });

@@ -19486,6 +19486,7 @@ export class CommerceService {
     }
     // adv-extra P1-7: inactive resources are not public.
     if (r.isActive === false) return false;
+    if (isActivityFrozen(v)) return false;
     const cat = v.categoryId
       ? await this.categories.findOne({ where: { id: v.categoryId } })
       : null;
@@ -19533,18 +19534,19 @@ export class CommerceService {
       .leftJoin(Vendor, 'v', 'v.id = r."vendorId"')
       .leftJoin(Category, 'c', 'c.id = v."categoryId"')
       .orderBy('r."createdAt"', 'ASC')
+      .addOrderBy('r.id', 'ASC')
       .take(take)
       .skip(skip);
     if (vendorId) qb.andWhere('r."vendorId" = :vendorId', { vendorId });
     if (type) qb.andWhere('r.type = :type', { type });
     if (ownVendorIds.size) {
       qb.andWhere(
-        '(r."vendorId" IN (:...ownIds) OR (r."isActive" = true AND v.status = :approved AND c.id IS NOT NULL AND c."isActive" <> false))',
+        '(r."vendorId" IN (:...ownIds) OR (r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false))',
         { ownIds: [...ownVendorIds], approved: 'approved' },
       );
     } else {
       qb.andWhere(
-        'r."isActive" = true AND v.status = :approved AND c.id IS NOT NULL AND c."isActive" <> false',
+        'r."isActive" = true AND v.status = :approved AND COALESCE(v."activityFrozen", false) = false AND c.id IS NOT NULL AND c."isActive" <> false',
         { approved: 'approved' },
       );
     }
@@ -20399,6 +20401,27 @@ export class CommerceService {
         'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
       );
     }
+    // adv5 P2-13: booked slots were public for ANY vendor (suspended/
+    // pending/frozen/government/news/disabled section) and any date.
+    const cat = v.categoryId
+      ? await this.categories.findOne({ where: { id: v.categoryId } })
+      : null;
+    if (
+      v.status !== 'approved' ||
+      isActivityFrozen(v) ||
+      !cat ||
+      cat.isActive === false ||
+      ['government', 'news'].includes(cat.slug)
+    )
+      throw new NotFoundException('النشاط غير موجود');
+    const day = date as string;
+    if (day < cairoTodayStr() || day > addCalendarDays(cairoTodayStr(), 90))
+      return {
+        vendorId,
+        vendorName: v.nameAr,
+        date: day,
+        bookedStartTimes: [],
+      };
     const rows = await this.viewingRequests.find({
       where: [
         { vendorId, date, status: 'pending' },
@@ -20501,8 +20524,13 @@ export class CommerceService {
     // إصلاح اشتراكات إضافية P1-1: نفس بوابة تفعيل الطلبات —
     // معلّق/واقف على الشروط أو تجربة منتهية لا يستقبل معاينة.
     await this.assertVendorActivatedForBooking(v.id);
-    // P1-3: قسم معطّل = لا معاينة/مقابلة، ولا حجز ذات.
+    // P1-3 + adv5 P2-13: قسم معطّل/حكومي/أخبار = لا معاينة/مقابلة،
+    // ولا حجز ذات.
     const vwCat = await assertVendorCategoryActive(v, this.categories);
+    if (['government', 'news'].includes(vwCat.slug))
+      throw new BadRequestException(
+        'لا يمكن طلب معاينة في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+      );
     if (user.role !== 'admin' && v.ownerId === user.id) {
       throw new ForbiddenException(
         'ده نشاطك — ماينفعش تحجز معاينة/مقابلة عند نفسك',
@@ -20557,10 +20585,33 @@ export class CommerceService {
         'تاريخ المعاينة ماينفعش يكون بعد أكتر من 90 يوم من النهاردة',
       );
     }
+    // adv5 P1-8: past pending/confirmed requests expired lazily and
+    // never counted — 10 stale rows used to block the user forever.
+    try {
+      await this.viewingRequests
+        .createQueryBuilder()
+        .update(ViewingRequest)
+        .set({ status: 'expired' })
+        .where('"userId" = :uid', { uid: user.id })
+        .andWhere('status IN (:...st)', { st: ['pending', 'confirmed'] })
+        .andWhere('date < :today', { today: cairoTodayStr() })
+        .execute();
+    } catch {
+      /* lazy expiry is best-effort; the date-filtered count below
+         is the actual gate */
+    }
     const activeMine = await this.viewingRequests.count({
       where: [
-        { userId: user.id, status: 'pending' },
-        { userId: user.id, status: 'confirmed' },
+        {
+          userId: user.id,
+          status: 'pending',
+          date: MoreThanOrEqual(cairoTodayStr()),
+        },
+        {
+          userId: user.id,
+          status: 'confirmed',
+          date: MoreThanOrEqual(cairoTodayStr()),
+        },
       ],
     });
     if (activeMine >= 10 && user.role !== 'admin') {
@@ -20679,8 +20730,16 @@ export class CommerceService {
         ]);
         const activeInTx = await tx.count(ViewingRequest, {
           where: [
-            { userId: user.id, status: 'pending' },
-            { userId: user.id, status: 'confirmed' },
+            {
+              userId: user.id,
+              status: 'pending',
+              date: MoreThanOrEqual(cairoTodayStr()),
+            },
+            {
+              userId: user.id,
+              status: 'confirmed',
+              date: MoreThanOrEqual(cairoTodayStr()),
+            },
           ],
         });
         if (activeInTx >= 10 && user.role !== 'admin') {
@@ -21131,6 +21190,13 @@ export class CommerceService {
       newEnd = addMinutes(newStart, slotMinutes);
       const startMin = toMinutes(newStart);
       const endMin = startMin + slotMinutes;
+      if (vr.purpose === 'meeting') {
+        // adv5 P2-13: reschedule enforced no meeting hours while
+        // creation requires 8-22.
+        const h = Number(newStart.slice(0, 2));
+        if (h < 8 || h > 22)
+          throw new BadRequestException('مواعيد المقابلة من 8 صباحًا لـ10 مساءً');
+      }
       if (vr.purpose !== 'meeting') {
         if (!hours) {
           throw new BadRequestException(

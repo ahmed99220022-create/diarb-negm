@@ -108,6 +108,8 @@ import {
   PermissionsGuard,
   RequirePermissions,
   teamRowGrantsWithToggles,
+  platformOptionVeto,
+  isPlatformOwnerRow,
 } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import {
@@ -618,13 +620,40 @@ export class FinanceService {
 
   /** هل يملك المستخدم صلاحية ميزانية؟ المالك يملك كل شيء؛ وإلا
    *  تُقرأ الصلاحيات الفعالة (الدور المخصص). */
+  /** adv5 admin P1-1: the option veto exempts ONLY the platform
+   *  owner identity. A second admin's '*' was exempted by every
+   *  finance surface that checked role==='admin' before the veto
+   *  (no @RequirePermissions here — vendors/customers read their
+   *  own scope on the same routes). Returns the vetoed subset. */
+  private async vetoedFinanceCodes(
+    user: AuthedUser,
+    dbUser: { role?: string; email?: string | null } | null,
+    codes: string[],
+  ): Promise<string[]> {
+    if (!dbUser || isPlatformOwnerRow(dbUser) || !this.ds) return [];
+    const out: string[] = [];
+    for (const code of codes) {
+      if (await platformOptionVeto(this.ds, user.id, [code])) out.push(code);
+    }
+    return out;
+  }
+
   private async hasBudgetPermission(
     user: AuthedUser,
     action: 'view' | 'manage',
   ): Promise<boolean> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser) return false;
-    if (dbUser.role === 'admin') return true;
+    if (dbUser.role === 'admin') {
+      const vetoed = await this.vetoedFinanceCodes(
+        user,
+        dbUser,
+        action === 'view'
+          ? ['budget.view', 'budget.manage']
+          : ['budget.manage'],
+      );
+      return vetoed.length === 0;
+    }
     const eff = await effectivePermissions(this.ds, user);
     // Finance audit #28: vendor-scoped employee gets no platform budget.
     if (eff.scopeVendorId) return false;
@@ -802,15 +831,26 @@ export class FinanceService {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
-    // المالك: كل شيء.
+    // المالك: كل شيء — إلا أدمن ثانٍ مفيتو على أكواد التقارير/
+    // الميزانية (adv5 P1-1): يسقط لنطاقه الذاتي تحت، ولا يرجع
+    // للنطاق الكامل من فرع '*' اللاحق.
+    let adminFinanceVetoed = false;
     if (dbUser.role === 'admin') {
-      return {
-        kind: 'all',
-        vendorIds: null,
-        customerId: null,
-        courierId: null,
-        isOwnerLike: true,
-      };
+      const vetoed = await this.vetoedFinanceCodes(user, dbUser, [
+        'admin.reports',
+        'budget.view',
+        'budget.manage',
+      ]);
+      if (!vetoed.length) {
+        return {
+          kind: 'all',
+          vendorIds: null,
+          customerId: null,
+          courierId: null,
+          isOwnerLike: true,
+        };
+      }
+      adminFinanceVetoed = true;
     }
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
     // قائمة الدخل (شريحة 1 من 8، 2026-12-08): حامل budget.view أو
@@ -850,6 +890,7 @@ export class FinanceService {
     // موظف مقيّد بنطاق نشاط لا يأخذ نطاق المنصة الكامل أبدًا من
     // هذا الفرع (budget.* كانت تتسرب له رغم أنها platform-only).
     if (
+      !adminFinanceVetoed &&
       !eff.scopeVendorId &&
       (eff.permissions.includes('*') ||
         eff.permissions.includes('admin.reports') ||
@@ -876,6 +917,7 @@ export class FinanceService {
     // custom role, which the scoped branch above already claims;
     // the guard keeps that true by construction, not by luck.)
     if (
+      !adminFinanceVetoed &&
       !eff.scopeVendorId &&
       (eff.permissions.includes('budget.view') ||
         eff.permissions.includes('budget.manage'))
@@ -2789,7 +2831,12 @@ export class FinanceService {
       let cpList = await this.companyPayments.find({
         where: cpWhere as never,
         order: { paidAt: 'DESC' },
+        take: REPORT_SCAN_CAP + 1,
       });
+      if (cpList.length > REPORT_SCAN_CAP) {
+        reportTruncated = true;
+        cpList = cpList.slice(0, REPORT_SCAN_CAP);
+      }
       if (cpList.length) {
         const cpCompanyIds = [...new Set(cpList.map((p) => p.companyId))];
         const cpCompanies = await this.companies.find({
@@ -2868,12 +2915,20 @@ export class FinanceService {
       } else if (paidAt) {
         adWhere.push({ paidAt });
       }
-      const adList = adWhere.length
+      let adList = adWhere.length
         ? await this.adPayments.find({
             where: adWhere as never,
             order: { paidAt: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
           })
-        : await this.adPayments.find({ order: { paidAt: 'DESC' } });
+        : await this.adPayments.find({
+            order: { paidAt: 'DESC' },
+            take: REPORT_SCAN_CAP + 1,
+          });
+      if (adList.length > REPORT_SCAN_CAP) {
+        reportTruncated = true;
+        adList = adList.slice(0, REPORT_SCAN_CAP);
+      }
       const campIds = [
         ...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x)),
       ];
@@ -3724,6 +3779,14 @@ export class FinanceService {
       person,
       truncated: reportTruncated,
       scanCap: REPORT_SCAN_CAP,
+      // adv5 admin P1-2: explicit warning every consumer must show
+      // (screen banner, CSV/XLSX header, compare) — totals below
+      // are computed from the capped scan, never silently exact.
+      truncatedWarningAr: reportTruncated
+        ? 'تحذير: البيانات مقطوعة عند ' +
+          REPORT_SCAN_CAP +
+          ' سطر لكل مصدر — الإجماليات دي مش كاملة للفترة، ضيّق الفترة عشان أرقام دقيقة'
+        : null,
       lines,
       totals,
       byVendor,
@@ -3763,8 +3826,15 @@ export class FinanceService {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
-    let allowed = dbUser.role === 'admin';
-    if (!allowed) {
+    let allowed =
+      dbUser.role === 'admin' &&
+      (
+        await this.vetoedFinanceCodes(user, dbUser, [
+          'budget.view',
+          'budget.manage',
+        ])
+      ).length === 0;
+    if (!allowed && dbUser.role !== 'admin') {
       const eff = await effectivePermissions(this.ds, user);
       allowed =
         !eff.scopeVendorId &&
@@ -3812,6 +3882,10 @@ export class FinanceService {
         totals: prevRep.totals,
         bySection: prevRep.bySection,
       },
+      truncated: !!(curRep.truncated || prevRep.truncated),
+      scanCap: curRep.scanCap,
+      truncatedWarningAr:
+        curRep.truncatedWarningAr ?? prevRep.truncatedWarningAr ?? null,
       compare: computeBudgetCompare(curRep.totals, prevRep.totals),
       sections: computeBudgetCompareSections(
         curRep.bySection ?? [],
@@ -4353,7 +4427,18 @@ export class FinanceService {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
-    if (dbUser.role === 'admin') return;
+    if (dbUser.role === 'admin') {
+      const vetoed = await this.vetoedFinanceCodes(user, dbUser, [
+        'budget.view',
+        'budget.manage',
+        'expenses.view',
+        'expenses.manage',
+      ]);
+      if (!vetoed.length) return;
+      throw new ForbiddenException(
+        'عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس',
+      );
+    }
     const eff = await effectivePermissions(this.ds, user);
     if (eff.scopeVendorId)
       throw new ForbiddenException(
@@ -4380,7 +4465,15 @@ export class FinanceService {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
-    if (dbUser.role === 'admin') return;
+    if (dbUser.role === 'admin') {
+      const vetoed = await this.vetoedFinanceCodes(user, dbUser, [
+        'budget.manage',
+      ]);
+      if (!vetoed.length) return;
+      throw new ForbiddenException(
+        'تسجيل تكاليف المنصة للمالك أو مدير الميزانية بس',
+      );
+    }
     const eff = await effectivePermissions(this.ds, user);
     if (
       !eff.scopeVendorId &&
@@ -6271,9 +6364,33 @@ export class FinanceService {
       }
       const bookingIds = collectIds('booking');
       if (bookingIds.length) {
-        for (const b of await this.bookings.findBy({ id: In(bookingIds) })) {
+        const bookingRows = await this.bookings.findBy({
+          id: In(bookingIds),
+        });
+        // adv5 P2-7: resolve a resource booking's vendor via its
+        // resource (COALESCE(b.vendorId, r.vendorId), as reports do)
+        // — approvals for vendor-less resource bookings were hidden
+        // from the activity owner.
+        const resIds = [
+          ...new Set(
+            bookingRows
+              .filter((b) => !b.vendorId && b.resourceId)
+              .map((b) => b.resourceId as string),
+          ),
+        ];
+        const resVendor = new Map<string, string>();
+        if (resIds.length) {
+          for (const r of await this.ds
+            .getRepository(BookableResource)
+            .findBy({ id: In(resIds) })) {
+            if (r.vendorId) resVendor.set(r.id, r.vendorId);
+          }
+        }
+        for (const b of bookingRows) {
           resNameById.set(b.id, b.bookingNumber);
-          if (b.vendorId) vendorOfResource.set(b.id, b.vendorId);
+          const vid =
+            b.vendorId ?? (b.resourceId ? resVendor.get(b.resourceId) : null);
+          if (vid) vendorOfResource.set(b.id, vid);
           if (b.userId) customerOfResource.set(b.id, b.userId);
         }
       }
@@ -7513,6 +7630,25 @@ export class FinanceService {
     const scope = await this.resolveScope(user);
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const eff = await effectivePermissions(this.ds, user);
+    // adv5 P2-1: catalog derives allowed/exportAllowed from the
+    // same facts the gates use — ownership of every scoped vendor,
+    // scoped-reports delegation, and vetoed codes for a second
+    // admin (his '*' must not promise a vetoed button).
+    const owned = new Set(
+      (await this.vendors.find({ where: { ownerId: user.id } })).map(
+        (v) => v.id,
+      ),
+    );
+    const vetoedCodes =
+      dbUser?.role === 'admin'
+        ? await this.vetoedFinanceCodes(user, dbUser, [
+            'admin.reports',
+            'budget.view',
+            'budget.manage',
+            'expenses.view',
+            'expenses.manage',
+          ])
+        : [];
     return {
       scope: scope.kind,
       reports: reportCatalog({
@@ -7520,6 +7656,11 @@ export class FinanceService {
         permissions: eff.permissions,
         scopeVendorId: eff.scopeVendorId,
         isAdmin: dbUser?.role === 'admin',
+        ownsAllScopedVendors:
+          !!scope.vendorIds?.length &&
+          scope.vendorIds.every((id) => owned.has(id)),
+        scopedReportsDelegate: !!scope.scopedReportsDelegate,
+        vetoedCodes,
       }),
     };
   }

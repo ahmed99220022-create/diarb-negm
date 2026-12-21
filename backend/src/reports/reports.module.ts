@@ -238,7 +238,10 @@ export class ReportsService {
     if (!reason) throw new BadRequestException('السبب إجباري');
     const targetId = (dto.targetId ?? '').trim();
     if (!targetId) throw new BadRequestException('حدّد الهدف الأول');
-    let label = (dto.targetLabel ?? '').trim() || null;
+    // adv5 admin P2-2: targetLabel came from the reporter and was
+    // stored/shown/notified verbatim — a report about vendor A
+    // could be labelled vendor B. The label is always the record's.
+    let label: string | null = null;
     if (dto.kind === 'ad') {
       if (
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -249,29 +252,63 @@ export class ReportsService {
       }
       const ad = await this.ads.findOne({ where: { id: targetId } });
       if (!ad) throw new NotFoundException('الإعلان غير موجود');
-      if (!label) label = ad.titleAr;
+      label = ad.titleAr;
     } else {
       // R55: a non-UUID targetId must 404, never reach Postgres as a uuid cast and 500.
       if (!UUID_RE.test(targetId))
         throw new NotFoundException('النشاط غير موجود');
       const v = await this.vendors.findOne({ where: { id: targetId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
-      if (!label) label = v.nameAr;
+      label = v.nameAr;
     }
     const reporter = await this.users.findOne({ where: { id: user.id } });
-    const n = await this.reports.count();
-    const r = await this.reports.save(
-      this.reports.create({
-        no: 'RP-' + (101 + n),
-        kind: dto.kind,
-        targetId,
-        targetLabel: label,
-        reason,
-        reporterId: user.id,
-        reporterName: reporter?.fullName ?? 'مستخدم',
-        status: 'new',
-      }),
-    );
+    // adv5 P2-2: RP-(101+count) duplicated under concurrency and
+    // after deletions. Mint under an advisory lock from the max
+    // existing number; UQ_reports_no is the DB backstop.
+    const mint = async (): Promise<Report> => {
+      const run = async (
+        repo: Repository<Report>,
+        query?: (sql: string, params?: unknown[]) => Promise<unknown>,
+      ): Promise<Report> => {
+        let next = 101;
+        if (query) {
+          const rows = (await query(
+            `SELECT COALESCE(MAX(NULLIF(regexp_replace(no, '\\D', '', 'g'), '')::bigint), 100) AS mx FROM user_reports`,
+          )) as { mx: string | number }[];
+          next = Math.max(101, Number(rows?.[0]?.mx ?? 100) + 1);
+        } else {
+          const all = await repo.find({ select: { no: true } });
+          for (const x of all) {
+            const n = parseInt(String(x.no).replace(/\D/g, ''), 10);
+            if (Number.isFinite(n) && n >= next) next = n + 1;
+          }
+        }
+        return repo.save(
+          repo.create({
+            no: 'RP-' + next,
+            kind: dto.kind,
+            targetId,
+            targetLabel: label,
+            reason,
+            reporterId: user.id,
+            reporterName: reporter?.fullName ?? 'مستخدم',
+            status: 'new',
+          }),
+        );
+      };
+      if (typeof this.ds?.transaction === 'function') {
+        return this.ds.transaction(async (tx) => {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            'user-report-number',
+          ]);
+          return run(tx.getRepository(Report), (sql, params) =>
+            tx.query(sql, params),
+          );
+        });
+      }
+      return run(this.reports);
+    };
+    const r = await mint();
     await this.notifyAdmins(
       'report',
       'بلاغ جديد بانتظار مراجعتك',
@@ -288,14 +325,27 @@ export class ReportsService {
     return presentReport(r);
   }
 
-  async listReports(status?: string) {
+  async listReports(
+    status?: string,
+    page?: { limit?: string | number; offset?: string | number },
+  ) {
     const where =
       status && ['new', 'actioned', 'dismissed'].includes(status)
         ? { status: status as Report['status'] }
         : {};
+    // adv5 P2-2: unbounded list (reporterId + reason for every
+    // report ever). Paged, default 100 / cap 500 like other lists.
+    const limitRaw = parseInt(String(page?.limit ?? ''), 10);
+    const offsetRaw = parseInt(String(page?.offset ?? ''), 10);
+    const take = Number.isFinite(limitRaw)
+      ? Math.min(500, Math.max(1, limitRaw))
+      : 100;
+    const skip = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
     const rows = await this.reports.find({
       where,
       order: { createdAt: 'DESC' },
+      take,
+      skip,
     });
     return rows.map(presentReport);
   }
@@ -335,6 +385,24 @@ export class ReportsService {
         );
       }
     }
+    if (dto.action === 'ban' && r.kind !== 'ad')
+      throw new BadRequestException('الحظر لبلاغات الإعلانات بس');
+    if (dto.action === 'disable' && r.kind !== 'content')
+      throw new BadRequestException('التعطيل لبلاغات المحتوى بس');
+    // adv5 P2-2: atomic claim new -> decided BEFORE any effect.
+    // Two moderators racing used to both pass status==='new' and
+    // apply contradictory effects; the loser now 409s here.
+    const decidedStatus = dto.action === 'dismiss' ? 'dismissed' : 'actioned';
+    const claim = await this.reports.update(
+      { id: r.id, status: 'new' },
+      {
+        status: decidedStatus,
+        actionTaken: dto.action,
+        actionBy: user.id,
+        actionNote: note ?? null,
+      },
+    );
+    if (!claim.affected) throw new ConflictException('البلاغ ده اتحسم أصلًا');
     if (dto.action === 'dismiss') {
       r.status = 'dismissed';
       r.actionTaken = 'dismiss';
@@ -513,8 +581,12 @@ export class ReportsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('user_reports.view')
   @Get()
-  list(@Query('status') status?: string) {
-    return this.svc.listReports(status);
+  list(
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.listReports(status, { limit, offset });
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('user_reports.manage')

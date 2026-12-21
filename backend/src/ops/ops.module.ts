@@ -59,8 +59,6 @@ import {
   Between,
   IsNull,
   LessThan,
-  LessThanOrEqual,
-  MoreThanOrEqual,
   Not,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
@@ -193,6 +191,8 @@ import {
   isTeamSensitivePermission,
   effectiveResourceScopes,
   assertPlatformOwnerOnly,
+  platformAuthorityLevel,
+  platformOptionVeto,
 } from '../rbac';
 import {
   parseGrantExpiry,
@@ -4568,8 +4568,30 @@ export class OpsService {
     targetSectionId?: string | null;
     adType?: string | null;
     vendorId?: string | null;
+    kind?: string | null;
   }): Promise<boolean> {
-    if (await this.isEstateListing(dto)) return true;
+    // adv5 classifieds P1-1: the exemption is for LISTINGS only. A
+    // sponsored campaign that named itself «شقة للبيع» / «سيارات
+    // ومركبات» used to get the 200 EGP package free. And the type
+    // alone is not enough: it must be bound to the estate/cars/
+    // classifieds section or to a vendor of that section (or the
+    // merged resident activity) — a restaurant listing typed
+    // «شقة للبيع» into the restaurants section pays like any ad.
+    if (dto.kind != null && dto.kind !== 'listing') return false;
+    if (await this.isEstateListing(dto)) {
+      const cats = await this.categories.find({});
+      const bySlug = new Map(cats.map((c) => [c.slug, c.id]));
+      const estateIds = new Set(
+        [bySlug.get('real-estate'), bySlug.get('classifieds')].filter(Boolean),
+      );
+      if (dto.targetSectionId && estateIds.has(dto.targetSectionId))
+        return true;
+      if (!dto.vendorId) return !dto.targetSectionId;
+      const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
+      if (!v) return false;
+      if (v.nameAr === 'الإعلانات المبوبة') return true;
+      return !!v.categoryId && estateIds.has(v.categoryId);
+    }
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
     if (dto.vendorId) {
       const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
@@ -4593,7 +4615,42 @@ export class OpsService {
     // «سيارات جديدة» مجانية فقط تحت نشاط سيارات جديدة مفعَّل
     // (الفرع فوق)، وإلا فهي مدفوعة/ممنوعة عند الإنشاء، فلا يفتح
     // إصلاح الظهور نشرًا مجانيًا غير محدود للجديدة.
-    if (dto.adType === USED_CAR_AD_TYPE) return true;
+    if (dto.adType === USED_CAR_AD_TYPE) {
+      // Same binding as estate: target cars/classifieds, a cars
+      // vendor (handled above), the merged activity, or no vendor.
+      const classifiedsCat = await this.categories.findOne({
+        where: { slug: 'classifieds' },
+      });
+      if (
+        dto.targetSectionId &&
+        dto.targetSectionId !== carsCat?.id &&
+        dto.targetSectionId !== classifiedsCat?.id
+      ) {
+        // Target is another section: only a cars/merged vendor saves it.
+        if (!dto.vendorId) return false;
+        const v = await this.vendors.findOne({
+          where: { id: dto.vendorId },
+        });
+        if (!v) return false;
+        if (v.nameAr === 'الإعلانات المبوبة') return true;
+        return !!carsCat && v.categoryId === carsCat.id;
+      }
+      if (dto.vendorId) {
+        const v = await this.vendors.findOne({
+          where: { id: dto.vendorId },
+        });
+        if (
+          v &&
+          v.nameAr !== 'الإعلانات المبوبة' &&
+          carsCat &&
+          v.categoryId !== carsCat.id &&
+          dto.targetSectionId !== carsCat.id &&
+          dto.targetSectionId !== classifiedsCat?.id
+        )
+          return false;
+      }
+      return true;
+    }
     if (
       dto.targetSectionId &&
       carsCat &&
@@ -4625,16 +4682,31 @@ export class OpsService {
       adType?: string | null;
       targetSectionId?: string | null;
       price?: number | string | null;
+      kind?: string | null;
     },
     v: Vendor | null | undefined,
     estateCatId?: string | null,
     carsCatId?: string | null,
+    classifiedsCatId?: string | null,
   ): boolean {
+    // adv5 P1-1: campaigns never ride the listing exemption, in
+    // serving either — a legacy free campaign stops serving until
+    // paid/approved as a campaign.
+    if (a.kind != null && a.kind !== 'listing') return false;
+    const estateBound =
+      (estateCatId != null && a.targetSectionId === estateCatId) ||
+      (classifiedsCatId != null && a.targetSectionId === classifiedsCatId) ||
+      (v != null &&
+        (v.nameAr === 'الإعلانات المبوبة' ||
+          (estateCatId != null && v.categoryId === estateCatId) ||
+          (classifiedsCatId != null && v.categoryId === classifiedsCatId)));
     if (
-      (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
-      (estateCatId != null && a.targetSectionId === estateCatId)
+      a.adType != null &&
+      ESTATE_AD_TYPES.includes(a.adType) &&
+      (estateBound || (!a.targetSectionId && !v))
     )
       return true;
+    if (estateCatId != null && a.targetSectionId === estateCatId) return true;
     if (v && carsCatId && v.categoryId === carsCatId) {
       const kind = v.carsKind ?? 'used';
       if (kind !== 'used' && kind !== 'new') return false;
@@ -4644,7 +4716,28 @@ export class OpsService {
       if (a.adType === NEW_CAR_AD_TYPE && kind !== 'new') return false;
       return !a.targetSectionId || a.targetSectionId === carsCatId;
     }
-    if (a.adType === USED_CAR_AD_TYPE) return true;
+    if (a.adType === USED_CAR_AD_TYPE) {
+      const bound =
+        (carsCatId != null && a.targetSectionId === carsCatId) ||
+        (classifiedsCatId != null && a.targetSectionId === classifiedsCatId) ||
+        !a.targetSectionId ||
+        (v != null &&
+          (v.nameAr === 'الإعلانات المبوبة' ||
+            (carsCatId != null && v.categoryId === carsCatId)));
+      // A non-cars vendor targeting his own section with a used-car
+      // type name is not a car listing.
+      if (
+        v &&
+        v.nameAr !== 'الإعلانات المبوبة' &&
+        carsCatId &&
+        v.categoryId !== carsCatId &&
+        a.targetSectionId &&
+        a.targetSectionId !== carsCatId &&
+        a.targetSectionId !== classifiedsCatId
+      )
+        return false;
+      return bound;
+    }
     if (
       carsCatId != null &&
       a.targetSectionId === carsCatId &&
@@ -4672,13 +4765,23 @@ export class OpsService {
     const catById = new Map(cats.map((c) => [c.id, c]));
     const estateCat = cats.find((c) => c.slug === 'real-estate');
     const carsCat = cats.find((c) => c.slug === 'cars');
+    const classifiedsCat = cats.find((c) => c.slug === 'classifieds');
     const paidConfirmed =
       a.paidAmount != null &&
       Number(a.paidAmount) > 0 &&
       (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
     const free =
-      this.isFreeAdWithVendor(a, v, estateCat?.id, carsCat?.id) ||
-      (Number(a.price) === 0 && a.adType !== NEW_CAR_AD_TYPE);
+      this.isFreeAdWithVendor(
+        a,
+        v,
+        estateCat?.id,
+        carsCat?.id,
+        classifiedsCat?.id,
+      ) ||
+      // adv5 P1-1: price 0 alone never frees a campaign.
+      (a.kind === 'listing' &&
+        Number(a.price) === 0 &&
+        a.adType !== NEW_CAR_AD_TYPE);
     if (!free && !paidConfirmed) return false;
     if (cats.length) {
       const target = a.targetSectionId
@@ -4694,7 +4797,14 @@ export class OpsService {
         return false;
     }
     if (v && v.nameAr !== 'الإعلانات المبوبة') {
-      if (v.status !== 'approved' || isActivityFrozen(v)) return false;
+      // adv5 P2-1: serving ignored subscription activation — a
+      // non-activated vendor's ad kept serving while his jobs hid.
+      if (
+        v.status !== 'approved' ||
+        isActivityFrozen(v) ||
+        !this.vendorPowersOn(v)
+      )
+        return false;
     }
     if (a.createdById && this.users?.findOne) {
       const creator = await this.users.findOne({
@@ -4771,16 +4881,33 @@ export class OpsService {
         v.status,
         normalizePendingTerms(v.pendingTerms),
       );
+    // adv5 P2-8: ANY activated vendor (even a restaurant) used to
+    // lift the estate/used-car free-two cap, and mere team
+    // membership at the target counted without an ads grant. The
+    // exemption now needs an activated estate/cars/classifieds
+    // activity of his own, or an ads.create team grant at the
+    // (activated, in-scope) target.
+    const cats = await this.categories.find({});
+    const scopeCatIds = new Set(
+      cats
+        .filter((c) => ['real-estate', 'cars', 'classifieds'].includes(c.slug))
+        .map((c) => c.id),
+    );
+    const inScope = (v: Vendor) =>
+      v.nameAr !== 'الإعلانات المبوبة' &&
+      !!v.categoryId &&
+      scopeCatIds.has(v.categoryId);
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (mine.some(powers)) return true;
+    if (mine.some((v) => powers(v) && inScope(v))) return true;
     if (targetVendorId && UUID_RE.test(targetVendorId)) {
       const v = await this.vendors.findOne({ where: { id: targetVendorId } });
-      if (v && v.nameAr !== 'الإعلانات المبوبة' && powers(v)) {
+      if (v && inScope(v) && powers(v)) {
         if (v.ownerId === user.id) return true;
         const team = await this.ds.getRepository(VendorTeamMember).findOne({
           where: { vendorId: v.id, userId: user.id },
         });
-        if (teamMembershipActive(team)) return true;
+        if (await teamRowGrantsWithToggles(this.ds, team, 'ads.create'))
+          return true;
       }
     }
     return false;
@@ -4856,6 +4983,10 @@ export class OpsService {
     }
     const sender = await this.users.findOne({ where: { id: user.id } });
     const senderName = sender?.fullName ?? 'عميل';
+    // adv5 P2-3: the reply notification carried no way to answer.
+    // The replier is signed in; his account phone goes to the
+    // advertiser only (same registered-only contact rule).
+    const senderPhone = sender?.phone ?? null;
     const targets = [
       ...new Set([advertiserId, vendorOwnerId].filter((x): x is string => !!x)),
     ];
@@ -4868,11 +4999,12 @@ export class OpsService {
         targetId,
         'ad',
         'رد جديد على إعلانك',
-        `ردّ «${senderName}» على إعلانك «${a.titleAr}»: ${text}`,
+        `ردّ «${senderName}» على إعلانك «${a.titleAr}»: ${text}${senderPhone ? ` — رقمه: ${senderPhone}` : ''}`,
         {
           adId: a.id,
           customerId: user.id,
           customerName: senderName,
+          customerPhone: senderPhone,
           vendorId: a.vendorId,
         },
       );
@@ -5155,6 +5287,48 @@ export class OpsService {
       );
     return { packages: clean };
   }
+  /** adv5 P2-9: idempotency replay must be the SAME ad by the SAME
+   *  owner. A legacy row with createdById NULL used to return to any
+   *  key holder, and a reused key with a different body silently
+   *  returned the original. */
+  private async assertAdReplay(
+    prior: AdCampaign,
+    user: AuthedUser,
+    dto: {
+      titleAr?: string;
+      kind?: string;
+      adType?: string | null;
+      vendorId?: string;
+      itemPrice?: number | null;
+      contactPhone?: string | null;
+    },
+  ): Promise<void> {
+    if (user.role !== 'admin') {
+      let owns = prior.createdById != null && prior.createdById === user.id;
+      if (!owns && prior.createdById == null && prior.vendorId) {
+        const v = await this.vendors.findOne({
+          where: { id: prior.vendorId },
+        });
+        owns = !!v && v.nameAr !== 'الإعلانات المبوبة' && v.ownerId === user.id;
+      }
+      if (!owns)
+        throw new ForbiddenException(
+          'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+        );
+    }
+    const mismatch =
+      (dto.titleAr != null &&
+        dto.titleAr.trim() !== (prior.titleAr ?? '').trim()) ||
+      (dto.kind != null && dto.kind !== prior.kind) ||
+      (dto.adType != null && dto.adType !== (prior.adType ?? null)) ||
+      (dto.vendorId != null && dto.vendorId !== prior.vendorId) ||
+      (dto.itemPrice != null &&
+        Number(dto.itemPrice) !== Number(prior.itemPrice ?? NaN));
+    if (mismatch)
+      throw new ConflictException(
+        'مفتاح عدم التكرار ده مستخدم قبل كده لإعلان مختلف — ابدأ عملية جديدة',
+      );
+  }
   async createAd(user: AuthedUser, dto: CreateAdDto) {
     // Team Q: per-user ad-creation cap (spam guard; bump cap exists).
     // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
@@ -5190,14 +5364,7 @@ export class OpsService {
         where: { idempotencyKey: dto.idempotencyKey },
       });
       if (prior) {
-        if (
-          prior.createdById &&
-          prior.createdById !== user.id &&
-          user.role !== 'admin'
-        )
-          throw new ForbiddenException(
-            'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
-          );
+        await this.assertAdReplay(prior, user, dto);
         return prior;
       }
     }
@@ -5300,7 +5467,7 @@ export class OpsService {
     // بس (بلا دفع عند الإنشاء)؛ غيرها ياخد باقة D-05 عادي.
     // D-80: بوابة D-05 (كل الإعلانات مدفوعة عند الإنشاء) تحت ما زالت
     // تستثني الإعلانات المجانية — الإعفاء ده هو اللي بيخليها مجانية.
-    const _r35estate = await this.isFreeListing(dto);
+    const _r35estate = await this.isFreeListing({ ...dto, kind });
     // R35 F-Ads (D-05, BINDING): ALL non-estate ads are PAID while
     // creating — including community/classified listings. There are NO
     // free ads. Every ad carries a duration (package days) and a price
@@ -5647,14 +5814,7 @@ export class OpsService {
               if (prior) {
                 /* OFF-14: same createdBy guard as the pre-check — the
                  race path must not leak another account's ad. */
-                if (
-                  prior.createdById &&
-                  prior.createdById !== user.id &&
-                  user.role !== 'admin'
-                )
-                  throw new ForbiddenException(
-                    'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
-                  );
+                await this.assertAdReplay(prior, user, dto);
                 replayed = true;
                 return prior;
               }
@@ -5697,14 +5857,7 @@ export class OpsService {
               where: { idempotencyKey: dto.idempotencyKey },
             });
             if (prior) {
-              if (
-                prior.createdById &&
-                prior.createdById !== user.id &&
-                user.role !== 'admin'
-              )
-                throw new ForbiddenException(
-                  'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
-                );
+              await this.assertAdReplay(prior, user, dto);
               return { ad: prior, isNew: false };
             }
           }
@@ -5736,14 +5889,7 @@ export class OpsService {
               where: { idempotencyKey: dto.idempotencyKey },
             });
             if (prior) {
-              if (
-                prior.createdById &&
-                prior.createdById !== user.id &&
-                user.role !== 'admin'
-              )
-                throw new ForbiddenException(
-                  'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
-                );
+              await this.assertAdReplay(prior, user, dto);
               return { ad: prior, isNew: false };
             }
           }
@@ -6086,15 +6232,89 @@ export class OpsService {
     // Classifieds-extra P2-5: قراءة محدودة — الحالة والفترة
     // الحالية في الاستعلام نفسه وسقف صلب للصفوف المحمّلة (كان
     // يحمّل كل المعتمَدة في كل طلب عام)، أحدث أولًا.
-    const all = await this.ads.find({
-      where: {
-        status: 'approved',
-        startsAt: LessThanOrEqual(today),
-        endsAt: MoreThanOrEqual(today),
-      },
-      order: { createdAt: 'DESC' },
-      take: Math.min(2000, pg.skip + pg.take + 500),
+    // adv5 P2-6: section/type/area/zone filter in SQL, not after
+    // truncating to the newest 2000 — an older matching ad was
+    // invisible behind newer non-matching ones. NULL-target rows
+    // still match every section/zone/area (existing semantics).
+    if (typeof this.ads.createQueryBuilder !== 'function') {
+      // Unit-fake path: same filters in memory.
+      const rows = await this.ads.find({
+        where: { status: 'approved' },
+        order: { createdAt: 'DESC' },
+        take: Math.min(2000, pg.skip + pg.take + 500),
+      } as never);
+      return this.finishActiveAds(rows, {
+        sectionId,
+        zone,
+        type,
+        area,
+        requester,
+        pg,
+        today,
+        toDay,
+      });
+    }
+    const qb = this.ads
+      .createQueryBuilder('a')
+      .where('a.status = :st', { st: 'approved' })
+      .andWhere('a."startsAt" <= :today', { today })
+      .andWhere('a."endsAt" >= :today', { today });
+    if (sectionId)
+      qb.andWhere(
+        '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
+        { sectionId },
+      );
+    if (type) qb.andWhere('a."adType" = :type', { type });
+    if (zone)
+      qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+        zone,
+      });
+    if (area && area !== 'الكل')
+      qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+        area,
+      });
+    const all = await qb
+      .orderBy('a."createdAt"', 'DESC')
+      .take(Math.min(2000, pg.skip + pg.take + 500))
+      .getMany();
+    return this.finishActiveAds(all, {
+      sectionId,
+      zone,
+      type,
+      area,
+      requester,
+      pg,
+      today,
+      toDay,
     });
+  }
+
+  private async finishActiveAds(
+    allIn: AdCampaign[],
+    ctx: {
+      sectionId?: string;
+      zone?: string;
+      type?: string;
+      area?: string;
+      requester?: AuthedUser;
+      pg: { take: number; skip: number };
+      today: string;
+      toDay: (v: unknown) => string | null;
+    },
+  ) {
+    const { sectionId, zone, type, area, requester, pg, today, toDay } = ctx;
+    const all = allIn.filter(
+      (a) =>
+        a.status === 'approved' &&
+        (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
+        (!type || a.adType === type) &&
+        (!zone || !a.targetZone || a.targetZone === zone) &&
+        (!area ||
+          area === 'الكل' ||
+          !a.area ||
+          a.area === 'الكل' ||
+          a.area === area),
+    );
     // D-05 + free listings (عقارات/مستعملة للمقيم، وجديدة تحت
     // نشاطها): شرط «منشور الآن» الواحد — نفس isAdCurrentlyServing
     // لكن مجمّعًا بلا استعلام لكل صف (P1-1/P1-6/P2-3).
@@ -6102,6 +6322,7 @@ export class OpsService {
     const catById = new Map(cats.map((c) => [c.id, c]));
     const realEstateCat = cats.find((c) => c.slug === 'real-estate');
     const carsCat = cats.find((c) => c.slug === 'cars');
+    const classifiedsCat = cats.find((c) => c.slug === 'classifieds');
     const adVendorIds = [
       ...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId)),
     ];
@@ -6133,8 +6354,16 @@ export class OpsService {
         Number(a.paidAmount) > 0 &&
         (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
       const free =
-        this.isFreeAdWithVendor(a, v, realEstateCat?.id, carsCat?.id) ||
-        (Number(a.price) === 0 && a.adType !== NEW_CAR_AD_TYPE);
+        this.isFreeAdWithVendor(
+          a,
+          v,
+          realEstateCat?.id,
+          carsCat?.id,
+          classifiedsCat?.id,
+        ) ||
+        (a.kind === 'listing' &&
+          Number(a.price) === 0 &&
+          a.adType !== NEW_CAR_AD_TYPE);
       if (!free && !paidConfirmed) return false;
       if (cats.length) {
         const target = a.targetSectionId
@@ -6153,7 +6382,12 @@ export class OpsService {
       // P1-6: نشاط موقوف/مرفوض/مجمّد لا تُخدَم إعلاناته (المدمج
       // مستثنى من حالة النشاط — قسمه يحكمه فوق).
       if (v && v.nameAr !== 'الإعلانات المبوبة') {
-        if (v.status !== 'approved' || isActivityFrozen(v)) return false;
+        if (
+          v.status !== 'approved' ||
+          isActivityFrozen(v) ||
+          !this.vendorPowersOn(v)
+        )
+          return false;
       }
       // P1-6/P2-8: canAds موقوفة أو معلن محذوف = لا ظهور.
       if (a.createdById && creatorById) {
@@ -6207,7 +6441,16 @@ export class OpsService {
    *  own `area` — NOT a new hardcoded list. The frontend reads this
    *  endpoint; if the zones or vendor areas change, the list follows
    *  without a code change. */
+  // adv5 P2-7: adAreas loaded every vendor's area on every public
+  // request and every ad create. 60s in-process cache; fee/vendor
+  // edits show within a minute.
+  private adAreasCache: {
+    at: number;
+    value: { areas: string[]; city: string; villages: string[] };
+  } | null = null;
   async adAreas() {
+    if (this.adAreasCache && Date.now() - this.adAreasCache.at < 60_000)
+      return this.adAreasCache.value;
     const fees = await this.fees.find({
       where: { isActive: true },
       order: { createdAt: 'ASC' },
@@ -6259,7 +6502,13 @@ export class OpsService {
       if (area.length > 30) continue;
       push(area);
     }
-    return { areas: ['الكل', cityName, ...villages], city: cityName, villages };
+    const value = {
+      areas: ['الكل', cityName, ...villages],
+      city: cityName,
+      villages,
+    };
+    this.adAreasCache = { at: Date.now(), value };
+    return value;
   }
   /** THE single ads source (note 36, merged in fix round 15, R-18):
    *  the classifieds section is ONE activity — «الإعلانات المبوبة» —
@@ -6310,6 +6559,11 @@ export class OpsService {
     }
     if (note !== undefined && note !== null && typeof note !== 'string') {
       throw new BadRequestException('ملاحظة المراجعة لازم تكون نصًا');
+    }
+    if (typeof note === 'string' && note.length > 2000) {
+      throw new BadRequestException(
+        'ملاحظة المراجعة طويلة أوي — الحد الأقصى 2000 حرف',
+      );
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
@@ -6497,7 +6751,10 @@ export class OpsService {
               adId: a.id,
               vendorId: a.vendorId,
               amount: Number(a.paidAmount),
-              paidAt: new Date(),
+              // adv5 P2-14: re-approval after rejection used to
+              // re-date the ledger row to today, moving revenue
+              // between periods. The money was paid at a.paidAt.
+              paidAt: a.paidAt ? new Date(a.paidAt) : new Date(),
               source: 'live',
             }),
           );
@@ -6572,6 +6829,16 @@ export class OpsService {
       price: Number(a.price),
     });
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    // adv5 P2-5: approval of an ad that still cannot serve (vendor
+    // suspended / section disabled / future start / canAds off)
+    // must not claim it is visible now.
+    const nowServing =
+      status === 'approved' ? await this.isAdCurrentlyServing(a) : false;
+    const approvedText = (who: string) =>
+      nowServing
+        ? who + ' أصبح ظاهرًا الآن — الردود هتوصلك إشعارات هنا'
+        : who +
+          ' اتوافق عليه، وهيظهر أول ما تتوفر شروط النشر (فترة الإعلان وحالة النشاط والقسم)';
     // أحمد 2026-12-11: المعلن العميل (تحت النشاط المدمج) لازم يوصله
     // إشعار نتيجة المراجعة هو نفسه، مش صاحب النشاط المدمج بس.
     if (a.createdById && (!v || a.createdById !== v.ownerId)) {
@@ -6584,7 +6851,7 @@ export class OpsService {
             ? 'تم رفض إعلانك'
             : 'تم إيقاف إعلانك',
         status === 'approved'
-          ? `إعلانك «${a.titleAr}» أصبح ظاهرًا الآن — الردود هتوصلك إشعارات هنا`
+          ? approvedText('إعلانك «' + a.titleAr + '»')
           : `إعلانك «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
         { adId: id, vendorId: a.vendorId },
       );
@@ -6599,7 +6866,7 @@ export class OpsService {
             ? 'تم رفض إعلانك'
             : 'تم إيقاف إعلانك',
         status === 'approved'
-          ? `إعلان «${a.titleAr}» من «${v.nameAr}» أصبح ظاهرًا الآن`
+          ? approvedText('إعلان «' + a.titleAr + '» من «' + v.nameAr + '»')
           : `إعلان «${a.titleAr}» من «${v.nameAr}» — ${note ?? 'راجعه المالك'}`,
         // F3 — the vendor's own notification carries NO action metadata.
         // Fix round 15 (B-03): it also carries the merchant name.
@@ -6677,19 +6944,36 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    // كود المسار ads.manage: موظف منصة ممنوح، أو موظف فريق النشاط
-    // صاحب الإعلان بمنح صريح لنطاقه — لا غيرهما.
-    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
-      'ads.manage',
-    ]);
-    // Classifieds-extra P2-2: لا تعديل/حذف بصلاحية مفوَّضة
-    // لإعلان أنشأه المفوَّض نفسه أو لنشاطه (نفس قاعدة الاعتماد).
-    await assertNotSelfDealing(this.ds, user, a.createdById);
     const _updVendor = a.vendorId
       ? await this.vendors.findOne({ where: { id: a.vendorId } })
       : null;
-    if (_updVendor)
-      await assertNotSelfDealing(this.ds, user, _updVendor.ownerId);
+    // adv5 P2-2: the advertiser himself could neither edit nor
+    // delete his own ad (ads.manage only) — no self-removal of his
+    // contact number, no renewal fix. Creator / owning vendor is
+    // the self path; everyone else keeps the ads.manage gate +
+    // self-dealing rules exactly as before.
+    const isSelfAd =
+      (a.createdById != null && a.createdById === user.id) ||
+      (_updVendor != null &&
+        _updVendor.nameAr !== 'الإعلانات المبوبة' &&
+        _updVendor.ownerId === user.id);
+    if (!isSelfAd) {
+      // Route guard is Jwt-only now (self path); the ads.manage
+      // option veto the guard used to apply is enforced here for
+      // the delegated path (platform owner exempt, as in guard).
+      const actor = await this.users.findOne({ where: { id: user.id } });
+      if (
+        platformAuthorityLevel(actor) !== 'platform-owner' &&
+        (await platformOptionVeto(this.ds, user.id, ['ads.manage']))
+      )
+        throw new ForbiddenException('الخيار ده معطّل حاليًا (ads.manage)');
+      await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
+        'ads.manage',
+      ]);
+      await assertNotSelfDealing(this.ds, user, a.createdById);
+      if (_updVendor)
+        await assertNotSelfDealing(this.ds, user, _updVendor.ownerId);
+    }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
       if (typeof val !== 'string')
@@ -6797,6 +7081,18 @@ export class OpsService {
       patch.imageUrl = img;
     }
     if (dto.itemPrice !== undefined) {
+      // adv5 P2-4: creation requires itemPrice > 0 for a listing;
+      // update accepted 0/null and blanked the sale price.
+      if (
+        a.kind === 'listing' &&
+        (dto.itemPrice === null ||
+          typeof dto.itemPrice !== 'number' ||
+          !Number.isFinite(dto.itemPrice) ||
+          dto.itemPrice <= 0)
+      )
+        throw new BadRequestException(
+          'سعر بيع السلعة إجباري وأكبر من صفر للإعلان المبوب',
+        );
       if (
         dto.itemPrice !== null &&
         (typeof dto.itemPrice !== 'number' ||
@@ -6820,6 +7116,15 @@ export class OpsService {
           'المساحة بالمتر لازم تكون عددًا صحيحًا من 1 إلى 1000000',
         );
       patch.sizeSqm = dto.sizeSqm;
+    }
+    // adv5 P2-4: editing an APPROVED live ad (title/price/phone/
+    // type/description) by the advertiser or a delegated holder
+    // used to go live instantly with no re-review. It returns to
+    // pending; the platform owner identity edits in place.
+    if (Object.keys(patch).length && a.status === 'approved') {
+      const actor = await this.users.findOne({ where: { id: user.id } });
+      if (platformAuthorityLevel(actor) !== 'platform-owner')
+        patch.status = 'pending';
     }
     if (Object.keys(patch).length) {
       const claim = await this.ads.update({ id, status: a.status }, patch);
@@ -6858,15 +7163,31 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
-      'ads.manage',
-    ]);
-    await assertNotSelfDealing(this.ds, user, a.createdById);
     const _delVendor = a.vendorId
       ? await this.vendors.findOne({ where: { id: a.vendorId } })
       : null;
-    if (_delVendor)
-      await assertNotSelfDealing(this.ds, user, _delVendor.ownerId);
+    const isSelfAd =
+      (a.createdById != null && a.createdById === user.id) ||
+      (_delVendor != null &&
+        _delVendor.nameAr !== 'الإعلانات المبوبة' &&
+        _delVendor.ownerId === user.id);
+    if (!isSelfAd) {
+      // Route guard is Jwt-only now (self path); the ads.manage
+      // option veto the guard used to apply is enforced here for
+      // the delegated path (platform owner exempt, as in guard).
+      const actor = await this.users.findOne({ where: { id: user.id } });
+      if (
+        platformAuthorityLevel(actor) !== 'platform-owner' &&
+        (await platformOptionVeto(this.ds, user.id, ['ads.manage']))
+      )
+        throw new ForbiddenException('الخيار ده معطّل حاليًا (ads.manage)');
+      await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
+        'ads.manage',
+      ]);
+      await assertNotSelfDealing(this.ds, user, a.createdById);
+      if (_delVendor)
+        await assertNotSelfDealing(this.ds, user, _delVendor.ownerId);
+    }
     // Gap ops F (2026-12-17): the delete used to read the ad, strip
     // its ledger/receipts, then remove the stale row — a review
     // decision landing in between was silently overwritten (an
@@ -7175,7 +7496,8 @@ export class OpsService {
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
              JOIN ad_campaigns a ON a.id = p."adId"
              WHERE a.status='approved'
-               AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)) AS approved_revenue`,
+               AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)
+               AND (a."startsAt" IS NULL OR a."startsAt" <= CURRENT_DATE)) AS approved_revenue`,
       );
       const n = (x: unknown) => Number(x ?? 0);
       return {
@@ -7201,6 +7523,7 @@ export class OpsService {
         impressions: true,
         clicks: true,
         paidAmount: true,
+        startsAt: true,
         endsAt: true,
       },
     });
@@ -7231,7 +7554,8 @@ export class OpsService {
           const a = p.adId ? byId.get(p.adId) : undefined;
           return (
             a?.status === 'approved' &&
-            !(a.endsAt && new Date(a.endsAt).getTime() < Date.now())
+            !(a.endsAt && new Date(a.endsAt).getTime() < Date.now()) &&
+            !(a.startsAt && new Date(a.startsAt).getTime() > Date.now())
           );
         })
         .reduce((sum, p) => sum + Number(p.amount), 0),
@@ -9760,16 +10084,16 @@ export class AdsController {
   ) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);
   }
-  /** Owner-only hard delete of an ad campaign. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions('ads.manage')
+  /** Hard delete: platform ads.manage, or the advertiser himself
+   *  (service-enforced — adv5 P2-2). */
+  @UseGuards(JwtAuthGuard)
   @Delete(':id')
   remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteAd(id, u);
   }
-  /** R45 (owner-options C8) — owner edit of an ad / listing. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions('ads.manage')
+  /** R45 (owner-options C8) — edit of an ad / listing: platform
+   *  ads.manage, or the advertiser himself (service-enforced). */
+  @UseGuards(JwtAuthGuard)
   @Patch(':id')
   update(
     @Param('id') id: string,

@@ -1047,6 +1047,22 @@ export class CardGatewayService {
    *  لا يحدد المبلغ أبدًا. كل أنواع المعاملات: طلب/حجز/اشتراك/
    *  عمولة/إعلان مدفوع. اشتراك وعمولة شركة التوصيل يمران كنشاط
    *  تاجر بنفس المسار. */
+  /** adv5 classifieds P1-2: an ad may take card money only while
+   *  pending review, unpaid (no manual receipt in flight either),
+   *  nothing already paid, and its period has not ended. */
+  private adCardPayable(a: AdCampaign): boolean {
+    if (a.status !== 'pending') return false;
+    if (a.paymentStatus !== 'unpaid') return false;
+    if (!(Number(a.price) > 0)) return false;
+    if (a.paidAmount != null && Number(a.paidAmount) > 0) return false;
+    if (a.endsAt) {
+      const end = String(a.endsAt).slice(0, 10);
+      const today = new Date().toISOString().slice(0, 10);
+      if (end < today) return false;
+    }
+    return true;
+  }
+
   private async resolveDue(
     user: AuthedUser,
     dto: CreateCardCheckoutDto,
@@ -1159,8 +1175,11 @@ export class CardGatewayService {
       const v = await this.repo(Vendor).findOne({ where: { id: a.vendorId } });
       if (a.createdById !== user.id && (!v || v.ownerId !== user.id))
         throw new NotFoundException();
-      if (a.paymentStatus !== 'unpaid' || !(Number(a.price) > 0))
-        bad('الإعلان ده مش مستني دفع');
+      // adv5 classifieds P1-2: only a PENDING, unpaid, in-period ad
+      // may open a card session. A rejected/banned/stopped/expired
+      // ad used to take card money and book a ledger row for an ad
+      // that can never serve, with no automatic refund.
+      if (!this.adCardPayable(a)) bad('الإعلان ده مش مستني دفع');
       return {
         amountMinor: this.minor(a.price),
         meta: { vendorId: a.vendorId },
@@ -1415,6 +1434,16 @@ export class CardGatewayService {
         const repo = this.repo(AdCampaign);
         const a = await repo.findOne({ where: { id: session.referenceId } });
         if (!a) throw new Error('ad-missing');
+        // adv5 P1-2: re-check at settlement. The ad may have been
+        // rejected/banned/expired, or paid manually by receipt and
+        // approved, while the hosted page was open. Settling then
+        // double-charged and stomped paidAmount. Throwing lands
+        // the session in 'exception' — paidNotSettled, refundable
+        // via createRefund — instead of booking revenue.
+        if (!this.adCardPayable(a))
+          throw new Error('ad-not-payable-card-exception');
+        if (Math.abs(amount - Number(a.price)) > 0.005)
+          throw new Error('ad-amount-mismatch-card-exception');
         a.paymentStatus = 'verified';
         a.paidAmount = amount;
         a.paidAt = now;
@@ -1597,11 +1626,7 @@ export class CardGatewayService {
     ).catch(() => []);
     const entitlement = Math.max(
       0,
-      ...audits.map((a) =>
-        Number(
-          (a.details ?? {}).entitlementAmount ?? 0,
-        ),
-      ),
+      ...audits.map((a) => Number((a.details ?? {}).entitlementAmount ?? 0)),
     );
     if (!(entitlement > 0)) return;
     const rows = await refundsRepo.find({

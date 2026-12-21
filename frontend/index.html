@@ -22703,7 +22703,7 @@ function w4SyncUserReports(){
      promise, which fed the render loop in adminReports. */
   if(!S.account || !S.isOwner || _userReportsSyncing) return Promise.resolve(S.reports);
   _userReportsSyncing = true;
-  return apiGet('/reports').then(function(list){
+  return apiGet('/reports?limit=500').then(function(list){
     _userReportsSyncing = false;
     if(Array.isArray(list)) S.reports = list.map(function(r){ return {id:r.id, no:r.no, kind:r.kind, targetId:r.targetId, targetLabel:r.targetLabel, reason:r.reason, status:r.status, time:r.time||'', by:r.by||r.reporterName||'', actionTaken:r.actionTaken||null}; });
     return S.reports;
@@ -42202,9 +42202,18 @@ function w4SyncUsers(){
      adminDash lets a second render kick a duplicate /admin/users fetch
      while the first is still in flight on a slow connection. */
   if(W4._usersSyncing) return W4._usersSyncing;
-  var p = apiGet('/admin/users').then(function(list){
+  /* adv5: directory is paged (500/page) — walk pages until short. */
+  var _fetchUsersPage = function(offset, acc){
+    return apiGet('/admin/users?limit=500&offset=' + offset).then(function(list){
+      var rows = Array.isArray(list) ? list : [];
+      acc = acc.concat(rows);
+      if(rows.length === 500 && offset < 50000) return _fetchUsersPage(offset + 500, acc);
+      return acc;
+    });
+  };
+  var p = _fetchUsersPage(0, []).then(function(list){
     W4.users = {};
-    (Array.isArray(list) ? list : []).forEach(function(u){ if(u && u.id && !w9IsDeleted('user', u.id)) W4.users[u.id] = u; });
+    list.forEach(function(u){ if(u && u.id && !w9IsDeleted('user', u.id)) W4.users[u.id] = u; });
     return W4.users;
   }).catch(function(e){ w4LogErr('users', e); return {}; });
   W4._usersSyncing = p;
@@ -51213,6 +51222,7 @@ function adminBudgetCompare(){
     + '<div class="field"><label for="wcmp-from">من تاريخ</label><input id="wcmp-from" type="date" value="' + esc(WCMP.from || '') + '" onchange="budgetCompareSet(\'from\',this.value)" /></div>'
     + '<div class="field"><label for="wcmp-to">إلى تاريخ</label><input id="wcmp-to" type="date" value="' + esc(WCMP.to || '') + '" onchange="budgetCompareSet(\'to\',this.value)" /></div>'
     + '</div><p class="small muted" style="margin:8px 0 0">الحالية: ' + esc(d.current.from) + ' → ' + esc(d.current.to) + ' — السابقة (لوحده، نفس الطول): ' + esc(d.previous.from) + ' → ' + esc(d.previous.to) + ' — النطاق: ' + esc(d.scope || 'all') + '</p></section>';
+  if(d.truncated) h += '<div class="empty" style="border-color:#c00">' + esc(d.truncatedWarningAr || 'تحذير: بيانات إحدى الفترتين مقطوعة — المقارنة مش كاملة، ضيّق الفترة') + '</div>';
   if(c.matchesServerProfit === false) h += '<div class="empty" style="border-color:#c00">تنبيه: الصافي المحسوب من السطور لا يطابق ربح الخادم في إحدى الفترتين — الأرقام المعروضة هي ربح الخادم نفسه، وراجع سجل العمليات المالية.</div>';
   var head = '<thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">الحالية</th><th scope="col" style="text-align:end">السابقة</th><th scope="col" style="text-align:end">الفرق</th><th scope="col" style="text-align:end">النسبة</th></tr></thead>';
   /* الإيرادات — الزيادة خير. */
@@ -56051,6 +56061,7 @@ function wfinReportHTML(view, opts){
       + '<div class="field"><label for="wfin-timeto-' + view + '">إلى وقت</label><input id="wfin-timeto-' + view + '" type="time" value="' + esc(st.timeTo || '') + '" onchange="wfinSet(\'' + escJs(view) + '\',\'timeTo\',this.value)" /></div>'
       + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || view) + (d.person ? ' — ' + esc(d.person.name || '') : '') + '</p></section>';
   }
+  if(d.truncated) h += '<div class="empty" style="border-color:#c00;margin-bottom:14px">' + esc(d.truncatedWarningAr || 'تحذير: بيانات التقرير مقطوعة — الإجماليات مش كاملة للفترة، ضيّق الفترة عشان أرقام دقيقة') + '</div>';
   h += wfinTotalsHTML(t, {extra: view === 'owner' || view === 'employee'});
   if(d.costsByCategory && d.costsByCategory.length) h += wfinCostsByCategoryHTML(d.costsByCategory);
   /* Fix round 2 (D9b) — إثبات المطابقة على الشاشة: العنوان وكل

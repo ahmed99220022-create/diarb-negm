@@ -849,6 +849,18 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('الدور غير موجود');
+    // adv5 P2-4: a base role row is never renamed (renaming it
+    // detaches the capacity's seeded extras and let admin codes
+    // ride a renamed row); its non-admin permissions stay editable.
+    if (
+      isBaseRoleName(r.name) &&
+      dto.name !== undefined &&
+      (dto.name ?? '').trim() !== r.name
+    ) {
+      throw new BadRequestException(
+        'الدور الأساسي ما يتسماش اسم تاني — عدّل صلاحياته أو اعمل دورًا مخصصًا',
+      );
+    }
     const nameBefore = r.name;
     const permsBefore = [...(r.permissions ?? [])];
     if (dto.name !== undefined) {
@@ -949,6 +961,13 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('الدور غير موجود');
+    // adv5 P2-4: base roles are undeletable — deleting one silently
+    // strips every holder of the capacity's seeded permissions.
+    if (isBaseRoleName(r.name)) {
+      throw new BadRequestException(
+        'الدور الأساسي ما يتحذفش — عدّل صلاحياته بدل الحذف',
+      );
+    }
     const holders = await this.users.count({
       where: [{ customRoleId: id }, { customRoleId: r.name }],
     });
@@ -1476,31 +1495,73 @@ export class AdminService {
    *  ?pending=true|false (activation only). Default (no query): ALL
    *  users, pending included, newest first — so the owner can always
    *  find and delete a pending account from the panel. */
+  /** adv5 P2-3: directory rows are an allowlist — tokenVersion,
+   *  fraud strikes, pay-lock internals and prefs belong to the
+   *  single-user detail, never the whole-table list. */
+  private presentDirectoryUser(u: Record<string, unknown>) {
+    const pick = [
+      'id',
+      'fullName',
+      'email',
+      'phone',
+      'gender',
+      'city',
+      'role',
+      'status',
+      'statusExpiresAt',
+      'canReview',
+      'canReviewExpiresAt',
+      'canAds',
+      'canAdsExpiresAt',
+      'emailVerified',
+      'phoneVerified',
+      'activationMethod',
+      'customRoleId',
+      'customRoleExpiresAt',
+      'scopeVendorId',
+      'createdAt',
+      'updatedAt',
+    ] as const;
+    const out: Record<string, unknown> = {};
+    for (const k of pick) out[k] = u[k] ?? null;
+    out.activationStatus = userActivationStatus(u);
+    return out;
+  }
+
   async listUsers(
     admin: AuthedUser,
-    opts: { status?: string; pending?: string } = {},
+    opts: {
+      status?: string;
+      pending?: string;
+      limit?: string;
+      offset?: string;
+    } = {},
   ) {
-    // R35 (S7-D8): the member directory is OWNER-ONLY — a staff account
-    // holding 'admin.users' must not browse the full member list.
+    // Directory = platform owner OR an explicit admin.users grant
+    // (Ahmed may grant his powers); the guard's veto still applies.
     await this.assertOwner(admin, 'admin.users');
-    const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    const withStatus = list.map(
-      ({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => {
-        void _h;
-        void _lo;
-        return {
-          ...rest,
-          activationStatus: userActivationStatus(rest),
-        };
-      },
-    );
-    let out = withStatus;
-    if (opts.status) out = out.filter((u) => u.status === opts.status);
+    let limit = parseInt(opts.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 500;
+    limit = Math.min(500, Math.max(1, limit));
+    const offset = clampOffset(opts.offset);
+    const qb = this.users
+      .createQueryBuilder('u')
+      .orderBy('u.createdAt', 'DESC')
+      .limit(limit)
+      .offset(offset);
+    if (opts.status) qb.andWhere('u.status = :status', { status: opts.status });
     if (opts.pending === 'true')
-      out = out.filter((u) => u.activationStatus === 'pending');
+      qb.andWhere(
+        '(COALESCE(u."emailVerified", false) = false AND COALESCE(u."phoneVerified", false) = false)',
+      );
     if (opts.pending === 'false')
-      out = out.filter((u) => u.activationStatus === 'active');
-    return out;
+      qb.andWhere(
+        '(COALESCE(u."emailVerified", false) = true OR COALESCE(u."phoneVerified", false) = true)',
+      );
+    const list = await qb.getMany();
+    return list.map((u) =>
+      this.presentDirectoryUser(u as unknown as Record<string, unknown>),
+    );
   }
 
   /** Owner directory search (Ahmed 2026-11-27): find people by name, email
@@ -1577,21 +1638,12 @@ export class AdminService {
       .getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
-    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => {
-      void _h;
-      void _lo;
-      return {
-        ...rest,
-        // R44: search rows are rendered by the same directory rows as
-        // listUsers (w4DirRowHTML), so they carry the same activationStatus
-        // derivation — without it a searched pending account rendered with
-        // no activation info at all.
-        activationStatus: userActivationStatus(rest),
-        customRoleName: rest.customRoleId
-          ? (rById.get(rest.customRoleId) ?? null)
-          : null,
-      };
-    });
+    return list.map((u) => ({
+      ...this.presentDirectoryUser(u as unknown as Record<string, unknown>),
+      customRoleName: u.customRoleId
+        ? (rById.get(u.customRoleId) ?? null)
+        : null,
+    }));
   }
 
   /** Full person details for the owner directory (Ahmed 2026-11-27): profile
@@ -3835,6 +3887,11 @@ export class AdminService {
   }
   /** P2-10: zoneId الصريح لازم منطقة معروفة، وصف القرية بلا رابط
    *  منطقة أصلًا (تسعيره باسمه) — أي قيمة غير كده 400 أو تصفير. */
+  /** adv5 P2-5: one canonical place name (trim + collapse spaces)
+   *  so «ديرب  نجم» and «ديرب نجم» are one row, not two prices. */
+  private normalizePlaceName(name: string): string {
+    return (name ?? '').trim().replace(/\s+/g, ' ');
+  }
   private assertFeeZoneId(
     zoneId: string | null | undefined,
     placeType: string | null | undefined,
@@ -3844,7 +3901,21 @@ export class AdminService {
     if (!(DELIVERY_ZONE_IDS as readonly string[]).includes(zoneId)) {
       throw new BadRequestException('منطقة التوصيل غير معروفة');
     }
-    if (!AdminService.TIER_PLACE_TYPES.includes(placeType ?? '')) return null;
+    if (!AdminService.TIER_PLACE_TYPES.includes(placeType ?? '')) {
+      // A village row has no zone link — an explicit zoneId used to
+      // be silently dropped on create yet moved a tier on update.
+      throw new BadRequestException(
+        'صف القرية مالوش منطقة توصيل — شيل zoneId أو غيّر نوع المكان',
+      );
+    }
+    // The zone is DERIVED from placeType; an explicit different
+    // zoneId must say so, never silently win or vanish.
+    const derived = zoneIdFromPlaceType(placeType);
+    if (derived && derived !== zoneId) {
+      throw new BadRequestException(
+        'منطقة التوصيل مش مطابقة لنوع المكان — عدّل النوع أو المنطقة',
+      );
+    }
     return zoneId;
   }
   /** Fix round 14 (note 10): the per-village table is set by PLACE NAME
@@ -3864,9 +3935,15 @@ export class AdminService {
     assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
     if (dto.etaMin !== undefined && dto.etaMin !== null)
       assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
+    dto.placeName = this.normalizePlaceName(dto.placeName);
+    if (!dto.placeName) throw new BadRequestException('اسم المكان إجباري');
     const existing = await this.fees.findOne({
       where: { placeName: dto.placeName },
     });
+    // adv5 P2-5: zone validated against the EFFECTIVE type before
+    // the same-name update path — a mismatched zoneId used to move
+    // the tier through it.
+    this.assertFeeZoneId(dto.zoneId, dto.placeType ?? existing?.placeType);
     if (existing) {
       const before = this.feeSnapshot(existing);
       existing.fee = dto.fee;
@@ -3910,7 +3987,6 @@ export class AdminService {
       );
       return saved;
     }
-    this.assertFeeZoneId(dto.zoneId, dto.placeType);
     const row = this.fees.create(dto);
     // أحمد 2026-12-15: يكتب المنطقة بالعربي بس، والإنجليزي يتولّد.
     row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName);
@@ -3959,6 +4035,17 @@ export class AdminService {
       throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
+    if (dto.placeName !== undefined) {
+      dto.placeName = this.normalizePlaceName(dto.placeName);
+      if (!dto.placeName) throw new BadRequestException('اسم المكان إجباري');
+      const clash = await this.fees.findOne({
+        where: { placeName: dto.placeName },
+      });
+      if (clash && clash.id !== f.id)
+        throw new ConflictException(
+          `في صف رسوم باسم «${dto.placeName}» أصلًا — عدّله هو بدل التكرار`,
+        );
+    }
     const before = this.feeSnapshot(f);
     const nameChanged =
       dto.placeName !== undefined && dto.placeName !== f.placeName;
@@ -4741,11 +4828,7 @@ export class AdminService {
       for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
         if (o[f] !== undefined && !numIn(o[f], 0, caps[f]))
           bad(`قيمة ${f} لازم تكون رقمًا بين صفر و${caps[f]}`);
-        if (
-          o[f] !== undefined &&
-          f !== 'redeemRate' &&
-          !Number.isInteger(o[f])
-        )
+        if (o[f] !== undefined && f !== 'redeemRate' && !Number.isInteger(o[f]))
           bad(`قيمة ${f} لازم تكون عددًا صحيحًا`);
       }
       if (
@@ -5586,7 +5669,9 @@ export class AdminService {
       }
       if (f.timeTo) {
         params.push(f.timeTo);
-        sql += ` AND (${createdExpr} AT TIME ZONE 'Africa/Cairo')::time <= $${params.length}::time`;
+        // adv5 P2-6: whole-minute inclusive end, same as finance's
+        // HH:MM string compare — 10:00 includes 10:00:59.
+        sql += ` AND ($${params.length} = '23:59' OR (${createdExpr} AT TIME ZONE 'Africa/Cairo')::time < $${params.length}::time + interval '1 minute')`;
       }
       return sql;
     };
@@ -5761,7 +5846,11 @@ export class AdminService {
           refunds: number;
         }[]
       >(
-        `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') AS cat,
+        // adv5 P2-7: vendor rows carry the VENDOR's category first
+        // (like revenueReport/refundsOwed) — resource-first split
+        // one activity into several rows and stranded refundsOwed
+        // on a third. Headline bySection keeps resource category.
+        `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(v."categoryId"::text, r."categoryId"::text, pv."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(b."totalPrice") FILTER (WHERE b.status <> 'cancelled'), 0)::float AS revenue,
                 COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions,
@@ -5774,7 +5863,7 @@ export class AdminService {
          ${bookingTermsJoinSql}
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
-           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
+           AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, r."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookVend}
          GROUP BY vid, cat
          HAVING COUNT(*) FILTER (WHERE b.status <> 'cancelled') > 0
@@ -6752,9 +6841,10 @@ export class AdminService {
     // @RequirePermissions, so the PermissionsGuard's timed
     // option-toggle veto never ran here — a global/user disable of
     // admin.reports/orders.view/bookings.view still leaked the
-    // counter. Apply the same veto per counter (owner '*' exempt,
-    // exactly like the guard); a vetoed counter reads null.
-    if (!eff.permissions.includes('*')) {
+    // counter. Apply the same veto per counter; a vetoed counter
+    // reads null. adv5 P1-1: only the platform-owner IDENTITY is
+    // exempt — a second admin's '*' is vetoed like the guard.
+    if (!isPlatformOwnerRow(u)) {
       const codes: Array<[keyof typeof vis, string]> = [
         ['users', 'admin.reports'],
         ['orders', 'orders.view'],
@@ -7389,8 +7479,10 @@ export class AdminController {
     @CurrentUser() u: AuthedUser,
     @Query('status') status?: string,
     @Query('pending') pending?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
-    return this.svc.listUsers(u, { status, pending });
+    return this.svc.listUsers(u, { status, pending, limit, offset });
   }
   /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
    *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only

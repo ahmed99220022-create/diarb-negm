@@ -408,11 +408,21 @@ function jobsSvc(vendor: Row) {
   svc.notifyAdmins = () => Promise.resolve(undefined);
   svc.notify = () => Promise.resolve(undefined);
   svc.healJobsSeed = () => Promise.resolve({ seeded: false });
-  svc.ds = { getRepository: () => ({ findOne: () => Promise.resolve(null) }) };
+  svc.ds = {
+    getRepository: () => ({
+      findOne: ({ where }: { where: { slug?: string } }) =>
+        Promise.resolve(
+          where.slug === 'jobs'
+            ? { id: 'jobs-cat', slug: 'jobs', isActive: true }
+            : { id: 'vendor-cat', slug: 'restaurants', isActive: true },
+        ),
+    }),
+  };
   return svc;
 }
 const jobVendor = (status: string): Row => ({
   id: VENDOR,
+  categoryId: 'vendor-cat',
   nameAr: 'شركة',
   ownerId: 'vendor-owner',
   status,
@@ -481,9 +491,15 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           nameAr: 'قاعة',
           ownerId: 'vendor-owner',
           status: 'approved',
+          categoryId: 'halls-cat',
         }),
     };
     svc.resources = { findOne: () => Promise.resolve(null) };
+    svc.categories = {
+      findOne: () =>
+        Promise.resolve({ id: 'halls-cat', slug: 'halls', isActive: true }),
+    };
+    svc.people = { assertVendorActivated: () => Promise.resolve(undefined) };
     svc.viewingHours = {
       findOne: () =>
         Promise.resolve({
