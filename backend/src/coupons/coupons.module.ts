@@ -814,7 +814,13 @@ export class CouponsService {
         if (c.firstOrderOnly) {
           const rows = await q(
             `SELECT count(*)::int AS n FROM orders
-              WHERE "userId" = $1 AND status <> 'cancelled'
+              WHERE "userId" = $1
+                -- Money-adv6 P2-8: a cancelled order that was PAID
+                -- (or refunded) still consumed first-order status;
+                -- cancelling it must not re-arm the coupon forever.
+                AND (status <> 'cancelled'
+                     OR "paymentStatus" IN ('paid','partially_paid','refunded')
+                     OR "refundedAt" IS NOT NULL)
               -- Money-adv5 P2-8: a stale (>24h) unpaid hold no
               -- longer reserves the cap; fresh holds still do.
               AND NOT (status = 'awaiting_payment_confirmation'

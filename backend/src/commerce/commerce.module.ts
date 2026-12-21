@@ -886,6 +886,22 @@ export function rescheduleExcessAmount(
     Math.max(0, round2(confirmedPaid) - prior - round2(totalPrice)),
   );
 }
+/** Money-adv6 P1-1: the appointment cancel bands price from — the
+ *  earlier of the current appointment and the pre-self-reschedule
+ *  original (a customer move must not escape a late-cancel band). */
+export function bookingRefundAppointmentAt(b: {
+  date: string;
+  startTime: string;
+  originalAppointmentAt?: Date | string | null;
+}): Date {
+  const current = cairoAppointmentInstant(b.date, b.startTime);
+  const orig = b.originalAppointmentAt
+    ? new Date(b.originalAppointmentAt)
+    : null;
+  return orig && !Number.isNaN(orig.getTime()) && orig < current
+    ? orig
+    : current;
+}
 export function orderCollectedBasisIsHistorical(o: {
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
@@ -14350,7 +14366,7 @@ export class CommerceService {
     const r = b.resourceId
       ? await this.resources.findOne({ where: { id: b.resourceId } })
       : null;
-    const appointmentAt = cairoAppointmentInstant(b.date, b.startTime);
+    const appointmentAt = bookingRefundAppointmentAt(b);
     const paidAmount = bookingConfirmedPaidAmount(b);
     // Emergency recovery (Ahmed 2026-12-16): vendor-caused emergency
     // = FULL refund of confirmed-paid money, no time bands — the
@@ -14394,11 +14410,14 @@ export class CommerceService {
     const depositPaid = isHall ? Number(b.depositPaid ?? 0) : 0;
     // عربون صالون بسياسة مكتوبة (P2-4): نطاقات العربون من
     // depositRefundPolicy زي القاعة، والباقي قاعدة 24 ساعة.
+    // Money-adv6 P1-5: salon bands come from the BOOKING-TIME
+    // snapshot only — the live resource policy let the vendor
+    // rewrite (or delete) the rule after the customer paid.
     const salonDeposit =
-      isSalon && r?.depositRefundPolicy
+      isSalon && b.depositRefundPolicySnapshot
         ? Math.min(
             paidAmount,
-            Number(b.vendorDepositAmount ?? r.depositAmount ?? 0),
+            Number(b.vendorDepositAmount ?? r?.depositAmount ?? 0),
           )
         : 0;
     return computeBookingRefund(
@@ -14424,7 +14443,8 @@ export class CommerceService {
               // Policy snapshot from booking time; live text only for
               // legacy rows without a snapshot.
               depositBands: parseHallDepositBands(
-                b.depositRefundPolicySnapshot ?? r?.depositRefundPolicy,
+                b.depositRefundPolicySnapshot ??
+                  (isHall ? r?.depositRefundPolicy : null),
               ),
             }
           : {}),
@@ -20301,21 +20321,32 @@ export class CommerceService {
       if (dto.thursdayPremiumPercent != null)
         row.thursdayPremiumPercent = dto.thursdayPremiumPercent;
       else if (!existing) row.thursdayPremiumPercent = 20;
-      if (dto.depositAmount != null) {
-        const cells = [
-          row.winterDayPrice ?? row.dayPrice,
-          row.winterNightPrice ?? row.nightPrice,
-          row.springDayPrice ?? row.dayPrice,
-          row.springNightPrice ?? row.nightPrice,
-          row.summerDayPrice ?? row.dayPrice,
-          row.summerNightPrice ?? row.nightPrice,
-          row.autumnDayPrice ?? row.dayPrice,
-          row.autumnNightPrice ?? row.nightPrice,
-        ].map(Number);
-        if (dto.depositAmount > Math.min(...cells)) {
-          throw new BadRequestException(
-            'العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة',
-          );
+      // Money-adv6 P2-2: the deposit<=cheapest check runs on the
+      // EFFECTIVE deposit (dto or the resource's stored one) against
+      // the merged matrix — a price-only PATCH used to drop dayPrice
+      // below the standing deposit unchecked.
+      {
+        const resRow = await tx.findOne(BookableResource, {
+          where: { id: resourceId },
+        });
+        const effectiveDeposit =
+          dto.depositAmount ?? Number(resRow?.depositAmount ?? 0);
+        if (effectiveDeposit > 0) {
+          const cells = [
+            row.winterDayPrice ?? row.dayPrice,
+            row.winterNightPrice ?? row.nightPrice,
+            row.springDayPrice ?? row.dayPrice,
+            row.springNightPrice ?? row.nightPrice,
+            row.summerDayPrice ?? row.dayPrice,
+            row.summerNightPrice ?? row.nightPrice,
+            row.autumnDayPrice ?? row.dayPrice,
+            row.autumnNightPrice ?? row.nightPrice,
+          ].map(Number);
+          if (effectiveDeposit > Math.min(...cells)) {
+            throw new BadRequestException(
+              'العربون ماينفعش يتجاوز أرخص سعر حفلة في القاعة — قلّل العربون الأول أو ارفع السعر',
+            );
+          }
         }
       }
       const savedRow = await tx.save(row);
@@ -24497,7 +24528,7 @@ export class CommerceService {
       // للملاعب/الخروجات (مطابقة سعر تحت) وخدمات بلا مورد سعرها
       // المنتج. قاعة/طبيب/تأجير/طاولة/درس: تعريفتهم من المورد/
       // المصفوفة، وإرفاق منتج رخيص كان بيحجز الفترة بسعره.
-      if (!['field', 'outings', 'lesson'].includes(r.type)) {
+      if (!['field', 'outings', 'salon', 'lesson'].includes(r.type)) {
         throw new BadRequestException(
           'حجز المورد ده سعره من تعريفة المورد نفسه — ماينفعش إرفاق منتج بسعر مختلف',
         );
@@ -25331,7 +25362,9 @@ export class CommerceService {
           // المستحق على حجز قائم (staged/presenter/finance كانوا
           // يقرؤوا r.depositAmount الحي). قديم بلا لقطة يرجع للحي.
           depositRefundPolicySnapshot:
-            r.type === 'hall' ? (r.depositRefundPolicy ?? null) : null,
+            r.type === 'hall' || r.type === 'salon'
+              ? (r.depositRefundPolicy ?? null)
+              : null,
           vendorDepositAmount:
             r.type === 'hall' || r.type === 'table' || r.type === 'salon'
               ? cappedDepositAmount(r.depositAmount ?? 0, totalPrice)
@@ -26008,8 +26041,13 @@ export class CommerceService {
         'مجموع مدد الخدمات في الموعد الواحد أقصاه 8 ساعات',
       );
     }
+    // Money-adv6 P2-3: a lesson's product price is per HOUR — the
+    // customer choosing 3 hours occupied 3x the teacher's time for
+    // the 1-hour price. A quoted price is the agreed TOTAL and is
+    // never multiplied; extras stay once each.
+    const svcIsLesson = await this.isLessonBooking(vendor);
     const svcTotalPrice = round2(
-      (quotedPrice ?? Number(product.price)) +
+      (quotedPrice ?? Number(product.price) * (svcIsLesson ? svcHours : 1)) +
         extraProducts.reduce((sum, pr) => sum + Number(pr.price), 0),
     );
     const endTime = addMinutes(startTime, svcDurationMins);
@@ -26161,6 +26199,12 @@ export class CommerceService {
             product.depositAmount ?? vendor.depositAmount ?? 0,
             svcTotalPrice,
           ) || null
+        : null,
+      // Money-adv6 P1-5: salon service bookings stamp the deposit
+      // policy snapshot + resource type like resource bookings.
+      resourceType: chosenSalon ? 'salon' : null,
+      depositRefundPolicySnapshot: chosenSalon
+        ? (chosenSalon.depositRefundPolicy ?? null)
         : null,
       status:
         svcMode === 'cash_full'
@@ -27472,37 +27516,74 @@ export class CommerceService {
     actorId: string;
     ruleLabelAr: string;
     reason: string;
+    /** Money-adv6 P0-1: a CUSTOMER self-reschedule never
+     *  auto-approves its own excess — the refund waits for vendor
+     *  review (pending still counts against the net cap, so the
+     *  day<->night cycle cannot mint). Staff/vendor-caused moves
+     *  keep instant approval of money genuinely owed. */
+    autoApprove?: boolean;
   }): Promise<void> {
     const { booking: updated, vendorId, actorId } = input;
-    const prior = await this.refunds
-      .find({ where: { bookingId: updated.id } })
-      .catch(() => []);
-    const excess = rescheduleExcessAmount(
-      bookingConfirmedPaidAmount(updated),
-      Number(updated.totalPrice),
-      prior,
-    );
-    if (excess <= 0.005) return;
+    const autoApprove = input.autoApprove ?? true;
+    let excess = 0;
     try {
-      await this.createCancelRefund({
-        userId: updated.userId,
-        vendorId,
-        kind: 'booking',
-        bookingId: updated.id,
-        comp: {
-          amount: excess,
-          rule: 'emergency_vendor_full',
-          ruleLabelAr: input.ruleLabelAr,
-          deliveryFeeIncluded: false,
-          hoursUntilAppointment: null,
-        },
-        reason: input.reason,
-        actorId,
-        autoApprove: true,
-        markRefunded: false,
-        allowAdditionalRefund: true,
+      // Money-adv6 P0-1: net computation + refund creation under a
+      // per-booking advisory lock in ONE transaction, re-reading the
+      // booking and prior refunds inside it — two concurrent moves
+      // used to both read the same prior set and each mint the
+      // excess. The cap is cumulative: paid - prior - new total.
+      const created = await this.ds.transaction(async (tx) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`booking-excess:${updated.id}`],
+        );
+        const fresh =
+          (await tx.findOne(Booking, { where: { id: updated.id } })) ?? updated;
+        const prior = await tx.find(RefundRequest, {
+          where: { bookingId: updated.id },
+        });
+        excess = rescheduleExcessAmount(
+          bookingConfirmedPaidAmount(fresh),
+          Number(fresh.totalPrice),
+          prior,
+        );
+        if (excess <= 0.005) return null;
+        return this.createCancelRefundTx(tx, {
+          userId: fresh.userId,
+          vendorId,
+          kind: 'booking',
+          bookingId: fresh.id,
+          comp: {
+            amount: excess,
+            rule: 'emergency_vendor_full',
+            ruleLabelAr: input.ruleLabelAr,
+            deliveryFeeIncluded: false,
+            hoursUntilAppointment: null,
+          },
+          reason: input.reason,
+          actorId,
+          autoApprove,
+          markRefunded: false,
+          allowAdditionalRefund: true,
+        });
       });
+      if (created?.created) {
+        await this.notifyRefundCreated(created.request, {
+          userId: updated.userId,
+          vendorId,
+          comp: {
+            amount: excess,
+            rule: 'emergency_vendor_full',
+            ruleLabelAr: input.ruleLabelAr,
+            deliveryFeeIncluded: false,
+            hoursUntilAppointment: null,
+          },
+          forceStatus: autoApprove ? 'approved' : undefined,
+          actorId,
+        }).catch(() => undefined);
+      }
     } catch (e) {
+      if (excess <= 0.005) return;
       console.error(
         `[reschedule-excess] booking ${updated.id} excess ${excess} failed:`,
         redactLogString(e instanceof Error ? e.message : String(e)),
@@ -27546,6 +27627,7 @@ export class CommerceService {
       hoursCount?: number;
     },
     excludeIds?: Set<string>,
+    autoApprove = true,
   ) {
     await this.refundBookingExcess({
       booking: updated,
@@ -27553,6 +27635,7 @@ export class CommerceService {
       actorId,
       ruleLabelAr: 'فرق سعر إعادة الجدولة',
       reason: 'فرق سعر بعد إعادة جدولة الحجز',
+      autoApprove,
     });
     if (old.resourceId) {
       const r = await this.resources
@@ -27655,7 +27738,11 @@ export class CommerceService {
         prepared.newEnd,
         prepared.durationMins,
         prepared.isLesson,
-        { oldDate: prepared.oldDate, oldStart: prepared.oldStart },
+        {
+          oldDate: prepared.oldDate,
+          oldStart: prepared.oldStart,
+          stampOriginal: isOwnCustomer,
+        },
       ),
     );
     await this.audit.save(
@@ -27677,16 +27764,23 @@ export class CommerceService {
       }),
     );
     await this.notifyRescheduled(prepared, user, vendorId, body.reason);
-    await this.afterReschedule(updated, vendorId, user.id, {
-      resourceId: b.resourceId,
-      date: prepared.oldDate,
-      startTime: prepared.oldStart,
-      hoursCount: b.hoursCount,
-    });
+    await this.afterReschedule(
+      updated,
+      vendorId,
+      user.id,
+      {
+        resourceId: b.resourceId,
+        date: prepared.oldDate,
+        startTime: prepared.oldStart,
+        hoursCount: b.hoursCount,
+      },
+      undefined,
+      !isOwnCustomer,
+    );
     return {
       ...(await this.presentBookingLoaded(updated)),
       reschedulePriceNoteAr:
-        'السعر ثابت زي ما اتحجز أصلًا — النقل مش بيغيّر الإجمالي ولا العربون',
+        'لو الموعد الجديد تعريفته مختلفة (ملعب/قاعة نهاري/ليلي) الإجمالي بيتعدّل: الفائض المدفوع يرجع لك استردادًا، والفرق الأعلى يبقى مستحقًا عليك',
     };
   }
 
@@ -28045,7 +28139,7 @@ export class CommerceService {
     newEnd: string,
     durationMins: number,
     _isLesson = false,
-    preview?: { oldDate: string; oldStart: string },
+    preview?: { oldDate: string; oldStart: string; stampOriginal?: boolean },
     excludeIds?: Set<string>,
   ): Promise<Booking> {
     // R1-team15 — قفل صف الحجز وإعادة قراءته جوه المعاملة قبل أي
@@ -28473,6 +28567,12 @@ export class CommerceService {
       if (b.status === 'confirmed' && bookingConfirmedPaidAmount(b) <= 0)
         b.status = 'awaiting_payment_confirmation';
     }
+    // Money-adv6 P1-1: first CUSTOMER self-move stamps the original
+    // appointment (under the row lock) — cancel bands keep pricing
+    // from it, so reschedule-then-cancel cannot escape a late band.
+    if (preview?.stampOriginal && !b.originalAppointmentAt) {
+      b.originalAppointmentAt = cairoAppointmentInstant(b.date, b.startTime);
+    }
     b.date = newDate;
     b.startTime = newStart;
     b.endTime = newEnd;
@@ -28506,7 +28606,7 @@ export class CommerceService {
       p.b.userId,
       'booking',
       'تم تغيير موعد حجزك',
-      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}»${reasonText} من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}. السعر ثابت زي ما اتحجز أصلًا. لو الموعد الجديد مش مناسبك تواصل مع «${p.vendor.nameAr}» أو اطلب إلغاء واسترداد حسب سياسة الحجز.`,
+      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}»${reasonText} من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}. لو تعريفة الموعد الجديد مختلفة (نهاري/ليلي) الإجمالي بيتعدّل والفائض المدفوع يرجع استردادًا أو الفرق يبقى مستحقًا. لو الموعد الجديد مش مناسبك تواصل مع «${p.vendor.nameAr}» أو اطلب إلغاء واسترداد حسب سياسة الحجز.`,
       {
         bookingId: p.b.id,
         merchantName: p.vendor.nameAr,
@@ -29610,6 +29710,16 @@ export class CommerceService {
           'موعد الحجز لسه مبدأش — الإكمال بعد بداية الموعد بس',
         );
       }
+    }
+    // Money-adv6 P1-6: a pending online receipt must be decided
+    // BEFORE completion — completing converted the balance to
+    // "cash collected" and the pending receipt could then neither
+    // confirm nor reject (completed is outside bkConfirmable), so
+    // money that really arrived online was trapped unrecorded.
+    if (b.receiptStatus === 'pending') {
+      throw new BadRequestException(
+        'فيه إيصال دفع أونلاين مستني قرارك — أكّده أو ارفضه الأول قبل تعليم الحجز كمكتمل',
+      );
     }
     if (
       b.paymentStatus === 'pending_cod' &&

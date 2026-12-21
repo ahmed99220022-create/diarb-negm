@@ -151,6 +151,7 @@ FILES=(
   food-extra-20261221.sql
   beauty-salon-booking.sql
   money-adv5-20261221.sql
+  money-adv6-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

@@ -49,6 +49,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
+import { moneyHasValidScale } from '../education-resources';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -777,8 +778,12 @@ export function normalizeSizePrices(
     const price = Number(r.price);
     if (!isValidProductSize(size))
       throw new BadRequestException(PRODUCT_SIZE_INVALID_MESSAGE_AR);
-    if (!Number.isFinite(price) || price <= 0) {
-      throw new BadRequestException(`سعر حجم «${size}» لازم يكون أكبر من صفر`);
+    // Money-adv6 P2-1: 0.004 passed ">0" then rounded to 0.00 in
+    // jsonb — a free size. Scale (<=2 decimals) is required.
+    if (!Number.isFinite(price) || price <= 0 || !moneyHasValidScale(price)) {
+      throw new BadRequestException(
+        `سعر حجم «${size}» لازم يكون أكبر من صفر وبحد أقصى قرشين`,
+      );
     }
     assertMoneyCap(price, 'سعر الحجم');
     if (out.some((x) => x.size === size))
@@ -814,7 +819,7 @@ export function normalizeProductExtras(
       );
     if (!nameAr || nameAr.length > 80 || /[<>"'=]/.test(nameAr))
       throw new BadRequestException('اسم الإضافة غير صحيح');
-    if (!Number.isFinite(price) || price < 0)
+    if (!Number.isFinite(price) || price < 0 || !moneyHasValidScale(price))
       throw new BadRequestException(`سعر إضافة «${nameAr}» غير صحيح`);
     assertMoneyCap(price, 'سعر الإضافة');
     if (out.some((x) => x.code === code))
@@ -5683,9 +5688,11 @@ export class CatalogService {
     if (
       dep !== undefined &&
       dep !== null &&
-      (!(dep >= 0) || !Number.isFinite(dep))
+      (!(dep >= 0) || !Number.isFinite(dep) || !moneyHasValidScale(dep))
     )
-      throw new BadRequestException('عربون الخدمة لا يمكن أن يكون سالبًا');
+      throw new BadRequestException(
+        'عربون الخدمة لا يمكن أن يكون سالبًا ولازم بحد أقصى قرشين',
+      );
     if (
       typeof dto.nameAr === 'string' &&
       dto.nameAr.trim().length > PRODUCT_NAME_MAX
