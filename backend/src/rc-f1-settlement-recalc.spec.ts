@@ -208,16 +208,18 @@ describe('RC-F1 settlement server recalculation', () => {
       refundsAmt: 0,
       net: 99999,
     });
-    // Calc v2 (money-adversarial 2026-12-21): 1500 platform-held
-    // (card) − 200 platform-held refund − 300 prior paid − 100
-    // review reserved = 900. Commission owed 100 is informational
+    // Calc v2 (money-adversarial 2026-12-21; adv2 P1): 1500
+    // platform-held (card) − 300 prior paid − 100 review reserved
+    // = 1100. The 200 approved WALLET refund does NOT reduce the
+    // payout — it is the vendor's own debt to the customer, and
+    // deducting it here charged him twice. Commission owed 100 is informational
     // only (still payable via dues, never netted). Client 99999
     // must not survive.
     expect(created).toMatchObject({
       sales: 1500,
       refundsAmt: 200,
       commissionAmt: 100,
-      net: 900,
+      net: 1100,
       period: '2026-12',
       periodStart: '2026-12-01',
       periodEnd: '2026-12-31',
@@ -227,10 +229,10 @@ describe('RC-F1 settlement server recalculation', () => {
     const lines = rowsOf('SettlementLine').filter(
       (l) => l.settlementId === created.id,
     );
-    expect(lines.length).toBeGreaterThanOrEqual(5);
+    expect(lines.length).toBeGreaterThanOrEqual(4);
     expect(
       Math.round(lines.reduce((a, l) => a + Number(l.amount), 0) * 100) / 100,
-    ).toBe(900);
+    ).toBe(1100);
     expect(
       rowsOf('AuditLog').some((a) => a.action === 'settlement.created'),
     ).toBe(true);
@@ -361,5 +363,127 @@ describe('RC-F1 settlement server recalculation', () => {
     expect(
       rowsOf('AuditLog').some((a) => a.action === 'settlement.deleted'),
     ).toBe(true);
+  });
+  it('adv2 P0: split_cash held is the card deposit only, wallet credit excluded', async () => {
+    const order = {
+      ...orderRow(),
+      status: 'delivered',
+      total: 200,
+      subtotal: 200,
+      paymentModeSnapshot: 'split_cash',
+      amountDueNow: 50,
+      balanceDue: 150,
+      walletCreditApplied: 20,
+    };
+    const { svc } = build(
+      { Order: [order], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 0, paid: 0 },
+    );
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+    });
+    // Deposit 50 by card minus 20 wallet credit = 30 held; the
+    // 150 cash balance is already the vendor's.
+    expect(created.net).toBe(30);
+  });
+
+  it('adv2 P0: older period after a later paid settlement does not pay twice', async () => {
+    const { svc } = build(
+      {
+        Order: [orderRow()],
+        Booking: [],
+        RefundRequest: [],
+        Settlement: [
+          {
+            id: 'feb-paid',
+            vendorId: VID,
+            period: '2027-02-01..2027-02-28',
+            periodStart: '2027-02-01',
+            periodEnd: '2027-02-28',
+            net: 1000,
+            status: 'paid',
+            fingerprint: 'x'.repeat(64),
+            calcVersion: 2,
+          },
+        ],
+      },
+      { accrued: 0, paid: 0 },
+    );
+    await expect(
+      svc.create(admin, {
+        vendorId: VID,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+      }),
+    ).rejects.toThrow(/محصّل لدى المنصة/);
+  });
+
+  it('adv2 P0: legacy v1 review settlement never pays its stored net', async () => {
+    const { svc } = build(
+      {
+        Order: [orderRow()],
+        Booking: [],
+        RefundRequest: [],
+        Settlement: [
+          {
+            id: '77777777-7777-4777-8777-777777777777',
+            vendorId: VID,
+            period: '2026-11',
+            net: 900,
+            status: 'review',
+            fingerprint: null,
+            calcVersion: 1,
+            createdBy: 'someone-else',
+          },
+        ],
+      },
+      { accrued: 0, paid: 0 },
+    );
+    await expect(
+      svc.markPaid('77777777-7777-4777-8777-777777777777', admin),
+    ).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('adv2 P1: card refund paid by platform deducts; wallet refund does not', async () => {
+    const cardRefund = {
+      ...refundRow(),
+      status: 'settled_customer',
+      originalMethod: 'card_gateway',
+      originalReference: 'card-session:abc:event:e1',
+    };
+    const { svc } = build(
+      {
+        Order: [orderRow()],
+        Booking: [],
+        RefundRequest: [cardRefund],
+        Settlement: [],
+      },
+      { accrued: 0, paid: 0 },
+    );
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+    });
+    expect(created.net).toBe(800);
+  });
+
+  it('adv2: cancelled card order held money is not paid to vendor', async () => {
+    const order = { ...orderRow(), status: 'cancelled' };
+    const { svc } = build(
+      { Order: [order], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 0, paid: 0 },
+    );
+    await expect(
+      svc.create(admin, {
+        vendorId: VID,
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+      }),
+    ).rejects.toThrow(/محصّل لدى المنصة/);
   });
 });

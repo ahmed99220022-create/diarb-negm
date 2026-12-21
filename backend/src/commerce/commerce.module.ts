@@ -6345,6 +6345,19 @@ export class CommerceService {
     user: AuthedUser,
     body: { price?: unknown; itemsText?: unknown },
   ) {
+    // Money-adversarial-2 P2 (Rx races): pricing, method choice
+    // and receipt submit/confirm all serialize on the order key —
+    // a reprice racing method choice computed the payment plan
+    // from a stale total/method and settled the wrong amount.
+    return runReceiptSerialized([`order:${orderId}`], () =>
+      this.priceOrderLocked(orderId, user, body),
+    );
+  }
+  private async priceOrderLocked(
+    orderId: string,
+    user: AuthedUser,
+    body: { price?: unknown; itemsText?: unknown },
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -6419,6 +6432,12 @@ export class CommerceService {
         id: o.id,
         status: 'awaiting_payment_confirmation',
         paymentStatus: 'awaiting_payment_confirmation',
+        // Cross-process backstop: total/method/receipt exactly as
+        // read — a racing method choice or receipt submit makes
+        // this claim miss instead of repricing under them.
+        total: o.total,
+        paymentMethod: o.paymentMethod ?? IsNull(),
+        receiptStatus: o.receiptStatus ?? IsNull(),
       },
       {
         subtotal: price,
@@ -6484,6 +6503,15 @@ export class CommerceService {
    *  prepaid-only). The chosen method's vendor payment detail is
    *  snapshotted, so the pay screen can show exactly where to transfer. */
   async setOrderPaymentMethod(
+    orderId: string,
+    user: AuthedUser,
+    paymentMethod: unknown,
+  ) {
+    return runReceiptSerialized([`order:${orderId}`], () =>
+      this.setOrderPaymentMethodLocked(orderId, user, paymentMethod),
+    );
+  }
+  private async setOrderPaymentMethodLocked(
     orderId: string,
     user: AuthedUser,
     paymentMethod: unknown,
@@ -6557,6 +6585,9 @@ export class CommerceService {
         status: 'awaiting_payment_confirmation',
         paymentStatus: 'awaiting_payment_confirmation',
         paymentMethod: IsNull(),
+        // Plan was priced from this total — a racing reprice
+        // makes the claim miss (retry reads the new total).
+        total: o.total,
       },
       {
         paymentMethod: paymentMethod as PaymentMethod,
@@ -9494,7 +9525,9 @@ export class CommerceService {
   ): Promise<void> {
     const rows = await this.receipts.find({
       where:
-        kind === 'order' ? { kind, orderId: recordId } : { kind, bookingId: recordId },
+        kind === 'order'
+          ? { kind, orderId: recordId }
+          : { kind, bookingId: recordId },
     });
     const norm = normalizeReceiptRef(receiptNumber);
     const clash = rows.find(
@@ -10515,16 +10548,14 @@ export class CommerceService {
           user.id,
         ));
     }
-    const {
-      hash: bkReceiptPhotoHash,
-      unfetchable: bkReceiptPhotoUnfetchable,
-    } = await this.checkReceiptPhotoHashFree(
-      'booking',
-      bk.id,
-      input.receiptPhotoUrl,
-      user.id,
-      !!input.receiptNumber,
-    );
+    const { hash: bkReceiptPhotoHash, unfetchable: bkReceiptPhotoUnfetchable } =
+      await this.checkReceiptPhotoHashFree(
+        'booking',
+        bk.id,
+        input.receiptPhotoUrl,
+        user.id,
+        !!input.receiptNumber,
+      );
     await this.assertSameRecordReceiptNotReused(
       'booking',
       bk.id,
@@ -13017,13 +13048,24 @@ export class CommerceService {
       where: { purpose: kind, referenceId },
     });
     if (!sessions.length) return 0;
-    const ids = new Set(sessions.map((x) => x.id));
-    const refunds = await em.find(CardGatewayRefund, {});
+    // Money-adversarial-2 P2: scoped query (was a full-table scan
+    // filtered in memory on every refund cap check), and a stale
+    // 'requested' row (no provider id, >1h — crash before the
+    // gateway answer) no longer reserves forever. 'pending' has
+    // a provider id and reserves until its webhook lands.
+    const refunds = await em.find(CardGatewayRefund, {
+      where: {
+        checkoutSessionId: In(sessions.map((x) => x.id)),
+        status: In(['requested', 'pending']),
+      },
+    });
+    const now = Date.now();
     const minor = refunds
       .filter(
         (r) =>
-          ids.has(r.checkoutSessionId) &&
-          ['requested', 'pending'].includes(r.status),
+          r.status === 'pending' ||
+          !r.createdAt ||
+          now - new Date(r.createdAt).getTime() <= 60 * 60 * 1000,
       )
       .reduce((sum, r) => sum + Number(r.amountMinor ?? 0), 0);
     return round2(minor / 100);
@@ -14515,9 +14557,7 @@ export class CommerceService {
     const allRequestsForWallet = await this.refunds.find({
       where: { userId: user.id },
     });
-    const statusByRequest = new Map(
-      allRequestsForWallet.map((r) => [r.id, r]),
-    );
+    const statusByRequest = new Map(allRequestsForWallet.map((r) => [r.id, r]));
     const remainingByRequestP = new Map<string, bigint>();
     for (const e of entries) {
       if (!e.refundRequestId) continue;
@@ -14538,8 +14578,7 @@ export class CommerceService {
         spendableByVendor.set(
           r.vendorId,
           round2(
-            (spendableByVendor.get(r.vendorId) ?? 0) +
-              fromPiasters(piastres),
+            (spendableByVendor.get(r.vendorId) ?? 0) + fromPiasters(piastres),
           ),
         );
     }
@@ -15020,6 +15059,23 @@ export class CommerceService {
     // G4 — set inside the transaction when the pin is healed (see below).
     let destinationHealed = false;
     try {
+      // Money-adversarial-2 P1: lock the PARENT row before the
+      // claim + cap check, in the same order refundOrder/
+      // refundBooking take it (parent -> refund rows). Without it
+      // approve x direct raced: both read the cap before either
+      // committed and total refunds broke past collected
+      // (350 of 200). Parent-first also avoids the deadlock the
+      // claim-first order would create against direct refund.
+      if (pre?.kind === 'order' && pre.orderId)
+        await qr.manager.findOne(Order, {
+          where: { id: pre.orderId },
+          lock: { mode: 'pessimistic_write' },
+        });
+      else if (pre?.kind === 'booking' && pre.bookingId)
+        await qr.manager.findOne(Booking, {
+          where: { id: pre.bookingId },
+          lock: { mode: 'pessimistic_write' },
+        });
       const claimed = await qr.manager
         .createQueryBuilder()
         .update(RefundRequest)
@@ -16688,10 +16744,41 @@ export class CommerceService {
         lineTotal: round2(Number(row.priceSnapshot) * qty),
       });
     }
+    // Money-adversarial-2 P2: cap at what is still refundable.
+    // A settled refund already returned part of the collected
+    // money; proposing the full removed value on top refunded
+    // past collected and zeroed commission on goods still sold.
+    // The balance-due slice is not a refund (it just stops being
+    // due), so the cap is balance + remaining refundable.
+    const priorRefundRows = await this.refunds.find({
+      where: { orderId: o.id },
+    });
+    const unavailableValue = unavailable.reduce((s, x) => s + x.lineTotal, 0);
+    const balanceNow = Math.max(0, Number(o.balanceDue ?? 0));
+    const newTotal = Math.max(0, round2(Number(o.total) - unavailableValue));
+    const balanceAfter = Math.max(0, round2(balanceNow - unavailableValue));
+    // Total refunds after acceptance must not exceed collected
+    // minus what the remaining goods still cost the customer —
+    // otherwise a prior settled refund + this partial refund
+    // pays back the remaining goods too and zeroes commission.
+    // Unpaid order: no refund is created on accept (total just
+    // drops), so the proposed value stays the removed value.
+    const refundPortionCap =
+      orderCollectedAmount(o) > 0
+        ? Math.max(
+            0,
+            round2(
+              orderCollectedAmount(o) -
+                approvedRefundTotalAmount(priorRefundRows) -
+                Math.max(0, round2(newTotal - balanceAfter)),
+            ),
+          )
+        : unavailableValue;
     const proposedRefund = round2(
       Math.min(
-        unavailable.reduce((s, x) => s + x.lineTotal, 0),
+        unavailableValue,
         Number(o.total),
+        round2(Math.min(unavailableValue, balanceNow) + refundPortionCap),
       ),
     );
     const offer = await this.partialOffers.save(
@@ -16872,7 +16959,38 @@ export class CommerceService {
           ),
         );
         const balanceBefore = Math.max(0, round2(Number(oTx.balanceDue ?? 0)));
-        const refundAmount = round2(Math.max(0, removedCapped - balanceBefore));
+        // Re-cap under the order lock (settled refunds included —
+        // the live check above only blocks pending/approved):
+        // never refund past collected minus prior approved.
+        const newTotalAtAccept = Math.max(
+          0,
+          round2(Number(oTx.total) - removedCapped),
+        );
+        const balanceAfterAtAccept = Math.max(
+          0,
+          round2(balanceBefore - removedCapped),
+        );
+        const remainingAtAccept = Math.max(
+          0,
+          round2(
+            Math.min(
+              refundCapRemaining(
+                orderCollectedAmount(oTx),
+                allRefunds,
+                orderCollectedBasisIsHistorical(oTx),
+              ),
+              orderCollectedAmount(oTx) -
+                approvedRefundTotalAmount(allRefunds) -
+                Math.max(0, round2(newTotalAtAccept - balanceAfterAtAccept)),
+            ) - (await this.pendingCardRefundAmount(tx, 'order', oTx.id)),
+          ),
+        );
+        const refundAmount = round2(
+          Math.min(
+            Math.max(0, removedCapped - balanceBefore),
+            remainingAtAccept,
+          ),
+        );
         const totalBefore = Number(oTx.total);
         oTx.total = round2(Number(oTx.total) - removedCapped);
         oTx.subtotal = round2(Number(oTx.subtotal) - removedCapped);

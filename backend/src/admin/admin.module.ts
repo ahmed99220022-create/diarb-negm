@@ -5301,6 +5301,8 @@ export class AdminService {
       cat,
     ];
     const nPaidOrd = narrow(pPaid, 'order');
+    const nPaidOrdDep = narrow(pPaid, 'order');
+    const nPaidOrdBal = narrow(pPaid, 'order');
     const nPaidBook = narrow(pPaid, 'booking');
     const nPaidBookRest = narrow(pPaid, 'booking');
     const [
@@ -5448,11 +5450,36 @@ export class AdminService {
            SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
            FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
            WHERE (o."paymentStatus" = 'paid' OR (o."paymentStatus" = 'pending_cod' AND o.status = 'delivered'))
+             AND COALESCE(o."paymentModeSnapshot", '') NOT IN ('split_cash', 'split_online')
              AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
              AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrd}
+           GROUP BY d
+           UNION ALL
+           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o."amountDueNow"), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
+             AND o."paymentStatus" IN ('paid', 'partially_paid')
+             AND COALESCE(o."amountDueNow", 0) > 0
+             AND o.status NOT IN ('cancelled', 'refunded')
+             AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
+             AND ($1::date IS NULL OR (COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdDep}
+           GROUP BY d
+           UNION ALL
+           SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(o."balanceDue"), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
+             AND (o.status = 'delivered' OR o."balancePaidAt" IS NOT NULL)
+             AND o.status NOT IN ('cancelled', 'refunded')
+             AND COALESCE(o."balanceDue", 0) > 0
+             AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
+             AND ($1::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdBal}
            GROUP BY d
            UNION ALL
            SELECT ((COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, COUNT(*)::int AS n,
