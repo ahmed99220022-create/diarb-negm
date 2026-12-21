@@ -547,6 +547,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
             return Promise.resolve([]);
           },
           find: () => Promise.resolve([]),
+          update: () => Promise.resolve({ affected: 0 }),
           count: () => Promise.resolve(0),
           create: (_e: unknown, x: Row) => x,
           save: (x: Row) => Promise.resolve(Object.assign(x, { id: 'vr-1' })),
