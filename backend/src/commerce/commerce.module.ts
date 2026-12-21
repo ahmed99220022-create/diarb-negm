@@ -16163,6 +16163,7 @@ export class CommerceService {
       bookingId: b.id,
       note: 'انتهاء مهلة دفع حجز غير مكتمل — إعادة رصيد الاسترداد المستخدم فيه',
     });
+  }
 
   /** Money-adv5 P1-1: non-tx wrapper (own transaction). */
   private async reverseBookingWalletSpend(b: {
@@ -16174,7 +16175,6 @@ export class CommerceService {
     await this.ds.transaction(async (tx) => {
       await this.reverseBookingWalletSpendTx(tx, b);
     });
-  }
   }
 
   private async reverseWalletSpendTx(
