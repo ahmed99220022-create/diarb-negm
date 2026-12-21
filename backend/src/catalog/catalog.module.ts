@@ -3668,6 +3668,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       lat: v.lat ?? null,
       lng: v.lng ?? null,
     };
+    const _categoryBefore = v.categoryId;
     const _actorRow = await this.users.findOne({ where: { id: u.id } });
     const _isPlatformActor = _actorRow?.role === 'admin' || platformDelegate;
     const asText = (key: string, val: unknown): string | null => {
@@ -3926,6 +3927,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
       if (cat?.slug !== 'cars') v.carsKind = null;
     }
+    // ADV7 P1-N1: a reserved official name can never become live
+    // by rename or section transfer. Final-state check on an
+    // APPROVED row whose name or section actually changed:
+    // outside government/news it is refused outright; inside them
+    // only the platform owner (DB admin) may land it live — anyone
+    // else (vendor owner/team, vendors.manage delegate) drops the
+    // row back to pending re-approval instead of appearing as an
+    // approved official body.
+    let _reservedReapproval = false;
+    if (
+      v.status === 'approved' &&
+      hasReservedOfficialName(v.nameAr) &&
+      (v.nameAr !== _identityBefore.nameAr ||
+        v.categoryId !== _categoryBefore)
+    ) {
+      const finalCat = await this.cats.findOne({
+        where: { id: v.categoryId },
+      });
+      if (!isOfficialTrustSlug(finalCat?.slug)) {
+        throw new ConflictException(
+          'الاسم ده اسم جهة رسمية — ماينفعش نشاط ياخده برّه قسم الخدمات الحكومية/الأخبار.',
+        );
+      }
+      if (_actorRow?.role !== 'admin') _reservedReapproval = true;
+    }
     // P1-2: هوية جهة رسمية معتمدة اتغيّرت من غير المنصة => إعادة اعتماد.
     let _needsReapproval = false;
     if (!_isPlatformActor && v.status === 'approved') {
@@ -3946,6 +3972,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
         if (_needsReapproval) v.status = 'pending';
       }
+    }
+    if (_reservedReapproval) {
+      _needsReapproval = true;
+      v.status = 'pending';
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(
@@ -5276,12 +5306,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
-      if (v.status === 'approved')
+      if (v.status === 'approved') {
         await this.assertClassifiedsSingleActivity(
           dto.categoryId,
           v.nameAr,
           id,
         );
+        // ADV7 P1-N1 (terms-transfer twin): moving an approved
+        // reserved-name activity is an official-body approval —
+        // platform owner only, never a vendors/subscriptions
+        // delegate.
+        await this.assertReservedOfficialApproval(
+          dto.categoryId,
+          v.nameAr,
+          admin.id,
+        );
+      }
       await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
@@ -7403,9 +7443,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         sizes?: string[] | string | null;
       };
     const normSizePrices = normalizeSizePrices(sizePrices);
-    const normSizes =
-      normalizeSizes(sizes) ??
-      (normSizePrices ? normSizePrices.map((x) => x.size) : null);
+    // ADV7 P2-F1: sizes and sizePrices can never diverge — every
+    // priced size is also a listed size (union), so clearing or
+    // trimming `sizes` alone cannot strand a priced size and kill
+    // the product at order time. Clearing BOTH still clears all.
+    const normSizes = (() => {
+      const base = normalizeSizes(sizes) ?? [];
+      const union = [
+        ...base,
+        ...(normSizePrices ?? [])
+          .map((x) => x.size)
+          .filter((x) => !base.includes(x)),
+      ];
+      return union.length ? union : null;
+    })();
     const description =
       typeof rest.description === 'string' ? rest.description.trim() : '';
     const imageAiGenerated = await this.aiImageUrlIsGenerated(
@@ -8814,8 +8865,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
     if (sizePrices !== undefined) {
       p.sizePrices = normalizeSizePrices(sizePrices);
-      if (sizes === undefined && p.sizePrices)
-        p.sizes = p.sizePrices.map((x) => x.size);
+    }
+    // ADV7 P2-F1: reconcile the FINAL merged pair on every edit that
+    // touches either field — clearing `sizes` while priced sizes
+    // remain (or listing sizes that omit a priced one) re-derives
+    // the union instead of storing a diverged, unorderable product.
+    if (sizes !== undefined || sizePrices !== undefined) {
+      const base = Array.isArray(p.sizes) ? p.sizes : [];
+      const union = [
+        ...base,
+        ...(Array.isArray(p.sizePrices) ? p.sizePrices : [])
+          .map((x) => x.size)
+          .filter((x) => !base.includes(x)),
+      ];
+      p.sizes = union.length ? union : null;
     }
     if (extras !== undefined) p.extras = normalizeProductExtras(extras);
     if (expiryDate !== undefined)
@@ -8849,8 +8912,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       menuSectionEn: p.menuSectionEn,
       batchCode: p.batchCode,
     };
-    if (sizes !== undefined || sizePrices !== undefined) patch.sizes = p.sizes;
-    if (sizePrices !== undefined) patch.sizePrices = p.sizePrices;
+    if (sizes !== undefined || sizePrices !== undefined) {
+      patch.sizes = p.sizes;
+      patch.sizePrices = p.sizePrices;
+    }
     if (extras !== undefined) patch.extras = p.extras;
     if (expiryDate !== undefined) patch.expiryDate = p.expiryDate;
     let oldStock = Number(p.stock);

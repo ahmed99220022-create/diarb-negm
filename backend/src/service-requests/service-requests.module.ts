@@ -50,7 +50,15 @@ import {
 } from '../presenter-allowlist';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, IsNull } from 'typeorm';
+import {
+  Repository,
+  DataSource,
+  QueryFailedError,
+  In,
+  IsNull,
+  LessThan,
+  LessThanOrEqual,
+} from 'typeorm';
 import {
   IsString,
   IsOptional,
@@ -752,10 +760,35 @@ export class ServiceRequestsService {
         'قسم الخدمة دي موقوف مؤقتًا من إدارة المنصة',
       );
     }
+    // ADV7 P2-S1: lazily expire MY open requests whose date/hour
+    // passed (scoped to this user, like viewing) — 10 unanswered
+    // stale requests no longer lock the customer out forever.
+    try {
+      if (typeof this.requests.update === 'function') {
+        await this.requests.update(
+          { userId: user.id, status: 'open', date: LessThan(cairoToday) },
+          { status: 'expired' },
+        );
+        await this.requests.update(
+          {
+            userId: user.id,
+            status: 'open',
+            date: cairoToday,
+            timeHour: LessThanOrEqual(cairoHour),
+          },
+          { status: 'expired' },
+        );
+      }
+    } catch {
+      /* best-effort flip; the count below excludes expired anyway */
+    }
     // P1-10: open-request cap per customer (notification flood guard).
-    const openCount = await this.requests.count({
+    const openRows = await this.requests.find({
       where: { userId: user.id, status: 'open' },
+      select: { id: true, date: true, timeHour: true },
+      take: 100,
     });
+    const openCount = openRows.filter((r) => !serviceRequestExpired(r)).length;
     if (openCount >= 10) {
       throw new BadRequestException(
         'عندك 10 طلبات خدمة مفتوحة — اقفل أو ألغي طلبًا قبل ما تفتح جديد',
@@ -930,8 +963,14 @@ export class ServiceRequestsService {
         const activeCatIds = typeCats
           .filter((c) => c.isActive)
           .map((c) => c.id);
+        // ADV7 P2-S2: load is capped IN THE QUERY (the 100-notify
+        // cap used to run only after loading every vendor/product
+        // in the section). Deterministic order; 500 candidate
+        // vendors / 2000 service products bound one broadcast.
         const vs = await this.vendors.find({
           where: { status: 'approved', categoryId: In(activeCatIds) },
+          order: { createdAt: 'ASC', id: 'ASC' },
+          take: 500,
         });
         const candidates = vs.filter(
           (v) => !isActivityFrozen(v) && v.ownerId !== user.id,
@@ -943,6 +982,8 @@ export class ServiceRequestsService {
               isAvailable: true,
               vendorId: In(candidates.map((v) => v.id)),
             },
+            order: { createdAt: 'ASC', id: 'ASC' },
+            take: 2000,
           });
           const slugById = new Map(typeCats.map((c) => [c.id, c.slug]));
           recipients = candidates.filter((v) =>
@@ -1017,6 +1058,7 @@ export class ServiceRequestsService {
       'confirmed',
       'done',
       'cancelled',
+      'expired',
     ];
     if (!allowed.includes(wanted)) {
       throw new BadRequestException('حالة طلب الخدمة غير صحيحة');
@@ -1454,9 +1496,16 @@ export class ServiceRequestsService {
       assertMoneyCap(dto.price, 'سعر العرض');
       patch.price = dto.price;
     }
-    if (dto.note !== undefined) patch.note = dto.note.trim() || undefined;
-    if (!Object.keys(patch).length)
-      throw new BadRequestException('مفيش تعديل تبعته');
+    // ADV7 P2-S3: an empty note CLEARS it (null), and a patch that
+    // changes nothing is refused — no phantom audit/notify.
+    if (dto.note !== undefined)
+      patch.note = (dto.note.trim() || null) as never;
+    const _changed =
+      (patch.price !== undefined &&
+        Number(patch.price) !== Number(quote.price)) ||
+      (dto.note !== undefined &&
+        (patch.note ?? null) !== (quote.note ?? null));
+    if (!_changed) throw new BadRequestException('مفيش تعديل تبعته');
     const claim = await this.quotes.update(
       { id: quote.id, status: 'open' },
       patch,

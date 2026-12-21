@@ -6593,23 +6593,83 @@ export class OpsService {
   async updateNews(id: string, dto: UpdateNewsDto, user?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
-    const n = await this.news.findOne({ where: { id } });
-    if (!n) throw new NotFoundException('الخبر غير موجود');
-    const before = {
-      title: n.title,
-      body: n.body,
-      source: n.source,
-      cat: n.cat ?? null,
-    };
+    // ADV7 P2-N3: whitespace-only title/body/source is a 400, never
+    // a silent no-op edit.
+    for (const [key, val, label] of [
+      ['title', dto.title, 'العنوان'],
+      ['body', dto.body, 'النص'],
+      ['source', dto.source, 'المصدر'],
+    ] as const) {
+      if (val !== undefined && !val?.trim())
+        throw new BadRequestException(`${label} ماينفعش يكون فاضي`);
+      void key;
+    }
     const clean = this.cleanNewsFields(dto);
-    if (dto.title?.trim()) n.title = dto.title.trim();
-    if (dto.body?.trim()) n.body = dto.body.trim();
-    if (dto.source?.trim()) n.source = dto.source.trim();
-    if (dto.cat !== undefined) n.cat = dto.cat?.trim() || undefined;
-    if (clean.eventDate !== undefined) n.eventDate = clean.eventDate;
-    if (dto.location !== undefined) n.location = dto.location?.trim() || null;
-    if (clean.expiresAt !== undefined) n.expiresAt = clean.expiresAt;
-    const saved = await this.news.save(n);
+    // ADV7 P2-N3: locked-row read-modify-write — concurrent edits
+    // serialise (no blind full-entity overwrite, no resurrection
+    // after a concurrent delete), and date validation runs on the
+    // MERGED final pair, not only the DTO pair.
+    const { saved, before } = await this.ds.transaction(async (tx) => {
+      const n = await tx.findOne(NewsItem, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!n) throw new NotFoundException('الخبر غير موجود');
+      const beforeRow = {
+        title: n.title,
+        body: n.body,
+        source: n.source,
+        cat: n.cat ?? null,
+      };
+      const finalEvent =
+        clean.eventDate !== undefined ? clean.eventDate : (n.eventDate ?? null);
+      let finalExpiry =
+        clean.expiresAt !== undefined
+          ? clean.expiresAt
+          : (n.expiresAt ?? null);
+      // cleanNewsFields auto-derives +24h when eventDate rides
+      // alone; against a STORED explicit expiry that would silently
+      // extend it — refuse and make the editor move expiry too.
+      if (
+        dto.eventDate !== undefined &&
+        dto.expiresAt === undefined &&
+        n.expiresAt &&
+        finalEvent &&
+        new Date(n.expiresAt).getTime() < finalEvent.getTime()
+      ) {
+        throw new BadRequestException(
+          'تاريخ الفعالية الجديد بعد انتهاء العرض المخزن — عدّل تاريخ انتهاء العرض معاه',
+        );
+      }
+      if (
+        dto.eventDate !== undefined &&
+        dto.expiresAt === undefined &&
+        n.expiresAt
+      ) {
+        finalExpiry = n.expiresAt;
+      }
+      if (
+        finalEvent &&
+        finalExpiry &&
+        new Date(finalExpiry).getTime() < new Date(finalEvent).getTime()
+      ) {
+        throw new BadRequestException(
+          'انتهاء عرض الفعالية ماينفعش يكون قبل تاريخها',
+        );
+      }
+      if (dto.title?.trim()) n.title = dto.title.trim();
+      if (dto.body?.trim()) n.body = dto.body.trim();
+      if (dto.source?.trim()) n.source = dto.source.trim();
+      // ADV7 P2-N3: cat:''/null actually clears the category.
+      if (dto.cat !== undefined)
+        n.cat = (dto.cat?.trim() || null) as never;
+      n.eventDate = finalEvent;
+      if (dto.location !== undefined)
+        n.location = dto.location?.trim() || null;
+      n.expiresAt = finalExpiry;
+      const savedRow = await tx.save(n);
+      return { saved: savedRow, before: beforeRow };
+    });
     // P2-1: تعديل الخبر صف تدقيق بالنص قبل/بعد.
     if (user)
       await this.log(user.id, 'news.updated', 'news', id, {
@@ -6631,9 +6691,16 @@ export class OpsService {
     await assertOwnerOrGranted(this.ds, user, ['categories.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
-    const n = await this.news.findOne({ where: { id } });
-    if (!n) throw new NotFoundException('الخبر غير موجود');
-    await this.news.remove(n);
+    // ADV7 P2-N3: delete under the same row lock updateNews takes.
+    const n = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(NewsItem, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) throw new NotFoundException('الخبر غير موجود');
+      await tx.remove(row);
+      return row;
+    });
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     await this.log(user.id, 'news.deleted', 'news', id, { titleAr: n.title });
     return { deleted: true, id };
@@ -6655,30 +6722,36 @@ export class OpsService {
       throw new BadRequestException(
         'بيانات الدليل الحكومي غير صحيحة — راجع أسماء الجهات ومجموعاتها',
       );
-    const row = await this.config.findOne({
-      where: { key: 'gov_directory' },
-    });
-    if (row) {
-      // Coverage P2-12: CAS on the value read — a concurrent save
-      // 409s instead of silently overwriting.
-      const claim = await this.config.update(
-        { key: 'gov_directory', value: row.value } as never,
-        { value: { entries } } as never,
-      );
-      if (!claim.affected) {
-        throw new ConflictException(
-          'الدليل الحكومي اتعدّل في نفس اللحظة — حدّث الصفحة وراجع أحدث نسخة قبل الحفظ',
+    // ADV7 P2-N4: advisory lock serialises the FIRST save too —
+    // two concurrent first saves can no longer insert two
+    // gov_directory rows (no unique key on app_config.key) or 500
+    // on a migration index. CAS stays for the existing-row path.
+    await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        'gov_directory',
+      ]);
+      const repo = tx.getRepository(AppConfig);
+      const row = await repo.findOne({ where: { key: 'gov_directory' } });
+      if (row) {
+        const claim = await repo.update(
+          { key: 'gov_directory', value: row.value } as never,
+          { value: { entries } } as never,
+        );
+        if (!claim.affected) {
+          throw new ConflictException(
+            'الدليل الحكومي اتعدّل في نفس اللحظة — حدّث الصفحة وراجع أحدث نسخة قبل الحفظ',
+          );
+        }
+      } else {
+        await repo.save(
+          repo.create({
+            key: 'gov_directory',
+            value: { entries },
+            description: 'Government directory (owner-managed)',
+          }),
         );
       }
-    } else {
-      await this.config.save(
-        this.config.create({
-          key: 'gov_directory',
-          value: { entries },
-          description: 'Government directory (owner-managed)',
-        }),
-      );
-    }
+    });
     await this.log(
       user.id,
       'gov_directory.updated',

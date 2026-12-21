@@ -4127,7 +4127,15 @@ export const TRANSPORT_REQUEST_TYPES: string[] = [
   'نقل أثاث',
 ];
 export type ServiceRequestStatus =
-  'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
+  | 'open'
+  | 'accepted'
+  | 'assigned'
+  | 'confirmed'
+  | 'done'
+  | 'cancelled'
+  // ADV7 P2-S1: lazy expiry of an unanswered open request whose
+  // date/hour passed (never counted against the open cap again).
+  | 'expired';
 /** Legal status moves. The customer may cancel his own open request
  *  and confirm it (offer chosen, bookingId attached); a matching
  *  vendor may accept/assign it; the owner may move it anywhere
@@ -4136,12 +4144,13 @@ export const SERVICE_REQUEST_TRANSITIONS: Record<
   ServiceRequestStatus,
   ServiceRequestStatus[]
 > = {
-  open: ['accepted', 'assigned', 'confirmed', 'cancelled'],
+  open: ['accepted', 'assigned', 'confirmed', 'cancelled', 'expired'],
   accepted: ['assigned', 'confirmed', 'done', 'cancelled'],
   assigned: ['confirmed', 'done', 'cancelled'],
   confirmed: ['done', 'cancelled'],
   done: [],
   cancelled: [],
+  expired: [],
 };
 
 @Entity('service_requests')
