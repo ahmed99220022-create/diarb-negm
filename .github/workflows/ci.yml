@@ -156,6 +156,22 @@ jobs:
       # split into fingerprinted assets is a documented limit).
       - name: Frontend size budget
         run: bash .github/ci/frontend-size-check.sh
+      # F-04/F-03 (coverage-screens 2026-12-21): official screen
+      # registry must match the code, English coverage must stay at
+      # zero partial/untranslated measured strings, and every
+      # frontend/tests harness actually runs in headless Chrome.
+      - name: Screen registry matches code
+        run: node tools/check-screen-registry.mjs
+      # 49 = documented exclusions only (assistant keywords, count units,
+      # a proper name — see backend/src/i18n-coverage-gaps-frontend.spec.ts);
+      # any real UI string above that fails.
+      - name: English coverage gate (documented exclusions only)
+        run: node tools/i18n-coverage.mjs --max-untranslated=49 --strict-duplicates
+      - name: Frontend harnesses (headless Chrome)
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          node tools/run-frontend-harnesses.mjs
 
   # Supply-chain gate (2026-12-21): runs on EVERY trigger incl. PRs to
   # main (Dependabot) and pushes to main — the light gate that must be

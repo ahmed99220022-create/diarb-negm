@@ -669,6 +669,10 @@
       .bucket .amt{font-size:1.45rem;font-weight:900;color:var(--green-800)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket .amt{color:#8fd3a8}}
       .fin-table{width:100%;border-collapse:collapse;font-size:.9rem}
+      .table-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
+      .tbl{width:100%;border-collapse:collapse;font-size:.9rem}
+      .tbl th,.tbl td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:start;vertical-align:middle;white-space:nowrap}
+      .tbl th{color:var(--ink-2);font-size:.82rem;background:var(--surface-2)}
       .fin-table th,.fin-table td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:start;vertical-align:middle}
       .fin-table th{color:var(--ink-2);font-size:.82rem;background:var(--surface-2)}
       /* S1 (تقارير): الطباعة — تُخفى الأزرار وأشرطة التبويب وأزرار
@@ -4715,7 +4719,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد', card_gateway:'بوابة الدفع بالبطاقة', expansion_center:'مركز تحكم التوسع', emergency_delegation:'تفويض الطوارئ', pending:'طلب معلّق', action:'سجل الإجراءات', legacy:'إجراء قديم حساس'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', applied:'تطبيق', auto_completed_past_due:'إكمال تلقائي بعد فوات الموعد', emergency_proposal_expired:'انتهاء مقترح الطوارئ', emergency_rejected:'رفض مقترح الطوارئ', delivered_over_courier_forced:'فرض التسليم رغم اعتراض مسؤول التوصيل', no_show:'عدم الحضور', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', courier_cash_settled:'تأكيد تسليم كاش المندوب', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', user_delete_started:'بدء مسح مستخدم', storage_delete_started:'بدء مسح ملف من التخزين', delete_started:'بدء مسح نشاط', high_risk_refused:'رفض تنفيذ إجراء حساس لغير المالك', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', emergency_extra_slot_opened:'فتح موعد إضافي للطارئ', emergency_choice:'اختيار العميل بديل الطارئ', emergency_waitlisted:'اختيار أولوية الانتظار للطارئ', emergency_regroup:'تجميع مرضى ساعة بسبب طارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة', draft_saved:'حفظ بديل خدمة', account_saved:'حفظ بيانات حساب خدمة', tested:'اختبار بديل خدمة', frozen:'تجميد خدمة', unfrozen:'فك تجميد خدمة', rolled_back:'رجوع لخدمة سابقة', restore_execute:'تنفيذ الاستعادة', logout:'تسجيل خروج', refresh_reuse_detected:'رصد إعادة استخدام رمز جلسة قديم', password_changed:'تغيير كلمة المرور','provider.status':'فحص حالة خدمة','provider.draft.save':'حفظ بديل خدمة','provider.rollback':'رجوع لخدمة سابقة','provider.activate':'تفعيل بديل خدمة','backup.restore':'استعادة نسخة احتياطية','provider.status.started':'بدء فحص حالة خدمة','provider.status.executed':'تنفيذ فحص حالة خدمة','provider.status.refused':'رفض فحص حالة خدمة','provider.status.replayed':'إعادة نتيجة سابقة فحص حالة خدمة','provider.draft.save.started':'بدء حفظ بديل خدمة','provider.draft.save.executed':'تنفيذ حفظ بديل خدمة','provider.draft.save.refused':'رفض حفظ بديل خدمة','provider.draft.save.replayed':'إعادة نتيجة سابقة حفظ بديل خدمة','provider.rollback.started':'بدء رجوع لخدمة سابقة','provider.rollback.executed':'تنفيذ رجوع لخدمة سابقة','provider.rollback.refused':'رفض رجوع لخدمة سابقة','provider.rollback.replayed':'إعادة نتيجة سابقة رجوع لخدمة سابقة','provider.activate.started':'بدء تفعيل بديل خدمة','provider.activate.executed':'تنفيذ تفعيل بديل خدمة','provider.activate.refused':'رفض تفعيل بديل خدمة','provider.activate.replayed':'إعادة نتيجة سابقة تفعيل بديل خدمة','backup.restore.started':'بدء استعادة نسخة احتياطية','backup.restore.executed':'تنفيذ استعادة نسخة احتياطية','backup.restore.refused':'رفض استعادة نسخة احتياطية','backup.restore.replayed':'إعادة نتيجة سابقة استعادة نسخة احتياطية','provider.status.failed':'فشل فحص حالة خدمة','provider.status.preview':'معاينة فحص حالة خدمة','provider.draft.save.failed':'فشل حفظ بديل خدمة','provider.draft.save.preview':'معاينة حفظ بديل خدمة','provider.rollback.failed':'فشل رجوع لخدمة سابقة','provider.rollback.preview':'معاينة رجوع لخدمة سابقة','provider.activate.failed':'فشل تفعيل بديل خدمة','provider.activate.preview':'معاينة تفعيل بديل خدمة','backup.restore.failed':'فشل استعادة نسخة احتياطية','backup.restore.preview':'معاينة استعادة نسخة احتياطية','unknown.refused':'رفض إجراء غير معروف'};
+var ACTION_VERB_AR = { clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', applied:'تطبيق', auto_completed_past_due:'إكمال تلقائي بعد فوات الموعد', emergency_proposal_expired:'انتهاء مقترح الطوارئ', emergency_rejected:'رفض مقترح الطوارئ', delivered_over_courier_forced:'فرض التسليم رغم اعتراض مسؤول التوصيل', no_show:'عدم الحضور', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', courier_cash_settled:'تأكيد تسليم كاش المندوب', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', user_delete_started:'بدء مسح مستخدم', storage_delete_started:'بدء مسح ملف من التخزين', delete_started:'بدء مسح نشاط', high_risk_refused:'رفض تنفيذ إجراء حساس لغير المالك', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', emergency_extra_slot_opened:'فتح موعد إضافي للطارئ', emergency_choice:'اختيار العميل بديل الطارئ', emergency_waitlisted:'اختيار أولوية الانتظار للطارئ', emergency_regroup:'تجميع مرضى ساعة بسبب طارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة', draft_saved:'حفظ بديل خدمة', account_saved:'حفظ بيانات حساب خدمة', tested:'اختبار بديل خدمة', frozen:'تجميد خدمة', unfrozen:'فك تجميد خدمة', rolled_back:'رجوع لخدمة سابقة', restore_execute:'تنفيذ الاستعادة', logout:'تسجيل خروج', refresh_reuse_detected:'رصد إعادة استخدام رمز جلسة قديم', password_changed:'تغيير كلمة المرور','provider.status':'فحص حالة خدمة','provider.draft.save':'حفظ بديل خدمة','provider.rollback':'رجوع لخدمة سابقة','provider.activate':'تفعيل بديل خدمة','backup.restore':'استعادة نسخة احتياطية','provider.status.started':'بدء فحص حالة خدمة','provider.status.executed':'تنفيذ فحص حالة خدمة','provider.status.refused':'رفض فحص حالة خدمة','provider.status.replayed':'إعادة نتيجة سابقة فحص حالة خدمة','provider.draft.save.started':'بدء حفظ بديل خدمة','provider.draft.save.executed':'تنفيذ حفظ بديل خدمة','provider.draft.save.refused':'رفض حفظ بديل خدمة','provider.draft.save.replayed':'إعادة نتيجة سابقة حفظ بديل خدمة','provider.rollback.started':'بدء رجوع لخدمة سابقة','provider.rollback.executed':'تنفيذ رجوع لخدمة سابقة','provider.rollback.refused':'رفض رجوع لخدمة سابقة','provider.rollback.replayed':'إعادة نتيجة سابقة رجوع لخدمة سابقة','provider.activate.started':'بدء تفعيل بديل خدمة','provider.activate.executed':'تنفيذ تفعيل بديل خدمة','provider.activate.refused':'رفض تفعيل بديل خدمة','provider.activate.replayed':'إعادة نتيجة سابقة تفعيل بديل خدمة','backup.restore.started':'بدء استعادة نسخة احتياطية','backup.restore.executed':'تنفيذ استعادة نسخة احتياطية','backup.restore.refused':'رفض استعادة نسخة احتياطية','backup.restore.replayed':'إعادة نتيجة سابقة استعادة نسخة احتياطية','provider.status.failed':'فشل فحص حالة خدمة','provider.status.preview':'معاينة فحص حالة خدمة','provider.draft.save.failed':'فشل حفظ بديل خدمة','provider.draft.save.preview':'معاينة حفظ بديل خدمة','provider.rollback.failed':'فشل رجوع لخدمة سابقة','provider.rollback.preview':'معاينة رجوع لخدمة سابقة','provider.activate.failed':'فشل تفعيل بديل خدمة','provider.activate.preview':'معاينة تفعيل بديل خدمة','backup.restore.failed':'فشل استعادة نسخة احتياطية','backup.restore.preview':'معاينة استعادة نسخة احتياطية','unknown.refused':'رفض إجراء غير معروف'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -4772,7 +4776,8 @@ function isolateLtr(text){
   return s;
 }
 function fmt(n){ var num = Number(n||0); if(isNaN(num)) return esc(String(n)); if(!isFinite(num)) return '—'; return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. ADV6-UI P2-7: مهربّة، فنتيجة fmt تدخل HTML بلا esc في كل المواضع. */
-function egp(n){ var suf = (typeof dnLang==='function' && dnLang()==='en') ? ' EGP' : ' ج.م'; var num = Number(n||0); if(isNaN(num)) return esc(String(n)) + suf; if(!isFinite(num)) return '—' + suf; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suf; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
+function egp(n){ var en = (typeof dnLang==='function' && dnLang()==='en'); var suf = en ? ' EGP' : ' ج.م'; if(n === null || n === undefined || n === '' || typeof n === 'boolean') return en ? 'Unavailable' : 'غير متاح'; var num = Number(n); if(isNaN(num) || !isFinite(num)) return (typeof n === 'string' && n.trim() === '…') ? '…' : (en ? 'Unavailable' : 'غير متاح'); return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suf; } /* F-06: absent money is unavailable, never a fake 0.00; a real 0 still renders 0.00 */ /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
+
 function catOf(id){
   if(id == null) return null;
   var i, c;
@@ -5919,7 +5924,7 @@ function dnAskNow(opts){
       var im = opts.inputMode ? ' inputmode="' + esc(opts.inputMode) + '"' : '';
       inputHtml = '<div class="field" style="margin-bottom:12px"><label for="dn-ask-input">' + esc(opts.inputLabel || title) + '</label>'
         + (opts.multiline
-          ? '<textarea id="dn-ask-input" rows="3" aria-label="' + esc(tr(msg)) + '">' + esc(shownDef) + '</textarea>'
+          ? '<textarea id="dn-ask-input" rows="3" aria-label="' + esc(tr(msg)) + '" maxlength="5000">' + esc(shownDef) + '</textarea>'
           : '<input id="dn-ask-input" type="' + itype + '" dir="' + (opts.password || opts.ltr ? 'ltr' : 'auto') + '"' + ac + im + ' value="' + esc(shownDef) + '" aria-label="' + esc(tr(msg)) + '" />')
         + '</div>';
     }
@@ -6003,6 +6008,26 @@ function dnEnhancePasswordFields(root){
     }
   }catch(e){ void e; }
 }
+/* F-14: every rendered field gets an accessible name and textareas
+   a bound, even when a template forgot them. A field with a real
+   <label for> or a wrapping <label> is left alone; otherwise the
+   placeholder/title/name/id becomes its aria-label. */
+function dnEnhanceInputs(root){
+  try{
+    var scope = root || document;
+    if(!scope.querySelectorAll) return;
+    var fields = scope.querySelectorAll('input,select,textarea');
+    for(var i = 0; i < fields.length; i++){
+      var el = fields[i];
+      if(el.tagName === 'TEXTAREA' && !el.getAttribute('maxlength')) el.setAttribute('maxlength', '5000');
+      if(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby')) continue;
+      if(el.id && document.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]')) continue;
+      if(el.closest && el.closest('label')) continue;
+      var name = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || el.id || '';
+      if(name) el.setAttribute('aria-label', name);
+    }
+  }catch(e){ void e; }
+}
 try{
   if(typeof MutationObserver === 'function'){
     var __dnPassObsQueued = false;
@@ -6011,10 +6036,10 @@ try{
         var added = records[i].addedNodes || [];
         for(var j = 0; j < added.length; j++){
           var n = added[j];
-          if(n && n.nodeType === 1 && ((n.matches && n.matches('input[type="password"]')) || (n.querySelector && n.querySelector('input[type="password"]:not([data-dn-pass-toggle])')))){
+          if(n && n.nodeType === 1 && ((n.matches && n.matches('input,select,textarea')) || (n.querySelector && n.querySelector('input,select,textarea')))){
             if(!__dnPassObsQueued){
               __dnPassObsQueued = true;
-              setTimeout(function(){ __dnPassObsQueued = false; dnEnhancePasswordFields(document); }, 0);
+              setTimeout(function(){ __dnPassObsQueued = false; dnEnhancePasswordFields(document); dnEnhanceInputs(document); }, 0);
             }
             return;
           }
@@ -6062,9 +6087,95 @@ var __dnModalHistory = false;
 var __dnModalPopSuppress = false;
 var __dnModalPopSuppressUntil = 0;
 var __dnPendingNavHash = ''; /* ADV5-UI P2-8: hash that arrived while a sheet was open */
-function closeModal(fromPop){
+/* F-07: modal stack. Opening a dialog FROM inside a dialog (a click
+   whose target is inside #modalZone, or opts.stack) pushes a snapshot
+   of the current sheet — HTML, scroll, title and draft field values
+   (password/file values are never snapshotted) — so Back/Escape/
+   browser-back return to it with the draft intact instead of losing
+   it. Programmatic closeModal() still closes everything (existing
+   flows rely on that); closeModalBack() pops exactly one level.
+   Async replacements (loading -> content, submit -> success) are not
+   clicks inside the sheet, so they replace the top level and keep
+   whatever is underneath. */
+var __dnModalStack = [];
+var __dnModalClickInSheetAt = 0;
+try{
+  document.addEventListener('click', function(ev){
+    try{
+      var mz = document.getElementById('modalZone');
+      if(mz && mz.innerHTML && ev.target && mz.contains(ev.target)
+        && ev.target.closest && ev.target.closest('button,a,[onclick]')){
+        __dnModalClickInSheetAt = Date.now();
+      }
+    }catch(e){ void e; }
+  }, true);
+}catch(e){ void e; }
+function dnModalSnapshot(){
   var mz = document.getElementById('modalZone');
-  if(!mz || !mz.innerHTML){ __dnModalHistory = false; return; }
+  if(!mz || !mz.innerHTML) return null;
+  var ov = mz.querySelector('.overlay');
+  var fields = [];
+  var els = mz.querySelectorAll('input,select,textarea');
+  for(var i = 0; i < els.length; i++){
+    var el = els[i];
+    var type = (el.getAttribute('type') || '').toLowerCase();
+    fields.push({id: el.id || '', name: el.getAttribute('name') || '', type: type,
+      value: (type === 'password' || type === 'file') ? '' : el.value,
+      checked: !!el.checked,
+      selectedIndex: (el.tagName === 'SELECT') ? el.selectedIndex : -1});
+  }
+  var desc = null;
+  try{
+    if(document.activeElement && mz.contains(document.activeElement)) desc = dnModalFocusDescriptor(document.activeElement);
+  }catch(e){ void e; }
+  return {html: mz.innerHTML, title: __dnModalTitle, dismissable: __dnModalDismissable,
+    scroll: ov ? ov.scrollTop : 0, fields: fields, focus: desc,
+    cartOpen: !!window.__dnCartOpen};
+}
+function dnModalRestoreSnapshot(snap){
+  var mz = document.getElementById('modalZone');
+  if(!mz || !snap) return;
+  mz.innerHTML = snap.html;
+  __dnModalTitle = snap.title || '';
+  __dnModalDismissable = snap.dismissable !== false;
+  window.__dnCartOpen = !!snap.cartOpen;
+  document.body.classList.add('page-open');
+  dnSetBackgroundInert(true);
+  var els = mz.querySelectorAll('input,select,textarea');
+  (snap.fields || []).forEach(function(f, i){
+    var el = (f.id && mz.querySelector('#' + f.id.replace(/[^A-Za-z0-9_-]/g, ''))) || els[i];
+    if(!el) return;
+    if(f.type === 'checkbox' || f.type === 'radio') el.checked = !!f.checked;
+    else if(el.tagName === 'SELECT' && f.selectedIndex >= 0) el.selectedIndex = f.selectedIndex;
+    else if(f.type !== 'password' && f.type !== 'file') el.value = f.value;
+  });
+  var ov = mz.querySelector('.overlay');
+  if(ov) ov.scrollTop = snap.scroll || 0;
+  try{ dnEnhancePasswordFields(mz); }catch(e){ void e; }
+  try{ if(typeof dnEnhanceInputs === 'function') dnEnhanceInputs(mz); }catch(e){ void e; }
+  try{
+    if(!dnModalRestoreFocus(snap.focus)){
+      var bk = mz.querySelector('.sheet-back') || mz.querySelector('.sheet-lang');
+      if(bk) bk.focus({preventScroll:true});
+    }
+  }catch(e){ void e; }
+}
+function closeModalBack(){ closeModal(false, true); }
+function closeModal(fromPop, popOne){
+  var mz = document.getElementById('modalZone');
+  if(!mz || !mz.innerHTML){ __dnModalHistory = false; __dnModalStack = []; return; }
+  if((popOne || fromPop) && __dnModalStack.length){
+    var __snap = __dnModalStack.pop();
+    dnModalRestoreSnapshot(__snap);
+    if(fromPop){
+      /* the browser-back consumed our history entry; re-push one so
+         the next back pops the next level instead of leaving. */
+      try{ history.pushState({dnModal:1, dnScreen:(location.hash || '#home')}, '', location.href); __dnModalHistory = true; }
+      catch(e){ void e; __dnModalHistory = false; }
+    }
+    return;
+  }
+  __dnModalStack = [];
   try{
     if(window.__dnCartOpen){
       window.__dnCartOpen = false;
@@ -6163,13 +6274,25 @@ function openModal(html, opts){
   /* U-03: إعادة فتح نفس الحوار (كمية سلة/تمييز إشعارات…) تحفظ موضع
      التمرير والتركيز بدل القفز لأعلى وزر «رجوع» مع كل نقرة. */
   var preserve = wasOpen && (!!opts.preserve || (!!title && title === prevTitle));
+  /* F-07: stack the current sheet when this dialog is opened from
+     inside it (fresh in-sheet click) or explicitly opts.stack. */
+  var __stackThis = wasOpen && !preserve && opts.stack !== false
+    && (opts.stack === true || (Date.now() - __dnModalClickInSheetAt) < 1000);
+  __dnModalClickInSheetAt = 0;
+  if(__stackThis){
+    var __snap2 = dnModalSnapshot();
+    if(__snap2){
+      __dnModalStack.push(__snap2);
+      if(__dnModalStack.length > 8) __dnModalStack.shift();
+    }
+  }
   /* U-02: حوار غير قابل للإغلاق (تغيير كلمة مرور إجباري): لا زر رجوع،
      وEscape/رجوع المتصفح ما بيقفلوش. */
   __dnModalDismissable = opts.dismissable !== false;
   __dnModalTitle = title;
   var _enSheet = (typeof dnIsEn === 'function' && dnIsEn());
   var backBtn = __dnModalDismissable
-    ? '<button class="sheet-back" onclick="closeModal()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="' + (_enSheet ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7') + '"/></svg>' + (_enSheet ? 'Back' : 'رجوع') + '</button>'
+    ? '<button class="sheet-back" onclick="closeModalBack()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="' + (_enSheet ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7') + '"/></svg>' + (_enSheet ? 'Back' : 'رجوع') + '</button>'
     : '';
   /* U-06: مبدّل لغة داخل شريط الـsheet — التبديل في نفس الشاشة. */
   var langBtn = '<button type="button" class="cart-btn sheet-lang" data-no-i18n lang="' + (_enSheet ? 'ar' : 'en')
@@ -6200,7 +6323,7 @@ document.addEventListener('keydown', function(ev){
   if(!ev) return;
   var mz = document.getElementById('modalZone');
   if(document.querySelector('[data-dn-ask]')) return; /* حوار التأكيد الداخلي بيعالج Escape/Tab بنفسه */
-  if(ev.key === 'Escape'){ try{ if(mz && mz.innerHTML && __dnModalDismissable) closeModal(); }catch(e){ void e; } return; }
+  if(ev.key === 'Escape'){ try{ if(mz && mz.innerHTML && __dnModalDismissable) closeModalBack(); }catch(e){ void e; } return; }
   if(ev.key === 'Tab' && mz && mz.innerHTML){
     var sheet = mz.querySelector('.sheet');
     if(sheet) dnTrapTab(ev, dnFocusableIn(sheet).concat(dnFocusableIn(document.getElementById('toastZone'))));
@@ -7244,7 +7367,7 @@ function openCustomize(pid){
         return '<label class="extra-row"><input type="checkbox" id="cx-'+i+'" onchange="custRecalc()" /><span style="flex:1">'+esc(x.name)+'</span><b>+ '+egp(x.price)+'</b></label>';
       }).join('')
     + '</div>'
-    + '<div class="field" style="margin-top:12px"><label for="cx-note">ملاحظات على هذا المنتج</label><textarea id="cx-note" rows="2" placeholder="مثال: بدون بصل، حار زيادة…"></textarea></div>'
+    + '<div class="field" style="margin-top:12px"><label for="cx-note">ملاحظات على هذا المنتج</label><textarea id="cx-note" rows="2" placeholder="مثال: بدون بصل، حار زيادة…" maxlength="5000"></textarea></div>'
     + '<div class="kv" style="margin-top:10px"><span>الكمية</span><span class="qty-ctl"><button class="btn btn-ghost btn-sm" onclick="custQtyChange(-1)" aria-label="تقليل الكمية">−</button><b id="cx-qty">1</b><button class="btn btn-ghost btn-sm" onclick="custQtyChange(1)" aria-label="زيادة الكمية">+</button></span></div>'
     + '<div class="kv"><span>إجمالي هذا المنتج</span><b class="price" id="cx-total">'+egp(p.price)+'</b></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="custConfirm()">أضف إلى السلة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
@@ -7861,7 +7984,7 @@ function bookingHTML(b){
     else if(past) h += '<button type="button" class="slot off" disabled>'+fmtHour(hr)+'<small>انتهى وقتها</small></button>';
     else if(whOff) h += '<button type="button" class="slot off" disabled>'+fmtHour(hr)+'<small>خارج ساعات العمل</small></button>';
     else if(booked) h += '<button type="button" class="slot booked" disabled>'+fmtHour(hr)+'<small>محجوزة بالفعل</small></button>';
-    else h += '<button type="button" class="slot avail'+(sel?' sel':'')+'" data-slot-hour="'+(Number(hr)||0)+'" aria-pressed="'+(sel?'true':'false')+'" aria-label="فترة '+fmtHour(hr)+(sel?' — مختارة':'')+'" onclick="BK.start='+(Number(hr)||0)+';refreshBkZone()">'+fmtHour(hr)+'<small>'+(slotPrice(f,hr)!=null && Number(slotPrice(f,hr))>0 ? egp(slotPrice(f,hr))+' / ساعة' : 'جاري تحميل السعر…')+'</small></button>';
+    else h += '<button type="button" class="slot avail'+(sel?' sel':'')+'" data-slot-hour="'+(Number(hr)||0)+'" aria-pressed="'+(sel?'true':'false')+'" aria-label="'+dnPick('فترة ','Period ')+fmtHour(hr)+(sel?' — مختارة':'')+'" onclick="BK.start='+(Number(hr)||0)+';refreshBkZone()">'+fmtHour(hr)+'<small>'+(slotPrice(f,hr)!=null && Number(slotPrice(f,hr))>0 ? egp(slotPrice(f,hr))+' / ساعة' : 'جاري تحميل السعر…')+'</small></button>';
   }
   h += '</div></div>';
   if(isOut) h += '<div style="margin-top:12px">' + _priceField + '</div>' + _polNote;
@@ -9981,13 +10104,13 @@ function renderVendor(){
       var _ownerOnlyTabs = ['sub','paydetails','ads','jobs','field','hall','tables','customers','offers'];
       if(!(typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ))) _ownerOnlyTabs.push('team');
       _ownerOnlyTabs.forEach(function(t){
-        h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+        h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';[^"]*"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
       Object.keys(_tabPerm).forEach(function(t){
         var perm = _tabPerm[t];
         var ok = (t === 'payments') ? (teamCan('viewPayments') || teamCan('confirmReceipts') || teamCan('viewRefunds') || teamCan('cashProofRefunds'))
           : (t === 'hours') ? (teamCan('rescheduleBookings') || teamCan('manageResources')) : teamCan(perm);
-        if(!ok) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+        if(!ok) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';[^"]*"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
       /* أزرار أفعال بره الصلاحية تتشال أصلًا */
       var _stripBtn = function(fnNames){
@@ -10008,7 +10131,7 @@ function renderVendor(){
       if(!teamCan('manageResources')) _stripBtn(['addDoctor', 'saveDoctorHours', 'saveDoctorProfile', 'addDoctorDayOff', 'removeDoctorDayOff']);
       if(!teamCan('manageServiceRequests')) _stripBtn(['w8SubmitSvcQuote']);
       _stripBtn(['convertOrderToTask']);
-      if(!teamCanAnyProduct()) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'products\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+      if(!teamCanAnyProduct()) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'products\\\';[^"]*"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       if(!teamCan('createProducts') && !teamCan('updateProducts')) _stripBtn(['openProductForm', 'editProduct']);
       if(!teamCan('deleteProducts')) _stripBtn(['deleteProduct', 'askDeleteProduct']);
     }
@@ -12353,6 +12476,7 @@ async function aiImgApprove(){
     'Publish this AI image on "' + pname + '" with its label? Confirm it matches your product and shows no people, logos or text.'));
   if(!ok){ AI_IMG.busy = false; aiImgRender(); return; }
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
+  if(AI_IMG.variantId !== vid){ AI_IMG.busy = false; aiImgRender(); return; }
   dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {confirmNoPeopleOrBrands:true, confirmMatchesProduct:true})
   .then(function(r){
     AI_IMG.busy = false;
@@ -12441,7 +12565,7 @@ function vendorProducts(b){
     + '<div class="field"><label for="pf-kind">نوع العنصر</label><select id="pf-kind" onchange="pfKindToggle()" aria-required="true"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:''))||'piece')==='piece'?' selected':'')+'>قطعة</option><option value="kilo"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='kilo'?' selected':'')+'>كيلو</option><option value="liter"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='liter'?' selected':'')+'>لتر</option><option value="pack"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='pack'?' selected':'')+'>عبوة</option></select></div>'
     + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+safeColor(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:''))+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
-    + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
+    + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب" maxlength="5000">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
     + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد لوحده وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
     + '<div class="field"><label for="pf-desc-en">الوصف بالإنجليزية (اختياري — يتولد لوحده)</label><input id="pf-desc-en" dir="ltr" value="'+esc(ep?(ep.descEn||''):'')+'" placeholder="Auto-translated if left empty" /></div></div>'
     + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : (_pfDraft?_pfDraft.sizes||'':''))+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
@@ -12686,7 +12810,7 @@ function vendorAdsTab(b){
     + '<div class="field"><label for="ar-zone">نطاق المنطقة (زون)</label><select id="ar-zone">'
     + S.zones.map(function(z){ return '<option value="'+z.id+'">'+esc(z.name)+'</option>'; }).join('')
     + '</select></div>'
-    + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…"></textarea></div>'
+    + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…" maxlength="5000"></textarea></div>'
     + '<div class="field" style="grid-column:1/-1"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ar-ad', '') : '')+'</div>'
     + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
@@ -13057,7 +13181,11 @@ function adminSettings(){
     + '</div>'
     + '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>شروط العربون الثابتة المعلنة للمستخدم قبل الدفع: يُخصم من الفاتورة عند الحضور، يُسترد عند الإلغاء قبل 24 ساعة، ولا يُسترد عند عدم الحضور. الدفع <b>مباشر لصاحب النشاط</b> ببيانات دفعه المسجلة — بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني بس (لا نقدي).</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveSettings()">حفظ إعدادات المنصة</button></div></section>';
-  return h;
+  /* F-01 (coverage-screens 2026-12-21): NO early return here. The
+     refund-policy, WhatsApp and card-gateway owner sections below
+     were dead code after a `return h;` — present in source (so text
+     pins passed) but never rendered. They append to h and the one
+     return is at the end of this function. */
 /* R35 (S12-D-02): the local city form is GONE — it mutated S.zones
      in memory only and its toast lied ("تم حفظ إعدادات المدينة").
      The ONE city form is the server-backed section the W4 override
@@ -13094,12 +13222,12 @@ function adminSettings(){
     + '<p class="small muted" style="margin:0 0 8px">النص المعتمد مكتوب بالعربية ويظهر للمستخدم كما هو — عدّله بالعربية.</p>'
     + ['bookings_general','bookings_field','orders_preparing','orders_dispatched','orders_vendor_refused','cash_payout'].map(function(sc){
         var fb = {'bookings_general':'الحجوزات (دكتور، طاولة، قاعة، خدمة)','bookings_field':'حجوزات الملاعب','orders_preparing':'طلبات المنتجات — قبل الشحن','orders_dispatched':'طلبات المنتجات — بعد الشحن/الاستلام','orders_vendor_refused':'رفض صاحب النشاط للطلب','cash_payout':'الاسترداد كاش'}[sc];
-        return '<div class="field" style="margin-top:10px"><label for="pol-txt-'+sc+'">'+esc(__rpTitle(sc, fb))+'</label><textarea id="pol-txt-'+sc+'" rows="2" placeholder="يُحمَّل النص المعتمد من المنصة…">'+esc(__rpText(sc))+'</textarea></div>';
+        return '<div class="field" style="margin-top:10px"><label for="pol-txt-'+sc+'">'+esc(__rpTitle(sc, fb))+'</label><textarea id="pol-txt-'+sc+'" rows="2" placeholder="يُحمَّل النص المعتمد من المنصة…" maxlength="5000">'+esc(__rpText(sc))+'</textarea></div>';
       }).join('')
     + '<h4 style="margin:14px 0 8px">نصوص الإشعار في شاشات الحجز</h4>'
-    + '<div class="field"><label for="pol-field">سياسة إلغاء واسترداد حجوزات الملاعب</label><textarea id="pol-field" rows="3">'+esc(s2pol('fieldCancel'))+'</textarea></div>'
-    + '<div class="field" style="margin-top:10px"><label for="pol-table">شروط عربون حجز الطاولات واسترداده</label><textarea id="pol-table" rows="3">'+esc(s2pol('tableCancel'))+'</textarea></div>'
-    + '<div class="field" style="margin-top:10px"><label for="pol-order">سياسة استرداد الطلبات المرفوضة</label><textarea id="pol-order" rows="3">'+esc(s2pol('orderRefund'))+'</textarea></div>'
+    + '<div class="field"><label for="pol-field">سياسة إلغاء واسترداد حجوزات الملاعب</label><textarea id="pol-field" rows="3" maxlength="5000">'+esc(s2pol('fieldCancel'))+'</textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="pol-table">شروط عربون حجز الطاولات واسترداده</label><textarea id="pol-table" rows="3" maxlength="5000">'+esc(s2pol('tableCancel'))+'</textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="pol-order">سياسة استرداد الطلبات المرفوضة</label><textarea id="pol-order" rows="3" maxlength="5000">'+esc(s2pol('orderRefund'))+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="savePolicies()">حفظ سياسة الاسترجاع ونصوصها</button></div></section>';
   h += '<div class="grid stat-grid" style="margin-top:16px">'
     + statCard('ball','حجوزات ملاعب', dnDashMirror(S.bookings.filter(function(b){return b.status==='confirmed';}).length), 'حجوزات مؤكدة مسجلة على المنصة')
@@ -14731,13 +14859,13 @@ function adminTrust(){
           var chk = trustCriteriaCheck(b.id, d.id);
           return '<button class="btn '+(chk.ok?'btn-green':'btn-ghost')+' btn-sm" '+(chk.ok?'':'title="'+esc(chk.missing.join('؛ '))+'"')+' onclick="grantBadge(\''+escJs(b.id)+'\',\''+escJs(d.id)+'\')">منح «'+esc(d.label)+'»'+(chk.ok?'':' (غير مستوفاة)')+'</button>';
         }).join('')
-      + (t.badge!=='none' ? '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center"><input id="trust-revoke-'+b.id+'" aria-label="سبب سحب الشارة" placeholder="سبب سحب الشارة" style="min-width:150px" /><button class="btn btn-danger btn-sm" onclick="revokeBadge(\''+escJs(b.id)+'\',document.getElementById(\'trust-revoke-'+b.id+'\').value||\'قرار إداري\')">سحب الشارة</button></span>' : '')
+      + (t.badge!=='none' ? '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center"><input id="trust-revoke-'+esc(b.id)+'" aria-label="سبب سحب الشارة" placeholder="سبب سحب الشارة" style="min-width:150px" /><button class="btn btn-danger btn-sm" onclick="revokeBadge(\''+escJs(b.id)+'\',document.getElementById(\'trust-revoke-'+escJs(b.id)+'\').value||\'قرار إداري\')">سحب الشارة</button></span>' : '')
       + '</div>'
-      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><input id="trust-viol-'+b.id+'" aria-label="سبب المخالفة" placeholder="سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)" style="flex:1;min-width:220px" /><button class="btn btn-danger btn-sm" onclick="addViolation(\''+escJs(b.id)+'\',document.getElementById(\'trust-viol-'+b.id+'\').value)">تسجيل مخالفة + سحب الشارة لوحده</button></div>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><input id="trust-viol-'+esc(b.id)+'" aria-label="سبب المخالفة" placeholder="سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)" style="flex:1;min-width:220px" /><button class="btn btn-danger btn-sm" onclick="addViolation(\''+escJs(b.id)+'\',document.getElementById(\'trust-viol-'+escJs(b.id)+'\').value)">تسجيل مخالفة + سحب الشارة لوحده</button></div>'
       + t.docs.filter(function(d){ return d.status==='pending'; }).map(function(d){
           return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center"><span class="small"><b>مستند قيد المراجعة:</b> '+esc(d.name)+' — '+esc(d.time)+'</span>'
             + '<button class="btn btn-green btn-sm" onclick="reviewVendorDoc(\''+escJs(b.id)+'\',\''+escJs(d.id)+'\',true)">اعتماد</button>'
-            + '<input id="trust-doc-reason-'+d.id+'" aria-label="سبب رفض المستند" placeholder="سبب الرفض (إلزامي عند الرفض)" style="flex:1;min-width:160px" />'
+            + '<input id="trust-doc-reason-'+esc(d.id)+'" aria-label="سبب رفض المستند" placeholder="سبب الرفض (إلزامي عند الرفض)" style="flex:1;min-width:160px" />'
             + '<button class="btn btn-danger btn-sm" onclick="reviewVendorDoc(\''+escJs(b.id)+'\',\''+escJs(d.id)+'\',false)">رفض</button></div>';
         }).join('')
       + ((t.history||[]).length ? '<div class="small muted" style="margin-top:8px"><b>سجل التوثيق:</b><br />'+t.history.slice(0,4).map(function(x){ return '• '+esc(x.date)+' — '+esc(x.note)+' ('+esc(x.by)+')'; }).join('<br />')+'</div>' : '')
@@ -15157,8 +15285,45 @@ function openPayment(ctx){
       toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل — تابع حالته من «طلباتي».', true);
       return;
     }
+    /* F-02: a server-backed record (order/booking/table/med/svc/rx)
+       always pays through the server receipt sheet. Before this,
+       paySvcNow and retryPayment fell into openDirectPaymentRender,
+       which dead-ends with «غير مسجَّل على المنصة» even for a real
+       server service booking. */
+    if(typeof w3ShowPayDetail === 'function'){ w3ShowPayDetail(ctx.refType, mir.id); return; }
   }
   openDirectPayment(ctx);
+}
+/* F-02: these three were called but never defined (no-undef) — the
+   first was swallowed by a try, the other two would throw. Real
+   definitions from the vendor's registered paymentDetails / the
+   local payments mirror; recordCodOrder records NOTHING locally —
+   cash is settled with the vendor, never a fake local paid row. */
+function vendorPayDetailFor(bizId, method){
+  var b = bizOf(bizId);
+  var d = (b && b.paymentDetails) || {};
+  var w = d.wallets || {};
+  var map = {vodafone:{label:'فودافون كاش', value:w.vodafone || ''},
+    etisalat:{label:'اتصالات كاش', value:w.etisalat || ''},
+    orange:{label:'أورنج كاش', value:w.orange || ''},
+    instapay:{label:'إنستا باي', value:d.instapay || ''},
+    bank:{label:'الحساب البنكي', value:d.bankAccount || ''}};
+  return map[method] || {label:methodLabel(method), value:''};
+}
+function successPaymentFor(refId){
+  var found = null;
+  (S.payments || []).forEach(function(x){
+    if((x.status === 'success' || x.status === 'paid') && x.refIds && x.refIds.indexOf(refId) > -1) found = x;
+  });
+  return found;
+}
+function recordCodOrder(ctx, method){
+  var mir = null;
+  try{ mir = (typeof w3FindMirror === 'function') ? w3FindMirror(ctx.refType, ctx.refIds[0]) : null; }catch{ mir = null; }
+  if(mir && mir.serverId && typeof w3ShowPayDetail === 'function'){ w3ShowPayDetail(ctx.refType, mir.id); return; }
+  toast(method === 'cod'
+    ? 'الدفع كاش عند الاستلام — المبلغ بيتحصّل منك عند التسليم، ومفيش دفع مقدّم مطلوب دلوقتي.'
+    : 'الدفع كاش داخل النشاط عند الحضور — مفيش دفع مقدّم مطلوب دلوقتي.', true);
 }
 /* ---- Direct-to-vendor payment (Ahmed 2026-11-25 20:07): the customer picks
    a method the vendor actually registered, sees ONLY that method's details,
@@ -15275,6 +15440,11 @@ function copyText(t){
 /* تأكيد التحويل: بعد أن يحوّل المستخدم من تطبيقه، يسجّل النظام العملية بحالة «بانتظار تأكيد استلام الدفع» ويُشعر صاحب النشاط ليؤكد الاستلام. */
 function submitDirectTransfer(){
   var ctx = PAYCTX; if(!ctx) return;
+  /* F-02: server-backed records settle only via the server receipt
+     sheet — never a local S.payments row. */
+  var __mir0 = null;
+  try{ __mir0 = (typeof w3FindMirror === 'function') ? w3FindMirror(ctx.refType, ctx.refIds[0]) : null; }catch{ __mir0 = null; }
+  if(__mir0 && __mir0.serverId && typeof w3ShowPayDetail === 'function'){ w3ShowPayDetail(ctx.refType, __mir0.id); return; }
   var sel = document.querySelector('input[name="pay-method"]:checked');
   var method = sel ? sel.value : null;
   if(!method){ toast('اختار طريقة الدفع الأول.', true); return; }
@@ -15938,7 +16108,7 @@ function approveCashRefund(id){
 function openRejectRefund(id){
   if(guardCode('refunds.execute','رفض الاستردادات')) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض طلب الاسترداد</h3>'
-    + '<div class="field"><label for="rr-reason">سبب الرفض (يصل إلى المستخدم) *</label><textarea id="rr-reason" aria-required="true" rows="3" placeholder="مثال: لا استرداد — تبقّى أقل من ساعتين على الموعد وفق السياسة المعلنة…"></textarea></div>'
+    + '<div class="field"><label for="rr-reason">سبب الرفض (يصل إلى المستخدم) *</label><textarea id="rr-reason" aria-required="true" rows="3" placeholder="مثال: لا استرداد — تبقّى أقل من ساعتين على الموعد وفق السياسة المعلنة…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="confirmRejectRefund(\''+escJs(id)+'\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function confirmRejectRefund(id){
@@ -16703,7 +16873,7 @@ function openProofModal(taskId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد التسليم — إثبات تسليم</h3>'
     + '<p style="margin-top:0">المهمة: استلام من <b>'+esc(t.from)+'</b> وتسليم إلى <b>'+esc(t.to)+'</b> — أجرك '+egp(t.fee)+'.</p>'
     + '<div class="notice notice-gold">'+icon('info')+'<span>إثبات التسليم <b>ملاحظة نصية</b> يكتبها مسؤول التوصيل — رفع صور الإثبات غير متاح دلوقتي.</span></div>'
-    + '<div class="field" style="margin-top:12px"><label for="proof-note">ملاحظة إثبات التسليم *</label><textarea id="proof-note" aria-required="true" rows="3" placeholder="مثال: سلّمت الطلب للمستخدم يدًا بيد عند باب المنزل…"></textarea></div>'
+    + '<div class="field" style="margin-top:12px"><label for="proof-note">ملاحظة إثبات التسليم *</label><textarea id="proof-note" aria-required="true" rows="3" placeholder="مثال: سلّمت الطلب للمستخدم يدًا بيد عند باب المنزل…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitProof(\''+escJs(taskId)+'\')">تأكيد التسليم وإضافة الأجر لمستحقاتي</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function submitProof(taskId){
@@ -17226,7 +17396,7 @@ function w8ConfirmRefundReceived(refundId){
 function w8DisputeRefundNotReceived(refundId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أكّد إنك مستلمتش الاسترداد</h3>'
     + '<p style="margin-top:0">هيتفتح نزاع للمالك يراجعه ويحسمه — الاسترداد يفضل معلّقًا حتى الحسم، والرصيد لا يُصرف ولا يُسوَّى.</p>'
-    + '<div class="field"><label for="rf-dispute-reason">سبب النزاع (اختياري)</label><textarea id="rf-dispute-reason" rows="3" placeholder="مثال: التاجر قال حوّل لكن الفلوس موصلتش حسابي"></textarea></div>'
+    + '<div class="field"><label for="rf-dispute-reason">سبب النزاع (اختياري)</label><textarea id="rf-dispute-reason" rows="3" placeholder="مثال: التاجر قال حوّل لكن الفلوس موصلتش حسابي" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="w8ConfirmDisputeRefund(\''+escJs(refundId)+'\')">فتح النزاع</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function w8ConfirmDisputeRefund(refundId){
@@ -17690,7 +17860,7 @@ function adminBanners(){
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="bn-title">عنوان البنر *</label><input id="bn-title" aria-required="true" placeholder="مثال: خصومات نهاية الأسبوع" /></div>'
     + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#4b3ca3">بنفسجي ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" aria-required="true" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" aria-required="true" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…" maxlength="5000"></textarea></div>'
     + '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="bn-sort">ترتيب الظهور (الأصغر الأول)</label><input id="bn-sort" type="number" min="0" step="1" value="0" /></div>'
     + '<div class="field"><label for="bn-link">رابط عند الضغط (https فقط، اختياري)</label><input id="bn-link" placeholder="https://…" /></div>'
     + '<div class="field"><label for="bn-starts">يبدأ الظهور من (اختياري)</label><input id="bn-starts" type="datetime-local" /></div>'
@@ -17707,7 +17877,7 @@ function adminBanners(){
   S.banners.forEach(function(bn){
     h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+safeColor(bn.color)+'"></span>'
       + '<div class="grow"><div class="field"><label for="bnt-'+bn.id+'">العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.titleAr || bn.title)+'" /></div>'
-      + '<div class="field" style="margin-top:8px"><label for="bnx-'+bn.id+'">النص</label><textarea id="bnx-'+bn.id+'" rows="2">'+esc(bn.textAr || bn.text)+'</textarea></div>'
+      + '<div class="field" style="margin-top:8px"><label for="bnx-'+bn.id+'">النص</label><textarea id="bnx-'+bn.id+'" rows="2" maxlength="5000">'+esc(bn.textAr || bn.text)+'</textarea></div>'
       + '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="bns-'+bn.id+'">الترتيب</label><input id="bns-'+bn.id+'" type="number" min="0" step="1" value="'+esc(bn.sortOrder || 0)+'" /></div>'
       + '<div class="field"><label for="bnl-'+bn.id+'">الرابط (https)</label><input id="bnl-'+bn.id+'" value="'+esc(bn.linkUrl || '')+'" /></div>'
       + '<div class="field"><label for="bnst-'+bn.id+'">يبدأ من</label><input id="bnst-'+bn.id+'" type="datetime-local" value="'+esc(bn.startsAt ? String(bn.startsAt).slice(0,16) : '')+'" /></div>'
@@ -19079,7 +19249,7 @@ function openRefundModal(refType, id){
     + '<div class="kv"><span>المدفوع المؤكد</span><b class="price">'+egp(dnConfirmedPaidAmount(ent))+'</b></div>'
     + '<div class="notice notice-gold">'+icon('info')+'<span>'+esc(policy)+'<br />مبلغ الاسترداد يُحسب من المنصة وفق السياسة عند الإرسال — ويُراجع الطلب في لوحة الإدارة، وعند الاعتماد يُضاف المبلغ إلى محفظتك ويُخصم من مستحقات صاحب النشاط في تسويته التالية.</span></div>'
     + (isDelivered ? '<div class="field"><label><input type="checkbox" id="rf-defective" /> المنتج معيوب — أطلب استبدالًا (بلا استرداد نقدي)</label></div>' : '')
-    + '<div class="field" style="margin-top:12px"><label for="rf-reason">سبب طلب الاسترداد *</label><textarea id="rf-reason" aria-required="true" rows="3" placeholder="اكتب سبب الإلغاء وطلب الاسترداد…"></textarea></div>'
+    + '<div class="field" style="margin-top:12px"><label for="rf-reason">سبب طلب الاسترداد *</label><textarea id="rf-reason" aria-required="true" rows="3" placeholder="اكتب سبب الإلغاء وطلب الاسترداد…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitRefund(\''+escJs(refType)+'\',\''+escJs(id)+'\')">إرسال طلب الاسترداد إلى الإدارة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 /* ---- Notifications center (Phase 5) ---- */
@@ -20054,7 +20224,7 @@ function listingsExtraHTML(kind){
     + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')
     + '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>'
     + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" aria-required="true" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitListing(\''+escJs(kind)+'\')">'+icon('plus')+' إرسال الإعلان للمراجعة</button></div></section>';
   h += '<div class="sec-head"><h2>إعلاناتي في هذا القسم</h2><span class="line"></span><p>'+mine.length+' إعلان</p></div>';
   if(!mine.length) h += '<div class="empty">لم تنشر أي إعلان هنا بعد.</div>';
@@ -20096,7 +20266,7 @@ function submitListing(kind){
   if(!l) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إبلاغ عن إعلان</h3>'
     + '<p style="margin-top:0">الإعلان: <b>'+esc(l.title)+'</b></p>'
-    + '<div class="field"><label for="rep-reason">سبب البلاغ *</label><textarea id="rep-reason" aria-required="true" rows="3" placeholder="مثال: الإعلان وهمي / السعر غير حقيقي / تواصلت ولم يرد…"></textarea></div>'
+    + '<div class="field"><label for="rep-reason">سبب البلاغ *</label><textarea id="rep-reason" aria-required="true" rows="3" placeholder="مثال: الإعلان وهمي / السعر غير حقيقي / تواصلت ولم يرد…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="submitListingReport(\''+escJs(id)+'\')">إرسال البلاغ للإدارة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitListingReport(id){
@@ -20143,7 +20313,7 @@ function openApply(jobId){
     + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" aria-required="true" placeholder="اسم المتقدم" /></div>'
     + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو Word ‏(.docx) أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.docx,image/jpeg,image/png,image/webp" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدل من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدل من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…" maxlength="5000"></textarea></div>'
     + '<p class="small muted">يُرفَع ملف السيرة الذاتية نفسه إلى المنصة ويراه صاحب العمل ويفتحه — مش بنقبل اسم ملف من غير الملف نفسه.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitApplication(\''+escJs(jobId)+'\')">إرسال التقديم</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -20204,7 +20374,7 @@ function homesvcExtraHTML(){
     + '<div class="field"><label for="hs-area">الموقع</label><input id="hs-area" placeholder="مثال: شارع النصر، ديرب نجم" /></div>'
     + '<div class="field"><label for="hs-date">التاريخ</label><input id="hs-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="hs-time">الوقت المناسب</label><select id="hs-time">'+times+'</select></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="hs-desc">وصف المشكلة *</label><textarea id="hs-desc" aria-required="true" rows="2" placeholder="مثال: تسريب مياه أسفل حوض المطبخ من يومين…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="hs-desc">وصف المشكلة *</label><textarea id="hs-desc" aria-required="true" rows="2" placeholder="مثال: تسريب مياه أسفل حوض المطبخ من يومين…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitSvcRequest()">إرسال الطلب واستقبال العروض</button></div></section>';
   h += '<div class="sec-head"><h2>طلباتي للخدمات المنزلية</h2><span class="line"></span><p>'+S.svcRequests.filter(function(r){return r.mine;}).length+' طلب</p></div>';
   var mine = S.svcRequests.filter(function(r){ return r.mine; });
@@ -20272,7 +20442,7 @@ function transportExtraHTML(){
     + '<div class="field"><label for="trn-dest">مكان التوصيل (إلى)</label><input id="trn-dest" placeholder="مثال: قرية صفط زريق" /></div>'
     + '<div class="field"><label for="trn-date">التاريخ</label><input id="trn-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="trn-time">الوقت المناسب</label><select id="trn-time">'+times+'</select></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="trn-desc">ما الذي يتم نقله؟ *</label><textarea id="trn-desc" aria-required="true" rows="2" placeholder="مثال: غرفة نوم كاملة — سرير ودولاب وطاولة…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="trn-desc">ما الذي يتم نقله؟ *</label><textarea id="trn-desc" aria-required="true" rows="2" placeholder="مثال: غرفة نوم كاملة — سرير ودولاب وطاولة…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitTransportRequest()">إرسال طلب النقل واستقبال العروض</button></div></section>';
   var mine = S.svcRequests.filter(function(r){ return r.mine && TRN_TYPES.indexOf(r.type)>-1; });
   h += '<div class="sec-head"><h2>طلباتي للنقل والتوصيل</h2><span class="line"></span><p>'+mine.length+' طلب</p></div>';
@@ -20722,7 +20892,7 @@ function bizExtraHTML(b, part){
       + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rev-stars" role="group" aria-label="تقييمك بالنجوم">'
       + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=REVSTARS?'on':'')+'" onclick="REVSTARS='+(Number(n)||0)+';paintRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=REVSTARS)+'">★</button>'; }).join('')
       + '</span></div>'
-      + '<div class="field" style="margin-top:8px"><label for="rev-comment">تعليقك</label><textarea id="rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+      + '<div class="field" style="margin-top:8px"><label for="rev-comment">تعليقك</label><textarea id="rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitReview(\''+escJs(b.id)+'\')">نشر التقييم</button>'
       + '<button class="btn btn-danger btn-sm" onclick="openReportContent(\''+escJs(b.id)+'\')">إبلاغ عن محتوى مخالف</button></div></section>';
   }
@@ -20855,7 +21025,7 @@ function openReportContent(bizId){
   var b = bizOf(bizId);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إبلاغ عن محتوى مخالف</h3>'
     + '<p style="margin-top:0">النشاط: <b>'+esc(b?b.name:'')+'</b></p>'
-    + '<div class="field"><label for="rep2-reason">سبب البلاغ *</label><textarea id="rep2-reason" aria-required="true" rows="3" placeholder="مثال: محتوى مضلل / احتيال / إساءة…"></textarea></div>'
+    + '<div class="field"><label for="rep2-reason">سبب البلاغ *</label><textarea id="rep2-reason" aria-required="true" rows="3" placeholder="مثال: محتوى مضلل / احتيال / إساءة…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="submitContentReport(\''+escJs(bizId)+'\')">إرسال البلاغ للإدارة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitContentReport(bizId){
@@ -21075,7 +21245,7 @@ function dnTicketsTabHTML(){
     + '<div class="field"><label for="cmp-priority">الأولوية</label><select id="cmp-priority"><option value="urgent">عاجلة</option><option value="high">عالية</option><option value="normal" selected>عادية</option><option value="low">منخفضة</option></select></div>'
     + '<div class="field"><label for="cmp-att-name">اسم المرفق (اختياري — لا يوجد رفع ملفات)</label><input id="cmp-att-name" placeholder="مثال: صورة-الإيصال.jpg" /></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="cmp-att-note">ملاحظة عن المرفق (اختياري)</label><input id="cmp-att-note" placeholder="اشرح ما في المرفق باختصار…" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="cmp-details">التفاصيل *</label><textarea id="cmp-details" aria-required="true" rows="3" placeholder="اشرح الشكوى أو الاقتراح بالتفصيل…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cmp-details">التفاصيل *</label><textarea id="cmp-details" aria-required="true" rows="3" placeholder="اشرح الشكوى أو الاقتراح بالتفصيل…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitComplaint(this)">فتح التذكرة وإرسالها إلى الإدارة</button></div></section>';
   return (typeof mineTab!=='undefined' && mineTab==='newticket') ? (form + list) : (list + form);
 }
@@ -21099,7 +21269,7 @@ function renderHelpTab(){
     + '<div class="field"><label for="cmp-priority">الأولوية</label><select id="cmp-priority"><option value="urgent">عاجلة</option><option value="high">عالية</option><option value="normal" selected>عادية</option><option value="low">منخفضة</option></select></div>'
     + '<div class="field"><label for="cmp-att-name">اسم المرفق (اختياري — لا يوجد رفع ملفات)</label><input id="cmp-att-name" placeholder="مثال: صورة-الإيصال.jpg" /></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="cmp-att-note">ملاحظة عن المرفق (اختياري)</label><input id="cmp-att-note" placeholder="اشرح ما في المرفق باختصار…" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="cmp-details">التفاصيل *</label><textarea id="cmp-details" aria-required="true" rows="3" placeholder="اشرح الشكوى أو الاقتراح بالتفصيل…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cmp-details">التفاصيل *</label><textarea id="cmp-details" aria-required="true" rows="3" placeholder="اشرح الشكوى أو الاقتراح بالتفصيل…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitComplaint(this)">فتح التذكرة وإرسالها إلى الإدارة</button></div></section>';
   var mine = S.complaints.filter(function(c){ return c.mine && !w4IsViewingTicket(c); });
   h += '<div class="sec-head"><h2>تذاكري — شكاواي واقتراحاتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
@@ -21882,7 +22052,7 @@ function vendorJobsTab(b){
     + '<div class="field"><label for="nj-spec">التخصص</label><input id="nj-spec" placeholder="مثال: مبيعات" /></div>'
     + '<div class="field"><label for="nj-salary">الراتب الشهري (ج.م) *</label><input id="nj-salary" aria-required="true" type="number" min="1" placeholder="5000" /></div>'
     + '<div class="field"><label for="nj-area">المنطقة</label><input id="nj-area" placeholder="ديرب نجم" value="ديرب نجم" /></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="nj-desc">وصف الوظيفة ومتطلباتها</label><textarea id="nj-desc" rows="2" placeholder="المهام والشروط…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="nj-desc">وصف الوظيفة ومتطلباتها</label><textarea id="nj-desc" rows="2" placeholder="المهام والشروط…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="employerAddJob()">'+icon('plus')+' نشر الوظيفة</button></div></section>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>وظائفي المنشورة</h2><span class="line"></span><p>'+myJobs.length+' وظيفة</p></div>';
   if(!myJobs.length) h += emptyState('لا توجد وظائف منشورة باسم نشاطك بعد.','أضف أول وظيفة','document.getElementById(\'nj-title\').focus()');
@@ -22205,7 +22375,7 @@ function approveListing(id){
 function openRejectListing(id){
   if(guardPerm('ads','a','رفض الإعلانات')) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض الإعلان</h3>'
-    + '<div class="field"><label for="lr-reason">سبب الرفض (يصل إلى المعلن) *</label><textarea id="lr-reason" aria-required="true" rows="3" placeholder="مثال: بيانات التواصل غير صحيحة / صور مضللة…"></textarea></div>'
+    + '<div class="field"><label for="lr-reason">سبب الرفض (يصل إلى المعلن) *</label><textarea id="lr-reason" aria-required="true" rows="3" placeholder="مثال: بيانات التواصل غير صحيحة / صور مضللة…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="confirmRejectListing(\''+escJs(id)+'\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function confirmRejectListing(id){
@@ -22557,7 +22727,7 @@ function adPayRead(pfx){
 function openRejectAd(id){
   if(guardPerm('ads','a','رفض الحملات الإعلانية')) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض الحملة الإعلانية</h3>'
-    + '<div class="field"><label for="ar-reason">سبب الرفض (يصل إلى صاحب النشاط) *</label><textarea id="ar-reason" aria-required="true" rows="3" placeholder="مثال: نص مضلل / صورة غير مناسبة / مخالفة لسياسة الإعلانات…"></textarea></div>'
+    + '<div class="field"><label for="ar-reason">سبب الرفض (يصل إلى صاحب النشاط) *</label><textarea id="ar-reason" aria-required="true" rows="3" placeholder="مثال: نص مضلل / صورة غير مناسبة / مخالفة لسياسة الإعلانات…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="confirmRejectAd(\''+escJs(id)+'\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function adminReports(){
@@ -22803,7 +22973,7 @@ function adminNews(){
     + '<div class="field"><label for="nw-event-date">تاريخ الفعالية (لو فعالية)</label><input id="nw-event-date" type="date" value="'+esc(en&&en.eventDate?String(en.eventDate).slice(0,10):'')+'" /></div>'
     + '<div class="field"><label for="nw-location">مكان الفعالية</label><input id="nw-location" value="'+esc(en?en.location||'':'')+'" placeholder="مثال: قاعة مركز الشباب" /></div>'
     + '<div class="field"><label for="nw-expires">انتهاء العرض</label><input id="nw-expires" type="date" value="'+esc(en&&en.expiresAt?String(en.expiresAt).slice(0,10):'')+'" /></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="nw-body">نص الخبر *</label><textarea id="nw-body" aria-required="true" rows="3" placeholder="تفاصيل الخبر…">'+esc(en?en.body:'')+'</textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="nw-body">نص الخبر *</label><textarea id="nw-body" aria-required="true" rows="3" placeholder="تفاصيل الخبر…" maxlength="5000">'+esc(en?en.body:'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveNews()">'+(en?'حفظ التعديل':'نشر الخبر')+'</button>'
     + (en ? '<button class="btn btn-ghost" onclick="editingNews=null;render()">إلغاء التعديل</button>' : '')
     + '</div></section>'
@@ -23236,8 +23406,8 @@ function adminComplaints(){
       + ((c.attachments||[]).length ? '<p class="small muted" style="margin:4px 0">المرفقات (أسماء ملفات بس): '+c.attachments.map(function(a){ return esc(a.name)+(a.note ? ' — '+esc(a.note) : ''); }).join('، ')+'</p>' : '')
       + '<div class="field"><label for="tka-'+c.id+'">تعيين موظف مسؤول</label><select id="tka-'+c.id+'"><option value="">— غير مُسندة —</option>'+(S.employees||[]).map(function(e){ return '<option value="'+e.id+'"'+(c.assignee===e.id ? ' selected' : '')+'>'+esc(e.name)+'</option>'; }).join('')+'</select></div>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="assignTicket(\''+escJs(c.id)+'\')">تعيين الموظف</button></div>'
-      + '<div class="field"><label for="cmr-'+c.id+'">رد الإدارة (يصل للمستخدم)</label><textarea id="cmr-'+c.id+'" rows="2" placeholder="اكتب ردك على المستخدم…">'+esc(c.reply||'')+'</textarea></div>'
-      + '<div class="field"><label for="tkn-'+c.id+'">ملاحظة داخلية (للموظفين بس — لا يراها المستخدم)</label><textarea id="tkn-'+c.id+'" rows="2" placeholder="ملاحظة داخلية عن التذكرة…"></textarea></div>'
+      + '<div class="field"><label for="cmr-'+c.id+'">رد الإدارة (يصل للمستخدم)</label><textarea id="cmr-'+c.id+'" rows="2" placeholder="اكتب ردك على المستخدم…" maxlength="5000">'+esc(c.reply||'')+'</textarea></div>'
+      + '<div class="field"><label for="tkn-'+c.id+'">ملاحظة داخلية (للموظفين بس — لا يراها المستخدم)</label><textarea id="tkn-'+c.id+'" rows="2" placeholder="ملاحظة داخلية عن التذكرة…" maxlength="5000"></textarea></div>'
       + ((c.notes||[]).length ? '<div class="small" style="margin:4px 0 8px">'+c.notes.map(function(n){ return '<div style="border-inline-start:3px solid var(--line);padding:4px 8px;margin:4px 0"><b>'+esc(n.by)+'</b> <span class="muted">'+esc(n.time)+'</span><br />'+esc(n.text)+'</div>'; }).join('')+'</div>' : '')
       + '<div class="form-actions">'+nextBtns
       + '<button class="btn btn-soft btn-sm" onclick="addTicketNote(\''+escJs(c.id)+'\')">حفظ الملاحظة الداخلية</button>'
@@ -25799,7 +25969,7 @@ function openEditJob(id){
     + '<div class="field"><label for="ej-spec">التخصص</label><input id="ej-spec" value="'+esc(j.spec)+'" /></div>'
     + '<div class="field"><label for="ej-salary">الراتب الشهري (ج.م) *</label><input id="ej-salary" aria-required="true" type="number" min="1" value="'+j.salary+'" /></div>'
     + '<div class="field"><label for="ej-area">المنطقة</label><input id="ej-area" value="'+esc(j.area)+'" /></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="ej-desc">وصف الوظيفة ومتطلباتها</label><textarea id="ej-desc" rows="2">'+esc(j.desc)+'</textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="ej-desc">وصف الوظيفة ومتطلباتها</label><textarea id="ej-desc" rows="2" maxlength="5000">'+esc(j.desc)+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveJobEdit(\''+escJs(j.id)+'\')">حفظ التعديلات</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function saveJobEdit(id){
@@ -26716,7 +26886,7 @@ function renderJoinTab(){
       + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" aria-required="true" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-area">منطقة نشاطك *</label><input id="jrs-area" aria-required="true" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(JRS.area||'')+'" oninput="JRS.area=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس (اضغط مطولًا على مكان نشاطك وانسخ الرقمين).</div><div class="form-grid"><div class="field"><label for="jrs-lat">خط العرض</label><input id="jrs-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(JRS.lat||'')+'" oninput="JRS.lat=this.value; jrSaveDraft()" /></div><div class="field"><label for="jrs-lng">خط الطول</label><input id="jrs-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(JRS.lng||'')+'" oninput="JRS.lng=this.value; jrSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'jrs-lat\',\'jrs-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
-      + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
+      + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()" maxlength="5000">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
   }
   h += '</section>';
@@ -26737,7 +26907,7 @@ function renderJoinTab(){
     h += '<p class="small" style="margin:0">طلبك مُرسل وحالته: '+joinStatusPill('pending')+'<br /><span class="muted">المراجعة والقرار يدوي من مالك المنصة بس — لن يتغير حسابك لوحده، وهتظهر هنا نتيجة القرار.</span></p>';
   } else {
     h += '<p class="small muted" style="margin:0 0 10px">أرسل طلبك لمالك المنصة، وبعد موافقته اليدوية تُكمل بيانات التوصيل الخاصة بك فتظهر لك المهام. لا يوجد أي تحويل تلقائي ولا تفعيل ذاتي. <b>تنبيه مهم:</b> يجب أن يبقى الموقع (GPS) شغّالًا معك طوال فترة عملك، عشان لما ييجي طلب أونلاين يبان عند صاحب النشاط مين أقرب واحد ليه — وستؤكد هذا التنبيه بنفسك عند إكمال بيانات التوصيل.</p>'
-      + '<div class="field"><label for="jrd-detail">نبذة (اختياري)</label><textarea id="jrd-detail" rows="2" placeholder="مثال: معايا موتوسيكل وساكن في وسط البلد" oninput="JRS.deliver=this.value; jrSaveDraft()">'+esc(JRS.deliver||'')+'</textarea></div>'
+      + '<div class="field"><label for="jrd-detail">نبذة (اختياري)</label><textarea id="jrd-detail" rows="2" placeholder="مثال: معايا موتوسيكل وساكن في وسط البلد" oninput="JRS.deliver=this.value; jrSaveDraft()" maxlength="5000">'+esc(JRS.deliver||'')+'</textarea></div>'
       + '<div class="field"><label for="jrd-company">تبع شركة ولا حر؟ *</label><select id="jrd-company" aria-required="true">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها من القائمة، أو «حر» إن كنت تعمل لحسابك.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'deliver\')">إرسال طلب الانضمام</button></div>';
   }
@@ -27720,7 +27890,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
       + '<div class="field"><label>موقع النشاط (GPS)</label><div class="small muted" style="margin-bottom:6px">حدّد موقع نشاطك الحقيقي حتى يظهر في جوجل مابس، وحتى يصلك أقرب مسؤول توصيل عند الطلبات الأونلاين. الإحداثيات تُحفظ مع بيانات النشاط بس. تقدر تحددها من GPS أو تكتبها يدوي — مثلًا من جوجل مابس: اضغط مطولًا على مكان نشاطك وانسخ الرقمين.</div><div id="ob-geo-status">' + obGeoStatusHTML() + '</div><div class="form-grid" style="margin-top:8px"><div class="field"><label for="ob-lat">خط العرض</label><input id="ob-lat" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lat === 'number' ? OB.d.lat : '')+'" placeholder="30.751545" /></div><div class="field"><label for="ob-lng">خط الطول</label><input id="ob-lng" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lng === 'number' ? OB.d.lng : '')+'" placeholder="31.457491" /></div></div><div id="ob-geo-err" class="small" style="color:var(--red,#b3261e);min-height:1.2em"></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3VendorGeoCapture()">تحديد موقعي الحالي (GPS)</button><button type="button" class="btn btn-soft btn-sm" onclick="obApplyManualGeo()">حفظ الإحداثيات يدوي</button></div></div>'
       + '</div>'
-      + '<div class="field" style="margin-top:12px"><label for="ob-desc">وصف مختصر</label><textarea id="ob-desc" rows="2" placeholder="جملة قصيرة تصف نشاطك للمستخدمين">'+esc(OB.d.desc)+'</textarea></div>'
+      + '<div class="field" style="margin-top:12px"><label for="ob-desc">وصف مختصر</label><textarea id="ob-desc" rows="2" placeholder="جملة قصيرة تصف نشاطك للمستخدمين" maxlength="5000">'+esc(OB.d.desc)+'</textarea></div>'
       + '<div class="field" style="margin-top:12px"><label>صورة النشاط</label>'+imgUploadHTML('ob-biz', OB.d.img || '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="obToStep2()">التالي: منتجاتك</button></div></section>';
   } else if(OB.step===2){
@@ -27733,7 +27903,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="obp-stock">المخزون (للكمية المحدودة بس)</label><input id="obp-stock" type="number" min="0" step="1" value="'+esc(OB.draftProd.stock || '10')+'" /></div>'
       + '<div class="field"><label for="obp-kind">نوع العنصر</label><select id="obp-kind"><option value="product"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='product' ? ' selected' : '')+'>منتج للبيع</option><option value="service"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='service' ? ' selected' : '')+'>خدمة قابلة للحجز</option></select></div>'
       + '</div>'
-      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="obp-desc" rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
+      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="obp-desc" rows="2" maxlength="5000">'+esc(OB.draftProd.desc)+'</textarea></div>'
       + ((OB.d && OB.d.cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (اختياري)</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /><span class="small muted">مقاسات الملابس والعبايات اختيارية دلوقتي وتقدر تكمّلها بعدين من «إدارة نشاطي».</span></div>' : '')
       + '<div class="field" style="margin-top:12px"><label>صورة المنتج (اختياري — بلا صورة هنحط افتراضية مناسبة)</label>'+imgUploadHTML('obp', '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-soft" onclick="obAddProduct()">'+icon('plus')+' أضف هذا المنتج</button></div>';
@@ -27979,7 +28149,7 @@ function openAdvertise(){
     + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" aria-required="true" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-area">منطقة نشاطك *</label><input id="adv-area" aria-required="true" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(ADV.area||'')+'" oninput="ADV.area=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="adv-lat">خط العرض</label><input id="adv-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(ADV.lat||'')+'" oninput="ADV.lat=this.value; advSaveDraft()" /></div><div class="field"><label for="adv-lng">خط الطول</label><input id="adv-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(ADV.lng||'')+'" oninput="ADV.lng=this.value; advSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'adv-lat\',\'adv-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()" maxlength="5000">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitAdvertise(){
@@ -32145,7 +32315,7 @@ function openCustomerAd(){
     + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'">'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method" required aria-describedby="ca-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="ca-method-err"></div></div>'
     + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" required aria-describedby="ca-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="ca-receipt-err"></div></div>'
-    + ownerPayDetailsBoxHTML('ca')    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
+    + ownerPayDetailsBoxHTML('ca')    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…" maxlength="5000"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ca-ad', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCustomerAd()">إنشاء الإعلان وإرساله للمراجعة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -32259,7 +32429,7 @@ function renderCourierSetup(){
     + '<div class="field"><label for="cs-from">متاح من</label><input id="cs-from" type="time" value="09:00" /></div>'
     + '<div class="field"><label for="cs-to">متاح حتى</label><input id="cs-to" type="time" value="23:00" /></div>'
     + '</div>'
-    + '<div class="field" style="margin-top:12px"><label for="cs-coverage">مناطق التغطية التي تخدمها * — اكتب أسماء القرى أو العزب أو المدن التي تكون فيها دائمًا، كل اسم في سطر</label><textarea id="cs-coverage" aria-required="true" rows="3" placeholder="مثال:\nصفط زريق\nبهنيا\nعزبة الجندي\nديرب نجم"></textarea><span class="small muted">اختياري: اختر من الأماكن المعروفة أدناه لإضافتها — وتقدر تكتب أي اسم مش موجود في القايمة.</span></div>'
+    + '<div class="field" style="margin-top:12px"><label for="cs-coverage">مناطق التغطية التي تخدمها * — اكتب أسماء القرى أو العزب أو المدن التي تكون فيها دائمًا، كل اسم في سطر</label><textarea id="cs-coverage" aria-required="true" rows="3" placeholder="مثال:\nصفط زريق\nبهنيا\nعزبة الجندي\nديرب نجم" maxlength="5000"></textarea><span class="small muted">اختياري: اختر من الأماكن المعروفة أدناه لإضافتها — وتقدر تكتب أي اسم مش موجود في القايمة.</span></div>'
     + '<div class="field" style="margin-top:8px"><label>أماكن معروفة (اضغط لإضافة)</label><div class="chip-row" style="gap:10px">'
     + ((typeof W3!=='undefined' && W3 && W3.fees && W3.fees.length ? W3.fees : (S.zones||[]).map(function(z){ return {placeName:z.name}; }))||[]).map(function(f){ var nm = f.placeName||f.name||''; return '<button type="button" class="btn btn-soft btn-sm" onclick="w3CoverageAddChip(\''+escJs(nm)+'\')">'+esc(nm)+'</button>'; }).join('')
     + '</div></div>'
@@ -32497,7 +32667,7 @@ function jobsExtraHTML(){
       + '<div class="field"><label for="js-spec">التخصص / المهنة *</label><input id="js-spec" aria-required="true" placeholder="مثال: محاسبة، مبيعات، سواقة، نجارة…" /></div>'
       + '<div class="field"><label for="js-area">المنطقة</label><input id="js-area" placeholder="مثال: ديرب نجم" value="ديرب نجم" /></div>'
       + '<div class="field"><label for="js-phone">رقم الموبايل للتواصل *</label><input id="js-phone" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-      + '</div><div class="field" style="margin-top:10px"><label for="js-note">نبذة عن خبرتك</label><textarea id="js-note" rows="2" placeholder="سنوات الخبرة، مهاراتك، نوع العمل اللي بتدور عليه…"></textarea></div>'
+      + '</div><div class="field" style="margin-top:10px"><label for="js-note">نبذة عن خبرتك</label><textarea id="js-note" rows="2" placeholder="سنوات الخبرة، مهاراتك، نوع العمل اللي بتدور عليه…" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-gold" onclick="submitJobSeeker()">نشر بياناتي في «عاوز وظيفة»</button></div></section>';
     var seekers = S.jobSeekers || [];
     if(!seekers.length) h += '<div class="empty">لا يوجد باحثون مسجلون بعد — كن أول واحد.</div>';
@@ -32773,7 +32943,7 @@ function w3MirrorViewing(v, bizObj, fromVendor){
     type: 'viewing', biz: v.vendorId,
     title: 'طلب معاينة — ' + (b ? b.name : (v.vendorName || '')),
     customer: (v.customerName || (fromVendor ? '' : ((S.account && S.account.name) || ''))),
-    date: v.date, time: v.startTime, startTime: v.startTime,
+    date: v.date,  startTime: v.startTime,
     status: v.status || 'pending', paid: false, payMethod: null, price: 0, total: 0,
     mine: (v.userId ? (v.userId === w3MeId()) : (v.customerId ? (v.customerId === w3MeId()) : !fromVendor)),
     time: w3FmtCairo(v.createdAt), ts: v.createdAt || new Date().toISOString(),
@@ -32876,7 +33046,7 @@ function listingsExtraHTML(kind){
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" aria-required="true" type="number" min="1" placeholder="1000" /></div>'
     + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" aria-required="true" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="lst-feat-'+kind+'">المميزات</label><input id="lst-feat-'+kind+'" placeholder="مثال: تشطيب سوبر لوكس، أسانسير، قريبة من الخدمات" /></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…" maxlength="5000"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('lst-'+kind, '') : '')+'</div>'
     + '<div class="form-grid" style="margin-top:10px">'+(isEst ? '' : adPayFieldsHTML('lst-'+kind))+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitListing(\''+escJs(kind)+'\')">'+icon('plus')+' إرسال الإعلان للمراجعة</button></div></section>'
@@ -33188,7 +33358,7 @@ function carsExtraHTML(){
     + '<div class="field"><label for="car-price">السعر (ج.م) *</label><input id="car-price" aria-required="true" type="number" min="1" placeholder="500000" /></div>'
     + '<div class="field"><label for="car-feat">المميزات</label><input id="car-feat" placeholder="مثال: أوتوماتيك، تكييف، فحص كامل" /></div>'
     + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" aria-required="true" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '</div><div class="field" style="margin-top:10px"><label for="car-desc">الوصف</label><textarea id="car-desc" rows="2" placeholder="حالة العربية، العداد، الأوراق…"></textarea></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="car-desc">الوصف</label><textarea id="car-desc" rows="2" placeholder="حالة العربية، العداد، الأوراق…" maxlength="5000"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة السيارة (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('car', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCarListing()">إرسال إعلان السيارة للمراجعة</button></div></section>'
      + (W8_LISTING_GATE ? '<div class="notice notice-red" style="margin-top:10px">'+icon('x')+'<span>'+esc(W8_LISTING_GATE)+'</span></div>' : '');
@@ -33344,7 +33514,7 @@ function srvErrMsg(err, fallback){
 /* تحويل نشاط الخادم إلى شكل الواجهة المحلي (نفس تحويل الإقلاع في buildServerState) */
 function srvVendorToBiz(v){
   return {
-    id: v.id, uuid: v.id, ownerId: v.ownerId || '', ownerName: v.ownerName || null, createdAt: v.createdAt || '',
+       ownerName: v.ownerName || null, 
     id: v.id, uuid: v.id, ownerId: v.ownerId || '', createdAt: v.createdAt || '',
     name: v.nameAr || v.nameEn || '', cat: (S.catByUuid && S.catByUuid[v.categoryId]) || '',
     /* R4-HEADERS (sheet-17 employee panel EN): carry the bilingual
@@ -34684,7 +34854,7 @@ function w3CoverageAddChip(nm){
 function w3EditCoverage(){
   var box = document.getElementById('w3-coverage-edit'); if(!box) return;
   var cur = (W3.myCourier && W3.myCourier.coverageAreas) || [];
-  box.innerHTML = '<div class="field" style="margin-top:10px"><label for="w3-cov-text">مناطق التغطية — كل اسم في سطر</label><textarea id="w3-cov-text" rows="3">'+esc(cur.join('\n'))+'</textarea></div>'
+  box.innerHTML = '<div class="field" style="margin-top:10px"><label for="w3-cov-text">مناطق التغطية — كل اسم في سطر</label><textarea id="w3-cov-text" rows="3" maxlength="5000">'+esc(cur.join('\n'))+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold btn-sm" onclick="w3SaveCoverage()">حفظ مناطق التغطية</button></div>';
 }
 function w3SaveCoverage(){
@@ -34918,7 +35088,7 @@ function dnCartPayWhenHTML(){
   if(online>0) h += '<div class="kv" style="font-size:1.08rem"><span>هتحوّل أونلاين دلوقتي لصاحب النشاط</span><b class="price" id="co-total">'+egp(online)+'</b></div>';
   if(cash>0) h += '<div class="kv"><span>كاش عند التسليم/الاستلام لصاحب النشاط</span><b class="price">'+egp(cash)+'</b></div>';
   if(rem>0) h += '<div class="kv"><span>باقي أونلاين عند التسليم/الاستلام</span><b class="price">'+egp(rem)+'</b></div>';
-  if(unknown>0) h += '<div class="kv" style="font-size:1.08rem"><span>قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها</span><b class="price" id="co-total">'+egp(unknown)+'</b></div>';
+  if(unknown>0) h += '<div class="kv" style="font-size:1.08rem"><span>قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها</span><b class="price" id="co-total-unknown">'+egp(unknown)+'</b></div>';
   return h;
 }
 /* Design216 ease (d): a delivery leg is NEVER a silent 0. Pickup is
@@ -35386,7 +35556,7 @@ function w3MirrorOrphanBooking(b){
   var ob = {id:'srvo-'+b.id, serverId:b.id, no:b.bookingNumber, biz:null, orphan:true,
     title:'مورد محذوف',
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز — مورد محذوف — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-    date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(Number(b.slotMinutes || b.durationMinutes) || 0), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+    date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(Number(b.slotMinutes || b.durationMinutes) || 0), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
     status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -35445,7 +35615,7 @@ function w3MirrorBooking(b){
       date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
       /* سياسة دفع التاجر (حجوزات): الوضع + طريقة تحصيل الباقي +
          المبالغ المتتبعة — بطاقة العميل/التاجر والتقرير بيقروها. */
-      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -35458,8 +35628,8 @@ function w3MirrorBooking(b){
   if(r.type==='table'){
     var tb = {id:'srvt-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-      date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:(b.guests!=null ? b.guests : '—'), deposit:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
-      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+      date:b.date,  startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:(b.guests!=null ? b.guests : '—'), deposit:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       /* R35 fix (D-77) — the server stores the terminal state as
          'completed'; a table booking completed by the vendor reads
          'attended' on the vendor panel (pill «حضر المستخدم» + the
@@ -35480,8 +35650,8 @@ function w3MirrorBooking(b){
     var medMins = slotMins || 60;
     var a = {id:'srvm-'+b.id, serverId:b.id, no:b.bookingNumber, doctorId:docId, biz:r.vendorId,
       patient:(b.patientName || (mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.patient||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))))), reason:(b.visitReason==='followup' ? ('إعادة رقم '+(b.followupIndex||'؟')) : 'كشف جديد'),
-      date:b.date, time:startMin/60, from:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin+medMins)/60), slotMinutes:medMins, total:Number(b.totalPrice), fee:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), visitReason:(b.visitReason||'new'), followupIndex:(b.followupIndex!=null ? b.followupIndex : null), followupUsed:(b.followupUsed!=null ? b.followupUsed : null), followupAllowed:(b.followupAllowed!=null ? b.followupAllowed : null),
-      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+      date:b.date,  from:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin+medMins)/60), slotMinutes:medMins, total:Number(b.totalPrice), fee:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), visitReason:(b.visitReason||'new'), followupIndex:(b.followupIndex!=null ? b.followupIndex : null), followupUsed:(b.followupUsed!=null ? b.followupUsed : null), followupAllowed:(b.followupAllowed!=null ? b.followupAllowed : null),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -35497,19 +35667,16 @@ function w3MirrorBooking(b){
        كامل ما دام لم يُدفع بعد، وإلا الباقي (totalPrice − paidAmount).
        الخادم يشترط مبلغ الإيصال = مبلغ المرحلة تمام. */
     var depAmt = (b.depositAmount != null ? Number(b.depositAmount) : null);
-    var paidAmt = (b.paidAmount != null ? Number(b.paidAmount) : 0);
-    var depPaidAmt = (b.depositPaid != null ? Number(b.depositPaid) : 0);
-    var balDueAmt = (b.balanceDue != null ? Number(b.balanceDue) : Math.max(0, Number(b.totalPrice) - paidAmt));
     /* المستحق الأونلاين حسب سياسة التاجر (w3BookingDueOnline):
        كله-كاش/باقي كاش → 0؛ قاعة كاملة أونلاين → الإجمالي؛
        غيره → العربون وبعدين الباقي. */
     var dueOnlineAmt = w3BookingDueOnline(b);
     var hal = {id:'srvh-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId, hall:true,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||'')||('حجز '+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-      date:b.date, startTime:(b.startTime||null), endTime:(b.endTime||null), time:startMin/60,
-      total:Number(b.totalPrice), deposit:depAmt, depositPaid:depPaidAmt, paidAmount:paidAmt, balanceDue:balDueAmt,
+      date:b.date, startTime:(b.startTime||null), endTime:(b.endTime||null), 
+      total:Number(b.totalPrice), deposit:depAmt,   
       fee:0, amountDueOnline:dueOnlineAmt,
-      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -35532,7 +35699,7 @@ function w3MirrorBooking(b){
       title:(r.nameAr||b.resourceName||b.productName||'حجز خدمة'),
       date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
       slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), fee:0,
-      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
       /* نفس ترجمة حجوزات الخدمة (D-77): 'completed' على الخادم
          تقرأ 'done' («مكتملة») في لوحة البائع. */
       status:(b.status==='completed' ? 'done' : st), paid:paid, paymentStatus:b.paymentStatus||null,
@@ -35558,12 +35725,12 @@ function w3MirrorServiceBooking(b){
   var type = (vb && vb.cat==='cars') ? 'maint' : ((vb && vb.cat==='education') ? 'edu' : ((vb && vb.cat==='events') ? 'event' : 'homesvc'));
   var sv = {id:'srvs-'+b.id, serverId:b.id, no:b.bookingNumber, type:type, biz:b.vendorId,
     title:(b.productName||b.resourceName||'حجز خدمة'),
-    date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
+    date:b.date,  startTime:(b.startTime||null), endTime:(b.endTime||null),
     slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), fee:0,
-    paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
+    paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),  balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null),  depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
     /* R35 fix (D-77) — same translation as tables: the server's
        'completed' reads 'done' («مكتملة») on the vendor panel. */
-    status:(b.status==='completed' ? 'done' : st), paid:dnIsFullyPaid(b), receiptConfirmedAt:(b.receiptConfirmedAt||null), paymentProof:(b.paymentProof||null), paymentStatus:b.paymentStatus||null,
+    status:(b.status==='completed' ? 'done' : st), paid:dnIsFullyPaid(b),   paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(b.vendorId)?bizOf(b.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
@@ -37296,7 +37463,7 @@ function openOpenRequest(){
   openModal(
     '<h3>اطلب أي حاجة</h3>'
     + '<p class="muted">اكتب اللي عاوزه ومن أي محل — حتى لو المحل مش على التطبيق. المندوب المتاح يقبل، يشتري بفلوسه، وتدفع له كاش عند التسليم (ثمن الحاجة + أجرة التوصيل الثابتة).</p>'
-    + '<div class="field"><label for="oa-text">إنت عاوز إيه؟</label><textarea id="oa-text" rows="3" placeholder="مثال: كيلو جبنة قريش وعيش بلدي"></textarea></div>'
+    + '<div class="field"><label for="oa-text">إنت عاوز إيه؟</label><textarea id="oa-text" rows="3" placeholder="مثال: كيلو جبنة قريش وعيش بلدي" maxlength="5000"></textarea></div>'
     + '<div class="field"><label for="oa-shop">منين؟ (اسم المحل أو المكان)</label><input id="oa-shop" type="text" placeholder="مثال: محل أبو أحمد — شارع الجمهورية" /></div>'
     + '<div class="field"><label for="oa-addr">عنوان التوصيل</label><select id="oa-addr">'+addressOptionsHTML()+'</select></div>'
     + '<div class="field"><label for="oa-phone">تليفون التوصيل (اختياري)</label><input id="oa-phone" type="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
@@ -37355,7 +37522,7 @@ function openCourierReview(localId){
     + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="oa-rev-stars" role="group" aria-label="تقييمك بالنجوم">'
     + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=OA_REVSTARS?'on':'')+'" onclick="OA_REVSTARS='+(Number(n)||0)+';paintOaRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=OA_REVSTARS)+'">★</button>'; }).join('')
     + '</span></div>'
-    + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+    + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitCourierReview(\''+escJs(o.id)+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 /* F32 delivery (restored) — automatic rating prompt after receipt:
@@ -37383,7 +37550,7 @@ function openOrderReviewPrompt(localId){
       + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rp-rev-stars" role="group" aria-label="تقييمك بالنجوم">'
       + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=RP_REVSTARS?'on':'')+'" onclick="RP_REVSTARS='+(Number(n)||0)+';paintRpRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=RP_REVSTARS)+'">★</button>'; }).join('')
       + '</span></div>'
-      + '<div class="field"><label for="rp-rev-comment">تعليقك (اختياري)</label><textarea id="rp-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+      + '<div class="field"><label for="rp-rev-comment">تعليقك (اختياري)</label><textarea id="rp-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitOrderReviewPrompt(\''+escJs(o.id)+'\',\''+escJs(pr.vendorId)+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نفتح التقييم.', true); });
 }
@@ -40189,7 +40356,7 @@ function w4SyncTickets(){
         var b = null; (S.businesses||[]).forEach(function(x){ if(c.details && c.details.indexOf(x.name) > -1) b = x; });
         var m = (c.details||'').match(/(\d{4}-\d{2}-\d{2})/);
         var tm = (c.details||'').match(/(\d{1,2}:\d{2})/);
-        var rec = {id: 'srvv-' + c.id, serverId: c.id, no: c.no, type: 'viewing', biz: b ? b.id : '', title: 'طلب معاينة — ' + (b ? b.name : ''), customer: c.customer || '', date: m ? m[1] : '', time: tm ? tm[1] : '', startTime: tm ? tm[1] : '', status: (c.status === 'resolved' || c.status === 'closed') ? c.status : 'pending', paid: false, payMethod: null, price: 0, total: 0, mine: !!c.mine, legacy: true, time: c.time || '', ts: c.createdTs || new Date().toISOString(), history: []};
+        var rec = {id: 'srvv-' + c.id, serverId: c.id, no: c.no, type: 'viewing', biz: b ? b.id : '', title: 'طلب معاينة — ' + (b ? b.name : ''), customer: c.customer || '', date: m ? m[1] : '',  startTime: tm ? tm[1] : '', status: (c.status === 'resolved' || c.status === 'closed') ? c.status : 'pending', paid: false, payMethod: null, price: 0, total: 0, mine: !!c.mine, legacy: true, time: c.time || '', ts: c.createdTs || new Date().toISOString(), history: []};
         var ex = null; S.viewingRequests.forEach(function(x){ if(x.serverId === c.id) ex = x; });
         if(!ex){ ensureHistory(rec, 'اتعمل طلب المعاينة'); S.viewingRequests.unshift(rec); }
       });
@@ -41007,7 +41174,7 @@ function w4BellAd(adId, notifId, status){
   };
   if(status === 'rejected'){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض الإعلان</h3>'
-      + '<div class="field"><label for="w4-ba-reason">سبب الرفض (يصل إلى صاحب النشاط) *</label><textarea id="w4-ba-reason" aria-required="true" rows="3"></textarea></div>'
+      + '<div class="field"><label for="w4-ba-reason">سبب الرفض (يصل إلى صاحب النشاط) *</label><textarea id="w4-ba-reason" aria-required="true" rows="3" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-danger" onclick="(function(){var r=(document.getElementById(\'w4-ba-reason\')||{}).value||\'\';if(!r.trim()){toast(\'اكتب سبب الرفض الأول.\',true);return;}window.__w4adRejectReason=r;closeModal();w4BellAdDoReject(\'' + escJs(adId) + '\',\'' + escJs(notifId) + '\');})()">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
     return;
   }
@@ -41033,7 +41200,7 @@ function w4BellAdDoReject(adId, notifId){
 function w4BellRefund(refundId, notifId, decision){
   if(decision === 'rejected'){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض طلب الاسترداد</h3>'
-      + '<div class="field"><label for="w4-br-reason">سبب الرفض (يصل إلى صاحب الطلب) *</label><textarea id="w4-br-reason" aria-required="true" rows="3"></textarea></div>'
+      + '<div class="field"><label for="w4-br-reason">سبب الرفض (يصل إلى صاحب الطلب) *</label><textarea id="w4-br-reason" aria-required="true" rows="3" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-danger" onclick="(function(){var r=(document.getElementById(\'w4-br-reason\')||{}).value||\'\';if(!r.trim()){toast(\'اكتب سبب الرفض الأول.\',true);return;}window.__w4refundRejectReason=r;closeModal();w4BellRefundDoReject(\'' + escJs(refundId) + '\',\'' + escJs(notifId) + '\');})()">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
     return;
   }
@@ -42238,8 +42405,8 @@ adminSettings = function(){
     + '<div class="field"><label for="w4-city-slogan">الشعار — المنصة</label><input id="w4-city-slogan" value="' + esc(typeof cSlogan === 'string' ? cSlogan : '') + '" /></div>'
     + '<div class="field"><label for="w4-city-gov">المحافظة — المنصة</label><input id="w4-city-gov" value="' + esc(typeof cGov === 'string' ? cGov : '') + '" /></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="w4-city-coverage">نطاق التغطية — المنصة</label><input id="w4-city-coverage" value="' + esc(typeof cCov === 'string' ? cCov : '') + '" /></div>'
-    + '<div class="field"><label for="w4-city-lat">خط العرض — مركز الخريطة (lat)</label><input id="w4-city-lat" type="number" step="any" value="' + cLat + '" /></div>'
-    + '<div class="field"><label for="w4-city-lng">خط الطول — مركز الخريطة (lng)</label><input id="w4-city-lng" type="number" step="any" value="' + cLng + '" /></div>'
+    + '<div class="field"><label for="w4-city-lat">خط العرض — مركز الخريطة (lat)</label><input id="w4-city-lat" type="number" step="any" min="-90" max="90" value="' + cLat + '" /></div>'
+    + '<div class="field"><label for="w4-city-lng">خط الطول — مركز الخريطة (lng)</label><input id="w4-city-lng" type="number" step="any" min="-180" max="180" value="' + cLng + '" /></div>'
     + '<div class="field"><label for="w4-kw-city">كلمات منطقة المدينة (مفصولة بفاصلة)</label><input id="w4-kw-city" value="' + esc(kwJoin('z-city')) + '" /></div>'
     + '<div class="field"><label for="w4-kw-near">كلمات القرى القريبة (مفصولة بفاصلة)</label><input id="w4-kw-near" value="' + esc(kwJoin('z-near')) + '" /></div>'
     + '<div class="field"><label for="w4-kw-far">كلمات القرى البعيدة (مفصولة بفاصلة)</label><input id="w4-kw-far" value="' + esc(kwJoin('z-far')) + '" /></div>'
@@ -42254,8 +42421,8 @@ adminSettings = function(){
       + W4.deliveryFees.map(function(f){
           var _eta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
           return '<tr><td><b>' + esc(f.placeName) + '</b>' + (f.isActive === false ? ' <span class="pill pill-late">موقوف</span>' : '') + '</td><td>' + esc(w3PlaceTypeAr(f.placeType)) + '</td>'
-            + '<td><input id="w4-fee-' + f.id + '" type="number" min="0" step="1" aria-label="رسوم التوصيل إلى ' + esc(f.placeName) + ' بالجنيه" value="' + Number(f.fee || 0) + '" style="width:90px;border:1.5px solid var(--field-line,var(--line));border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
-            + '<td><input id="w4-fee-eta-' + f.id + '" type="number" min="5" step="5" aria-label="الوقت المتوقع للتوصيل إلى ' + esc(f.placeName) + ' بالدقائق" value="' + _eta + '" style="width:70px;border:1.5px solid var(--field-line,var(--line));border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
+            + '<td><input id="w4-fee-' + f.id + '" type="number" min="0" step="1" value="' + Number(f.fee || 0) + '" style="width:90px;border:1.5px solid var(--field-line,var(--line));border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
+            + '<td><input id="w4-fee-eta-' + f.id + '" type="number" min="5" step="5" value="' + _eta + '" style="width:70px;border:1.5px solid var(--field-line,var(--line));border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
             + '<td><button class="btn btn-green btn-sm" onclick="w4SaveFee(\'' + escJs(f.id) + '\')">حفظ</button> <button class="btn btn-soft btn-sm" onclick="w3ToggleFee(\'' + escJs(f.id) + '\',' + (f.isActive === false ? 'true' : 'false') + ')">' + (f.isActive === false ? 'تفعيل' : 'إيقاف مؤقت') + '</button> <button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\'' + escJs(f.id) + '\')">مسح المكان</button></td></tr>';
         }).join('')
       + '</tbody></table></div>';
@@ -43191,8 +43358,8 @@ function w4TicketListHTML(withActions){
       + (W4.employees || []).map(function(e){ var uid = e.userId || (e.user && e.user.id) || ''; return '<option value="' + uid + '"' + (c.assignee === uid ? ' selected' : '') + '>' + esc(w4EmpNameOf(e)) + '</option>'; }).join('')
       + '</select></div>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="assignTicket(\'' + escJs(c.id) + '\')">تعيين الموظف</button></div>'
-      + '<div class="field"><label for="cmr-' + c.id + '">رد الإدارة (يصل للمستخدم)</label><textarea id="cmr-' + c.id + '" rows="2" placeholder="اكتب ردك على المستخدم…">' + esc(c.reply || '') + '</textarea></div>'
-      + '<div class="field"><label for="tkn-' + c.id + '">ملاحظة داخلية (للموظفين بس — لا يراها المستخدم)</label><textarea id="tkn-' + c.id + '" rows="2" placeholder="ملاحظة داخلية عن التذكرة…"></textarea></div>'
+      + '<div class="field"><label for="cmr-' + c.id + '">رد الإدارة (يصل للمستخدم)</label><textarea id="cmr-' + c.id + '" rows="2" placeholder="اكتب ردك على المستخدم…" maxlength="5000">' + esc(c.reply || '') + '</textarea></div>'
+      + '<div class="field"><label for="tkn-' + c.id + '">ملاحظة داخلية (للموظفين بس — لا يراها المستخدم)</label><textarea id="tkn-' + c.id + '" rows="2" placeholder="ملاحظة داخلية عن التذكرة…" maxlength="5000"></textarea></div>'
       + (notes.length ? '<div class="small" style="margin:4px 0 8px"><b>ملاحظات داخلية (لا يراها المستخدم):</b>' + notes.map(function(n){ return '<div style="border-inline-start:3px solid var(--line);padding:4px 8px;margin:4px 0"><b>' + esc(n.by) + '</b> <span class="muted">' + esc(n.time) + '</span><br />' + esc(n.text) + '</div>'; }).join('') + '</div>' : '')
       + (notesLoaded ? '' : '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w4ShowTicketNotes(\'' + escJs(c.id) + '\')">عرض الملاحظات الداخلية</button></div>')
       + '<div class="form-actions">' + nextBtns
@@ -43202,7 +43369,7 @@ function w4TicketListHTML(withActions){
       + (typeof convertTicketToTask === 'function' ? '<button class="btn btn-gold btn-sm" onclick="convertTicketToTask(\'' + escJs(c.id) + '\')">تحويل إلى مهمة</button>' : '')
       + ((typeof w11AskDeleteTicket === 'function' && typeof w4IsOwner === 'function' && w4IsOwner()) ? '<button class="btn btn-danger btn-sm" onclick="w11AskDeleteTicket(\'' + escJs(c.id) + '\')">امسح نهائي</button>' : '')
       + '</div>')
-      : ('<div class="field"><label for="cmr-' + c.id + '">رد سريع من هنا (يصل للمستخدم)</label><textarea id="cmr-' + c.id + '" rows="2" placeholder="اكتب ردك على المستخدم…"></textarea></div>'
+      : ('<div class="field"><label for="cmr-' + c.id + '">رد سريع من هنا (يصل للمستخدم)</label><textarea id="cmr-' + c.id + '" rows="2" placeholder="اكتب ردك على المستخدم…" maxlength="5000"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="w45TicketQuickReply(\'' + escJs(c.id) + '\')">إرسال الرد</button>'
       + '<button class="btn btn-soft btn-sm" onclick="setTicketStatus(\'' + escJs(c.id) + '\',\'closed\')">إغلاق التذكرة</button>'
       + '<button class="btn btn-soft btn-sm" onclick="w4OpenTicketInSupport(\'' + escJs(c.id) + '\')">فتح في الدعم</button></div>'))
@@ -44003,13 +44170,13 @@ adminTrust = function(){
             var chk = crit[d.id] || {ok: false, missing: []};
             return '<button class="btn ' + (chk.ok ? 'btn-green' : 'btn-ghost') + ' btn-sm" ' + (chk.ok ? '' : 'title="' + esc(chk.missing.join('؛ ')) + '"') + ' onclick="grantBadge(\'' + escJs(b.id) + '\',\'' + escJs(d.id) + '\')">منح «' + esc(d.label) + '»' + (chk.ok ? '' : ' (غير مستوفاة)') + '</button>';
           }).join('')
-        + (v && v.status !== 'unverified' ? '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center"><input id="trust-revoke-' + b.id + '" aria-label="سبب سحب الشارة" placeholder="سبب سحب الشارة" style="min-width:150px" /><button class="btn btn-danger btn-sm" onclick="revokeBadge(\'' + escJs(b.id) + '\',document.getElementById(\'trust-revoke-' + b.id + '\').value||\'قرار إداري\')">سحب الشارة</button></span>' : '')
+        + (v && v.status !== 'unverified' ? '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center"><input id="trust-revoke-' + esc(b.id) + '" aria-label="سبب سحب الشارة" placeholder="سبب سحب الشارة" style="min-width:150px" /><button class="btn btn-danger btn-sm" onclick="revokeBadge(\'' + escJs(b.id) + '\',document.getElementById(\'trust-revoke-' + escJs(b.id) + '\').value||\'قرار إداري\')">سحب الشارة</button></span>' : '')
         + '</div>'
-        + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><input id="trust-viol-' + b.id + '" aria-label="سبب المخالفة" placeholder="سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)" style="flex:1;min-width:220px" /><select id="trust-viol-sev-' + b.id + '" aria-label="درجة المخالفة" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="minor">مخالفة بسيطة</option><option value="major">مخالفة كبيرة — تسحب الشارة</option><option value="critical">مخالفة جسيمة — تسحب الشارة</option></select><button class="btn btn-danger btn-sm" onclick="addViolation(\'' + escJs(b.id) + '\',document.getElementById(\'trust-viol-' + b.id + '\').value)">تسجيل مخالفة</button></div>'
+        + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><input id="trust-viol-' + esc(b.id) + '" aria-label="سبب المخالفة" placeholder="سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)" style="flex:1;min-width:220px" /><select id="trust-viol-sev-' + esc(b.id) + '" aria-label="درجة المخالفة" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="minor">مخالفة بسيطة</option><option value="major">مخالفة كبيرة — تسحب الشارة</option><option value="critical">مخالفة جسيمة — تسحب الشارة</option></select><button class="btn btn-danger btn-sm" onclick="addViolation(\'' + escJs(b.id) + '\',document.getElementById(\'trust-viol-' + escJs(b.id) + '\').value)">تسجيل مخالفة</button></div>'
         + (rec.documents || []).filter(function(d){ return d.status === 'pending'; }).map(function(d){
             return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center"><span class="small"><b>مستند قيد المراجعة:</b> ' + esc(docTypeLabelAr(d.docType)) + ' — ' + esc(d.createdAt ? w3FmtCairoDate(d.createdAt) : '') + '</span>'
               + '<button class="btn btn-green btn-sm" onclick="reviewVendorDoc(\'' + escJs(b.id) + '\',\'' + escJs(d.id) + '\',true)">اعتماد</button>'
-              + '<input id="trust-doc-reason-' + d.id + '" aria-label="سبب رفض المستند" placeholder="سبب الرفض (إلزامي عند الرفض)" style="flex:1;min-width:160px" />'
+              + '<input id="trust-doc-reason-' + esc(d.id) + '" aria-label="سبب رفض المستند" placeholder="سبب الرفض (إلزامي عند الرفض)" style="flex:1;min-width:160px" />'
               + '<button class="btn btn-danger btn-sm" onclick="reviewVendorDoc(\'' + escJs(b.id) + '\',\'' + escJs(d.id) + '\',false)">رفض</button></div>';
           }).join('')
         + ((rec.violations || []).length ? '<div class="small muted" style="margin-top:8px"><b>مخالفات مسجلة:</b> ' + rec.violations.map(function(x){ return esc(x.reason) + ' (' + esc(severityLabelAr(x.severity)) + ')'; }).join('؛ ') + '</div>' : '')
@@ -44175,7 +44342,7 @@ mineUnifiedList = function(){
     if(!mirror){ [S.rxOrders, S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l||[]).forEach(function(m){ if(m.serverId===it.id) mirror=m; }); }); }
     var ent = {
       id: it.id, no: it.number || '', status: mappedStatus, payMethod: payLocal, paid: paid, paymentStatus: it.paymentStatus || null,
-      paidAmount: (it.paidAmount!=null ? it.paidAmount : (mirror && mirror.paidAmount!=null ? mirror.paidAmount : null)),
+      
       balanceDue: (it.balanceDue!=null ? it.balanceDue : (mirror && mirror.balanceDue!=null ? mirror.balanceDue : null)),
       amountDueOnline: (mirror && mirror.amountDueOnline!=null ? mirror.amountDueOnline : null),
       amountDueNow: (it.amountDueNow!=null ? it.amountDueNow : (mirror && mirror.amountDueNow!=null ? mirror.amountDueNow : null)),
@@ -44185,11 +44352,11 @@ mineUnifiedList = function(){
       vendorDepositAmount: (it.vendorDepositAmount!=null ? it.vendorDepositAmount : (mirror && mirror.vendorDepositAmount!=null ? mirror.vendorDepositAmount : null)),
       paidOnlineAmount: (mirror && mirror.paidOnlineAmount!=null ? mirror.paidOnlineAmount : null),
       paidCashAmount: (mirror && mirror.paidCashAmount!=null ? mirror.paidCashAmount : null),
-      depositPaid: (it.depositPaid!=null ? it.depositPaid : (mirror && mirror.depositPaid!=null ? mirror.depositPaid : null)),
+      
       vendorPaymentDetail: (mirror ? (mirror.vendorPaymentDetail||null) : null),
       refund: (it.refund && it.refund.amount != null) ? Number(it.refund.amount) : (mirror && mirror.refund ? Number(mirror.refund) : 0),
       receiptNumber: (it.receiptNumber || null), receiptPhotoUrl: (it.receiptPhotoUrl || null), receiptStatus: (it.receiptStatus || null),
-      receiptConfirmedAt: (it.receiptConfirmedAt || null), paidAmount: (it.paidAmount!=null?Number(it.paidAmount):0), depositPaid: (it.depositPaid!=null?Number(it.depositPaid):0), walletCreditApplied: (it.walletCreditApplied!=null?Number(it.walletCreditApplied):0), paymentProof: (it.paymentProof || null), total: (it.amount!=null?Number(it.amount):null),
+      receiptConfirmedAt: (it.receiptConfirmedAt || null), paidAmount: (it.paidAmount!=null?Number(it.paidAmount):0), depositPaid: (it.depositPaid!=null?Number(it.depositPaid):0), walletCreditApplied: (it.walletCreditApplied!=null?Number(it.walletCreditApplied):0), paymentProof: (it.paymentProof || null), 
       /* R47 (f4) — the booking contact from GET /my-orders (same
          fallback as GET /bookings, resolved server-side). The unified
          list, tracking and timeline all render from this ent, NOT
@@ -48952,7 +49119,7 @@ function w6ReviewSrvAd(serverAdId, status){
 function w6OpenRejectSrvAd(serverAdId){
   if(typeof guardPerm === 'function' && guardPerm('ads', 'a', 'رفض الإعلانات')) return;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض الإعلان</h3>'
-    + '<div class="field"><label for="w6-rej-reason">سبب الرفض (يصل إلى المعلن) *</label><textarea id="w6-rej-reason" aria-required="true" rows="3" placeholder="مثال: بيانات التواصل غير صحيحة / محتوى مضلل…"></textarea></div>'
+    + '<div class="field"><label for="w6-rej-reason">سبب الرفض (يصل إلى المعلن) *</label><textarea id="w6-rej-reason" aria-required="true" rows="3" placeholder="مثال: بيانات التواصل غير صحيحة / محتوى مضلل…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="w6ConfirmRejectSrvAd(\'' + escJs(serverAdId) + '\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function w6ConfirmRejectSrvAd(serverAdId){
@@ -54726,7 +54893,7 @@ function w45EditVendorForm(b){
     + '<div class="field"><label for="w45-v-area">المنطقة</label><input id="w45-v-area" value="' + esc(b.area || '') + '" /></div>'
     + '<div class="field"><label for="w45-v-city">المدينة</label><input id="w45-v-city" value="' + esc(b.city || '') + '" /></div>'
     + '<div class="field"><label for="w45-v-hours">ساعات العمل</label><input id="w45-v-hours" value="' + esc(b.hours || '') + '" placeholder="مثال: 9ص — 11م" /></div>'
-    + '<div class="field"><label for="w45-v-desc">وصف النشاط</label><textarea id="w45-v-desc" rows="3">' + esc(b.desc || '') + '</textarea></div>'
+    + '<div class="field"><label for="w45-v-desc">وصف النشاط</label><textarea id="w45-v-desc" rows="3" maxlength="5000">' + esc(b.desc || '') + '</textarea></div>'
     + '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>طرق الدفع المتاحة للنشاط</b><p class="small muted" style="margin:4px 0 10px">فعّل بس الطرق اللي تناسب النشاط — الطريقة المقفولة مش هتظهر للمستخدمين عند الدفع، ورقمها بيفضل محفوظ وتقدر تفعّلها تاني في أي وقت. التعديل هنا يصل صاحب النشاط على طول.</p><div class="form-grid">' + r63PayFieldsHTML(b, 'w45') + '</div></div>'
     + w45PolicyHTML(b)
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveVendor(\'' + escJs(b.id) + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -54909,7 +55076,7 @@ function w45EditProduct(pid){
   var sizesReq = w45ProductSizesRequired(p);
   openModal('<div class="modal-head"><h3>تعديل المنتج «' + esc(p.name || '') + '»</h3></div>'
     + '<div class="field"><label for="w45-p-name">اسم المنتج</label><input id="w45-p-name" value="' + esc(p.name || '') + '" /></div>'
-    + '<div class="field"><label for="w45-p-desc">الوصف (اختياري — يُكمل بعدين)</label><textarea id="w45-p-desc" rows="2">' + esc(p.desc || '') + '</textarea></div>'
+    + '<div class="field"><label for="w45-p-desc">الوصف (اختياري — يُكمل بعدين)</label><textarea id="w45-p-desc" rows="2" maxlength="5000">' + esc(p.desc || '') + '</textarea></div>'
     + '<div class="field"><label for="w45-p-price">السعر (ج.م) *</label><input id="w45-p-price" aria-required="true" type="number" min="0" step="any" inputmode="decimal" value="' + (p.price != null ? p.price : '') + '" /></div>'
     + '<div class="field"><label for="w45-p-quantity-type">نوع الكمية</label><select id="w45-p-quantity-type"><option value="limited"' + (p.quantityType==='open' ? '' : ' selected') + '>كمية محدودة — مخزون ينقص مع البيع</option><option value="open"' + (p.quantityType==='open' ? ' selected' : '') + '>كمية مفتوحة — بلا حد</option></select></div>'
     + '<div class="field"><label for="w45-p-stock">المخزون (للكمية المحدودة بس)</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
@@ -54999,7 +55166,7 @@ function w45EditAd(lid){
   var hasServer = !!(l.serverAdId && typeof apiPatch === 'function');
   openModal('<div class="modal-head"><h3>تعديل الإعلان «' + esc(l.title || '') + '»</h3></div>'
     + '<div class="field"><label for="w45-ad-title">عنوان الإعلان</label><input id="w45-ad-title" value="' + esc(l.title || '') + '" /></div>'
-    + '<div class="field"><label for="w45-ad-desc">الوصف</label><textarea id="w45-ad-desc" rows="2">' + esc(l.desc || '') + '</textarea></div>'
+    + '<div class="field"><label for="w45-ad-desc">الوصف</label><textarea id="w45-ad-desc" rows="2" maxlength="5000">' + esc(l.desc || '') + '</textarea></div>'
     + '<div class="field"><label for="w45-ad-price">سعر السلعة (ج.م)</label><input id="w45-ad-price" type="number" min="0" step="0.01" value="' + (l.price != null ? l.price : '') + '" /></div>'
     + '<div class="field"><label for="w45-ad-area">المنطقة</label><input id="w45-ad-area" value="' + esc(l.area || l.areaName || '') + '" /></div>'
     + '<div class="field"><label for="w45-ad-phone">هاتف التواصل</label><input id="w45-ad-phone" value="' + esc(l.phone || l.contact || '') + '" dir="ltr" /></div>'
@@ -55223,7 +55390,7 @@ function w45OwnerOps(){
     + '<div class="field"><label for="w45-nj-area">المنطقة</label><input id="w45-nj-area" placeholder="ديرب نجم" value="ديرب نجم" /></div>'
     + '<div class="field"><label for="w45-nj-type">نوع الدوام</label><select id="w45-nj-type"><option value="">—</option><option value="دوام كامل">دوام كامل</option><option value="دوام جزئي">دوام جزئي</option><option value="مؤقت">مؤقت</option><option value="عن بعد">عن بعد</option></select></div>'
     + '</div>'
-    + '<div class="field" style="margin-top:10px"><label for="w45-nj-desc">وصف الوظيفة ومتطلباتها</label><textarea id="w45-nj-desc" rows="2" placeholder="المهام والشروط…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="w45-nj-desc">وصف الوظيفة ومتطلباتها</label><textarea id="w45-nj-desc" rows="2" placeholder="المهام والشروط…" maxlength="5000"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45CreateJob()">'+icon('plus')+' نشر الوظيفة</button></div></section>';
   /* jobs */
   h += '<div class="sec-head"><h2>الوظائف (' + __w45.jobs.length + ')</h2><span class="line"></span></div>'
@@ -55362,7 +55529,7 @@ function w45EditJob(id){
     + '<div class="field"><label for="w45-j-loc">الموقع</label><input id="w45-j-loc" value="' + esc(j.location || '') + '" /></div>'
     + '<div class="field"><label for="w45-j-type">نوع الدوام</label><input id="w45-j-type" value="' + esc(j.type || '') + '" /></div>'
     + '<div class="field"><label for="w45-j-salary">الراتب</label><input id="w45-j-salary" value="' + esc(j.salaryText || '') + '" /></div>'
-    + '<div class="field"><label for="w45-j-desc">الوصف</label><textarea id="w45-j-desc" rows="3">' + esc(j.description || '') + '</textarea></div>'
+    + '<div class="field"><label for="w45-j-desc">الوصف</label><textarea id="w45-j-desc" rows="3" maxlength="5000">' + esc(j.description || '') + '</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveJob(\'' + escJs(id) + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function w45SaveJob(id){
@@ -57593,6 +57760,273 @@ var STATES = {
 /* AR -> EN dictionary. Exact whole-string match first, then longest-first
    word-boundary phrase replacement, so composite labels compose. */
 var DICT = {
+/* F-03 (coverage-screens 2026-12-21): previously untranslated/partial UI strings. */
+"حوّلت المبلغ وبعت الإيصال — الدفع لسه مش مؤكد لحد ما صاحب النشاط يؤكد استلامه، ومتدفعش تاني.":"You transferred the amount and sent the receipt — payment is not confirmed until the business owner confirms receiving it; do not pay again.",
+"اختار الطاولة واليوم والوقت وعدد الأشخاص، وبعدين راجع شاشة العربون قبل التأكيد.":"Choose the table, day, time and number of people, then review the deposit screen before confirming.",
+"الطاولة":"Table",
+"جارٍ تحميل الطاولات…":"Loading tables…",
+"لا توجد طاولات متاحة للحجز دلوقتي":"No tables available to book right now",
+"المطعم ده لسه ما فعّلش حجز الطاولات — تقدر تطلب أكلك عادي من القائمة.":"This restaurant has not enabled table booking yet — you can still order food from the menu.",
+"كتم إشعارات الجهاز وواتساب":"Mute device and WhatsApp notifications",
+"الإشعارات على الجهاز ده مربوطة بحساب تاني.":"Notifications on this device are linked to another account.",
+"طاولاتي":"My tables",
+"طاولاتي — حجز الطاولات":"My tables — table booking",
+"فعّل حجز الطاولات بإضافة طاولة: اسمها وعدد الكراسي والعربون وساعات الحجز. العميل هيشوف الطاولات المفعّلة بس ويختار منها.":"Enable table booking by adding a table: its name, number of chairs, deposit and booking hours. Customers only see enabled tables and choose from them.",
+"جارٍ تحميل طاولاتك…":"Loading your tables…",
+"لسه مفيش طاولات — أضف أول طاولة من النموذج تحت عشان يظهر زر «احجز طاولة» للعملاء.":"No tables yet — add your first table from the form below so the “Book a table” button appears to customers.",
+"إضافة طاولة":"Add table",
+"اسم الطاولة":"Table name",
+"عدد الكراسي":"Number of chairs",
+"العربون (ج.م)":"Deposit (EGP)",
+"أقصى مدة حجز (ساعات)":"Maximum booking duration (hours)",
+"الحجز من الساعة":"Booking from",
+"إلى الساعة (ممكن بعد نص الليل)":"To (can be after midnight)",
+"أقصى حجوزات في الساعة":"Maximum bookings per hour",
+"حفظ الطاولة":"Save table",
+"طاولة جديدة":"New table",
+"المخزون المتاح (كسور الكيلو/اللتر مسموحة)":"Available stock (fractions of a kilo/litre allowed)",
+"قسم القائمة (اختياري — مثال: مشويات)":"Menu section (optional — e.g. Grills)",
+"ترتيب العرض (الأصغر الأول)":"Display order (smallest first)",
+"أحجام بأسعارها (اختياري)":"Sizes with prices (optional)",
+"إضافات هذا المنتج (اختياري)":"Extras for this product (optional)",
+"تاريخ الصلاحية (اختياري)":"Expiry date (optional)",
+"رقم التشغيلة (اختياري)":"Batch number (optional)",
+"— رقم تقديري بالنّسبة الحالية؛ الرقم النهائي في كشف عمولة المنصة الشهري، وقد يختلف بلقطة النسبة وقت الطلب أو فترة التجربة.":"— an estimate at the current rate; the final figure is in the monthly platform commission statement and may differ with the rate snapshot at order time or the trial period.",
+"إظهار برنامج النقاط والمكافآت للمستخدمين (مقفل لحد توصيل دفتر نقاط خادمي حقيقي)":"Show the points and rewards programme to users (locked until a real server points ledger is connected)",
+"رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا، وزر الإرسال هيتفعّل أول ما الرقم يبقى صالح.":"The receipt number is 4–64 characters: digits, English letters or a hyphen — if you paste it with spaces, underscores or Arabic numerals we will fix it automatically, and the send button enables as soon as the number is valid.",
+"مبيعات مؤكدة − الاستردادات − عمولة المنصة المستحقة − التسويات المدفوعة (التحويل المباشر والكاش بيد النشاط/المندوب ليس محتجَزًا بالمنصة)":"Confirmed sales − refunds − platform commission due − settlements paid (direct transfers and cash held by the business/courier are not held by the platform)",
+"دين مستحق على النشاط — هيتخصم من تسوياته الجاية":"Debt owed by the business — it will be deducted from its upcoming settlements",
+"دين اتسوّى":"Settled debt",
+"رسائل قبل إسنادك للمهمة مش ظاهرة لك حفاظًا على خصوصية العميل.":"Messages from before you were assigned the task are hidden to protect the customer's privacy.",
+"رسائل أقدم":"Older messages",
+"إبلاغ الإدارة عن المحادثة":"Report this conversation to management",
+"عرض أول 50 نتيجة في كل قسم — ضيّق كلمة البحث عشان توصل أسرع.":"Showing the first 50 results in each section — narrow your search to get there faster.",
+"رفع السيرة الذاتية (ملف من جهازك — PDF أو Word ‏(.docx) أو صورة، حتى 2 م.ب.)":"Upload your CV (a file from your device — PDF, Word (.docx) or an image, up to 2 MB)",
+"سحب العرض":"Withdraw offer",
+"تاريخ الفعالية (لو فعالية)":"Event date (if an event)",
+"مكان الفعالية":"Event place",
+"انتهاء العرض":"Offer ends",
+"فتح الصفحة":"Open page",
+"احجز الآن":"Book now",
+"دليل الأطباء":"Doctors directory",
+"قسم الوظائف":"Jobs section",
+"صورة مولّدة بالذكاء الاصطناعي":"AI-generated image",
+"المقاس / الحجم":"Size",
+"مفيش مبلغ اشتراك مستحق عليك دلوقتي — الشهر الحالي بلا استحقاق، وده مش معناه إن اشتراكًا اتدفع.":"No subscription amount is due from you right now — this month has nothing due, and that does not mean a subscription was paid.",
+"صورة الإيصال (رابط خارجي قديم — اضغط للفتح)":"Receipt image (old external link — tap to open)",
+"رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا، وزر الإرسال هيتفعّل أول ما الرقم يبقى صالح أو ترفع صورة.":"The receipt number is 4–64 characters: digits, English letters or a hyphen — if you paste it with spaces, underscores or Arabic numerals we will fix it automatically, and the send button enables as soon as the number is valid or you upload a photo.",
+"طلب نقل رقم موبايلك":"Request to move your mobile number",
+"فيه حساب طالب يربط رقم موبايلك":"An account is asking to link your mobile number",
+"بحسابه. الرقم لسه معاك، ومش هيتنقل قبل انتهاء فترة الاعتراض. لو الرقم بتاعك، اعترض دلوقتي وهيقف الطلب فورًا.":"to their account. The number is still yours and will not move before the objection period ends. If it is your number, object now and the request stops immediately.",
+"الرقم بتاعي — اعترض":"It is my number — object",
+"مش رقمي / تجاهل":"Not my number / ignore",
+"طلب نقل الرقم جاهز":"Number-move request is ready",
+"فترة الاعتراض على طلب نقل الرقم":"The objection period for the request to move the number",
+"خلصت من غير اعتراض. تقدر تتمم ربط الرقم بحسابك دلوقتي.":"ended with no objection. You can finish linking the number to your account now.",
+"إتمام ربط الرقم":"Finish linking the number",
+"صورة إيصال المحل (اختياري — تُرفع من جهازك)":"Shop receipt photo (optional — uploaded from your device)",
+"تفويض إدارة جدولة الطوارئ مش ساري دلوقتي — انتهى أو اتلغى. صاحب النشاط يقدر يجدّده من شاشة «فريقي» عنده.":"The emergency scheduling delegation is not in force right now — it ended or was cancelled. The business owner can renew it from their “My team” screen.",
+"فوّض العضو ده يدير صلاحيات جدولة غيره على مورد مسمّى، لمدة أقصاها 72 ساعة. مايقدرش يعدّل صلاحياته هو ولا يمنح أكتر من اللي معاه أو بره المورد ده.":"Delegate this member to manage other people's scheduling permissions on a named resource, for up to 72 hours. They cannot edit their own permissions, grant more than they hold, or act outside this resource.",
+"حجز الطاولات غير مفعّل عند المطعم ده":"Table booking is not enabled at this restaurant",
+"العملية دي ماتحفظتش ومش هتتبعت لوحدها — حاول تاني بنفسك أول ما الاتصال يرجع.":"This operation was not saved and will not be sent on its own — try again yourself as soon as the connection returns.",
+"مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.":"Old duplicate-prevention keys expired and were deleted — if you manually repeat an old operation, first make sure it was not already carried out.",
+"اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا يدويًا ممكن تتكرر، اتأكد قبل ما تعيدها.":"The oldest duplicate-prevention keys were deleted to free space — manually repeating a very old operation could duplicate it, so check before repeating it.",
+"ماقدرناش نحفظ مفتاح منع التكرار على الجهاز — لو الاتصال قطع، ماتعيدش العملية قبل ما تتأكد إنها ماتنفذتش.":"We could not save the duplicate-prevention key on this device — if the connection drops, do not repeat the operation before checking it was not already carried out.",
+"عملية معلّقة انتهت مهلتها (٧ أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.":"A pending operation timed out (7 days), was cancelled and will not be sent — do it again yourself if you still need it.",
+"الاتصال مقطوع — العملية المعلّقة القديمة اتبدلت بالنسخة المعدّلة، وهتتبعت لوحدها أول ما الاتصال يرجع.":"Connection lost — the old pending operation was replaced with the edited version and will be sent automatically when the connection returns.",
+"طلب شراء":"Purchase request",
+"طلب مفتوح":"Open request",
+"تسجيل دفعة":"Record a payment",
+"عملية معلّقة":"Pending operation",
+"محتاجة تأكيد كلمة المرور الأول":"Needs password confirmation first",
+"ماقدرناش نفك تشفيرها على الجهاز ده":"We could not decrypt it on this device",
+"الاتصال قطع أثناء الإرسال":"The connection dropped while sending",
+"المنصة رفضتها (خطأ":"The platform rejected it (error",
+"سبب غير معروف":"Unknown reason",
+"اتلغت العملية المعلّقة دي ومش هتتبعت.":"This pending operation was cancelled and will not be sent.",
+"عملية معلّقة محفوظة على الجهاز — سجّل دخولك أول ما الاتصال يرجع عشان تتبعت أو تلغيها.":"A pending operation is saved on this device — sign in as soon as the connection returns so it can be sent, or cancel it.",
+"إلغاء المعلّق كله":"Cancel all pending",
+"— فشلت:":"— failed:",
+"— قديمة ومحتاجة تأكيدك قبل الإرسال":"— old and needs your confirmation before sending",
+"— آخر محاولة:":"— last attempt:",
+"تأكيد الإرسال":"Confirm sending",
+"إلغاء دي":"Cancel this one",
+"ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك، عشان ما يحصلش طلب وهمي أو عمولة/استرداد على نفسك. تقدر تطلب من أي نشاط تاني بحسابك نفسه.":"You cannot order or book from your own business with the same account, so no fake order or commission/refund to yourself can happen. You can order from any other business with the same account.",
+"إيه اللي هيحصل بعد الإلغاء":"What will happen after cancellation",
+"دين مستحق على النشاط":"Debt owed by the business",
+"تأكيد تسليم كاش المندوب":"Confirm courier cash handover",
+"الخطوة الجاية: العربون مؤكد وإيصال الباقي اتبعت — النشاط بيراجعه ويأكد استلامه، متدفعش تاني.":"Next step: the deposit is confirmed and the balance receipt was sent — the business is reviewing it and will confirm receiving it; do not pay again.",
+"لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني عشان تاخد آخر إصدار.":"You must update the platform before continuing — reload the page to get the latest version.",
+"إظهار كلمة المرور":"Show password",
+"إخفاء كلمة المرور":"Hide password",
+"اتشال الصنف من السلة.":"The item was removed from the cart.",
+"» مبقاش صالحًا لسلتك الحالية — أُزيل من السلة.":"” is no longer valid for your current cart — it was removed from the cart.",
+"اخترت فترة تبدأ":"You chose a period starting",
+"بتاريخ":"on",
+"— مختارة":"— selected",
+"مبلغ الاسترداد اللي فوق محسوب من المدفوع المؤكد بس، وهيتطلب من «طلباتي وحجوزاتي» ويتراجع في الإدارة.":"The refund amount above is calculated from confirmed paid money only; it will be requested from “My orders and bookings” and reviewed by management.",
+"التصفح مفتوح للكل من غير حساب. الطلب والحجز والدفع وطلباتك وحجوزاتك محتاجة حساب مسجّل ومفعّل.":"Browsing is open to everyone without an account. Ordering, booking, payment, and your orders and bookings need a registered, activated account.",
+"تسجيل الدخول مش هينفّذ أي إجراء لوحده — لا طلب ولا حجز ولا دفع. بعد ما تسجّل دخولك ارجع واضغط الزر بنفسك وراجع التفاصيل قبل التأكيد. سلة الضيف المحفوظة على جهازك بتفضل زي ما هي لحد ما تأكد الطلب بنفسك.":"Signing in will not carry out any action on its own — no order, booking or payment. After signing in, go back and tap the button yourself and review the details before confirming. Your guest cart saved on this device stays as it is until you confirm the order yourself.",
+"كمّل تصفح من غير حساب":"Keep browsing without an account",
+"مفيش إجراء اتنفّذ لوحده بعد تسجيل الدخول — أي طلب أو حجز أو دفع بيتم بس لما تضغط زر التأكيد بنفسك.":"No action was carried out on its own after sign-in — any order, booking or payment happens only when you tap the confirm button yourself.",
+"فترة العرض: ساري طول ما هو ظاهر هنا — مفيش تاريخ انتهاء مسجّل لهذا العرض، والسعر المحسوب هو السعر الظاهر وقت تأكيد الطلب.":"Offer period: valid while it is shown here — no end date is recorded for this offer, and the calculated price is the price shown when the order is confirmed.",
+"كل عرض هنا خصم فعلي على منتج أو كوبون مفعّل من المنصة — بالسعر قبل وبعد، ونسبة الخصم، وشروطه، وفترته. دي مش قائمة أقسام.":"Every offer here is a real discount on a product or a coupon enabled by the platform — with the price before and after, the discount percentage, its terms and its period. This is not a list of sections.",
+"مفيش خصومات منتجات سارية دلوقتي. أول ما صاحب نشاط ينزّل سعر منتج عن سعره قبل الخصم هيظهر هنا على طول.":"There are no product discounts in force right now. As soon as a business owner lowers a product price below its pre-discount price, it will appear here immediately.",
+"الشروط: الخصم على سعر المنتج نفسه، ورسوم التوصيل (إن وجدت) بتتحسب لوحدها وتظهر قبل تأكيد الطلب.":"Terms: the discount is on the product price itself, and delivery fees (if any) are calculated separately and shown before order confirmation.",
+"الشروط: كوبون واحد في الطلب، والخصم على إجمالي منتجات النشاط بس (مش على رسوم التوصيل)، وبيتأكد على المنصة وقت تأكيد الطلب — اكتب الكود في السلة قبل التأكيد.":"Terms: one coupon per order, the discount is on the business's product total only (not delivery fees), and it is verified on the platform at order confirmation — enter the code in the cart before confirming.",
+"سجّل حسابك وفعّله الأول عشان يتبعت استفسارك للمعلن — وبعد الدخول اضغط «ابعت الاستفسار» بنفسك، مش هيتبعت لوحده.":"Register and activate your account first so your inquiry can be sent to the advertiser — after signing in, tap “Send inquiry” yourself; it will not be sent on its own.",
+"دي شاشة استفسار بس: الاتفاق والدفع على طول بينك وبين المعلن — مفيش حجز ولا دفع ولا عمولة على الصفقة عبر المنصة، والمنصة مش طرف في الاتفاق. اتأكد من الأوراق والمعاينة بنفسك قبل أي دفع.":"This is an inquiry screen only: the agreement and payment are directly between you and the advertiser — there is no booking, payment or commission on the deal through the platform, and the platform is not a party to the agreement. Check the papers and inspect it yourself before any payment.",
+"أفضّل يرد عليّا إزاي؟":"How should they reply?",
+"اتصال بـ":"Call",
+"اسم فئة المصروف":"Expense category name",
+"الكمية غير المتوفرة من":"Unavailable quantity of",
+"الصيدليات المسجلة في التطبيق ومواعيدها المسجلة (مش ضمان إنها فاتحة دلوقتي):":"Pharmacies registered in the app with their registered hours (not a guarantee they are open now):",
+"صيدليات مسجلة إنها فاتحة 24 ساعة (حسب مواعيدها المسجلة — أكّد من صفحتها قبل ما تروح):":"Pharmacies registered as open 24 hours (per their registered hours — confirm on their page before going):",
+"عشان استفسارك يوصل للمعلن لازم تسجّل دخولك الأول. كلامك المكتوب هنا محفوظ على الشاشة، وبعد تسجيل الدخول اضغط «ابعت الاستفسار» بنفسك — مش هيتبعت لوحده.":"For your inquiry to reach the advertiser you must sign in first. What you wrote here stays on screen, and after signing in tap “Send inquiry” yourself — it will not be sent on its own.",
+"الإعلان ده مش مربوط بمعلن بيستقبل رسائل على المنصة، فمفيش إرسال من هنا — تواصل مع المعلن على طول من رقم التواصل.":"This ad is not linked to an advertiser who receives messages on the platform, so nothing can be sent from here — contact the advertiser directly on the contact number.",
+"إلغاء كتم إشعارات الجهاز وواتساب":"Unmute device and WhatsApp notifications",
+"اتكتمت إشعارات الجهاز وواتساب — الجرس داخل التطبيق شغال زي ما هو.":"Device and WhatsApp notifications were muted — the in-app bell keeps working as usual.",
+"اتفعّلت إشعارات الجهاز وواتساب تاني.":"Device and WhatsApp notifications were turned back on.",
+"ماقدرناش نغيّر كتم الإشعارات — حاول بعدين.":"We could not change the notification mute — try later.",
+"تم تفعيل الإشعارات لحسابك على هذا الجهاز.":"Notifications were enabled for your account on this device.",
+"طاولاتي وحجز الطاولات":"My tables and table booking",
+"تأكيد استلام كاش المندوب":"Confirm receiving courier cash",
+"مفيش كاش مندوب مستني تأكيد على الطلب ده.":"No courier cash is awaiting confirmation on this order.",
+"المندوب سلّمك كاش الطلب ده (":"Did the courier hand you this order's cash (",
+")؟ التأكيد هيصفّر دينه في كشفه.":")? Confirming clears his statement debt.",
+"تم تأكيد استلام كاش المندوب — دينه في الكشف اتصفّر.":"Courier cash confirmed — his statement debt is cleared.",
+"ماقدرناش نأكد استلام كاش المندوب.":"We could not confirm the courier cash.",
+"كرسي":"chair",
+"تعديل طاولة:":"Edit table:",
+"اتفعّلت الطاولة — العملاء يقدروا يحجزوها دلوقتي.":"The table was enabled — customers can book it now.",
+"اتعطّلت الطاولة — مش هتظهر للعملاء.":"The table was disabled — it will not appear to customers.",
+"ماقدرناش نعدّل الطاولة.":"We could not edit the table.",
+"اكتب اسم الطاولة الأول.":"Write the table name first.",
+"اتحفظت الطاولة — زر «احجز طاولة» ظاهر للعملاء دلوقتي.":"The table was saved — the “Book a table” button is now shown to customers.",
+"ماقدرناش نحفظ الطاولة.":"We could not save the table.",
+"ماقدرناش نضيف الطاولة.":"We could not add the table.",
+"ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر. اسم المنتج ووصفه هيتبعتوا لمزوّد توليد الصور الخارجي عشان يعمل الصورة.":"We can generate a product image with AI, and you approve it before it is published. The product name and description will be sent to the external image-generation provider to create the image.",
+"تم اعتماد الصورة بوسم «صورة مولّدة بالذكاء الاصطناعي». لو المنتج لسه جديد، هتظهر بعد ما تحفظه.":"The image was approved with the “AI-generated image” label. If the product is still new, it will appear after you save it.",
+"المنتج ده":"this product",
+"هتنشر الصورة المولّدة بالذكاء الاصطناعي على «":"You will publish the AI-generated image on “",
+"» بوسمها. متأكد إنها شبه منتجك فعلًا؟":"” with its label. Are you sure it really looks like your product?",
+"تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.":"The generated image was approved — it will appear with the product with its label.",
+"تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.":"The image was approved — it will appear with its label after you save the product.",
+"دي منتجاتك وخدماتك المعروضة للعملاء. تقدر تضيف منتج واحد من النموذج، أو تستورد منتجاتك كلها مرة واحدة من ملف Excel.":"These are your products and services shown to customers. You can add one product from the form, or import all your products at once from an Excel file.",
+"تم استلام كاش المندوب —":"Courier cash received —",
+"كاش المندوب اتسلّم":"Courier cash was handed over",
+"طلب الإلغاء وصل — الاستعادة هتقف وتتراجع قبل ما تكمل":"The cancellation request arrived — the restore will stop and be reviewed before it continues",
+"فات وقت الإلغاء — الاستعادة بتتثبت دلوقتي ومش هينفع تتلغي":"The cancellation time has passed — the restore is being committed now and cannot be cancelled",
+"قبل التنفيذ هتتعمل نسخة أمان من الحالة الحالية، والاستعادة كلها خطوة واحدة: يا تكمل كلها يا تتراجع كلها والحي يفضل زي ما هو. الاستعادة دي غير «رجوع للسابق» بتاع إعدادات الخدمات، وغير تصفير البيانات — دي بترجع بيانات التطبيق لوقت النسخة الاحتياطية اللي اخترتها بس.":"Before execution, a safety copy of the current state will be made, and the whole restore is one step: either it completes entirely or rolls back entirely and the live system stays as it is. This restore is different from service-settings “restore previous” and from data reset — it only returns the app data to the time of the backup you chose.",
+"نسخ البصمة":"Copy fingerprint",
+"الاستعادة هترجع قاعدة البيانات لحالة النسخة المحددة، والتغييرات اللي اتعملت بعد تاريخ النسخة ممكن ما تكونش موجودة بعد الاستعادة.":"The restore will return the database to the state of the selected backup, and changes made after the backup date may not exist after the restore.",
+"عدد الملفات المرتبطة في التخزين الخارجي: غير معروف — النسخة دي مفيهاش جرد ملفات خارجية، وده مش معناه صفر. اتأكد من التخزين الخارجي بنفسك قبل الاستعادة.":"Linked files in external storage: unknown — this backup has no external-file inventory, and that does not mean zero. Check the external storage yourself before restoring.",
+"صلّح التخزين الخارجي أو اختار نسخة تانية وافحصها من جديد. مفيش تأكيد ولا تنفيذ طول ما الحالة دي قائمة.":"Fix the external storage or choose another backup and inspect it again. There is no confirmation or execution while this state stands.",
+"التأكيد اللي تحت مربوط بالنسخة والبيئة والبصمة المعروضة فوق بس؛ لو غيّرت النسخة لازم تفحص من جديد.":"The confirmation below is bound only to the backup, environment and fingerprint shown above; if you change the backup you must inspect again.",
+"الدفع كاش عند الاستلام — المبلغ بيتحصّل منك عند التسليم، ومفيش دفع مقدّم مطلوب دلوقتي.":"Cash on delivery — the amount is collected from you at delivery, and no advance payment is required now.",
+"الدفع كاش داخل النشاط عند الحضور — مفيش دفع مقدّم مطلوب دلوقتي.":"Cash inside the business on arrival — no advance payment is required now.",
+"القابل للصرف يُخصم لوحده من طلبك التالي من هذا النشاط، أو يسلّمهولك كاش بإثبات وموافقة الإدارة.":"The spendable balance is deducted automatically from your next order from this business, or handed to you in cash with proof and management approval.",
+"مفيش رصيد قابل للصرف دلوقتي عند هذا النشاط.":"There is no spendable balance right now at this business.",
+"المحجوز/المعلّق لا يُخصم من طلب جديد لحد ما يتفك حجزه أو تخلص تسويته (تفاصيله في أقسام الاستردادات تحت).":"The held/pending balance is not deducted from a new order until its hold is released or its settlement finishes (details in the refund sections below).",
+"اتسجل دين تسوية":"A settlement debt was recorded",
+"إدارة المنصة ممكن تراجع المحادثة للدعم وحل النزاعات — متكتبش بيانات حساسة أو أرقام تليفونات.":"Platform management may review the conversation for support and dispute resolution — do not write sensitive data or phone numbers.",
+"ماقدرناش نجيب الرسائل الأقدم.":"We could not fetch the older messages.",
+"وصل بلاغك للإدارة.":"Your report reached management.",
+"ماقدرناش نطبّق الكوبون على أي نشاط في السلة.":"We could not apply the coupon to any business in the cart.",
+"» سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة بس. تسجيل الدخول مش هينفّذ «":"” Register your account first with your name and email and activate it with the activation code sent to your email — registration is once only. Signing in will not carry out “",
+"» لوحده؛ بعد الدخول ارجع واضغط الزر بنفسك للتأكيد.":"” on its own; after signing in, go back and tap the button yourself to confirm.",
+"إشعار غير مقروء":"Unread notification",
+"تحميل المنتجات ما كملش — النتائج دي ممكن تكون ناقصة، جرّب تاني بعد شوية.":"Loading products did not finish — these results may be incomplete; try again in a bit.",
+"الكتالوج كبير والبحث شايف جزء منه بس — النتائج ممكن تكون ناقصة.":"The catalogue is large and search only sees part of it — results may be incomplete.",
+"لسه بنحمّل المنتجات — النتائج هتكمل أول ما توصل.":"We are still loading products — results will complete as soon as they arrive.",
+"الخطوة الجاية: اختار فترة متاحة في صفحة المكان، وهيظهر الإجمالي وخطة الدفع (كامل/جزئي حسب سياسة صاحب المكان) قبل التأكيد.":"Next step: choose an available period on the venue page, and the total and payment plan (full/partial under the venue owner's policy) will appear before confirmation.",
+"اخترت موعدًا من":"You chose an appointment from",
+"بعد اختيار الفترة: اكتب اسم المريض وسبب الزيارة، وادفع الكشف كاملًا أونلاين لصاحب النشاط، ويتأكد الحجز عند تأكيد استلام الدفع. الدليل الكامل تحت لو عايز تقارن.":"After choosing the period: write the patient name and visit reason, and pay the consultation in full online to the business owner; the booking is confirmed when receipt of payment is confirmed. The full guide is below if you want to compare.",
+"التسجيل مدفوع مقدّم كاملًا أونلاين لصاحب النشاط (محفظة، إنستا باي، حساب بنكي) — ويتأكد الحجز عند تأكيد استلام الدفع. قائمة المدرسين والدورات تحت للمقارنة.":"Registration is paid in full in advance online to the business owner (wallet, InstaPay, bank account) — and the booking is confirmed when receipt of payment is confirmed. The list of teachers and courses is below for comparison.",
+"صيغة غير مدعومة — ارفع PDF أو Word ‏(.docx) أو صورة JPEG/PNG/WebP. ملفات .doc القديمة مش مقبولة.":"Unsupported format — upload a PDF, Word (.docx), or a JPEG/PNG/WebP image. Old .doc files are not accepted.",
+"اترفض طلب النقل — راجع البيانات وحاول مرة أخرى.":"The transport request was rejected — review the details and try again.",
+"اترفض طلب الخدمة — راجع البيانات وحاول مرة أخرى.":"The service request was rejected — review the details and try again.",
+"اترفض طلب خدمة محفوظ — راجعه وابعته من جديد.":"A saved service request was rejected — review it and send it again.",
+"مفيش دفع حكومي جوه التطبيق — طلبك بيتبعت لإدارة المنصة كتذكرة إرشاد وتأكيد أوراق، والخدمة نفسها تتم في الجهة الرسمية. دليل الجهات تحت.":"There is no government payment inside the app — your request is sent to platform management as a guidance and document-check ticket, and the service itself is done at the official authority. The authorities guide is below.",
+"بيع/صيانة السيارات تواصل مباشر بلا دفع جوه التطبيق — اتفق مع المعرض على المعاينة والسعر النهائي. اشتراك التاجر على المنصة لا يضيف أي مبلغ عليك.":"Car sales/maintenance is direct contact with no payment inside the app — agree with the showroom on inspection and the final price. The merchant's platform subscription adds nothing to what you pay.",
+"اختار تقييمك بالنجوم الأول — دوس على عدد النجوم اللي يستحقه النشاط.":"Choose your star rating first — tap the number of stars the business deserves.",
+"استخدمت هدية الدعوة من قبل — مرة واحدة بس.":"You have already used the invitation gift — once only.",
+"الاسترداد يتم من «حسابي — طلباتي وحجوزاتي»: ألغِ الطلب أو الحجز الأول وبعدين اضغط «طلب استرداد» بجواره، وسيُراجع في الإدارة والاسترداد على قد اللي دفعته فعلًا بس، وبيروح لمحفظة الاسترداد الخاصة بنفس النشاط لحد ما تأكد إنك استلمته. النسب حسب سياسة الإلغاء المعلنة قبل الدفع وسياسة النشاط نفسه.":"Refunds are done from “My account — my orders and bookings”: cancel the order or booking first, then tap “Request refund” beside it. It will be reviewed by management, the refund is only up to what you actually paid, and it goes to the refund wallet for that same business until you confirm you received it. Percentages follow the cancellation policy announced before payment and the business's own policy.",
+"برنامج النقاط مفعّل لحسابك — شوف رصيدك وقواعد الكسب والاستبدال من «حسابي — نقاطي ومكافآتي».":"The points programme is enabled for your account — see your balance and the earning/redemption rules in “My account — my points and rewards”.",
+"برنامج النقاط والمكافآت مش ظاهر لحسابك دلوقتي — بيظهر بس لو مالك المنصة فعّله لك.":"The points and rewards programme is not shown for your account right now — it only appears if the platform owner enabled it for you.",
+"إدارة طلبات الخدمة":"Manage service requests",
+"انسحب عرض سعرك من الطلب.":"Your price offer was withdrawn from the request.",
+"ماقدرناش نسحب عرض السعر.":"We could not withdraw the price offer.",
+"قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب التعديل تاني.":"The news list is not up to date — we are syncing it from the platform; try the edit again.",
+"قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب المسح تاني.":"The news list is not up to date — we are syncing it from the platform; try the deletion again.",
+"التعرف على الصوت بيتم في متصفحك (في كروم صوتك ممكن يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. النص اللي هيتسمع هيظهر لك تراجعه قبل الإرسال.":"Voice recognition happens in your browser (in Chrome your voice may go to the browser/Google service) and is not sent to the platform server. The heard text will be shown for you to review before sending.",
+"راجع النص وبعدين دوس «اسأل».":"Review the text, then tap “Ask”.",
+"الغي حسابي":"Cancel my account",
+"حذف حسابي":"Delete my account",
+"امسح حسابي":"Erase my account",
+"مفيش زر حذف حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.":"There is no account-deletion button inside the app. If you want to close your account or erase your data, open a ticket from the help centre and management will contact you and explain what will be erased and what must remain for financial records.",
+"افتح مركز المساعدة":"Open the help centre",
+"اشتراكي":"My subscription",
+"ادفع اشتراك":"Pay a subscription",
+"الاشتراك الشهري ده بتاع أصحاب الأنشطة، مش العملاء. انت كعميل بتدفع قيمة طلبك أو حجزك بس بالطريقة اللي النشاط عارضها.":"This monthly subscription is for business owners, not customers. As a customer you only pay for your order or booking by the method the business offers.",
+"دي حاجات حسابك:":"These are your account things:",
+"اعمل حساب أو سجّل دخولك الأول.":"Create an account or sign in first.",
+"بعدها هتلاقي طلباتك ومحفظتك وعناوينك في «حسابي».":"Then you will find your orders, wallet and addresses in “My account”.",
+"افتح «حسابي — محفظتي» وهتلاقي الرقم بالظبط عند كل نشاط لوحده.":"Open “My account — my wallet” and you will find the exact figure at each business separately.",
+"انت بتشوف الأقسام اللي صلاحياتك بتغطيها بس. تفعيل أو تجميد الخدمات لمالك المنصة لوحده، وأي حاجة بره صلاحياتك اطلبها منه.":"You only see the sections your permissions cover. Enabling or freezing services is for the platform owner alone; ask him for anything outside your permissions.",
+"بيجاوب من آخر بيانات وصلت للتطبيق وبقواعد ثابتة — التوفر والأسعار تتأكد عند الحجز أو الطلب.":"It answers from the latest data that reached the app using fixed rules — availability and prices are confirmed at booking or ordering.",
+"النهاردة":"Today",
+"بعد بكره":"The day after tomorrow",
+"بعد غد":"The day after tomorrow",
+"بعد بكرة":"The day after tomorrow",
+"بكره":"Tomorrow",
+"غدا":"Tomorrow",
+"بكرة":"Tomorrow",
+"مساء":"Evening",
+"صباح":"Morning",
+"فترة":"Period",
+"النهاردة عدّت خلاص. جرّب ساعة جاية أو بكرة من صفحة «":"today has already passed. Try a coming hour or tomorrow from the “",
+"تظهر في صفحته، والتأكيد النهائي عند الحجز.":"appear on its page, and final confirmation is at booking.",
+"حسب آخر بيانات وصلت للتطبيق، «":"Based on the latest data that reached the app, “",
+"» شكله متاح":"” looks available",
+"دكتور كويس":"A good doctor",
+"احسن دكتور":"The best doctor",
+"افضل دكتور":"The best doctor",
+"التخصص اللي طلبته مش ظاهر في دليل الأطباء عندي — مش هعرض لك كل الأطباء على إنهم النتيجة. جرّب تخصص تاني أو تصفح الدليل.":"The specialty you asked for is not shown in my doctors directory — I will not show you all doctors as if they were the result. Try another specialty or browse the directory.",
+"أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين":"The lowest price currently shown in the mobiles section (among",
+"لسه بحاول أجيب الوظائف من المنصة — استنى شوية وجرّب تاني، أو تصفح قسم الوظائف على طول.":"I am still trying to fetch jobs from the platform — wait a bit and try again, or browse the jobs section directly.",
+"تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.":"Your order was confirmed — the refund/coupon balance covered the full amount.",
+"احجز العربية باليوم — متابعة لخطة الدفع":"Book the car by the day — continue to the payment plan",
+"بيع السيارات والصيانة تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على المعاينة والسعر النهائي على طول مع النشاط.":"Car sales and maintenance are direct contact with no payment inside the app — show the number and agree on inspection and the final price directly with the business.",
+"التسجيل مدفوع مقدّم كاملًا أونلاين لصاحب النشاط (محفظة، إنستا باي، حساب بنكي) — ويتأكد الحجز عند تأكيد استلام الدفع.":"Registration is paid in full in advance online to the business owner (wallet, InstaPay, bank account) — and the booking is confirmed when receipt of payment is confirmed.",
+"هذا القسم تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على كل التفاصيل على طول مع النشاط.":"This section is direct contact with no payment inside the app — show the number and agree on all details directly with the business.",
+"المكان ده لسه ما فعّلش الحجز بالساعة على المنصة — أظهر الرقم واتفق على اليوم والفترة على طول مع المكان.":"This place has not enabled hourly booking on the platform yet — show the number and agree on the day and period directly with the place.",
+"ماقدرناش نجهّز ملف السيرة الذاتية للتنزيل — حاول مرة أخرى.":"We could not prepare the CV file for download — try again.",
+"صيغة ملف السيرة الذاتية غير مدعومة للفتح هنا — اطلب من المتقدم ملف PDF أو Word ‏(.docx) أو صورة.":"The CV file format is not supported for opening here — ask the applicant for a PDF, Word (.docx) or image file.",
+"الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد. عربيات البيع والصيانة تواصل مباشر من القائمة تحت.":"Next step: the payment plan (full, or partial with a deposit under the office policy) with the amounts, then confirmation. Cars for sale and maintenance are direct contact from the list below.",
+"بيع السيارات تواصل مباشر بلا دفع جوه التطبيق — أظهر رقم المعرض واتفق على المعاينة والسعر النهائي. قائمة العربيات والمعارض تحت.":"Car sales are direct contact with no payment inside the app — show the showroom number and agree on inspection and the final price. The list of cars and showrooms is below.",
+"رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا.":"The receipt number is 4–64 characters: digits, English letters or a hyphen — if you paste it with spaces, underscores or Arabic numerals we will fix it automatically.",
+"تم الاعتراض — الرقم هيفضل معاك.":"The objection was recorded — the number stays with you.",
+"ماقدرناش نسجّل الاعتراض — حاول مرة أخرى.":"We could not record the objection — try again.",
+"تم ربط رقم الموبايل بحسابك.":"The mobile number was linked to your account.",
+"ماقدرناش نتمم نقل الرقم — حاول مرة أخرى.":"We could not complete the number move — try again.",
+"الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد ٧ أيام لو ما اعترضش.":"The number is registered to another account — we opened a move request and notified the account owner, and the number will move after 7 days if they do not object.",
+") هيتفتح له طلب استرداد حسب سياسة المنصة ويظهر في «مدفوعاتي» — الباقي غير المدفوع مش داخل في الاسترداد.":") will have a refund request opened under the platform policy and appear in “My payments” — the unpaid remainder is not part of the refund.",
+"اختار تقييمك بالنجوم الأول.":"Choose your star rating first.",
+"أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة المنصة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the platform policy; if nothing was paid there is no refund.",
+"أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة الإلغاء المعلنة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the announced cancellation policy; if nothing was paid there is no refund.",
+"غيّرت مطابقة الأعمدة بعد المعاينة — اضغط «تطبيق المطابقة وإعادة المعاينة» الأول عشان تشوف اللي هيتستورد فعلًا.":"You changed the column matching after the preview — tap “Apply matching and re-preview” first so you see what will actually be imported.",
+"مفيش صفوف مختارة للاستيراد — علّم على صف واحد على الأقل أو ألغِ الاستيراد.":"No rows are selected for import — tick at least one row or cancel the import.",
+"مثال: طاولة عائلية":"Example: family table",
+"مشويات / مشروبات / حلويات":"Grills / drinks / desserts",
+"صغير=80، وسط=120، كبير=160":"Small=80, medium=120, large=160",
+"جبنة=15، صوص=10 — سيبه فاضي للإضافات الافتراضية":"Cheese=15, sauce=10 — leave empty for the default extras",
+"سبب المخالفة":"Violation reason",
+"سبب رفض المستند":"Document rejection reason",
+"مثال: قاعة مركز الشباب":"Example: youth centre hall",
+"مثال:\\nصفط زريق\\nبهنيا\\nعزبة الجندي\\nديرب نجم":"Example:\nSaft Zureik\nBahniya\nEzbet El-Gendy\nDiarb Negm",
+"صورة الإيصال مش بتفتح عند النظام ففحص تكرار الصورة اتخطّى — راجع الرقم والصورة بنفسك قبل ما تأكد":"The receipt image does not open in the system, so the duplicate-image check was skipped — review the number and image yourself before confirming",
+"المطعم لسه ما فعّلش حجز الطاولات":"The restaurant has not enabled table booking yet",
 "لازم تختار تاريخ بداية الفترة ونهايتها مع بعض، أو تسيبهم فاضيين.":"Pick both the period start and end dates, or leave both empty.",
 "من تاريخ (اختياري)":"From date (optional)",
 "إلى تاريخ (اختياري)":"To date (optional)",

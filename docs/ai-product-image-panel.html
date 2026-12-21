@@ -33,6 +33,7 @@
 <body>
 <main>
   <h1>صورة المنتج</h1>
+  <section class="card" role="note"><p class="msg"><b>نموذج مراجعة فقط — غير مربوط بالتطبيق وغير منشور.</b> كل الأزرار معطّلة عمدًا؛ التركيب الحقيقي داخل شاشة إضافة/تعديل المنتج في التطبيق نفسه.</p></section>
 
   <!-- الحالة الافتراضية: غير مفعّلة -->
   <section class="card" aria-label="توليد صورة بالذكاء الاصطناعي">
@@ -41,7 +42,7 @@
     <p class="msg" role="status">توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.</p>
     <div class="row">
       <button type="button" disabled>ولّد صورة بالذكاء الاصطناعي</button>
-      <button type="button" class="secondary">ارفع صورة بنفسك</button>
+      <button disabled type="button" class="secondary">ارفع صورة بنفسك</button>
     </div>
   </section>
 
@@ -49,30 +50,30 @@
   <section class="card" aria-label="التوليد شغال">
     <div class="preview"><div class="spinner" role="progressbar" aria-label="توليد الصورة شغال"></div></div>
     <p class="msg" role="status">بنولّد الصورة دلوقتي… استنى شوية، وتقدر تلغي في أي وقت.</p>
-    <div class="row"><button type="button" class="danger">إلغاء</button></div>
+    <div class="row"><button disabled type="button" class="danger">إلغاء</button></div>
   </section>
 
   <section class="card" aria-label="معاينة الصورة المولّدة">
     <div class="preview" aria-hidden="true">✦</div>
     <p class="msg">دي الصورة المولّدة — وافق عليها لو عجبتك، أو ارفضها وولّد غيرها. مش هتتنشر من غير موافقتك.</p>
     <div class="row">
-      <button type="button">موافق، استخدمها</button>
-      <button type="button" class="secondary">ولّد غيرها</button>
-      <button type="button" class="danger">رفض</button>
+      <button disabled type="button">موافق، استخدمها</button>
+      <button disabled type="button" class="secondary">ولّد غيرها</button>
+      <button disabled type="button" class="danger">رفض</button>
     </div>
   </section>
 
   <section class="card" aria-label="فشل التوليد">
     <p class="msg" role="alert">التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.</p>
     <div class="row">
-      <button type="button">حاول تاني</button>
-      <button type="button" class="secondary">ارفع صورة بنفسك</button>
+      <button disabled type="button">حاول تاني</button>
+      <button disabled type="button" class="secondary">ارفع صورة بنفسك</button>
     </div>
   </section>
 
   <section class="card" aria-label="انتهت الحصة المجانية">
     <p class="msg" role="status">خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.</p>
-    <div class="row"><button type="button" class="secondary">ارفع صورة بنفسك</button></div>
+    <div class="row"><button disabled type="button" class="secondary">ارفع صورة بنفسك</button></div>
   </section>
 </main>
 </body>

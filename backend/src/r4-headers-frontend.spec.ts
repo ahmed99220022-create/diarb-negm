@@ -50,6 +50,21 @@ describe('R4-HEADERS card wizard heading (mobile)', () => {
   });
   it('card gateway stays owner-only in settings (OFF/hidden unchanged)', () => {
     expect(HTML).toContain('id="card-gateway-owner-card"');
+    // F-01: presence in the file is NOT enough — the card sat after an
+    // early `return h;` in adminSettings and never rendered while
+    // this pin stayed green. The section must be reachable: no
+    // return in adminSettings before the refund/WhatsApp/card
+    // sections, and the wrapper must call the original.
+    const start = HTML.indexOf('function adminSettings(){');
+    const seg = HTML.slice(start, HTML.indexOf('function ownerRestoreState', start));
+    const firstReturn = seg.indexOf('\n  return h;');
+    expect(firstReturn).toBeGreaterThan(seg.indexOf('savePolicies()'));
+    expect(firstReturn).toBeGreaterThan(seg.indexOf('id="wa-btn-enable"'));
+    expect(firstReturn).toBeGreaterThan(
+      seg.indexOf('id="card-gateway-owner-card"'),
+    );
+    expect(seg).toContain('cardGatewayActivate()');
+    expect(HTML).toContain('__w4orig_adminSettings()');
   });
 });
 
@@ -75,6 +90,6 @@ describe('R4-HEADERS employee panel note (EN)', () => {
       "dnT('صلاحياتك الفعلية دلوقتي بس:', 'Your actual permissions right now are only:')",
     );
     expect(HTML).toContain("dnT('محتاج إجراء دلوقتي:', 'Needs action now:')");
-    expect(HTML).toContain('dnPick(p.label, p.labelEn || p.label)');
+    expect(HTML).toContain('dnPickContent(p.label, p.labelEn || p.label)'); // renamed from dnPick; stale pin failed at base be1aa4d3
   });
 });
