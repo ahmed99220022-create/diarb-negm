@@ -56,7 +56,11 @@ import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { redactLogString } from '../observability';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { prepareNotification, roleAr } from '../notification-copy';
-import { fillContentI18nOnRead } from '../content-i18n';
+import {
+  fetchStaleTranslationFields,
+  fillContentI18nOnRead,
+  staleFieldsMatchingRow,
+} from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -364,6 +368,7 @@ function teamWindowEndCairoAr(iso: string): string {
 function publicAd(
   a: AdCampaign,
   contactVisible = false,
+  staleFields: string[] = [],
 ): Record<string, unknown> {
   const {
     receiptNumber: _rn,
@@ -407,7 +412,8 @@ function publicAd(
   // R3 EN residue: fill titleEn/descriptionEn/featuresEn/typeEn on
   // read for legacy listings (stored row + original untouched).
   return {
-    ...fillContentI18nOnRead(rest as Record<string, unknown>),
+    // i18n8 P1-1: stale manual ad twins masked (original + label).
+    ...fillContentI18nOnRead(rest as Record<string, unknown>, staleFields),
     contactPhone: contactVisible ? a.contactPhone : null,
     contactVisible,
   };
@@ -6423,9 +6429,10 @@ export class OpsService {
    *  content straight from the API). Managers keep the full list
    *  through GET /news/admin below. */
   /** P2-2: public/admin news shape — never publishedBy or raw rows. */
-  private presentNews(n: NewsItem) {
+  private presentNews(n: NewsItem, staleFields: string[] = []) {
     const f = fillContentI18nOnRead(
       n as unknown as Record<string, unknown>,
+      staleFields,
     ) as unknown as NewsItem;
     return {
       id: f.id,
@@ -6504,7 +6511,20 @@ export class OpsService {
       take: pg.take,
       skip: pg.skip,
     } as never);
-    return rows.map((n) => this.presentNews(n));
+    const staleNews = await fetchStaleTranslationFields(
+      this.ds,
+      'news_items',
+      rows.map((n) => n.id),
+    );
+    return rows.map((n) =>
+      this.presentNews(
+        n,
+        staleFieldsMatchingRow(
+          n as unknown as Record<string, unknown>,
+          staleNews.get(n.id),
+        ),
+      ),
+    );
   }
   /** Manager read (GET /news/admin, categories.manage): the full list
    *  regardless of the visibility toggle, so the owner can manage
@@ -6850,6 +6870,12 @@ export class OpsService {
       }
       return true;
     };
+    // i18n8 P1-1: stale manual ad twins masked in the public list.
+    const staleAds = await fetchStaleTranslationFields(
+      this.ds,
+      'ad_campaigns',
+      all.map((a) => a.id),
+    );
     return paginateArray(
       all
         .filter(serving)
@@ -6871,7 +6897,18 @@ export class OpsService {
             Number(a.price) === 0 &&
             (a.paidAmount == null || Number(a.paidAmount) === 0);
           return slimHeavyFields(
-            { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
+            {
+              ...publicAd(
+                a,
+                !!requester,
+                staleFieldsMatchingRow(
+                  a as unknown as Record<string, unknown>,
+                  staleAds.get(a.id),
+                ),
+              ),
+              sponsored: !isFree,
+              isFree,
+            },
             { imageUrl: 'hasImage' },
           );
         }),
@@ -7415,7 +7452,16 @@ export class OpsService {
     if (!requester) {
       if (!(await this.isAdCurrentlyServing(a)))
         throw new NotFoundException('الإعلان غير موجود');
-      return publicAd(a);
+      return publicAd(
+        a,
+        false,
+        staleFieldsMatchingRow(
+          a as unknown as Record<string, unknown>,
+          (
+            await fetchStaleTranslationFields(this.ds, 'ad_campaigns', [a.id])
+          ).get(a.id),
+        ),
+      );
     }
     const me = await this.users.findOne({ where: { id: requester.id } });
     if (me?.role === 'admin') return a;
@@ -7426,7 +7472,16 @@ export class OpsService {
       throw new NotFoundException('الإعلان غير موجود');
     // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
     // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
-    return publicAd(a, true);
+    return publicAd(
+      a,
+      true,
+      staleFieldsMatchingRow(
+        a as unknown as Record<string, unknown>,
+        (
+          await fetchStaleTranslationFields(this.ds, 'ad_campaigns', [a.id])
+        ).get(a.id),
+      ),
+    );
   }
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it

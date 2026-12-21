@@ -221,6 +221,55 @@ const PHRASES: Array<[string, string]> = [
   ['مرة واحدة', 'once'],
   ['يحفظ بعيدا عن متناول الأطفال', 'keep out of reach of children'],
   ['شراب دواء', 'syrup'],
+  // i18n8 P1-3: polysemous words translate ONLY in a disambiguating
+  // phrase; alone they are unknown -> original + language label,
+  // never a confident wrong meaning (مضاد≠antibiotic alone).
+  ['مضاد التهاب', 'anti-inflammatory'],
+  ['مضاد للالتهاب', 'anti-inflammatory'],
+  ['مضاد أكسدة', 'antioxidant'],
+  ['مضاد للأكسدة', 'antioxidant'],
+  ['مضاد بكتيريا', 'antibacterial'],
+  ['مضاد للبكتيريا', 'antibacterial'],
+  ['مضاد فيروسات', 'antiviral'],
+  ['مضاد للفيروسات', 'antiviral'],
+  ['مضاد فطريات', 'antifungal'],
+  ['مضاد للفطريات', 'antifungal'],
+  ['مضاد حساسية', 'anti-allergy'],
+  ['مضاد للحساسية', 'anti-allergy'],
+  ['شراب كحة', 'cough syrup'],
+  ['شراب سعال', 'cough syrup'],
+  ['شراب أطفال', "children's syrup"],
+  ['شراب قطن', 'cotton socks'],
+  ['شراب رجالي', "men's socks"],
+  ['شراب حريمي', "women's socks"],
+  ['شراب رياضي', 'sports socks'],
+  ['جوز شراب', 'pair of socks'],
+  ['قرص واحد', 'one tablet'],
+  ['قرص فوار', 'effervescent tablet'],
+  ['فول سوداني', 'peanuts'],
+  ['أكل حار', 'spicy food'],
+  ['طعام حار', 'spicy food'],
+  ['صلصة حارة', 'hot sauce'],
+  ['فراخ حارة', 'spicy chicken'],
+  ['فلفل حار', 'hot pepper'],
+  ['جو حار', 'hot weather'],
+  ['طقس حار', 'hot weather'],
+  ['كشف طبي', 'medical checkup'],
+  ['كشف حساب', 'account statement'],
+  ['كشف نظر', 'eye exam'],
+  ['كشف أسنان', 'dental checkup'],
+  ['موعد كشف', 'checkup appointment'],
+  ['سعر الكشف', 'checkup price'],
+  ['عرض خاص', 'special offer'],
+  ['عرض اليوم', "today's offer"],
+  ['عرض سعر', 'price quote'],
+  ['عرض تقديمي', 'presentation'],
+  ['دور أرضي', 'ground floor'],
+  ['الدور الأرضي', 'the ground floor'],
+  ['دور أول', 'first floor'],
+  ['الدور الأول', 'the first floor'],
+  ['دور ثاني', 'second floor'],
+  ['الدور الثاني', 'the second floor'],
   ['بعيدا عن متناول الأطفال', 'out of reach of children'],
 ];
 
@@ -323,8 +372,6 @@ const WORDS: Record<string, string> = {
   مجمدة: 'Frozen',
   معلب: 'Canned',
   معلبة: 'Canned',
-  حار: 'Spicy',
-  حارة: 'Spicy',
   حلو: 'Sweet',
   حلوة: 'Sweet',
   سادة: 'Plain',
@@ -351,7 +398,6 @@ const WORDS: Record<string, string> = {
   لوز: 'Almonds',
   كاجو: 'Cashew',
   فستق: 'Pistachio',
-  سوداني: 'Peanuts',
   سمسم: 'Sesame',
   // ملابس وعناية
   تيشيرت: 'T-Shirt',
@@ -370,7 +416,6 @@ const WORDS: Record<string, string> = {
   كوتشي: 'Sneakers',
   صندل: 'Sandals',
   شبشب: 'Slippers',
-  شراب: 'Socks',
   شنطة: 'Bag',
   محفظة: 'Wallet',
   حزام: 'Belt',
@@ -443,14 +488,11 @@ const WORDS: Record<string, string> = {
   طابعة: 'Printer',
   كاميرا: 'Camera',
   ذاكرة: 'Memory',
-  قرص: 'Tablet',
   لوحة: 'Board',
   // صحة
   دواء: 'Medicine',
   فيتامين: 'Vitamin',
   مسكن: 'Painkiller',
-  مضاد: 'Antibiotic',
-  كشف: 'Checkup',
   تحليل: 'Test',
   تحاليل: 'Tests',
   أشعة: 'X-Ray',
@@ -477,7 +519,6 @@ const WORDS: Record<string, string> = {
   حمام: 'Bathroom',
   مطبخ: 'Kitchen',
   بلكونة: 'Balcony',
-  دور: 'Floor',
   للبيع: 'for Sale',
   للإيجار: 'for Rent',
   إيجار: 'Rent',
@@ -523,7 +564,6 @@ const WORDS: Record<string, string> = {
   تعليم: 'Education',
   تدريب: 'Training',
   // عام
-  عرض: 'Offer',
   عروض: 'Offers',
   خصم: 'Discount',
   تخفيض: 'Discount',
@@ -569,7 +609,7 @@ const WORDS: Record<string, string> = {
   منتج: 'Product',
   منتجات: 'Products',
   قسم: 'Section',
-  نشاط: 'Activity',
+  نشاط: 'Business',
   شركة: 'Company',
   مطعم: 'Restaurant',
   كافيه: 'Cafe',
@@ -904,6 +944,7 @@ const WORDS: Record<string, string> = {
   حمي: 'fever',
   حمى: 'fever',
   سعال: 'cough',
+  كحة: 'cough',
   برد: 'cold',
   إنفلونزا: 'flu',
   التهاب: 'inflammation',
@@ -948,6 +989,26 @@ const EN_TO_AR_OVERRIDES: Record<string, string> = {
   'do not take': 'لا يؤخذ',
   'do not': 'لا',
   'free from': 'خالٍ من',
+  'free of': 'خالٍ من',
+  // i18n8 P1-2: allergen/substance nouns so «X free» never falls
+  // back to «مجاني» (free of charge) for want of the noun.
+  lactose: 'اللاكتوز',
+  dairy: 'منتجات الألبان',
+  soy: 'الصويا',
+  wheat: 'القمح',
+  egg: 'البيض',
+  eggs: 'البيض',
+  nut: 'المكسرات',
+  salt: 'الملح',
+  fat: 'الدهون',
+  caffeine: 'الكافيين',
+  alcohol: 'الكحول',
+  preservatives: 'المواد الحافظة',
+  cholesterol: 'الكوليسترول',
+  calories: 'السعرات الحرارية',
+  sugar: 'السكر',
+  activity: 'النشاط',
+  activities: 'الأنشطة',
   gluten: 'الجلوتين',
   pregnancy: 'الحمل',
   during: 'أثناء',
@@ -979,9 +1040,11 @@ const EN_TO_AR_OVERRIDES: Record<string, string> = {
   once: 'مرة واحدة',
   meals: 'الأكل',
   meal: 'وجبة',
-  pregnant: 'حوامل',
+  pregnant: 'حامل',
+  'pregnant women': 'حوامل',
   breastfeeding: 'الرضاعة',
-  allergic: 'حساسية',
+  allergic: 'يعاني من حساسية',
+  'allergic to': 'يعاني من حساسية من',
   children: 'الأطفال',
   child: 'طفل',
   kidney: 'الكلى',
@@ -996,9 +1059,11 @@ const EN_TO_AR_OVERRIDES: Record<string, string> = {
   temperature: 'الحرارة',
   suitable: 'يصلح',
   from: 'من',
+  of: 'من',
   every: 'كل',
   use: 'يستخدم',
-  used: 'يستخدم',
+  used: 'مستعمل',
+  'used car': 'سيارة مستعملة',
   pharmacist: 'الصيدلي',
   pharmacy: 'الصيدلية',
 };
@@ -1260,10 +1325,23 @@ export function translateArToEn(text?: string | null): string {
 export function translateEnToAr(text?: string | null): string {
   const rawSrc = sanitizeContentText(text).trim();
   // P1-1: «gluten free» = خالٍ من الجلوتين، لا «مجاني».
-  const src = rawSrc.replace(/\b([A-Za-z]+)[-\s]free\b/gi, (m, w: string) => {
-    const ar = EN_TO_AR.get(w.toLowerCase());
-    return ar ? `خالٍ من ${ar}` : m;
-  });
+  const src = rawSrc
+    .replace(
+      /\b([A-Za-z]+)\s+and\s+([A-Za-z]+)[-\s]free\b/gi,
+      (m, a: string, b: string) => {
+        const arA = EN_TO_AR.get(a.toLowerCase());
+        const arB = EN_TO_AR.get(b.toLowerCase());
+        return arA && arB ? `خالٍ من ${arA} و${arB}` : m;
+      },
+    )
+    .replace(/\b([A-Za-z]+)[-\s]free\b/gi, (m, w: string) => {
+      const ar = EN_TO_AR.get(w.toLowerCase());
+      return ar ? `خالٍ من ${ar}` : m;
+    })
+    .replace(/\bfree\s+(?:of|from)\s+([A-Za-z]+)\b/gi, (m, w: string) => {
+      const ar = EN_TO_AR.get(w.toLowerCase());
+      return ar ? `خالٍ من ${ar}` : m;
+    });
   if (!src) return '';
   if (!/[A-Za-z]/.test(src)) return src;
   // نص مخلوط: الكلمات العربية تفضل كما هي لا تُعاد ترجمتها/تتكسر.
@@ -1358,6 +1436,8 @@ const SAFETY_AR = new Set(
     'جرعه',
     'منتهي',
     'كحول',
+    'مضاد',
+    'شراب',
   ].map(normKey),
 );
 function knownArWord(core: string): boolean {
@@ -1428,7 +1508,7 @@ export function assessTranslationQuality(
     // unknown word = incomplete; otherwise translation must
     // succeed unless mostly-unknown longer text.
     const safetyContext =
-      /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
+      /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ|مضاد|شراب|كحة|سعال)/.test(
         src,
       );
     // Depths P2-3: one unknown word in a SHORT text is a large
@@ -1450,13 +1530,18 @@ export function assessTranslationQuality(
   if (!/[A-Za-z]/.test(src)) return done(true, [], 0, null);
   const toks = src
     .replace(/https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g, ' ')
-    .split(/[\s/\\|,;:!?()«»"']+/)
+    // i18n8 P1-2: hyphenated compounds («gluten-free») tokenise
+    // as their parts, so the quality gate sees known words.
+    .split(/[\s/\\|,;:!?()«»"'-]+/)
     .map((t) => t.replace(/^[-.]+|[-.]+$/g, ''))
     .filter((t) => /[A-Za-z]/.test(t));
   const unknown = toks.filter((t) => {
     if (/\d/.test(t)) return false; // أكواد/موديلات
     if (/^[A-Z]{2,}$/.test(t)) return false; // اختصارات
     if (/^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(t)) return false; // CamelCase ماركة
+    // i18n8 P2-8: a Titlecase unknown is a proper name/brand kept
+    // as written («Ahmed Nagah»), not a missing translation.
+    if (/^[A-Z][a-z]+$/.test(t) && !EN_TO_AR.has(t.toLowerCase())) return false;
     return !EN_TO_AR.has(t.toLowerCase());
   });
   const safetyUnknown = unknown.some((t) =>
@@ -1489,9 +1574,13 @@ export function assessTranslationQuality(
     /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
       src,
     );
+  // i18n8 P2-8: mirror the AR->EN short-text rule — one unknown
+  // word in a short text is a large share of it, never stored as
+  // a complete translation (original + language label instead).
   const incomplete =
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||
+    (unknown.length >= 1 && toks.length <= 4) ||
     (unknown.length >= 2 && ratio > 0.3) ||
     (unknown.length >= 3 && ratio > 0.25) ||
     (unknown.length >= 4 && ratio > 0.2);
@@ -1609,7 +1698,12 @@ export function bilingualPair(
     const brandLike =
       primaryIn === enIn &&
       (!/\s/.test(primaryIn) ||
-        /^[A-Z][A-Za-z0-9+.-]*(\s+[A-Z][A-Za-z0-9+.-]*)*$/.test(primaryIn));
+        /^[A-Z][A-Za-z0-9+.-]*(\s+[A-Z][A-Za-z0-9+.-]*)*$/.test(primaryIn)) &&
+      // i18n8: a translatable Titlecase phrase («Grilled Chicken»)
+      // is content, not a brand — its Arabic twin must generate
+      // (pre-existing failure at 262b790d). True brands («Coca
+      // Cola») generate themselves unchanged and stay literal.
+      arabicVersionOf(primaryIn) === primaryIn;
     if (brandLike) return { ar: primaryIn, en: enIn };
     if (pLang === 'en' && eLang === 'en')
       return { ar: arabicVersionOf(primaryIn), en: enIn };
@@ -1987,8 +2081,108 @@ export function applyContentI18n(
  * owner's original text are never modified, and a manually written
  * translation is never overwritten — only empty sides are filled.
  */
+/**
+ * i18n8 P1-1: a stale/failed/pending twin must never reach the
+ * customer as current. Masking follows the display policy
+ * (default 'original': twin -> null, so the frontend shows the
+ * original + its language label; 'hide': '' + hidden marker;
+ * 'current': explicit owner choice keeps the text). The stale
+ * marker travels with the row either way; the stored manual
+ * text itself is untouched (owner review/retry still sees it
+ * through the translation-status surface).
+ */
+export function maskStaleTranslationFields<T extends Record<string, unknown>>(
+  row: T,
+  staleFields: Iterable<string>,
+): T {
+  const fields = [...new Set(staleFields)].filter(Boolean);
+  if (!fields.length) return row;
+  const policy = String(process.env.TRANSLATION_DISPLAY_POLICY ?? '')
+    .trim()
+    .toLowerCase();
+  const out: Record<string, unknown> = { ...row };
+  for (const f of fields) {
+    out[`${f}TranslationStale`] = true;
+    if (policy === 'current') continue;
+    if (policy === 'hide') {
+      out[f] = '';
+      out[`${f}TranslationHidden`] = true;
+    } else {
+      out[f] = null;
+    }
+  }
+  out.translationStaleFields = fields;
+  return out as T;
+}
+
+/**
+ * i18n8 P1-1: stale/failed/pending fields per entity id from the
+ * lifecycle table, verified against the row's current twin text
+ * by the caller (a record whose translatedText no longer matches
+ * the row is not masking a newer manual edit). Best-effort: a
+ * legacy DB without the table returns an empty map.
+ */
+export async function fetchStaleTranslationFields(
+  ds: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  entityTable: string,
+  ids: string[],
+): Promise<Map<string, Map<string, string>>> {
+  const out = new Map<string, Map<string, string>>();
+  const uniq = [...new Set(ids)].filter(
+    (id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id),
+  );
+  if (!uniq.length || typeof ds?.query !== 'function') return out;
+  try {
+    const rows = (await ds.query(
+      `SELECT "entityId"::text AS "entityId", field,
+              "translatedText" AS "translatedText"
+         FROM public.content_translations
+        WHERE "entityTable" = $1
+          AND "entityId" = ANY($2::uuid[])
+          AND status IN ('stale', 'failed', 'pending')
+          AND "translatedText" IS NOT NULL
+          AND trim("translatedText") <> ''`,
+      [entityTable, uniq],
+    )) as Array<{
+      entityId: string;
+      field: string;
+      translatedText: string;
+    }>;
+    for (const r of rows ?? []) {
+      if (!r?.entityId || !r?.field) continue;
+      const byField = out.get(r.entityId) ?? new Map<string, string>();
+      byField.set(r.field, String(r.translatedText ?? ''));
+      out.set(r.entityId, byField);
+    }
+  } catch {
+    /* legacy DB without lifecycle table: no masking data */
+  }
+  return out;
+}
+
+/** Fields from a stale map whose recorded twin still matches the
+ *  row's current value (trimmed) — those are the ones to mask. */
+export function staleFieldsMatchingRow(
+  row: Record<string, unknown>,
+  byField: Map<string, string> | undefined,
+): string[] {
+  if (!byField) return [];
+  const fields: string[] = [];
+  for (const [field, recorded] of byField) {
+    const current = row[field];
+    if (
+      typeof current === 'string' &&
+      current.trim() &&
+      current.trim() === recorded.trim()
+    )
+      fields.push(field);
+  }
+  return fields;
+}
+
 export function fillContentI18nOnRead<T extends Record<string, unknown>>(
   row: T,
+  staleFields?: Iterable<string>,
 ): T {
   if (!row || typeof row !== 'object') return row;
   const out: Record<string, unknown> = { ...row };
@@ -2067,5 +2261,13 @@ export function fillContentI18nOnRead<T extends Record<string, unknown>>(
       }
     }
   }
+  // i18n8 P1-1: mask stale twins AFTER filling, so a stale manual
+  // twin is never refilled/regenerated into a "current" display
+  // and never shown as-is to the customer (original + label).
+  const stale = new Set<string>(staleFields ?? []);
+  const carried = (row as Record<string, unknown>).translationStaleFields;
+  if (Array.isArray(carried))
+    for (const f of carried) if (typeof f === 'string') stale.add(f);
+  if (stale.size) return maskStaleTranslationFields(out as T, stale);
   return out as T;
 }

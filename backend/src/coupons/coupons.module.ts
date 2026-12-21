@@ -65,7 +65,11 @@ import {
 import { parsePagination } from '../pagination';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
-import { fillContentI18nOnRead } from '../content-i18n';
+import {
+  fetchStaleTranslationFields,
+  fillContentI18nOnRead,
+  staleFieldsMatchingRow,
+} from '../content-i18n';
 import { assertActivityNotFrozen } from '../commission-freeze';
 import { sharedLimiter } from '../scale/shared-limiter';
 import type { SharedLimiter } from '../scale/shared-limiter';
@@ -161,12 +165,18 @@ export class UpdateCouponDto {
 // inactive coupon presented publicly has its code redacted, so a
 // future public caller cannot publish private codes by accident.
 // 'admin' callers (owner list, create/update responses) opt in.
-function presentCoupon(c: Coupon, scope: 'public' | 'admin' = 'public') {
+function presentCoupon(
+  c: Coupon,
+  scope: 'public' | 'admin' = 'public',
+  staleFields: string[] = [],
+) {
   const publicSafe = scope === 'admin' || (!c.vendorId && c.active);
   // R3 EN residue: legacy coupons without descriptionEn are filled
   // on read so the EN offers screen never shows raw Arabic.
+  // i18n8 P1-1: stale manual descriptionEn masked for the public.
   c = fillContentI18nOnRead(
     c as unknown as Record<string, unknown>,
+    scope === 'public' ? staleFields : [],
   ) as unknown as Coupon;
   return {
     id: c.id,
@@ -331,7 +341,21 @@ export class CouponsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return rows.map((c) => presentCoupon(c, 'public'));
+    const staleCoupons = await fetchStaleTranslationFields(
+      this.ds,
+      'coupons',
+      rows.map((c) => c.id),
+    );
+    return rows.map((c) =>
+      presentCoupon(
+        c,
+        'public',
+        staleFieldsMatchingRow(
+          c as unknown as Record<string, unknown>,
+          staleCoupons.get(c.id),
+        ),
+      ),
+    );
   }
 
   /** Owner admin list: everything, including inactive/expired. */

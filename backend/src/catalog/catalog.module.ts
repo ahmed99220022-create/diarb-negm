@@ -238,7 +238,10 @@ import {
 } from '../news-events-extra';
 import {
   bilingualPair,
+  fetchStaleTranslationFields,
   fillContentI18nOnRead,
+  maskStaleTranslationFields,
+  staleFieldsMatchingRow,
   truncateAtWord,
   detectContentLang,
   setTranslationFrozenCache,
@@ -2004,9 +2007,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       take: pg.take,
       skip: pg.skip,
     });
-    const filled = rows.map((c) =>
-      fillContentI18nOnRead(c as unknown as Record<string, unknown>),
+    // i18n8 P1-1: stale manual twins never reach the customer as
+    // current (original + label); the owner/full reader keeps the
+    // text plus the stale marker for review.
+    const staleCats = await fetchStaleTranslationFields(
+      this.ds,
+      'categories',
+      rows.map((c) => c.id),
     );
+    const filled = rows.map((c) => {
+      const row = c as unknown as Record<string, unknown>;
+      const stale = staleFieldsMatchingRow(row, staleCats.get(c.id));
+      if (!full) return fillContentI18nOnRead(row, stale);
+      const filledRow = fillContentI18nOnRead(row) as Record<
+        string,
+        unknown
+      >;
+      for (const f of stale) filledRow[`${f}TranslationStale`] = true;
+      if (stale.length) filledRow.translationStaleFields = stale;
+      return filledRow;
+    });
     if (full) return filled;
     const newsVisible = await newsSectionEffectivelyVisible(
       this.ds.getRepository(AppConfig),
@@ -3203,13 +3223,35 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       !!requester,
       summariesWithCtx.ctx,
     );
-    return rows.map((r) => ({
-      // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
-      ...fillContentI18nOnRead(r as unknown as Record<string, unknown>),
-      isFavorite: requester ? favVendorIds.has(r.id) : false,
-      distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
-      inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
-    }));
+    // i18n8 P1-1: stale manual vendor twins masked for customers;
+    // the vendor's own owner / platform owner keep text + marker.
+    const staleVendors = await fetchStaleTranslationFields(
+      this.ds,
+      'vendors',
+      rows.map((r) => r.id),
+    );
+    return rows.map((r) => {
+      const row = r as unknown as Record<string, unknown>;
+      const stale = staleFieldsMatchingRow(row, staleVendors.get(r.id));
+      const own =
+        !!requester &&
+        (requester.id === (r as { ownerId?: string }).ownerId ||
+          requester.role === 'admin');
+      const filledRow = (
+        own ? fillContentI18nOnRead(row) : fillContentI18nOnRead(row, stale)
+      ) as Record<string, unknown>;
+      if (own && stale.length) {
+        for (const f of stale) filledRow[`${f}TranslationStale`] = true;
+        filledRow.translationStaleFields = stale;
+      }
+      return {
+        // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
+        ...filledRow,
+        isFavorite: requester ? favVendorIds.has(r.id) : false,
+        distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
+        inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
+      };
+    });
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -3296,8 +3338,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester },
     );
     // F32 DISCOVERY — star state for the vendor page.
+    // i18n8 P1-1: stale manual twins masked for customers.
+    const staleVendor = staleFieldsMatchingRow(
+      row as unknown as Record<string, unknown>,
+      (
+        await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])
+      ).get(v.id),
+    );
+    const ownVendor =
+      !!requester &&
+      (requester.id === v.ownerId || requester.role === 'admin');
+    const filledVendor = (
+      ownVendor
+        ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
+        : fillContentI18nOnRead(
+            row as unknown as Record<string, unknown>,
+            staleVendor,
+          )
+    ) as Record<string, unknown>;
+    if (ownVendor && staleVendor.length) {
+      for (const f of staleVendor)
+        filledVendor[`${f}TranslationStale`] = true;
+      filledVendor.translationStaleFields = staleVendor;
+    }
     return {
-      ...fillContentI18nOnRead(row as unknown as Record<string, unknown>),
+      ...filledVendor,
       isFavorite: requester
         ? await this.favorites.isFavorite(requester.id, 'vendor', v.id)
         : false,
@@ -8215,6 +8280,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       select: { id: true, slug: true, nameAr: true },
     });
     const byId = new Map(cats.map((c) => [c.id, c]));
+    // i18n8 P1-1: stale manual product twins (name/description/
+    // menu section) never reach the customer as current — masked
+    // to original + label below; privileged rows keep text+marker.
+    const staleProducts = await fetchStaleTranslationFields(
+      this.ds,
+      'products',
+      rows.map((p) => p.id),
+    );
     return rows.map((p) => {
       const cat = byId.get(p.categoryId);
       // الصورة الافتراضية المضمّنة (SVG ~1.3KB/صف) لا تسافر في
@@ -8227,7 +8300,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const nm = bilingualPair(p.nameAr, p.nameEn);
       const ds = bilingualPair(p.description, p.descriptionEn);
       const ms = bilingualPair(p.menuSection ?? '', p.menuSectionEn);
-      return slimProductForList({
+      const presented = slimProductForList({
         // Depths P2-4: explicit allowlist. Public rows carry no
         // batchCode/stock/expiryDate/lastStockoutAt/sortOrder; the
         // storefront quantity cap reads stockAvailable (capped, so
@@ -8280,7 +8353,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           categorySlug: cat?.slug ?? null,
           categoryName: cat?.nameAr ?? null,
         }),
-      });
+      }) as Record<string, unknown>;
+      const stale = staleFieldsMatchingRow(
+        presented,
+        staleProducts.get(p.id),
+      );
+      if (!stale.length) return presented;
+      if (privileged) {
+        for (const f of stale) presented[`${f}TranslationStale`] = true;
+        presented.translationStaleFields = stale;
+        return presented;
+      }
+      return maskStaleTranslationFields(presented, stale);
     });
   }
 
