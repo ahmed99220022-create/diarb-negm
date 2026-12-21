@@ -15,6 +15,7 @@ import {
   CipherGCM,
 } from 'crypto';
 import { readFileSync, statSync } from 'fs';
+import { envBool } from '../env-bool';
 
 const MAGIC = Buffer.from('DNENC1\n', 'utf8');
 const ENVELOPE_FORMAT = 'diarb-negm-encrypted-backup';
@@ -67,21 +68,23 @@ export function parseBackupKey(material: unknown): Buffer {
   return buf;
 }
 
-export function loadBackupKeyFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { required?: boolean } = {},
+function loadKeyPair(
+  env: NodeJS.ProcessEnv,
+  inlineName: string,
+  fileName: string,
+  required: boolean,
 ): Buffer | null {
-  const inline = env.BACKUP_ENCRYPTION_KEY;
-  const file = env.BACKUP_ENCRYPTION_KEY_FILE;
+  const inline = env[inlineName];
+  const file = env[fileName];
   if (inline && file) {
     throw new Error(
-      'backup-encryption-key-invalid: set only one of BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE',
+      `backup-encryption-key-invalid: set only one of ${inlineName} / ${fileName}`,
     );
   }
   if (!inline && !file) {
-    if (opts.required) {
+    if (required) {
       throw new Error(
-        'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',
+        `backup-encryption-key-missing: set ${inlineName} or ${fileName} (key custody is separate from the backup files)`,
       );
     }
     return null;
@@ -92,7 +95,7 @@ export function loadBackupKeyFromEnv(
     stat = statSync(file as string);
   } catch {
     throw new Error(
-      'backup-encryption-key-missing: BACKUP_ENCRYPTION_KEY_FILE does not exist or is unreadable',
+      `backup-encryption-key-missing: ${fileName} does not exist or is unreadable`,
     );
   }
   if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
@@ -103,10 +106,87 @@ export function loadBackupKeyFromEnv(
   return parseBackupKey(readFileSync(file as string, 'utf8'));
 }
 
+export function loadBackupKeyFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { required?: boolean } = {},
+): Buffer | null {
+  return loadKeyPair(
+    env,
+    'BACKUP_ENCRYPTION_KEY',
+    'BACKUP_ENCRYPTION_KEY_FILE',
+    !!opts.required,
+  );
+}
+
+export interface BackupKeySet {
+  /** Encrypts every NEW backup; also tried first on decrypt. */
+  current: Buffer | null;
+  /** BACKUP_ENCRYPTION_KEY_OLD / _OLD_FILE — DECRYPT ONLY, for
+   *  backups made before a rotation (adversarial audit 2: a single
+   *  key slot made rotation strand every older backup). Never used
+   *  to encrypt. Must differ from the current key. */
+  old: Buffer | null;
+}
+
+export function loadBackupKeysFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { required?: boolean } = {},
+): BackupKeySet {
+  const current = loadBackupKeyFromEnv(env, opts);
+  const old = loadKeyPair(
+    env,
+    'BACKUP_ENCRYPTION_KEY_OLD',
+    'BACKUP_ENCRYPTION_KEY_OLD_FILE',
+    false,
+  );
+  if (old && !current) {
+    throw new Error(
+      'backup-encryption-key-invalid: BACKUP_ENCRYPTION_KEY_OLD is decrypt-only and requires a current BACKUP_ENCRYPTION_KEY (new backups must encrypt with the current key)',
+    );
+  }
+  if (old && current && old.equals(current)) {
+    throw new Error(
+      'backup-encryption-key-invalid: BACKUP_ENCRYPTION_KEY_OLD must differ from BACKUP_ENCRYPTION_KEY (rotation did not change the key)',
+    );
+  }
+  return { current, old };
+}
+
+/** Decrypt trying the key whose fingerprint matches the envelope
+ *  key_id first, then the other configured key. Fail-closed: a
+ *  backup needing a retired key that is not configured as OLD
+ *  refuses with the same closed error, no partial plaintext. */
+export function decryptBackupBufferWithKeys(
+  buf: Buffer,
+  keys: BackupKeySet,
+  opts: { context?: string } = {},
+): Buffer {
+  const candidates = [keys.current, keys.old].filter(
+    (k): k is Buffer => !!k,
+  );
+  if (!candidates.length) {
+    throw new Error(
+      'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',
+    );
+  }
+  let lastError: Error | null = null;
+  for (const key of candidates) {
+    try {
+      return decryptBackupBuffer(buf, key, opts);
+    } catch (e) {
+      lastError = e as Error;
+      // Only a wrong-key verdict may fall through to the OLD key;
+      // tamper/context/format errors are final for every key.
+      if (!/wrong key/.test(lastError.message)) throw lastError;
+    }
+  }
+  throw lastError ?? new Error('backup-decryption-failed');
+}
+
 export function encryptionRequiredFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return env.BACKUP_ENCRYPTION_REQUIRED === 'true';
+  return envBool(env, 'BACKUP_ENCRYPTION_REQUIRED');
 }
 
 export function isEncryptedBackup(buf: Buffer): boolean {

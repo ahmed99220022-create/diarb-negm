@@ -34,7 +34,8 @@ const { Client } = require('pg');
 const {
   isEncryptedBackup,
   decryptBackupBuffer,
-  loadBackupKeyFromEnv,
+  decryptBackupBufferWithKeys,
+  loadBackupKeysFromEnv,
   encryptionRequiredFromEnv,
 } = require('./lib/backup-crypto');
 
@@ -50,7 +51,12 @@ function unwrapBackupFile(
   if (isEncryptedBackup(buf)) {
     return {
       encrypted: true,
-      plaintext: decryptBackupBuffer(buf, key, { context: 'db-backup' }),
+      // key may be a {current, old} set (decrypt-only OLD for
+      // pre-rotation backups) or a single Buffer (legacy callers).
+      plaintext:
+        key && !Buffer.isBuffer(key)
+          ? decryptBackupBufferWithKeys(buf, key, { context: 'db-backup' })
+          : decryptBackupBuffer(buf, key, { context: 'db-backup' }),
     };
   }
   if (requireEncryption || !allowPlaintext) {
@@ -344,7 +350,7 @@ async function main() {
   // required mode all stop here with zero writes.
   let unwrapped;
   try {
-    const key = loadBackupKeyFromEnv(process.env, { required: false });
+    const key = loadBackupKeysFromEnv(process.env, { required: false });
     unwrapped = unwrapBackupFile(gz, {
       key,
       allowPlaintext,
@@ -707,6 +713,39 @@ async function main() {
         console.error(
           'MISMATCH action_idempotency_records: table/RLS/PK/index verification failed after restore',
         );
+      }
+      // Column shape too: CREATE TABLE IF NOT EXISTS keeps a
+      // pre-existing partial table's wrong columns (audit 2).
+      const idemCols = await client.query(
+        `SELECT a.attname AS name,
+                format_type(a.atttypid, a.atttypmod) AS type,
+                a.attnotnull AS notnull
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND c.relname = 'action_idempotency_records'
+            AND a.attnum > 0 AND NOT a.attisdropped`,
+      );
+      const wantCols = {
+        actor_id: ['text', true],
+        action_id: ['text', true],
+        idempotency_key: ['text', true],
+        fingerprint: ['character(64)', true],
+        status: ['text', true],
+        result: ['jsonb', false],
+        created_at: ['timestamp with time zone', true],
+        updated_at: ['timestamp with time zone', true],
+        expires_at: ['timestamp with time zone', true],
+      };
+      for (const [name, [type, notnull]] of Object.entries(wantCols)) {
+        const got = idemCols.rows.find((c) => c.name === name);
+        if (!got || got.type !== type || (notnull && !got.notnull)) {
+          failures++;
+          console.error(
+            `MISMATCH action_idempotency_records column ${name}: expected ${type}${notnull ? ' NOT NULL' : ''}, got ${got ? got.type : 'missing'}`,
+          );
+        }
       }
     }
     const rls = await client.query(

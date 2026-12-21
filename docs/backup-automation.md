@@ -177,3 +177,55 @@ restore/RTO proof, failure-alert delivery proof, and key rotation
   real offsite objects); it was NOT enabled by the code change that
   added it. Retain every encryption key at least as long as the
   backups made with it.
+
+## Adversarial audit 2 fixes (2026-12-21)
+
+- **Env normalization unified**: every backup/ops boolean parses
+  through `env-bool.ts` — `TRUE`/`True`/`true` accepted identically
+  by the boot gate and runtime; any other value refuses boot (prod)
+  or fails the backup/tick loudly naming the variable. No silent
+  disabled backups from a case mismatch.
+- **Decrypt-only old key**: `BACKUP_ENCRYPTION_KEY_OLD` (or
+  `_OLD_FILE`, 0600) decrypts pre-rotation backups in-app and in
+  the operator tools; new backups always encrypt with the current
+  key. OLD must differ from current and requires a current key;
+  the boot gate validates it when set. Rotation procedure in
+  `docs/backup-encryption-operations.md` now sets OLD before
+  swapping the current key, and removes OLD only after the last
+  backup with its `key_id` ages out.
+- **Audit-chain anchor**: successful verifications append to the
+  insert-only `audit_chain_anchor` table (RLS, guard triggers,
+  preserved on restore, included in backups so offsite copies
+  carry it). Verification re-reads the live head after the walk
+  and refuses a head/tail behind the newest anchor — rewinding
+  head + tail together no longer verifies clean. Boot
+  verification runs **after listen** (healthcheck-safe); until it
+  lands the recorded verdict carries `stale`/`ageSeconds` in the
+  admin backup list, which alerts on stale/unknown as well as
+  broken.
+- **Restore under load**: the owner restore raises a per-process
+  write gate before the safety backup — HTTP writes get an
+  explicit retryable 503, reads continue — and retries once with
+  a fresh safety backup if a write bypassed the gate
+  (scheduler/internal/other replica). The watermark abort before
+  any wipe is unchanged; multi-replica deploys should still
+  restore from one replica / a quiet window.
+- **Failed-row chunks**: marking a backup failed (incl. required
+  offsite failure) deletes its chunks in the same transaction,
+  `reapStale` clears chunks on every failed row, and offsite
+  alerts no longer claim "ready inside the platform" when
+  required-offsite will mark it failed.
+- **B2 bucket lifecycle — OFF, owner decision pending**: the app
+  deliberately does NOT manage provider-side bucket lifecycle
+  (the bucket-restricted key must not hold bucket-admin rights),
+  and app-side offsite retention stays OFF by default. Status is
+  explicit (`offsiteBucketLifecycle:
+  unmanaged-owner-decision-pending` in the automation status).
+  Owner decision needed in the B2 console: lifecycle rules for
+  (a) incomplete multipart uploads (cancel after 1 day) and
+  (b) old/hidden file versions — note B2 versioning means an
+  app-side DELETE only hides a version; without a lifecycle rule
+  deleted sets keep consuming storage and remain recoverable,
+  which may be desired (ransomware/accident protection) or not
+  (cost/retention compliance). Until the owner decides, nothing
+  provider-side is changed by code.

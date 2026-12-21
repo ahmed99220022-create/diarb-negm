@@ -42,6 +42,7 @@ import {
   normalizeReceiptRef,
 } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
+import { restoreWriteGateMiddleware } from './backup/restore-write-gate';
 import { corsOptions } from './cors';
 import {
   pruneRateLimitMap,
@@ -532,6 +533,10 @@ async function bootstrap() {
   // for /health (src/observability.ts). Before body parsing/routes so
   // even a 413/500 carries an id the user can quote to support.
   app.use(observabilityMiddleware());
+  // Restore write gate: during an owner restore, HTTP writes get
+  // an explicit retryable 503 (reads continue) instead of being
+  // wiped or hanging behind ACCESS EXCLUSIVE locks.
+  app.use(restoreWriteGateMiddleware());
   // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
   // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش
@@ -841,24 +846,12 @@ async function bootstrap() {
         '[audit-hash-chain]',
         redactLogString(JSON.stringify(chainGuard), 500),
       );
-      // Runtime chain verification (audit 2026-12-21): recompute
-      // hashes at boot (incremental from the stored anchor, full
-      // weekly) and record the verdict on audit_chain_head — a
-      // broken chain is explicit state + owner alert, legacy rows
-      // stay 'incomplete-legacy', never claimed verified.
-      const chainVerify = await runAuditChainVerification(ds);
-      console.log(
-        '[audit-chain-verify]',
-        redactLogString(
-          JSON.stringify({
-            status: chainVerify.status,
-            mode: chainVerify.mode,
-            legacyRows: chainVerify.legacyRows,
-            brokenAtSeq: chainVerify.brokenAtSeq,
-          }),
-          500,
-        ),
-      );
+      // Runtime chain verification runs AFTER listen (below):
+      // a full recompute over a large log before listen could
+      // exceed the platform healthcheck and crash-loop the deploy
+      // (adversarial audit 2). Enforcing the triggers above stays
+      // fail-closed before listen; the verdict itself is explicit
+      // state (verify_* + stale flag) until the async run lands.
     } catch (e) {
       console.error('[rls] failed:', redactLogString((e as Error).message));
       if (isProductionLike()) throw e;
@@ -1358,6 +1351,39 @@ async function bootstrap() {
     server.keepAliveTimeout = 30_000;
   }
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
+
+  // Audit chain verification, async after listen (boot leader
+  // only): /health answers immediately; until this completes the
+  // recorded verdict is whatever the last run left, surfaced with
+  // its age/stale flag in the admin backup list — degraded and
+  // explicit, never a healthcheck crash-loop. Failure logs loudly
+  // and the 6-hourly scheduler task retries.
+  if (runBootWork) {
+    console.log(
+      '[audit-chain-verify] scheduled after listen (degraded until complete)',
+    );
+    void runAuditChainVerification(app.get(DataSource))
+      .then((chainVerify) =>
+        console.log(
+          '[audit-chain-verify]',
+          redactLogString(
+            JSON.stringify({
+              status: chainVerify.status,
+              mode: chainVerify.mode,
+              legacyRows: chainVerify.legacyRows,
+              brokenAtSeq: chainVerify.brokenAtSeq,
+            }),
+            500,
+          ),
+        ),
+      )
+      .catch((e) =>
+        console.error(
+          '[audit-chain-verify] failed (verdict stale until next run):',
+          redactLogString((e as Error).message),
+        ),
+      );
+  }
 
   // R35 (P1-4/P1-5/S-D7/D-19) — the daily subscription job: grace
   // expiry, past-due suspension, due reminders, and any registered

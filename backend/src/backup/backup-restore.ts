@@ -51,10 +51,14 @@ import {
   UploadsService,
 } from '../uploads/uploads.module';
 import {
-  decryptBackupBuffer,
+  decryptBackupBufferWithKeys,
   isEncryptedBackup,
-  loadBackupKeyFromEnv,
+  loadBackupKeysFromEnv,
 } from './backup-crypto';
+import {
+  beginRestoreWriteGate,
+  endRestoreWriteGate,
+} from './restore-write-gate';
 
 /** جداول لا تستبدلها الاستعادة من النسخة أبدًا. */
 export const RESTORE_PRESERVE_TABLES: readonly string[] = [
@@ -62,6 +66,8 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   'platform_backup_chunks',
   'audit_log',
   'audit_chain_head',
+  // Insert-only verification anchors: never rewound by a restore.
+  'audit_chain_anchor',
   // Pre-migration audit archive (2026-12-20): created after older
   // backups, never replaced or cleared by a restore.
   'audit_log_backup_20261220_premigration',
@@ -116,31 +122,122 @@ CREATE INDEX IF NOT EXISTS idx_action_idempotency_expires
   ON public.action_idempotency_records (expires_at);
 `;
 
-/** Create/verify action_idempotency_records (table + RLS + expiry
- *  index). Throws explicitly when verification fails — never a
- *  silent "restored but idempotency broken" state. */
+/** Expected columns (name -> format_type + NOT NULL). A table
+ *  created by an older/partial DDL keeps its wrong shape under
+ *  CREATE TABLE IF NOT EXISTS, so existence + RLS + PK + index
+ *  alone (the old check) could pass a table every idempotent
+ *  action then fails on (adversarial audit 2). */
+export const ACTION_IDEMPOTENCY_COLUMNS: ReadonlyArray<{
+  name: string;
+  type: string;
+  notNull: boolean;
+}> = [
+  { name: 'actor_id', type: 'text', notNull: true },
+  { name: 'action_id', type: 'text', notNull: true },
+  { name: 'idempotency_key', type: 'text', notNull: true },
+  { name: 'fingerprint', type: 'character(64)', notNull: true },
+  { name: 'status', type: 'text', notNull: true },
+  { name: 'result', type: 'jsonb', notNull: false },
+  { name: 'created_at', type: 'timestamp with time zone', notNull: true },
+  { name: 'updated_at', type: 'timestamp with time zone', notNull: true },
+  { name: 'expires_at', type: 'timestamp with time zone', notNull: true },
+];
+
+/** Columns safely addable to a pre-existing partial table
+ *  (nullable or defaulted); anything else missing/wrong-typed is
+ *  an explicit failure, never a silent heal over live claims. */
+const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
+  result: 'jsonb',
+  created_at: 'timestamptz NOT NULL DEFAULT now()',
+  updated_at: 'timestamptz NOT NULL DEFAULT now()',
+  expires_at: "timestamptz NOT NULL DEFAULT now() + interval '10 minutes'",
+};
+
+/** Create/verify action_idempotency_records (table + columns +
+ *  RLS + PK columns + status check + expiry index). Throws
+ *  explicitly naming every mismatch — never a silent "restored
+ *  but idempotency broken" state. */
 export async function ensureActionIdempotencyTable(
   ds: Pick<DataSource, 'query'>,
 ): Promise<void> {
   await ds.query(ACTION_IDEMPOTENCY_DDL);
+  const readColumns = () =>
+    ds.query<Array<{ name: string; type: string; notnull: boolean }>>(
+      `SELECT a.attname AS name,
+              format_type(a.atttypid, a.atttypmod) AS type,
+              a.attnotnull AS notnull
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname = 'action_idempotency_records'
+          AND a.attnum > 0 AND NOT a.attisdropped`,
+    );
+  let columns = await readColumns();
+  const missingAddable = ACTION_IDEMPOTENCY_COLUMNS.filter(
+    (want) =>
+      !columns.some((c) => c.name === want.name) &&
+      ACTION_IDEMPOTENCY_ADDABLE[want.name],
+  );
+  for (const want of missingAddable) {
+    await ds.query(
+      `ALTER TABLE public.action_idempotency_records
+         ADD COLUMN IF NOT EXISTS ${quoteIdent(want.name)} ${ACTION_IDEMPOTENCY_ADDABLE[want.name]}`,
+    );
+  }
+  if (missingAddable.length) columns = await readColumns();
+  const problems: string[] = [];
+  for (const want of ACTION_IDEMPOTENCY_COLUMNS) {
+    const got = columns.find((c) => c.name === want.name);
+    if (!got) problems.push(`missing column ${want.name}`);
+    else if (got.type !== want.type)
+      problems.push(`column ${want.name} type ${got.type} != ${want.type}`);
+    else if (want.notNull && !got.notnull)
+      problems.push(`column ${want.name} must be NOT NULL`);
+  }
   const rows = await ds.query<
-    Array<{ rls: boolean; pk: boolean; idx: boolean }>
+    Array<{
+      rls: boolean;
+      pk_cols: string[] | null;
+      idx: boolean;
+      status_check: boolean;
+    }>
   >(
     `SELECT c.relrowsecurity AS rls,
-            EXISTS (SELECT 1 FROM pg_constraint
-                     WHERE conrelid = c.oid AND contype = 'p') AS pk,
+            (SELECT array_agg(a.attname ORDER BY k.ord)
+               FROM pg_constraint con
+               JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                 ON true
+               JOIN pg_attribute a
+                 ON a.attrelid = c.oid AND a.attnum = k.attnum
+              WHERE con.conrelid = c.oid AND con.contype = 'p') AS pk_cols,
             EXISTS (SELECT 1 FROM pg_indexes
                      WHERE schemaname = 'public'
-                       AND indexname = 'idx_action_idempotency_expires') AS idx
+                       AND indexname = 'idx_action_idempotency_expires') AS idx,
+            EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = c.oid AND contype = 'c'
+                       AND pg_get_constraintdef(oid) LIKE '%in_progress%completed%')
+              AS status_check
        FROM pg_class c
        JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public'
         AND c.relname = 'action_idempotency_records'`,
   );
   const r = rows[0];
-  if (!r || !r.rls || !r.pk || !r.idx) {
+  if (!r) problems.push('table missing');
+  else {
+    if (!r.rls) problems.push('RLS not enabled');
+    const pk = (r.pk_cols ?? []).join(',');
+    if (pk !== 'actor_id,action_id,idempotency_key')
+      problems.push(
+        `primary key columns ${pk || '(none)'} != actor_id,action_id,idempotency_key`,
+      );
+    if (!r.idx) problems.push('expiry index missing');
+    if (!r.status_check) problems.push('status check constraint missing');
+  }
+  if (problems.length) {
     throw new Error(
-      'action_idempotency_records verification failed (table/RLS/PK/index) — refusing to proceed',
+      `action_idempotency_records verification failed (${problems.join('; ')}) — refusing to proceed`,
     );
   }
 }
@@ -692,11 +789,15 @@ export class OwnerRestoreService {
     }
     let plain: Buffer;
     try {
-      const key = loadBackupKeyFromEnv(process.env, { required: true });
-      plain = decryptBackupBuffer(buf, key, { context: 'db-backup' });
+      // Current key first, decrypt-only OLD key for pre-rotation
+      // backups (BACKUP_ENCRYPTION_KEY_OLD).
+      const keys = loadBackupKeysFromEnv(process.env, { required: true });
+      plain = decryptBackupBufferWithKeys(buf, keys, {
+        context: 'db-backup',
+      });
     } catch {
       throw new HttpException(
-        'ماقدرناش نفك تشفير النسخة بالمفتاح الحالي — اتوقفت من غير أي تغيير',
+        'ماقدرناش نفك تشفير النسخة بالمفتاح الحالي ولا المفتاح القديم (BACKUP_ENCRYPTION_KEY_OLD) — اتوقفت من غير أي تغيير',
         422,
       );
     }
@@ -894,7 +995,7 @@ export class OwnerRestoreService {
         ...storageReconcileWarnings(externalMediaStorage).ar,
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
-        'أي كتابة جديدة أثناء نسخة الأمان هتوقف الاستعادة قبل أي مسح (حماية من فقد صامت) — عاين وحاول تاني في وقت هادي. إشعارات النظام في الفترة دي ممكن تتمسح.',
+        'أثناء الاستعادة الكتابة من التطبيق هتقف مؤقتًا برسالة واضحة (503) والقراءة شغالة، عشان الاستعادة تكمل من غير فقد. أي كتابة داخلية تتسلل هتوقف الاستعادة قبل أي مسح وتتعاد مرة تلقائيًا. إشعارات النظام في الفترة دي ممكن تتمسح.',
         'المعاينة دي لمرة واحدة وصالحة 10 دقائق ليك انت بس — لو الرد ضاع عاين من جديد، نفس المعاينة مش هتتنفذ مرتين.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
         'كل المستخدمين هيتسجل خروجهم ويسجلوا دخول من جديد، وانت كمان.',
@@ -912,7 +1013,7 @@ export class OwnerRestoreService {
         ...storageReconcileWarnings(externalMediaStorage).en,
         'All data created after this backup will be removed; the app returns to the backup moment.',
         'A safety backup of the current state is taken first, so you can go back.',
-        'Any new write during the safety backup aborts the restore before any wipe (no silent loss) — re-preview and retry in a quiet moment. System notifications in that window may be wiped.',
+        'During the restore, app writes pause with a clear retryable 503 (reads keep working) so it can complete without loss. A write that bypasses the gate aborts before any wipe and retries once automatically. System notifications in that window may be wiped.',
         'This preview is single-use, valid 10 minutes, for you only — if the response is lost, preview again; the same preview never executes twice.',
         'The audit log and the backups themselves are never wiped.',
         'Everyone will be signed out and must sign in again, including you.',
@@ -1104,52 +1205,72 @@ export class OwnerRestoreService {
     // nor leave idempotent actions broken afterwards.
     await ensureActionIdempotencyTable(this.ds);
     const startedAt = Date.now();
-    // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
-    let safety: BackupRow;
+    // Write gate BEFORE the safety backup (adversarial audit 2):
+    // HTTP writes get an explicit retryable 503 and reads keep
+    // working, so the watermark window is quiet and restore is
+    // actually possible under load. The watermark hash check
+    // under lock still aborts (no wipe, no silent loss) if a
+    // write bypassed the gate (scheduler/internal/other replica);
+    // one automatic retry with a fresh safety backup then runs
+    // while the gate is still held.
+    beginRestoreWriteGate();
     try {
-      safety = await this.backups.createManual(actor, ip, ua);
-    } catch {
-      // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
-      throw new HttpException(
-        'نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش',
-        500,
-      );
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
+        let safety: BackupRow;
+        try {
+          safety = await this.backups.createManual(actor, ip, ua);
+        } catch {
+          // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
+          throw new HttpException(
+            'نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش',
+            500,
+          );
+        }
+        const safetyManifest = await this.backups.getManifest(safety.id);
+        if (!safetyManifest?.tables?.length) {
+          throw new HttpException(
+            'بيان نسخة الأمان مش متاح للتحقق — الاستعادة اتوقفت قبل أي مسح',
+            500,
+          );
+        }
+        try {
+          const result = await this.restoreInTransaction(
+            actor,
+            row,
+            doc,
+            safety,
+            safetyManifest.tables as Array<{
+              name: string;
+              row_count: number;
+              content_sha256: string;
+            }>,
+          );
+          return {
+            restored: true,
+            backupId: row.id,
+            safetyBackupId: safety.id,
+            tablesRestored: result.tablesRestored,
+            rowsRestored: result.rowsRestored,
+            durationMs: Date.now() - startedAt,
+            attempts: attempt,
+            signOutRequired: true,
+          };
+        } catch (e) {
+          const code = (e as { code?: string })?.code;
+          if (code === 'restore-watermark-abort' && attempt < 2) {
+            console.error(
+              '[restore] watermark abort (write bypassed the gate) — retrying once with a fresh safety backup, gate still held',
+            );
+            continue;
+          }
+          throw e;
+        }
+      }
+      throw new HttpException('الاستعادة ما اكتملتش — حاول تاني', 500);
+    } finally {
+      endRestoreWriteGate();
     }
-    // صفا البدء والنتيجة حول التنفيذ كله من runSensitiveWithAudit
-    // في execute؛ وصف backup.restore_committed داخل معاملة
-    // الاستعادة نفسها إثبات النجاح الذري.
-    // Watermark: the safety manifest is the exact state the safety
-    // snapshot captured. restoreInTransaction re-hashes the live
-    // tables under ACCESS EXCLUSIVE locks and aborts before any
-    // wipe if anything was written after the snapshot — closing
-    // the silent-loss window during safety-backup build/upload.
-    const safetyManifest = await this.backups.getManifest(safety.id);
-    if (!safetyManifest?.tables?.length) {
-      throw new HttpException(
-        'بيان نسخة الأمان مش متاح للتحقق — الاستعادة اتوقفت قبل أي مسح',
-        500,
-      );
-    }
-    const result = await this.restoreInTransaction(
-      actor,
-      row,
-      doc,
-      safety,
-      safetyManifest.tables as Array<{
-        name: string;
-        row_count: number;
-        content_sha256: string;
-      }>,
-    );
-    return {
-      restored: true,
-      backupId: row.id,
-      safetyBackupId: safety.id,
-      tablesRestored: result.tablesRestored,
-      rowsRestored: result.rowsRestored,
-      durationMs: Date.now() - startedAt,
-      signOutRequired: true,
-    };
   }
 
   /** Count + content hash of one live table, same canonical form
@@ -1217,7 +1338,10 @@ export class OwnerRestoreService {
       if (!lock[0]?.ok) {
         throw new ConflictException('فيه استعادة شغالة دلوقتي على الخادم');
       }
-      await runner.query(`SET LOCAL lock_timeout = '30s'`);
+      // Short lock wait: HTTP writers are gated (503), so a long
+      // queue here means internal/other-replica writers — abort
+      // clearly instead of freezing reads behind the lock queue.
+      await runner.query(`SET LOCAL lock_timeout = '10s'`);
       await runner.query(`SET LOCAL statement_timeout = 0`);
       const lockTables = [
         ...replace.map((t) => t.name),
@@ -1247,9 +1371,11 @@ export class OwnerRestoreService {
           live.count !== Number(expected.row_count) ||
           live.sha256 !== expected.content_sha256
         ) {
-          throw new ConflictException(
+          const abort = new ConflictException(
             'حصلت كتابات جديدة أثناء نسخة الأمان — الاستعادة اتوقفت قبل أي مسح حمايةً من فقد صامت. عاين من جديد وحاول في وقت هادي',
           );
+          (abort as { code?: string }).code = 'restore-watermark-abort';
+          throw abort;
         }
       }
       for (const t of replace) {

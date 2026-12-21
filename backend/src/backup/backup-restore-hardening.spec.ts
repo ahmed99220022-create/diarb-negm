@@ -393,28 +393,47 @@ describe('5: isolated restore recreates action_idempotency_records', () => {
       'idx_action_idempotency_expires',
     );
   });
-  it('ensure verifies RLS/PK/index and throws when missing', async () => {
-    const bad = {
+  it('ensure verifies RLS/PK/index/columns and throws when missing', async () => {
+    const cols = [
+      ['actor_id', 'text', true],
+      ['action_id', 'text', true],
+      ['idempotency_key', 'text', true],
+      ['fingerprint', 'character(64)', true],
+      ['status', 'text', true],
+      ['result', 'jsonb', false],
+      ['created_at', 'timestamp with time zone', true],
+      ['updated_at', 'timestamp with time zone', true],
+      ['expires_at', 'timestamp with time zone', true],
+    ].map(([name, type, notnull]) => ({ name, type, notnull }));
+    const fake = (rls: boolean, columns = cols) => ({
       query: (sql: string) =>
         Promise.resolve(
           sql.includes('relrowsecurity')
-            ? [{ rls: false, pk: true, idx: true }]
-            : [],
+            ? [
+                {
+                  rls,
+                  pk_cols: ['actor_id', 'action_id', 'idempotency_key'],
+                  idx: true,
+                  status_check: true,
+                },
+              ]
+            : sql.includes('pg_attribute')
+              ? columns
+              : [],
         ),
-    };
-    await expect(ensureActionIdempotencyTable(bad as never)).rejects.toThrow(
-      'verification failed',
-    );
-    const good = {
-      query: (sql: string) =>
-        Promise.resolve(
-          sql.includes('relrowsecurity')
-            ? [{ rls: true, pk: true, idx: true }]
-            : [],
-        ),
-    };
+    });
     await expect(
-      ensureActionIdempotencyTable(good as never),
+      ensureActionIdempotencyTable(fake(false) as never),
+    ).rejects.toThrow('verification failed');
+    // Wrong column type passes RLS/PK/index but must still refuse.
+    const wrongType = cols.map((c) =>
+      c.name === 'fingerprint' ? { ...c, type: 'text' } : c,
+    );
+    await expect(
+      ensureActionIdempotencyTable(fake(true, wrongType) as never),
+    ).rejects.toThrow('column fingerprint type text != character(64)');
+    await expect(
+      ensureActionIdempotencyTable(fake(true) as never),
     ).resolves.toBeUndefined();
   });
 });
@@ -445,6 +464,24 @@ describe('6: chain verification runs and records explicit state', () => {
               verify_last_hash: opts.anchorHash ?? null,
               verify_full_at: opts.fullAt ?? null,
               verify_status: opts.verifyStatus ?? null,
+            },
+          ]);
+        if (sql.includes('audit_chain_anchor')) {
+          if (sql.includes('INSERT')) writes.push({ sql, params });
+          return Promise.resolve(
+            sql.includes('to_regclass')
+              ? [{ reg: 'audit_chain_anchor' }]
+              : [],
+          );
+        }
+        if (
+          sql.includes('FROM public.audit_chain_head WHERE id = 1') &&
+          !sql.includes('verify_last_seq')
+        )
+          return Promise.resolve([
+            {
+              last_hash: opts.headHash ?? AUDIT_GENESIS_HASH,
+              last_seq: opts.headSeq ?? '0',
             },
           ]);
         if (sql.includes('UPDATE public.audit_chain_head')) {

@@ -16,6 +16,7 @@
 // audit details or return values. Fetch is injected for tests.
 import { createHash, createHmac } from 'crypto';
 import type { OffsiteExportPlan } from './backup-automation';
+import { parseEnvBool } from '../env-bool';
 
 export interface OffsiteDestination {
   endpoint: string;
@@ -85,8 +86,14 @@ export function parseOffsiteDestination(
     region,
     accessKeyId: need('BACKUP_OFFSITE_ACCESS_KEY_ID'),
     secretAccessKey: need('BACKUP_OFFSITE_SECRET_ACCESS_KEY'),
-    forcePathStyle:
-      (env.BACKUP_OFFSITE_FORCE_PATH_STYLE ?? 'true').trim() !== 'false',
+    forcePathStyle: (() => {
+      const parsed = parseEnvBool(env.BACKUP_OFFSITE_FORCE_PATH_STYLE);
+      if (parsed.state === 'invalid')
+        throw new Error(
+          'offsite-destination-invalid:BACKUP_OFFSITE_FORCE_PATH_STYLE',
+        );
+      return parsed.state === 'value' ? parsed.value : true;
+    })(),
   };
 }
 

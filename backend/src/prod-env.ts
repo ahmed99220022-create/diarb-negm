@@ -13,7 +13,8 @@ import {
   GLOBAL_RATE_LIMIT_USER_MAX,
 } from './rate-limit-window';
 import { REALTIME_SSE_MAX_CONNECTIONS_CEILING } from './push/realtime-capacity';
-import { loadBackupKeyFromEnv } from './backup/backup-crypto';
+import { loadBackupKeysFromEnv } from './backup/backup-crypto';
+import { BACKUP_BOOL_ENV_VARS, parseEnvBool } from './env-bool';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -370,38 +371,42 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // If BACKUP_OFFSITE_REQUIRED=true also: BACKUP_OFFSITE_ENABLED=true
   // + BACKUP_OFFSITE_ENDPOINT/BUCKET/REGION/ACCESS_KEY_ID/
   // SECRET_ACCESS_KEY.
-  for (const k of [
-    'PLATFORM_BACKUP_ENABLED',
-    'BACKUP_ENCRYPTION_REQUIRED',
-    'BACKUP_OFFSITE_ENABLED',
-    'BACKUP_OFFSITE_REQUIRED',
-  ]) {
-    if (present(env[k]) && !['true', 'false'].includes(norm(env[k]))) {
+  // Same normalization as runtime (env-bool.ts): 'TRUE'/'True'
+  // accepted everywhere; any other value refuses boot naming the
+  // variable instead of silently disabling the protection.
+  for (const k of BACKUP_BOOL_ENV_VARS) {
+    if (parseEnvBool(env[k]).state === 'invalid') {
       problems.push(
-        `${k} must be exactly 'true' or 'false' in production (a typo silently disables the protection)`,
+        `${k} must be exactly 'true' or 'false' (case-insensitive) in production — fix it in Railway before publishing (a typo silently disables the protection)`,
       );
     }
   }
-  if (norm(env.PLATFORM_BACKUP_ENABLED) !== 'true') {
+  const backupBool = (k: string): boolean => {
+    const parsed = parseEnvBool(env[k]);
+    return parsed.state === 'value' && parsed.value;
+  };
+  if (!backupBool('PLATFORM_BACKUP_ENABLED')) {
     problems.push(
-      'PLATFORM_BACKUP_ENABLED=true is required in production (backups must not be silently off)',
+      'PLATFORM_BACKUP_ENABLED=true is required in production (backups must not be silently off) — set it in Railway before publishing',
     );
   }
-  if (norm(env.BACKUP_ENCRYPTION_REQUIRED) !== 'true') {
+  if (!backupBool('BACKUP_ENCRYPTION_REQUIRED')) {
     problems.push(
-      'BACKUP_ENCRYPTION_REQUIRED=true is required in production (plaintext backups are forbidden)',
+      'BACKUP_ENCRYPTION_REQUIRED=true is required in production (plaintext backups are forbidden) — set it in Railway before publishing',
     );
   } else {
     try {
-      loadBackupKeyFromEnv(env, { required: true });
+      // Validates current key AND the decrypt-only OLD key when set
+      // (exactly one source each, OLD != current, OLD needs current).
+      loadBackupKeysFromEnv(env, { required: true });
     } catch {
       problems.push(
-        'backup encryption key is missing/invalid in production (set exactly one of BACKUP_ENCRYPTION_KEY as 44-char base64/64-char hex, or BACKUP_ENCRYPTION_KEY_FILE pointing at a 0600 file)',
+        'backup encryption key is missing/invalid in production (set exactly one of BACKUP_ENCRYPTION_KEY as 44-char base64/64-char hex, or BACKUP_ENCRYPTION_KEY_FILE pointing at a 0600 file; optional decrypt-only BACKUP_ENCRYPTION_KEY_OLD/_OLD_FILE must be valid and differ from the current key)',
       );
     }
   }
-  const offsiteEnabled = norm(env.BACKUP_OFFSITE_ENABLED) === 'true';
-  const offsiteRequired = norm(env.BACKUP_OFFSITE_REQUIRED) === 'true';
+  const offsiteEnabled = backupBool('BACKUP_OFFSITE_ENABLED');
+  const offsiteRequired = backupBool('BACKUP_OFFSITE_REQUIRED');
   if (offsiteRequired && !offsiteEnabled) {
     problems.push(
       'BACKUP_OFFSITE_REQUIRED=true requires BACKUP_OFFSITE_ENABLED=true in production',
@@ -423,9 +428,13 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   }
 
   if (problems.length) {
+    const backupHint = problems.some((p) => /BACKUP|PLATFORM_BACKUP/.test(p))
+      ? '\nRequired in Railway before publishing: PLATFORM_BACKUP_ENABLED=true, BACKUP_ENCRYPTION_REQUIRED=true, exactly one of BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE; if BACKUP_OFFSITE_REQUIRED=true also BACKUP_OFFSITE_ENABLED=true + BACKUP_OFFSITE_ENDPOINT/BUCKET/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY. Optional: BACKUP_ENCRYPTION_KEY_OLD (decrypt-only, after rotation).'
+      : '';
     throw new Error(
       'Refusing to boot in production with missing/unsafe config:\n - ' +
-        problems.join('\n - '),
+        problems.join('\n - ') +
+        backupHint,
     );
   }
 }

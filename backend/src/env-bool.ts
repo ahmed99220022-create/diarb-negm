@@ -1,0 +1,68 @@
+// ONE boolean-env rule for backup/ops switches (adversarial audit 2,
+// 2026-12-21): the production boot gate normalized case ('TRUE'
+// accepted) while runtime checks compared literally to 'true', so a
+// Railway value of TRUE passed the gate and then silently disabled
+// backups at runtime. Every backup/ops switch now parses through
+// here: trim + case-insensitive, exactly 'true'/'false' when set,
+// anything else is an explicit error naming the variable — never a
+// silent false. Unset/blank = the caller's documented fallback.
+
+export type EnvBoolParse =
+  | { state: 'unset' }
+  | { state: 'value'; value: boolean }
+  | { state: 'invalid' };
+
+export function parseEnvBool(raw: string | undefined): EnvBoolParse {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === '') return { state: 'unset' };
+  if (v === 'true') return { state: 'value', value: true };
+  if (v === 'false') return { state: 'value', value: false };
+  return { state: 'invalid' };
+}
+
+/** Parse one switch; invalid values throw a code+name error (never
+ *  the value) so callers fail closed loudly instead of silently. */
+export function envBool(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback = false,
+): boolean {
+  const parsed = parseEnvBool(env[name]);
+  if (parsed.state === 'invalid') {
+    throw new Error(
+      `backup-env-invalid:${name} must be exactly 'true' or 'false' (case-insensitive) when set`,
+    );
+  }
+  return parsed.state === 'value' ? parsed.value : fallback;
+}
+
+/** Collecting variant for config parsers that report error codes:
+ *  invalid pushes `invalid-<name>` and returns the fallback, so the
+ *  caller can fail closed on the collected errors. */
+export function envBoolCollect(
+  env: Record<string, string | undefined>,
+  name: string,
+  errors: string[],
+  fallback = false,
+): boolean {
+  const parsed = parseEnvBool(env[name]);
+  if (parsed.state === 'invalid') {
+    errors.push(`invalid-${name.toLowerCase()}`);
+    return fallback;
+  }
+  return parsed.state === 'value' ? parsed.value : fallback;
+}
+
+/** All backup/ops boolean switches validated by the boot gate and
+ *  the automation config parser — one list, no drift. */
+export const BACKUP_BOOL_ENV_VARS = [
+  'PLATFORM_BACKUP_ENABLED',
+  'PLATFORM_BACKUP_NIGHTLY_DISABLED',
+  'BACKUP_ENCRYPTION_REQUIRED',
+  'BACKUP_OFFSITE_ENABLED',
+  'BACKUP_OFFSITE_REQUIRED',
+  'BACKUP_OFFSITE_FORCE_PATH_STYLE',
+  'BACKUP_OFFSITE_RETENTION_ENABLED',
+  'BACKUP_RETENTION_TIERS_ENABLED',
+  'BACKUP_ALERT_WEBHOOK_ENABLED',
+] as const;

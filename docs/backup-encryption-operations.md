@@ -62,8 +62,12 @@ is retained — deleting a key is deleting those backups.
 
 1. Owner generates the new key (`openssl rand -base64 32`), stores it
    in the password manager labelled with its generation date.
-2. Update the platform secret store (`BACKUP_ENCRYPTION_KEY`) and any
-   CLI key file; keep `BACKUP_ENCRYPTION_REQUIRED=true`.
+2. Set the outgoing key as decrypt-only `BACKUP_ENCRYPTION_KEY_OLD`
+   (or `_OLD_FILE`) in the platform secret store FIRST, then update
+   `BACKUP_ENCRYPTION_KEY` to the new key and any CLI key file;
+   keep `BACKUP_ENCRYPTION_REQUIRED=true`. In-app restore and the
+   operator tools then decrypt old backups with OLD and new ones
+   with the current key; OLD is never used to encrypt.
 3. Create one backup immediately and confirm the manifest `key_id`
    changed to the new fingerprint.
 4. Restore-drill that backup into an isolated empty target with the
@@ -74,7 +78,8 @@ is retained — deleting a key is deleting those backups.
    (e.g. 7 nightly + 4 weekly + 3 monthly ⇒ old key kept ≥ ~3 months
    after rotation, longer if monthly retention grows).
 6. Only after that date, and after a final inventory shows no backup
-   with the old `key_id`, destroy the old key copies deliberately.
+   with the old `key_id`, remove `BACKUP_ENCRYPTION_KEY_OLD` and
+   destroy the old key copies deliberately.
 
 Rotate immediately (and treat old backups as exposed) if the key may
 have leaked: shared host compromise, key pasted anywhere, custodian
