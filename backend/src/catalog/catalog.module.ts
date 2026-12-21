@@ -156,7 +156,6 @@ import {
   termsDetailsAr,
 } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
-import { seedTermsStartsAt } from '../people/subscription-math';
 import {
   vendorTitleFor,
   normalizeGender,
@@ -4331,6 +4330,22 @@ export class CatalogService {
       order: { createdAt: 'ASC' },
     });
     const hadSubscription = !!prevSubRow;
+    // P1-6: اشتراك ملغي نهائي — تعديل شروط مباشر لا يُحييه
+    // صامتًا (كان يرجع active ويمد endsAt). الرجوع بـ«اشتراك
+    // جديد» صريح بس. استثناء: تبديل لعمولة-فقط بلا شروط
+    // اشتراك لا يمس الصف الملغي.
+    if (
+      prevSubRow?.status === 'cancelled' &&
+      !(
+        dto.revenueModel === 'commission' &&
+        dto.amountMonthly === undefined &&
+        !dto.planId
+      )
+    ) {
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدل تعديل شروطه',
+      );
+    }
     // الشروط قبل التعديل — تتجمّد في سجل شروط التاجر عند أي
     // تغيير فعلي (إصلاح فلوس 2026-12-11: تغيير الرسوم/تبديل
     // النموذج كان بيسري على المتأخرات والعمولة الماضية).
@@ -4505,8 +4520,15 @@ export class CatalogService {
       });
       if (existing) {
         existing.planId = plan.id;
-        existing.status = 'active';
-        existing.graceUntil = null;
+        // P1-6: الموقوف لعدم الدفع يفضل موقوفًا — تعديل الشروط
+        // مش دفع ولا إعادة تفعيل، ومهلته لا تُصفَّر صامتًا.
+        if (
+          existing.status !== 'suspended' &&
+          existing.status !== 'cancelled'
+        ) {
+          existing.status = 'active';
+          existing.graceUntil = null;
+        }
         if (existing.endsAt < dayStr(now)!) {
           existing.endsAt = endsAtNew;
         }
@@ -4517,30 +4539,11 @@ export class CatalogService {
         let startsAt = dayStr(now)!;
         let endsAt = endsAtNew;
         if (opts?.useVendorCreatedAtForNewSub) {
-          const start = new Date(v.createdAt);
-          startsAt = dayStr(start)!;
-          // R44 — a fixture-owned vendor created in the November seed
-          // window never owes the phantom November month, even when
-          // the approve path dates his first terms from creation:
-          // clamp his startsAt to 2026-12-01. A self-registered
-          // vendor (real owner phone) keeps his real creation date.
-          const owner = await this.users
-            .findOne({ where: { id: v.ownerId } })
-            .catch(() => null);
-          startsAt = seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
-          // The period rolls forward from the EFFECTIVE startsAt (so
-          // a clamped seed vendor's endsAt rolls from 2026-12-01,
-          // not from the November creation date).
-          // R4-D425: تدوير مثبّت على آخر يوم كل خطوة (31 يناير
-          // -> 28 فبراير -> 28 مارس)، لا تجاوز setMonth الخام.
-          let rolled = addCalendarMonth(startsAt, 1);
-          const todayStr = dayStr(new Date())!;
-          let guard = 0;
-          // (<= تحفظ حد الكود القديم: rolled عند منتصف ليل اليوم
-          // كان < الآن فيتدوّر شهرًا كمان.)
-          while (rolled <= todayStr && guard++ < 120)
-            rolled = addCalendarMonth(rolled, 1);
-          endsAt = rolled;
+          // P1-5: بداية الاشتراك من يوم الاعتماد لا من إنشاء
+          // طلب الانضمام — شهور الانتظار قبل الاعتماد/التفعيل
+          // لا تتراكم دينًا على خدمة لم تُمنح.
+          startsAt = dayStr(now)!;
+          endsAt = endsAtNew;
         }
         sub = await this.subs.save(
           this.subs.create({
@@ -4602,15 +4605,36 @@ export class CatalogService {
     // بيطبّقوا نسخة الاعتماد القديمة فوق تعديل المالك (عمولة 10
     // اتكتبت ثم رجعت 0 عند التفعيل).
     const pending = v.pendingTerms as Record<string, unknown> | null;
-    if (pending && (pending.kind === 'initial' || pending.kind === 'trial')) {
+    if (pending?.kind === 'fee_change') {
+      // P1-6: تعديل مباشر يلغي رسومًا مستقبلية معلّقة — كانت
+      // تطبّق فوقه عند تاريخها بقيم قديمة وافق عليها التاجر
+      // أو لم يوافق. واقف على الرسوم يرجع مفعّلًا بقرار المالك.
+      v.pendingTerms = null;
+      v.termsAgreedAt = null;
+      if (v.activationState === 'paused_terms') v.activationState = 'active';
+      await this.vendors.save(v);
+    } else if (
+      pending &&
+      (pending.kind === 'initial' || pending.kind === 'trial')
+    ) {
+      const nextAmount = plan
+        ? Number(plan.priceMonthly)
+        : Number(pending.amountMonthly ?? 0);
+      const nextCommission = Number(v.commissionPercent ?? 0);
+      const valuesChanged =
+        Number(pending.amountMonthly ?? 0) !== nextAmount ||
+        Number(pending.commissionPercent ?? 0) !== nextCommission ||
+        pending.revenueModel !== effectiveModel;
       v.pendingTerms = {
         ...pending,
-        amountMonthly: plan
-          ? Number(plan.priceMonthly)
-          : Number(pending.amountMonthly ?? 0),
-        commissionPercent: Number(v.commissionPercent ?? 0),
+        amountMonthly: nextAmount,
+        commissionPercent: nextCommission,
         revenueModel: effectiveModel,
+        // P1-6: قيم اتغيّرت بعد موافقة التاجر = موافقة جديدة
+        // لازمة — لا يدفع مبلغًا لم يوافق عليه بـagreedAt قديم.
+        ...(valuesChanged ? { agreedAt: null, paidConfirmedAt: null } : {}),
       };
+      if (valuesChanged) v.termsAgreedAt = null;
       await this.vendors.save(v);
     }
     await this.audit.save(

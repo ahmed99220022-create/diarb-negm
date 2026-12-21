@@ -53,9 +53,37 @@ describe('1) فترة التجربة بلا رسوم', () => {
     commissionPercent: 10,
   };
 
-  it('شهر التجربة استحقاقه صفر — لا دين ولا إيقاف', () => {
+  it('صفر التجربة على أيامها بس بتناسب يومي (P1-2)', () => {
+    // ديسمبر: قبل الاعتماد (20) لا التزام وبعده تجربة = صفر.
     expect(vendorSubscriptionDueForMonth(hist, fallback, '2026-12')).toBe(0);
-    expect(vendorSubscriptionDueForMonth(hist, fallback, '2027-01')).toBe(0);
+    // يناير: التجربة لحد 18، و19–31 (13 يوم) بالشروط الحالية.
+    expect(vendorSubscriptionDueForMonth(hist, fallback, '2027-01')).toBe(
+      209.68,
+    );
+  });
+  it('تجربة يومين تعبر حد شهر لا تُصفّر شهرين كاملين (P1-2)', () => {
+    const short = [
+      row({
+        amountMonthly: 310,
+        validFrom: '2026-01-01T00:00:00',
+        validTo: '2026-01-31T09:00:00',
+      }),
+      row({
+        kind: 'trial',
+        amountMonthly: 0,
+        validFrom: '2026-01-31T09:00:00',
+        validTo: '2027-02-02T00:00:00',
+      }),
+    ];
+    const fb = {
+      revenueModel: 'both',
+      amountMonthly: 310,
+      commissionPercent: 0,
+    };
+    // يناير: 30 يوم شروط من 31؛ فبراير: يوم تجربة واحد (1 فبراير)
+    // و27 يوم شروط من 28 بسعر 310.
+    expect(vendorSubscriptionDueForMonth(short, fb, '2026-01')).toBe(300);
+    expect(vendorSubscriptionDueForMonth(short, fb, '2027-02')).toBe(298.93);
   });
   it('الشهر بعد التجربة يرجع للشروط الحالية (التجربة مش صفر للأبد)', () => {
     expect(vendorSubscriptionDueForMonth(hist, fallback, '2027-02')).toBe(500);
@@ -78,12 +106,15 @@ describe('1) فترة التجربة بلا رسوم', () => {
       ),
     ).toEqual({ accrues: true, percent: 10 });
   });
-  it('شهور التجربة برّه المتأخرات، وأقدم مستحق هو أول شهر بعدها', () => {
+  it('المتأخرات: شهر بدء التجربة برّه، وشهر انتهائها بتناسبه', () => {
     const owed = owedSubscriptionMonths(
       ['2026-12', '2027-01', '2027-02'],
       (mm) => vendorSubscriptionDueForMonth(hist, fallback, mm),
     );
-    expect(owed).toEqual([{ month: '2027-02', amount: 500 }]);
+    expect(owed).toEqual([
+      { month: '2027-01', amount: 209.68 },
+      { month: '2027-02', amount: 500 },
+    ]);
   });
 });
 

@@ -4641,7 +4641,15 @@ export class PeopleService {
     const owner = v.ownerId
       ? await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null)
       : null;
-    const startsAt = seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
+    // P1-5: نشاط لسه ما اكتملش تفعيله لا يتراكم عليه استحقاق
+    // من تاريخ إنشاء طلب الانضمام — البداية من النهاردة على
+    // الأقل، وتُصفَّر لبداية التفعيل الفعلي عند اكتماله.
+    const startsAt =
+      v.activationState === 'pending_agreement' ||
+      v.activationState === 'pending_payment' ||
+      v.activationState === 'paused_terms'
+        ? dayStr(new Date())!
+        : seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
     // R35 (D-06/D-16, D-07): endsAt is the last day of the CURRENT
     // calendar month — the old anniversary roll-forward (setMonth+1
     // until future) is gone. startsAt stays the vendor's creation
@@ -4719,10 +4727,15 @@ export class PeopleService {
         PeopleService.DEFAULT_TIER_SIZE,
         plans,
       );
-      const startsAt = seedTermsStartsAt(
-        v.createdAt,
-        phoneByOwnerId.get(v.ownerId) ?? null,
-      );
+      const startsAt =
+        v.activationState === 'pending_agreement' ||
+        v.activationState === 'pending_payment' ||
+        v.activationState === 'paused_terms'
+          ? dayStr(today)!
+          : seedTermsStartsAt(
+              v.createdAt,
+              phoneByOwnerId.get(v.ownerId) ?? null,
+            );
       await this.subs.save(
         this.subs.create({
           vendorId: v.id,
@@ -5638,9 +5651,19 @@ export class PeopleService {
     // it, so subscription/commission refunds never hit the books.
     if (!amount || (amount <= 0 && p.method !== 'card_gateway_refund'))
       return null;
+    // P2-5: periodEnd حصري في كل الدفتر (مغطى ما دام اليوم <
+    // paidUntil) — الفترة الافتراضية الشهرية كانت تكتب آخر يوم
+    // شاملًا فتخسر يوم التغطية الأخير.
+    const defaultBounds =
+      p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null;
     const b =
       p.period ??
-      (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
+      (defaultBounds?.first && defaultBounds?.last
+        ? {
+            first: defaultBounds.first,
+            last: addCalendarDays(defaultBounds.last, 1),
+          }
+        : null);
     const payments = this.moneyRepo(
       em ?? null,
       SubscriptionPayment,
@@ -6498,6 +6521,18 @@ export class PeopleService {
     const termsHist = ctx.termsHistoryByVendor?.get(v.id) ?? [];
     const dueForMonth = (mm: string): number => {
       if (!sub) return 0;
+      // P1-5: قبل اكتمال التفعيل الأول (موافقة/دفع) مفيش خدمة
+      // اتمنحت فمفيش استحقاق يتراكم — الشهور دي صفر لحد ما
+      // التفعيل يكتمل وبداية الاشتراك تتصفّر لوقتها. وقف رسوم
+      // جديدة (fee_change) لتاجر قائم لا يصفّر متأخراته.
+      const pendingKind = normalizePendingTerms(v.pendingTerms)?.kind;
+      if (
+        v.activationState === 'pending_agreement' ||
+        v.activationState === 'pending_payment' ||
+        (v.activationState === 'paused_terms' &&
+          (pendingKind === 'initial' || pendingKind === 'trial'))
+      )
+        return 0;
       // Cancelled subscription: no accrual after the cancellation
       // month (historical due survives). See subscription-math.
       if (!subscriptionMonthAccrues(subs, mm)) return 0;
@@ -6637,6 +6672,16 @@ export class PeopleService {
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
     if (!paidUntil && subPayments.length && endsAt) paidUntil = endsAt;
+    // P2-4: نفس حارس currentPaidUntil — استرداد بطاقة قلّص
+    // endsAt، فأبعد periodEnd في الدفتر لا يفضل «مدفوع» بعد
+    // رجوع الدين؛ التغطية تقف عند endsAt المقلّص.
+    if (
+      paidUntil &&
+      endsAt &&
+      paidUntil > endsAt &&
+      subPayments.some((pay) => Number(pay.amount) < 0)
+    )
+      paidUntil = endsAt;
     // F2 — status is the LEDGER-derived payment standing
     // (paid/owed/grace/suspended/none), not the subscription row's status:
     // the live tab showed «مدفوع» from the row status while the ledger
@@ -7982,13 +8027,80 @@ export class PeopleService {
       const oldPlan = await this.plans
         .findOne({ where: { id: existing.planId } })
         .catch(() => null);
+      // P1-6/P2-3: الملغي لا يُحيا صامتًا بتعديل خطة — ده
+      // «اشتراك جديد» صريح من المالك: بداية جديدة من النهاردة،
+      // والنشاط الموقوف بسبب الإلغاء يرجع، بتدقيق وإشعار تحت.
+      // الموقوف لعدم الدفع يفضل موقوفًا (تغيير الخطة مش دفع).
+      const wasCancelled = existing.status === 'cancelled';
       existing.planId = planId;
-      existing.status = 'active';
-      existing.graceUntil = null;
-      if (existing.endsAt < dayStr(now)!) {
+      if (wasCancelled) {
+        existing.status = 'active';
+        existing.graceUntil = null;
+        existing.startsAt = dayStr(now)!;
+        existing.endsAt = endsAt;
+      } else if (existing.status !== 'suspended') {
+        existing.status = 'active';
+        existing.graceUntil = null;
+        if (existing.endsAt < dayStr(now)!) {
+          existing.endsAt = endsAt;
+        }
+      } else if (existing.endsAt < dayStr(now)!) {
         existing.endsAt = endsAt;
       }
       const savedExisting = await this.subs.save(existing);
+      // P1-6: الشروط المعلّقة لا تتجاوزها الخطة الجديدة —
+      // fee_change معلّقة تُلغى (المباشر هو قصد المالك الأخير)،
+      // وأولية/تجربة تُزامَن بالمبلغ الجديد مع تصفير الموافقة
+      // والدفع المؤكد حتى لا يدفع التاجر مبلغًا لم يوافق عليه.
+      const pending = normalizePendingTerms(vendor.pendingTerms);
+      if (pending?.kind === 'fee_change') {
+        await this.vendors.update(
+          { id: vendorId },
+          {
+            pendingTerms: null,
+            termsAgreedAt: null,
+            ...(vendor.activationState === 'paused_terms'
+              ? { activationState: 'active' }
+              : {}),
+          },
+        );
+      } else if (pending) {
+        await this.vendors.update({ id: vendorId }, {
+          pendingTerms: {
+            ...pending,
+            amountMonthly: Number(plan.priceMonthly),
+            agreedAt: null,
+            paidConfirmedAt: null,
+          },
+          termsAgreedAt: null,
+        } as never);
+      }
+      if (wasCancelled) {
+        if (vendor.status === 'suspended' && !vendor.manuallySuspended) {
+          await this.vendors.update({ id: vendorId }, {
+            status: 'approved',
+            activationState: 'active',
+            pendingTerms: null,
+          } as never);
+        }
+        await this.audit.save(
+          this.audit.create({
+            actorId: admin.id,
+            action: 'subscription.recreated_after_cancel',
+            resourceType: 'subscription',
+            resourceId: savedExisting.id,
+            resourceName: vendor.nameAr,
+            details: { vendorId, planId, startsAt: existing.startsAt },
+          }),
+        );
+        await this.notify(
+          vendor.ownerId,
+          'subscription',
+          'اشتراك جديد لنشاطك',
+          `عمل مالك المنصة اشتراكًا جديدًا لنشاط «${vendor.nameAr}» بعد إلغاء الاشتراك القديم — النشاط رجع يشتغل.`,
+          { vendorId, senderName: 'مالك المنصة' },
+        );
+      }
       await this.recordVendorTermsChange(vendorId, {
         before: {
           revenueModel: vendor.revenueModel ?? 'subscription',
@@ -8135,6 +8247,57 @@ export class PeopleService {
   /** انتقالات مستحقة اليوم: انتهاء تجربة / تاريخ تنفيذ رسوم.
    *  كسول (البوابة والعرض) + المهمة اليومية — الحالة نفسها هي
    *  مانع التكرار، فالإشعار يتبعت مرة واحدة عند الانتقال بس. */
+  /** P1-3: حفظ حقول الشروط/التفعيل المعدّلة بس — حفظ صف
+   *  التاجر الكامل كان يسحق تجميدًا أو حالة التزمت بالتوازي. */
+  private async patchVendorFields(
+    vendors: Repository<Vendor>,
+    v: Vendor,
+    fields: (keyof Vendor)[],
+  ): Promise<void> {
+    if (typeof vendors.update === 'function') {
+      const patch: Record<string, unknown> = {};
+      for (const f of fields) patch[f as string] = v[f];
+      await vendors.update({ id: v.id }, patch);
+    } else {
+      await vendors.save(v);
+    }
+  }
+
+  /** P1-5: عند اكتمال التفعيل الأول (شروط أولية/تجربة) ولسه
+   *  مفيش أي دفعة اشتراك، بداية الاشتراك تتصفّر ليوم التفعيل —
+   *  شهور الانتظار قبل الموافقة/الدفع لا تفضل دينًا يهدد
+   *  بالإيقاف بعد أول شهر مدفوع. تاجر دفع قبل كده لا يُلمس. */
+  private async resetSubscriptionStartOnFirstActivation(
+    vendorId: string,
+    pendingKind: string | null | undefined,
+    tx?: TermsTx,
+    since?: string | null,
+  ): Promise<void> {
+    if (pendingKind !== 'initial' && pendingKind !== 'trial') return;
+    const subs = tx ? tx.mgr.getRepository(Subscription) : this.subs;
+    const payments = tx
+      ? tx.mgr.getRepository(SubscriptionPayment)
+      : this.payments;
+    const sub = await subs
+      .findOne({ where: { vendorId }, order: { createdAt: 'ASC' } })
+      .catch(() => null);
+    if (!sub) return;
+    const paid = await payments
+      .find({ where: { vendorId, kind: 'subscription' } })
+      .catch(() => [] as SubscriptionPayment[]);
+    // الدفعة الأولى نفسها بتتسجل قبل نداء التفعيل — اللي يمنع
+    // التصفير دفعات أقدم من إنشاء الشروط المعلّقة (تاجر قائم).
+    const paidBefore = paid.some(
+      (pay) =>
+        Number(pay.amount) > 0 && (!since || dayStr(pay.paidAt)! < since),
+    );
+    if (paidBefore) return;
+    const today = dayStr(new Date())!;
+    if (String(sub.startsAt).slice(0, 10) < today) {
+      await subs.update({ id: sub.id }, { startsAt: today });
+    }
+  }
+
   async applyDueActivationTransition(
     v: Vendor,
     todayOverride?: string,
@@ -8226,15 +8389,27 @@ export class PeopleService {
       return v;
     }
     if (t === 'trial_expired_active') {
+      // P2-1: رسوم مستقبلية اكتملت أثناء التجربة تفضل معلّقة
+      // لتاريخها — تصفيرها هنا كان يضيّع تغيير الرسوم كله.
+      const keepFutureFeeChange =
+        p?.kind === 'fee_change' &&
+        !!p.effectiveDate &&
+        today < p.effectiveDate;
       if (
         !(await claimTransition({
           activationState: 'active',
-          pendingTerms: null,
+          pendingTerms: keepFutureFeeChange ? v.pendingTerms : null,
           trialEndsAt: null,
         }))
       ) {
         return freshRow();
       }
+      await this.resetSubscriptionStartOnFirstActivation(
+        v.id,
+        p?.kind,
+        tx,
+        p?.since,
+      );
       await this.notify(
         v.ownerId,
         'vendor_activated',
@@ -8567,13 +8742,20 @@ export class PeopleService {
         effectiveDate: null,
         agreedAt: null,
         paidConfirmedAt: null,
+        since: today,
       };
       v.activationState = 'trial';
       v.trialDays = days;
       v.trialEndsAt = trialEndsAt;
       v.pendingTerms = p as unknown as Record<string, unknown>;
       v.termsAgreedAt = null;
-      await this.vendors.save(v);
+      await this.patchVendorFields(this.vendors, v, [
+        'activationState',
+        'trialDays',
+        'trialEndsAt',
+        'pendingTerms',
+        'termsAgreedAt',
+      ]);
       // صف تجربة في سجل الشروط: شهورها لا تستحق اشتراكًا ولا
       // عمولة ولا توقّف النشاط (إصلاح فلوس 2026-12-11) — قبل
       // كده صف الاشتراك من يوم الاعتماد كان بيحسبها دينًا.
@@ -8635,7 +8817,12 @@ export class PeopleService {
       v.pendingTerms = null;
       v.trialEndsAt = null;
       v.trialDays = null;
-      await this.vendors.save(v);
+      await this.patchVendorFields(this.vendors, v, [
+        'activationState',
+        'pendingTerms',
+        'trialEndsAt',
+        'trialDays',
+      ]);
       await this.notify(
         v.ownerId,
         'vendor_activated',
@@ -8669,13 +8856,20 @@ export class PeopleService {
       effectiveDate: null,
       agreedAt: null,
       paidConfirmedAt: null,
+      since: today,
     };
     v.activationState = state;
     v.pendingTerms = p as unknown as Record<string, unknown>;
     v.trialEndsAt = null;
     v.trialDays = null;
     v.termsAgreedAt = null;
-    await this.vendors.save(v);
+    await this.patchVendorFields(this.vendors, v, [
+      'activationState',
+      'pendingTerms',
+      'trialEndsAt',
+      'trialDays',
+      'termsAgreedAt',
+    ]);
     // R4-D416: إشعار اعتماد واحد قابل للتنفيذ — كان «راجع الشروط»
     // و«وافق وادفع اشتراكك الأول» نسختين متداخلتين فوق قبول
     // الانضمام وتحديد الشروط (أربع نسخ للمدفوع). النوع يفضل
@@ -8838,7 +9032,10 @@ export class PeopleService {
     v.termsAgreedAt = new Date();
     if (v.activationState === 'trial') {
       v.pendingTerms = p as unknown as Record<string, unknown>;
-      await vendors.save(v);
+      await this.patchVendorFields(vendors, v, [
+        'pendingTerms',
+        'termsAgreedAt',
+      ]);
       await this.notify(
         v.ownerId,
         'vendor_terms_agreed',
@@ -8863,7 +9060,11 @@ export class PeopleService {
         // قبل التاريخ يكمّل التدفق (بيانات الدفع تظهر دلوقتي).
         v.activationState = 'active';
         v.pendingTerms = p as unknown as Record<string, unknown>;
-        await vendors.save(v);
+        await this.patchVendorFields(vendors, v, [
+          'activationState',
+          'pendingTerms',
+          'termsAgreedAt',
+        ]);
         await this.notify(
           v.ownerId,
           'vendor_terms_agreed',
@@ -8880,10 +9081,24 @@ export class PeopleService {
         // اكتمل التدفق: طبّق الشروط (رسوم جديدة وصل تاريخها أو
         // عمولة بس) وفعّل.
         if (p.kind === 'fee_change') await this.applyPendingTerms(v, p, tx);
+        await this.resetSubscriptionStartOnFirstActivation(
+          v.id,
+          p.kind,
+          tx,
+          p.since,
+        );
         v.activationState = 'active';
         v.pendingTerms = null;
         v.trialEndsAt = null;
-        await vendors.save(v);
+        await this.patchVendorFields(vendors, v, [
+          'activationState',
+          'pendingTerms',
+          'trialEndsAt',
+          'termsAgreedAt',
+          'revenueModel',
+          'commissionPercent',
+          'commissionExplicit',
+        ]);
         await this.notify(
           v.ownerId,
           'vendor_activated',
@@ -8903,7 +9118,11 @@ export class PeopleService {
       } else {
         v.activationState = 'pending_payment';
         v.pendingTerms = p as unknown as Record<string, unknown>;
-        await vendors.save(v);
+        await this.patchVendorFields(vendors, v, [
+          'activationState',
+          'pendingTerms',
+          'termsAgreedAt',
+        ]);
         await this.notify(
           v.ownerId,
           'vendor_terms_agreed',
@@ -8986,6 +9205,18 @@ export class PeopleService {
         'فترة التجربة لنشاط معتمد بس — اعتمد طلب الانضمام الأول',
       );
     }
+    // P2-9: موقوف/مجمّد صلاحياته مقفولة بحالته — تجربة تبدأ
+    // دلوقتي تحرق أيامها بلا انتفاع. فك الإيقاف/التجميد الأول.
+    if (v.status === 'suspended') {
+      throw new BadRequestException(
+        'النشاط موقوف — فك إيقافه الأول وبعدين امنح فترة التجربة عشان أيامها ما تضيعش',
+      );
+    }
+    if (v.activityFrozen) {
+      throw new BadRequestException(
+        'النشاط مجمّد — فك تجميده الأول وبعدين امنح فترة التجربة عشان أيامها ما تضيعش',
+      );
+    }
     const days = Number(dto?.days);
     if (!Number.isInteger(days) || days < 1 || days > 365) {
       throw new BadRequestException(
@@ -9007,6 +9238,7 @@ export class PeopleService {
         effectiveDate: null,
         agreedAt: null,
         paidConfirmedAt: null,
+        since: today,
       };
     } else if (p.kind === 'initial') {
       p = { ...p, kind: 'trial' };
@@ -9015,7 +9247,12 @@ export class PeopleService {
     v.trialDays = days;
     v.trialEndsAt = trialEndsAt;
     v.pendingTerms = p as unknown as Record<string, unknown>;
-    await vendors.save(v);
+    await this.patchVendorFields(vendors, v, [
+      'activationState',
+      'trialDays',
+      'trialEndsAt',
+      'pendingTerms',
+    ]);
     // صف تجربة في سجل الشروط (نفس beginVendorActivation):
     // أيام التجربة بلا رسوم، ومتأخرات ما قبلها مجمّدة بسعرها.
     await this.recordVendorTermsChange(
@@ -9221,10 +9458,12 @@ export class PeopleService {
     };
     v.pendingTerms = p as unknown as Record<string, unknown>;
     v.termsAgreedAt = null;
-    // التاجر الشغال يفضل شغال بالرسوم القديمة لحد التاريخ؛ المعلّق
-    // أو الواقف أصلًا يفضل على حالته بالشروط الجديدة.
-    if (v.activationState === 'trial') v.activationState = 'active';
-    await vendors.save(v);
+    // P2-1: التاجر الشغال يفضل شغال بالرسوم القديمة لحد التاريخ؛
+    // المعلّق أو الواقف أصلًا يفضل على حالته، والتجربة السارية
+    // تكمل لنهايتها (كانت تنقلب active فورًا فتنتهي صامتًا وصف
+    // صفرها في السجل يفضل ساريًا) — الرسوم تسري عند تاريخها أو
+    // عند انتهاء التجربة أيهما يكمّل التدفق.
+    await this.patchVendorFields(vendors, v, ['pendingTerms', 'termsAgreedAt']);
     if (zeroFees) {
       const today = dayStr(new Date())!;
       const startsToday = effectiveDate <= today;
@@ -9255,7 +9494,7 @@ export class PeopleService {
         v.ownerId,
         'vendor_fee_change',
         'رسوم جديدة لنشاطك — راجعها واضغط موافق',
-        `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
+        `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${v.activationState === 'trial' ? 'نهاية فترة تجربتك' : effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
         {
           vendorId: v.id,
           amountMonthly,
@@ -9299,23 +9538,46 @@ export class PeopleService {
     vendorId: string,
     actorId?: string,
   ): Promise<void> {
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    // P1-3: نفس قفل شروط الموافقة/التجربة/تغيير الرسوم — تأكيد
+    // دفع متزامن مع منح تجربة أو تغيير رسوم كان يحفظ صف التاجر
+    // الكامل القديم فيمحو القرار الملتزم صامتًا.
+    if (!UUID_RE.test(vendorId)) return;
+    return this.withVendorTermsTx(vendorId, (tx) =>
+      this.onSubscriptionPaymentConfirmedLocked(vendorId, actorId, tx),
+    );
+  }
+  private async onSubscriptionPaymentConfirmedLocked(
+    vendorId: string,
+    actorId: string | undefined,
+    tx: TermsTx,
+  ): Promise<void> {
+    const vendors = tx.mgr.getRepository(Vendor);
+    const audit = tx.mgr.getRepository(AuditLog);
+    const v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) return;
     const p = normalizePendingTerms(v.pendingTerms);
     if (!p || p.amountMonthly <= 0) return;
     const today = dayStr(new Date())!;
     p.paidConfirmedAt = new Date().toISOString();
     if (!p.agreedAt) {
-      // إرسال الإيصال/الدفع نفسه موافقة عملية على الشروط (سهلة
-      // ولذيذة — ضغطة واحدة حيث أمكن)؛ الواجهة بتعرض «موافق»
-      // الأول وبيانات الدفع بعدها.
       p.agreedAt = p.paidConfirmedAt;
       v.termsAgreedAt = new Date();
     }
+    // تحديث جزئي بس — لا حفظ صف كامل يسحق تجميدًا/حالة متزامنة.
+    const patchVendor = async (patch: Record<string, unknown>) => {
+      Object.assign(v, patch);
+      if (typeof vendors.update === 'function') {
+        await vendors.update({ id: v.id }, patch);
+      } else {
+        await vendors.save(v);
+      }
+    };
     if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
-      v.pendingTerms = p as unknown as Record<string, unknown>;
-      if (v.activationState !== 'trial') v.activationState = 'active';
-      await this.vendors.save(v);
+      await patchVendor({
+        pendingTerms: { ...p },
+        termsAgreedAt: v.termsAgreedAt ?? null,
+        ...(v.activationState !== 'trial' ? { activationState: 'active' } : {}),
+      });
       await this.notify(
         v.ownerId,
         'vendor_terms_agreed',
@@ -9326,6 +9588,7 @@ export class PeopleService {
           effectiveDate: p.effectiveDate,
           senderName: 'مالك المنصة',
         },
+        tx,
       );
       await this.notifyTeamPaymentsView(
         v,
@@ -9337,19 +9600,28 @@ export class PeopleService {
           effectiveDate: p.effectiveDate,
           senderName: 'مالك المنصة',
         },
+        tx,
       );
       return;
     }
-    if (p.kind === 'fee_change') await this.applyPendingTerms(v, p);
+    if (p.kind === 'fee_change') await this.applyPendingTerms(v, p, tx);
+    await this.resetSubscriptionStartOnFirstActivation(
+      v.id,
+      p.kind,
+      tx,
+      p.since,
+    );
     const wasBlocked = !activationPowersOn(
       v.activationState,
       v.trialEndsAt,
       today,
     );
-    v.activationState = 'active';
-    v.pendingTerms = null;
-    v.trialEndsAt = null;
-    await this.vendors.save(v);
+    await patchVendor({
+      activationState: 'active',
+      pendingTerms: null,
+      trialEndsAt: null,
+      termsAgreedAt: v.termsAgreedAt ?? null,
+    });
     if (
       wasBlocked &&
       activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)
@@ -9360,6 +9632,7 @@ export class PeopleService {
         'تم الموافقة على كونك تاجر — حسابك اتفعّل',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» وصلاحيات التاجر اتفعّلت كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' },
+        tx,
       );
       await this.notifyTeamPaymentsView(
         v,
@@ -9367,10 +9640,11 @@ export class PeopleService {
         'اتفعّل نشاطكم',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» والنشاط بقى شغال بصلاحيات كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' },
+        tx,
       );
     }
-    await this.audit.save(
-      this.audit.create({
+    await audit.save(
+      audit.create({
         actorId,
         action: 'vendor.activated_by_payment',
         resourceType: 'vendor',
@@ -9672,7 +9946,9 @@ export class PeopleService {
           month: mm,
           amount: priceFor(mm),
           periodStart: b.first,
-          periodEnd: b.last,
+          // P2-5: حصري كالنوافذ المتدحرجة — آخر يوم في الشهر
+          // مغطى، والدفعة التالية تبدأ من أول الشهر اللي بعده.
+          periodEnd: addCalendarDays(b.last, 1),
         };
       });
     } else {
@@ -9753,7 +10029,10 @@ export class PeopleService {
     if (explicit) {
       const lastSettled = fresh.length ? fresh[fresh.length - 1].month : null;
       const endsCandidates = [s.endsAt, endOfCalendarMonth(now)];
-      if (lastSettled) endsCandidates.push(monthBoundsOf(lastSettled).last);
+      if (lastSettled)
+        endsCandidates.push(
+          addCalendarDays(monthBoundsOf(lastSettled).last, 1),
+        );
       s.endsAt = endsCandidates.sort().reverse()[0];
     } else if (fresh.length) {
       s.endsAt = fresh[fresh.length - 1].periodEnd;
@@ -10588,7 +10867,14 @@ export class PeopleService {
     periodYm?: string,
     actorId?: string | null,
   ) {
-    const explicitPeriod = !!(periodYm && /^\d{4}-\d{2}$/.test(periodYm));
+    // P2-2: فترة صريحة لازم تكون شهرًا حقيقيًا — '2026-13' كانت
+    // تعدي بالـregex وتتكشف كشوف بفترة مستحيلة.
+    if (periodYm && !/^\d{4}-(0[1-9]|1[0-2])$/.test(periodYm)) {
+      throw new BadRequestException(
+        'فترة تسوية العمولة لازم تكون شهرًا حقيقيًا بصيغة YYYY-MM',
+      );
+    }
+    const explicitPeriod = !!periodYm;
     const period = explicitPeriod
       ? periodYm
       : shiftMonthKey(monthKey(new Date()), -1);
@@ -11226,6 +11512,7 @@ export class PeopleService {
     dto: { days?: unknown; until?: unknown; statementId?: string },
   ) {
     await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
+    await assertStepUpFor(this.ds, actor.id, actor.sid ?? null); // P2-6: زي أخواته من أزرار المال
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -11253,8 +11540,11 @@ export class PeopleService {
         'مفيش عمولة مفتوحة على النشاط ده عشان تتمدد مهلتها',
       );
     }
-    const extended: { statementId: string; period: string; dueOn: string }[] =
-      [];
+    // P2-6: تحقق من كل الكشوف الأول — خطأ عند كشف لاحق كان
+    // يسيب تمديدًا جزئيًا بلا تدقيق/إشعار. وبعدين معاملة واحدة
+    // بتحديثات مشروطة بالمبلغ/المدفوع المقروءين: دفعة عمولة
+    // متزامنة لا تُسحق (paidAmount/status ما يرجعوش لورا).
+    const plan: { st: CommissionStatement; dueOn: string }[] = [];
     for (const st of open) {
       const currentDueOn = commissionStatementDueOn(
         dayStr(st.createdAt)!,
@@ -11271,26 +11561,46 @@ export class PeopleService {
           'حدد التمديد بأيام (من 1 لـ90) أو بتاريخ مهلة جديد بعد المهلة الحالية',
         );
       }
-      st.extendedUntil = dueOn;
-      st.extendedById = actor.id;
-      st.escalatedAt = null;
-      await this.commissionStatements.save(st);
-      extended.push({ statementId: st.id, period: st.period, dueOn });
+      plan.push({ st, dueOn });
     }
+    const extended = plan.map(({ st, dueOn }) => ({
+      statementId: st.id,
+      period: st.period,
+      dueOn,
+    }));
     const lastDueOn = extended
       .map((e) => e.dueOn)
       .sort()
       .slice(-1)[0];
-    await this.audit.save(
-      this.audit.create({
-        actorId: actor.id,
-        action: 'commission.deadline_extended',
-        resourceType: 'vendor',
-        resourceId: v.id,
-        resourceName: v.nameAr,
-        details: { vendorId: v.id, extended, dueOn: lastDueOn },
-      }),
-    );
+    await this.ds.transaction(async (mgr) => {
+      for (const { st, dueOn } of plan) {
+        const claim = await mgr.update(
+          CommissionStatement,
+          { id: st.id, amount: st.amount, paidAmount: st.paidAmount },
+          {
+            extendedUntil: dueOn,
+            extendedById: actor.id,
+            escalatedAt: null,
+          },
+        );
+        if (!claim.affected) {
+          throw new ConflictException(
+            'كشف عمولة اتغيّر أثناء التمديد (دفعة متزامنة) — حدّث الصفحة وحاول مرة أخرى، ما اتمددش حاجة',
+          );
+        }
+      }
+      const audit = mgr.getRepository(AuditLog);
+      await audit.save(
+        audit.create({
+          actorId: actor.id,
+          action: 'commission.deadline_extended',
+          resourceType: 'vendor',
+          resourceId: v.id,
+          resourceName: v.nameAr,
+          details: { vendorId: v.id, extended, dueOn: lastDueOn },
+        }),
+      );
+    });
     await this.notify(
       v.ownerId,
       'commission_extension',
@@ -11379,11 +11689,33 @@ export class PeopleService {
     if (!!v.activityFrozen === frozen) {
       return { vendorId: v.id, activityFrozen: frozen, changed: false };
     }
-    v.activityFrozen = frozen;
-    v.frozenAt = frozen ? new Date() : null;
-    v.frozenById = frozen ? actorId : null;
-    v.freezeReason = frozen ? reason : null;
-    await this.vendors.save(v);
+    const patch = {
+      activityFrozen: frozen,
+      frozenAt: frozen ? new Date() : null,
+      frozenById: frozen ? actorId : null,
+      freezeReason: frozen ? reason : null,
+    };
+    // P1-3: تحديث جزئي مشروط بالحالة المقروءة — حفظ الصف
+    // الكامل كان يسحق pendingTerms/تجربة/رسومًا التزمت بالتوازي،
+    // وخاسر السباق لا يُشعر ولا يدقّق تغييرًا ما عملوش.
+    if (typeof this.vendors.update === 'function') {
+      const claim = await this.vendors.update(
+        { id: v.id, activityFrozen: !!v.activityFrozen },
+        patch,
+      );
+      if (!claim.affected) {
+        const fresh = await this.vendors.findOne({ where: { id: v.id } });
+        return {
+          vendorId: v.id,
+          activityFrozen: !!fresh?.activityFrozen,
+          changed: false,
+        };
+      }
+      Object.assign(v, patch);
+    } else {
+      Object.assign(v, patch);
+      await this.vendors.save(v);
+    }
     await this.audit.save(
       this.audit.create({
         actorId: actorId ?? undefined,
@@ -12164,12 +12496,6 @@ export class PeopleService {
         'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
       );
     }
-    // R65 — only a vendor whose model accrues commission can owe any.
-    if (!commissionAccrues(v.revenueModel ?? 'subscription')) {
-      throw new BadRequestException(
-        'النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع',
-      );
-    }
     const amount = Number.isFinite(Number(dto?.amount))
       ? round2(Number(dto?.amount))
       : NaN;
@@ -12178,9 +12504,29 @@ export class PeopleService {
     }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = round2(Number(summary.commissionOwed ?? 0));
-    if (amount > owed) {
+    // P2-8: اشتراك-فقط حاليًا لكن عليه عمولة تاريخية من قبل
+    // التبديل (كشف مفتوح/مستحق قائم) يقدر يسددها بإيصال بنفسه —
+    // الرفض المطلق كان يسيب التجميد بلا باب دفع إلا كاش المالك.
+    let owedCap = owed;
+    if (!commissionAccrues(v.revenueModel ?? 'subscription')) {
+      const openStatements = await this.commissionStatements
+        .find({ where: { vendorId, status: In(['pending', 'partial']) } })
+        .catch(() => [] as CommissionStatement[]);
+      const openRemaining = openStatements.reduce(
+        (a, st) =>
+          a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))),
+        0,
+      );
+      if (owed <= 0 && openRemaining <= 0.009) {
+        throw new BadRequestException(
+          'النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع',
+        );
+      }
+      owedCap = Math.max(owed, round2(openRemaining));
+    }
+    if (amount > owedCap) {
       throw new BadRequestException(
-        `المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`,
+        `المبلغ ${amount} أكبر من العمولة المستحقة (${owedCap})`,
       );
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
@@ -13339,18 +13685,19 @@ export class PeopleService {
     // activation toggle stays off: reactivation clears the payment
     // blocks, but only the toggle (or an approval) turns it back on.
     const manualOff = v.manuallySuspended === true;
-    if (v.status === 'suspended' && !manualOff) {
-      v.status = 'approved';
-      await this.vendors.save(v);
-    }
+    const wasVendorSuspended = v.status === 'suspended' && !manualOff;
     const s = await this.vendorSubscription(vendorId);
-    // Phase4 workflow2 (HIGH, sequential): cancelled is terminal —
-    // reactivate used to flip it to 'grace' (wasPaymentSuspended)
-    // with a fresh graceUntil/endsAt, silently undoing termination.
+    // Phase4 workflow2 + P1-4: cancelled is terminal — الفحص
+    // قبل أي كتابة: إعادة التفعيل كانت تعيد فتح النشاط أولًا
+    // ثم ترمي 409 فيفضل شغالًا باشتراك ملغي بلا تدقيق/إشعار.
     if (s && s.status === 'cancelled') {
       throw new ConflictException(
         'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
       );
+    }
+    if (wasVendorSuspended) {
+      v.status = 'approved';
+      await this.vendors.save(v);
     }
     let reactivationGraceUntil: string | null = null;
     if (s) {
@@ -13375,7 +13722,7 @@ export class PeopleService {
       // suspension behind it (already-active subscription) changes
       // nothing about grace.
       const wasPaymentSuspended =
-        (v.status === 'suspended' && !manualOff) ||
+        wasVendorSuspended ||
         s.status === 'suspended' ||
         s.status === 'past_due' ||
         s.status === 'grace';
@@ -13619,6 +13966,21 @@ export class PeopleService {
     row.endsAt = today;
     row.graceUntil = null;
     await this.subs.save(row);
+    // P2-3: الإلغاء يوقف النشاط نفسه — كان يغيّر صف الاشتراك
+    // بس فيفضل النشاط معتمدًا مفعّلًا يستقبل طلبات مجانًا لأجل
+    // غير مسمى (المجدول/السويب يتخطيان الملغي). إيقاف غير يدوي
+    // حتى «اشتراك جديد» (createSubscription) يرجّعه.
+    let vendorSuspended = false;
+    if (v.status === 'approved') {
+      await this.vendors.update({ id: vendorId }, {
+        status: 'suspended',
+        manuallySuspended: false,
+        activationState: 'paused_terms',
+        pendingTerms: null,
+        trialEndsAt: null,
+      } as never);
+      vendorSuspended = true;
+    }
     await this.audit.save(
       this.audit.create({
         actorId: admin.id,
@@ -13626,7 +13988,7 @@ export class PeopleService {
         resourceType: 'subscription',
         resourceId: row.id,
         resourceName: v.nameAr,
-        details: { vendorId, endsAt: today },
+        details: { vendorId, endsAt: today, vendorSuspended },
       }),
     );
     // F32: via notify() — adds sender + best-effort push.
@@ -13641,7 +14003,7 @@ export class PeopleService {
       v.ownerId,
       'subscription',
       'تم إنهاء اشتراك نشاطك',
-      `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
+      `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» ووقف النشاط — تواصل مع الإدارة إن أردت اشتراكًا جديدًا يرجّع نشاطك يشتغل.`,
       { vendorId, senderName: 'مالك المنصة' },
     );
     return {
@@ -13704,7 +14066,16 @@ export class PeopleService {
     }
     if (
       vendor.activationState === 'trial' &&
-      (!vendor.trialEndsAt || String(vendor.trialEndsAt).slice(0, 10) >= today)
+      !!vendor.trialEndsAt &&
+      String(vendor.trialEndsAt).slice(0, 10) >= today
+    ) {
+      return { pastDue: false, ...base };
+    }
+    // P1-5: غير مكتمل التفعيل/واقف على شروط لا يُوقف لعدم دفع.
+    if (
+      vendor.activationState === 'pending_agreement' ||
+      vendor.activationState === 'pending_payment' ||
+      vendor.activationState === 'paused_terms'
     ) {
       return { pastDue: false, ...base };
     }
@@ -14257,7 +14628,16 @@ export class PeopleService {
       // (إصلاح فلوس 2026-12-11 — نفس حارس المهمة اليومية).
       if (
         v.activationState === 'trial' &&
-        (!v.trialEndsAt || String(v.trialEndsAt).slice(0, 10) >= today)
+        !!v.trialEndsAt &&
+        String(v.trialEndsAt).slice(0, 10) >= today
+      )
+        continue;
+      // P1-5: لسه ما اكتملش تفعيله أو واقف على شروط — لا
+      // تذكير اشتراك ولا إيقاف قبل ما يبدأ.
+      if (
+        v.activationState === 'pending_agreement' ||
+        v.activationState === 'pending_payment' ||
+        v.activationState === 'paused_terms'
       )
         continue;
       if (!s || !sub) continue;
@@ -15265,10 +15645,19 @@ export class SubscriptionsController {
   @RequirePermissions('subscriptions.manage')
   @Post('admin/run-daily-job')
   runDailyJob(@Body() b?: { date?: string }) {
-    const d =
-      b?.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date)
-        ? new Date(b.date + 'T12:00:00')
-        : undefined;
+    // P2-2: تاريخ مستقبلي على زر يدوي كان يعلّق تجارًا وينهي
+    // تجارب/رسومًا قبل أوانها — السقف النهاردة (القاهرة).
+    if (b?.date && !isRealDateStr(b.date)) {
+      throw new BadRequestException(
+        'تاريخ تشغيل المهمة اليومية لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+      );
+    }
+    if (b?.date && b.date > dayStr(new Date())!) {
+      throw new BadRequestException(
+        'تاريخ تشغيل المهمة اليومية ما ينفعش يكون في المستقبل',
+      );
+    }
+    const d = b?.date ? new Date(b.date + 'T12:00:00') : undefined;
     return this.scheduler.runDailyJob(d);
   }
   @UseGuards(PermissionsGuard)
@@ -15338,6 +15727,12 @@ export class SubscriptionsController {
     @CurrentUser() u: AuthedUser,
     @Body() b: { period?: string },
   ) {
+    // P2-2: لا تسوية لفترة مستقبلية من الزر اليدوي.
+    if (b?.period && b.period > dayStr(new Date())!.slice(0, 7)) {
+      throw new BadRequestException(
+        'فترة تسوية العمولة ما ينفعش تكون في المستقبل',
+      );
+    }
     return this.svc.runMonthlyCommissionSettlement(b?.period, u.id);
   }
   /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج): {date} اختياري
@@ -15349,6 +15744,17 @@ export class SubscriptionsController {
     @CurrentUser() u: AuthedUser,
     @Body() b: { date?: string },
   ) {
+    // P2-2: سويب بتاريخ مستقبلي يصعّد كشوفًا قبل مهلتها.
+    if (b?.date && !isRealDateStr(b.date)) {
+      throw new BadRequestException(
+        'تاريخ سويب العمولة لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+      );
+    }
+    if (b?.date && b.date > dayStr(new Date())!) {
+      throw new BadRequestException(
+        'تاريخ سويب العمولة ما ينفعش يكون في المستقبل',
+      );
+    }
     return this.svc.runCommissionReminderSweep(b?.date);
   }
   /** كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */

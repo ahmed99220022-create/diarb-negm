@@ -126,10 +126,50 @@ export function vendorSubscriptionDueForMonth(
       ? round2(Number(fallback.amountMonthly) || 0)
       : 0;
   }
-  if (row.kind === 'trial') return 0;
-  return subscriptionAccrues(row.revenueModel)
-    ? round2(Number(row.amountMonthly) || 0)
-    : 0;
+  // إصلاح اشتراكات إضافية P1-2: صفر التجربة على أيامها بس،
+  // بتناسب يومي — تجربة يومين تعبر حد شهر كانت تُصفّر شهرين
+  // تقويميين كاملين (بما فيه متأخرات قبل المنح وبعد الانتهاء).
+  // أي شهر يتداخل مع صف تجربة يُسعَّر يومًا بيوم: يوم التجربة
+  // صفر، ويوم الشروط بسعر صفه، ويوم بلا صف (بعد انتهاء التجربة
+  // وقبل صف لاحق) بالشروط الحالية، ويوم قبل أول صف في السجل
+  // صفر (لسه مفيش التزام — اعتماد/تجربة بدأت في نص الشهر).
+  // شهر بلا تجربة يفضل بالمبلغ الشهري الكامل كما كان (تغيير
+  // الرسوم في نص الشهر بسعره الجديد للشهر كله — عقد قائم).
+  const { first, last } = monthBoundsOf(yyyyMm);
+  const firstTs = new Date(first + 'T00:00:00').getTime();
+  const lastTs = new Date(last + 'T23:59:59').getTime();
+  const trialOverlaps = history.some((h) => {
+    if (h.kind !== 'trial') return false;
+    const fromTs = ts(h.validFrom);
+    const toTs = h.validTo ? ts(h.validTo) : Infinity;
+    return !isNaN(fromTs) && fromTs <= lastTs && toTs > firstTs;
+  });
+  if (!trialOverlaps) {
+    return subscriptionAccrues(row.revenueModel)
+      ? round2(Number(row.amountMonthly) || 0)
+      : 0;
+  }
+  const daysInMonth = Number(last.slice(8, 10));
+  const earliestFrom = Math.min(
+    ...history.map((h) => ts(h.validFrom)).filter((t) => !isNaN(t)),
+  );
+  let total = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const day = `${yyyyMm}-${String(d).padStart(2, '0')}T12:00:00`;
+    const dayTs = new Date(day).getTime();
+    if (dayTs < earliestFrom) continue; // قبل أول التزام
+    const dayRow = vendorTermsRowAtDate(history, day);
+    if (!dayRow) {
+      // بعد آخر صف منتهٍ (تجربة خلصت) — الشروط الحالية تحكم.
+      if (subscriptionAccrues(fallback.revenueModel))
+        total += (Number(fallback.amountMonthly) || 0) / daysInMonth;
+      continue;
+    }
+    if (dayRow.kind === 'trial') continue;
+    if (subscriptionAccrues(dayRow.revenueModel))
+      total += (Number(dayRow.amountMonthly) || 0) / daysInMonth;
+  }
+  return round2(total);
 }
 
 /** شروط عمولة معاملة بلا لقطة في لحظتها: من صف السجل الساري —
