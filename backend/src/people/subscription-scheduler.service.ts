@@ -810,8 +810,17 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           // ويتوقف النشاط بعد يوم السماح).
           if (
             vendor.activationState === 'trial' &&
-            (!vendor.trialEndsAt ||
-              String(vendor.trialEndsAt).slice(0, 10) >= today)
+            !!vendor.trialEndsAt &&
+            String(vendor.trialEndsAt).slice(0, 10) >= today
+          )
+            continue;
+          // إصلاح اشتراكات إضافية P1-5: لسه ما اكتملش تفعيله
+          // (موافقة/دفع) أو واقف على شروط — لا استحقاق يتراكم
+          // عليه ولا إيقاف قبل ما يبدأ أصلًا.
+          if (
+            vendor.activationState === 'pending_agreement' ||
+            vendor.activationState === 'pending_payment' ||
+            vendor.activationState === 'paused_terms'
           )
             continue;
           // A business the owner switched OFF himself is never

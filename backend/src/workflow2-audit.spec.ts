@@ -242,6 +242,8 @@ describe('workflow2 — cancelled subscription is terminal', () => {
       ),
     ).rejects.toThrow('ملغي');
     expect(svc.subs.save).not.toHaveBeenCalled();
+    // P1-4: النشاط نفسه ما يتفتحش قبل رمي 409.
+    expect((svc.vendors as { save: jest.Mock }).save).not.toHaveBeenCalled();
   });
 
   it('cancel/suspend/grace/reactivate serialise on the sub-pay key (pin)', () => {

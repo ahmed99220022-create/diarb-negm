@@ -60,6 +60,7 @@ import {
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 import { fillContentI18nOnRead } from '../content-i18n';
+import { assertActivityNotFrozen } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -252,6 +253,31 @@ export class CouponsService {
     );
   }
 
+  /** إصلاح اشتراكات إضافية P2-7: التاجر المجمّد وفريقه قراءة
+   *  فقط — الكوبون تغيير سعر فعلي (خصم) فلا إنشاء/تعديل/حذف
+   *  أثناء التجميد. مالك المنصة وموظفها المفوَّض غير المقيّد
+   *  بنشاط مستثنيان (مش «التاجر وفريقه»). */
+  private async assertCouponVendorNotFrozen(
+    user: AuthedUser | undefined,
+    vendorId: string | null | undefined,
+  ) {
+    if (!user || !vendorId) return;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v || !v.activityFrozen) return;
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (db?.role === 'admin') return;
+    if (v.ownerId !== user.id) {
+      const eff = await effectivePermissions(this.ds, user);
+      if (
+        !eff.scopeVendorId &&
+        (eff.permissions.includes('*') ||
+          eff.permissions.includes('coupons.manage'))
+      )
+        return;
+    }
+    assertActivityNotFrozen(v);
+  }
+
   private async assertVendorScope(vendorId?: string | null) {
     if (vendorId === undefined || vendorId === null || vendorId === '')
       return null;
@@ -299,6 +325,7 @@ export class CouponsService {
     this.validateValue(dto.type, dto.value);
     const vendorId = await this.assertVendorScope(dto.vendorId);
     await this.assertCouponScope(user, vendorId);
+    await this.assertCouponVendorNotFrozen(user, vendorId);
     const expiry = this.parseExpiry(dto.expiresAt);
     try {
       const saved = await this.coupons.save(
@@ -357,6 +384,9 @@ export class CouponsService {
       // (or scoped role) — platform actor only (see helper).
       await this.assertCouponReassign(user);
     }
+    await this.assertCouponVendorNotFrozen(user, c.vendorId);
+    if (dto.vendorId)
+      await this.assertCouponVendorNotFrozen(user, dto.vendorId);
     if (dto.code !== undefined) {
       const code = normalizeCouponCode(dto.code);
       if (!code) throw new BadRequestException('كود الكوبون مطلوب');
@@ -407,6 +437,7 @@ export class CouponsService {
     // unchanged; explicit coupons.manage team grant at THIS
     // coupon's vendor passes — platform coupon / other activity 403.
     await this.assertCouponScope(user, c.vendorId);
+    await this.assertCouponVendorNotFrozen(user, c.vendorId);
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     await this.coupons.remove(c);
     await this.audit.save(

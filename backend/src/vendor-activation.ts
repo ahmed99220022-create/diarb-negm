@@ -40,6 +40,9 @@ export interface PendingTerms {
   // غيابه على شروط صفر قديمة (قبل الإصلاح) يعني إن الإشعار
   // الإعلامي لسه ما اتبعتش، فيتبعت عند التطبيق.
   zeroFeeNotifiedAt?: string | null;
+  // P1-5: يوم إنشاء الشروط المعلّقة — بداية الاشتراك تتصفّر
+  // ليوم اكتمال التفعيل الأول لو مفيش دفعات قبل اليوم ده.
+  since?: string | null;
 }
 
 export function normalizePendingTerms(raw: unknown): PendingTerms | null {
@@ -63,6 +66,7 @@ export function normalizePendingTerms(raw: unknown): PendingTerms | null {
     zeroFeeNotifiedAt: r.zeroFeeNotifiedAt
       ? scalarDateText(r.zeroFeeNotifiedAt) || null
       : null,
+    since: r.since ? scalarDateText(r.since).slice(0, 10) : null,
   };
 }
 
@@ -119,8 +123,11 @@ export function activationPowersOn(
     return false;
   }
   if (s === 'active') return true;
+  // إصلاح اشتراكات إضافية P2-9: تجربة بلا تاريخ نهاية (صف تالف/
+  // قديم) مش تجربة أبدية — الصلاحيات مقفولة لحد ما المالك يمنح
+  // تجربة بتاريخ أو يفعّل، والانتقال الكسول تحت بيحوّلها لوقف.
   if (s === 'trial')
-    return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
+    return !!trialEndsAt && today <= String(trialEndsAt).slice(0, 10);
   return false;
 }
 
@@ -146,24 +153,33 @@ export function dueActivationTransition(input: {
   | 'apply_fee_change'
   | null {
   const { state, trialEndsAt, pendingTerms: p, today } = input;
-  if (
+  // P2-9: تجربة بلا تاريخ نهاية = منتهية (لا إعفاء أبدي بصف تالف).
+  const trialRunning =
     state === 'trial' &&
-    trialEndsAt &&
-    today > String(trialEndsAt).slice(0, 10)
-  ) {
+    !!trialEndsAt &&
+    today <= String(trialEndsAt).slice(0, 10);
+  const feeChangeDue =
+    p?.kind === 'fee_change' && !!p.effectiveDate && today >= p.effectiveDate;
+  // رسوم مستحقة صفر/مكتملة تُطبَّق أولًا حتى لو التجربة انتهت —
+  // trial_expired_active كان هيصفّر المعلّقة ويضيّع التطبيق.
+  if (feeChangeDue && p) {
+    if (termsAreZero(p)) return 'apply_fee_change';
+    const completed =
+      !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
+    if (completed) return 'apply_fee_change';
+  }
+  if (state === 'trial' && !trialRunning) {
     if (!p || termsAreZero(p)) return 'trial_expired_active';
     // وافق ودفع أثناء التجربة خلاص -> يتفعّل، ما يقفش.
     if (p.agreedAt && (p.amountMonthly <= 0 || p.paidConfirmedAt))
       return 'trial_expired_active';
     return 'trial_expired_paused';
   }
-  if (p?.kind === 'fee_change' && p.effectiveDate && today >= p.effectiveDate) {
-    // R4-D420: صفر/صفر يسري مباشرة عند تاريخه — لا بوابة موافقة
-    // ولا fee_change_pause، والنشاط الواقف على شروط يرجع مفعّلًا.
-    if (termsAreZero(p)) return 'apply_fee_change';
-    const completed =
-      !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
-    if (completed) return 'apply_fee_change';
+  if (feeChangeDue) {
+    // P2-1: رسوم حلّ تاريخها أثناء تجربة سارية لا توقف التجربة
+    // في منتصفها (وعد «صلاحيات كاملة» طول التجربة) — الوقف عند
+    // انتهاء التجربة نفسها لو لسه ما اكتملتش.
+    if (trialRunning) return null;
     if (state === 'active' || state === 'trial') return 'fee_change_pause';
   }
   return null;

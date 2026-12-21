@@ -60,6 +60,47 @@ describe('الصلاحيات قبل/بعد كل بوابة', () => {
   });
 });
 
+describe('اشتراكات إضافية P2-9/P2-1', () => {
+  it('تجربة بلا تاريخ نهاية مش أبدية: صلاحيات مقفولة وانتقال وقف', () => {
+    expect(activationPowersOn('trial', null, '2026-12-10')).toBe(false);
+    expect(
+      dueActivationTransition({
+        state: 'trial',
+        trialEndsAt: null,
+        pendingTerms: pt({ kind: 'trial', amountMonthly: 500 }),
+        today: '2026-12-10',
+      }),
+    ).toBe('trial_expired_paused');
+  });
+  it('رسوم حلّ تاريخها أثناء تجربة سارية لا توقفها في منتصفها', () => {
+    expect(
+      dueActivationTransition({
+        state: 'trial',
+        trialEndsAt: '2026-12-31',
+        pendingTerms: pt({
+          kind: 'fee_change',
+          amountMonthly: 700,
+          effectiveDate: '2026-12-20',
+        }),
+        today: '2026-12-21',
+      }),
+    ).toBeNull();
+    expect(
+      activationPowersOn(
+        'trial',
+        '2026-12-31',
+        '2026-12-21',
+        'approved',
+        pt({
+          kind: 'fee_change',
+          amountMonthly: 700,
+          effectiveDate: '2026-12-20',
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe('بعد ضغطة موافق', () => {
   it('عمولة بس -> تفعيل', () => {
     expect(

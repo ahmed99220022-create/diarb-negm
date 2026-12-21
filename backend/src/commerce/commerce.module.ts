@@ -5506,8 +5506,8 @@ export class CommerceService {
           globalPct: parseGlobalCommissionRate(globalPctRow?.value),
           trialActive:
             vendor.activationState === 'trial' &&
-            (!vendor.trialEndsAt ||
-              vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
+            !!vendor.trialEndsAt &&
+            vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!,
         });
         const snapRate = _snap.rate;
         const snapAccrues = _snap.accrues;
@@ -18629,6 +18629,22 @@ export class CommerceService {
    *  no viewing-hours window (the owner agrees the time directly).
    *  The DB partial unique index on (vendorId, date, startTime) for
    *  pending/confirmed rows stays the backstop (23505 -> 409). */
+  /** إصلاح اشتراكات إضافية P1-1 — بوابة التفعيل الموحّدة
+   *  لمسارات الحجز/المعاينة (نفس بوابة الطلبات): نشاط معلّق
+   *  على موافقة/دفع، واقف على شروط، أو تجربته انتهت ولسه
+   *  الانتقال الكسول ما مرّش، لا يستقبل حجزًا جديدًا. */
+  private async assertVendorActivatedForBooking(
+    vendorId: string,
+  ): Promise<void> {
+    try {
+      await this.people.assertVendorActivated(vendorId);
+    } catch {
+      throw new BadRequestException(
+        'النشاط واقف مؤقتًا ومش بيستقبل حجوزات دلوقتي',
+      );
+    }
+  }
+
   async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId))
@@ -18647,6 +18663,9 @@ export class CommerceService {
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (v.status !== 'approved')
       throw new BadRequestException('النشاط لسه مش معتمد');
+    // إصلاح اشتراكات إضافية P1-1: نفس بوابة تفعيل الطلبات —
+    // معلّق/واقف على الشروط أو تجربة منتهية لا يستقبل معاينة.
+    await this.assertVendorActivatedForBooking(v.id);
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       // R55: a non-UUID resourceId must 400 like an unknown resource UUID here, never reach Postgres as a uuid cast and 500.
@@ -21450,6 +21469,9 @@ export class CommerceService {
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (vendor.status !== 'approved')
       throw new BadRequestException('النشاط لسه مش معتمد');
+    // إصلاح اشتراكات إضافية P1-1: نفس بوابة تفعيل الطلبات —
+    // معلّق/واقف على الشروط أو تجربة منتهية لا يستقبل حجوزات مدفوعة.
+    await this.assertVendorActivatedForBooking(vendor.id);
     // بوابات الأقسام: (أ) لا حجز في قسم معطّل. (ب) لا حجز مدفوع في
     // قسم «بلا دفع» حتى لو وُجد مورد (قديم/منقول/تغيّر نوع السيارات)
     // — createResource وcreateServiceBooking كانا مقفولين وده كان
@@ -21817,8 +21839,8 @@ export class CommerceService {
       globalPct: parseGlobalCommissionRate(bkGlobalPctRow?.value),
       trialActive:
         vendor.activationState === 'trial' &&
-        (!vendor.trialEndsAt ||
-          vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
+        !!vendor.trialEndsAt &&
+        vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!,
     });
     const bkSnapRate = _bkSnap.rate;
     const bkSnapAccrues = _bkSnap.accrues;
@@ -22260,6 +22282,8 @@ export class CommerceService {
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved')
       throw new BadRequestException('النشاط لسه مش معتمد');
+    // إصلاح اشتراكات إضافية P1-1: نفس بوابة تفعيل الطلبات لحجز الخدمة.
+    await this.assertVendorActivatedForBooking(vendor.id);
     // أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
     // حجز خدمة لتاجر في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/
     // مبوبة/أخبار/سيارات بيعًا وصيانةً — «حتى الصيانة زيها برده»).
@@ -22475,8 +22499,8 @@ export class CommerceService {
       globalPct: parseGlobalCommissionRate(svcGlobalPctRow?.value),
       trialActive:
         vendor.activationState === 'trial' &&
-        (!vendor.trialEndsAt ||
-          vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
+        !!vendor.trialEndsAt &&
+        vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!,
     });
     const svcSnapRate = _svcSnap.rate;
     const svcSnapAccrues = _svcSnap.accrues;
