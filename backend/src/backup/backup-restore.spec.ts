@@ -12,6 +12,7 @@ import {
   restoreOwnerLockoutProblem,
   restoreExternalMediaPreview,
   reconcileExternalMediaReadOnly,
+  storageReconcileWarnings,
   restoreReplaceTables,
   restoreTableSha,
   type RestoreDoc,
@@ -524,6 +525,154 @@ describe('external media reconcile read-only (Hassan P0)', () => {
     const unknown = await bare.storageReconcile(doc);
     expect(unknown.status).toBe('unknown');
     expect(unknown.problems.join(' ')).toMatch(/not configured/);
+  });
+
+  it('listing failure is unknown (never match/missing), all unverified', async () => {
+    const doc = docWithPhoto();
+    const svc = new OwnerRestoreService(
+      {} as never,
+      {} as never,
+      {
+        configured: () => true,
+        listBucketObjectsReadOnly: () =>
+          Promise.reject(new Error('storage down')),
+      } as never,
+    );
+    const rec = await svc.storageReconcile(doc);
+    expect(rec.status).toBe('unknown');
+    expect(rec.problems.join(' ')).toMatch(/listing failed/);
+    expect(rec.expectedCount).toBe(1);
+    expect(rec.actualCount).toBe(0);
+    // Not checked != missing: nothing is claimed absent or extra.
+    expect(rec.missing).toEqual([]);
+    expect(rec.extra).toEqual([]);
+    expect(rec.corrupt).toEqual([]);
+    expect(rec.unverifiedCount).toBe(1);
+  });
+
+  it('one bucket failing is unknown, no partial match from the other', async () => {
+    const doc = docWithPhoto();
+    const svc = new OwnerRestoreService(
+      {} as never,
+      {} as never,
+      {
+        configured: () => true,
+        listBucketObjectsReadOnly: (bucket: string) =>
+          bucket === 'photos'
+            ? Promise.resolve([{ path: 'photos/a/b.jpg', sizeBytes: 10 }])
+            : Promise.reject(new Error('private bucket down')),
+      } as never,
+    );
+    const rec = await svc.storageReconcile(doc);
+    expect(rec.status).toBe('unknown');
+    expect(rec.unverifiedCount).toBe(1);
+    expect(rec.missing).toEqual([]);
+  });
+
+  it('missing inventory + configured storage stays unknown, extras unclaimed', async () => {
+    const doc = docWithPhoto();
+    delete doc.manifest.external_media;
+    const svc = new OwnerRestoreService(
+      {} as never,
+      {} as never,
+      {
+        configured: () => true,
+        listBucketObjectsReadOnly: (bucket: string) =>
+          Promise.resolve(
+            bucket === 'photos'
+              ? [
+                  { path: 'photos/a/b.jpg', sizeBytes: 10 },
+                  { path: 'photos/extra.jpg', sizeBytes: 5 },
+                ]
+              : [],
+          ),
+      } as never,
+    );
+    const rec = await svc.storageReconcile(doc);
+    expect(rec.status).toBe('unknown');
+    expect(rec.problems.join(' ')).toMatch(/inventory missing/);
+    expect(rec.expectedCount).toBe(1);
+    expect(rec.actualCount).toBe(2);
+    expect(rec.missing).toEqual([]);
+    expect(rec.extra).toEqual([]);
+    expect(rec.unverifiedCount).toBe(1);
+    // Pure layer: unknown names every expected path unverified.
+    const pure = reconcileExternalMediaReadOnly(doc, []);
+    expect(pure.unverified).toEqual(['photos/a/b.jpg']);
+  });
+
+  it('unconfigured storage: unverified = expected, missing unclaimed', async () => {
+    const bare = new OwnerRestoreService({} as never, {} as never);
+    const rec = await bare.storageReconcile(docWithPhoto());
+    expect(rec.status).toBe('unknown');
+    expect(rec.unverifiedCount).toBe(rec.expectedCount);
+    expect(rec.missing).toEqual([]);
+  });
+
+  it('present non-empty is match + unverified, and the warning says so', async () => {
+    const doc = docWithPhoto();
+    const svc = new OwnerRestoreService(
+      {} as never,
+      {} as never,
+      {
+        configured: () => true,
+        listBucketObjectsReadOnly: (bucket: string) =>
+          Promise.resolve(
+            bucket === 'photos'
+              ? [{ path: 'photos/a/b.jpg', sizeBytes: 10 }]
+              : [],
+          ),
+      } as never,
+    );
+    const rec = await svc.storageReconcile(doc);
+    expect(rec.status).toBe('match');
+    expect(rec.unverifiedCount).toBe(1);
+    const w = storageReconcileWarnings(rec);
+    expect(w.ar).toHaveLength(1);
+    expect(w.en).toHaveLength(1);
+    expect(w.ar[0]).toContain('غير مؤكد');
+    expect(w.en[0]).toMatch(/unverified/);
+    expect(w.en[0]).toContain('1');
+  });
+
+  it('warnings: mismatch/unknown named, clean match silent, Ar/En parallel', () => {
+    const cases = [
+      { status: 'mismatch', missing: ['x'], corrupt: [], unverifiedCount: 0 },
+      { status: 'unknown', missing: [], corrupt: [], unverifiedCount: 3 },
+      { status: 'match', missing: [], corrupt: [], unverifiedCount: 2 },
+      { status: 'match', missing: [], corrupt: [], unverifiedCount: 0 },
+    ] as const;
+    for (const c of cases) {
+      const w = storageReconcileWarnings({
+        ...c,
+        missing: [...c.missing],
+        corrupt: [...c.corrupt],
+      });
+      expect(w.ar.length).toBe(w.en.length);
+    }
+    expect(
+      storageReconcileWarnings({ ...cases[0], missing: ['x'], corrupt: [] })
+        .en[0],
+    ).toMatch(/missing/);
+    expect(
+      storageReconcileWarnings({ ...cases[1], missing: [], corrupt: [] }).en[0],
+    ).toMatch(/not checked/);
+    expect(
+      storageReconcileWarnings({ ...cases[3], missing: [], corrupt: [] }),
+    ).toEqual({ ar: [], en: [] });
+  });
+
+  it('extra-only listing: extra named, verdict match (never deleted)', () => {
+    const doc = docWithPhoto();
+    const rec = reconcileExternalMediaReadOnly(doc, [
+      { path: 'photos/a/b.jpg', sizeBytes: 10 },
+      { path: 'photos/extra.jpg', sizeBytes: 5 },
+      { path: 'photos/extra.jpg', sizeBytes: 5 },
+    ]);
+    expect(rec.status).toBe('match');
+    expect(rec.extra).toEqual(['photos/extra.jpg']);
+    expect(rec.actualCount).toBe(2); // duplicate listing rows deduped
+    expect(rec.unverified).toEqual(['photos/a/b.jpg']);
   });
 
   it('idempotency records preserved-then-cleared on restore, never replaced', () => {
