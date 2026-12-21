@@ -139,6 +139,7 @@ function makeAuth(users: Row[] = [], otps: Row[] = []) {
     logoutNonces as never,
     undefined,
     undefined,
+    undefined,
     phoneClaims as never,
   );
   return {

@@ -58,14 +58,14 @@ function opsSvc(ads: Row[], vendors: Row[], creators: Row[]) {
     find: () =>
       Promise.resolve([
         { id: CARS, slug: 'cars', isActive: true },
-        { id: ESTATE, slug: 'real-estate', isActive: true },
+        { id: ESTATE, slug: 'events', isActive: true },
         { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
       ]),
     findOne: ({ where }: { where: { id?: string; slug?: string } }) =>
       Promise.resolve(
         [
           { id: CARS, slug: 'cars', isActive: true },
-          { id: ESTATE, slug: 'real-estate', isActive: true },
+          { id: ESTATE, slug: 'events', isActive: true },
           { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
         ].find((c) => c.id === where.id || c.slug === where.slug) ?? null,
       ),
@@ -386,6 +386,19 @@ function jobsSvc(vendor: Row) {
     create: (x: Row) => x,
     save: (x: Row) => Promise.resolve({ ...x, id: AD }),
     count: () => Promise.resolve(1),
+    // GEO-EXTRA P1-1 SQL EXISTS gates: simulate approved-only board.
+    createQueryBuilder: () => {
+      const qb: Row = {};
+      for (const m of ['where', 'andWhere', 'orderBy', 'addOrderBy', 'take', 'skip'])
+        qb[m] = () => qb;
+      qb.getMany = () =>
+        Promise.resolve(
+          vendor.status === 'approved'
+            ? [{ id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' }]
+            : [],
+        );
+      return qb;
+    },
   };
   svc.apps = {
     count: () => Promise.resolve(0),
@@ -408,7 +421,12 @@ function jobsSvc(vendor: Row) {
   svc.notifyAdmins = () => Promise.resolve(undefined);
   svc.notify = () => Promise.resolve(undefined);
   svc.healJobsSeed = () => Promise.resolve({ seeded: false });
-  svc.ds = { getRepository: () => ({ findOne: () => Promise.resolve(null) }) };
+  svc.ds = {
+    getRepository: () => ({
+      findOne: () =>
+        Promise.resolve({ id: 'cat-1', slug: 'jobs', isActive: true }),
+    }),
+  };
   return svc;
 }
 const jobVendor = (status: string): Row => ({
@@ -416,6 +434,7 @@ const jobVendor = (status: string): Row => ({
   nameAr: 'شركة',
   ownerId: 'vendor-owner',
   status,
+  categoryId: 'cat-1',
   activationState: 'active',
   trialEndsAt: null,
   pendingTerms: null,
@@ -481,7 +500,12 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           nameAr: 'قاعة',
           ownerId: 'vendor-owner',
           status: 'approved',
+          categoryId: 'cat-1',
         }),
+    };
+    svc.categories = {
+      findOne: () =>
+        Promise.resolve({ id: 'cat-1', slug: 'events', isActive: true }),
     };
     svc.resources = { findOne: () => Promise.resolve(null) };
     svc.viewingHours = {
@@ -505,11 +529,14 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
             return Promise.resolve([]);
           },
           find: () => Promise.resolve([]),
+          findOne: () => Promise.resolve(null),
+          update: () => Promise.resolve({ affected: 1 }),
           count: () => Promise.resolve(0),
           create: (_e: unknown, x: Row) => x,
           save: (x: Row) => Promise.resolve(Object.assign(x, { id: 'vr-1' })),
         }),
     };
+    svc.people = { assertVendorActivated: () => Promise.resolve(undefined) };
     svc.customerPersonOf = () =>
       Promise.resolve({ name: 'عميل', gender: null });
     svc.notify = () => Promise.resolve(undefined);
@@ -523,7 +550,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
       vendorId: VENDOR,
       date: addCalendarDays(today, 2),
       startTime: '17:00',
-      purpose: 'meeting',
+      purpose: 'viewing',
     } as never);
     expect((out as Row).id).toBe('vr-1');
     expect(queries.some((q) => q.includes('pg_advisory_xact_lock'))).toBe(true);
@@ -535,7 +562,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
         vendorId: VENDOR,
         date: addCalendarDays(today, 120),
         startTime: '17:00',
-        purpose: 'meeting',
+        purpose: 'viewing',
       } as never),
     );
     expect(statusOf(err)).toBe(400);
@@ -553,6 +580,6 @@ describe('source pins: remaining P2 bounds', () => {
     expect(ops).toContain('ad-reply:');
     expect(ops).toContain('NEW_CAR_VENDOR_REQUIRED');
     const commerce = read('commerce/commerce.module.ts');
-    expect(commerce).toContain('viewing:${v.id}:${newDate}');
+    expect(commerce).toContain('viewing:${v.id}:${dto.date}');
   });
 });

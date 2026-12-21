@@ -29,7 +29,9 @@ function extract(re: RegExp): string {
   return m[0];
 }
 function fnBody(name: string): string {
-  return extract(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
+  const body = extract(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
+  // async functions: keep the async prefix or await inside breaks.
+  return html.includes(`async function ${name}(`) ? `async ${body}` : body;
 }
 
 // ---------- بيئة hasCode/serverCan المستخرجة ----------
@@ -53,7 +55,11 @@ function makeHasCode(env: HasCodeEnv): (code: string) => boolean {
     ) => (code: string) => boolean
   >(
     ['S', 'actingAs', 'EMP_SESSION', 'actingRole'],
-    `${fnBody('hasCode')}; return hasCode;`,
+    `${extract(/var SRV_DOM = \{[^\n]*\};/)}\n${extract(
+      /var SRV_ACT = \{[^\n]*\};/,
+    )}\n${extract(/var SRV_EXACT = \{[\s\S]*?\n\};/)}\n${fnBody(
+      'serverCan',
+    )}\n${fnBody('hasCode')}; return hasCode;`,
   )(env.S, env.actingAs ?? null, !!env.EMP_SESSION, () => env.role ?? null);
 }
 const owner = { S: { isOwner: true, serverPerms: [] } };
@@ -97,12 +103,12 @@ describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كله
         S: { serverPerms: string[] },
         SRV_DOM: Record<string, string>,
         SRV_ACT: Record<string, string[]>,
+        SRV_EXACT: Record<string, string[]>,
       ) => (domain: string, act: string) => boolean
-    >(['S', 'SRV_DOM', 'SRV_ACT'], `${fnBody('serverCan')}; return serverCan;`)(
-      { serverPerms: ['budget.manage'] },
-      {},
-      { r: ['view'], m: ['manage'] },
-    );
+    >(
+      ['S', 'SRV_DOM', 'SRV_ACT', 'SRV_EXACT'],
+      `${fnBody('serverCan')}; return serverCan;`,
+    )({ serverPerms: ['budget.manage'] }, {}, { r: ['view'], m: ['manage'] }, {});
     expect(sc('budget', 'r')).toBe(false);
     expect(sc('budget', 'm')).toBe(true);
     expect(fnBody('serverCan')).not.toContain("'.manage') > -1) return true");
@@ -313,7 +319,7 @@ describe('R4-D453 P-01/F-04/F-05 — خانات فريق مفردة قابلة �
 describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيًا', () => {
   it('F-08: setTeamPerm يبدّل كود الخانة فوق الأصل المخزّن', () => {
     const b = extract(
-      /setTeamPerm = function\(memberId, key, on\)\{[\s\S]*?\n\};/,
+      /setTeamPerm = async function\(memberId, key, on\)\{[\s\S]*?\n\};/,
     );
     expect(b).toContain('m.server.permissions');
     expect(b).toContain('keyCodes.indexOf(c) < 0');
@@ -569,7 +575,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         ) => Promise<Record<string, unknown>>,
         render: () => void,
         srvErrMsg: () => string,
-        confirm: () => boolean,
+        dnConfirm: () => Promise<boolean>,
         guardCode: (code: string) => boolean,
       ) => (roleId: string, domain: string, key: string, on: boolean) => void
     >(
@@ -589,7 +595,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         'apiPatch',
         'render',
         'srvErrMsg',
-        'confirm',
+        'dnConfirm',
         'guardCode',
       ],
       `${cellSrc}\n${fnBody('setPerm')}; return setPerm;`,
@@ -612,7 +618,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
       },
       () => undefined,
       () => 'خطأ',
-      () => true,
+      () => Promise.resolve(true),
       (code: string) => !(isOwner && code === 'admin.roles'),
     ); // sensitive confirm: owner explicitly confirms
     return { fn, apiCalls, role, srv };
@@ -620,6 +626,8 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
   it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
     const { fn, apiCalls, srv } = makeSetPerm(true);
     fn('role-1', 'refunds.execute', 'r', true);
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     expect(apiCalls.length).toBe(1);
     expect(apiCalls[0].path).toBe('/admin/roles/role-1');

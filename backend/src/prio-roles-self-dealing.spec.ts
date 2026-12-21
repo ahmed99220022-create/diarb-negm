@@ -63,9 +63,18 @@ type PeopleApi = {
 /** Fake DataSource: User repo answers the actor's DB role;
  *  ds.query answers a fresh step-up session row. */
 function fakeDs(actorRole = 'vendor'): DataSource {
+  // Owner identity = admin + owner email (2026-12-21 tightening);
+  // a bare admin is a delegate for self-dealing purposes.
+  process.env.PLATFORM_OWNER_EMAIL = 'owner@example.test';
   return {
     getRepository: () => ({
-      findOne: () => Promise.resolve({ id: ME, role: actorRole }),
+      findOne: () =>
+        Promise.resolve({
+          id: ME,
+          role: actorRole,
+          email:
+            actorRole === 'admin' ? 'owner@example.test' : 'me@example.test',
+        }),
     }),
     query: () =>
       Promise.resolve([

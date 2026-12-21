@@ -11059,13 +11059,13 @@ function courierCashHeld(o){
    /orders/:id/courier-cash-settled: بيصفّر دين المندوب في كشفه.
    الخادم يعيد التحقق (صاحب النشاط/صلاحية orders.update_status +
    الطلب متسلّم) والتأكيد idempotent. */
-function confirmCourierCashSettled(oid){
+async function confirmCourierCashSettled(oid){
   if(!teamCan('updateOrderStatus')){ teamDeny('تأكيد استلام كاش المندوب'); return; }
   var o = null; S.orders.forEach(function(x){ if(x.id===oid) o=x; });
   if(!o || !o.serverId){ toast('ماقدرناش نلاقي هذا الطلب — قد يكون محذوفًا.', true); return; }
   var held = courierCashHeld(o);
   if(!(held>0)){ toast(dnPick('مفيش كاش مندوب مستني تأكيد على الطلب ده.', 'No courier cash is awaiting confirmation on this order.'), true); return; }
-  if(!confirm(dnPickContent('المندوب سلّمك كاش الطلب ده ('+egp(held)+')؟ التأكيد هيصفّر دينه في كشفه.', 'Did the courier hand you this order\'s cash ('+egp(held)+')? Confirming clears his statement debt.'))) return;
+  if(!(await dnConfirm(dnPickContent('المندوب سلّمك كاش الطلب ده ('+egp(held)+')؟ التأكيد هيصفّر دينه في كشفه.', 'Did the courier hand you this order\'s cash ('+egp(held)+')? Confirming clears his statement debt.')))) return;
   apiPost('/orders/'+o.serverId+'/courier-cash-settled', {}).then(function(res){
     o.courierCashSettledAt = (res && res.courierCashSettledAt) || new Date().toISOString();
     toast(dnPick('تم تأكيد استلام كاش المندوب — دينه في الكشف اتصفّر.', 'Courier cash confirmed — his statement debt is cleared.'));
@@ -12034,11 +12034,11 @@ function aiImgGenerate(){
     toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
   });
 }
-function aiImgApprove(){
+async function aiImgApprove(){
   if(!AI_IMG.variantId) return;
   var nameEl = document.getElementById('pf-name');
   var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : 'المنتج ده';
-  if(!window.confirm('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟')) return;
+  if(!(await dnConfirm('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟'))) return;
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
   dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {})
   .then(function(r){

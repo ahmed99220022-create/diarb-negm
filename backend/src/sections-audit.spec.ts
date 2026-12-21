@@ -471,6 +471,7 @@ describe('sections audit — report disable + settlement + delivery-company paym
             Promise.resolve({
               id: ADMIN.id,
               role: 'admin',
+              email: 'owner@example.test',
               fullName: 'المالك',
             }),
           find: () => Promise.resolve([]),
@@ -483,7 +484,7 @@ describe('sections audit — report disable + settlement + delivery-company paym
                 id: '22222222-2222-4222-8222-222222222222',
                 vendorId: VID,
                 status: 'delivered',
-                paymentMethod: 'instapay',
+                paymentMethod: 'card_gateway',
                 paymentStatus: 'paid',
                 total: 900,
                 subtotal: 900,
@@ -523,8 +524,14 @@ describe('sections audit — report disable + settlement + delivery-company paym
     svc.effectivePermissions = undefined;
     // create() consults effectivePermissions(ds, u) from rbac — it
     // reads user rows through ds.getRepository; give it a stub.
+    process.env.PLATFORM_OWNER_EMAIL = 'owner@example.test';
     svc.ds.getRepository = () => ({
-      findOne: () => Promise.resolve({ id: ADMIN.id, role: 'admin' }),
+      findOne: () =>
+        Promise.resolve({
+          id: ADMIN.id,
+          role: 'admin',
+          email: 'owner@example.test',
+        }),
       find: () => Promise.resolve([]),
     });
     const created = await svc.create(ADMIN, {
@@ -721,8 +728,9 @@ describe('sections audit — offline bookings idempotency', () => {
     );
     const cm = SRC('commerce/commerce.module.ts');
     expect(cm).toContain("kind: 'booking_create'");
-    // capacity check stays lesson-only on the keyed service path
-    expect(cm).toMatch(/if \(\s*isLesson &&\s*!capacityAllows\(/);
+    // capacity check on the keyed service path (general service
+    // capacity, beauty P0-1; lesson pool summed in)
+    expect(cm).toContain('!capacityAllows(capLive, sMin, eMin');
   });
 });
 
