@@ -252,6 +252,7 @@ import {
   parseGovDirectory,
 } from '../news-events-extra';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
+import { applyAdReview } from '../ad-review-tx';
 import {
   isSafePublicImageUrl,
   PUBLIC_IMAGE_URL_ERROR_AR,
@@ -5344,9 +5345,24 @@ export class OpsService {
         'الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس',
       );
     }
-    // Classifieds-extra P2-1: حد معدل للرد (كان بلا حد — إغراق
-    // إشعارات المعلن): 10 ردود/ساعة لكل مستخدم على الإعلان الواحد
-    // و30/ساعة إجمالًا.
+    // adv7 P2-8: text validation and the self-reply refusal run
+    // BEFORE the rate limiter — junk replies no longer consume
+    // the sender's hourly quota.
+    const text = (message ?? '').trim();
+    if (!text) throw new BadRequestException('اكتب ردك الأول');
+    if (text.length > 1000)
+      throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
+    const advertiserId = a.createdById ?? null;
+    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    const vendorOwnerId =
+      v && !(await this.isMergedAdsActivity(v)) ? v.ownerId : null;
+    if (user.id === advertiserId || user.id === vendorOwnerId) {
+      throw new BadRequestException(
+        'ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين',
+      );
+    }
+    // Classifieds-extra P2-1: حد معدل للرد: 10/ساعة على الإعلان
+    // الواحد و30/ساعة إجمالًا.
     this.limiter ??= sharedLimiter();
     if (
       !(await this.limiter.reserve(
@@ -5359,19 +5375,6 @@ export class OpsService {
       throw new HttpException(
         'ردود كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
         429,
-      );
-    }
-    const text = (message ?? '').trim();
-    if (!text) throw new BadRequestException('اكتب ردك الأول');
-    if (text.length > 1000)
-      throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
-    const advertiserId = a.createdById ?? null;
-    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    const vendorOwnerId =
-      v && !(await this.isMergedAdsActivity(v)) ? v.ownerId : null;
-    if (user.id === advertiserId || user.id === vendorOwnerId) {
-      throw new BadRequestException(
-        'ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين',
       );
     }
     const sender = await this.users.findOne({ where: { id: user.id } });
@@ -5480,18 +5483,38 @@ export class OpsService {
   ): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    // Classifieds-extra P2-5: لا تحميل لكل الإعلانات — الصفوف
-    // الحاملة لإيصال فقط وبأعمدة مختارة (التطبيع في JS كما كان).
-    const rows = await (mgr ? mgr.getRepository(AdCampaign) : this.ads).find({
-      where: { receiptNumber: Not(IsNull()) },
-      select: {
-        id: true,
-        receiptNumber: true,
-        paymentMethod: true,
-        status: true,
-        createdById: true,
-      },
-    });
+    // adv7 P2-8: targeted candidate query — the SQL expression
+    // mirrors normalizeReceiptRef (Arabic-Indic/fullwidth digit
+    // folding, separator stripping, upper-case) so only rows that
+    // can match load; JS re-verifies the exact norm below.
+    const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
+    const rows =
+      typeof repo.createQueryBuilder === 'function'
+        ? await repo
+            .createQueryBuilder('a')
+            .select([
+              'a.id',
+              'a.receiptNumber',
+              'a.paymentMethod',
+              'a.status',
+              'a.createdById',
+            ])
+            .where('a."receiptNumber" IS NOT NULL')
+            .andWhere(
+              `upper(regexp_replace(translate(a."receiptNumber", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹０１２３４５６７８９', '012345678901234567890123456789'), '[^A-Za-z0-9]', '', 'g')) = :norm`,
+              { norm },
+            )
+            .getMany()
+        : await repo.find({
+            where: { receiptNumber: Not(IsNull()) },
+            select: {
+              id: true,
+              receiptNumber: true,
+              paymentMethod: true,
+              status: true,
+              createdById: true,
+            },
+          });
     const same = rows.filter(
       (a) =>
         !!a.paymentMethod &&
@@ -6399,6 +6422,23 @@ export class OpsService {
       !ids.includes(effAds.scopeVendorId)
     )
       ids.push(effAds.scopeVendorId);
+    // adv7 P2-4: a team member granted ads.view/ads.manage at an
+    // activity could edit/delete its ads but never saw them in
+    // his list — the grant was dead here (jobs P1-7 pattern).
+    if (this.team?.find) {
+      const teamRows = await this.team
+        .find({ where: { userId: user.id } })
+        .catch(() => []);
+      for (const row of teamRows) {
+        if (ids.includes(row.vendorId)) continue;
+        if (
+          (await teamRowGrantsWithToggles(this.ds, row, 'ads.view')) ||
+          (await teamRowGrantsWithToggles(this.ds, row, 'ads.manage'))
+        ) {
+          ids.push(row.vendorId);
+        }
+      }
+    }
     const where: Record<string, unknown>[] = ids.map((id) => ({
       vendorId: id,
     }));
@@ -6684,60 +6724,113 @@ export class OpsService {
     // truncating to the newest 2000 — an older matching ad was
     // invisible behind newer non-matching ones. NULL-target rows
     // still match every section/zone/area (existing semantics).
+    // adv7 P2-3: candidate batches keep scanning until the page
+    // is filled with SERVING ads or candidates run out — >2000
+    // newer non-serving approved ads no longer starve older
+    // serving ones off page one. Bounded: 500/batch, 40 batches
+    // (20k candidates) per request; the SQL prefilter below is a
+    // strict superset of "serving" (paid-confirmed or listing),
+    // finishActiveAds still makes the exact decision per row.
+    const need = pg.skip + pg.take;
+    const BATCH = 500;
+    const MAX_BATCHES = 40;
+    const collect = async (
+      fetchBatch: (offset: number) => Promise<AdCampaign[]>,
+    ) => {
+      const collected: ReturnType<typeof publicAd>[] = [];
+      for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
+        const rows = await fetchBatch(b * BATCH);
+        if (!rows.length) break;
+        const serving = await this.finishActiveAds(rows, {
+          sectionId,
+          zone,
+          type,
+          area,
+          requester,
+          pg: { take: rows.length, skip: 0 },
+          today,
+          toDay,
+          collectAll: true,
+        });
+        collected.push(...(serving as typeof collected));
+        if (rows.length < BATCH) break;
+      }
+      return collected.slice(pg.skip, pg.skip + pg.take);
+    };
     if (typeof this.ads.createQueryBuilder !== 'function') {
-      // Unit-fake path: same filters in memory.
-      const rows = await this.ads.find({
-        where: { status: 'approved' },
-        order: { createdAt: 'DESC' },
-        take: Math.min(2000, pg.skip + pg.take + 500),
-      } as never);
-      return this.finishActiveAds(rows, {
-        sectionId,
-        zone,
-        type,
-        area,
-        requester,
-        pg,
-        today,
-        toDay,
-      });
-    }
-    const qb = this.ads
-      .createQueryBuilder('a')
-      .where('a.status = :st', { st: 'approved' })
-      .andWhere('a."startsAt" <= :today', { today })
-      .andWhere('a."endsAt" >= :today', { today });
-    if (sectionId)
-      qb.andWhere(
-        '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
-        { sectionId },
+      // Unit-fake path: same batching over find().
+      return collect((offset) =>
+        this.ads.find({
+          where: { status: 'approved' },
+          order: { createdAt: 'DESC' },
+          take: BATCH,
+          skip: offset,
+        } as never),
       );
-    if (type) qb.andWhere('a."adType" = :type', { type });
-    if (zone)
-      qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
-        zone,
-      });
-    if (area && area !== 'الكل')
-      qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
-        area,
-      });
-    const all = await qb
-      .orderBy('a."createdAt"', 'DESC')
-      .addOrderBy('a.id', 'DESC')
-      .take(Math.min(10000, pg.skip + pg.take + 2000))
-      .getMany();
-    return this.finishActiveAds(all, {
-      sectionId,
-      zone,
-      type,
-      area,
-      requester,
-      pg,
-      today,
-      toDay,
-    });
+    }
+    const baseQb = () => {
+      const qb = this.ads
+        .createQueryBuilder('a')
+        .where('a.status = :st', { st: 'approved' })
+        .andWhere('a."startsAt" <= :today', { today })
+        .andWhere('a."endsAt" >= :today', { today })
+        // Superset of serving: paid-confirmed, or a listing (every
+        // free exemption is a listing), or legacy kind-less rows.
+        .andWhere(
+          `((a."paidAmount" > 0 AND a."paymentStatus" IN ('verified', 'paid'))
+            OR a.kind IS NULL OR a.kind = 'listing')`,
+        )
+        // Vendor gate superset: merged activity, or approved +
+        // unfrozen (activation powers stay an in-memory decision).
+        .andWhere(
+          `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = a."vendorId"
+             AND ((btrim(v."nameAr") = 'الإعلانات المبوبة'
+                    AND EXISTS (SELECT 1 FROM categories mc
+                      WHERE mc.id::text = v."categoryId"
+                        AND mc.slug = 'classifieds'))
+                  OR (v.status = 'approved'
+                      AND v."activityFrozen" IS NOT TRUE)))`,
+        )
+        // Target section, when set, must exist, be active, and not
+        // be government/news (exact rule in finishActiveAds).
+        .andWhere(
+          `(a."targetSectionId" IS NULL OR EXISTS (
+             SELECT 1 FROM categories tc
+             WHERE tc.id::text = a."targetSectionId"
+               AND tc."isActive" IS NOT FALSE
+               AND COALESCE(tc.slug, '') NOT IN ('government', 'news')))`,
+        )
+        // Creator canAds gate superset: no creator, creator row
+        // exists with canAds not-off, or the off-toggle expired.
+        .andWhere(
+          `(a."createdById" IS NULL OR EXISTS (
+             SELECT 1 FROM users u WHERE u.id::text = a."createdById"
+               AND (u."canAds" IS NOT FALSE
+                    OR (u."canAdsExpiresAt" IS NOT NULL
+                        AND u."canAdsExpiresAt" <= now()))))`,
+        );
+      if (sectionId)
+        qb.andWhere(
+          '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
+          { sectionId },
+        );
+      if (type) qb.andWhere('a."adType" = :type', { type });
+      if (zone)
+        qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+          zone,
+        });
+      if (area && area !== 'الكل')
+        qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+          area,
+        });
+      return qb
+        .orderBy('a."createdAt"', 'DESC')
+        .addOrderBy('a.id', 'DESC');
+    };
+    return collect((offset) =>
+      baseQb().take(BATCH).skip(offset).getMany(),
+    );
   }
-
   private async finishActiveAds(
     allIn: AdCampaign[],
     ctx: {
@@ -6749,6 +6842,7 @@ export class OpsService {
       pg: { take: number; skip: number };
       today: string;
       toDay: (v: unknown) => string | null;
+      collectAll?: boolean;
     },
   ) {
     const { sectionId, zone, type, area, requester, pg, today, toDay } = ctx;
@@ -6850,8 +6944,7 @@ export class OpsService {
       }
       return true;
     };
-    return paginateArray(
-      all
+    const servingRows = all
         .filter(serving)
         .filter(
           (a) =>
@@ -6874,9 +6967,8 @@ export class OpsService {
             { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
             { imageUrl: 'hasImage' },
           );
-        }),
-      pg,
-    );
+        });
+    return ctx.collectAll ? servingRows : paginateArray(servingRows, pg);
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in
@@ -7047,10 +7139,27 @@ export class OpsService {
     await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
       'ads.manage',
     ]);
-    // Coverage P2-12: same-status re-review is an idempotent
-    // no-op — no repeat log/bell, no duration shift.
+    // Coverage P2-12 + adv7 P1-3: same-status re-review is
+    // idempotent (no repeat log/bell, no duration shift) but no
+    // longer a blind no-op — it HEALS ledger/paymentStatus left
+    // inconsistent by a half-landed earlier attempt, in one tx.
     if (a.status === status && !banOwner) {
-      return { ...a, bannedSiblingIds: [], deduped: true };
+      const healedRes = await applyAdReview(
+        this.ds,
+        {
+          ads: this.ads,
+          adPayments: this.adPayments,
+          vendors: this.vendors,
+          categories: this.categories,
+        },
+        { adId: id, status, reviewerId: user.id, expectedPrevStatus: a.status },
+      );
+      return {
+        ...healedRes.ad,
+        bannedSiblingIds: [],
+        deduped: true,
+        healed: healedRes.healed,
+      };
     }
     // Coverage P2-12: approving into a dead section / frozen or
     // unactivated vendor / canAds-off advertiser burns the paid
@@ -7211,137 +7320,39 @@ export class OpsService {
         a.endsAt = addCalendarDays(todayD, calendarDayDiff(start, end));
       }
     }
-    // Phase4 money2 audit: conditional claim on the status read
-    // above. Read-then-save let a concurrent approve+reject both
-    // "win": the loser's full-row save resurrected its status while
-    // the winner's ledger insert/remove had already landed, leaving
-    // an approved ad with no ad_revenue row (or a rejected ad still
-    // counted as revenue). One CAS winner proceeds; the loser 409s
-    // and re-reads. Same-status re-review still claims (status
-    // unchanged), and the adPayments unique index keeps the ledger
-    // exactly-once there.
+    // adv7 P1-1/P1-2/P1-3: status claim + ledger insert/remove +
+    // paymentStatus + banOwner siblings move in ONE transaction
+    // (shared core with the reports ban path, ad-review-tx.ts).
+    // banOwner on a legacy resident ad (createdById NULL) under
+    // the shared merged activity bans NO siblings — the vendorId
+    // key there is every resident at once.
     const prevStatus = a.status;
-    const claim = await this.ads.update(
-      { id, status: prevStatus },
+    const applied = await applyAdReview(
+      this.ds,
       {
+        ads: this.ads,
+        adPayments: this.adPayments,
+        vendors: this.vendors,
+        categories: this.categories,
+      },
+      {
+        adId: id,
         status,
-        reviewedBy: user.id,
-        reviewNote: note ?? undefined,
+        reviewerId: user.id,
+        note,
+        banOwner,
         startsAt: a.startsAt ?? null,
         endsAt: a.endsAt ?? null,
+        expectedPrevStatus: prevStatus,
       },
     );
-    if (!claim.affected) {
-      throw new ConflictException(
-        'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر',
-      );
-    }
-    a.status = status;
-    a.reviewedBy = user.id;
-    a.reviewNote = note ?? undefined;
-    // Finance audit #4: ledger follows verification exactly once;
-    // rejection/ban reverses any ledger row (re-approval recreates
-    // one row only, so reject->resubmit->approve = one revenue).
-    if (
-      status === 'approved' &&
-      a.paidAmount != null &&
-      Number(a.paidAmount) > 0 &&
-      (a.receiptNumber ||
-        (a.paymentMethod === 'card_gateway' && a.paymentStatus === 'verified'))
-    ) {
-      const existing = await this.adPayments.find({ where: { adId: a.id } });
-      if (!existing.length) {
-        try {
-          await this.adPayments.save(
-            this.adPayments.create({
-              adId: a.id,
-              vendorId: a.vendorId,
-              amount: Number(a.paidAmount),
-              // adv5 P2-14: re-approval after rejection used to
-              // re-date the ledger row to today, moving revenue
-              // between periods. The money was paid at a.paidAt.
-              paidAt: a.paidAt ? new Date(a.paidAt) : new Date(),
-              source: 'live',
-            }),
-          );
-        } catch (e) {
-          // Phase2 track C: UQ_ad_payments_ad_id — a concurrent
-          // approve/backfill recorded the row first; that IS the
-          // exactly-once outcome, not an error.
-          const code =
-            (e as { code?: string; driverError?: { code?: string } })
-              .driverError?.code ?? (e as { code?: string }).code;
-          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
-        }
-      }
-      if (a.paymentStatus !== 'verified') {
-        a.paymentStatus = 'verified';
-        await this.ads.update({ id, status }, { paymentStatus: 'verified' });
-      }
-    }
-    if (status === 'rejected' || status === 'banned') {
-      const rows = await this.adPayments.find({ where: { adId: a.id } });
-      if (rows.length) await this.adPayments.remove(rows);
-      if (a.paymentStatus === 'verified') {
-        a.paymentStatus = 'receipt_submitted';
-        await this.ads.update(
-          { id, status },
-          { paymentStatus: 'receipt_submitted' },
-        );
-      }
-    }
-    // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
-    // same createdById first (resident listings), else same vendorId.
-    const bannedSiblingIds: string[] = [];
-    if (status === 'banned' && banOwner) {
-      // Classifieds-extra P2-5: استعلام مستهدف بالمعلن/النشاط
-      // بدل تحميل كل الإعلانات.
-      const sibs = await this.ads.find({
-        where: a.createdById
-          ? { createdById: a.createdById }
-          : { vendorId: a.vendorId },
+    Object.assign(a, applied.ad);
+    const bannedSiblingIds = applied.bannedSiblingIds;
+    for (const sib of applied.bannedSiblings) {
+      await this.log(user.id, 'ad.banned', 'ad_campaign', sib.id, {
+        vendorId: sib.vendorId,
+        bannedWithAdvertiser: id,
       });
-      for (const sib of sibs) {
-        if (
-          sib.id === id ||
-          sib.status === 'banned' ||
-          sib.status === 'rejected'
-        )
-          continue;
-        const sameOwner =
-          (a.createdById && sib.createdById === a.createdById) ||
-          (!a.createdById && sib.vendorId === a.vendorId);
-        if (!sameOwner) continue;
-        const sibPrev = sib.status;
-        sib.status = 'banned';
-        sib.reviewedBy = user.id;
-        sib.reviewNote = note ?? 'banned with the advertiser';
-        const sibClaim = await this.ads.update(
-          { id: sib.id, status: sibPrev },
-          {
-            status: 'banned',
-            reviewedBy: user.id,
-            reviewNote: sib.reviewNote,
-            // Coverage P2-12: banned siblings leave 'verified'
-            // payment state like the main ad does.
-            ...(sib.paymentStatus === 'verified'
-              ? { paymentStatus: 'receipt_submitted' }
-              : {}),
-          },
-        );
-        if (!sibClaim.affected) continue;
-        await this.log(user.id, 'ad.banned', 'ad_campaign', sib.id, {
-          vendorId: sib.vendorId,
-          bannedWithAdvertiser: id,
-        });
-        // A sibling that was revenue-bearing loses its ledger row too
-        // (same rule as the main rejected/banned branch above) —
-        // banning the advertiser must not leave banned ads counted
-        // as ad revenue.
-        const sibRows = await this.adPayments.find({ where: { adId: sib.id } });
-        if (sibRows.length) await this.adPayments.remove(sibRows);
-        bannedSiblingIds.push(sib.id);
-      }
     }
     await this.log(user.id, `ad.${status}`, 'ad_campaign', id, {
       vendorId: a.vendorId,
@@ -7392,7 +7403,12 @@ export class OpsService {
         { adId: id, merchantName: v.nameAr, vendorId: a.vendorId },
       );
     }
-    return { ...a, bannedSiblingIds };
+    return {
+      ...a,
+      bannedSiblingIds,
+      healed: applied.healed,
+      banOwnerSkippedNoIdentity: applied.banOwnerSkippedNoIdentity,
+    };
   }
   /** F32 api-contract (F3): a single-ad read serves the PUBLIC shape
    *  unless the reader is the owner, the ad's creator, or the owning

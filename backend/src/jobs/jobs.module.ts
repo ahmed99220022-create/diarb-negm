@@ -777,9 +777,12 @@ export class JobsService {
    *  list, expose or harvest applications (name/phone/CV) — the
    *  same rule drugs/price-compare already apply. Missing category
    *  rows fail CLOSED (category-gates philosophy). */
-  private async jobVendorEligible(v: Vendor | null): Promise<boolean> {
+  private async jobVendorEligible(
+    v: Vendor | null,
+    catsRepo?: Repository<Category>,
+  ): Promise<boolean> {
     if (!v || v.status !== 'approved') return false;
-    const cats = this.ds.getRepository(Category);
+    const cats = catsRepo ?? this.ds.getRepository(Category);
     const [jobsCat, vendorCat] = await Promise.all([
       cats.findOne({ where: { slug: 'jobs' } }),
       cats.findOne({ where: { id: v.categoryId } }),
@@ -872,7 +875,8 @@ export class JobsService {
            AND v."activityFrozen" IS NOT TRUE
            AND ${JOB_VENDOR_POWERS_SQL}
            AND EXISTS (SELECT 1 FROM categories c
-             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE
+             AND COALESCE(c.slug, '') NOT IN ('government', 'news')))`,
         { jobsToday: today },
       )
       .andWhere(
@@ -1002,6 +1006,14 @@ export class JobsService {
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     if (v) this.assertVendorMayPublishJobs(v, user);
     await this.assertJobsSectionActive();
+    // adv7 P2-1: updateJob never re-checked vendor eligibility —
+    // a job whose activity moved to government/news (or a disabled
+    // section) could be edited/reopened into a board row that the
+    // single read then hides. Closing stays allowed; anything
+    // that leaves the job open requires full eligibility.
+    if ((dto.status ?? j.status ?? 'open') === 'open') {
+      await this.assertJobVendorEligible(v);
+    }
     // adv5 P2-10: whitespace-only title, and companyName impersonation
     // (a job could claim to be another company / the platform).
     // companyName is the vendor's own name, always — the DTO field is
@@ -1018,12 +1030,70 @@ export class JobsService {
     }
     const exp = this.parseJobExpiry(dto.expiresAt);
     if (exp !== undefined) j.expiresAt = exp;
+    // adv7 P2-1: reopening (or keeping open) an expired job with
+    // no new future expiry "succeeded" while serving nothing.
+    if (
+      (j.status ?? 'open') === 'open' &&
+      j.expiresAt &&
+      new Date(j.expiresAt).getTime() <= Date.now()
+    ) {
+      throw new BadRequestException(
+        'الوظيفة دي انتهت — حدّد تاريخ انتهاء جديد في المستقبل عشان تفتحها تاني',
+      );
+    }
     if (dto.location !== undefined) j.location = dto.location;
     if (dto.type !== undefined) j.type = dto.type;
     if (dto.salaryText !== undefined) j.salaryText = dto.salaryText;
     if (dto.description !== undefined) j.description = dto.description;
     if (dto.specialization !== undefined) j.specialization = dto.specialization;
-    const savedJob = await this.jobs.save(j);
+    // adv7 P2-2: full-row save of the stale read resurrected a
+    // concurrently deleted job. Lock the row, re-read, apply the
+    // edited fields onto the locked row; gone = 404.
+    let savedJob: Job;
+    if (typeof this.ds?.transaction === 'function') {
+      savedJob = await this.ds.transaction(async (tx) => {
+        const locked = await tx
+          .getRepository(Job)
+          .createQueryBuilder('j')
+          .setLock('pessimistic_write')
+          .where('j.id = :id', { id })
+          .getOne();
+        if (!locked) throw new NotFoundException('الوظيفة غير موجودة');
+        Object.assign(locked, {
+          title: j.title,
+          companyName: j.companyName,
+          status: j.status,
+          closedAt: j.closedAt,
+          expiresAt: j.expiresAt,
+          location: j.location,
+          type: j.type,
+          salaryText: j.salaryText,
+          description: j.description,
+          specialization: j.specialization,
+        });
+        return tx.getRepository(Job).save(locked);
+      });
+    } else if (typeof this.jobs.update === 'function') {
+      const upd = await this.jobs.update(
+        { id },
+        {
+          title: j.title,
+          companyName: j.companyName,
+          status: j.status,
+          closedAt: j.closedAt,
+          expiresAt: j.expiresAt,
+          location: j.location,
+          type: j.type,
+          salaryText: j.salaryText,
+          description: j.description,
+          specialization: j.specialization,
+        },
+      );
+      if (!upd.affected) throw new NotFoundException('الوظيفة غير موجودة');
+      savedJob = j;
+    } else {
+      savedJob = await this.jobs.save(j);
+    }
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {
       await this.notify(
@@ -1343,6 +1413,26 @@ export class JobsService {
               throw new BadRequestException(
                 'الوظيفة دي اتقفلت أو انتهت — مش بتستقبل تقديمات',
               );
+            // adv7 P2-2: employer eligibility re-proven INSIDE the
+            // insert transaction on fresh rows — suspension /
+            // freeze / section disable in the window between the
+            // pre-checks and the insert no longer harvests a CV.
+            const freshVendor = await tx
+              .getRepository(Vendor)
+              .findOne({ where: { id: lockedJob.vendorId } });
+            if (isActivityFrozen(freshVendor))
+              throw new BadRequestException(
+                ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+              );
+            if (!this.vendorMayPublishJobs(freshVendor))
+              throw new NotFoundException('الوظيفة غير موجودة');
+            if (
+              !(await this.jobVendorEligible(
+                freshVendor,
+                tx.getRepository(Category),
+              ))
+            )
+              throw new NotFoundException('الوظيفة غير موجودة');
             const dup = await tx
               .getRepository(JobApplication)
               .findOne({ where: { jobId, userId: user.id } });
@@ -1565,6 +1655,14 @@ export class JobsService {
     // Classifieds-extra P2-6: ملف باحث واحد لكل مستخدم (إعادة
     // الإرسال تحدّث ملفه بدل إغراق القائمة) ورقمه رقم حسابه.
     const me = await this.users.findOne({ where: { id: user.id } });
+    // adv7 P2-8: an account with NO phone could publish any valid
+    // Egyptian number under its name — same binding as applyJob:
+    // add the number to the account first.
+    if (phone && !me?.phone) {
+      throw new BadRequestException(
+        'ضيف رقم موبايلك لحسابك الأول — ملف الباحث لازم يكون برقم حسابك المسجل',
+      );
+    }
     if (phone && me?.phone && phone !== normalizeEgyptianPhone(me.phone)) {
       throw new BadRequestException(
         'رقم الموبايل لازم يكون رقم حسابك المسجل — ماينفعش تنشر رقم حد تاني',
@@ -1693,14 +1791,31 @@ export class JobsService {
     }
     if (!mine.length)
       throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
+    // adv7 P2-4: was loading EVERY job of the activity then OR-ing
+    // all ids. One EXISTS join, page-bounded in SQL.
+    if (typeof this.apps.createQueryBuilder === 'function') {
+      const list = await this.apps
+        .createQueryBuilder('a')
+        .where(
+          `EXISTS (SELECT 1 FROM jobs j WHERE j.id::text = a."jobId"
+             AND j."vendorId" IN (:...vendorIds))`,
+          { vendorIds: mine.map((v) => v.id) },
+        )
+        .orderBy('a."createdAt"', 'DESC')
+        .take(pg.take)
+        .skip(pg.skip)
+        .getMany();
+      return this.presentApplications(list);
+    }
     const jobs = await this.jobs.find({
-      where: mine.map((v) => ({ vendorId: v.id })),
+      where: { vendorId: In(mine.map((v) => v.id)) },
+      select: { id: true },
     });
     const ids = jobs.map((j) => j.id);
     if (!ids.length) return [];
     return this.presentApplications(
       await this.apps.find({
-        where: ids.map((id) => ({ jobId: id })),
+        where: { jobId: In(ids) },
         order: { createdAt: 'DESC' },
         take: pg.take,
         skip: pg.skip,

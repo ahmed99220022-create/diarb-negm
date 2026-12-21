@@ -427,7 +427,12 @@ export function reportExportCsv(
 // من الصفوف نفسها (لا مصدر ثانٍ).
 export function ledgerExportRows(
   rowsIn: ExportLedgerRow[],
-  opts?: { from?: string | null; to?: string | null; filters?: string },
+  opts?: {
+    from?: string | null;
+    to?: string | null;
+    filters?: string;
+    truncatedWarningAr?: string | null;
+  },
 ): unknown[][] {
   const rows: unknown[][] = [];
   rows.push(['دفتر العمليات المالية — المنصة الخدمية - ديرب نجم']);
@@ -436,6 +441,8 @@ export function ledgerExportRows(
   rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
   rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
   rows.push(['أعمدة مستبعدة', 'لا شيء']);
+  if (opts?.truncatedWarningAr)
+    rows.push(['تحذير قطع البيانات', opts.truncatedWarningAr]);
   rows.push([
     'التاريخ',
     'الوقت',
@@ -478,7 +485,12 @@ export function ledgerExportRows(
 
 export function ledgerExportCsv(
   rowsIn: ExportLedgerRow[],
-  opts?: { from?: string | null; to?: string | null; filters?: string },
+  opts?: {
+    from?: string | null;
+    to?: string | null;
+    filters?: string;
+    truncatedWarningAr?: string | null;
+  },
 ): string {
   return csvBuild(ledgerExportRows(rowsIn, opts));
 }
@@ -562,7 +574,12 @@ export function reportExportXlsx(
 }
 export function ledgerExportXlsx(
   rowsIn: ExportLedgerRow[],
-  opts?: { from?: string | null; to?: string | null; filters?: string },
+  opts?: {
+    from?: string | null;
+    to?: string | null;
+    filters?: string;
+    truncatedWarningAr?: string | null;
+  },
 ): Buffer {
   return exportRowsToXlsx('دفتر العمليات', ledgerExportRows(rowsIn, opts));
 }

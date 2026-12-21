@@ -237,6 +237,7 @@ import {
   reportFiltersEcho,
   resolveCategoryId,
   assertScalarReportFilters,
+  normName,
 } from '../report-filters';
 import type {
   ReportFilterOpts,
@@ -6231,11 +6232,7 @@ export class AdminService {
         revenueModel: true,
       },
     });
-    const users = await this.users.find({
-      select: { id: true, fullName: true, gender: true },
-    });
     const venById = new Map(vendors.map((v) => [v.id, v]));
-    const userById = new Map(users.map((u) => [u.id, u]));
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const catSlug = new Map(cats.map((c) => [c.id, c.slug]));
     const globalPct = await this.globalCommissionPercent();
@@ -6246,14 +6243,72 @@ export class AdminService {
     // Phase8-A: vendorName/activity/customer/courier/company/time.
     // DB loads OUTSIDE the parse-error catch (audit finding 3): a DB
     // failure must surface as 500, not a misleading 400 "invalid time".
+    // adv7 P2-6: couriers/companies/users were loaded WHOLE on
+    // every report + export. Now: couriers/companies only when a
+    // courier/company filter is active; users only vendor owners
+    // (row titles + vendorName search) plus the exact customer /
+    // courier-name / customer-name candidates the filters need.
+    const courierFilterActive = !!(
+      opts.courierId?.trim() ||
+      opts.courierName?.trim() ||
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
+    const companyFilterActive = !!(
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
     const [couriers, companies] = await Promise.all([
-      this.ds.getRepository(Courier).find({
-        select: { id: true, userId: true, company: true, companyId: true },
-      }),
-      this.ds.getRepository(DeliveryCompany).find({
-        select: { id: true, name: true },
-      }),
+      courierFilterActive
+        ? this.ds.getRepository(Courier).find({
+            select: { id: true, userId: true, company: true, companyId: true },
+          })
+        : Promise.resolve([] as Courier[]),
+      companyFilterActive
+        ? this.ds.getRepository(DeliveryCompany).find({
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as DeliveryCompany[]),
     ]);
+    const wantedUserIds = new Set<string>(
+      vendors.map((v) => v.ownerId).filter(Boolean),
+    );
+    if (opts.customerId?.trim()) wantedUserIds.add(opts.customerId.trim());
+    if (opts.courierName?.trim())
+      for (const c of couriers) if (c.userId) wantedUserIds.add(c.userId);
+    let users = wantedUserIds.size
+      ? await this.users.find({
+          where: [...wantedUserIds].map((id) => ({ id })),
+          select: { id: true, fullName: true, gender: true },
+        })
+      : [];
+    if (opts.customerName?.trim()) {
+      // Folded-name candidates in SQL (same folding as normName),
+      // exact match re-verified by resolveReportFilters.
+      const needle = normName(opts.customerName);
+      if (needle && typeof this.users.createQueryBuilder === 'function') {
+        const cands = await this.users
+          .createQueryBuilder('u')
+          .select(['u.id', 'u.fullName', 'u.gender'])
+          .where(
+            `translate(lower(regexp_replace(COALESCE(u."fullName", ''), '[ً-ٰٟـ]', '', 'g')), 'إأآةىؤئ', 'اااهيوي') LIKE :needle`,
+            { needle: `%${needle.replace(/[%_\\]/g, '\\$&')}%` },
+          )
+          .take(5000)
+          .getMany();
+        const seen = new Set(users.map((u) => u.id));
+        users = [...users, ...cands.filter((u) => !seen.has(u.id))];
+      } else if (needle) {
+        const all = await this.users.find({
+          select: { id: true, fullName: true, gender: true },
+        });
+        const seen = new Set(users.map((u) => u.id));
+        users = [...users, ...all.filter((u) => !seen.has(u.id))];
+      }
+    }
+    const userById = new Map(users.map((u) => [u.id, u]));
     let narrow: ResolvedReportFilters;
     try {
       narrow = resolveReportFilters(opts, {
@@ -7066,7 +7121,28 @@ export class AdminService {
   async duesSummaryViaPeople(caller?: AuthedUser) {
     if (!caller) return this.people.duesSummary();
     const eff = await effectivePermissions(this.ds, caller);
-    return this.people.duesSummary(eff.scopeVendorId ?? null);
+    if (eff.scopeVendorId)
+      return this.people.duesSummary(eff.scopeVendorId);
+    // adv7 P2-7 — documented decision (same rule dashboardCounters
+    // already applies): a non-admin whose confinement is vendor-
+    // team membership reads dues for HIS activities only; an
+    // unscoped platform delegate (no team rows) keeps the
+    // platform summary his admin.reports grant implies, and the
+    // platform admin always reads all.
+    const me = await this.users.findOne({ where: { id: caller.id } });
+    if (me && me.role !== 'admin') {
+      const team = await this.ds
+        .getRepository(VendorTeamMember)
+        .find({ where: { userId: caller.id } })
+        .catch(() => []);
+      const active = [
+        ...new Set(
+          team.filter((m) => teamMembershipActive(m)).map((m) => m.vendorId),
+        ),
+      ];
+      if (active.length) return this.people.duesSummary(active);
+    }
+    return this.people.duesSummary(null);
   }
 
   /** Fix round 15 (R-16) — resolve a `category` filter value to a

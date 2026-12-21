@@ -40,6 +40,8 @@ import {
   DataSource,
   Between,
   In,
+  MoreThanOrEqual,
+  LessThanOrEqual,
   IsNull,
   QueryFailedError,
 } from 'typeorm';
@@ -709,7 +711,10 @@ export class FinanceService {
     // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
     // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
     // F32: ledgerRows بلا سقف صفحة — شهر بأكثر من 500 حركة لا يُقطع صامتًا.
-    const rows = await this.ledgerRows(user, { from, to });
+    const { rows, scanTruncated, scanCap } = await this.ledgerRows(user, {
+      from,
+      to,
+    });
     const daily = cashflowDailySeries(rows, from, to);
     const totals = cashflowTotals(daily);
     const weekly = cashflowWeeklySeries(daily);
@@ -828,6 +833,15 @@ export class FinanceService {
         gaps: CASHFLOW_GAPS,
       },
       source: 'GET /finance/ledger (in/out per day) + subscriptions (forecast)',
+      // adv7 P2-6: explicit scan cap, never silent truncation.
+      scanTruncated,
+      scanCap,
+      ...(scanTruncated
+        ? {
+            truncatedWarningAr:
+              'تحذير قطع البيانات: مصدر تجاوز سقف المسح — ضيّق الفترة عشان الأرقام تكتمل',
+          }
+        : {}),
     };
   }
 
@@ -3935,7 +3949,7 @@ export class FinanceService {
       offset?: string;
     } & FinanceFilterOpts,
   ) {
-    const rows = await this.ledgerRows(user, q);
+    const { rows, scanTruncated, scanCap } = await this.ledgerRows(user, q);
     const limitRaw = Number(q.limit);
     const limit = Number.isFinite(limitRaw)
       ? Math.min(500, Math.max(1, Math.floor(limitRaw)))
@@ -3962,6 +3976,14 @@ export class FinanceService {
       },
       total: rows.length,
       truncated: offset + items.length < rows.length,
+      scanTruncated,
+      scanCap,
+      ...(scanTruncated
+        ? {
+            truncatedWarningAr:
+              'تحذير قطع البيانات: مصدر تجاوز سقف المسح — ضيّق الفترة عشان الأرقام تكتمل',
+          }
+        : {}),
       filters: {
         ...reportFiltersEcho(q, null),
         narrowActive: hasNarrowReportFilters(q),
@@ -4021,12 +4043,62 @@ export class FinanceService {
     };
     const rows: Row[] = [];
     const push = (r: Row) => rows.push(r);
-    // adv-extra P1-2/P2-5: one deliveries load for courier
-    // attribution (receipts, refunds, COD) — group members included,
-    // cancelled excluded, deterministic pick (courierByOrderId).
-    let allDeliveries: Delivery[] | null = null;
-    const loadDeliveries = async (): Promise<Delivery[]> =>
-      (allDeliveries ??= await this.deliveries.find());
+    // adv7 P2-6: every history source is scan-capped (newest
+    // first) with an explicit truncation flag on screen, in
+    // cashflow and in the export file — the same 20k/source
+    // contract the finance report already carries. Date ranges
+    // are pushed into the paidAt/date sources below.
+    const LEDGER_SCAN_CAP = 20000;
+    let scanTruncated = false;
+    const cap = <T,>(list: T[]): T[] => {
+      if (list.length > LEDGER_SCAN_CAP) {
+        scanTruncated = true;
+        return list.slice(0, LEDGER_SCAN_CAP);
+      }
+      return list;
+    };
+    const paidAtWhere =
+      range.start && range.end
+        ? { paidAt: Between(range.start, range.end) }
+        : range.start
+          ? { paidAt: MoreThanOrEqual(range.start) }
+          : range.end
+            ? { paidAt: LessThanOrEqual(range.end) }
+            : {};
+    // adv-extra P1-2/P2-5 + adv7 P2-6: deliveries only for the
+    // orders actually attributed (anchor or group member), never
+    // the whole table.
+    const deliveriesCache = new Map<string, Delivery[]>();
+    const loadDeliveries = async (
+      orderIds: string[] = [],
+    ): Promise<Delivery[]> => {
+      const ids = [...new Set(orderIds.filter(Boolean))];
+      if (!ids.length) return [];
+      const key = ids.slice().sort().join(',');
+      const hit = deliveriesCache.get(key);
+      if (hit) return hit;
+      let list: Delivery[];
+      if (typeof this.deliveries.createQueryBuilder === 'function') {
+        list = await this.deliveries
+          .createQueryBuilder('d')
+          .where(
+            `(d."orderId" IN (:...ids) OR EXISTS (
+               SELECT 1 FROM jsonb_array_elements_text(
+                 COALESCE(d."groupOrderIds", '[]'::jsonb)) g
+               WHERE g = ANY(:idsArr)))`,
+            { ids, idsArr: ids },
+          )
+          .getMany();
+      } else {
+        list = (await this.deliveries.find()).filter((d) =>
+          [d.orderId, ...(d.groupOrderIds ?? [])].some((x) =>
+            ids.includes(x),
+          ),
+        );
+      }
+      deliveriesCache.set(key, list);
+      return list;
+    };
 
     // الإيصالات المؤكدة (مال دخل فعلًا — الإيصال المقدَّم وحده لا يدخل).
     const receiptWhere: Record<string, unknown>[] = [];
@@ -4039,10 +4111,13 @@ export class FinanceService {
       receiptWhere.push({ status: 'confirmed' });
     }
     if (scope.kind !== 'courier' && receiptWhere.length) {
-      const list = await this.receipts.find({
-        where: receiptWhere as never,
-        order: { confirmedAt: 'DESC' },
-      });
+      const list = cap(
+        await this.receipts.find({
+          where: receiptWhere as never,
+          order: { confirmedAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
       const oIds = [
         ...new Set(list.filter((r) => r.orderId).map((r) => r.orderId!)),
       ];
@@ -4067,7 +4142,7 @@ export class FinanceService {
         : [];
       const confirmerById = new Map(confirmers.map((u) => [u.id, u]));
       const courierByOrder = courierByOrderId(
-        oIds.length ? await loadDeliveries() : [],
+        oIds.length ? await loadDeliveries(oIds) : [],
         oIds,
       );
       // adv-extra P2-5: a booking receipt whose booking row carries
@@ -4126,12 +4201,19 @@ export class FinanceService {
       if (scope.vendorIds) {
         for (const id of scope.vendorIds) spWhere.push({ vendorId: id });
       }
-      const spList = spWhere.length
-        ? await this.subPayments.find({
-            where: spWhere as never,
-            order: { paidAt: 'DESC' },
-          })
-        : await this.subPayments.find({ order: { paidAt: 'DESC' } });
+      const spList = cap(
+        spWhere.length
+          ? await this.subPayments.find({
+              where: spWhere.map((w) => ({ ...w, ...paidAtWhere })) as never,
+              order: { paidAt: 'DESC' },
+              take: LEDGER_SCAN_CAP + 1,
+            })
+          : await this.subPayments.find({
+              where: paidAtWhere as never,
+              order: { paidAt: 'DESC' },
+              take: LEDGER_SCAN_CAP + 1,
+            }),
+      );
       const vIds = [...new Set(spList.map((s) => s.vendorId))];
       const vRows = vIds.length
         ? await this.vendors.find({ where: vIds.map((id) => ({ id })) })
@@ -4163,12 +4245,19 @@ export class FinanceService {
       if (scope.vendorIds) {
         for (const id of scope.vendorIds) adWhere.push({ vendorId: id });
       }
-      const adList = adWhere.length
-        ? await this.adPayments.find({
-            where: adWhere as never,
-            order: { paidAt: 'DESC' },
-          })
-        : await this.adPayments.find({ order: { paidAt: 'DESC' } });
+      const adList = cap(
+        adWhere.length
+          ? await this.adPayments.find({
+              where: adWhere.map((w) => ({ ...w, ...paidAtWhere })) as never,
+              order: { paidAt: 'DESC' },
+              take: LEDGER_SCAN_CAP + 1,
+            })
+          : await this.adPayments.find({
+              where: paidAtWhere as never,
+              order: { paidAt: 'DESC' },
+              take: LEDGER_SCAN_CAP + 1,
+            }),
+      );
       const campIds = [
         ...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x)),
       ];
@@ -4179,6 +4268,11 @@ export class FinanceService {
       for (const ap of adList) {
         if (!inRange(ap.paidAt)) continue;
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
+        // adv7 P1-1: a banned/rejected campaign's ledger row (e.g.
+        // left by a pre-fix report ban) is not revenue — the
+        // ledger agrees with the finance report's approved/stopped
+        // rule even before healing removes the row.
+        if (camp && ['banned', 'rejected'].includes(camp.status)) continue;
         push({
           id: ap.id,
           vendorId: ap.vendorId,
@@ -4199,10 +4293,13 @@ export class FinanceService {
 
     // الاستردادات المعتمدة (مال خارج — اعتماد الاسترداد هو خروج المال من ذمة النشاط).
     if (scope.kind !== 'courier') {
-      const rfRows = await this.refunds.find({
-        where: { status: In([...APPROVED_REFUND_STATUSES]) },
-        order: { reviewedAt: 'DESC' },
-      });
+      const rfRows = cap(
+        await this.refunds.find({
+          where: { status: In([...APPROVED_REFUND_STATUSES]) },
+          order: { reviewedAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
       const reviewerIds = [
         ...new Set(
           rfRows.map((r) => r.reviewedBy).filter((x): x is string => !!x),
@@ -4216,7 +4313,9 @@ export class FinanceService {
       // they used to be courierId:null and vanished under a
       // courier/company filter while admin kept refundsOwed.
       const refundCourierByOrder = courierByOrderId(
-        await loadDeliveries(),
+        await loadDeliveries(
+          rfRows.map((r) => r.orderId).filter((x): x is string => !!x),
+        ),
         rfRows.map((r) => r.orderId).filter((x): x is string => !!x),
       );
       for (const r of rfRows) {
@@ -4272,11 +4371,16 @@ export class FinanceService {
           codWhere.push({ paymentMethod: pm, status: 'delivered' });
         }
       }
-      const codList = await this.orders.find({
-        where: codWhere as never,
-        order: { updatedAt: 'DESC' },
-      });
-      const dRows = codList.length ? await loadDeliveries() : [];
+      const codList = cap(
+        await this.orders.find({
+          where: codWhere as never,
+          order: { updatedAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
+      const dRows = codList.length
+        ? await loadDeliveries(codList.map((o) => o.id))
+        : [];
       // adv-extra P1-2: group members + non-cancelled + deterministic
       // (a cancelled delivery's deliveredAt/courier never dates or
       // attributes the COD collection).
@@ -4326,10 +4430,13 @@ export class FinanceService {
       } else {
         bkWhere.push({});
       }
-      const bkList = await this.bookings.find({
-        where: bkWhere as never,
-        order: { paidAt: 'DESC' },
-      });
+      const bkList = cap(
+        await this.bookings.find({
+          where: bkWhere as never,
+          order: { paidAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
       for (const b of bkList) {
         const cash = round2(Number(b.paidCashAmount ?? 0));
         // حجز اتلغى بعد تحصيل كاش: التحصيل حدث فعلًا ويقابله سطر
@@ -4358,9 +4465,13 @@ export class FinanceService {
     // تدقيق 2026-12-10: مدفوعات شركات التوصيل (اشتراك/عمولة) مال
     // داخل للمنصة — كانت في تقرير المالك وغائبة من الدفتر والتدفق.
     if (scope.kind === 'all') {
-      const cpList = await this.companyPayments.find({
-        order: { paidAt: 'DESC' },
-      });
+      const cpList = cap(
+        await this.companyPayments.find({
+          where: paidAtWhere as never,
+          order: { paidAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
       const cpCompanyIds = [...new Set(cpList.map((x) => x.companyId))];
       const cpCompanies = cpCompanyIds.length
         ? await this.companies.find({
@@ -4393,7 +4504,21 @@ export class FinanceService {
 
     // التكاليف (المالك فقط).
     if (scope.isOwnerLike) {
-      const costRows = await this.costs.find({ order: { date: 'DESC' } });
+      const costRows = cap(
+        await this.costs.find({
+          where: {
+            ...(range.from && range.to
+              ? { date: Between(range.from, range.to) }
+              : range.from
+                ? { date: MoreThanOrEqual(range.from) }
+                : range.to
+                  ? { date: LessThanOrEqual(range.to) }
+                  : {}),
+          } as never,
+          order: { date: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        }),
+      );
       const catNames = new Map(
         (await this.expenseCats.find()).map((c) => [c.id, c.name]),
       );
@@ -4438,7 +4563,7 @@ export class FinanceService {
       ? rows.filter((r) => financeRowMatches(narrow, r))
       : rows;
     kept.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-    return kept;
+    return { rows: kept, scanTruncated, scanCap: LEDGER_SCAN_CAP };
   }
 
   // ---- GET /finance/costs + POST /finance/costs ----
@@ -6747,7 +6872,7 @@ export class FinanceService {
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
     if (vendors.length) {
       const vIds = vendors.map((v) => v.id);
-      const [subs, pays, plans, history, termsHist] = await Promise.all([
+      const [subs, pays, plans, termsHist] = await Promise.all([
         this.subscriptions.find({
           where: vIds.map((id) => ({ vendorId: id })),
           order: { startsAt: 'ASC' },
@@ -6756,13 +6881,21 @@ export class FinanceService {
           where: vIds.map((id) => ({ vendorId: id, kind: 'subscription' })),
         }),
         this.plans.find(),
-        this.priceHistory.find(),
         // سجل شروط التاجر — receivables لازم تطابق duesSummary
         // (تجربة/صفر/تبديل نموذج) لا السعر الحالي وحده.
         this.ds.getRepository(VendorTermsHistory).find({
           where: vIds.map((id) => ({ vendorId: id })),
         }),
       ]);
+      // adv7 P2-6: price history only for plans actually in scope.
+      const scopedPlanIds = [...new Set(subs.map((x) => x.planId))].filter(
+        Boolean,
+      );
+      const history = scopedPlanIds.length
+        ? await this.priceHistory.find({
+            where: scopedPlanIds.map((id) => ({ planId: id })),
+          })
+        : [];
       const planById = new Map(plans.map((p) => [p.id, p]));
       const subsByVendor = new Map<string, Subscription[]>();
       const paysByVendor = new Map<string, SubscriptionPayment[]>();
@@ -7961,7 +8094,7 @@ export class FinanceService {
     q: { from?: string; to?: string } & FinanceFilterOpts,
   ) {
     await this.assertCanExport(user);
-    const rows = await this.ledgerRows(user, q);
+    const { rows, scanTruncated } = await this.ledgerRows(user, q);
     const filters =
       Object.entries(q)
         .filter(([, v]) => v)
@@ -7971,6 +8104,9 @@ export class FinanceService {
       from: q.from ?? null,
       to: q.to ?? null,
       filters,
+      truncatedWarningAr: scanTruncated
+        ? 'تحذير قطع البيانات: مصدر تجاوز سقف المسح — ضيّق الفترة عشان الأرقام تكتمل'
+        : undefined,
     });
   }
 
@@ -8172,7 +8308,7 @@ export class FinanceService {
     // F32: التصدير كامل دائمًا — ledgerRows بلا سقف صفحة، فلا
     // تختفي الحركات الأقدم من الملف ولا من إجمالياته فوق 500 حركة.
     await this.assertCanExport(user);
-    const rows = await this.ledgerRows(user, q);
+    const { rows, scanTruncated } = await this.ledgerRows(user, q);
     const filters =
       Object.entries(q)
         .filter(([, v]) => v)
@@ -8182,6 +8318,9 @@ export class FinanceService {
       from: q.from ?? null,
       to: q.to ?? null,
       filters,
+      truncatedWarningAr: scanTruncated
+        ? 'تحذير قطع البيانات: مصدر تجاوز سقف المسح — ضيّق الفترة عشان الأرقام تكتمل'
+        : undefined,
     });
   }
 
