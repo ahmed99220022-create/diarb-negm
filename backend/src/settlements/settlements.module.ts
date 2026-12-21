@@ -36,6 +36,7 @@ import {
   Post,
   Delete,
   Param,
+  Query,
   Body,
   UseGuards,
   NotFoundException,
@@ -830,18 +831,37 @@ export class SettlementsService {
     await assertOwnerOrGranted(this.ds, user, granted);
   }
 
-  async list(user?: AuthedUser) {
-    const rows = await this.settlements.find({ order: { createdAt: 'DESC' } });
+  async list(
+    user?: AuthedUser,
+    opts?: { limit?: string | number; offset?: string | number },
+  ) {
+    // Money-adv7 P2-5: scoped filter in SQL + bounded page (was:
+    // load every settlement row, filter in memory, return all).
+    // Default page 500 mirrors listSubscribers; callers page with
+    // limit/offset. Response shape unchanged (array).
+    const rawLimit = Number(opts?.limit);
+    const take =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(500, Math.floor(rawLimit))
+        : 500;
+    const rawOffset = Number(opts?.offset);
+    const skip =
+      Number.isFinite(rawOffset) && rawOffset > 0
+        ? Math.floor(rawOffset)
+        : 0;
     // Phase1A.2: scoped subscriptions.manage holder lists ONLY his
     // vendor's settlements (was: every vendor's money rows).
+    let scopeVendorId: string | null = null;
     if (user) {
       const eff = await effectivePermissions(this.ds, user);
-      if (eff.scopeVendorId) {
-        return rows
-          .filter((r) => r.vendorId === eff.scopeVendorId)
-          .map((r) => presentSettlement(r));
-      }
+      scopeVendorId = eff.scopeVendorId ?? null;
     }
+    const rows = await this.settlements.find({
+      where: scopeVendorId ? { vendorId: scopeVendorId } : {},
+      order: { createdAt: 'DESC' },
+      take,
+      skip,
+    });
     return rows.map((r) => presentSettlement(r));
   }
 
@@ -1200,8 +1220,12 @@ export class SettlementsService {
 export class SettlementsController {
   constructor(private svc: SettlementsService) {}
 
-  @Get() list(@CurrentUser() u: AuthedUser) {
-    return this.svc.list(u);
+  @Get() list(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.list(u, { limit, offset });
   }
 
   @Post() create(

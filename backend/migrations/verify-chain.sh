@@ -168,6 +168,9 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # Money-adv7 (2026-12-21): wallet_ledger.reversesEntryId +
+  # unique reversal-per-spend (no new table, RLS sweep re-asserts).
+  money-adv7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

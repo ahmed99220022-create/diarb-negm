@@ -975,6 +975,99 @@ export function repriceRxPaymentPlan(
     balanceMethod: plan.balanceMethod,
   };
 }
+/** Money-adv7 P1-4: a package session paid ONLY by refund-wallet
+ *  credit (no confirmed external receipt / cash / online money)
+ *  rolls back silently with a wallet reversal — the ordinary
+ *  customer-cancel path applied late-cancel bands to money the
+ *  vendor already held, losing it when a later session failed. */
+export function bookingPaidOnlyByWallet(b: {
+  paidAmount?: number | string | null;
+  walletCreditApplied?: number | string | null;
+  paidOnlineAmount?: number | string | null;
+  paidCashAmount?: number | string | null;
+  receiptStatus?: string | null;
+}): boolean {
+  const paid = round2(Number(b.paidAmount ?? 0));
+  const wallet = round2(Number(b.walletCreditApplied ?? 0));
+  if (wallet <= 0) return paid <= 0;
+  if (paid > wallet + 0.005) return false;
+  if (Number(b.paidOnlineAmount ?? 0) > 0.005) return false;
+  if (Number(b.paidCashAmount ?? 0) > 0.005) return false;
+  if (b.receiptStatus === 'confirmed') return false;
+  return true;
+}
+/** Money-adv7 P1-6: allocate a direct admin refund across pending
+ *  entitlements WITHOUT overwriting them. Fully-covered pendings
+ *  approve at their own amount; a partially-covered pending keeps
+ *  its remainder pending; any direct amount beyond total pending
+ *  is a new approved row. Total approved now == directAmount and
+ *  total pending remainder is preserved exactly. */
+export function planDirectRefundOverPending(
+  pendingAmounts: number[],
+  directAmount: number,
+): {
+  approveIndexes: number[];
+  reduceIndex: number | null;
+  reduceBy: number;
+  newApprovedAmount: number;
+} {
+  let remaining = round2(Math.max(0, directAmount));
+  const approveIndexes: number[] = [];
+  let reduceIndex: number | null = null;
+  let reduceBy = 0;
+  for (let i = 0; i < pendingAmounts.length && remaining > 0.005; i++) {
+    const amt = round2(Math.max(0, Number(pendingAmounts[i] ?? 0)));
+    if (amt <= 0.005) continue;
+    if (amt <= remaining + 0.005) {
+      approveIndexes.push(i);
+      remaining = round2(remaining - amt);
+    } else {
+      reduceIndex = i;
+      reduceBy = remaining;
+      remaining = 0;
+    }
+  }
+  return {
+    approveIndexes,
+    reduceIndex,
+    reduceBy,
+    newApprovedAmount: remaining,
+  };
+}
+/** Money-adv7 P2-6: which wallet spends still need a reversal.
+ *  Linked reversals (reversesEntryId, DB-unique) retire exactly
+ *  their spend; legacy unlinked reversals retire the earliest
+ *  same-request spends. The old all-or-nothing check stranded a
+ *  SECOND spend (reprice) once any reversal existed. */
+export function planWalletSpendReversals<
+  S extends { id: string; refundRequestId?: string | null },
+>(
+  spends: S[],
+  reversals: Array<{
+    refundRequestId?: string | null;
+    reversesEntryId?: string | null;
+  }>,
+): S[] {
+  const linked = new Set(
+    reversals.map((r) => r.reversesEntryId).filter(Boolean) as string[],
+  );
+  const legacyByRequest = new Map<string, number>();
+  for (const r of reversals) {
+    if (r.reversesEntryId) continue;
+    const k = r.refundRequestId ?? '';
+    legacyByRequest.set(k, (legacyByRequest.get(k) ?? 0) + 1);
+  }
+  return spends.filter((sp) => {
+    if (linked.has(sp.id)) return false;
+    const k = sp.refundRequestId ?? '';
+    const legacy = legacyByRequest.get(k) ?? 0;
+    if (legacy > 0) {
+      legacyByRequest.set(k, legacy - 1);
+      return false;
+    }
+    return true;
+  });
+}
 export function supplementaryRefundAmount(
   entitlement: number,
   rows: Parameters<typeof refundAccountedAmount>[0],
@@ -10414,56 +10507,39 @@ export class CommerceService {
         // pending request for this order is approved by this same act
         // instead of duplicated; a prior APPROVED partial does not
         // block the next partial (allowAdditionalRefund, R2-D101).
-        const pending = priorRows
-          .filter((r) => r.status === 'pending')
-          .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
-        if (pending) {
-          pending.status = 'approved';
-          pending.amount = refundAmount;
-          pending.reviewedBy = user.id;
-          pending.reviewedAt = new Date();
-          await em.save(RefundRequest, pending);
-          await this.creditWalletForApproved(pending, user, em, {
-            markRefunded: !partial,
-          });
-        } else {
-          const comp: RefundComputation = {
-            amount: refundAmount,
-            rule: 'admin_direct',
-            ruleLabelAr: partial
-              ? 'استرداد جزئي مباشر معتمد من الإدارة'
-              : 'استرداد مباشر معتمد من الإدارة',
-            deliveryFeeIncluded: this.feePaidOnline(o) > 0,
-            hoursUntilAppointment: null,
-          };
-          const { request, created } = await this.createRefundRequestTx(em, {
+        const comp: RefundComputation = {
+          amount: refundAmount,
+          rule: 'admin_direct',
+          ruleLabelAr: partial
+            ? 'استرداد جزئي مباشر معتمد من الإدارة'
+            : 'استرداد مباشر معتمد من الإدارة',
+          deliveryFeeIncluded: this.feePaidOnline(o) > 0,
+          hoursUntilAppointment: null,
+        };
+        // Money-adv7 P1-6: never overwrite a pending entitlement.
+        const freshRequest = await this.applyDirectRefundPreservingPending(
+          em,
+          {
+            priorRows,
             userId: o.userId,
+            refundAmount,
+            user,
             vendorId: o.vendorId!,
             kind: 'order',
             orderId: o.id,
             comp,
             reason,
-            actorId: user.id,
-            forceStatus: 'approved',
-            allowAdditionalRefund: true,
-          });
-          if (!created) {
-            // طلب حي مانع (متنازع/بانتظار إثبات كاش): لا ائتمان
-            // مكرر ولا استرداد صامت — المعاملة كلها تتراجع.
-            throw new ConflictException(
-              'يوجد طلب استرداد حي على هذا الطلب — حسمه أولًا قبل استرداد إضافي',
-            );
-          }
-          createdRequest = request;
+            markRefunded: !partial,
+          },
+        );
+        if (freshRequest) {
+          createdRequest = freshRequest;
           createdInput = {
             userId: o.userId,
             vendorId: o.vendorId!,
             comp,
             forceStatus: 'approved',
           };
-          await this.creditWalletForApproved(request, user, em, {
-            markRefunded: !partial,
-          });
         }
         // creditWalletForApproved (الكلي) يكتب refundAmount بمبلغ
         // هذا الاسترداد وحده — التراكمي هو الحقيقة عند التكرار.
@@ -12131,8 +12207,9 @@ export class CommerceService {
           recordId: bk.id,
         })
       : null;
+    let savedBkReceipt: PaymentReceipt | null = null;
     try {
-      await this.saveReceiptRow(
+      savedBkReceipt = await this.saveReceiptRow(
         this.receipts.create({
           kind: 'booking',
           bookingId: bk.id,
@@ -12170,7 +12247,31 @@ export class CommerceService {
     // لا نمسح الجزئي بـ receipt_submitted.
     bk.paymentStatus =
       Number(bk.paidAmount ?? 0) > 0 ? 'partially_paid' : 'receipt_submitted';
-    await this.bookings.save(bk);
+    // Money-adv7 P1-7 (submit side): CAS on the status snapshot —
+    // a full save here resurrected a booking completed/cancelled
+    // after the pre-read back to its old status with a pending
+    // receipt on top. Losing the CAS removes the receipt row.
+    const bkStatusSnapshot = bk.status;
+    const bkClaim = await this.bookings.update(
+      { id: bk.id, status: bkStatusSnapshot },
+      {
+        receiptNumber: bk.receiptNumber,
+        receiptPhotoUrl: bk.receiptPhotoUrl,
+        receiptMethod: bk.receiptMethod,
+        receiptAmount: bk.receiptAmount,
+        receiptStatus: bk.receiptStatus,
+        receiptSubmittedAt: bk.receiptSubmittedAt,
+        paymentStatus: bk.paymentStatus,
+      },
+    );
+    if (!bkClaim.affected) {
+      if (savedBkReceipt?.id)
+        await this.receipts.delete({ id: savedBkReceipt.id }).catch(() => undefined);
+      await bookingRefClaim?.release().catch(() => undefined);
+      throw new ConflictException(
+        'حالة الحجز اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الحجز الأول',
+      );
+    }
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -14905,12 +15006,13 @@ export class CommerceService {
     // Money-adv6 P1-5: salon bands come from the BOOKING-TIME
     // snapshot only — the live resource policy let the vendor
     // rewrite (or delete) the rule after the customer paid.
+    // Money-adv7 P1-5: snapshot amount only — the live resource
+    // deposit let the vendor rewrite the refund split after
+    // booking. Snapshot-era rows without a stamped amount get 0
+    // (deterministic), never the manipulable live value.
     const salonDeposit =
       isSalon && b.depositRefundPolicySnapshot
-        ? Math.min(
-            paidAmount,
-            Number(b.vendorDepositAmount ?? r?.depositAmount ?? 0),
-          )
+        ? Math.min(paidAmount, Number(b.vendorDepositAmount ?? 0))
         : 0;
     return computeBookingRefund(
       {
@@ -15558,6 +15660,149 @@ export class CommerceService {
    *  المرتجع السالب (2026-12-08): createCancelRefund يمرّر em
    *  فيُنشأ الطلب ويُخصم من المبيعات وتُضاف المحفظة في معاملة
    *  واحدة — لو فشل الخصم مفيش إضافة. */
+  /** Money-adv7 P1-6: direct admin refund over live pendings.
+   *  The old code approved the newest pending and OVERWROTE its
+   *  amount with the direct amount — a 50 entitlement + 10 direct
+   *  refund silently destroyed 40. Now planDirectRefundOverPending
+   *  allocates: fully-covered pendings approve at their own
+   *  amount, a partially-covered pending keeps its remainder
+   *  pending, and any excess direct amount is a fresh approved
+   *  row. Returns the fresh row (for notify) or null. Caller
+   *  holds the refund-parent lock + parent row lock. */
+  private async applyDirectRefundPreservingPending(
+    em: EntityManager,
+    input: {
+      priorRows: RefundRequest[];
+      userId: string;
+      refundAmount: number;
+      user: AuthedUser;
+      vendorId: string;
+      kind: 'order' | 'booking';
+      orderId?: string;
+      bookingId?: string;
+      comp: RefundComputation;
+      reason?: string;
+      markRefunded: boolean;
+    },
+  ): Promise<RefundRequest | null> {
+    const pendings = input.priorRows
+      .filter((r) => r.status === 'pending')
+      .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
+    if (!pendings.length) {
+      const { request, created } = await this.createRefundRequestTx(em, {
+        userId: input.userId,
+        vendorId: input.vendorId,
+        kind: input.kind,
+        orderId: input.orderId,
+        bookingId: input.bookingId,
+        comp: input.comp,
+        reason: input.reason,
+        actorId: input.user.id,
+        forceStatus: 'approved',
+        allowAdditionalRefund: true,
+      });
+      if (!created) {
+        throw new ConflictException(
+          'يوجد طلب استرداد حي — حسمه أولًا قبل استرداد إضافي',
+        );
+      }
+      await this.creditWalletForApproved(request, input.user, em, {
+        markRefunded: input.markRefunded,
+      });
+      return request;
+    }
+    const plan = planDirectRefundOverPending(
+      pendings.map((r) => Number(r.amount ?? 0)),
+      input.refundAmount,
+    );
+    for (const idx of plan.approveIndexes) {
+      const r = pendings[idx];
+      r.status = 'approved';
+      r.reviewedBy = input.user.id;
+      r.reviewedAt = new Date();
+      await em.save(RefundRequest, r);
+      await this.creditWalletForApproved(r, input.user, em, {
+        markRefunded: input.markRefunded,
+      });
+    }
+    let fresh: RefundRequest | null = null;
+    const newApproved =
+      plan.newApprovedAmount + (plan.reduceIndex != null ? plan.reduceBy : 0);
+    if (plan.reduceIndex != null) {
+      const r = pendings[plan.reduceIndex];
+      const before = round2(Number(r.amount ?? 0));
+      r.amount = round2(before - plan.reduceBy);
+      await em.save(RefundRequest, r);
+      await em.save(
+        AuditLog,
+        em.create(AuditLog, {
+          actorId: input.user.id,
+          action: 'refund.pending_partially_approved_direct',
+          resourceType: 'refund_request',
+          resourceId: r.id,
+          details: {
+            requestNumber: r.requestNumber,
+            before,
+            approvedNow: plan.reduceBy,
+            remainingPending: r.amount,
+          },
+        }),
+      );
+    }
+    if (newApproved > 0.005) {
+      const template = pendings[0];
+      fresh = await em.save(
+        RefundRequest,
+        em.create(RefundRequest, {
+          requestNumber: orderNumber('RF'),
+          userId: template.userId,
+          vendorId: input.vendorId,
+          vendorName: template.vendorName ?? null,
+          kind: input.kind,
+          orderId: input.orderId ?? null,
+          bookingId: input.bookingId ?? null,
+          orderNumber: template.orderNumber ?? null,
+          bookingNumber: template.bookingNumber ?? null,
+          amount: round2(newApproved),
+          deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
+          originalTotal: template.originalTotal ?? null,
+          partialOfferId: null,
+          originalMethod: template.originalMethod ?? null,
+          originalReference: template.originalReference ?? null,
+          rule: 'admin_direct',
+          ruleLabelAr: input.comp.ruleLabelAr,
+          reason: input.reason ?? null,
+          status: 'approved',
+          reviewedBy: input.user.id,
+          reviewedAt: new Date(),
+        }),
+      );
+      await em.save(
+        AuditLog,
+        em.create(AuditLog, {
+          actorId: input.user.id,
+          action: 'refund.request_created',
+          resourceType: 'refund_request',
+          resourceId: fresh.id,
+          details: {
+            requestNumber: fresh.requestNumber,
+            kind: input.kind,
+            orderId: input.orderId ?? null,
+            bookingId: input.bookingId ?? null,
+            amount: Number(fresh.amount),
+            rule: 'admin_direct',
+            status: 'approved',
+            directOverPending: true,
+          },
+        }),
+      );
+      await this.creditWalletForApproved(fresh, input.user, em, {
+        markRefunded: input.markRefunded,
+      });
+    }
+    return fresh;
+  }
+
   private async createRefundRequestTx(
     em: EntityManager,
     input: {
@@ -15580,8 +15825,16 @@ export class CommerceService {
        *  السقف التراكمي يفرضه المتصل تحت قفل الأب. المعلّق/
        *  المتنازع/بانتظار إثبات كاش يبقى مانعًا كما كان. */
       allowAdditionalRefund?: boolean;
+      /** Money-adv7 P1-3: additional entitlement (reschedule
+       *  excess) that meets a live PENDING request tops that
+       *  request up instead of vanishing behind the blocker. */
+      topUpBlockingPending?: boolean;
     },
-  ): Promise<{ request: RefundRequest; created: boolean }> {
+  ): Promise<{
+    request: RefundRequest;
+    created: boolean;
+    toppedUp?: boolean;
+  }> {
     // Money-adversarial-3 P0-3: shared refund-parent advisory
     // lock FIRST (global order settlement -> refund-parent ->
     // card-refund -> row/wallet locks), held to commit — card
@@ -15662,7 +15915,45 @@ export class CommerceService {
       const blocking = existingRows.find((r) =>
         ['pending', 'disputed', 'cash_pending_admin'].includes(r.status),
       );
-      if (blocking) return { request: blocking, created: false };
+      if (blocking) {
+        // Money-adv7 P1-3: a second reschedule excess behind a
+        // pending first excess used to vanish silently (net cap
+        // counted the pending, the blocker swallowed the rest).
+        // Top the pending request up by the new entitlement —
+        // still pending review, never auto-approved past it.
+        // Disputed / cash-pending blockers are NOT topped up:
+        // caller must surface those (refundBookingExcess does).
+        if (
+          input.topUpBlockingPending &&
+          blocking.status === 'pending' &&
+          amount > 0.005
+        ) {
+          const before = round2(Number(blocking.amount ?? 0));
+          blocking.amount = round2(before + amount);
+          await em.save(RefundRequest, blocking);
+          await em.save(
+            AuditLog,
+            em.create(AuditLog, {
+              actorId: input.actorId,
+              action: 'refund.request_topped_up',
+              resourceType: 'refund_request',
+              resourceId: blocking.id,
+              details: {
+                requestNumber: blocking.requestNumber,
+                kind: input.kind,
+                orderId: input.orderId ?? null,
+                bookingId: input.bookingId ?? null,
+                before,
+                added: amount,
+                after: blocking.amount,
+                rule: input.comp.rule,
+              },
+            }),
+          );
+          return { request: blocking, created: false, toppedUp: true };
+        }
+        return { request: blocking, created: false };
+      }
     } else if (amount > 0) {
       amount = supplementaryRefundAmount(amount, existingRows);
       // Money-adversarial-3 P0-3: an in-flight CARD refund is
@@ -15893,6 +16184,8 @@ export class CommerceService {
     originalTotalOverride?: number;
     /** مبلغ إضافي صريح (عرض جزئي) لا مستحق كلي — انظر createRefundRequestTx. */
     allowAdditionalRefund?: boolean;
+    /** Money-adv7 P1-3: top up a blocking pending (excess). */
+    topUpBlockingPending?: boolean;
   }): Promise<RefundRequest> {
     const result = await this.ds.transaction(async (tx) =>
       this.createCancelRefundTx(tx, input),
@@ -15922,13 +16215,20 @@ export class CommerceService {
       originalTotalOverride?: number;
       /** مبلغ إضافي صريح (عرض جزئي) لا مستحق كلي — انظر createRefundRequestTx. */
       allowAdditionalRefund?: boolean;
+      /** Money-adv7 P1-3: top up a blocking pending (excess). */
+      topUpBlockingPending?: boolean;
     },
-  ): Promise<{ request: RefundRequest; created: boolean }> {
-    const { request, created } = await this.createRefundRequestTx(em, {
-      ...input,
-      forceStatus:
-        input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
-    });
+  ): Promise<{
+    request: RefundRequest;
+    created: boolean;
+    toppedUp?: boolean;
+  }> {
+    const { request, created, toppedUp } =
+      await this.createRefundRequestTx(em, {
+        ...input,
+        forceStatus:
+          input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
+      });
     if (
       created &&
       input.autoApprove &&
@@ -15942,7 +16242,7 @@ export class CommerceService {
         { markRefunded: input.markRefunded },
       );
     }
-    return { request, created };
+    return { request, created, toppedUp };
   }
 
   /** إصلاح فلوس (2) — قفل محفظة (عميل × نشاط) الاستشاري داخل
@@ -16301,13 +16601,18 @@ export class CommerceService {
     const already = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'spend_reversal' },
     });
-    if (already.length) return 0;
+    // Money-adv7 P2-6: per-spend reversal plan (linked reversals
+    // retire exactly their spend; legacy unlinked retire earliest
+    // same-request spends) — a second spend after reprice is no
+    // longer stranded by an earlier reversal.
+    const toReverse = planWalletSpendReversals(spends, already);
+    if (!toReverse.length) return 0;
     // D-3: running balance from the RAW SQL sum (alarms if negative);
     // balanceAfter clamps only for the >= 0 CHECK.
     let running = await this.walletBalancePiasters(userId, vendorId, tx);
     const vendorName = await this.merchantNameOf(vendorId);
     let reversed = 0;
-    for (const spend of spends) {
+    for (const spend of toReverse) {
       const back = round2(Math.abs(Number(spend.amount)));
       reversed = round2(reversed + back);
       running += toPiasters(back);
@@ -16326,6 +16631,8 @@ export class CommerceService {
           bookingId: input.bookingId ?? undefined,
           requestNumber: r?.requestNumber ?? undefined,
           kind: 'spend_reversal',
+          // Money-adv7 P2-6: DB-unique link to the exact spend.
+          reversesEntryId: spend.id,
           amount: back,
           balanceAfter: this.balanceAfterOf(running),
           note: input.note ?? 'إعادة رصيد الاسترداد المستخدم',
@@ -19066,10 +19373,12 @@ export class CommerceService {
         const allRefunds = await tx.find(RefundRequest, {
           where: { orderId: oTx.id },
         });
+        // Money-adv7 P2-1: an APPROVED prior partial (wallet
+        // credit not yet spent) no longer blocks a second partial
+        // accept — the cumulative cap below already subtracts it.
+        // Pending/disputed/cash-pending still block.
         const live = allRefunds.find((x) =>
-          ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(
-            x.status,
-          ),
+          ['pending', 'cash_pending_admin', 'disputed'].includes(x.status),
         );
         if (live) {
           throw new ConflictException(
@@ -26352,10 +26661,14 @@ export class CommerceService {
   ): Promise<void> {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b || b.userId !== user.id) return;
-    if (bookingConfirmedPaidAmount(b) > 0) {
+    // Money-adv7 P1-4: wallet-only paid sessions are NOT external
+    // confirmed money — silent rollback + wallet reversal, never
+    // customer-cancel bands on a package that failed to complete.
+    if (!bookingPaidOnlyByWallet(b)) {
       await this.cancelBooking(bookingId, user, 'إلغاء باقة جلسات لم تكتمل');
       return;
     }
+    let externalMoneyAppeared = false;
     await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(Booking, {
         where: { id: bookingId },
@@ -26366,6 +26679,12 @@ export class CommerceService {
         !['confirmed', 'awaiting_payment_confirmation'].includes(locked.status)
       )
         return;
+      // Re-check under the row lock: an external receipt confirmed
+      // between the pre-read and here must not be unwound silently.
+      if (!bookingPaidOnlyByWallet(locked)) {
+        externalMoneyAppeared = true;
+        return;
+      }
       locked.status = 'cancelled';
       await tx.save(locked);
       await this.reverseBookingWalletSpendTx(tx, locked);
@@ -26380,6 +26699,9 @@ export class CommerceService {
         }),
       );
     });
+    if (externalMoneyAppeared) {
+      await this.cancelBooking(bookingId, user, 'إلغاء باقة جلسات لم تكتمل');
+    }
   }
 
   async createServiceBooking(
@@ -27098,8 +27420,14 @@ export class CommerceService {
       commissionRateSnapshot: svcSnapRate,
       commissionAccruesSnapshot: svcSnapAccrues,
       balanceMethod: balanceMethodForMode(svcMode),
-      vendorDepositAmount: isSplitPaymentMode(svcMode)
-        ? cappedDepositAmount(
+      // Money-adv7 P1-5: salon service bookings stamp the salon
+      // resource deposit even in online_full (refund-band split
+      // snapshot; card checkout ignores it for online_full).
+      vendorDepositAmount:
+        chosenSalon && !isSplitPaymentMode(svcMode)
+          ? cappedDepositAmount(chosenSalon.depositAmount ?? 0, svcTotalPrice)
+          : isSplitPaymentMode(svcMode)
+            ? cappedDepositAmount(
             // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
             // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
             [product, ...extraProducts].some(
@@ -27111,9 +27439,9 @@ export class CommerceService {
                   0,
                 )
               : (vendor.depositAmount ?? 0),
-            svcTotalPrice,
-          ) || null
-        : null,
+                svcTotalPrice,
+              ) || null
+            : null,
       // Money-adv6 P1-5: salon service bookings stamp the deposit
       // policy snapshot + resource type like resource bookings.
       resourceType: chosenSalon ? 'salon' : null,
@@ -28828,9 +29156,16 @@ export class CommerceService {
           autoApprove,
           markRefunded: false,
           allowAdditionalRefund: true,
+          topUpBlockingPending: true,
         });
       });
-      if (created?.created) {
+      if (created && !created.created && !created.toppedUp && excess > 0.005) {
+        // Blocked by a disputed / cash-pending request that must
+        // not be topped up silently — surface it (audit + owner
+        // notify in the catch) instead of losing the excess.
+        throw new Error('excess-blocked-by-live-refund');
+      }
+      if (created?.created || created?.toppedUp) {
         await this.notifyRefundCreated(created.request, {
           userId: updated.userId,
           vendorId,
@@ -31062,8 +31397,17 @@ export class CommerceService {
     // إلغاء متزامن كان يكتب فوق الإلغاء (مكتمل + استرداد معًا).
     // فائز واحد فقط يدقّق ويُشعر؛ إكمال متزامن ثانٍ يرجع كما هو
     // (idempotent)، وإلغاء سبق = 400 بالحالة الحالية.
+    // Money-adv7 P1-7: claim pins receiptStatus + paidAmount as
+    // read — a balance receipt submitted (or confirmed) after the
+    // pre-read makes the claim lose instead of completing over a
+    // pending online receipt / double-counting cash.
     const claim = await this.bookings.update(
-      { id: b.id, status: 'confirmed' },
+      {
+        id: b.id,
+        status: 'confirmed',
+        receiptStatus: b.receiptStatus ?? IsNull(),
+        paidAmount: b.paidAmount ?? 0,
+      },
       collectCash
         ? {
             status: 'completed',
@@ -31079,6 +31423,11 @@ export class CommerceService {
     if (!claim.affected) {
       const now = await this.bookings.findOne({ where: { id: b.id } });
       if (now?.status === 'completed') return this.presentBookingLoaded(now);
+      if (now?.receiptStatus === 'pending') {
+        throw new BadRequestException(
+          'فيه إيصال دفع أونلاين مستني قرارك — أكّده أو ارفضه الأول قبل تعليم الحجز كمكتمل',
+        );
+      }
       throw new BadRequestException(
         `التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${now?.status ?? b.status}»)`,
       );
@@ -32018,54 +32367,37 @@ export class CommerceService {
           }),
         );
         if (vendorId) {
-          const pending = priorRows
-            .filter((r) => r.status === 'pending')
-            .sort((x, y) => +new Date(y.createdAt) - +new Date(x.createdAt))[0];
-          if (pending) {
-            pending.status = 'approved';
-            pending.amount = refundAmount;
-            pending.reviewedBy = user.id;
-            pending.reviewedAt = new Date();
-            await em.save(RefundRequest, pending);
-            await this.creditWalletForApproved(pending, user, em, {
-              markRefunded: !partial,
-            });
-          } else {
-            const comp: RefundComputation = {
-              amount: refundAmount,
-              rule: 'admin_direct',
-              ruleLabelAr: partial
-                ? 'استرداد جزئي مباشر معتمد من الإدارة'
-                : 'استرداد مباشر معتمد من الإدارة',
-              deliveryFeeIncluded: false,
-              hoursUntilAppointment: null,
-            };
-            const { request, created } = await this.createRefundRequestTx(em, {
+          const comp: RefundComputation = {
+            amount: refundAmount,
+            rule: 'admin_direct',
+            ruleLabelAr: partial
+              ? 'استرداد جزئي مباشر معتمد من الإدارة'
+              : 'استرداد مباشر معتمد من الإدارة',
+            deliveryFeeIncluded: false,
+            hoursUntilAppointment: null,
+          };
+          // Money-adv7 P1-6: never overwrite a pending entitlement.
+          const freshRequest =
+            await this.applyDirectRefundPreservingPending(em, {
+              priorRows,
               userId: b.userId,
+              refundAmount,
+              user,
               vendorId,
               kind: 'booking',
               bookingId: b.id,
               comp,
               reason,
-              actorId: user.id,
-              forceStatus: 'approved',
-              allowAdditionalRefund: true,
+              markRefunded: !partial,
             });
-            if (!created) {
-              throw new ConflictException(
-                'يوجد طلب استرداد حي على هذا الحجز — حسمه أولًا قبل استرداد إضافي',
-              );
-            }
-            createdRequest = request;
+          if (freshRequest) {
+            createdRequest = freshRequest;
             createdInput = {
               userId: b.userId,
               vendorId,
               comp,
               forceStatus: 'approved',
             };
-            await this.creditWalletForApproved(request, user, em, {
-              markRefunded: !partial,
-            });
           }
           if (partial) {
             // Preserve the ORIGINAL collection state: a partial

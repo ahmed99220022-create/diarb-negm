@@ -8206,7 +8206,13 @@ export class PeopleService {
    *  them entirely), so their `commission` bucket stays zero here —
    *  their owed commission lives in the revenue report's byModel and
    *  in GET /subscriptions/vendor/:vendorId/commission. */
-  private byModelBreakdown(rows: SubscriptionSummary[]) {
+  private byModelBreakdown(
+    rows: SubscriptionSummary[],
+    // Money-adv7 P2-4: commission-only vendors excluded from the
+    // subscriber rows still owe commission — their commission (only)
+    // joins the model bucket so buckets sum to totalCommissionOwed.
+    extraCommissionRows: SubscriptionSummary[] = [],
+  ) {
     const blank = () => ({
       vendorCount: 0,
       totalMonthly: 0,
@@ -8231,6 +8237,23 @@ export class PeopleService {
       b.totalOwed += Number(r.owedAmount ?? 0);
       b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
       b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+    }
+    const inRows = new Set(rows.map((r) => r.vendorId));
+    for (const r of extraCommissionRows) {
+      if (inRows.has(r.vendorId)) continue;
+      const m: string = r.revenueModel ?? 'subscription';
+      const b = out[m] ?? (out[m] = blank());
+      b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
+      b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+    }
+    // Money-adv7 P2-3: piastre-exact buckets (float sums drifted).
+    for (const b of Object.values(out)) {
+      b.totalMonthly = round2(b.totalMonthly);
+      b.totalPaidLifetime = round2(b.totalPaidLifetime);
+      b.totalPaidThisMonth = round2(b.totalPaidThisMonth);
+      b.totalOwed = round2(b.totalOwed);
+      b.totalCommissionOwed = round2(b.totalCommissionOwed);
+      b.totalCommissionPaid = round2(b.totalCommissionPaid);
     }
     return out;
   }
@@ -8331,15 +8354,15 @@ export class PeopleService {
         ownerName: mine[0]?.ownerName ?? null,
         ownerEmail: mine[0]?.ownerEmail ?? null,
         activities: mine.length,
-        totalMonthly: mine.reduce(
-          (a, r) => a + Number(r.amountMonthly ?? 0),
-          0,
+        totalMonthly: round2(
+          mine.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
         ),
-        totalPaidLifetime: mine.reduce(
-          (a, r) => a + Number(r.totalPaidLifetime ?? 0),
-          0,
+        totalPaidLifetime: round2(
+          mine.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
         ),
-        owedAmount: mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+        owedAmount: round2(
+          mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+        ),
       };
     });
     const totals = {
@@ -8350,24 +8373,28 @@ export class PeopleService {
       // R35 (B-D8): totalMonthly sums the DISPLAYED rows — the old
       // active/grace-only filter made the footer disagree with the
       // sum of the rows shown above it.
-      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-      totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
-      totalCommissionInRange: rows.reduce(
-        (a, r) => a + r.totalCommissionInRange,
-        0,
+      // Money-adv7 P2-3: piastre-exact totals.
+      totalMonthly: round2(
+        rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
       ),
-      totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
-      totalPaidThisMonth: rows.reduce(
-        (a, r) => a + Number(r.paidThisMonth ?? 0),
-        0,
+      totalPaidInRange: round2(
+        rows.reduce((a, r) => a + r.totalPaidInRange, 0),
       ),
-      totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
+      totalCommissionInRange: round2(
+        rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
+      ),
+      totalPaidLifetime: round2(
+        rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
+      ),
+      totalPaidThisMonth: round2(
+        rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
+      ),
+      totalOwed: round2(rows.reduce((a, r) => a + r.owedAmount, 0)),
       // R35 (settings C-D1) — accrued commission still owed, summed
       // over the same rows (subscription owed is totalOwed above;
       // this is the separate commission line).
-      totalCommissionOwed: rows.reduce(
-        (a, r) => a + Number(r.commissionOwed ?? 0),
-        0,
+      totalCommissionOwed: round2(
+        rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
       ),
       // R65 — the same sums broken down per revenue model.
       byModel: this.byModelBreakdown(rows),
@@ -8522,9 +8549,8 @@ export class PeopleService {
     // revenue card must render `subscriptionRevenueThisMonth` (0)
     // with the label "paid this month" — it must never render the
     // owed total as revenue "from vendors in paid standing".
-    const totalPaidThisMonth = rows.reduce(
-      (a, r) => a + Number(r.paidThisMonth ?? 0),
-      0,
+    const totalPaidThisMonth = round2(
+      rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
     );
     const overdue = rows
       .filter((r) => Number(r.owedAmount) > 0 || r.status === 'suspended')
@@ -8558,7 +8584,7 @@ export class PeopleService {
         commissionOwed: r.commissionOwed ?? 0,
       }));
     return {
-      totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
+      totalOwed: round2(rows.reduce((a, r) => a + Number(r.owedAmount), 0)),
       // R35 (settings C-D1) — platform-wide accrued commission still
       // owed (Σ per-vendor commissionOwed). P2 vertical slice
       // (2026-12-17): summed over ALL approved activities, not just
@@ -8578,23 +8604,28 @@ export class PeopleService {
       // Batch gaps: phase split of the same overdue rows.
       pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace')
         .length,
-      pendingGraceOwed: overdue
-        .filter((r) => r.phase === 'pending_grace')
-        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      pendingGraceOwed: round2(
+        overdue
+          .filter((r) => r.phase === 'pending_grace')
+          .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      ),
       dueNowCount: overdue.filter(
         (r) => r.phase === 'due' || r.phase === 'suspended',
       ).length,
-      dueNowOwed: overdue
-        .filter((r) => r.phase === 'due' || r.phase === 'suspended')
-        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      dueNowOwed: round2(
+        overdue
+          .filter((r) => r.phase === 'due' || r.phase === 'suspended')
+          .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      ),
       overdue,
       noSubscriptionCount,
       // R35 (B-D8): totalMonthly sums the included rows — the same
       // rows the subscribers footer sums — not an active/grace subset.
-      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-      totalPaidLifetime: rows.reduce(
-        (a, r) => a + Number(r.totalPaidLifetime ?? 0),
-        0,
+      totalMonthly: round2(
+        rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
+      ),
+      totalPaidLifetime: round2(
+        rows.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
       ),
       totalPaidThisMonth,
       subscriptionRevenueThisMonth: totalPaidThisMonth,
@@ -8609,7 +8640,15 @@ export class PeopleService {
       ownerCount: new Set(rows.map((r) => r.ownerId).filter(Boolean)).size,
       allSettled: overdue.length === 0,
       // R65 — the same sums broken down per revenue model.
-      byModel: this.byModelBreakdown(rows),
+      // Money-adv7 P2-4: commission buckets include commission-only
+      // vendors (same eligible set as totalCommissionOwed above).
+      byModel: this.byModelBreakdown(
+        rows,
+        allRows.filter(
+          (r) =>
+            r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
+        ),
+      ),
     };
   }
   /** Batched summaries for vendor objects (business management):

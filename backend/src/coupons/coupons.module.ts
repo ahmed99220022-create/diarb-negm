@@ -613,70 +613,77 @@ export class CouponsService {
   async update(id: string, dto: UpdateCouponDto, user?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
-    const c = await this.coupons.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('الكوبون غير موجود');
-    await this.assertCouponScope(user, c.vendorId);
-    // Wallet-extra P1-3: snapshot BEFORE any mutation — update used
-    // to write no audit row at all (raise to 100%, use, restore,
-    // zero trace). The after-snapshot + actor land below.
-    const before = this.couponSnapshot(c);
-    if (
-      dto.vendorId !== undefined &&
-      (dto.vendorId || null) !== (c.vendorId ?? null)
-    ) {
-      // No vendorId reassignment to platform/other on a team grant
-      // (or scoped role) — platform actor only (see helper).
-      await this.assertCouponReassign(user);
-    }
-    await this.assertCouponVendorNotFrozen(user, c.vendorId);
-    if (dto.vendorId)
-      await this.assertCouponVendorNotFrozen(user, dto.vendorId);
-    if (dto.code !== undefined) {
-      const code = normalizeCouponCode(dto.code);
-      if (!code) throw new BadRequestException('كود الكوبون مطلوب');
-      if (code !== c.code) {
-        const clash = await this.coupons.findOne({ where: { code } });
-        if (clash)
-          throw new ConflictException(
-            'هذا الكود مستخدم بالفعل — اختر كودًا آخر',
-          );
-      }
-      c.code = code;
-    }
-    const nextType = dto.type ?? c.type;
-    const nextValue = dto.value ?? Number(c.value);
-    if (dto.type !== undefined || dto.value !== undefined)
-      this.validateValue(nextType, nextValue);
-    this.validateCaps(
-      {
-        ...dto,
-        minSubtotal:
-          dto.minSubtotal !== undefined ? dto.minSubtotal : c.minSubtotal,
-      },
-      nextType,
-      nextValue,
-      user,
-    );
-    if (dto.type !== undefined) c.type = dto.type;
-    if (dto.value !== undefined) c.value = dto.value;
-    if (dto.description !== undefined)
-      c.description = dto.description?.trim() || undefined;
-    if (dto.vendorId !== undefined)
-      c.vendorId = await this.assertVendorScope(dto.vendorId);
-    if (dto.expiresAt !== undefined)
-      c.expiresAt = this.parseExpiry(dto.expiresAt) ?? null;
-    if (dto.active !== undefined) c.active = dto.active;
-    if (dto.maxUses !== undefined) c.maxUses = dto.maxUses;
-    if (dto.maxUsesPerUser !== undefined) c.maxUsesPerUser = dto.maxUsesPerUser;
-    if (dto.minSubtotal !== undefined) c.minSubtotal = dto.minSubtotal;
-    if (dto.firstOrderOnly !== undefined) c.firstOrderOnly = dto.firstOrderOnly;
     const actorName = user
       ? ((await this.users.findOne({ where: { id: user.id } }))?.fullName ??
         null)
       : null;
     try {
+      // Money-adv7 P2-2: read-validate-mutate-save under a row
+      // lock in ONE transaction. The old flow read outside the tx
+      // and saved the whole entity, so two concurrent updates to
+      // different fields lost one of them (lost update).
       const saved = await this.withCouponTx(async (tx) => {
         const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
+        const c = tx
+          ? await tx.findOne(Coupon, {
+              where: { id },
+              lock: { mode: 'pessimistic_write' },
+            })
+          : await coupons.findOne({ where: { id } });
+        if (!c) throw new NotFoundException('الكوبون غير موجود');
+        await this.assertCouponScope(user, c.vendorId);
+        // Wallet-extra P1-3: snapshot BEFORE any mutation.
+        const before = this.couponSnapshot(c);
+        if (
+          dto.vendorId !== undefined &&
+          (dto.vendorId || null) !== (c.vendorId ?? null)
+        ) {
+          await this.assertCouponReassign(user);
+        }
+        await this.assertCouponVendorNotFrozen(user, c.vendorId);
+        if (dto.vendorId)
+          await this.assertCouponVendorNotFrozen(user, dto.vendorId);
+        if (dto.code !== undefined) {
+          const code = normalizeCouponCode(dto.code);
+          if (!code) throw new BadRequestException('كود الكوبون مطلوب');
+          if (code !== c.code) {
+            const clash = await coupons.findOne({ where: { code } });
+            if (clash)
+              throw new ConflictException(
+                'هذا الكود مستخدم بالفعل — اختر كودًا آخر',
+              );
+          }
+          c.code = code;
+        }
+        const nextType = dto.type ?? c.type;
+        const nextValue = dto.value ?? Number(c.value);
+        if (dto.type !== undefined || dto.value !== undefined)
+          this.validateValue(nextType, nextValue);
+        this.validateCaps(
+          {
+            ...dto,
+            minSubtotal:
+              dto.minSubtotal !== undefined ? dto.minSubtotal : c.minSubtotal,
+          },
+          nextType,
+          nextValue,
+          user,
+        );
+        if (dto.type !== undefined) c.type = dto.type;
+        if (dto.value !== undefined) c.value = dto.value;
+        if (dto.description !== undefined)
+          c.description = dto.description?.trim() || undefined;
+        if (dto.vendorId !== undefined)
+          c.vendorId = await this.assertVendorScope(dto.vendorId);
+        if (dto.expiresAt !== undefined)
+          c.expiresAt = this.parseExpiry(dto.expiresAt) ?? null;
+        if (dto.active !== undefined) c.active = dto.active;
+        if (dto.maxUses !== undefined) c.maxUses = dto.maxUses;
+        if (dto.maxUsesPerUser !== undefined)
+          c.maxUsesPerUser = dto.maxUsesPerUser;
+        if (dto.minSubtotal !== undefined) c.minSubtotal = dto.minSubtotal;
+        if (dto.firstOrderOnly !== undefined)
+          c.firstOrderOnly = dto.firstOrderOnly;
         const row = await coupons.save(c);
         if (user) {
           const audit = tx ? tx.getRepository(AuditLog) : this.audit;
