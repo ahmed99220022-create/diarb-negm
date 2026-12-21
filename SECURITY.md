@@ -24,6 +24,15 @@ passwords, or tokens in a report.
 - npm install scripts are off in CI and Docker builds; only the
   allowlisted native packages (`bcrypt`, `@parcel/watcher`) are
   rebuilt explicitly.
+- The runtime image ships no npm/corepack: after `npm ci` the
+  Dockerfile strips them (CMD/HEALTHCHECK run `node` directly), so
+  CVEs in npm's bundled dependencies (e.g. the 22 HIGH in bundled
+  `tar` 7.5.22 found by Trivy on 2026-12-22) cannot ride into
+  production, and it apk-upgrades `busybox`/`busybox-binsh`/
+  `ssl_client` to a `>=1.38.0-r12` floor (CVE-2026-124747). No
+  `.trivyignore` entries: a HIGH finding is fixed in the image or
+  it fails the gate; any future ignore needs a documented owner
+  exception decision first.
 - No real secrets in git: platform secrets live in the hosting
   providers' secret stores (`render.yaml` uses `sync: false`).
 
