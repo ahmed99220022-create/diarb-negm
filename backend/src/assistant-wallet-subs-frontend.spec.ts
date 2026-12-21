@@ -46,6 +46,7 @@ describe('assistant role from the real session, not the panel-view var', () => {
     vendorStaff: null;
     VENDOR_BIZ: string;
     esc: (s: string | number | null | undefined) => string;
+    escJs: (s: string) => string;
     dnIsEn: () => boolean;
     teamCan: () => boolean;
     teamCanAnyProduct: () => boolean;
@@ -74,6 +75,7 @@ describe('assistant role from the real session, not the panel-view var', () => {
       vendorStaff: null,
       VENDOR_BIZ: '',
       esc: (s: string | number | null | undefined) => String(s ?? ''),
+      escJs: (s: string) => String(s).replace(/'/g, "\\'"),
       dnIsEn: () => false,
       teamCan: () => false,
       teamCanAnyProduct: () => false,

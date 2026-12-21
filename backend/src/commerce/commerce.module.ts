@@ -30,6 +30,8 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   ValidationPipe,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
@@ -45,8 +47,10 @@ import {
   In,
   EntityManager,
   IsNull,
+  And,
   Between,
   LessThan,
+  MoreThanOrEqual,
   LessThanOrEqual,
 } from 'typeorm';
 import type { EntityTarget, FindOptionsWhere, ObjectLiteral } from 'typeorm';
@@ -401,6 +405,10 @@ import {
   isOrderChatActive,
   resolveChatAccess,
   validateChatBody,
+  ORDER_CHAT_MAX_MESSAGES_PER_ORDER,
+  ORDER_CHAT_PAGE_SIZE,
+  ORDER_CHAT_RATE_PER_MINUTE,
+  ORDER_CHAT_REVIEW_NOTICE_AR,
 } from '../order-chat';
 import {
   assertOwnerOptionEnabled,
@@ -3922,6 +3930,7 @@ export class CommerceService {
       const courierId = d.courierId;
       d.status = 'cancelled';
       d.courierId = null;
+      d.courierAssignedAt = null;
       d.groupOrderIds = [];
       // Gap-ops D: a cancelled job's delivery code dies with it —
       // voidDeliveryCode existed but was never called, so the code
@@ -9280,6 +9289,7 @@ export class CommerceService {
           }
         }
       }
+      await tx.delete(OrderMessage, { orderId });
       await tx.delete(OrderItem, { orderId });
       await tx.delete(OrderStatusHistory, { orderId });
       await tx.delete(PaymentConfirmation, { orderId });
@@ -29052,6 +29062,7 @@ export class CommerceService {
             'هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل',
           );
         row.courierId = courierId;
+        row.courierAssignedAt = new Date();
         await tx.save(row);
         return row;
       }),
@@ -29321,6 +29332,8 @@ export class CommerceService {
       // above (stale delivery-driven 'busy' healed, manual off-duty
       // still 409s) — by here c.availability is 'available'. (The
       // frontend pre-repair in w3CourierAccept stays as belt-and-braces.)
+      if (d.courierId !== c.id || !d.courierAssignedAt)
+        d.courierAssignedAt = new Date();
       d.courierId = c.id;
       d.status = 'accepted';
       // Gap-ops D: accept-time snapshot — company billing and the
@@ -29514,6 +29527,7 @@ export class CommerceService {
       if (!declined.includes(c.id)) declined.push(c.id);
       row.declinedCourierIds = declined;
       row.courierId = null; // back to the pool — vendor picks another courier
+      row.courierAssignedAt = null;
       this.voidDeliveryCodeFields(row);
       this.clearDeliverySnapshots(row);
       // NOTE: must be null, not undefined — TypeORM save() skips undefined
@@ -29635,6 +29649,7 @@ export class CommerceService {
       }
       row.status = 'pending';
       row.courierId = null; // back to the pool — must be null, not undefined (see reject())
+      row.courierAssignedAt = null;
       // Gap-ops D: the code (and any lock) dies with this courier's
       // tenure — the next accept issues a fresh code instead of
       // inheriting this one.
@@ -30620,14 +30635,16 @@ export class CommerceService {
       .getOne();
     return grouped ?? null;
   }
-  /** userId المندوب المكلَّف بالطلب، أو null إن لم يُسند بعد. */
-  private async assignedCourierUserIdFor(
-    orderId: string,
-  ): Promise<string | null> {
+  /** userId المندوب المكلَّف بالطلب + لحظة إسناده، أو null. */
+  private async assignedCourierFor(orderId: string): Promise<{
+    userId: string;
+    assignedAt: Date | null;
+  } | null> {
     const d = await this.deliveryForOrder(orderId);
     if (!d || !d.courierId) return null;
     const c = await this.couriers.findOne({ where: { id: d.courierId } });
-    return c?.userId ?? null;
+    if (!c?.userId) return null;
+    return { userId: c.userId, assignedAt: d.courierAssignedAt ?? null };
   }
   /** تحقق الطلب + سكوب الطرفين؛ 404 لمعرّف غير UUID أو طلب غائب،
    *  و403 لأي طرف خارج المحادثة. */
@@ -30635,10 +30652,10 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
     if (!order) throw new NotFoundException('الطلب غير موجود');
-    const courierUserId = await this.assignedCourierUserIdFor(orderId);
+    const courier = await this.assignedCourierFor(orderId);
     const access = resolveChatAccess({
       orderUserId: order.userId,
-      assignedCourierUserId: courierUserId,
+      assignedCourierUserId: courier?.userId ?? null,
       userId: user.id,
       userRole: user.role,
     });
@@ -30646,27 +30663,82 @@ export class CommerceService {
       throw new ForbiddenException(
         'هذه المحادثة بين عميل الطلب والمندوب المكلَّف به فقط',
       );
-    return { order, courierUserId, role: access.role };
+    return {
+      order,
+      courierUserId: courier?.userId ?? null,
+      courierAssignedAt: courier?.assignedAt ?? null,
+      role: access.role,
+    };
   }
-  /** قراءة محادثة الطلب: الرسائل بالترتيب + هل هي للقراءة فقط +
-   *  هل يقدر القارئ يرسل. الأسماء المعروضة أسماء فقط — لا أرقام. */
-  async listOrderChat(orderId: string, user: AuthedUser) {
-    const { order, courierUserId, role } = await this.resolveOrderChat(
-      orderId,
-      user,
+  /** قراءة محادثة الطلب مرقّمة (أحدث صفحة أولًا في الحساب، معروضة
+   *  بالترتيب): البديل لا يرى ما قبل إسناده (P1-6)، قراءة المالك
+   *  تُدقَّق، والأسماء الاسم الأول بس. */
+  async listOrderChat(
+    orderId: string,
+    user: AuthedUser,
+    opts?: { before?: string; limit?: number },
+  ) {
+    const { order, courierUserId, courierAssignedAt, role } =
+      await this.resolveOrderChat(orderId, user);
+    if (role === 'owner') {
+      try {
+        await this.audit.save(
+          this.audit.create({
+            actorId: user.id,
+            actorName: await this.auditActorName(user.id),
+            action: 'order_chat.owner_read',
+            resourceType: 'order',
+            resourceId: order.id,
+            resourceName: order.orderNumber,
+            details: { orderId: order.id },
+          }),
+        );
+      } catch {
+        /* التدقيق لا يحجب قراءة الدعم */
+      }
+    }
+    const limit = Math.min(
+      ORDER_CHAT_PAGE_SIZE,
+      Math.max(1, Math.floor(opts?.limit ?? ORDER_CHAT_PAGE_SIZE) || 1),
     );
-    const rows = await this.orderMessages.find({
-      where: { orderId },
-      order: { createdAt: 'ASC' },
+    const before = opts?.before ? new Date(opts.before) : null;
+    const since =
+      role === 'courier' && courierAssignedAt
+        ? new Date(courierAssignedAt)
+        : null;
+    // الحجب والترقيم في الاستعلام نفسه — الفلترة بعد take كانت
+    // ترجع صفحة ناقصة وhasMore غلط لما المخفي كتير.
+    const bounds: unknown[] = [];
+    if (before && !Number.isNaN(before.getTime()))
+      bounds.push(LessThan(before));
+    if (since) bounds.push(MoreThanOrEqual(since));
+    const where: Record<string, unknown> = { orderId };
+    if (bounds.length === 1) where.createdAt = bounds[0];
+    else if (bounds.length > 1)
+      where.createdAt = And(...(bounds as [never, never]));
+    let rows = await this.orderMessages.find({
+      where: where as never,
+      order: { createdAt: 'DESC' },
+      take: limit + 1,
     });
+    const hiddenBeforeAssignment = since
+      ? await this.orderMessages.count({
+          where: { orderId, createdAt: LessThan(since) },
+        })
+      : 0;
+    const hasMore = rows.length > limit;
+    rows = rows.slice(0, limit).reverse();
+    const firstName = (n?: string | null) =>
+      (n ?? '').trim().split(/\s+/)[0] || '';
     const names = new Map<string, string>();
     const customer = await this.users.findOne({ where: { id: order.userId } });
-    if (customer) names.set(customer.id, customer.fullName);
+    if (customer) names.set(customer.id, firstName(customer.fullName));
     if (courierUserId) {
       const courierUser = await this.users.findOne({
         where: { id: courierUserId },
       });
-      if (courierUser) names.set(courierUser.id, courierUser.fullName);
+      if (courierUser)
+        names.set(courierUser.id, firstName(courierUser.fullName));
     }
     const active = isOrderChatActive(order.status);
     return {
@@ -30676,6 +30748,13 @@ export class CommerceService {
       readOnly: !active,
       hasCourier: courierUserId != null,
       canSend: role !== 'owner' && active && courierUserId != null,
+      reviewNoticeAr: ORDER_CHAT_REVIEW_NOTICE_AR,
+      hiddenBeforeAssignment,
+      hasMore,
+      nextBefore:
+        hasMore && rows.length
+          ? new Date(rows[0].createdAt).toISOString()
+          : null,
       messages: rows.map((m) => ({
         id: m.id,
         senderRole: m.senderRole,
@@ -30688,13 +30767,13 @@ export class CommerceService {
       })),
     };
   }
-  /** إرسال رسالة في محادثة الطلب النشط، ثم إشعار الطرف التاني. */
+  /** إرسال رسالة: حد معدل وسقف رسائل، وإشعار مجمّع (أول رسالة في
+   *  الدقيقة بس تُشعِر) حتى لا يتحول الشات لسبام إشعارات (P1-5). */
   async sendOrderChat(orderId: string, user: AuthedUser, body: unknown) {
     const { order, courierUserId, role } = await this.resolveOrderChat(
       orderId,
       user,
     );
-    // المالك يقرأ للمتابعة/الدعم فقط — لا يرسل رسائل في الشات.
     if (role === 'owner')
       throw new ForbiddenException(
         'المالك يقرأ المحادثة للمتابعة فقط — الإرسال للعميل والمندوب',
@@ -30707,6 +30786,24 @@ export class CommerceService {
       );
     const checked = validateChatBody(body);
     if (!checked.ok) throw new BadRequestException(checked.error);
+    const total = await this.orderMessages.count({ where: { orderId } });
+    if (total >= ORDER_CHAT_MAX_MESSAGES_PER_ORDER)
+      throw new ConflictException(
+        'المحادثة وصلت حدها الأقصى — تواصل مع الدعم لو لسه محتاج مساعدة.',
+      );
+    const since = new Date(Date.now() - 60_000);
+    const recentMine = await this.orderMessages.count({
+      where: {
+        orderId,
+        senderId: user.id,
+        createdAt: Between(since, new Date(Date.now() + 1000)),
+      },
+    });
+    if (recentMine >= ORDER_CHAT_RATE_PER_MINUTE)
+      throw new HttpException(
+        'رسائل كتير في وقت قصير — استنى دقيقة وحاول تاني.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     const row = this.orderMessages.create({
       orderId: order.id,
       senderId: user.id,
@@ -30762,7 +30859,7 @@ export class CommerceService {
       {
         orderId: order.id,
         orderNumber: order.orderNumber,
-        senderName,
+        senderName: senderName.trim().split(/\s+/)[0] || '',
         senderRole: role,
       },
     );
@@ -30772,7 +30869,30 @@ export class CommerceService {
       senderRole: role,
       body: row.body,
       createdAt: row.createdAt,
+      notified,
     };
+  }
+  /** إبلاغ الإدارة عن المحادثة (P2-8): تدقيق + إشعار إدارة، بلا حذف. */
+  async reportOrderChat(orderId: string, user: AuthedUser) {
+    const { order, role } = await this.resolveOrderChat(orderId, user);
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: await this.auditActorName(user.id),
+        action: 'order_chat.reported',
+        resourceType: 'order',
+        resourceId: order.id,
+        resourceName: order.orderNumber,
+        details: { orderId: order.id, reporterRole: role },
+      }),
+    );
+    await this.notifyAdmins(
+      'order_chat_report',
+      'بلاغ عن محادثة طلب',
+      `وصل بلاغ عن محادثة الطلب ${order.orderNumber} — راجعها من تتبع الطلب.`,
+      { orderId: order.id, orderNumber: order.orderNumber },
+    );
+    return { ok: true, messageAr: 'وصل بلاغك للإدارة — هتراجع المحادثة.' };
   }
 }
 
@@ -31136,8 +31256,17 @@ export class OrderChatController {
   constructor(private svc: CommerceService) {}
   @RequirePermissions('orders.view')
   @Get()
-  list(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.listOrderChat(id, u);
+  list(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('before') before?: string,
+  ) {
+    return this.svc.listOrderChat(id, u, { before });
+  }
+  @RequirePermissions('orders.view')
+  @Post('report')
+  report(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.reportOrderChat(id, u);
   }
   @RequirePermissions('orders.view')
   @Post()

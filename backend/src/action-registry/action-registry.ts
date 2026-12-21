@@ -462,6 +462,19 @@ export const ACTION_DEFS: ActionDef[] = [
   },
 ];
 
+/** شرط ربط أي مساعد مستقبلي (فحص المساعد P2-9): حقل assistant
+ *  ليس وصفًا — المنفّذ يفحصه هنا قبل أي فعل بفاعل «مساعد».
+ *  never = لا شيء، propose-only/execute-with-approval = معاينة بس
+ *  والتنفيذ لإنسان، execute = مسموح ضمن باقي البوابات كلها. */
+export function assistantMay(
+  def: ActionDef,
+  mode: 'execute' | 'preview' | 'catalog',
+): boolean {
+  if (def.assistant === 'execute') return true;
+  if (def.assistant === 'never') return false;
+  return mode !== 'execute';
+}
+
 export const actionRegistry = new ActionRegistry(ACTION_DEFS);
 
 /** Public catalog shape — no handler internals, no secrets. */

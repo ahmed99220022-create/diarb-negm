@@ -400,7 +400,8 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
   {
     id: 'ai',
     titleAr: 'الذكاء الاصطناعي',
-    purposeAr: 'صور المنتجات والترجمة والمساعدة الذكية',
+    purposeAr:
+      'صور المنتجات بالذكاء الاصطناعي (المساعد والترجمة محليان بلا مزوّد)',
     currentProvider: 'غير مفعّل',
     currentLink: null,
     status: 'off',
@@ -408,7 +409,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التفعيل يجهز المزود؛ أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.',
+      'التجميد هنا يوقف توليد الصور فورًا حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.',
     fields: [
       providerField('اكتب مزود الذكاء الاصطناعي الجديد.'),
       linkField(
@@ -1624,6 +1625,16 @@ export async function expansionPublicLinks(config: Repository<AppConfig>) {
     };
   }
   return out;
+}
+
+/** هل جمّد المالك خانة AI في مركز التوسع؟ مسار توليد الصور يفحص
+ *  هذا قبل أي شبكة (P1-2) — التجميد يوقف فعلًا، لا مجرد عرض. */
+export async function expansionAiFrozen(
+  config: Repository<AppConfig>,
+): Promise<boolean> {
+  const row = await config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+  const services = (row?.value as ExpansionStore | undefined)?.services ?? {};
+  return services['ai']?.frozen === true;
 }
 
 /* Phase 1 action registry: status/draft/activate/rollback legacy

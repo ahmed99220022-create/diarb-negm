@@ -78,6 +78,36 @@ export const AI_IMAGE_LABEL_AR =
 export const AI_IMAGE_LABEL_EN =
   'AI-generated image — pending your approval before publishing';
 export const CLOUDFLARE_AI_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+/** وسم العميل بعد النشر — لا يضيع عند الموافقة (P1-3). */
+export const AI_IMAGE_PUBLISHED_LABEL_AR = 'صورة مولّدة بالذكاء الاصطناعي';
+export const AI_IMAGE_PUBLISHED_LABEL_EN = 'AI-generated image';
+/** قائمة سماح النماذج (P2-7): env خاطئ لا يوجّه لنموذج غير صورة. */
+export const CLOUDFLARE_AI_MODELS = [
+  CLOUDFLARE_AI_MODEL,
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+  '@cf/lykon/dreamshaper-8-lcm',
+] as const;
+/** سقف رد المزوّد (P1-11): صورة منتج لا تحتاج أكثر من 2MB. */
+export const AI_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+export function aiImageBytesOk(buf: Buffer): string | null {
+  if (!buf.length || buf.length > AI_IMAGE_MAX_BYTES) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+  if (
+    buf.length > 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  )
+    return 'image/png';
+  if (
+    buf.length > 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  )
+    return 'image/webp';
+  return null;
+}
 
 export interface CloudflareAiSettings {
   accountId: string;
@@ -94,6 +124,7 @@ export function cloudflareSettingsFromEnv(
   if (!accountId || !apiToken) return null;
   const model =
     (env.AI_PRODUCT_IMAGE_MODEL ?? '').trim() || CLOUDFLARE_AI_MODEL;
+  if (!(CLOUDFLARE_AI_MODELS as readonly string[]).includes(model)) return null;
   return { accountId, apiToken, model };
 }
 
@@ -183,15 +214,14 @@ export function createCloudflareAiImageProvider(
       prompt: string,
       signal: AbortSignal,
     ): Promise<{ imageUrl: string }> {
-      // P2-13: the env model is operator input pasted into a URL path
-      // carrying the API key — encode every segment and refuse
-      // dot-segments so it can never retarget the request path.
+      // Catalog-extra P2-13 + assistant: encode every segment,
+      // refuse dot-segments, keep @cf readable (@ is path-safe).
       const modelPath = settings.model
         .split('/')
         .map((seg) => {
           if (!seg || seg === '.' || seg === '..')
             throw new Error('cloudflare-ai-bad-model');
-          return encodeURIComponent(seg);
+          return encodeURIComponent(seg).replace(/%40/g, '@');
         })
         .join('/');
       const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(settings.accountId)}/ai/run/${modelPath}`;

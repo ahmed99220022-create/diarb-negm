@@ -144,6 +144,7 @@ FILES=(
   capacity-extra-indexes.sql
   catalog-extra-ai-image-states.sql
   wallet-extra-coupons-points-booking.sql
+  assistant-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

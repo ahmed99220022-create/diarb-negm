@@ -31,6 +31,7 @@ import {
   riskAtLeast,
   scrubSecretText,
   validateActionInput,
+  assistantMay,
 } from './action-registry';
 
 export interface ActionHandler {
@@ -152,6 +153,16 @@ export class ActionExecutorService {
     user: AuthedUser,
     mode: 'execute' | 'preview' | 'catalog' = 'execute',
   ): Promise<{ db: User; actorKind: 'owner' | 'preparer' | 'executor' }> {
+    // فاعل «مساعد» مستقبلي: حقل assistant في التعريف هو الحكم
+    // (P2-9) — propose-only لا ينفّذ أبدًا وnever لا يقترب.
+    const actorKindClaim = (user as { actorKind?: string } | null)?.actorKind;
+    const roleClaim = (user as { role?: string } | null)?.role;
+    if (actorKindClaim === 'assistant' || roleClaim === 'assistant') {
+      if (!assistantMay(def, mode))
+        throw new ForbiddenException(
+          'المساعد مش مخوّل ينفّذ الفعل ده — الاقتراح بس، والتنفيذ لإنسان مخوّل',
+        );
+    }
     const db = user?.id
       ? await this.users.findOne({ where: { id: user.id } })
       : null;

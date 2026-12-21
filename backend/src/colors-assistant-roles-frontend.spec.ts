@@ -87,6 +87,7 @@ interface AsstSandbox extends vm.Context {
   vendorStaff: null;
   VENDOR_BIZ: string;
   esc: (s: unknown) => string;
+  escJs: (s: string) => string;
   dnIsEn: () => boolean;
   teamCan: (perm?: string) => boolean;
   teamCanAnyProduct: () => boolean;
@@ -123,6 +124,7 @@ describe('assistant: selected activity + permission-filtered chips', () => {
       vendorStaff: null,
       VENDOR_BIZ: '',
       esc: (s: unknown) => String(s),
+      escJs: (s: string) => String(s).replace(/'/g, "\\'"),
       dnIsEn: () => false,
       teamCan: () => false,
       teamCanAnyProduct: () => false,

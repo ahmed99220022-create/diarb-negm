@@ -271,9 +271,11 @@ import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 // صورة المنتج بالذكاء الاصطناعي: بوابة مقفولة افتراضيًا، معاينة
 // معلّقة محفوظة، والنشر بموافقة صريحة بس (أحمد 2026-12-15).
 import { AI_IMAGE_STATE_AR, buildAiImagePrompt } from '../ai-product-image';
+import { expansionAiFrozen } from '../expansion-center/expansion-center.module';
 import {
   AI_IMAGE_LABEL_AR,
   AI_IMAGE_LABEL_EN,
+  AI_IMAGE_PUBLISHED_LABEL_AR,
   AiImageQuotaError,
   assertAiImageDataUrl,
   resolveAiImageProvider,
@@ -5437,17 +5439,26 @@ export class CatalogService {
 
   // ===== صورة المنتج بالذكاء الاصطناعي (أحمد 2026-12-15) =====
   // بوابة مقفولة افتراضيًا: بلا تفعيل صريح + مزوّد + مفتاح لا شبكة
-  // ولا صفوف. التوليد يحفظ معاينة معلّقة (preview) في
-  // ai_product_image_variants ولا يكتب على المنتج أبدًا؛ الموافقة
-  // الصريحة وحدها ترفعها لتخزين الصور وتنشر رابطها على المنتج.
+  // ولا صفوف. إصلاحات فحص المساعد 2026-12-21: حجز generating قبل
+  // الشبكة داخل قفل استشاري (المحاولة تُحسب لا النجاح، سقوف نشاط/
+  // مالك/عام وتزامن)، تجميد مركز التوسع يُفحص هنا، قرار ذرّي
+  // بشرط state='preview'، انتهاء المعاينة، وstatus بلا base64.
   private aiImageRepo() {
     return this.ds.getRepository(AiProductImageVariant);
+  }
+  private async aiImageFrozen(): Promise<boolean> {
+    try {
+      return await expansionAiFrozen(this.ds.getRepository(AppConfig));
+    } catch {
+      return true; // تعذّر قراءة التجميد = مقفول (fail-closed)
+    }
   }
   private async assertAiImageVendor(
     vendorId: string,
     userId: string,
     isAdmin: boolean,
     perm: string,
+    forSpend = false,
   ) {
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
@@ -5467,30 +5478,92 @@ export class CatalogService {
     }
     if (!isAdmin && isActivityFrozen(v))
       throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    // نشاط لسه غير معتمد لا يستهلك حصة توليد (P2-6).
+    if (forSpend && !isAdmin && v.status !== 'approved') {
+      throw new BadRequestException(
+        'توليد الصور متاح بعد اعتماد النشاط — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+      );
+    }
     return v;
   }
-  private aiImagePresent(row: AiProductImageVariant, quotaRemaining: number) {
+  private aiImagePresent(
+    row: AiProductImageVariant,
+    quotaRemaining: number,
+    withImage = false,
+  ) {
     return {
       variantId: row.id,
       state: row.state,
       publishable: row.state === 'approved',
       labelAr: AI_IMAGE_LABEL_AR,
       labelEn: AI_IMAGE_LABEL_EN,
+      publishedLabelAr: AI_IMAGE_PUBLISHED_LABEL_AR,
       messageAr:
-        AI_IMAGE_STATE_AR[row.state === 'preview' ? 'preview' : row.state],
-      imageUrl: row.state === 'approved' ? row.publishedUrl : row.imageData,
+        AI_IMAGE_STATE_AR[
+          row.state === 'preview'
+            ? 'preview'
+            : row.state === 'generating'
+              ? 'generating'
+              : row.state === 'expired'
+                ? 'failed'
+                : row.state
+        ],
+      // status لا يعيد base64 (P1-11)؛ المعاينة الواحدة من endpoint
+      // مخصص بعد مطابقة المنتج/النموذج.
+      imageUrl:
+        row.state === 'approved'
+          ? row.publishedUrl
+          : withImage
+            ? (row.imageData ?? null)
+            : null,
+      hasPreview: row.state === 'preview' && !!row.imageData,
       productId: row.productId ?? null,
+      expiresAt: row.expiresAt ?? null,
       quotaRemaining,
     };
   }
+  /** إنهاء المعلّق المنتهي/العالق وحذف صورته من القاعدة. */
+  private async aiImageExpireStale(vendorId: string) {
+    const repo = this.aiImageRepo() as unknown as {
+      find: (o: unknown) => Promise<AiProductImageVariant[]>;
+      update?: (c: unknown, p: unknown) => Promise<{ affected?: number }>;
+      save: (r: AiProductImageVariant) => Promise<unknown>;
+    };
+    const now = Date.now();
+    for (const state of ['preview', 'generating'] as const) {
+      const rows = await repo.find({ where: { vendorId, state } });
+      for (const r of rows) {
+        const created = r.createdAt ? new Date(r.createdAt).getTime() : 0;
+        const stale =
+          state === 'generating'
+            ? created && now - created > 10 * 60_000
+            : (r.expiresAt && new Date(r.expiresAt).getTime() < now) ||
+              (created && now - created > 7 * 24 * 3600_000);
+        if (!stale) continue;
+        const patch = {
+          state: state === 'preview' ? 'expired' : 'failed',
+          imageData: null,
+        };
+        if (repo.update) await repo.update({ id: r.id, state }, patch);
+        else {
+          Object.assign(r, patch);
+          await repo.save(r);
+        }
+      }
+    }
+  }
   async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
-    await this.assertAiImageVendor(
+    const v = await this.assertAiImageVendor(
       vendorId,
       userId,
       isAdmin,
       'products.create',
     );
     const { config } = resolveAiImageProvider(process.env, fetch);
+    const frozen = await this.aiImageFrozen();
+    const enabled =
+      config.enabled && !frozen && (isAdmin || v.status === 'approved');
+    await this.aiImageExpireStale(vendorId);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({
       where: { vendorId, dayKey },
@@ -5502,15 +5575,36 @@ export class CatalogService {
     });
     const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
     return {
-      state: config.enabled ? 'idle' : 'disabled',
-      enabled: config.enabled,
-      messageAr: AI_IMAGE_STATE_AR[config.enabled ? 'idle' : 'disabled'],
+      state: enabled ? 'idle' : 'disabled',
+      enabled,
+      frozen,
+      messageAr: AI_IMAGE_STATE_AR[enabled ? 'idle' : 'disabled'],
       labelAr: AI_IMAGE_LABEL_AR,
       labelEn: AI_IMAGE_LABEL_EN,
       dailyLimit: config.dailyLimitPerActivity,
       quotaRemaining,
       pending: pending.map((r) => this.aiImagePresent(r, quotaRemaining)),
     };
+  }
+  /** معاينة واحدة بعينها (بعد مطابقة النموذج) — لا قائمة base64. */
+  async aiImagePreview(
+    vendorId: string,
+    variantId: string,
+    userId: string,
+    isAdmin = false,
+  ) {
+    await this.assertAiImageVendor(
+      vendorId,
+      userId,
+      isAdmin,
+      'products.create',
+    );
+    if (!UUID_RE.test(variantId))
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    const row = await this.aiImageRepo().findOne({ where: { id: variantId } });
+    if (!row || row.vendorId !== vendorId || row.state !== 'preview')
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    return this.aiImagePresent(row, 0, true);
   }
   async generateAiProductImage(
     vendorId: string,
@@ -5523,22 +5617,26 @@ export class CatalogService {
       userId,
       isAdmin,
       'products.create',
+      true,
     );
     const { config, provider } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
-    const used = await this.aiImageRepo().count({
+    const usedBefore = await this.aiImageRepo().count({
       where: { vendorId, dayKey },
     });
-    const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
     const base = {
       publishable: false,
       labelAr: AI_IMAGE_LABEL_AR,
       labelEn: AI_IMAGE_LABEL_EN,
       imageUrl: null as string | null,
       variantId: null as string | null,
-      quotaRemaining,
+      quotaRemaining: Math.max(0, config.dailyLimitPerActivity - usedBefore),
     };
-    if (!config.enabled || provider.name === 'none') {
+    if (
+      !config.enabled ||
+      provider.name === 'none' ||
+      (await this.aiImageFrozen())
+    ) {
       return {
         ...base,
         state: 'disabled',
@@ -5566,23 +5664,79 @@ export class CatalogService {
       categoryName: cat?.nameAr ?? null,
     });
     if (!prompt)
-      throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
-    // Atomic quota reservation before any network call
-    // (catalog-extra P1-4 + uploads-extra P2-4): advisory-locked
-    // count+insert, the reservation row itself is the count, so
-    // N parallel requests cannot all pass. State 'generating'
-    // (catalog migration); failures flip to 'failed' and still
-    // consume quota.
-    const reserved = await this.reserveAiImageQuota({
-      vendorId,
-      productId,
-      requestedBy: userId,
-      provider: provider.name,
-      prompt,
-      dayKey,
-      limit: config.dailyLimitPerActivity,
-    });
-    if (!reserved) {
+      throw new BadRequestException(
+        'اكتب اسم المنتج من غير طلب أشخاص أو شعارات أو نصوص في الصورة، عشان نولّد صورة منتج بس.',
+      );
+    await this.aiImageExpireStale(vendorId);
+    // حجز ذرّي قبل الشبكة: قفل استشاري على اليوم يسرّع كل الحجوزات
+    // (نشاط/مالك/عام/تزامن) فلا سباق يعدّي السقف، والصف generating
+    // نفسه هو عدّاد المحاولة — الفشل يستهلك حصة كمان (P1-1).
+    const reserve = async (
+      repo: ReturnType<CatalogService['aiImageRepo']>,
+    ): Promise<AiProductImageVariant | null> => {
+      const usedActivity = await repo.count({ where: { vendorId, dayKey } });
+      const usedGlobal = await repo.count({ where: { dayKey } });
+      let ownerVendorIds = [vendorId];
+      try {
+        const mine = await this.vendors.find({
+          where: { ownerId: v.ownerId },
+          select: { id: true },
+        });
+        if (mine?.length) ownerVendorIds = mine.map((x) => x.id);
+      } catch {
+        /* حارس وحدة بلا find: النشاط الحالي بس */
+      }
+      let usedOwner = 0;
+      for (const id of ownerVendorIds)
+        usedOwner += await repo.count({ where: { vendorId: id, dayKey } });
+      const generating = await repo.count({
+        where: { vendorId, state: 'generating' },
+      });
+      if (
+        usedActivity >= config.dailyLimitPerActivity ||
+        usedGlobal >= config.dailyLimitGlobal ||
+        usedOwner >= config.dailyLimitPerOwner ||
+        generating >= 1
+      )
+        return null;
+      return repo.save(
+        repo.create({
+          vendorId,
+          productId,
+          requestedBy: userId,
+          state: 'generating',
+          provider: provider.name,
+          prompt,
+          imageData: null,
+          expiresAt: new Date(Date.now() + 7 * 24 * 3600_000),
+          dayKey,
+        }),
+      );
+    };
+    let row: AiProductImageVariant | null = null;
+    const dsAny = this.ds as unknown as {
+      transaction?: (
+        fn: (tx: {
+          query: (q: string, p: unknown[]) => Promise<unknown>;
+          getRepository: (e: unknown) => unknown;
+        }) => Promise<AiProductImageVariant | null>,
+      ) => Promise<AiProductImageVariant | null>;
+    };
+    if (typeof dsAny.transaction === 'function') {
+      row = await dsAny.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `ai-image:${dayKey}`,
+        ]);
+        return reserve(
+          tx.getRepository(AiProductImageVariant) as ReturnType<
+            CatalogService['aiImageRepo']
+          >,
+        );
+      });
+    } else {
+      row = await reserve(this.aiImageRepo());
+    }
+    if (!row) {
       return {
         ...base,
         state: 'quota_exhausted',
@@ -5590,128 +5744,52 @@ export class CatalogService {
         messageAr: AI_IMAGE_STATE_AR.quota_exhausted,
       };
     }
-    const remainingAfter = Math.max(0, quotaRemaining - 1);
-    let imageUrl: string;
+    const reserved = row;
+    const finish = async (patch: Partial<AiProductImageVariant>) => {
+      const repo = this.aiImageRepo() as unknown as {
+        update?: (c: unknown, p: unknown) => Promise<{ affected?: number }>;
+        save: (r: AiProductImageVariant) => Promise<unknown>;
+      };
+      if (repo.update)
+        await repo.update({ id: reserved.id, state: 'generating' }, patch);
+      Object.assign(reserved, patch);
+      if (!repo.update) await repo.save(reserved);
+    };
     try {
-      ({ imageUrl } = await provider.generate(
+      const { imageUrl } = await provider.generate(
         prompt,
         AbortSignal.timeout(60_000),
-      ));
-      // P2-13 defence in depth: whatever the provider returned must
-      // pass the raster/size/sniff gate before it is stored/shown.
-      imageUrl = assertAiImageDataUrl(imageUrl);
-    } catch (e) {
-      await this.aiImageRepo().update(
-        { id: reserved.row.id, state: 'generating' },
-        { state: 'failed', imageData: '' },
       );
+      await finish({
+        state: 'preview',
+        imageData: assertAiImageDataUrl(imageUrl),
+      });
+    } catch (e) {
       const state =
         e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
+      await finish({ state: 'failed', imageData: null });
       return {
         ...base,
+        variantId: row.id,
         state,
-        quotaRemaining: remainingAfter,
+        quotaRemaining: Math.max(0, base.quotaRemaining - 1),
         messageAr: AI_IMAGE_STATE_AR[state],
       };
     }
-    const done = await this.aiImageRepo().update(
-      { id: reserved.row.id, state: 'generating' },
-      { state: 'preview', imageData: imageUrl },
-    );
-    if (!done.affected) {
-      return {
-        ...base,
-        state: 'failed',
-        quotaRemaining: remainingAfter,
-        messageAr: AI_IMAGE_STATE_AR.failed,
-      };
-    }
-    reserved.row.state = 'preview';
-    reserved.row.imageData = imageUrl;
-    return this.aiImagePresent(reserved.row, remainingAfter);
-  }
-  private aiQuotaLocks = new Map<string, Promise<void>>();
-  private async reserveAiImageQuota(args: {
-    vendorId: string;
-    productId: string | null;
-    requestedBy: string;
-    provider: string;
-    prompt: string;
-    dayKey: string;
-    limit: number;
-  }): Promise<{
-    row: AiProductImageVariant;
-    quotaRemaining: number;
-  } | null> {
-    const makeRow = (repo: {
-      create: (x: Record<string, unknown>) => AiProductImageVariant;
-    }) =>
-      repo.create({
-        vendorId: args.vendorId,
-        productId: args.productId,
-        requestedBy: args.requestedBy,
-        state: 'generating',
-        provider: args.provider,
-        prompt: args.prompt,
-        imageData: '',
-        dayKey: args.dayKey,
-      });
-    const ds = this.ds as unknown as {
-      transaction?: (
-        fn: (manager: {
-          query: (sql: string, params: unknown[]) => Promise<unknown>;
-          getRepository: (
-            e: typeof AiProductImageVariant,
-          ) => ReturnType<CatalogService['aiImageRepo']>;
-        }) => Promise<unknown>,
-      ) => Promise<unknown>;
-    };
-    if (typeof ds.transaction === 'function') {
-      let result: {
-        row: AiProductImageVariant;
-        quotaRemaining: number;
-      } | null = null;
-      await ds.transaction(async (manager) => {
-        await manager.query(
-          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-          [`ai-image-quota:${args.vendorId}:${args.dayKey}`],
+    if (userId !== v.ownerId) {
+      try {
+        await this.notify(
+          v.ownerId,
+          'ai_image',
+          'صورة منتج مولّدة بانتظار المراجعة',
+          'موظف في نشاطك ولّد صورة منتج بالذكاء الاصطناعي — مش هتتنشر إلا بموافقة صريحة.',
+          { vendorId, variantId: row.id },
         );
-        const repo = manager.getRepository(AiProductImageVariant);
-        const used = await repo.count({
-          where: { vendorId: args.vendorId, dayKey: args.dayKey },
-        });
-        if (used >= args.limit) return;
-        const row = await repo.save(makeRow(repo));
-        result = {
-          row,
-          quotaRemaining: Math.max(0, args.limit - used - 1),
-        };
-      });
-      return result;
+      } catch {
+        /* إشعار اختياري لا يكسر التوليد */
+      }
     }
-    // No transaction API (unit fakes): per-vendor in-process lock
-    // around count+insert gives the same atomicity locally.
-    this.aiQuotaLocks ??= new Map();
-    const key = `${args.vendorId}:${args.dayKey}`;
-    const prev = this.aiQuotaLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const mine = new Promise<void>((r) => (release = r));
-    this.aiQuotaLocks.set(
-      key,
-      prev.then(() => mine),
-    );
-    await prev;
-    try {
-      const repo = this.aiImageRepo();
-      const used = await repo.count({
-        where: { vendorId: args.vendorId, dayKey: args.dayKey },
-      });
-      if (used >= args.limit) return null;
-      const row = await repo.save(makeRow(repo));
-      return { row, quotaRemaining: Math.max(0, args.limit - used - 1) };
-    } finally {
-      release();
-    }
+    return this.aiImagePresent(row, Math.max(0, base.quotaRemaining - 1), true);
   }
   private async aiImageVariantForDecision(
     vendorId: string,
@@ -5719,23 +5797,34 @@ export class CatalogService {
     userId: string,
     isAdmin: boolean,
   ) {
-    await this.assertAiImageVendor(
+    const v = await this.assertAiImageVendor(
       vendorId,
       userId,
       isAdmin,
       'products.update',
+      true,
     );
     if (!UUID_RE.test(variantId))
       throw new NotFoundException('الصورة المعلّقة غير موجودة');
     const row = await this.aiImageRepo().findOne({ where: { id: variantId } });
     if (!row || row.vendorId !== vendorId)
       throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    if (
+      row.state === 'preview' &&
+      row.expiresAt &&
+      new Date(row.expiresAt).getTime() < Date.now()
+    ) {
+      await this.aiImageExpireStale(vendorId);
+      throw new BadRequestException(
+        'المعاينة دي انتهت — ولّد غيرها لو عاوز صورة جديدة.',
+      );
+    }
     if (row.state !== 'preview') {
       throw new BadRequestException(
         'الصورة دي اتاخد قرار فيها قبل كده — ولّد غيرها لو عاوز صورة جديدة.',
       );
     }
-    return row;
+    return { row, vendor: v };
   }
   /* CATALOG-EXTRA P1-5: claim the decision with ONE conditional
    * UPDATE (preview -> approved/rejected). A parallel approve+reject
@@ -5775,14 +5864,14 @@ export class CatalogService {
     userId: string,
     isAdmin = false,
   ) {
-    const row = await this.aiImageVariantForDecision(
+    const { row, vendor } = await this.aiImageVariantForDecision(
       vendorId,
       variantId,
       userId,
       isAdmin,
     );
     const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(
-      row.imageData,
+      row.imageData ?? '',
     );
     if (!m)
       throw new BadRequestException(
@@ -5830,9 +5919,36 @@ export class CatalogService {
       if (p && p.vendorId === vendorId) {
         const oldImageUrl = p.imageUrl;
         p.imageUrl = up.url;
+        p.imageAiGenerated = true;
         await this.products.save(p);
         if (oldImageUrl && oldImageUrl !== up.url)
           await this.cleanupProductPhoto(oldImageUrl, [userId]);
+      }
+    }
+    try {
+      await this.audit?.save(
+        this.audit.create({
+          actorId: userId,
+          action: 'ai_image.approved',
+          resourceType: 'ai_product_image_variant',
+          resourceId: row.id,
+          details: { vendorId, productId: row.productId ?? null },
+        }),
+      );
+    } catch {
+      /* التدقيق لا يكسر النشر بعد نجاحه */
+    }
+    if (userId !== vendor.ownerId) {
+      try {
+        await this.notify(
+          vendor.ownerId,
+          'ai_image',
+          'اتنشرت صورة مولّدة بالذكاء الاصطناعي',
+          'موظف في نشاطك وافق على صورة منتج مولّدة بالذكاء الاصطناعي واتنشرت بوسمها.',
+          { vendorId, variantId: row.id },
+        );
+      } catch {
+        /* إشعار اختياري */
       }
     }
     const dayKey = cairoDayStr(new Date())!;
@@ -5851,7 +5967,7 @@ export class CatalogService {
     userId: string,
     isAdmin = false,
   ) {
-    const row = await this.aiImageVariantForDecision(
+    const { row } = await this.aiImageVariantForDecision(
       vendorId,
       variantId,
       userId,
@@ -5867,6 +5983,21 @@ export class CatalogService {
       imageUrl: null,
       messageAr: AI_IMAGE_STATE_AR.rejected,
     };
+  }
+  /** هل الرابط صورة AI معتمدة لهذا النشاط؟ (حفظ منتج جديد بعد موافقة) */
+  private async aiImageUrlIsGenerated(
+    vendorId: string,
+    url: unknown,
+  ): Promise<boolean> {
+    if (typeof url !== 'string' || !url) return false;
+    try {
+      const row = await this.aiImageRepo().findOne({
+        where: { vendorId, state: 'approved', publishedUrl: url },
+      });
+      return !!row;
+    } catch {
+      return false;
+    }
   }
 
   async createProduct(
@@ -5935,6 +6066,10 @@ export class CatalogService {
     };
     const description =
       typeof rest.description === 'string' ? rest.description.trim() : '';
+    const imageAiGenerated = await this.aiImageUrlIsGenerated(
+      vendorId,
+      rest.imageUrl,
+    );
     return this.products.save(
       this.products.create({
         ...rest,
@@ -5954,6 +6089,7 @@ export class CatalogService {
           kind: rest.kind ?? 'product',
         }),
         quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
+        imageAiGenerated,
       }),
     );
   }
@@ -6736,6 +6872,7 @@ export class CatalogService {
       typeof merged.description === 'string' ? merged.description.trim() : '';
     p.price = roundPrice(merged.price);
     p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice) : null;
+    const _prevImageUrl = p.imageUrl;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
       nameAr: p.nameAr,
       description: p.description,
@@ -6743,6 +6880,11 @@ export class CatalogService {
       categoryName: cat?.nameAr ?? null,
       kind: p.kind ?? 'product',
     });
+    if (p.imageUrl !== _prevImageUrl)
+      p.imageAiGenerated = await this.aiImageUrlIsGenerated(
+        p.vendorId,
+        p.imageUrl,
+      );
     // نوع الكمية النهائي: خدمة = مفتوحة دائمًا؛ منتج بلا قيمة في
     // التعديل يحتفظ بنوعه الحالي (لا يرجع للافتراضي).
     p.quantityType = normalizeQuantityType(
@@ -7911,6 +8053,15 @@ export class VendorsController {
   @Get(':id/products/ai-image/status')
   aiImageStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.aiImageStatus(id, u.id, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Get(':id/products/ai-image/:variantId/preview')
+  aiImagePreview(
+    @Param('id') id: string,
+    @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.aiImagePreview(id, variantId, u.id, u.role === 'admin');
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/ai-image/generate')
