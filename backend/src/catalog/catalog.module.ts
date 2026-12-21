@@ -176,7 +176,10 @@ import {
   assertWholeVacationRange,
 } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
-import { syncNewsSectionBase } from '../owner-options';
+import {
+  syncNewsSectionBase,
+  newsSectionEffectivelyVisible,
+} from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
@@ -1390,6 +1393,38 @@ export class CatalogService {
       throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
     return cat;
   }
+  /** adv5-sections P1-3: moving a vendor INTO government/news
+   *  (directory/read-only, product publishing banned there) must
+   *  not carry its published products/bookable resources along —
+   *  they stayed publicly listed and editable after the transfer.
+   *  Refuse the move while any exist; the owner deletes/hides them
+   *  first, then moves a clean directory entry. */
+  private async assertTransferToDirectorySectionClean(
+    vendorId: string,
+    targetCat: Category,
+  ): Promise<void> {
+    if (!isNoProductPublishCategorySlug(targetCat.slug)) return;
+    const [products, resources] = await Promise.all([
+      this.products.count({ where: { vendorId } }),
+      this.resources.count({ where: { vendorId } }),
+    ]);
+    if (products > 0 || resources > 0) {
+      throw new BadRequestException(
+        `النشاط عنده ${products} منتج و${resources} مورد قابل للحجز — قسم «${targetCat.nameAr}» دليل وقراءة بس ومفيهوش نشر منتجات ولا موارد. احذف المنتجات والموارد الأول وبعدين انقل النشاط`,
+      );
+    }
+  }
+  /** adv5-sections P2-1: public visibility of the news category
+   *  follows the EFFECTIVE owner option (timed override included),
+   *  not just Category.isActive, which only permanent toggles sync. */
+  private async categoryPubliclyActive(
+    cat: Category | null | undefined,
+  ): Promise<boolean> {
+    if (!cat) return false;
+    if (cat.slug === 'news')
+      return newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig));
+    return isCategoryActive(cat);
+  }
   private async inactiveCategoryIds(ids: string[]): Promise<Set<string>> {
     const uniq = [...new Set(ids.filter(Boolean))];
     if (!uniq.length) return new Set();
@@ -1705,9 +1740,17 @@ export class CatalogService {
     const filled = rows.map((c) =>
       fillContentI18nOnRead(c as unknown as Record<string, unknown>),
     );
-    return requester
-      ? filled
-      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
+    if (requester) return filled;
+    // adv5-sections P2-1: a timed news toggle must move the public
+    // category list too (hide on timed-off, show on timed-on).
+    const newsVisible = await newsSectionEffectivelyVisible(
+      this.ds.getRepository(AppConfig),
+    );
+    return filled.filter((c) => {
+      const row = c as { isActive?: boolean; slug?: string };
+      if (row.slug === 'news') return newsVisible;
+      return row.isActive !== false;
+    });
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -2391,8 +2434,13 @@ export class CatalogService {
      * isActive NULL active), createdAt DESC + id DESC total order,
      * favorites partition first, nearest inside it, open-now by
      * Cairo wall clock, date range by Cairo calendar day. */
+    // adv5-sections P2-1: news vendors follow the effective
+    // (possibly timed) news visibility, not isActive alone.
+    const newsVisible = publicOnly
+      ? await newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig))
+      : false;
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
-      WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
+      WHERE c.id::text = v."categoryId" AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
     const qb = this.vendors.createQueryBuilder('v');
     if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -2693,7 +2741,7 @@ export class CatalogService {
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (
-        !isCategoryActive(cat) &&
+        !(await this.categoryPubliclyActive(cat)) &&
         !(await maySee()) &&
         requester?.id !== v.ownerId &&
         !(
@@ -3282,6 +3330,7 @@ export class CatalogService {
           await this.assertClassifiedsSingleActivity(catId, v.nameAr, id);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
         }
+        await this.assertTransferToDirectorySectionClean(id, cat);
         v.categoryId = catId;
       }
     }
@@ -3670,6 +3719,7 @@ export class CatalogService {
         throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
+      await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = categoryId;
       await this.audit.save(
@@ -4095,6 +4145,16 @@ export class CatalogService {
       v.nameAr,
       id,
     );
+    // adv5-sections P1-3: approving INTO government/news with
+    // products/resources already attached is refused before any
+    // write (recruiter/category), leaving the request pending.
+    if (dto.categoryId && dto.categoryId !== v.categoryId) {
+      const targetCat = await this.cats.findOne({
+        where: { id: dto.categoryId },
+      });
+      if (targetCat)
+        await this.assertTransferToDirectorySectionClean(id, targetCat);
+    }
     // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
     // بعد اختيار المالك) — قبل أي نقل قسم أو قلب حالة.
     await this.assertCategoryActiveById(dto.categoryId ?? v.categoryId);
@@ -4613,6 +4673,7 @@ export class CatalogService {
           v.nameAr,
           id,
         );
+      await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       categoryChanged = true;
@@ -6641,7 +6702,9 @@ export class CatalogService {
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (
-        !isCategoryActive(cat) &&
+        (!isCategoryActive(cat) ||
+          // adv5-sections P1-3: directory sections publish no products.
+          isNoProductPublishCategorySlug(cat?.slug)) &&
         !(
           caller &&
           (await scopedStaffMayAccessVendor(
@@ -6716,8 +6779,11 @@ export class CatalogService {
      * JS). The favorites partition is an EXISTS order in SQL and
      * LIMIT/OFFSET always apply; the category gate stays in SQL. */
     if (!ownVendor && !isAdmin) {
+      // adv5-sections P1-3: government/news publish no products —
+      // rows carried there by a transfer leave the public catalog.
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
-        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
+        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE
+          AND c.slug NOT IN ('government', 'news'))`);
     }
     if (opts?.favoritesFirst && caller) {
       qb.orderBy(
@@ -6759,7 +6825,7 @@ export class CatalogService {
       const cat = v.categoryId
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
-      if (!isCategoryActive(cat))
+      if (!isCategoryActive(cat) || isNoProductPublishCategorySlug(cat?.slug))
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(
@@ -6828,6 +6894,26 @@ export class CatalogService {
       throw new BadRequestException(
         'المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
       );
+    }
+    // adv5-sections P1-3: a product carried into government/news
+    // by a transfer is not editable there (publishing is banned in
+    // directory sections) — hiding it (isAvailable=false alone)
+    // stays allowed so the owner can clean up before deleting.
+    {
+      const vendorCat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (isNoProductPublishCategorySlug(vendorCat?.slug)) {
+        const keys = Object.keys(dto).filter(
+          (k) => (dto as Record<string, unknown>)[k] !== undefined,
+        );
+        const hideOnly =
+          keys.length === 1 && keys[0] === 'isAvailable' && !dto.isAvailable;
+        if (!hideOnly)
+          throw new BadRequestException(
+            'قسم النشاط ده دليل وقراءة بس ومفيهوش نشر منتجات — المنتج ده مايتعدّلش هنا، اخفيه أو احذفه',
+          );
+      }
     }
     const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
@@ -7018,7 +7104,8 @@ export class CatalogService {
       // 500'd every compare call (uuid = character varying).
       // Cast like admin/people do (c.id::text = v."categoryId").
       .andWhere(
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)',
+        // adv5-sections P1-3: directory sections publish no products.
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
       )
       .orderBy('p.price', 'ASC')
       .addOrderBy('p.id', 'ASC')

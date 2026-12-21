@@ -309,6 +309,7 @@ import {
   GLOBAL_COMMISSION_RATE_KEY,
   isOrderCategorySlug,
   isNoPaymentCategorySlug,
+  isNoProductPublishCategorySlug,
   bookingCommissionEligible,
   commissionSnapshotFor,
   isRentalCarsKind,
@@ -5664,14 +5665,22 @@ export class CommerceService {
           if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
           if (!p.isAvailable)
             throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
-          // R35 fix (S1-D3) — a supplied size must exist on the product.
+          // R35 fix (S1-D3) + adv5-sections P2-5 — size is binding:
+          // a product WITH sizes requires one of them; a product
+          // WITHOUT sizes rejects a stray size instead of storing
+          // an ambiguous label on the order line.
           const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
-          if (
-            itemSize &&
-            Array.isArray((p as Product & { sizes?: string[] }).sizes) &&
-            (p as Product & { sizes?: string[] }).sizes!.length &&
-            !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)
-          ) {
+          const productSizes = Array.isArray(
+            (p as Product & { sizes?: string[] }).sizes,
+          )
+            ? (p as Product & { sizes?: string[] }).sizes!
+            : [];
+          if (productSizes.length && !itemSize) {
+            throw new BadRequestException(
+              `اختار مقاس/حجم «${p.nameAr}» الأول (${productSizes.join('، ')})`,
+            );
+          }
+          if (itemSize && !productSizes.includes(itemSize)) {
             throw new BadRequestException(
               `المقاس ${itemSize} غير متوفر في «${p.nameAr}»`,
             );
@@ -8386,13 +8395,16 @@ export class CommerceService {
         });
         if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const size = (it.size ?? '').trim();
-        const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
-        if (
-          size &&
-          Array.isArray(sizes) &&
-          sizes.length &&
-          !sizes.includes(size)
-        ) {
+        const sizes = Array.isArray((p as Product & { sizes?: string[] }).sizes)
+          ? (p as Product & { sizes?: string[] }).sizes!
+          : [];
+        // adv5-sections P2-5: same binding size rule on edit.
+        if (sizes.length && !size) {
+          throw new BadRequestException(
+            `اختار مقاس/حجم «${p.nameAr}» الأول (${sizes.join('، ')})`,
+          );
+        }
+        if (size && !sizes.includes(size)) {
           throw new BadRequestException(
             `المقاس ${size} غير متوفر في «${p.nameAr}»`,
           );
@@ -18759,6 +18771,26 @@ export class CommerceService {
       throw new BadRequestException(
         'المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
       );
+    }
+    // adv5-sections P1-3: a resource carried into government/news
+    // by a transfer is not editable/re-activatable there (no
+    // bookable resources in directory sections) — deactivating it
+    // (isActive=false alone) stays allowed for cleanup.
+    {
+      const vendorCat = v.categoryId
+        ? await this.categories.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (isNoProductPublishCategorySlug(vendorCat?.slug)) {
+        const keys = Object.keys(dto).filter(
+          (k) => (dto as Record<string, unknown>)[k] !== undefined,
+        );
+        const deactivateOnly =
+          keys.length === 1 && keys[0] === 'isActive' && !dto.isActive;
+        if (!deactivateOnly)
+          throw new BadRequestException(
+            'قسم النشاط ده دليل وقراءة بس ومفيهوش موارد قابلة للحجز — المورد ده مايتعدّلش هنا، عطّله أو احذفه',
+          );
+      }
     }
     // R4-D461: negative money on update too, Arabic 400 (deposit was
     // unchecked even here). Delta (coordinator decision, review §6.1):

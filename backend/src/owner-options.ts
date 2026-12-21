@@ -326,6 +326,27 @@ export async function loadOwnerOptionsStore(
   }
 }
 
+/** Effective news-section visibility (adv5-sections P2-1): the
+ *  registry (incl. timed overrides) when the owner ever wrote it,
+ *  else the legacy news_visible key — the same truth GET /news and
+ *  public-settings enforce, so public catalog reads (categories /
+ *  vendor cards) cannot diverge from it during a timed toggle. */
+export async function newsSectionEffectivelyVisible(
+  repo: OwnerOptionsConfigRepo | null | undefined,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const store = await loadOwnerOptionsStore(repo);
+  if (store.news_section)
+    return effectiveOption('news_section', store, now).enabled;
+  if (!repo) return false;
+  try {
+    const row = await repo.findOne({ where: { key: 'news_visible' } });
+    return (row?.value as { visible?: unknown } | undefined)?.visible === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function isOwnerOptionEnabled(
   repo: OwnerOptionsConfigRepo | null | undefined,
   key: string,
