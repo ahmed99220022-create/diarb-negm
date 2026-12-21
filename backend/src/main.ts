@@ -43,6 +43,7 @@ import {
   jsonBodyErrorHandler,
 } from './json-body';
 import { httpPerfMiddleware, PublicResponseCache } from './http-cache';
+import { clientVersionMiddleware } from './client-version';
 import {
   RECEIPT_ESCALATION_SWEEP_MINUTES,
   normalizeReceiptRef,
@@ -544,6 +545,9 @@ async function bootstrap() {
   // an explicit retryable 503 (reads continue) instead of being
   // wiped or hanging behind ACCESS EXCLUSIVE locks.
   app.use(restoreWriteGateMiddleware());
+  // PWA P1-4: opt-in minimum client build for mutations
+  // (DN_MIN_CLIENT_BUILD / DN_ALLOWED_CLIENT_BUILDS; off by default).
+  app.use(clientVersionMiddleware());
   // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
   // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش

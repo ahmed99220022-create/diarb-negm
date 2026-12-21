@@ -808,3 +808,88 @@ describe('offline blockers closure 2026-12-14 (OFF-09/10/13/15/16/17/20)', () =>
     return Promise.resolve();
   });
 });
+
+describe('PWA extra queue fixes (2026-12-21)', () => {
+  type Extra = {
+    dnOfflineQueueSaveRecords: (r: unknown[]) => boolean;
+    dnOfflineQueueRecords: () => Array<Record<string, unknown>>;
+    dnOfflineQueueConfirm: (id: string) => void;
+    dnQueueScheduleRetry: () => void;
+  };
+  const extra = (ctx: Ctx) => ctx as unknown as Extra;
+
+  it('P1-2 cross-tab merge-write: stale tab delete does not wipe a concurrent add', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    // Tab A snapshots [k1]; tab B then adds k2.
+    expect(a.dnOfflineQueuePending().length).toBe(1);
+    await b.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    // Tab A writes its stale deletion of k1 (empty list).
+    extra(a).dnOfflineQueueSaveRecords([]);
+    const left = extra(b).dnOfflineQueueRecords();
+    expect(left.length).toBe(1); // k2 survived
+  });
+
+  it('P1-7 same intent edited offline replaces the pending entry', async () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    await ctx.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k1',
+      vendorId: 'v1',
+      items: [{ productId: 'p1', quantity: 1 }],
+    } as never);
+    await ctx.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k2',
+      vendorId: 'v1',
+      items: [{ productId: 'p1', quantity: 3 }],
+    } as never);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(1);
+    expect(ctx.__calls[0].body.idempotencyKey).toBe('k2');
+  });
+
+  it('P1-7 entry older than 24h is held until re-confirmed', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-old' });
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    raw[0].createdAt = Date.now() - 25 * 3600 * 1000;
+    storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    await b.dnOfflineQueueSync(true);
+    expect(b.__calls.length).toBe(0); // held, not executed stale
+    extra(b).dnOfflineQueueConfirm(raw[0].id);
+    await new Promise((r) => setTimeout(r, 50));
+    await b.dnOfflineQueueSync(true);
+    expect(b.__calls.length).toBe(1);
+  });
+
+  it('P1-3 retry timer wakes at nextRetryAt without reload/online', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-retry' });
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    raw[0].nextRetryAt = Date.now() + 60;
+    raw[0].attempts = 1;
+    storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    extra(b).dnQueueScheduleRetry();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(b.__calls.length).toBe(1);
+  });
+
+  it('P2-6 expired pending entry is announced, not silently dropped', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-exp' });
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    raw[0].createdAt = Date.now() - 8 * 24 * 3600 * 1000;
+    storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    b.dnOfflineQueuePending();
+    const msgs = (b.toast as jest.Mock).mock.calls.map((c) => String(c[0]));
+    expect(msgs.some((m) => m.includes('انتهت مهلتها'))).toBe(true);
+  });
+});

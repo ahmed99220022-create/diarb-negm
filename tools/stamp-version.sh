@@ -118,7 +118,14 @@ cp "$PAGES/index.html" "$PAGES/404.html"
 # gh-pages root is what GitHub Pages serves). Without this line the page
 # never reaches the live site.
 cp "$MAIN/frontend/privacy.html" "$PAGES/privacy.html"
-printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
+# PWA P1-4: DN_MIN_BUILD=<sha> publishes a hard minimum client build;
+# older tabs then show a non-dismissible update prompt and block
+# mutations until reload. Unset = soft re-notifying prompt only.
+if [ -n "${DN_MIN_BUILD:-}" ]; then
+  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s"\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" > "$PAGES/version.json"
+else
+  printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
+fi
 # R55 — service worker + PWA manifest ship next to index.html.
 [ -f "$MAIN/frontend/sw.js" ] || { echo "missing $MAIN/frontend/sw.js" >&2; exit 1; }
 [ -f "$MAIN/frontend/manifest.webmanifest" ] || { echo "missing $MAIN/frontend/manifest.webmanifest" >&2; exit 1; }

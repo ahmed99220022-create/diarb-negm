@@ -28,10 +28,18 @@
 # Capacity P2-8: index.html is one huge file; never serve stale
 # code — max-age=0 + must-revalidate keeps ETag/304 revalidation.
 /index.html
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/404.html
+  Cache-Control: no-cache
+/privacy.html
+  Cache-Control: no-cache
+/version.json
+  Cache-Control: no-store
 /sw.js
   Cache-Control: no-cache
 /manifest.webmanifest
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=3600, stale-while-revalidate=3600
 /*.png
-  Cache-Control: public, max-age=604800
+  Cache-Control: public, max-age=86400, stale-while-revalidate=86400

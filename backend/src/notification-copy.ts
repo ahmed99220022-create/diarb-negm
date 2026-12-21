@@ -443,7 +443,7 @@ export function notificationDestination(
 export function notificationDestinationUrl(
   dest: NotificationDestination | null,
 ): string {
-  return dest ? `./#notif/${dest.kind}/${encodeURIComponent(dest.id)}` : '/';
+  return dest ? `./#notif/${dest.kind}/${encodeURIComponent(dest.id)}` : './';
 }
 
 /** اشتقاق المرسل: صريح > نشاط للعميل > عميل > فاعل > نشاط > المنصة. */

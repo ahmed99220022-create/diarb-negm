@@ -404,27 +404,33 @@ function fcmTopic(tag: string): string | undefined {
  *  (defence in depth; a future SW change must not reopen it). */
 export function safePushUrl(raw: string | undefined): string {
   const u = String(raw ?? '').trim();
-  if (!u || u.length > 500) return '/';
-  // Notify-extra P2-4: notificationDestinationUrl emits
-  // «./#notif/<kind>/<id>» (relative so the GitHub-Pages subpath
-  // scope resolves it inside the app), but this guard rejected
-  // anything not starting with '/' — every push tap opened home.
-  // Accept exactly that constrained deep-link shape (and its
-  // root-relative spelling, normalised back to relative so the SW
-  // scope check keeps it inside /diarb-negm/).
+  // PWA P1-5: the app home is './' (relative to the SW scope),
+  // never '/' — on GitHub Pages '/' is the origin root, outside
+  // the /diarb-negm/ scope.
+  if (!u || u.length > 500 || u === '/') return './';
+  // Notify-extra P2-4: accept exactly the constrained deep-link
+  // shape notificationDestinationUrl emits («./#notif/<kind>/<id>»,
+  // and its root-relative spelling normalised back to relative).
   const deep = u.match(/^\.?\/#notif\/([a-z_]+)\/([A-Za-z0-9._~-]+)$/);
   if (deep) return `./#notif/${deep[1]}/${deep[2]}`;
   if (
-    !u.startsWith('/') ||
-    u.startsWith('//') ||
     u.includes('\\') ||
     [...u].some((c) => {
       const n = c.charCodeAt(0);
       return n <= 0x1f || n === 0x7f;
     })
   )
-    return '/';
-  return u;
+    return './';
+  // In-app hash destinations built by notification-copy.ts
+  // ('./#notif/<kind>/<id>') and the bare-hash spelling.
+  const hash = u.startsWith('./#') ? u.slice(2) : u.startsWith('#') ? u : null;
+  if (hash !== null) {
+    return /^#[A-Za-z0-9][A-Za-z0-9/_-]{0,200}$/.test(hash)
+      ? `./${hash}`
+      : './';
+  }
+  if (u.startsWith('/') && !u.startsWith('//')) return u;
+  return './';
 }
 
 /** Slice without splitting a surrogate pair (emoji) at the cut. */
@@ -2009,7 +2015,7 @@ export class PushService {
     return this.sendToUser(userId, {
       title: 'ديرب نجم — إشعار تجريبي',
       body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
-      url: '/',
+      url: './',
     });
   }
 }

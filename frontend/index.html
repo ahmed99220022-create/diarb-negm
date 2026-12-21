@@ -52,7 +52,17 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
     <title>المنصة الخدمية - ديرب نجم</title>
-    <script>try{var _l=localStorage.getItem('dn-lang');if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){}</script>
+    <script>/* PWA P2-5: a path deep link (404.html fallback) breaks every
+       relative asset. Resolve the app base once, before anything
+       loads: /diarb-negm/ on GitHub Pages, / on the mirror root,
+       the file's directory for local *.html. */
+    try{var _p=location.pathname||'/';var _b='/';var _i=_p.indexOf('/diarb-negm/');
+    if(_i>=0)_b=_p.slice(0,_i+12);else if(_p==='/diarb-negm')_b='/diarb-negm/';
+    else if(/\.html?$/.test(_p))_b=_p.slice(0,_p.lastIndexOf('/')+1)||'/';
+    window.__dnAppBase=_b;
+    document.querySelectorAll('link[rel="manifest"],link[rel="icon"],link[rel="apple-touch-icon"]').forEach(function(l){var h=l.getAttribute('href')||'';if(h.indexOf('./')===0)l.setAttribute('href',_b+h.slice(2));});
+    }catch{ /* best-effort */ }
+    try{var _l=localStorage.getItem('dn-lang');if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){}</script>
     <script>try{var _t=localStorage.getItem('dn-theme');if(_t==='dark')document.documentElement.setAttribute('data-theme','dark');else if(_t==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1630,6 +1640,19 @@ try{
    the version check is skipped. */
 var DN_BUILD = '__DN_BUILD__';
 window.__DN_BUILD = DN_BUILD;
+/* PWA P2-5: app base path for sw.js / version.json / manifest —
+   correct on path deep links too, not just at the app root. */
+function dnAppBasePath(){
+  try{
+    if(window.__dnAppBase) return window.__dnAppBase;
+    var p = location.pathname || '/';
+    var i = p.indexOf('/diarb-negm/');
+    if(i >= 0) return p.slice(0, i + 12);
+    if(p === '/diarb-negm') return '/diarb-negm/';
+    if(/\.html?$/.test(p)) return p.slice(0, p.lastIndexOf('/') + 1) || '/';
+    return '/';
+  }catch{ return '/'; }
+}
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 /* Continuous sessions (2026-12-13): the 10-minute access token lives
@@ -1787,6 +1810,10 @@ function setToken(t, keepCache){
        account's queued bodies; a pending logout is retried (never
        discarded by sign-in); queued ops for this account resync. */
     try{ if(__prevTok && typeof dnOfflineQueuePurgeOnSwitch === 'function') dnOfflineQueuePurgeOnSwitch(__prevTok, t); }catch(e){}
+    /* PWA P1-1: account switch must not inherit the previous
+       account's push subscription on a shared device. */
+    try{ if(__prevTok && typeof dnPushOnAccountSwitch === 'function') dnPushOnAccountSwitch(__prevTok, t); }catch{ /* best-effort */ }
+    try{ if(typeof dnPushSyncOwnership === 'function') dnPushSyncOwnership(); }catch{ /* best-effort */ }
     try{ if(typeof dnPendingLogoutSupersedeCheck === 'function') dnPendingLogoutSupersedeCheck(t); }catch(e){}
     try{ if(typeof dnOfflineQueueSync === 'function') dnOfflineQueueSync(); }catch(e){}
   }
@@ -1893,8 +1920,30 @@ try{
     if(e && (e.key === DN_PENDING_LOGOUT_KEY || e.key === DN_PENDING_LOGOUT_KEY_LEGACY) && e.newValue){
       var p = dnPendingLogout();
       var cur = dnTokenClaims(getToken());
-      if(!p || !p.sid || !cur || !cur.sid || p.sid === cur.sid) clearToken();
+      if(!p || !p.sid || !cur || !cur.sid || p.sid === cur.sid){
+        clearToken();
+        /* PWA P2-9: logout in another tab must also clear THIS tab's
+           rendered account data, not just its token. Reload to the
+           guest shell — the pending-logout flag blocks resurrection. */
+        try{ if(cur && cur.sid) location.reload(); }catch{ /* best-effort */ }
+      }
     }
+  });
+  /* PWA P2-9 BFCache: a page restored from the back/forward cache
+     after a logout (here or in another tab) must not resurrect the
+     account DOM/heap snapshot. */
+  window.addEventListener('pageshow', function(e){
+    if(!e || !e.persisted) return;
+    var p = dnPendingLogout();
+    var cur = dnTokenClaims(getToken());
+    if(p && (!p.sid || !cur || !cur.sid || p.sid === cur.sid)){
+      clearToken();
+      try{ location.reload(); }catch{ /* best-effort */ }
+      return;
+    }
+    /* Restored tab: re-check version + queue retry promptly. */
+    try{ if(typeof checkAppVersion === 'function') checkAppVersion(); }catch{ /* best-effort */ }
+    try{ if(typeof dnOfflineQueueSync === 'function') dnOfflineQueueSync(); }catch{ /* best-effort */ }
   });
 }catch(e){}
 /* Team L (offline logout): الخروج لازم يمسح محليًا كل أثر للحساب حتى
@@ -1938,6 +1987,9 @@ function apiAttempt(path, method, body, attempt, opts){
      opts.retries explicitly. dnCreatePost / apiDelete already pass 0. */
   var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : (((method || 'GET') === 'GET') ? 2 : 0);
   var headers = {'Content-Type':'application/json', 'X-DN-Client':'web'};
+  /* PWA P1-4: stamped build on every call so the server can enforce
+     a minimum client build for mutations when the owner sets one. */
+  try{ if(typeof DN_BUILD !== 'undefined' && DN_BUILD && DN_BUILD !== '__DN_BUILD__') headers['X-DN-Build'] = DN_BUILD; }catch{ /* best-effort */ }
   var tok = getToken();
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
   /* R4-D456 (F6): كائن fetch اسمه fetchOpts — تظليله لوسيط opts كان
@@ -1985,6 +2037,9 @@ function apiAttempt(path, method, body, attempt, opts){
         }
         var err = new Error(msg || (__enScr ? ('Platform error (' + res.status + ')') : ('خطأ من المنصة (' + res.status + ')')));
         err.status = res.status;
+        if(res.status === 426){
+          try{ window.__dnUpdateRequired = true; if(typeof notifyNewVersion === 'function') notifyNewVersion(true); }catch{ /* best-effort */ }
+        }
         err.data = data;
         throw err;
       }
@@ -2018,10 +2073,23 @@ function apiAttempt(path, method, body, attempt, opts){
     return (async function(){
       var __queued = false;
       if((method || 'GET') === 'POST' && !opts.__dnQueueReplay && !opts.__dnNoQueue &&
-         (!e || !e.status || e.status >= 500) && typeof dnOfflineQueueEnqueue === 'function'){
+         (!e || !e.status || e.status >= 500 || e.status === 408 || e.status === 429) && typeof dnOfflineQueueEnqueue === 'function'){
         try{ __queued = await dnOfflineQueueEnqueue(path, body); }catch(e2){ __queued = false; }
       }
       var __refusal = (!__queued && typeof dnOfflineQueueLastRefusal === 'function') ? dnOfflineQueueLastRefusal() : null;
+      /* PWA P2-7: a mutation that could NOT be queued (off-allowlist,
+         no idempotency key, PATCH/PUT/DELETE, guest) must say so
+         explicitly — a generic network error left users assuming it
+         would complete itself. Refusals that already toasted a
+         specific reason are not repeated. */
+      if(!__queued && (method || 'GET') !== 'GET' && !opts.__dnQueueReplay && !opts.__dnNoQueue &&
+         (!e || !e.status || e.status >= 500 || e.status === 408 || e.status === 429) &&
+         !/^\/auth\//.test(path)){
+        if(e) e.notSaved = true;
+        var __alreadyToasted = __refusal && ['too-large','full','quota','crypto-unavailable'].indexOf(__refusal.reason) > -1;
+        if(!__alreadyToasted && typeof toast === 'function')
+          toast('العملية دي ماتحفظتش ومش هتتبعت لوحدها — حاول تاني بنفسك أول ما الاتصال يرجع.', true);
+      }
       if(e && e.status){ e.queued = __queued; if(__refusal) e.queueRefusal = __refusal.reason; throw e; }
       var nerr = new Error('ماقدرناش نتصل بالمنصة');
       nerr.isNetwork = true;
@@ -2211,6 +2279,12 @@ var DN_OFFLINE_QUEUE_KEY = 'dn-offline-queue-v1';
 var DN_QUEUE_MAX = 20;
 var DN_QUEUE_MAX_BODY = 262144;
 var DN_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/* PWA P1-7: a queued op older than this needs explicit re-confirm
+   before it executes — prices/stock/intent may have moved on. */
+var DN_QUEUE_CONFIRM_AFTER_MS = 24 * 60 * 60 * 1000;
+/* PWA P2-6: idempotency keys outlive the queue (30d) so a manual
+   retry after the queue TTL still cannot duplicate a landed op. */
+var DN_IDEM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 function dnIdemHashLegacy(s){
   var h = 0x811c9dc5, str = String(s == null ? '' : s);
   for(var i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
@@ -2232,23 +2306,50 @@ function dnIdemHash(s){
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0') + ':' + str.length;
 }
+var __dnIdemSnapshot = {}; /* scope -> JSON at last read (cross-tab merge) */
+var __dnIdemExpiryWarned = false;
+var __dnIdemPersistWarned = false;
 function dnIdemLoad(){
   try{
     var raw = localStorage.getItem(DN_IDEM_KEYS_KEY);
     var obj = raw ? JSON.parse(raw) : {};
     if(!obj || typeof obj !== 'object') return {};
-    var now = Date.now(), changed = false;
+    var now = Date.now(), changed = false, expired = 0;
+    __dnIdemSnapshot = {};
+    Object.keys(obj).forEach(function(k){ __dnIdemSnapshot[k] = JSON.stringify(obj[k]); });
     Object.keys(obj).forEach(function(k){
-      if(!obj[k] || !obj[k].key || now - (obj[k].at || 0) > DN_QUEUE_TTL_MS){ delete obj[k]; changed = true; }
+      if(!obj[k] || !obj[k].key || now - (obj[k].at || 0) > DN_IDEM_TTL_MS){ delete obj[k]; changed = true; expired++; }
     });
     if(changed) dnIdemSave(obj);
+    /* PWA P2-6: expiry is announced, never silent. */
+    if(expired && !__dnIdemExpiryWarned){
+      __dnIdemExpiryWarned = true;
+      if(typeof toast === 'function') toast('مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.', true);
+    }
     return obj;
   }catch(e){ return {}; }
 }
 var __dnIdemPersistFailed = false;
 function dnIdemPersistFailed(){ return __dnIdemPersistFailed; }
 function dnIdemSave(obj){
-  try{ localStorage.setItem(DN_IDEM_KEYS_KEY, JSON.stringify(obj)); __dnIdemPersistFailed = false; return true; }
+  try{
+    /* PWA P1-2 merge-write: only apply this tab's deletions/upserts
+       against its last-read snapshot, so a concurrent tab's keys
+       are never wiped by a whole-object overwrite. */
+    var raw = localStorage.getItem(DN_IDEM_KEYS_KEY);
+    var cur = raw ? JSON.parse(raw) : {};
+    if(!cur || typeof cur !== 'object') cur = {};
+    Object.keys(__dnIdemSnapshot).forEach(function(k){
+      if(!(k in obj)) delete cur[k];
+    });
+    Object.keys(obj).forEach(function(k){
+      if(__dnIdemSnapshot[k] !== JSON.stringify(obj[k])) cur[k] = obj[k];
+    });
+    localStorage.setItem(DN_IDEM_KEYS_KEY, JSON.stringify(cur));
+    __dnIdemSnapshot = {};
+    Object.keys(cur).forEach(function(k){ __dnIdemSnapshot[k] = JSON.stringify(cur[k]); });
+    __dnIdemPersistFailed = false; return true;
+  }
   catch(e){ __dnIdemPersistFailed = true; return false; }
 }
 function dnNewIdemKey(){
@@ -2273,11 +2374,18 @@ function dnIdemKey(scope, fingerprint){
   var key = dnNewIdemKey();
   keys[scope] = {h: h, key: key, at: Date.now()};
   var scopes = Object.keys(keys);
-  if(scopes.length > 50){
+  if(scopes.length > 200){
     scopes.sort(function(a, b){ return (keys[a].at || 0) - (keys[b].at || 0); });
-    while(scopes.length > 50) delete keys[scopes.shift()];
+    while(scopes.length > 200) delete keys[scopes.shift()];
+    if(typeof toast === 'function') toast('اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا يدويًا ممكن تتكرر، اتأكد قبل ما تعيدها.', true);
   }
   dnIdemSave(keys);
+  /* PWA P2-6: a failed persist is surfaced to the user, not just a
+     flag nobody reads — a reload would mint a fresh key. */
+  if(__dnIdemPersistFailed && !__dnIdemPersistWarned){
+    __dnIdemPersistWarned = true;
+    if(typeof toast === 'function') toast('ماقدرناش نحفظ مفتاح منع التكرار على الجهاز — لو الاتصال قطع، ماتعيدش العملية قبل ما تتأكد إنها ماتنفذتش.', true);
+  }
   return key;
 }
 function dnIdemClear(scope){
@@ -2471,16 +2579,27 @@ function dnQueueDecrypt(sub, rec){
     }, function(){ throw new Error('decrypt-failed'); });
   });
 }
+var __dnQueueSnapshot = {}; /* id -> JSON at last read (P1-2 merge) */
+var __dnQueueExpiredWarned = {};
 function dnOfflineQueueRecords(){
   try{
     var raw = localStorage.getItem(DN_OFFLINE_QUEUE_KEY);
     var arr = raw ? JSON.parse(raw) : [];
     if(!Array.isArray(arr)) return [];
     var now = Date.now(), live = [], changed = false, sawLegacy = false;
+    __dnQueueSnapshot = {};
+    arr.forEach(function(e){ if(e && e.id) __dnQueueSnapshot[e.id] = JSON.stringify(e); });
     arr.forEach(function(e){
       if(!e || now - (e.createdAt || 0) > DN_QUEUE_TTL_MS){
         changed = true;
-        if(e && e.id){ delete __dnQueueDecrypted[e.id]; delete __dnQueueLegacyStash[e.id]; }
+        if(e && e.id){
+          delete __dnQueueDecrypted[e.id]; delete __dnQueueLegacyStash[e.id];
+          /* PWA P2-6: an expired pending op is announced once. */
+          if(e.state === 'pending' && !__dnQueueExpiredWarned[e.id]){
+            __dnQueueExpiredWarned[e.id] = true;
+            if(typeof toast === 'function') toast('عملية معلّقة انتهت مهلتها (٧ أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.', true);
+          }
+        }
         return;
       }
       if(e.v === 2 && e.id && e.subH){
@@ -2513,19 +2632,63 @@ function dnOfflineQueueRecords(){
       }
       changed = true; /* malformed record: drop rather than trust */
     });
-    if(changed){
-      try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(live)); }catch(e2){}
-    }
+    if(changed) dnOfflineQueueSaveRecords(live);
     if(sawLegacy) dnOfflineQueueInit();
     return live;
   }catch(e){ return []; }
 }
 function dnOfflineQueueSaveRecords(records){
-  var ok = true;
-  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(records)); }
-  catch(e){ ok = false; }
-  dnOfflineQueueRender(records);
+  var ok = true, finalRecords = records;
+  try{
+    /* PWA P1-2 merge-write: apply only this tab's deletions (ids in
+       its last-read snapshot, absent now) and upserts (changed vs
+       snapshot) onto the CURRENT stored list. A record another tab
+       added meanwhile is preserved; one it deleted is not
+       resurrected by our stale copy; one it modified is not
+       overwritten unless we modified it too. */
+    var raw = localStorage.getItem(DN_OFFLINE_QUEUE_KEY);
+    var cur = raw ? JSON.parse(raw) : [];
+    if(!Array.isArray(cur)) cur = [];
+    var byId = {};
+    cur.forEach(function(r){ if(r && r.id) byId[r.id] = r; });
+    var nextIds = {};
+    records.forEach(function(r){ if(r && r.id) nextIds[r.id] = true; });
+    Object.keys(__dnQueueSnapshot).forEach(function(id){
+      if(!nextIds[id]) delete byId[id];
+    });
+    records.forEach(function(r){
+      if(r && r.id && __dnQueueSnapshot[r.id] !== JSON.stringify(r)) byId[r.id] = r;
+    });
+    finalRecords = Object.keys(byId).map(function(id){ return byId[id]; });
+    finalRecords.sort(function(a, b){ return (a.createdAt || 0) - (b.createdAt || 0); });
+    localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(finalRecords));
+    __dnQueueSnapshot = {};
+    finalRecords.forEach(function(r){ __dnQueueSnapshot[r.id] = JSON.stringify(r); });
+  }catch{ ok = false; }
+  dnOfflineQueueRender(finalRecords);
+  dnQueueScheduleRetry(finalRecords);
   return ok;
+}
+/* PWA P1-3: wake up at the earliest nextRetryAt — the backoff was
+   computed but nobody ever scheduled it. */
+var __dnQueueRetryTimer = null;
+function dnQueueScheduleRetry(records){
+  try{
+    if(__dnQueueRetryTimer){ clearTimeout(__dnQueueRetryTimer); __dnQueueRetryTimer = null; }
+    records = records || dnOfflineQueueRecords();
+    var now = Date.now(), next = null;
+    records.forEach(function(r){
+      if(r.state === 'pending' && r.nextRetryAt && r.nextRetryAt > now &&
+         (!next || r.nextRetryAt < next)) next = r.nextRetryAt;
+    });
+    if(next){
+      __dnQueueRetryTimer = setTimeout(function(){
+        __dnQueueRetryTimer = null;
+        dnOfflineQueueSync();
+      }, Math.min(next - now + 250, 300000));
+      if(__dnQueueRetryTimer && __dnQueueRetryTimer.unref) __dnQueueRetryTimer.unref();
+    }
+  }catch{ /* best-effort */ }
 }
 /* Back-compat name: records only — never pass decrypted views. */
 function dnOfflineQueueSave(records){ return dnOfflineQueueSaveRecords(records); }
@@ -2650,11 +2813,35 @@ function dnOfflineQueueInit(){
     return dnQueueMigrateLegacy().then(dnQueueDecryptCurrent);
   });
 }
+/* PWA P1-7 intent identity: same vendor + same product set (edited
+   quantity), same resource + day (edited time), same shop/title.
+   Different products/day stay separate legitimate ops. Hash only. */
+function dnQueueIntentHash(sub, path, body){
+  try{
+    var id = null;
+    if(path === '/orders'){
+      var prods = (body.items || []).map(function(i){ return String((i && (i.productId || i.id)) || ''); }).filter(Boolean).sort().join(',');
+      if(body.vendorId && prods) id = 'orders:' + body.vendorId + ':' + prods;
+    } else if(path === '/bookings' || path === '/bookings/service'){
+      var day = String(body.date || body.startsAt || body.startAt || '').slice(0, 10);
+      if((body.resourceId || body.vendorId) && day)
+        id = path + ':' + (body.resourceId || body.vendorId) + ':' + day;
+    } else if(path === '/orders/open-request'){
+      if(body.shopName) id = 'open:' + body.shopName;
+    } else if(path === '/ads'){
+      if(body.title) id = 'ads:' + body.title;
+    }
+    if(!id) return null;
+    return dnIdemHash('dn-queue-intent:' + sub + '|' + id);
+  }catch{ return null; }
+}
 function dnOfflineQueueEnqueue(path, body){
   __dnQueueRefusal = null;
-  if(!dnQueueAllowlisted(path)) return Promise.resolve(false);
-  if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey)
+  if(!dnQueueAllowlisted(path)){ __dnQueueRefusal = {reason: 'not-allowlisted', at: Date.now()}; return Promise.resolve(false); }
+  if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey){
+    __dnQueueRefusal = {reason: 'no-idempotency-key', at: Date.now()};
     return Promise.resolve(false);
+  }
   var serialized = JSON.stringify(body);
   /* OFF-15: byte-accurate (Arabic ~2-3 bytes/char) + explicit
      not-saved UX — never let the user believe it queued. The
@@ -2663,13 +2850,14 @@ function dnOfflineQueueEnqueue(path, body){
     'العملية كبيرة وماتحفظتش للارسال التلقائي — الاتصال مقطوع، جرّب تاني بنفسك أول ما الاتصال يرجع.'));
   var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
   var sub = claims && claims.sub ? String(claims.sub) : null;
-  if(!sub) return Promise.resolve(false); /* guest op: could replay unauthenticated / be held forever */
+  if(!sub){ __dnQueueRefusal = {reason: 'guest', at: Date.now()}; return Promise.resolve(false); } /* guest op: could replay unauthenticated / be held forever */
   /* D-1 fail closed: no safe key storage -> no queueing at all.
      Plaintext fallback would reintroduce the defect. */
   if(!dnQueueCryptoAvailable()) return Promise.resolve(dnQueueRefuse('crypto-unavailable',
     'العملية ماتحفظتش للارسال التلقائي لأن الجهاز مش قادر يشفّرها بأمان — جرّب تاني بنفسك أول ما الاتصال يرجع.'));
   var subH = dnQueueSubHash(sub);
   var dedupe = dnQueueDedupeHash(sub, path, body.idempotencyKey);
+  var intent = dnQueueIntentHash(sub, path, body);
   var gen = __dnQueuePurgeGen[subH] || 0;
   var aborted = function(){
     /* Logout/switch/cancel landed while encryption was in flight:
@@ -2699,10 +2887,23 @@ function dnOfflineQueueEnqueue(path, body){
       if(fresh.filter(function(r){ return r.subH === subH; }).length >= DN_QUEUE_MAX)
         return dnQueueRefuse('full',
           'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.');
+      /* PWA P1-7: same intent edited and retried offline REPLACES
+         the older pending entry instead of executing both. */
+      var replaced = 0;
+      if(intent){
+        fresh = fresh.filter(function(r){
+          if(r.subH === subH && r.intent === intent && r.state === 'pending' && r.dedupe !== dedupe){
+            replaced++;
+            delete __dnQueueDecrypted[r.id];
+            return false;
+          }
+          return true;
+        });
+      }
       fresh.push({
-        v: 2, id: id, subH: subH, dedupe: dedupe,
+        v: 2, id: id, subH: subH, dedupe: dedupe, intent: intent,
         state: 'pending', attempts: 0, createdAt: Date.now(),
-        nextRetryAt: 0, lastError: null, iv: enc.iv, ct: enc.ct
+        nextRetryAt: 0, lastError: null, confirmedAt: 0, iv: enc.iv, ct: enc.ct
       });
       __dnQueueDecrypted[id] = {sub: sub, path: path, body: JSON.parse(serialized)};
       if(!dnOfflineQueueSaveRecords(fresh)){
@@ -2710,7 +2911,9 @@ function dnOfflineQueueEnqueue(path, body){
         return dnQueueRefuse('quota',
           'ماقدرناش نحفظ العملية على الجهاز وماتحفظتش للارسال التلقائي — جرّب تاني بنفسك أول ما الاتصال يرجع.');
       }
-      if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت مشفّرة وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
+      if(typeof toast === 'function') toast(replaced
+        ? 'الاتصال مقطوع — العملية المعلّقة القديمة اتبدلت بالنسخة المعدّلة، وهتتبعت لوحدها أول ما الاتصال يرجع.'
+        : 'الاتصال مقطوع — العملية اتحفظت مشفّرة وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
       return true;
     }, function(){
       return dnQueueRefuse('crypto-unavailable',
@@ -2781,8 +2984,9 @@ function dnOfflineQueueDiscardAll(){
   if(typeof toast === 'function') toast('اتلغت العمليات المعلّقة ومش هتتبعت.');
 }
 var __dnQueueSyncPromise = null;
+var __dnQueueSyncAgain = false;
 function dnOfflineQueueSync(force){
-  if(__dnQueueSyncPromise) return __dnQueueSyncPromise;
+  if(__dnQueueSyncPromise){ __dnQueueSyncAgain = true; return __dnQueueSyncPromise; }
   var run = function(){
     return dnOfflineQueueInit().then(function(){
       var records = dnOfflineQueueRecords();
@@ -2798,6 +3002,10 @@ function dnOfflineQueueSync(force){
           var pendingLo = dnPendingLogout();
           if(pendingLo && String(pendingLo.sub) === sub) return; /* logout first */
           if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
+          /* PWA P1-7: older than 24h and not re-confirmed by the
+             user — hold (badge offers confirm/cancel), never
+             execute a stale intent silently. */
+          if(Date.now() - (entry.createdAt || 0) > DN_QUEUE_CONFIRM_AFTER_MS && !entry.confirmedAt) return;
           /* OFF-20: cancelled/purged after the snapshot — never dispatch. */
           if(__dnQueueCancelledIds[entry.id]) return;
           if(!dnOfflineQueueRecords().some(function(r){ return r.id === entry.id; })) return;
@@ -2878,10 +3086,68 @@ function dnOfflineQueueSync(force){
       return chain.then(function(){ dnOfflineQueueRender(); });
     });
   };
-  __dnQueueSyncPromise = Promise.resolve().then(run).then(
-    function(v){ __dnQueueSyncPromise = null; return v; },
-    function(e){ __dnQueueSyncPromise = null; throw e; });
+  /* PWA P1-2: one syncing tab at a time across tabs (Web Locks,
+     ifAvailable — the other tab is already handling the queue);
+     in-tab promise + merge-write cover browsers without locks. */
+  var start = function(){
+    if(typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request){
+      return navigator.locks.request('dn-offline-queue-sync', {ifAvailable: true}, function(lock){
+        if(!lock) return null;
+        return run();
+      });
+    }
+    return run();
+  };
+  __dnQueueSyncPromise = Promise.resolve().then(start).then(
+    function(v){
+      __dnQueueSyncPromise = null;
+      dnQueueScheduleRetry();
+      if(__dnQueueSyncAgain){ __dnQueueSyncAgain = false; dnOfflineQueueSync(force); }
+      return v;
+    },
+    function(e){ __dnQueueSyncPromise = null; dnQueueScheduleRetry(); throw e; });
   return __dnQueueSyncPromise;
+}
+function dnQueueEntryLabel(r){
+  var d = __dnQueueDecrypted[r.id];
+  var p = d && d.path ? d.path : '';
+  if(p === '/orders') return 'طلب شراء';
+  if(p === '/orders/open-request') return 'طلب مفتوح';
+  if(p === '/bookings' || p === '/bookings/service') return 'حجز';
+  if(p === '/ads') return 'إعلان';
+  if(/mark-cash-paid|record-payment|commission-cash-paid|payments$/.test(p)) return 'تسجيل دفعة';
+  return 'عملية معلّقة';
+}
+function dnQueueErrorLabel(r){
+  var e = String(r.lastError || '');
+  if(e === 'step-up-required') return 'محتاجة تأكيد كلمة المرور الأول';
+  if(e === 'decrypt-failed' || e.indexOf('decrypt-failed') === 0) return 'ماقدرناش نفك تشفيرها على الجهاز ده';
+  if(e === 'network') return 'الاتصال قطع أثناء الإرسال';
+  if(/^\d+$/.test(e)) return 'المنصة رفضتها (خطأ ' + e + ')';
+  return e ? 'سبب غير معروف' : '';
+}
+function dnOfflineQueueDiscardOne(id){
+  __dnQueueCancelledIds[id] = true;
+  delete __dnQueueDecrypted[id];
+  delete __dnQueueLegacyStash[id];
+  dnOfflineQueueSaveRecords(dnOfflineQueueRecords().filter(function(r){ return r.id !== id; }));
+  if(typeof toast === 'function') toast('اتلغت العملية المعلّقة دي ومش هتتبعت.');
+}
+function dnOfflineQueueRetryOne(id){
+  var records = dnOfflineQueueRecords();
+  records.forEach(function(r){
+    if(r.id !== id) return;
+    r.state = 'pending'; r.attempts = 0; r.nextRetryAt = 0;
+    r.lastError = null; r.confirmedAt = Date.now();
+  });
+  dnOfflineQueueSaveRecords(records);
+  dnOfflineQueueSync(true);
+}
+function dnOfflineQueueConfirm(id){
+  var records = dnOfflineQueueRecords();
+  records.forEach(function(r){ if(r.id === id) r.confirmedAt = Date.now(); });
+  dnOfflineQueueSaveRecords(records);
+  dnOfflineQueueSync(true);
 }
 function dnOfflineQueueRender(records){
   try{
@@ -2891,30 +3157,75 @@ function dnOfflineQueueRender(records){
     var sub = claims && claims.sub ? String(claims.sub) : null;
     var subH = sub ? dnQueueSubHash(sub) : null;
     var mine = records.filter(function(r){ return subH && r.subH === subH; });
+    var el = document.getElementById('dnOfflineQueueBadge');
+    /* PWA P2-11: offline boot without a token still shows that
+       queued ops exist (count only, no content, no cancel — they
+       belong to the account that created them). */
+    if(!subH){
+      if(!records.length){ if(el) el.remove(); return; }
+      if(!el){
+        el = document.createElement('div');
+        el.id = 'dnOfflineQueueBadge';
+        el.setAttribute('role', 'status');
+        el.style.cssText = 'position:static;margin-top:12px;background:#7a4d00;color:#fff;padding:11px 15px;border-radius:13px;font-size:.92rem;font-weight:700';
+        (document.getElementById('dnInlineBannerZone') || document.body).appendChild(el);
+      }
+      el.textContent = 'عندك ' + records.length + ' عملية معلّقة محفوظة على الجهاز — سجّل دخولك أول ما الاتصال يرجع عشان تتبعت أو تلغيها.';
+      return;
+    }
     var pending = mine.filter(function(r){ return r.state === 'pending'; }).length;
     var failed = mine.filter(function(r){ return r.state === 'failed'; }).length;
-    var el = document.getElementById('dnOfflineQueueBadge');
     if(!pending && !failed){ if(el) el.remove(); return; }
     if(!el){
       el = document.createElement('div');
       el.id = 'dnOfflineQueueBadge';
       el.setAttribute('role', 'status');
-      el.style.cssText = 'position:static;margin-top:12px;background:#7a4d00;color:#fff;padding:11px 15px;border-radius:13px;font-size:.92rem;font-weight:700;display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+      el.style.cssText = 'position:static;margin-top:12px;background:#7a4d00;color:#fff;padding:11px 15px;border-radius:13px;font-size:.92rem;font-weight:700;display:flex;flex-direction:column;gap:8px';
       (document.getElementById('dnInlineBannerZone') || document.body).appendChild(el);
     }
-    var msg = pending
+    el.innerHTML = '';
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+    var span = document.createElement('span');
+    span.textContent = pending
       ? 'عندك ' + pending + ' عملية معلّقة مشفّرة — هتتبعت لوحدها أول ما الاتصال يرجع.'
       : 'فيه ' + failed + ' عملية معلّقة اترفضت من المنصة ومش هتتبعت تاني.';
-    el.innerHTML = '';
-    var span = document.createElement('span');
-    span.textContent = msg;
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = 'إلغاء المعلّق';
+    btn.textContent = 'إلغاء المعلّق كله';
     btn.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:2px 8px;cursor:pointer';
     btn.onclick = function(){ dnOfflineQueueDiscardAll(); };
-    el.appendChild(span);
-    el.appendChild(btn);
+    head.appendChild(span);
+    head.appendChild(btn);
+    el.appendChild(head);
+    /* PWA P1-7/P2-7: every pending op is visible with kind, age,
+       failure reason, and its own confirm/retry/cancel. */
+    mine.forEach(function(r){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:600';
+      var when = '';
+      try{ when = new Date(r.createdAt).toLocaleString('ar-EG-u-nu-latn'); }catch{ /* best-effort */ }
+      var needsConfirm = r.state === 'pending' &&
+        Date.now() - (r.createdAt || 0) > DN_QUEUE_CONFIRM_AFTER_MS && !r.confirmedAt;
+      var txt = document.createElement('span');
+      txt.textContent = dnQueueEntryLabel(r) + ' — ' + when +
+        (r.state === 'failed' ? ' — فشلت: ' + dnQueueErrorLabel(r)
+          : needsConfirm ? ' — قديمة ومحتاجة تأكيدك قبل الإرسال'
+          : r.lastError ? ' — آخر محاولة: ' + dnQueueErrorLabel(r) : '');
+      row.appendChild(txt);
+      var mkBtn = function(label, fn){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:2px 8px;cursor:pointer';
+        b.onclick = fn;
+        row.appendChild(b);
+      };
+      if(needsConfirm) mkBtn('تأكيد الإرسال', function(){ dnOfflineQueueConfirm(r.id); });
+      if(r.state === 'failed') mkBtn('حاول تاني', function(){ dnOfflineQueueRetryOne(r.id); });
+      mkBtn('إلغاء دي', function(){ dnOfflineQueueDiscardOne(r.id); });
+      el.appendChild(row);
+    });
   }catch(e){}
 }
 /* ---- pending offline logout ----
@@ -2926,6 +3237,22 @@ function dnOfflineQueueRender(records){
 try{
   window.addEventListener('online', function(){
     dnAttemptPendingLogout().then(function(){ dnOfflineQueueSync(true); });
+  });
+  /* PWA P1-3: returning to the tab retries due entries (covers
+     "connected but no real internet" where no online event fires). */
+  if(typeof document !== 'undefined' && document.addEventListener){
+    document.addEventListener('visibilitychange', function(){
+      if(document.hidden) return;
+      dnOfflineQueueSync();
+      dnQueueScheduleRetry();
+    });
+  }
+  /* PWA P1-2: another tab changed the queue — refresh badge/retry. */
+  window.addEventListener('storage', function(e){
+    if(e && e.key === DN_OFFLINE_QUEUE_KEY){
+      dnOfflineQueueRender();
+      dnQueueScheduleRetry();
+    }
   });
 }catch(e){}
 /* D-1: migrate/purge any legacy plaintext immediately at boot,
@@ -5109,31 +5436,53 @@ function dnHideStaleBanner(){
    after load and every 5 minutes; on mismatch a sticky prompt offers a
    reload. The check is silent on failure (no version.json in local dev,
    offline, or an unstamped build). */
-var __dnVerNotifiedFor = null;
-function notifyNewVersion(){
+var __dnVerSnoozeUntil = 0;
+/* PWA P1-4: closing the update toast snoozes it for 30 minutes, it
+   no longer silences that build forever; a hard minimum build
+   (version.json minBuild / server 426) shows a non-dismissible
+   prompt and mutations are refused until reload. */
+function notifyNewVersion(force){
   try{
-    var z = document.getElementById('toastZone'); if(!z) return;
-    var d = document.createElement('div'); d.className = 'toast err'; d.setAttribute('role', 'status');
-    d.innerHTML = icon('x') + '<span>يوجد إصدار جديد من المنصة — حمّل الصفحة تاني عشان تاخد آخر التحديثات.</span>';
+    var z = document.getElementById('toastZone'); if(!z) return false;
+    if(document.getElementById('dnVersionToast')) return true;
+    var d = document.createElement('div'); d.className = 'toast err'; d.id = 'dnVersionToast'; d.setAttribute('role', 'status');
+    d.innerHTML = icon('x') + '<span>' + (force
+      ? 'لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني عشان تاخد آخر إصدار.'
+      : 'يوجد إصدار جديد من المنصة — حمّل الصفحة تاني عشان تاخد آخر التحديثات.') + '</span>';
     var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
     var r = document.createElement('button'); r.className = 'toast-x'; r.textContent = 'إعادة تحميل';
     r.onclick = function(){ try{ location.reload(); }catch(e){} };
-    var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
-    x.onclick = function(){ try{ d.remove(); }catch(e){} };
-    d.appendChild(r); d.appendChild(x);
+    d.appendChild(r);
+    if(!force){
+      var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+      x.onclick = function(){
+        __dnVerSnoozeUntil = Date.now() + 30 * 60 * 1000;
+        try{ d.remove(); }catch{ /* best-effort */ }
+      };
+      d.appendChild(x);
+    }
     z.appendChild(d);
-  }catch(e){}
+    return true;
+  }catch{ return false; }
 }
 function checkAppVersion(){
   try{
     if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
     if(typeof fetch !== 'function') return;
-    fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
-      if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
-      __dnVerNotifiedFor = v.build;
-      notifyNewVersion();
-    }).catch(function(_e){ void _e; });
-  }catch(_e){ void _e; }
+    fetch(dnAppBasePath() + 'version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
+      if(!v || !v.build) return;
+      if(v.minBuild && v.minBuild !== DN_BUILD){
+        window.__dnUpdateRequired = true;
+        notifyNewVersion(true);
+        return;
+      }
+      if(v.build === DN_BUILD) return;
+      if(Date.now() < __dnVerSnoozeUntil) return;
+      /* Only mark notified when the prompt actually rendered — a
+         missing toastZone must not lose the warning forever. */
+      notifyNewVersion(false);
+    }).catch(function(){});
+  }catch(e){}
 }
 try{ setTimeout(function(){ try{ checkAppVersion(); }catch(e){} }, 15000); setInterval(function(){ try{ checkAppVersion(); }catch(e){} }, 300000); }catch(e){}
 /* الصفحات الداخلية: تُفتح كصفحة كاملة عادية (لا لوحة جانبية ولا شاشة عائمة) —
@@ -7831,9 +8180,8 @@ function pushPromptHTML(p){
   return 'دوس «تفعيل الإشعارات» وهيطلب منك التطبيق الإذن مرة واحدة.';
 }
 function pushBasePath(){
-  var p = location.pathname || '/';
-  var base = p.slice(0, p.lastIndexOf('/') + 1);
-  return base || '/';
+  /* PWA P2-5: deep-link-safe app base (see dnAppBasePath). */
+  return dnAppBasePath();
 }
 function pushB64ToU8(base64String){
   var padding = '='.repeat((4 - base64String.length % 4) % 4);
@@ -7843,9 +8191,110 @@ function pushB64ToU8(base64String){
   for(var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
   return out;
 }
+var __dnPushRegPromise = null;
 async function pushSW(){
   if(!('serviceWorker' in navigator)) return null;
-  return navigator.serviceWorker.register(pushBasePath() + 'sw.js', { scope: pushBasePath() });
+  if(!__dnPushRegPromise){
+    /* PWA P2-1: updateViaCache 'none' — sw.js updates are never
+       served from HTTP cache (GitHub Pages sends no headers). */
+    __dnPushRegPromise = navigator.serviceWorker.register(pushBasePath() + 'sw.js', { scope: pushBasePath(), updateViaCache: 'none' })
+      .catch(function(e){ __dnPushRegPromise = null; throw e; });
+  }
+  return __dnPushRegPromise;
+}
+/* PWA P2-1: register the SW on boot for everyone (installability,
+   offline shell, worker updates) — not only when the notifications
+   card is opened. Permission is still only requested from the
+   toggle button. Periodic registration.update() picks up new
+   workers in long-lived tabs/PWAs. */
+function dnRegisterSWOnBoot(){
+  try{
+    if(!('serviceWorker' in navigator)) return;
+    pushSW().then(function(reg){
+      if(!reg) return;
+      try{ reg.update(); }catch{ /* best-effort */ }
+      setInterval(function(){ try{ reg.update(); }catch{ /* best-effort */ } }, 30 * 60 * 1000);
+      if(typeof document !== 'undefined' && document.addEventListener){
+        document.addEventListener('visibilitychange', function(){
+          if(!document.hidden){ try{ reg.update(); }catch{ /* best-effort */ } }
+        });
+      }
+    }).catch(function(){});
+  }catch{ /* best-effort */ }
+}
+try{
+  if(typeof window !== 'undefined' && window.addEventListener){
+    window.addEventListener('load', function(){ setTimeout(dnRegisterSWOnBoot, 1000); });
+  }
+}catch{ /* best-effort */ }
+/* PWA P1-1 ownership: is this browser subscription registered to the
+   CURRENT account on the server? true/false, null when unknown
+   (offline/server error — never guess). */
+async function dnPushOwnership(sub){
+  if(!sub || !getToken()) return null;
+  try{
+    var mine = await apiGet('/push/subscriptions');
+    if(!Array.isArray(mine)) return null;
+    return mine.some(function(r){ return r && r.endpoint === sub.endpoint; });
+  }catch{ return null; }
+}
+var __dnPushSyncAt = 0;
+var __dnPushSyncBusy = false;
+/* Rebind a subscription that belongs to another account (shared
+   device switch, pushsubscriptionchange rotation) to the current
+   account — server proof-of-possession via the subscription keys.
+   Throttled; only when permission already granted. */
+async function dnPushSyncOwnership(force){
+  try{
+    if(__dnPushSyncBusy || !getToken()) return;
+    if(!force && Date.now() - __dnPushSyncAt < 5 * 60 * 1000) return;
+    if(!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    if(window.Notification && Notification.permission !== 'granted') return;
+    __dnPushSyncBusy = true;
+    __dnPushSyncAt = Date.now();
+    var reg = await pushSW();
+    var sub = reg ? await reg.pushManager.getSubscription() : null;
+    if(!sub) return;
+    var owned = await dnPushOwnership(sub);
+    if(owned === false){
+      var plain = sub.toJSON();
+      await apiPost('/push/subscriptions', { endpoint: plain.endpoint, keys: plain.keys, userAgent: navigator.userAgent || '' });
+    }
+  }catch{ /* best-effort */ } finally { __dnPushSyncBusy = false; }
+}
+/* PWA P1-1: end this device's push subscription for the outgoing
+   account. Server delete is best-effort with the outgoing token;
+   local unsubscribe always runs (even offline) and alone stops
+   delivery — the dead endpoint is pruned server-side on next send. */
+async function dnPushUnsubscribeOnLogout(tok){
+  try{
+    if(!('serviceWorker' in navigator)) return;
+    var reg = await navigator.serviceWorker.getRegistration(pushBasePath());
+    if(!reg) return;
+    var sub = await reg.pushManager.getSubscription();
+    if(!sub) return;
+    var endpoint = sub.endpoint;
+    if(tok){
+      try{
+        await fetch(API_BASE + '/push/subscriptions', {
+          method: 'DELETE', credentials: 'include',
+          headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
+          body: JSON.stringify({endpoint: endpoint})
+        });
+      }catch{ /* offline: local unsubscribe below still stops delivery */ }
+    }
+    try{ await sub.unsubscribe(); }catch{ /* best-effort */ }
+    __dnPushSyncAt = 0;
+  }catch{ /* best-effort */ }
+}
+function dnPushOnAccountSwitch(prevTok, nextTok){
+  try{
+    var prev = dnTokenClaims(prevTok), next = dnTokenClaims(nextTok);
+    if(!prev || !next || !prev.sub || !next.sub) return;
+    if(String(prev.sub) === String(next.sub)) return;
+    if(prev.imp || next.imp) return; /* impersonation keeps owner's device sub */
+    dnPushUnsubscribeOnLogout(prevTok);
+  }catch{ /* best-effort */ }
 }
 async function refreshPushCard(){
   /* P2-8 mute button label reflects the stored preference. */
@@ -7889,7 +8338,13 @@ async function refreshPushCard(){
     }
     var reg = await pushSW();
     var sub = reg ? await reg.pushManager.getSubscription() : null;
-    if(sub){
+    /* PWA P1-1: a browser subscription alone does not mean THIS
+       account's notifications — verify server ownership. */
+    var owned = sub ? await dnPushOwnership(sub) : null;
+    if(sub && owned === false){
+      body.innerHTML = '<b>الإشعارات على الجهاز ده مربوطة بحساب تاني.</b> فعّلها لحسابك عشان توصلك إشعاراتك انت.';
+      if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات لحسابي'; btn.onclick = togglePush; }
+    } else if(sub){
       body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
       if(btn){ btn.style.display = ''; btn.textContent = 'إيقاف الإشعارات على هذا الجهاز'; btn.onclick = togglePush; }
     } else {
@@ -7952,6 +8407,15 @@ async function togglePush(){
     var reg = await pushSW();
     if(!reg){ toast('الجهاز ده مش بيدعم إشعارات التطبيق.', true); return; }
     var sub = await reg.pushManager.getSubscription();
+    if(sub && (await dnPushOwnership(sub)) === false){
+      /* PWA P1-1: subscription belongs to another account — rebind
+         it to this account instead of deleting it. */
+      var plainRebind = sub.toJSON();
+      await apiPost('/push/subscriptions', { endpoint: plainRebind.endpoint, keys: plainRebind.keys, userAgent: navigator.userAgent || '' });
+      toast('تم تفعيل الإشعارات لحسابك على هذا الجهاز.');
+      refreshPushCard();
+      return;
+    }
     if(sub){
       await api('/push/subscriptions', 'DELETE', { endpoint: sub.endpoint });
       try{ await sub.unsubscribe(); }catch(e){}
@@ -28445,6 +28909,11 @@ function revokeServerSession(){
      though clearToken() destroys the access token right after. */
   var pendingOk = false;
   try{ pendingOk = dnBeginPendingLogout(tok); }catch(e){}
+  /* PWA P1-1: push subscription dies with the session — server row
+     deleted with this token (best effort) and the browser
+     subscription unsubscribed locally even offline, so the next
+     user of a shared device never receives this account's pushes. */
+  try{ if(typeof dnPushUnsubscribeOnLogout === 'function') dnPushUnsubscribeOnLogout(tok); }catch{ /* best-effort */ }
   /* OFF-09: purge this account's queued bodies on logout and say
      so if anything was dropped. */
   try{
@@ -55462,7 +55931,26 @@ var __dnPushAt = 0;
 function dnOnPushMessage(ev){
   try{
     var d = ev && ev.data;
-    if(!d || d.type !== 'dn-push') return;
+    if(!d) return;
+    /* PWA P2-2: rotated subscription — re-register for this account. */
+    if(d.type === 'dn-push-resubscribe'){
+      if(d.endpoint && d.keys && getToken()){
+        apiPost('/push/subscriptions', { endpoint: d.endpoint, keys: d.keys, userAgent: navigator.userAgent || '' }).catch(function(){});
+      } else if(typeof dnPushSyncOwnership === 'function') dnPushSyncOwnership(true);
+      return;
+    }
+    /* PWA P2-3: SW focused this tab; navigate to the destination. */
+    if(d.type === 'dn-open-url' && d.url){
+      try{
+        var u = new URL(d.url);
+        if(u.origin === location.origin){
+          if(u.hash && u.hash !== location.hash) location.hash = u.hash;
+          if(typeof applyNavHash === 'function') applyNavHash(true);
+        }
+      }catch{ /* best-effort */ }
+      return;
+    }
+    if(d.type !== 'dn-push') return;
     if(typeof document !== 'undefined' && document.hidden) return; /* الرجوع للتبويب يحدّث */
     if(Date.now() - __dnPushAt < 15000) return;
     __dnPushAt = Date.now();
