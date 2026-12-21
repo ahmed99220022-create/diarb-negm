@@ -6785,13 +6785,20 @@ export class OpsService {
     const MAX_CANDIDATES = need + 20000;
     const MAX_BATCHES = Math.ceil(MAX_CANDIDATES / BATCH);
     const collect = async (
-      fetchBatch: (offset: number) => Promise<AdCampaign[]>,
+      fetchBatch: (offset: number, take: number) => Promise<AdCampaign[]>,
     ) => {
       const collected: ReturnType<typeof publicAd>[] = [];
       let scanned = 0;
       let exhausted = false;
       for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
-        const rows = await fetchBatch(b * BATCH);
+        // classifieds8-proof: the last batch is clipped to the
+        // remaining cap — ceil(MAX/BATCH) full batches overshot
+        // candidateScanCap by up to BATCH-1 rows, so a scan that
+        // stopped at cap+400 reported scanTruncated=false and a
+        // cap it had not honoured.
+        const take = Math.min(BATCH, MAX_CANDIDATES - scanned);
+        if (take <= 0) break;
+        const rows = await fetchBatch(scanned, take);
         if (!rows.length) {
           exhausted = true;
           break;
@@ -6809,7 +6816,7 @@ export class OpsService {
           collectAll: true,
         });
         collected.push(...(serving as typeof collected));
-        if (rows.length < BATCH) {
+        if (rows.length < take) {
           exhausted = true;
           break;
         }
@@ -6823,11 +6830,11 @@ export class OpsService {
     };
     if (typeof this.ads.createQueryBuilder !== 'function') {
       // Unit-fake path: same batching over find().
-      return collect((offset) =>
+      return collect((offset, take) =>
         this.ads.find({
           where: { status: 'approved' },
           order: { createdAt: 'DESC' },
-          take: BATCH,
+          take,
           skip: offset,
         } as never),
       );
@@ -6891,8 +6898,8 @@ export class OpsService {
         .orderBy('a."createdAt"', 'DESC')
         .addOrderBy('a.id', 'DESC');
     };
-    return collect((offset) =>
-      baseQb().take(BATCH).skip(offset).getMany(),
+    return collect((offset, take) =>
+      baseQb().take(take).skip(offset).getMany(),
     );
   }
   private async finishActiveAds(
