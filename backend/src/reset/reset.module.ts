@@ -2115,15 +2115,15 @@ export class ResetService {
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
-    const releasePlatformLock = await tryPlatformDestructiveLock(
-      this.ds,
-    ).catch(() => {
-      throw new ConflictException({
-        code: 'DELETE_LOCK_UNAVAILABLE',
-        message:
-          'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
-      });
-    });
+    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds).catch(
+      () => {
+        throw new ConflictException({
+          code: 'DELETE_LOCK_UNAVAILABLE',
+          message:
+            'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
+        });
+      },
+    );
     if (releasePlatformLock === null) {
       throw new ConflictException({
         code: 'DELETE_IN_PROGRESS',

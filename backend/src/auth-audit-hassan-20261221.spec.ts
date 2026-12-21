@@ -23,9 +23,7 @@ describe('Hassan-2: verifyAuditChain separates integrity from coverage', () => {
           return Promise.resolve([{ n: String(legacy) }]);
         if (sql.includes('audit_chain_anchor'))
           return Promise.resolve(
-            sql.includes('to_regclass')
-              ? [{ reg: 'audit_chain_anchor' }]
-              : [],
+            sql.includes('to_regclass') ? [{ reg: 'audit_chain_anchor' }] : [],
           );
         if (sql.includes('audit_chain_head'))
           return Promise.resolve(
@@ -198,10 +196,7 @@ describe('Hassan-2: canReadAuditTrail is owner-or-explicit-grant', () => {
 
   it('platform owner (admin + owner email) and explicit grants pass', () => {
     expect(
-      canReadAuditTrail(
-        { role: 'admin', email: ' Owner@Example.com ' },
-        OWNER,
-      ),
+      canReadAuditTrail({ role: 'admin', email: ' Owner@Example.com ' }, OWNER),
     ).toBe(true);
     expect(
       canReadAuditTrail(
@@ -215,9 +210,9 @@ describe('Hassan-2: canReadAuditTrail is owner-or-explicit-grant', () => {
         OWNER,
       ),
     ).toBe(true);
-    expect(
-      canReadAuditTrail({ role: 'vendor', permissions: [] }, OWNER),
-    ).toBe(false);
+    expect(canReadAuditTrail({ role: 'vendor', permissions: [] }, OWNER)).toBe(
+      false,
+    );
   });
 
   it('controller/service wiring enforces it (source pin)', () => {
@@ -318,7 +313,7 @@ describe('Hassan-2: HSTS only via Express-resolved req.secure', () => {
   function run(req: Record<string, unknown>) {
     const headers: Record<string, string> = {};
     securityHeadersMiddleware()(
-      req as never,
+      req,
       {
         setHeader: (k: string, v: string) => {
           headers[k] = v;
@@ -338,9 +333,7 @@ describe('Hassan-2: HSTS only via Express-resolved req.secure', () => {
     expect(run({ secure: true })['Strict-Transport-Security']).toContain(
       'max-age=31536000',
     );
-    expect(
-      run({ secure: false })['Strict-Transport-Security'],
-    ).toBeUndefined();
+    expect(run({ secure: false })['Strict-Transport-Security']).toBeUndefined();
     expect(run({})['Strict-Transport-Security']).toBeUndefined();
   });
 });

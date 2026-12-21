@@ -113,6 +113,13 @@ jobs:
             grep -E '^(Test Suites|Tests):' /tmp/unit.log || { echo "ERROR: no jest summary in unit log — summary integrity failure"; exit 1; }
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # ADV4 P2-4: ANY skipped/todo unit test fails the job (same
+          # rule run-e2e.sh applies to every e2e suite) — a new
+          # it.skip/it.todo in backend/src must not pass green.
+          if grep -E '^Tests:.*(skipped|todo)' /tmp/unit.log; then
+            echo "ERROR: skipped/todo unit tests present — ANY skipped test fails the unit job"
+            exit 1
+          fi
 
   # Syntax only here; eslint over the same inline blocks runs in the
   # lint job (it has backend deps installed). Do not read this job

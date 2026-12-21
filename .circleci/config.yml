@@ -266,6 +266,12 @@ jobs:
           command: |
             echo "Log excerpt only — the Unit job result is the verdict."
             grep -E '^(Test Suites|Tests):' /tmp/unit.log || { echo "ERROR: no jest summary in unit log — summary integrity failure"; exit 1; }
+            # ADV4 P2-4: ANY skipped/todo unit test fails the job
+            # (same rule run-e2e.sh applies to every e2e suite).
+            if grep -E '^Tests:.*(skipped|todo)' /tmp/unit.log; then
+              echo "ERROR: skipped/todo unit tests present — ANY skipped test fails the unit job"
+              exit 1
+            fi
       - store_artifacts:
           path: /tmp/unit.log
           destination: unit-log

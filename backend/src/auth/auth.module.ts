@@ -173,8 +173,7 @@ export function isPreMigrationLogoutError(e: unknown): boolean {
     return typeof code === 'string' ? code : undefined;
   };
   const code =
-    codeOf(e) ??
-    codeOf((e as { driverError?: unknown } | null)?.driverError);
+    codeOf(e) ?? codeOf((e as { driverError?: unknown } | null)?.driverError);
   return code === '42P01' || code === '42703';
 }
 

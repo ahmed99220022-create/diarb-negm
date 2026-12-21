@@ -613,7 +613,7 @@ describe('card gateway OFF hidden foundation', () => {
     await ctx.svc.enable(OWNER);
     const c = await ctx.svc.createCheckout(CUSTOMER, {
       ...DTO,
-      purpose: 'booking' as never,
+      purpose: 'booking',
       referenceId: 'booking-1',
       amountMinor: undefined,
       idempotencyKey: 'key-adv2-book',

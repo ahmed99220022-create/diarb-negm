@@ -100,13 +100,64 @@ describe('P2-1 composite dnPick pairs never rewrite to "undefined"', () => {
   });
 
   it('every guardCustomerAction/goGuestGate action has an English twin', () => {
-    const actions = new Set<string>([
-      ...[...html.matchAll(/guardCustomerAction\('([^']+)'\)/g)].map(
-        (m) => m[1],
-      ),
-      ...[...html.matchAll(/goGuestGate\('([^']+)'\)/g)].map((m) => m[1]),
-      'حجز مكان الألعاب', // ternary branch
-    ]);
+    // ADV4 P2-6: parse EVERY call site's full argument (balanced,
+    // string-aware) instead of only single-quoted literals. A call
+    // is accepted only as: one string literal (single or double
+    // quotes), or a ternary whose both branches are string
+    // literals. A variable/composite/template argument fails the
+    // pin instead of escaping the map and rendering Arabic in EN.
+    const actions = new Set<string>();
+    const rejected: string[] = [];
+    const literal = /^'((?:\\.|[^'\\])*)'$|^"((?:\\.|[^"\\])*)"$/;
+    for (const m of html.matchAll(/\b(?:guardCustomerAction|goGuestGate)\(/g)) {
+      const before = html.slice(Math.max(0, m.index - 20), m.index);
+      if (/function\s*$/.test(before)) continue; // the definitions
+      const rest = html.slice(m.index + m[0].length);
+      let depth = 0;
+      let inStr: string | null = null;
+      let esc = false;
+      let arg: string | null = null;
+      for (let i = 0; i < rest.length; i++) {
+        const c = rest[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (c === '\\') esc = true;
+          else if (c === inStr) inStr = null;
+        } else if (c === "'" || c === '"' || c === '`') inStr = c;
+        else if ('([{'.includes(c)) depth++;
+        else if (')]}'.includes(c)) {
+          if (depth === 0) {
+            arg = rest.slice(0, i).trim();
+            break;
+          }
+          depth--;
+        }
+      }
+      if (arg === null) {
+        rejected.push(rest.slice(0, 80));
+        continue;
+      }
+      const single = arg.match(literal);
+      if (single) {
+        actions.add(single[1] ?? single[2]);
+        continue;
+      }
+      // Ternary with literal branches: cond ? 'a' : 'b' (the
+      // condition itself carries no string literal in this app).
+      const ternary = arg.match(
+        /^[^'"]+\?\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")\s*:\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")$/,
+      );
+      if (ternary) {
+        for (const branch of [ternary[1], ternary[2]]) {
+          const b = branch.match(literal);
+          if (b) actions.add(b[1] ?? b[2]);
+        }
+        continue;
+      }
+      rejected.push(arg.slice(0, 80));
+    }
+    expect(rejected).toEqual([]);
+    expect(actions.size).toBeGreaterThan(20);
     const mapBody = slice('var DN_GUEST_ACTION_EN = {', '};');
     const keys = new Set([...mapBody.matchAll(/'([^']+)':/g)].map((m) => m[1]));
     expect([...actions].filter((a) => !keys.has(a))).toEqual([]);
@@ -192,5 +243,86 @@ describe('P2-5 gate summary fails on a missing job result', () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain('lint job result: success');
     expect(r.out).not.toContain('MISSING');
+  });
+});
+
+describe('ADV4 P2-5 courier cash settled is reachable from vendor orders', () => {
+  it('button, handler and mirror carry courierCashSettledAt', () => {
+    // The endpoint existed with no UI: vendor could never confirm
+    // the courier handed over the door cash, so the statement debt
+    // stayed pending forever.
+    expect(html).toContain(
+      "apiPost('/orders/'+o.serverId+'/courier-cash-settled', {})",
+    );
+    expect(html).toContain('onclick="confirmCourierCashSettled(\\\'');
+    expect(html).toContain(
+      'courierCashSettledAt:(o.courierCashSettledAt||null)',
+    );
+    expect(html).toContain(
+      "dnPick('تم استلام كاش المندوب — ','Courier cash received — ')",
+    );
+    expect(html).toContain(
+      "dnPick('كاش المندوب اتسلّم','Courier cash settled')",
+    );
+  });
+
+  it('courierCashHeld mirrors the server conditions', () => {
+    const code = slice(
+      'function courierCashHeld(o){',
+      '/* تأكيد التاجر إن المندوب',
+    );
+    const sandbox: Record<string, unknown> = {};
+    vm.runInNewContext(code, sandbox);
+    const held = sandbox.courierCashHeld as (o: unknown) => number;
+    // COD delivered, unsettled: total minus wallet credit.
+    expect(
+      held({
+        status: 'delivered',
+        paymentStatus: 'pending_cod',
+        total: 200,
+        walletCreditApplied: 30,
+      }),
+    ).toBe(170);
+    // split_cash balance still owed in cash.
+    expect(
+      held({
+        status: 'delivered',
+        paymentStatus: 'partially_paid',
+        paymentModeSnapshot: 'split_cash',
+        balanceMethod: 'cash_on_delivery',
+        balancePaidMethod: null,
+        balanceDue: 80,
+      }),
+    ).toBe(80);
+    // Already settled / not delivered / paid online: nothing held.
+    expect(
+      held({
+        status: 'delivered',
+        paymentStatus: 'pending_cod',
+        total: 200,
+        courierCashSettledAt: '2026-12-21T00:00:00Z',
+      }),
+    ).toBe(0);
+    expect(
+      held({
+        status: 'with_courier',
+        paymentStatus: 'pending_cod',
+        total: 200,
+      }),
+    ).toBe(0);
+    expect(
+      held({
+        status: 'delivered',
+        paymentStatus: 'partially_paid',
+        paymentModeSnapshot: 'split_cash',
+        balanceMethod: 'cash_on_delivery',
+        balancePaidMethod: 'online',
+        balanceDue: 80,
+      }),
+    ).toBe(0);
+    expect(
+      held({ status: 'delivered', paymentStatus: 'paid', total: 200 }),
+    ).toBe(0);
+    expect(held(null)).toBe(0);
   });
 });

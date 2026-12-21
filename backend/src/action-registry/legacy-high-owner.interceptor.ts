@@ -56,10 +56,7 @@ export const LEGACY_OWNER_ONLY_ROUTES: AdminRouteClassification[] =
  *  compare case-insensitively (params stay opaque), and the
  *  method is upper-cased — matching must be at least as wide
  *  as the router that dispatched the request. */
-export function legacyRouteMatches(
-  pattern: string,
-  path: string,
-): boolean {
+export function legacyRouteMatches(pattern: string, path: string): boolean {
   const want = pattern.split('/').filter(Boolean);
   const got = path.split('/').filter(Boolean);
   for (let i = 0; i < want.length; i++) {
@@ -94,9 +91,9 @@ export class LegacyHighOwnerInterceptor implements NestInterceptor {
     ctx: ExecutionContext,
     next: CallHandler,
   ): Promise<Observable<unknown>> {
-    const req = ctx.switchToHttp().getRequest<
-      Request & { user?: AuthedUser }
-    >();
+    const req = ctx
+      .switchToHttp()
+      .getRequest<Request & { user?: AuthedUser }>();
     const route = legacyOwnerOnlyRouteFor(req.method, req.path ?? req.url);
     if (!route) return next.handle();
     const user = req.user;

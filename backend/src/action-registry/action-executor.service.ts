@@ -187,8 +187,7 @@ export class ActionExecutorService {
         // refused scoped preparers on the legacy previews, the
         // executor did not. Preparation is an unscoped explicit
         // grant only, same rule both surfaces.
-        preparer =
-          !eff.scopeVendorId && eff.permissions.includes(prepareCode);
+        preparer = !eff.scopeVendorId && eff.permissions.includes(prepareCode);
       }
       if (mode !== 'execute' && preparer) return { db, actorKind: 'preparer' };
       throw new ForbiddenException(

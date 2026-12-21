@@ -76,7 +76,12 @@ describe('order commission: SQL mirror == finance orderMoney', () => {
     null,
   ];
   const payStatuses = ['paid', 'partially_paid', 'refunded', 'unpaid'];
-  const modes: (string | null)[] = [null, 'split_cash', 'split_online', 'cash_full'];
+  const modes: (string | null)[] = [
+    null,
+    'split_cash',
+    'split_online',
+    'cash_full',
+  ];
   it('matrix: status x method x paymentStatus x mode x refund', () => {
     let checked = 0;
     for (const status of statuses)
@@ -85,10 +90,12 @@ describe('order commission: SQL mirror == finance orderMoney', () => {
           for (const paymentModeSnapshot of modes)
             for (const refundAmt of [0, 25.5, 500]) {
               const total = 200;
-              const amountDueNow =
-                paymentModeSnapshot?.startsWith('split') ? 80 : 0;
-              const balanceDue =
-                paymentModeSnapshot?.startsWith('split') ? 120 : 0;
+              const amountDueNow = paymentModeSnapshot?.startsWith('split')
+                ? 80
+                : 0;
+              const balanceDue = paymentModeSnapshot?.startsWith('split')
+                ? 120
+                : 0;
               const sql = orderCommissionTs(
                 {
                   status,
@@ -120,9 +127,14 @@ describe('order commission: SQL mirror == finance orderMoney', () => {
                 amountDueNow,
                 balanceDue,
               }).commission;
-              expect({ status, paymentMethod, paymentStatus, paymentModeSnapshot, refundAmt, sql }).toEqual(
-                expect.objectContaining({ sql: ts }),
-              );
+              expect({
+                status,
+                paymentMethod,
+                paymentStatus,
+                paymentModeSnapshot,
+                refundAmt,
+                sql,
+              }).toEqual(expect.objectContaining({ sql: ts }));
               checked++;
             }
     expect(checked).toBe(7 * 6 * 4 * 4 * 3);
@@ -211,8 +223,18 @@ describe('booking commission: SQL mirror == finance bookingMoney', () => {
   it('matrix: status x method x paymentStatus x paidAmount x refund', () => {
     let checked = 0;
     for (const status of ['pending', 'confirmed', 'completed', 'cancelled'])
-      for (const paymentMethod of ['instapay', 'card_gateway', 'cash_on_delivery', null])
-        for (const paymentStatus of ['paid', 'partially_paid', 'refunded', 'unpaid'])
+      for (const paymentMethod of [
+        'instapay',
+        'card_gateway',
+        'cash_on_delivery',
+        null,
+      ])
+        for (const paymentStatus of [
+          'paid',
+          'partially_paid',
+          'refunded',
+          'unpaid',
+        ])
           for (const paidAmount of [0, 60, 200])
             for (const refundAmt of [0, 20, 500]) {
               const sql = bookingCommissionTs(
@@ -238,9 +260,14 @@ describe('booking commission: SQL mirror == finance bookingMoney', () => {
                 commissionRate: 10,
                 commissionAccrues: true,
               }).commission;
-              expect({ status, paymentMethod, paymentStatus, paidAmount, refundAmt, sql }).toEqual(
-                expect.objectContaining({ sql: ts }),
-              );
+              expect({
+                status,
+                paymentMethod,
+                paymentStatus,
+                paidAmount,
+                refundAmt,
+                sql,
+              }).toEqual(expect.objectContaining({ sql: ts }));
               checked++;
             }
     expect(checked).toBe(4 * 4 * 4 * 3 * 3);

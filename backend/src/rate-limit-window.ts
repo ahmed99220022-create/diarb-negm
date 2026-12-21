@@ -48,7 +48,6 @@ export function authLimiterUnavailable(res: {
   });
 }
 
-
 const lastSweepAt = new WeakMap<Map<string, unknown>, number>();
 const SWEEP_INTERVAL_MS = 1000;
 

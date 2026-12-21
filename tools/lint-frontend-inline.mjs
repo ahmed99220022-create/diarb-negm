@@ -189,9 +189,14 @@ if (baseline.blocks !== blocks) {
   );
 }
 
+// ADV4 P2-6: a rule present only in baseline.fingerprints (no
+// counts entry) used to be silently ignored; it is part of the
+// rule set now, and baseline internal consistency (fingerprint
+// multiset sum == count, both directions) is enforced below.
 const rules = new Set([
   ...Object.keys(sortedCounts),
   ...Object.keys(baseline.counts ?? {}),
+  ...Object.keys(baseline.fingerprints ?? {}),
 ]);
 for (const rule of [...rules].sort()) {
   const now = sortedCounts[rule] ?? 0;
@@ -216,6 +221,13 @@ for (const rule of [...rules].sort()) {
   // fingerprint) fails here even when the count check passes.
   const nowFps = sortedFingerprints[rule] ?? {};
   const baseFps = baseline.fingerprints?.[rule] ?? {};
+  const baseFpTotal = Object.values(baseFps).reduce((a, b) => a + b, 0);
+  if (baseFpTotal !== allowed) {
+    failed = true;
+    console.error(
+      `lint-frontend-inline: baseline inconsistent for ${rule}: counts=${allowed} but fingerprints sum=${baseFpTotal} — regenerate the baseline (--write-baseline)`,
+    );
+  }
   for (const fp of new Set([...Object.keys(nowFps), ...Object.keys(baseFps)])) {
     const n = nowFps[fp] ?? 0;
     const b = baseFps[fp] ?? 0;

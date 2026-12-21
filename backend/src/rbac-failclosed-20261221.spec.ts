@@ -129,8 +129,7 @@ function mockDs(opts: Opts = {}): DataSource {
       count: () => Promise.resolve(0),
       findOne: (q?: RepoQuery) =>
         Promise.resolve(
-          vendors[(q?.where as { id?: string } | undefined)?.id ?? ''] ??
-            null,
+          vendors[(q?.where as { id?: string } | undefined)?.id ?? ''] ?? null,
         ),
       find: () => Promise.resolve([]),
     },
@@ -159,7 +158,14 @@ function mockDs(opts: Opts = {}): DataSource {
     OptionToggle: {
       find: (q?: RepoQuery) => {
         if (opts.toggleError) return Promise.reject(opts.toggleError);
-        const clauses = Array.isArray(q?.where) ? q.where : [q?.where];
+        type ToggleClause = {
+          scope?: string;
+          scopeId?: string;
+          optionKey?: { value?: string[] };
+        };
+        const clauses: Array<ToggleClause | undefined> = Array.isArray(q?.where)
+          ? q.where
+          : [q?.where];
         return Promise.resolve(
           (opts.toggles ?? []).filter((t) =>
             clauses.some(

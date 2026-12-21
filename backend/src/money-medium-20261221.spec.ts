@@ -170,32 +170,40 @@ describe('item 9 — employee commission receivable subset', () => {
     },
   } as never;
   it('vendor filter recomputes amount from that vendor only', () => {
-    const out = filterReceivableItems([item], {}, {
-      vendorNameIds: new Set([VID]),
-      customerIds: null,
-      courierIds: null,
-      companyIds: null,
-      courierFilterActive: false,
-      companyFilterActive: false,
-      timeFrom: null,
-      timeTo: null,
-      narrowActive: false,
-    });
+    const out = filterReceivableItems(
+      [item],
+      {},
+      {
+        vendorNameIds: new Set([VID]),
+        customerIds: null,
+        courierIds: null,
+        companyIds: null,
+        courierFilterActive: false,
+        companyFilterActive: false,
+        timeFrom: null,
+        timeTo: null,
+        narrowActive: false,
+      },
+    );
     expect(out).toHaveLength(1);
     expect(out[0].amount).toBe(100);
   });
   it('no-match vendor filter drops it entirely', () => {
-    const out = filterReceivableItems([item], {}, {
-      vendorNameIds: new Set(['nope']),
-      customerIds: null,
-      courierIds: null,
-      companyIds: null,
-      courierFilterActive: false,
-      companyFilterActive: false,
-      timeFrom: null,
-      timeTo: null,
-      narrowActive: false,
-    });
+    const out = filterReceivableItems(
+      [item],
+      {},
+      {
+        vendorNameIds: new Set(['nope']),
+        customerIds: null,
+        courierIds: null,
+        companyIds: null,
+        courierFilterActive: false,
+        companyFilterActive: false,
+        timeFrom: null,
+        timeTo: null,
+        narrowActive: false,
+      },
+    );
     expect(out).toHaveLength(0);
   });
 });
@@ -231,7 +239,14 @@ describe('item 9 — deliveryWork narrow filter', () => {
       orders: {
         find: () =>
           Promise.resolve([
-            { id: OID, vendorId: VID2, userId: 'cust1', orderNumber: 'O1', paymentStatus: 'paid', total: 100 },
+            {
+              id: OID,
+              vendorId: VID2,
+              userId: 'cust1',
+              orderNumber: 'O1',
+              paymentStatus: 'paid',
+              total: 100,
+            },
           ]),
       },
       users: { find: () => Promise.resolve([{ id: 'u1', fullName: 'مندوب' }]) },
@@ -242,10 +257,19 @@ describe('item 9 — deliveryWork narrow filter', () => {
           scope: unknown,
           range: unknown,
           narrow: unknown,
-        ) => Promise<{ totals: { deliveredCount: number; feesEarned: number }; freelance: unknown[] }>;
+        ) => Promise<{
+          totals: { deliveredCount: number; feesEarned: number };
+          freelance: unknown[];
+        }>;
       }
     ).deliveryWorkSection(
-      { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true },
+      {
+        kind: 'all',
+        vendorIds: null,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: true,
+      },
       { from: null, to: null },
       {
         vendorNameIds: new Set([VID]),
@@ -278,25 +302,45 @@ describe('item 10 — refund reason mandatory everywhere', () => {
     expect((await validate(b)).length).toBeGreaterThan(0);
   });
   it('direct refund without reason refuses before any lookup', async () => {
-    const svc = Object.create(CommerceService.prototype) as Record<string, never>;
+    const svc = Object.create(CommerceService.prototype) as Record<
+      string,
+      never
+    >;
     await expect(
-      (svc as unknown as { refundOrder: (...a: unknown[]) => Promise<unknown> }).refundOrder(OID, admin, 10, ''),
+      (
+        svc as unknown as { refundOrder: (...a: unknown[]) => Promise<unknown> }
+      ).refundOrder(OID, admin, 10, ''),
     ).rejects.toThrow(/سبب/);
     await expect(
-      (svc as unknown as { refundBooking: (...a: unknown[]) => Promise<unknown> }).refundBooking(BID, admin, 10, undefined),
+      (
+        svc as unknown as {
+          refundBooking: (...a: unknown[]) => Promise<unknown>;
+        }
+      ).refundBooking(BID, admin, 10, undefined),
     ).rejects.toThrow(/سبب/);
     await expect(
-      (svc as unknown as { rejectRefund: (...a: unknown[]) => Promise<unknown> }).rejectRefund(BID, admin, ' '),
+      (
+        svc as unknown as {
+          rejectRefund: (...a: unknown[]) => Promise<unknown>;
+        }
+      ).rejectRefund(BID, admin, ' '),
     ).rejects.toThrow(/سبب/);
     await expect(
-      (svc as unknown as { requestRefund: (...a: unknown[]) => Promise<unknown> }).requestRefund(admin, { orderId: OID, reason: '' }),
+      (
+        svc as unknown as {
+          requestRefund: (...a: unknown[]) => Promise<unknown>;
+        }
+      ).requestRefund(admin, { orderId: OID, reason: '' }),
     ).rejects.toThrow(/سبب/);
   });
 });
 
 describe('item 4 — delete order/booking never erases money', () => {
   function commerceSvc(extra: Record<string, unknown>) {
-    const svc = Object.create(CommerceService.prototype) as Record<string, unknown>;
+    const svc = Object.create(CommerceService.prototype) as Record<
+      string,
+      unknown
+    >;
     Object.assign(svc, {
       ds: {
         ...adminDs,
@@ -324,14 +368,22 @@ describe('item 4 — delete order/booking never erases money', () => {
       orders: {
         findOne: () =>
           Promise.resolve({
-            id: OID, vendorId: VID, orderNumber: 'O1', status: 'confirmed',
-            paymentStatus: 'paid', total: 200, amountDueNow: 200,
-            walletCreditApplied: 0, deliveryGroupId: null,
+            id: OID,
+            vendorId: VID,
+            orderNumber: 'O1',
+            status: 'confirmed',
+            paymentStatus: 'paid',
+            total: 200,
+            amountDueNow: 200,
+            walletCreditApplied: 0,
+            deliveryGroupId: null,
           }),
       },
       refunds: { find: () => Promise.resolve([]) },
     });
-    await expect(svc.deleteOrder(OID, admin)).rejects.toMatchObject({ status: 409 });
+    await expect(svc.deleteOrder(OID, admin)).rejects.toMatchObject({
+      status: 409,
+    });
   });
   it('unpaid order with applied wallet credit reverses it, then deletes', async () => {
     const reversed: unknown[] = [];
@@ -339,9 +391,14 @@ describe('item 4 — delete order/booking never erases money', () => {
       orders: {
         findOne: () =>
           Promise.resolve({
-            id: OID, vendorId: VID, orderNumber: 'O1', status: 'new',
-            paymentStatus: 'awaiting_payment_confirmation', total: 200,
-            walletCreditApplied: 50, deliveryGroupId: null,
+            id: OID,
+            vendorId: VID,
+            orderNumber: 'O1',
+            status: 'new',
+            paymentStatus: 'awaiting_payment_confirmation',
+            total: 200,
+            walletCreditApplied: 50,
+            deliveryGroupId: null,
           }),
       },
       refunds: { find: () => Promise.resolve([]) },
@@ -350,7 +407,9 @@ describe('item 4 — delete order/booking never erases money', () => {
         return Promise.resolve();
       },
     });
-    await expect(svc.deleteOrder(OID, admin)).resolves.toMatchObject({ deleted: true });
+    await expect(svc.deleteOrder(OID, admin)).resolves.toMatchObject({
+      deleted: true,
+    });
     expect(reversed).toHaveLength(1);
   });
   it('booking with confirmed paid money unrefunded: 409', async () => {
@@ -358,9 +417,16 @@ describe('item 4 — delete order/booking never erases money', () => {
       bookings: {
         findOne: () =>
           Promise.resolve({
-            id: BID, vendorId: VID, bookingNumber: 'B1', resourceId: null,
-            date: '2026-12-22', startTime: '10:00', totalPrice: 300,
-            paidAmount: 100, paymentStatus: 'partially_paid', receiptStatus: 'confirmed',
+            id: BID,
+            vendorId: VID,
+            bookingNumber: 'B1',
+            resourceId: null,
+            date: '2026-12-22',
+            startTime: '10:00',
+            totalPrice: 300,
+            paidAmount: 100,
+            paymentStatus: 'partially_paid',
+            receiptStatus: 'confirmed',
           }),
         remove: () => Promise.resolve(),
       },
@@ -369,16 +435,26 @@ describe('item 4 — delete order/booking never erases money', () => {
       vendorIdForBooking: () => Promise.resolve(VID),
       assertTeamResourceScope: () => Promise.resolve(),
     });
-    await expect(svc.deleteBooking(BID, admin)).rejects.toMatchObject({ status: 409 });
+    await expect(svc.deleteBooking(BID, admin)).rejects.toMatchObject({
+      status: 409,
+    });
   });
 });
 
 describe('low — approve cap by confirmed paid, zero enforced', () => {
   it('booking refund approval with zero confirmed paid refuses', async () => {
     const refund = {
-      id: BID, kind: 'booking', bookingId: OID, orderId: null,
-      userId: 'cust', vendorId: VID, amount: 100, status: 'pending',
-      originalTotal: 300, partialOfferId: null, requestNumber: 'R1',
+      id: BID,
+      kind: 'booking',
+      bookingId: OID,
+      orderId: null,
+      userId: 'cust',
+      vendorId: VID,
+      amount: 100,
+      status: 'pending',
+      originalTotal: 300,
+      partialOfferId: null,
+      requestNumber: 'R1',
     };
     const manager = {
       createQueryBuilder: () => ({
@@ -393,13 +469,22 @@ describe('low — approve cap by confirmed paid, zero enforced', () => {
           entity.name === 'RefundRequest'
             ? refund
             : entity.name === 'Booking'
-              ? { id: OID, totalPrice: 300, paidAmount: 0, paymentStatus: 'awaiting_payment_confirmation', receiptStatus: 'pending' }
+              ? {
+                  id: OID,
+                  totalPrice: 300,
+                  paidAmount: 0,
+                  paymentStatus: 'awaiting_payment_confirmation',
+                  receiptStatus: 'pending',
+                }
               : null,
         ),
       find: () => Promise.resolve([refund]),
       update: () => Promise.resolve({ affected: 1 }),
     };
-    const svc = Object.create(CommerceService.prototype) as Record<string, unknown>;
+    const svc = Object.create(CommerceService.prototype) as Record<
+      string,
+      unknown
+    >;
     Object.assign(svc, {
       ds: {
         ...adminDs,
@@ -414,24 +499,37 @@ describe('low — approve cap by confirmed paid, zero enforced', () => {
         }),
       },
       refunds: { findOne: () => Promise.resolve(refund) },
-      vendors: { findOne: () => Promise.resolve({ id: VID, ownerId: 'other' }) },
+      vendors: {
+        findOne: () => Promise.resolve({ id: VID, ownerId: 'other' }),
+      },
     });
     await expect(
-      (svc as unknown as { approveRefund: (id: string, u: never) => Promise<unknown> }).approveRefund(BID, admin),
+      (
+        svc as unknown as {
+          approveRefund: (id: string, u: never) => Promise<unknown>;
+        }
+      ).approveRefund(BID, admin),
     ).rejects.toThrow(/المدفوع/);
   });
 });
 
 describe('item 11 + low — receipt photo warning / deposit reuse', () => {
   function svcWithReceipts(rows: unknown[]) {
-    const svc = Object.create(CommerceService.prototype) as Record<string, unknown>;
+    const svc = Object.create(CommerceService.prototype) as Record<
+      string,
+      unknown
+    >;
     Object.assign(svc, {
       receipts: { find: () => Promise.resolve(rows) },
       audit: { create: (x: unknown) => x, save: () => Promise.resolve({}) },
-      ds: { manager: { getRepository: () => ({ find: () => Promise.resolve([]) }) } },
+      ds: {
+        manager: { getRepository: () => ({ find: () => Promise.resolve([]) }) },
+      },
     });
     return svc as unknown as {
-      checkReceiptPhotoHashFree: (...a: unknown[]) => Promise<{ hash: string | null; unfetchable: boolean }>;
+      checkReceiptPhotoHashFree: (
+        ...a: unknown[]
+      ) => Promise<{ hash: string | null; unfetchable: boolean }>;
       assertSameRecordReceiptNotReused: (...a: unknown[]) => Promise<void>;
     };
   }
@@ -449,36 +547,113 @@ describe('item 11 + low — receipt photo warning / deposit reuse', () => {
   });
   it('deposit receipt number reused for balance on same booking: 409 by service', async () => {
     const svc = svcWithReceipts([
-      { status: 'confirmed', method: 'instapay', receiptNumber: '123 456', receiptPhotoHash: 'h1' },
+      {
+        status: 'confirmed',
+        method: 'instapay',
+        receiptNumber: '123 456',
+        receiptPhotoHash: 'h1',
+      },
     ]);
     await expect(
-      svc.assertSameRecordReceiptNotReused('booking', BID, '123456', 'instapay', null),
+      svc.assertSameRecordReceiptNotReused(
+        'booking',
+        BID,
+        '123456',
+        'instapay',
+        null,
+      ),
     ).rejects.toMatchObject({ status: 409 });
     await expect(
-      svc.assertSameRecordReceiptNotReused('booking', BID, '999', 'instapay', 'h1'),
+      svc.assertSameRecordReceiptNotReused(
+        'booking',
+        BID,
+        '999',
+        'instapay',
+        'h1',
+      ),
     ).rejects.toMatchObject({ status: 409 });
   });
   it('rejected same-record receipt may be resubmitted', async () => {
     const svc = svcWithReceipts([
-      { status: 'rejected', method: 'instapay', receiptNumber: '123456', receiptPhotoHash: 'h1' },
+      {
+        status: 'rejected',
+        method: 'instapay',
+        receiptNumber: '123456',
+        receiptPhotoHash: 'h1',
+      },
     ]);
     await expect(
-      svc.assertSameRecordReceiptNotReused('booking', BID, '123456', 'instapay', 'h1'),
+      svc.assertSameRecordReceiptNotReused(
+        'booking',
+        BID,
+        '123456',
+        'instapay',
+        'h1',
+      ),
     ).resolves.toBeUndefined();
   });
 });
 
 describe('low — wallet spendable excludes held/disputed', () => {
   it('total includes held, spendable does not', async () => {
-    const svc = Object.create(CommerceService.prototype) as Record<string, unknown>;
+    const svc = Object.create(CommerceService.prototype) as Record<
+      string,
+      unknown
+    >;
     const entries = [
-      { id: 'e1', userId: UID, vendorId: VID, refundRequestId: 'r1', kind: 'refund_credit', amount: 100, balanceAfter: 100, vendorName: 'نشاط', requestNumber: 'R1', createdAt: new Date() },
-      { id: 'e2', userId: UID, vendorId: VID, refundRequestId: 'r2', kind: 'refund_credit', amount: 40, balanceAfter: 140, vendorName: 'نشاط', requestNumber: 'R2', createdAt: new Date() },
+      {
+        id: 'e1',
+        userId: UID,
+        vendorId: VID,
+        refundRequestId: 'r1',
+        kind: 'refund_credit',
+        amount: 100,
+        balanceAfter: 100,
+        vendorName: 'نشاط',
+        requestNumber: 'R1',
+        createdAt: new Date(),
+      },
+      {
+        id: 'e2',
+        userId: UID,
+        vendorId: VID,
+        refundRequestId: 'r2',
+        kind: 'refund_credit',
+        amount: 40,
+        balanceAfter: 140,
+        vendorName: 'نشاط',
+        requestNumber: 'R2',
+        createdAt: new Date(),
+      },
     ];
     const requests = [
-      { id: 'r1', userId: UID, vendorId: VID, status: 'approved', cashHold: false, amount: 100, requestNumber: 'R1' },
-      { id: 'r2', userId: UID, vendorId: VID, status: 'disputed', cashHold: false, amount: 40, requestNumber: 'R2' },
-      { id: 'r3', userId: UID, vendorId: VID, status: 'pending', cashHold: false, amount: 25, requestNumber: 'R3' },
+      {
+        id: 'r1',
+        userId: UID,
+        vendorId: VID,
+        status: 'approved',
+        cashHold: false,
+        amount: 100,
+        requestNumber: 'R1',
+      },
+      {
+        id: 'r2',
+        userId: UID,
+        vendorId: VID,
+        status: 'disputed',
+        cashHold: false,
+        amount: 40,
+        requestNumber: 'R2',
+      },
+      {
+        id: 'r3',
+        userId: UID,
+        vendorId: VID,
+        status: 'pending',
+        cashHold: false,
+        amount: 25,
+        requestNumber: 'R3',
+      },
     ];
     Object.assign(svc, {
       ledger: { find: () => Promise.resolve(entries) },
@@ -487,16 +662,32 @@ describe('low — wallet spendable excludes held/disputed', () => {
         find: (opts: { where: unknown }) =>
           Promise.resolve(
             Array.isArray(opts.where)
-              ? requests.filter((r) => ['pending', 'cash_pending_admin', 'approved', 'disputed'].includes(r.status))
+              ? requests.filter((r) =>
+                  [
+                    'pending',
+                    'cash_pending_admin',
+                    'approved',
+                    'disputed',
+                  ].includes(r.status),
+                )
               : requests,
           ),
       },
       alarmNegativeLedger: () => Promise.resolve(),
       presentRefunds: (rows: unknown[]) =>
-        Promise.resolve(rows.map((r) => ({ ...(r as object), remainingBalance: (r as { amount: number }).amount }))),
+        Promise.resolve(
+          rows.map((r) => ({
+            ...(r as object),
+            remainingBalance: (r as { amount: number }).amount,
+          })),
+        ),
       orderDetailFor: () => Promise.resolve(null),
     });
-    const w = await (svc as unknown as { getWallet: (u: never) => Promise<Record<string, number>> }).getWallet(admin);
+    const w = await (
+      svc as unknown as {
+        getWallet: (u: never) => Promise<Record<string, number>>;
+      }
+    ).getWallet(admin);
     expect(w.totalBalance).toBe(140);
     expect(w.heldBalance).toBe(40);
     expect(w.spendableBalance).toBe(100);
@@ -507,25 +698,45 @@ describe('low — wallet spendable excludes held/disputed', () => {
 describe('item 8 — commission detail sums to accrued incl. rental', () => {
   it('order + rental booking detail, effective percent from summary', async () => {
     const vendor = {
-      id: VID, nameAr: 'نشاط', revenueModel: 'both',
-      commissionPercent: 0, commissionExplicit: false,
+      id: VID,
+      nameAr: 'نشاط',
+      revenueModel: 'both',
+      commissionPercent: 0,
+      commissionExplicit: false,
       categoryId: 'cat1',
     };
     const order = {
-      id: OID, orderNumber: 'O1', status: 'delivered',
-      paymentMethod: 'instapay', paymentStatus: 'paid',
-      total: 200, subtotal: 200, cashOnDeliveryFee: 0, deliveryFee: 0,
-      commissionRateSnapshot: null, commissionAccruesSnapshot: null,
-      paymentModeSnapshot: null, amountDueNow: null, balanceDue: null,
+      id: OID,
+      orderNumber: 'O1',
+      status: 'delivered',
+      paymentMethod: 'instapay',
+      paymentStatus: 'paid',
+      total: 200,
+      subtotal: 200,
+      cashOnDeliveryFee: 0,
+      deliveryFee: 0,
+      commissionRateSnapshot: null,
+      commissionAccruesSnapshot: null,
+      paymentModeSnapshot: null,
+      amountDueNow: null,
+      balanceDue: null,
       createdAt: new Date('2026-12-10T10:00:00Z'),
     };
     const booking = {
-      id: BID, bookingNumber: 'B1', status: 'completed',
-      paymentStatus: 'paid', totalPrice: 300, paidAmount: 300,
-      paymentMethod: 'instapay', balanceMethod: null,
-      paidOnlineAmount: 300, paidCashAmount: 0,
-      resourceType: 'rental', resourceId: null,
-      commissionRateSnapshot: null, commissionAccruesSnapshot: null,
+      id: BID,
+      bookingNumber: 'B1',
+      status: 'completed',
+      paymentStatus: 'paid',
+      totalPrice: 300,
+      paidAmount: 300,
+      paymentMethod: 'instapay',
+      balanceMethod: null,
+      paidOnlineAmount: 300,
+      paidCashAmount: 0,
+      resourceType: 'rental',
+      resourceId: null,
+      commissionRateSnapshot: null,
+      commissionAccruesSnapshot: null,
       createdAt: new Date('2026-12-10T10:00:00Z'),
     };
     const repos = new Map<string, unknown>([
@@ -534,7 +745,10 @@ describe('item 8 — commission detail sums to accrued incl. rental', () => {
       ['Category', { findOne: () => Promise.resolve({ slug: 'restaurants' }) }],
       ['BookableResource', { find: () => Promise.resolve([]) }],
     ]);
-    const svc = Object.create(PeopleService.prototype) as Record<string, unknown>;
+    const svc = Object.create(PeopleService.prototype) as Record<
+      string,
+      unknown
+    >;
     Object.assign(svc, {
       assertSubscriptionReader: () => Promise.resolve(),
       vendors: {
@@ -579,33 +793,62 @@ describe('item 9 — approvals narrow filter', () => {
   it('approval for another vendor is excluded, matching kept', async () => {
     const rows = [
       {
-        id: 'a1', action: 'order.receipt_confirmed', actorId: UID,
-        actorName: 'مالك', resourceType: 'order', resourceId: OID,
-        resourceName: null, details: {}, createdAt: new Date('2026-12-10T10:00:00Z'),
+        id: 'a1',
+        action: 'order.receipt_confirmed',
+        actorId: UID,
+        actorName: 'مالك',
+        resourceType: 'order',
+        resourceId: OID,
+        resourceName: null,
+        details: {},
+        createdAt: new Date('2026-12-10T10:00:00Z'),
       },
       {
-        id: 'a2', action: 'order.receipt_confirmed', actorId: UID,
-        actorName: 'مالك', resourceType: 'order',
+        id: 'a2',
+        action: 'order.receipt_confirmed',
+        actorId: UID,
+        actorName: 'مالك',
+        resourceType: 'order',
         resourceId: '11111111-1111-4111-8111-111111111112',
-        resourceName: null, details: {}, createdAt: new Date('2026-12-10T11:00:00Z'),
+        resourceName: null,
+        details: {},
+        createdAt: new Date('2026-12-10T11:00:00Z'),
       },
     ];
     const qb: Record<string, unknown> = {};
-    for (const m of ['leftJoin', 'where', 'orderBy', 'take', 'skip', 'andWhere'])
+    for (const m of [
+      'leftJoin',
+      'where',
+      'orderBy',
+      'take',
+      'skip',
+      'andWhere',
+    ])
       qb[m] = () => qb;
     qb.getMany = () => Promise.resolve(rows);
-    const svc = Object.create(FinanceService.prototype) as Record<string, unknown>;
+    const svc = Object.create(FinanceService.prototype) as Record<
+      string,
+      unknown
+    >;
     Object.assign(svc, {
       audit: { createQueryBuilder: () => qb },
       users: {
-        find: () => Promise.resolve([{ id: UID, fullName: 'مالك', role: 'admin', customRoleId: null }]),
+        find: () =>
+          Promise.resolve([
+            { id: UID, fullName: 'مالك', role: 'admin', customRoleId: null },
+          ]),
         findBy: () => Promise.resolve([]),
       },
       orders: {
         findBy: () =>
           Promise.resolve([
             { id: OID, orderNumber: 'O1', vendorId: VID, userId: 'cust1' },
-            { id: '11111111-1111-4111-8111-111111111112', orderNumber: 'O2', vendorId: VID2, userId: 'cust2' },
+            {
+              id: '11111111-1111-4111-8111-111111111112',
+              orderNumber: 'O2',
+              vendorId: VID2,
+              userId: 'cust2',
+            },
           ]),
         findOne: () => Promise.resolve(null),
       },
@@ -614,19 +857,36 @@ describe('item 9 — approvals narrow filter', () => {
       vendors: { findBy: () => Promise.resolve([]) },
       ads: { findBy: () => Promise.resolve([]) },
       refunds: { findBy: () => Promise.resolve([]) },
-      ds: { query: () => Promise.resolve([]), getRepository: () => ({ findBy: () => Promise.resolve([]) }) },
+      ds: {
+        query: () => Promise.resolve([]),
+        getRepository: () => ({ findBy: () => Promise.resolve([]) }),
+      },
     });
     const out = await (
       svc as unknown as {
-        listApprovalsInternal: (u: never, o: unknown) => Promise<{ id: string }[]>;
+        listApprovalsInternal: (
+          u: never,
+          o: unknown,
+        ) => Promise<{ id: string }[]>;
       }
     ).listApprovalsInternal(admin, {
-      scope: { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true },
+      scope: {
+        kind: 'all',
+        vendorIds: null,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: true,
+      },
       narrow: {
         vendorNameIds: new Set([VID]),
-        customerIds: null, courierIds: null, companyIds: null,
-        courierFilterActive: false, companyFilterActive: false,
-        timeFrom: null, timeTo: null, narrowActive: false,
+        customerIds: null,
+        courierIds: null,
+        companyIds: null,
+        courierFilterActive: false,
+        companyFilterActive: false,
+        timeFrom: null,
+        timeTo: null,
+        narrowActive: false,
       },
     });
     expect(out.map((r) => r.id)).toEqual(['a1']);
@@ -643,14 +903,15 @@ describe('low — rejected customer image cannot prove dues for another', () => 
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     try {
       const port = (server.address() as { port: number }).port;
-      const svc = Object.create(PeopleService.prototype) as Record<string, unknown>;
+      const svc = Object.create(PeopleService.prototype) as Record<
+        string,
+        unknown
+      >;
       Object.assign(svc, {
         subReceipts: { find: () => Promise.resolve([]) },
         paymentReceipts: {
           find: () =>
-            Promise.resolve([
-              { status: 'rejected', userId: 'someone-else' },
-            ]),
+            Promise.resolve([{ status: 'rejected', userId: 'someone-else' }]),
         },
         audit: { create: (x: unknown) => x, save: () => Promise.resolve({}) },
       });

@@ -110,6 +110,7 @@ describe('fixF frontend pins', () => {
 describe('dnRestoreReconcileBlock (hard gate)', () => {
   const fn = runInNewContext(
     `${extractFn('dnRestoreReconcileBlock')}; dnRestoreReconcileBlock;`,
+    {},
   ) as (pv: unknown) => string | null;
   const ok = {
     externalMedia: { reconcile: { status: 'match' } },
@@ -149,6 +150,7 @@ describe('dnRestoreReconcileBlock (hard gate)', () => {
 describe('dnDeletePreviewCountsLine (bound counts shown)', () => {
   const fn = runInNewContext(
     `${extractFn('dnDeletePreviewCountsLine')}; dnDeletePreviewCountsLine;`,
+    {},
   ) as (p: unknown) => string;
   it('renders every bound count incl. zeros', () => {
     const out = fn({

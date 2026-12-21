@@ -102,15 +102,24 @@ describe('i18n dictionary injection closure', () => {
     expect(suspicious).toEqual([]);
     // Parse the first two arguments of every dnPick( call (string-
     // aware) and refuse a '+' outside string literals in either.
+    // ADV4 P2-3: the parse runs to the END of the call (the old
+    // 700-char window let a longer first argument escape the
+    // check), a call that never closes is a failure, and the
+    // other composite shapes are refused too: '.concat(',
+    // '.join(' and template interpolation '${' in either argument
+    // (dnPick('...'.concat(act), ...) registered a composite pair
+    // exactly like the '+' shape).
     const composites: string[] = [];
+    const unparsed: string[] = [];
     for (const m of html.matchAll(/\bdnPick\(/g)) {
-      const rest = html.slice(m.index + 'dnPick('.length, m.index + 700);
+      const rest = html.slice(m.index + 'dnPick('.length);
       const args: string[] = [];
       let depth = 0;
       let inStr: string | null = null;
       let esc = false;
       let start = 0;
-      for (let i = 0; i < rest.length && args.length < 2; i++) {
+      let closed = false;
+      for (let i = 0; i < rest.length; i++) {
         const c = rest[i];
         if (inStr) {
           if (esc) esc = false;
@@ -121,23 +130,34 @@ describe('i18n dictionary injection closure', () => {
         else if (')]}'.includes(c)) {
           if (depth === 0) {
             args.push(rest.slice(start, i));
+            closed = true;
             break;
           }
           depth--;
-        } else if (c === ',' && depth === 0) {
+        } else if (c === ',' && depth === 0 && args.length < 1) {
           args.push(rest.slice(start, i));
           start = i + 1;
         }
+      }
+      if (!closed || args.length < 2) {
+        unparsed.push(rest.slice(0, 80));
+        continue;
       }
       for (const arg of args.slice(0, 2)) {
         const outsideStrings = arg.replace(
           /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g,
           "''",
         );
-        if (outsideStrings.includes('+'))
+        if (
+          outsideStrings.includes('+') ||
+          outsideStrings.includes('.concat(') ||
+          outsideStrings.includes('.join(') ||
+          outsideStrings.includes('${')
+        )
           composites.push(arg.trim().slice(0, 80));
       }
     }
+    expect(unparsed).toEqual([]);
     expect(composites).toEqual([]);
   });
 
@@ -406,6 +426,44 @@ describe('inline-JS lint tool', () => {
     expect(r.out).toContain('block count changed');
   });
 
+  it('ADV4 P2-6: a fingerprints-only rule in the baseline is not ignored', () => {
+    // Seed a baseline whose fingerprints carry a rule with no
+    // counts entry: the tool must fail (inconsistent baseline /
+    // shrunk fingerprint), never silently pass over it.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dn-inline-lint-'));
+    try {
+      const file = path.join(dir, 'index.html');
+      const baseline = path.join(dir, 'baseline.json');
+      fs.writeFileSync(
+        file,
+        '<html><body><script>window.__x = 1;</script></body></html>',
+      );
+      fs.writeFileSync(
+        baseline,
+        JSON.stringify({
+          blocks: 1,
+          counts: {},
+          fingerprints: { 'no-debugger': { abcdef0123456789: 1 } },
+        }),
+      );
+      let code = 0;
+      let out = '';
+      try {
+        out = execFileSync('node', [tool, `--baseline=${baseline}`, file], {
+          encoding: 'utf8',
+        });
+      } catch (e) {
+        const err = e as { status?: number; stdout?: string; stderr?: string };
+        code = err.status ?? 1;
+        out = `${err.stdout ?? ''}${err.stderr ?? ''}`;
+      }
+      expect(code).toBe(1);
+      expect(out).toContain('no-debugger');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('ADV3: repo baseline counts stay at or below the pinned ceilings', () => {
     // --write-baseline cannot quietly raise the ratchet: raising
     // any ceiling is a reviewed edit to THIS pin.
@@ -439,5 +497,17 @@ describe('inline-JS lint tool', () => {
       );
       expect(fpTotal).toBe(count);
     }
+    // ADV4 P2-6: the reverse direction too — a rule present only
+    // in fingerprints (no counts entry) must not slip past the
+    // ceilings pin.
+    for (const [rule, fps] of Object.entries(baseline.fingerprints)) {
+      expect(ceilings[rule]).toBeDefined();
+      const fpTotal = Object.values(fps).reduce((a, b) => a + b, 0);
+      expect(fpTotal).toBe(baseline.counts[rule]);
+      expect(fpTotal).toBeLessThanOrEqual(ceilings[rule]);
+    }
+    expect(Object.keys(baseline.fingerprints).sort()).toEqual(
+      Object.keys(baseline.counts).sort(),
+    );
   });
 });

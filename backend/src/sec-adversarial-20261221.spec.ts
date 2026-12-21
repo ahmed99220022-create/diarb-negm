@@ -548,7 +548,7 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
   });
 
   const executeAs = (userId: string) =>
-    request(app.getHttpServer())
+    request(app.getHttpServer() as never)
       .post('/admin/actions/backup.restore/execute')
       .set('x-test-user', userId)
       .send({ input: { id: VENDOR_A }, confirmText: 'احذف' });
@@ -574,7 +574,7 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
   // ADV2 positive/negative controls the first round lacked: owner
   // execute succeeds, unauthenticated and scoped actors refuse.
   const executeStatusAs = (userId?: string) => {
-    const r = request(app.getHttpServer()).post(
+    const r = request(app.getHttpServer() as never).post(
       '/admin/actions/provider.status/execute',
     );
     if (userId) r.set('x-test-user', userId);
@@ -607,7 +607,7 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
   });
 
   const importAs = (userId: string, vendorId: string, preview = false) =>
-    request(app.getHttpServer())
+    request(app.getHttpServer() as never)
       .post(
         `/vendors/${vendorId}/team/permissions-import${preview ? '/preview' : ''}`,
       )

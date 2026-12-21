@@ -13,9 +13,9 @@ import {
 
 const prodBase = {
   NODE_ENV: 'production',
-    PLATFORM_BACKUP_ENABLED: 'true',
-    BACKUP_ENCRYPTION_REQUIRED: 'true',
-    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
+  PLATFORM_BACKUP_ENABLED: 'true',
+  BACKUP_ENCRYPTION_REQUIRED: 'true',
+  BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
   JWT_SECRET: 'x'.repeat(48),
   DATABASE_URL: 'postgres://u:p@db.example.com:5432/app',
   MAIL_HOST: 'smtp.example.com',

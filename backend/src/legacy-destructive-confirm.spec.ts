@@ -290,13 +290,21 @@ describe('legacy destructive confirm — wiring order pins', () => {
 
   it('previews are grantable preparation and return hash + phrases', () => {
     for (const [src, fn, perm] of [
-      [reset, 'async preview(', "assertExplicitPrepare(this.ds, admin, 'admin.reset')"],
+      [
+        reset,
+        'async preview(',
+        "assertExplicitPrepare(this.ds, admin, 'admin.reset')",
+      ],
       [
         reset,
         'async previewStorageObject(',
         "assertExplicitPrepare(this.ds, admin, 'admin.storage')",
       ],
-      [admin, 'async deleteUserPreview(', "assertExplicitPrepare(this.ds, admin, 'admin.users')"],
+      [
+        admin,
+        'async deleteUserPreview(',
+        "assertExplicitPrepare(this.ds, admin, 'admin.users')",
+      ],
     ] as const) {
       const i = src.indexOf(fn);
       expect(i).toBeGreaterThan(-1);
