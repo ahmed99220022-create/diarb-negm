@@ -241,7 +241,7 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     );
     expect(html).toContain(
       // +aiImgInit() in the same post-render tick (AI product image).
-      'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} try{ aiImgInit(); }catch(e){} }, 0);',
+      "setTimeout(function(){ try{ pfKindToggle(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ aiImgInit(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, 0);",
     );
     for (const id of [
       'pf-old-wrap',
@@ -318,17 +318,21 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
         S: { products: Product[] },
         bizOfFn: typeof bizOf,
         escFn: typeof esc,
+        escJsFn: typeof esc,
         guardCode: () => boolean,
         openModal: (h: string) => void,
         toast: () => void,
       ) => (pid: string) => void
     >(
-      ['S', 'bizOf', 'esc', 'guardCode', 'openModal', 'toast'],
+      // w45EditProduct also calls escJs (added after this spec was
+      // written) — inject the same escaper or the eval dies.
+      ['S', 'bizOf', 'esc', 'escJs', 'guardCode', 'openModal', 'toast'],
       `${helperSrc}\n${editSrc}\nreturn w45EditProduct;`,
     );
     run(
       { products: [p] },
       bizOf,
+      esc,
       esc,
       () => false,
       (h: string) => {
@@ -560,11 +564,11 @@ describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body'
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
-    const inline =
-      (html.includes('<script>try{var _t') ? 1 : 0) +
-      (html.includes('<script>try{var _l') ? 1 : 0);
-    const opens = lines.filter((l) => l === '<script>').length + inline;
-    const closes = lines.filter((l) => l === '</script>').length + inline;
+    // Count real blocks by line shape: the head clickjacking/lang
+    // block and the theme block open and close on content lines, and
+    // a '<script>' inside a comment must not count.
+    const opens = lines.filter((l) => l.startsWith('<script>')).length;
+    const closes = lines.filter((l) => l.endsWith('</script>')).length;
     expect(opens).toBe(45); // merge re-sum: +content-i18n block, one engine
     expect(closes).toBe(45);
     // لا محتوى بعد </html> إلا فراغ

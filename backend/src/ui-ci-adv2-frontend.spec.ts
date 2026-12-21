@@ -162,7 +162,9 @@ describe('i18n dictionary injection closure', () => {
   });
 
   it('mergePickPairs refuses Arabic->Arabic and never overwrites DICT', () => {
-    const code = slice('var pickMergedCount', 'var AR =');
+    // Marker repaired to the merged code's actual declaration
+    // ('var pickMergedCount' never existed on the merge snapshot).
+    const code = slice('var pickPhraseRes', 'var AR =');
     const dict: Record<string, string> = { 'تسجيل الدخول': 'Sign in' };
     const sandbox: Record<string, unknown> = {
       DICT: dict,

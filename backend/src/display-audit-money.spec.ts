@@ -550,6 +550,9 @@ describe('w4SubRow pill + dashboard subs alert', () => {
         'S',
         'egp',
         'esc',
+        // w4SubRow interpolates ids via escJs (onclick) — inject the
+        // same escaper or the extracted fn dies (pre-existing on base).
+        'escJs',
         'revHasComm',
         'revHasSub',
         'w2LoadVendorCommission',
@@ -574,6 +577,7 @@ describe('w4SubRow pill + dashboard subs alert', () => {
       {},
       { subs: {} },
       egp,
+      esc,
       esc,
       () => false,
       () => true,
@@ -739,6 +743,7 @@ describe('delivery company / courier / platform profit scope', () => {
         'hasCode',
         'dnDashEmptyHTML',
         'esc',
+        'escJs',
         'ltr',
         'w8CompanyModelLabel',
         'dnDashEgp',
@@ -773,6 +778,7 @@ describe('delivery company / courier / platform profit scope', () => {
       },
       () => false,
       () => '',
+      esc,
       esc,
       (s: unknown) => scalar(s || ''),
       label,
