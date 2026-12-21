@@ -19,8 +19,13 @@ import {
 } from './backup-math';
 import type { NightlyDecision, NightlyState } from './backup-math';
 import { BACKUP_BOOL_ENV_VARS, envBoolCollect } from '../env-bool';
-import { isPublicHostLiteral } from '../ssrf-guard';
-import { isProductionLike } from '../prod-env';
+import {
+  fetchPinnedPublicUrl,
+  isLoopbackHostLiteral,
+  isPublicHostLiteral,
+  type DnsLookupFn,
+} from '../ssrf-guard';
+import { isLocalDevEnv, isProductionLike } from '../prod-env';
 
 export interface BackupAutomationConfig {
   /** PLATFORM_BACKUP_ENABLED — master switch, default OFF. */
@@ -566,9 +571,12 @@ export interface BackupAlertEvent {
 }
 export interface BackupAlertSinks {
   ownerNotify: (event: BackupAlertEvent) => Promise<void>;
-  /** Injected for tests; defaults to global fetch. Only called when
-   *  the webhook is enabled AND https-configured. */
+  /** Injected for tests only. Without it the real send goes
+   *  through fetchPinnedPublicUrl (sec-adv4 P2-2). Only called
+   *  when the webhook is enabled AND https-configured. */
   fetchFn?: typeof fetch;
+  /** Test seam for the pinned path's DNS (rebinding negatives). */
+  lookupFn?: DnsLookupFn;
   webhookUrl?: string;
   timeoutMs?: number;
   nowMs?: number;
@@ -619,30 +627,61 @@ export async function dispatchBackupAlert(
   if (prior && nowMs - prior.at < (prior.ok ? 24 * 3600_000 : 15 * 60_000)) {
     return { ownerNotified, webhook: 'deduped' };
   }
-  const fetchFn = sinks.fetchFn ?? fetch;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
+  const payload = JSON.stringify({
+    type: event.type,
+    dedupeKey: event.dedupeKey,
+    backupId: event.backupId ?? null,
+    reasonCode: event.reasonCode ?? null,
+    at: new Date().toISOString(),
+  });
   try {
-    const res = await fetchFn(sinks.webhookUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        type: event.type,
-        dedupeKey: event.dedupeKey,
-        backupId: event.backupId ?? null,
-        reasonCode: event.reasonCode ?? null,
-        at: new Date().toISOString(),
-      }),
-      signal: ctrl.signal,
-      redirect: 'error',
-    });
-    webhookDedupe.set(dedupeId, { at: nowMs, ok: res.ok });
-    return { ownerNotified, webhook: res.ok ? 'sent' : 'failed' };
+    let ok: boolean;
+    if (sinks.fetchFn) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
+      try {
+        const res = await sinks.fetchFn(sinks.webhookUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: payload,
+          signal: ctrl.signal,
+          redirect: 'error',
+        });
+        ok = res.ok;
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      // Sec-adv4 P2-2: the config check is literal-only, so a
+      // public-shaped webhook host could rebind DNS to an internal
+      // address and raw fetch would POST there. Same treatment as
+      // the generic card gateway: resolve once, every answer
+      // public, connect to the pinned IP, redirects never followed
+      // (3xx = failed), default port only, body capped. Loopback
+      // stays reachable only for an explicitly local target in a
+      // local-dev env.
+      let host = '';
+      try {
+        host = new URL(sinks.webhookUrl).hostname;
+      } catch {
+        host = '';
+      }
+      const res = await fetchPinnedPublicUrl(sinks.webhookUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+        timeoutMs: sinks.timeoutMs ?? 5000,
+        maxBytes: 64 * 1024,
+        allowLoopback: isLocalDevEnv() && isLoopbackHostLiteral(host),
+        lookupFn: sinks.lookupFn,
+      });
+      ok = res.ok;
+    }
+    webhookDedupe.set(dedupeId, { at: nowMs, ok });
+    return { ownerNotified, webhook: ok ? 'sent' : 'failed' };
   } catch {
     webhookDedupe.set(dedupeId, { at: nowMs, ok: false });
     return { ownerNotified, webhook: 'failed' };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

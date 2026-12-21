@@ -15071,6 +15071,15 @@ export class CommerceService {
       await assertOwnerOrGrantedForVendor(this.ds, user, o.vendorId, [
         'orders.update_status',
       ]);
+    // Sec-adv4 P2-1: the cash holder himself must never clear his
+    // own door-cash debt — a team employee who also couriers (or a
+    // second admin who delivered) could settle without handing the
+    // cash to the activity. The courier lives on the Delivery job
+    // (group-aware lookup), not on the order. Platform owner exempt
+    // inside assertNotSelfDealing; vendor-owner confirmation of a
+    // DIFFERENT courier is unchanged.
+    const delivery = await this.findDeliveryForOrder(o);
+    await assertNotSelfDealing(this.ds, user, delivery?.courierId);
     if (o.status !== 'delivered')
       throw new BadRequestException(
         'تسليم كاش المندوب يتأكد بعد تسليم الطلب بس',

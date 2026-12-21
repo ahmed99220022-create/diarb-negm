@@ -168,6 +168,25 @@ export function isPublicHostLiteral(host: string): boolean {
   return true;
 }
 
+/** True only for a loopback literal / localhost name (incl. a
+ *  bucket.localhost virtual-host form). Callers combine this with
+ *  isLocalDevEnv() to scope the pinned-fetch allowLoopback escape
+ *  hatch to an explicitly local target — a public-shaped name that
+ *  resolves private (rebinding) stays blocked even in dev. */
+export function isLoopbackHostLiteral(host: string): boolean {
+  const h = String(host ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  return (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h === '127.0.0.1' ||
+    h === '::1'
+  );
+}
+
 export type DnsLookupFn = (
   host: string,
 ) => Promise<Array<{ address: string; family: number }>>;
