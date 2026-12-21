@@ -1043,39 +1043,75 @@ export function planDirectRefundOverPending(
     newApprovedAmount: remaining,
   };
 }
-/** Money-adv7 P2-6: which wallet spends still need a reversal.
- *  Linked reversals (reversesEntryId, DB-unique) retire exactly
- *  their spend; legacy unlinked reversals retire the earliest
- *  same-request spends. The old all-or-nothing check stranded a
- *  SECOND spend (reprice) once any reversal existed. */
-export function planWalletSpendReversals<
-  S extends { id: string; refundRequestId?: string | null },
+/** Money-adv7 P2-6 + adv8 P2-2: which wallet spends still need a
+ *  reversal, and for HOW MUCH. Linked reversals (reversesEntryId,
+ *  DB-unique) retire exactly their spend. Legacy unlinked reversals
+ *  retire by AMOUNT (FIFO within the same refund request): the old
+ *  count-based plan let a partial legacy reversal retire a whole
+ *  spend and strand the remainder, and the stage4 all-or-nothing
+ *  runtime guard stranded every later spend. Amount allocation is
+ *  bounded by construction — total new reversals never exceed
+ *  spends minus legacy-reversed — so it cannot double-credit,
+ *  while a partially-covered spend reverses only its remainder
+ *  (linked, so the unique index still bars a second reversal).
+ *  A linked reversal that was itself partial cannot be topped up
+ *  (unique index); that remainder stays a manual exception. */
+export function planWalletSpendReversalAmounts<
+  S extends {
+    id: string;
+    refundRequestId?: string | null;
+    amount?: number | string | null;
+  },
 >(
   spends: S[],
   reversals: Array<{
     refundRequestId?: string | null;
     reversesEntryId?: string | null;
+    amount?: number | string | null;
   }>,
-): S[] {
+): Array<{ spend: S; amount: number }> {
   const linked = new Set(
     reversals.map((r) => r.reversesEntryId).filter(Boolean) as string[],
   );
-  const legacyByRequest = new Map<string, number>();
+  const legacyPoolByRequest = new Map<string, number>();
   for (const r of reversals) {
     if (r.reversesEntryId) continue;
     const k = r.refundRequestId ?? '';
-    legacyByRequest.set(k, (legacyByRequest.get(k) ?? 0) + 1);
+    legacyPoolByRequest.set(
+      k,
+      round2(
+        (legacyPoolByRequest.get(k) ?? 0) + Math.abs(Number(r.amount ?? 0)),
+      ),
+    );
   }
-  return spends.filter((sp) => {
-    if (linked.has(sp.id)) return false;
+  const out: Array<{ spend: S; amount: number }> = [];
+  for (const sp of spends) {
+    if (linked.has(sp.id)) continue;
+    const spendAmount = round2(Math.abs(Number(sp.amount ?? 0)));
     const k = sp.refundRequestId ?? '';
-    const legacy = legacyByRequest.get(k) ?? 0;
-    if (legacy > 0) {
-      legacyByRequest.set(k, legacy - 1);
-      return false;
-    }
-    return true;
-  });
+    const pool = legacyPoolByRequest.get(k) ?? 0;
+    const covered = Math.min(pool, spendAmount);
+    if (covered > 0) legacyPoolByRequest.set(k, round2(pool - covered));
+    const remainder = round2(spendAmount - covered);
+    if (remainder > 0.005) out.push({ spend: sp, amount: remainder });
+  }
+  return out;
+}
+export function planWalletSpendReversals<
+  S extends {
+    id: string;
+    refundRequestId?: string | null;
+    amount?: number | string | null;
+  },
+>(
+  spends: S[],
+  reversals: Array<{
+    refundRequestId?: string | null;
+    reversesEntryId?: string | null;
+    amount?: number | string | null;
+  }>,
+): S[] {
+  return planWalletSpendReversalAmounts(spends, reversals).map((x) => x.spend);
 }
 export function supplementaryRefundAmount(
   entitlement: number,
@@ -2870,6 +2906,14 @@ export class CommerceService {
    *  bookings.confirm_payment) — مش تلقائية مع أي صلاحية تانية،
    *  وadmin-only تفضل محجوبة عن مسار الفريق. بيرجع نوع الفاعل
    *  عشان الإشعار المزدوج وسجل التدقيق يفرّقوا فعل الموظف. */
+  /** Money-adv8 P2-7: mutation responses present for the ACTOR —
+   *  a vendor confirming a receipt got the customer allowlist and
+   *  could not see his own commission snapshot in the response. */
+  private actorViewer(
+    actorKind: 'owner' | 'admin' | 'team' | null,
+  ): PresenterViewer {
+    return actorKind === 'admin' ? 'owner' : 'vendor';
+  }
   private async receiptActorKind(
     v: Vendor | null,
     user: AuthedUser,
@@ -5473,9 +5517,7 @@ export class CommerceService {
           0,
           (o.paymentModeSnapshot
             ? Number(o.amountDueNow ?? 0)
-            : DIRECT_PAYMENT_METHODS.includes(
-                  o.paymentMethod as PaymentMethod,
-                )
+            : DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod)
               ? Number(o.total)
               : 0) - walletCredit,
         ),
@@ -5587,9 +5629,7 @@ export class CommerceService {
    *  every order also carries its full chosen address. */
   private async presentOrders(
     list: Order[],
-    viewer:
-      | PresenterViewer
-      | ((o: Order) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((o: Order) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
@@ -7499,8 +7539,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (v && v.ownerId === user.id)
-      return this.presentOrderLoaded(o, 'vendor');
+    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o, 'vendor');
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
       return this.presentOrderLoaded(o, 'vendor');
     }
@@ -7917,7 +7956,15 @@ export class CommerceService {
       user.id,
     );
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrder(
+      fresh ?? o,
+      null,
+      null,
+      null,
+      null,
+      null,
+      user.role === 'admin' ? 'owner' : 'vendor',
+    );
   }
 
   /** R35 (D-RX-1) — the customer chooses the direct-payment method for
@@ -10816,21 +10863,18 @@ export class CommerceService {
           hoursUntilAppointment: null,
         };
         // Money-adv7 P1-6: never overwrite a pending entitlement.
-        const freshRequest = await this.applyDirectRefundPreservingPending(
-          em,
-          {
-            priorRows,
-            userId: o.userId,
-            refundAmount,
-            user,
-            vendorId: o.vendorId!,
-            kind: 'order',
-            orderId: o.id,
-            comp,
-            reason,
-            markRefunded: !partial,
-          },
-        );
+        const freshRequest = await this.applyDirectRefundPreservingPending(em, {
+          priorRows,
+          userId: o.userId,
+          refundAmount,
+          user,
+          vendorId: o.vendorId!,
+          kind: 'order',
+          orderId: o.id,
+          comp,
+          reason,
+          markRefunded: !partial,
+        });
         if (freshRequest) {
           createdRequest = freshRequest;
           createdInput = {
@@ -10971,10 +11015,7 @@ export class CommerceService {
   // least one of the two is required or 400. A photo URL must be
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
-  private validateReceiptInput(
-    b: ReceiptSubmitBodyDto,
-    userId?: string,
-  ) {
+  private validateReceiptInput(b: ReceiptSubmitBodyDto, userId?: string) {
     if (
       !b ||
       typeof b.method !== 'string' ||
@@ -11610,7 +11651,7 @@ export class CommerceService {
       await this.notifyAdmins(
         'payment',
         'تاجر بيرفض تأكيدات صحيحة',
-        `النشاط «${vendorName}» اترفضت منه ${finalStrikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        `النشاط «${vendorName}» اترفضت منه ${String(finalStrikes)} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
         { vendorId, strikes: finalStrikes, actionKind: 'vendor_flagged' },
       );
     }
@@ -11897,8 +11938,9 @@ export class CommerceService {
           recordId: o.id,
         })
       : null;
+    let savedOrderReceipt: PaymentReceipt | null = null;
     try {
-      await this.saveReceiptRow(
+      savedOrderReceipt = await this.saveReceiptRow(
         this.receipts.create({
           // الطلب المفتوح «اطلب أي حاجة» كاش بس ومرفوض فوق (حارس
           // DIRECT_PAYMENT_METHODS)؛ وهنا الطلب له تاجر لزامًا.
@@ -11925,6 +11967,13 @@ export class CommerceService {
       await orderRefClaim?.release();
       throw e;
     }
+    // Money-adv8 P1-1 (order twin): snapshot money state AS READ.
+    const oMoneySnapshot = {
+      status: o.status,
+      receiptStatus: o.receiptStatus ?? null,
+      paymentStatus: o.paymentStatus,
+      balanceDue: o.balanceDue,
+    };
     // R60: mirror the photo URL onto the order snapshot alongside the
     // number. A resubmit after a rejection OVERWRITES both fields —
     // a photo the vendor rejected is never left attached (`?? null`
@@ -11937,7 +11986,38 @@ export class CommerceService {
     o.receiptSubmittedAt = new Date();
     // Balance receipt keeps partially_paid (deposit already confirmed).
     o.paymentStatus = balanceStage ? 'partially_paid' : 'receipt_submitted';
-    await this.orders.save(o);
+    // Money-adv8 P1-1: CAS, never a full save — a remainder collected
+    // on another replica between pre-read and here (balanceDue /
+    // paymentStatus move) must not get a pending receipt on top of
+    // confirmed money. Losing removes the receipt row + claim.
+    const oClaim = await this.orders.update(
+      {
+        id: o.id,
+        status: oMoneySnapshot.status,
+        receiptStatus: oMoneySnapshot.receiptStatus ?? (IsNull() as never),
+        paymentStatus: oMoneySnapshot.paymentStatus,
+        balanceDue: oMoneySnapshot.balanceDue,
+      },
+      {
+        receiptNumber: o.receiptNumber,
+        receiptPhotoUrl: o.receiptPhotoUrl,
+        receiptMethod: o.receiptMethod,
+        receiptAmount: o.receiptAmount,
+        receiptStatus: o.receiptStatus,
+        receiptSubmittedAt: o.receiptSubmittedAt,
+        paymentStatus: o.paymentStatus,
+      },
+    );
+    if (!oClaim.affected) {
+      if (savedOrderReceipt?.id)
+        await this.receipts
+          .delete({ id: savedOrderReceipt.id })
+          .catch(() => undefined);
+      await orderRefClaim?.release().catch(() => undefined);
+      throw new ConflictException(
+        'حالة الطلب اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الطلب الأول',
+      );
+    }
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -12533,6 +12613,14 @@ export class CommerceService {
       await bookingRefClaim?.release();
       throw e;
     }
+    // Money-adv8 P1-1: snapshot the money state AS READ before any
+    // mutation — the CAS below pins all of it, not status alone.
+    const bkMoneySnapshot = {
+      status: bk.status,
+      receiptStatus: bk.receiptStatus ?? null,
+      paidAmount: bk.paidAmount,
+      paymentStatus: bk.paymentStatus,
+    };
     // R60: mirror the photo URL onto the booking snapshot; a resubmit
     // after a rejection overwrites it (`?? null` clears a rejected photo).
     bk.receiptNumber = input.receiptNumber ?? null;
@@ -12546,13 +12634,21 @@ export class CommerceService {
     // لا نمسح الجزئي بـ receipt_submitted.
     bk.paymentStatus =
       Number(bk.paidAmount ?? 0) > 0 ? 'partially_paid' : 'receipt_submitted';
-    // Money-adv7 P1-7 (submit side): CAS on the status snapshot —
-    // a full save here resurrected a booking completed/cancelled
-    // after the pre-read back to its old status with a pending
-    // receipt on top. Losing the CAS removes the receipt row.
-    const bkStatusSnapshot = bk.status;
+    // Money-adv7 P1-7 + adv8 P1-1 (submit side): CAS on the FULL
+    // money snapshot as read (status + receiptStatus + paidAmount +
+    // paymentStatus). Status alone let a cross-replica race collect
+    // the remainder by another path (paidAmount/paymentStatus move,
+    // status does not) and then land a fresh pending receipt on top
+    // of confirmed money — vendor-confirming it double-credited.
+    // Losing the CAS removes the receipt row + releases the claim.
     const bkClaim = await this.bookings.update(
-      { id: bk.id, status: bkStatusSnapshot },
+      {
+        id: bk.id,
+        status: bkMoneySnapshot.status,
+        receiptStatus: bkMoneySnapshot.receiptStatus ?? (IsNull() as never),
+        paidAmount: bkMoneySnapshot.paidAmount,
+        paymentStatus: bkMoneySnapshot.paymentStatus,
+      },
       {
         receiptNumber: bk.receiptNumber,
         receiptPhotoUrl: bk.receiptPhotoUrl,
@@ -12565,7 +12661,9 @@ export class CommerceService {
     );
     if (!bkClaim.affected) {
       if (savedBkReceipt?.id)
-        await this.receipts.delete({ id: savedBkReceipt.id }).catch(() => undefined);
+        await this.receipts
+          .delete({ id: savedBkReceipt.id })
+          .catch(() => undefined);
       await bookingRefClaim?.release().catch(() => undefined);
       throw new ConflictException(
         'حالة الحجز اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الحجز الأول',
@@ -12791,7 +12889,7 @@ export class CommerceService {
       // is idempotent (unique orderId; group-join returns the
       // existing job), so a sequential replay safely ensures it.
       if (o.status === 'confirmed') await this.createDeliveryForOrder(o, v);
-      return this.presentOrderLoaded(o);
+      return this.presentOrderLoaded(o, this.actorViewer(actorKind));
     }
     // Fix round 38 (Side finding C) — a cancelled (or otherwise
     // non-awaiting) order must never be resurrected by confirming its
@@ -12812,7 +12910,10 @@ export class CommerceService {
         { orderId: o.id, amount: Number(o.receiptAmount ?? o.total) },
       );
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
-      return this.presentOrderLoaded(freshCancelled ?? o);
+      return this.presentOrderLoaded(
+        freshCancelled ?? o,
+        this.actorViewer(actorKind),
+      );
     }
     // Orders-extra P1-3: never confirm a receipt on an unpriced Rx.
     if (!orderHasPayableTotal(o) && Number(o.subtotal ?? 0) <= 0) {
@@ -12933,7 +13034,7 @@ export class CommerceService {
       { orderId: o.id, amount: Number(o.receiptAmount ?? o.total) },
     );
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrderLoaded(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o, this.actorViewer(actorKind));
   }
 
   /** Vendor rejects a submitted receipt (wrong number / wrong amount /
@@ -13095,7 +13196,7 @@ export class CommerceService {
       `رفض إيصال دفع الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''}`,
       { orderId: o.id, reason: reason ?? null },
     );
-    return this.presentOrderLoaded(o);
+    return this.presentOrderLoaded(o, this.actorViewer(actorKind));
   }
 
   /** قرار منتج 6 (S4 G5) — إشارة التاجر اللي بيرفض مدفوعات صحيحة
@@ -13466,7 +13567,7 @@ export class CommerceService {
         b.status = 'confirmed';
         await this.bookings.save(b);
       }
-      return this.presentBookingLoaded(b);
+      return this.presentBookingLoaded(b, this.actorViewer(actorKind));
     }
     // Fix round 38 (Side finding C) — status gate, mirroring
     // confirmBookingPayment, PLUS the R35 hall staged-balance case:
@@ -13497,7 +13598,10 @@ export class CommerceService {
       const freshCancelled = await this.bookings.findOne({
         where: { id: b.id },
       });
-      return this.presentBookingLoaded(freshCancelled ?? b);
+      return this.presentBookingLoaded(
+        freshCancelled ?? b,
+        this.actorViewer(actorKind),
+      );
     }
     const bkConfirmable =
       b.status === 'awaiting_payment_confirmation' ||
@@ -13618,7 +13722,7 @@ export class CommerceService {
       `أكّد إيصال دفع الحجز ${b.bookingNumber} بقيمة ${Number(b.receiptAmount ?? b.totalPrice)} جنيه`,
       { bookingId: b.id, amount: Number(b.receiptAmount ?? b.totalPrice) },
     );
-    return this.presentBookingLoaded(b);
+    return this.presentBookingLoaded(b, this.actorViewer(actorKind));
   }
 
   /** Vendor rejects a submitted booking receipt — the booking goes
@@ -13791,7 +13895,7 @@ export class CommerceService {
       `رفض إيصال دفع الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''}`,
       { bookingId: b.id, reason: reason ?? null },
     );
-    return this.presentBookingLoaded(b);
+    return this.presentBookingLoaded(b, this.actorViewer(actorKind));
   }
 
   /** Pending receipts for the vendor's own businesses (oldest first —
@@ -15956,8 +16060,7 @@ export class CommerceService {
   private async presentRefunds(
     list: RefundRequest[],
     viewer:
-      | PresenterViewer
-      | ((r: RefundRequest) => PresenterViewer) = 'customer',
+      PresenterViewer | ((r: RefundRequest) => PresenterViewer) = 'customer',
   ) {
     // إثبات التحويل/الكاش base64 خارج قوائم الاسترداد (علم وجود
     // بس) — القراءة المفردة presentRefund تبقى كاملة للمخوّل.
@@ -16256,7 +16359,14 @@ export class CommerceService {
         if (
           input.topUpBlockingPending &&
           blocking.status === 'pending' &&
-          amount > 0.005
+          amount > 0.005 &&
+          // Money-adv8 P2-3: a staff/vendor-caused excess is
+          // auto-approved money — topping it onto a CUSTOMER's
+          // pending request delayed it behind review and the
+          // notification then claimed 'approved' for a pending row.
+          // It falls through to its own approved request instead
+          // (caller already netted the pending against the cap).
+          input.forceStatus !== 'approved'
         ) {
           const before = round2(Number(blocking.amount ?? 0));
           blocking.amount = round2(before + amount);
@@ -16553,12 +16663,14 @@ export class CommerceService {
     created: boolean;
     toppedUp?: boolean;
   }> {
-    const { request, created, toppedUp } =
-      await this.createRefundRequestTx(em, {
+    const { request, created, toppedUp } = await this.createRefundRequestTx(
+      em,
+      {
         ...input,
         forceStatus:
           input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
-      });
+      },
+    );
     if (
       created &&
       input.autoApprove &&
@@ -16931,27 +17043,22 @@ export class CommerceService {
     const already = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'spend_reversal' },
     });
-    // Stage4 union, stricter legacy rule (semantic2 P2-1 over
-    // money7 P2-6): a legacy reversal carries no link, so which
-    // spends it covered is UNKNOWN — reversing any remaining spend
-    // could double-credit. All-or-nothing: return 0. (Money7's
-    // earliest-same-request assumption is NOT applied at runtime;
-    // flagged for Hassan — a stranded second spend is recoverable
-    // manually, a double credit is not.) With only linked
-    // reversals, money7's per-spend planner reverses exactly the
-    // unreversed spends; the unique partial index on
+    // Money-adv8 P2-2: amount-aware legacy allocation replaces the
+    // stage4 all-or-nothing guard (any unlinked reversal stranded
+    // every later spend) and money7's count-based plan (a partial
+    // legacy reversal retired a whole spend). New reversals are
+    // bounded by spends minus legacy-reversed per refund request,
+    // each linked to its spend — the unique partial index on
     // reversesEntryId makes a double reversal a DB error even if
     // a future path skips the wallet lock.
-    if (already.some((r) => !r.reversesEntryId)) return 0;
-    const toReverse = planWalletSpendReversals(allSpends, already);
+    const toReverse = planWalletSpendReversalAmounts(allSpends, already);
     if (!toReverse.length) return 0;
     // D-3: running balance from the RAW SQL sum (alarms if negative);
     // balanceAfter clamps only for the >= 0 CHECK.
     let running = await this.walletBalancePiasters(userId, vendorId, tx);
     const vendorName = await this.merchantNameOf(vendorId);
     let reversed = 0;
-    for (const spend of toReverse) {
-      const back = round2(Math.abs(Number(spend.amount)));
+    for (const { spend, amount: back } of toReverse) {
       reversed = round2(reversed + back);
       running += toPiasters(back);
       const r = spend.refundRequestId
@@ -25181,7 +25288,10 @@ export class CommerceService {
       .createQueryBuilder('b')
       .where(`b.status IN ('confirmed','awaiting_payment_confirmation')`)
       .andWhere(`b."emergencyRecovery"->>'status' = 'waitlisted'`)
-      .andWhere(`b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`, { nowIso: now.toISOString() })
+      .andWhere(
+        `b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`,
+        { nowIso: now.toISOString() },
+      )
       .orderBy('b."createdAt"', 'ASC')
       .take(500)
       .getMany();
@@ -25500,6 +25610,18 @@ export class CommerceService {
       // R3-D206: العربون المعروض والمستحق أونلاين مسقوفان
       // بالإجمالي — لا سطح يطلب من العميل فوق إجمالي حجزه.
       depositAmount: (() => {
+        // Money-adv8 P2-4: the vendorDepositAmount stamp also rides
+        // online_full/cash_full salon bookings (refund-band
+        // snapshot) — presenting it as depositAmount implied a
+        // deposit due on a full-payment booking. Display 0 there;
+        // the snapshot itself stays on vendorDepositAmount below.
+        const mode = this.bookingPaymentMode(b, vendor);
+        // Halls keep their resource deposit staging regardless.
+        if (
+          (mode === 'online_full' || mode === 'cash_full') &&
+          r?.type !== 'hall'
+        )
+          return 0;
         // اللقطة أولًا (قاعة/طاولة/تقسيم) — تعديل المورد بعد
         // الحجز لا يغيّر المعروض على حجز قائم؛ القديم بلا لقطة
         // يرجع للحي.
@@ -25565,9 +25687,7 @@ export class CommerceService {
   }
   private async presentBookings(
     list: Booking[],
-    viewer:
-      | PresenterViewer
-      | ((b: Booking) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((b: Booking) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     // Fix round 8 — service bookings have resourceId NULL; filter them
@@ -28031,17 +28151,17 @@ export class CommerceService {
           ? cappedDepositAmount(chosenSalon.depositAmount ?? 0, svcTotalPrice)
           : isSplitPaymentMode(svcMode)
             ? cappedDepositAmount(
-            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
-            // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
-            [product, ...extraProducts].some(
-              (pr) =>
-                pr.depositAmount !== null && pr.depositAmount !== undefined,
-            )
-              ? [product, ...extraProducts].reduce(
-                  (sum, pr) => sum + Number(pr.depositAmount ?? 0),
-                  0,
+                // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
+                // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
+                [product, ...extraProducts].some(
+                  (pr) =>
+                    pr.depositAmount !== null && pr.depositAmount !== undefined,
                 )
-              : (vendor.depositAmount ?? 0),
+                  ? [product, ...extraProducts].reduce(
+                      (sum, pr) => sum + Number(pr.depositAmount ?? 0),
+                      0,
+                    )
+                  : (vendor.depositAmount ?? 0),
                 svcTotalPrice,
               ) || null
             : null,
@@ -29843,7 +29963,11 @@ export class CommerceService {
             deliveryFeeIncluded: false,
             hoursUntilAppointment: null,
           },
-          forceStatus: autoApprove ? 'approved' : undefined,
+          // Money-adv8 P2-3: claim approved only when the row IS.
+          forceStatus:
+            autoApprove && created.request.status === 'approved'
+              ? 'approved'
+              : undefined,
           actorId,
         }).catch(() => undefined);
       }
@@ -31821,7 +31945,7 @@ export class CommerceService {
       if (reverseWallet) {
         await this.reverseWalletSpendTx(tx, {
           userId: b.userId,
-          vendorId: vendorId!,
+          vendorId,
           bookingId: b.id,
         });
       }
@@ -33059,8 +33183,9 @@ export class CommerceService {
             hoursUntilAppointment: null,
           };
           // Money-adv7 P1-6: never overwrite a pending entitlement.
-          const freshRequest =
-            await this.applyDirectRefundPreservingPending(em, {
+          const freshRequest = await this.applyDirectRefundPreservingPending(
+            em,
+            {
               priorRows,
               userId: b.userId,
               refundAmount,
@@ -33071,7 +33196,8 @@ export class CommerceService {
               comp,
               reason,
               markRefunded: !partial,
-            });
+            },
+          );
           if (freshRequest) {
             createdRequest = freshRequest;
             createdInput = {

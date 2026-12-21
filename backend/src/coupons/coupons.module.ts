@@ -248,7 +248,7 @@ export class CouponsService {
    *  now (main.ts); the public list never writes. */
   // بذرة DIARB10 مرة واحدة بس لكل قاعدة (علامة دائمة) — حذفها أو تغيير كودها نهائي وميرجعش لوحده.
   async healCouponsSeed() {
-    if (!seedHealEnabled()) return { seeded:false, reason:'SEED off' };
+    if (!seedHealEnabled()) return { seeded: false, reason: 'SEED off' };
     const marker = await this.config.findOne({
       where: { key: 'coupons_seed_diarb10_v1' },
     });
@@ -364,9 +364,14 @@ export class CouponsService {
   private async assertCouponScope(
     user: AuthedUser | undefined,
     vendorId: string | null | undefined,
+    // Money-adv8 P2-5: checks run on the caller's transaction
+    // manager when given — a permission revoke / freeze landing
+    // concurrently is read inside the same tx that writes, not
+    // on a second connection outside the row lock (TOCTOU).
+    em?: EntityManager | null,
   ) {
     if (!user) return;
-    await assertOwnerOrGrantedForVendor(this.ds, user, vendorId ?? null, [
+    await assertOwnerOrGrantedForVendor(em ?? this.ds, user, vendorId ?? null, [
       'coupons.manage',
     ]);
   }
@@ -376,11 +381,16 @@ export class CouponsService {
    *  delegate only. A team grant or a scoped role manages his own
    *  activity's coupons in place — he never moves one out of (or
    *  into) his activity. */
-  private async assertCouponReassign(user: AuthedUser | undefined) {
+  private async assertCouponReassign(
+    user: AuthedUser | undefined,
+    em?: EntityManager | null,
+  ) {
     if (!user) return;
-    const db = await this.users.findOne({ where: { id: user.id } });
+    const db = em
+      ? await em.findOne(User, { where: { id: user.id } })
+      : await this.users.findOne({ where: { id: user.id } });
     if (db?.role === 'admin') return;
-    const eff = await effectivePermissions(this.ds, user);
+    const eff = await effectivePermissions(em ?? this.ds, user);
     if (
       !eff.scopeVendorId &&
       (eff.permissions.includes('*') ||
@@ -399,14 +409,19 @@ export class CouponsService {
   private async assertCouponVendorNotFrozen(
     user: AuthedUser | undefined,
     vendorId: string | null | undefined,
+    em?: EntityManager | null,
   ) {
     if (!user || !vendorId) return;
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    const v = em
+      ? await em.findOne(Vendor, { where: { id: vendorId } })
+      : await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return;
-    const db = await this.users.findOne({ where: { id: user.id } });
+    const db = em
+      ? await em.findOne(User, { where: { id: user.id } })
+      : await this.users.findOne({ where: { id: user.id } });
     if (db?.role === 'admin') return;
     if (v.ownerId !== user.id) {
-      const eff = await effectivePermissions(this.ds, user);
+      const eff = await effectivePermissions(em ?? this.ds, user);
       if (
         !eff.scopeVendorId &&
         (eff.permissions.includes('*') ||
@@ -562,8 +577,6 @@ export class CouponsService {
     this.validateValue(dto.type, dto.value);
     this.validateCaps(dto, dto.type, dto.value, user);
     const vendorId = await this.assertVendorScope(dto.vendorId);
-    await this.assertCouponScope(user, vendorId);
-    await this.assertCouponVendorNotFrozen(user, vendorId);
     const expiry = this.parseExpiry(dto.expiresAt);
     const actorName = user
       ? ((await this.users.findOne({ where: { id: user.id } }))?.fullName ??
@@ -571,6 +584,9 @@ export class CouponsService {
       : null;
     try {
       const saved = await this.withCouponTx(async (tx) => {
+        // Money-adv8 P2-5: scope/freeze re-checked inside the tx.
+        await this.assertCouponScope(user, vendorId, tx);
+        await this.assertCouponVendorNotFrozen(user, vendorId, tx);
         const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
         const row = await coupons.save(
           coupons.create({
@@ -637,18 +653,18 @@ export class CouponsService {
             })
           : await coupons.findOne({ where: { id } });
         if (!c) throw new NotFoundException('الكوبون غير موجود');
-        await this.assertCouponScope(user, c.vendorId);
+        await this.assertCouponScope(user, c.vendorId, tx);
         // Wallet-extra P1-3: snapshot BEFORE any mutation.
         const before = this.couponSnapshot(c);
         if (
           dto.vendorId !== undefined &&
           (dto.vendorId || null) !== (c.vendorId ?? null)
         ) {
-          await this.assertCouponReassign(user);
+          await this.assertCouponReassign(user, tx);
         }
-        await this.assertCouponVendorNotFrozen(user, c.vendorId);
+        await this.assertCouponVendorNotFrozen(user, c.vendorId, tx);
         if (dto.vendorId)
-          await this.assertCouponVendorNotFrozen(user, dto.vendorId);
+          await this.assertCouponVendorNotFrozen(user, dto.vendorId, tx);
         if (dto.code !== undefined) {
           const code = normalizeCouponCode(dto.code);
           if (!code) throw new BadRequestException('كود الكوبون مطلوب');
@@ -725,33 +741,44 @@ export class CouponsService {
   async remove(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
-    const c = await this.coupons.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('الكوبون غير موجود');
-    // R1-D401 + own-activity delegation: owner / platform delegate
-    // unchanged; explicit coupons.manage team grant at THIS
-    // coupon's vendor passes — platform coupon / other activity 403.
-    await this.assertCouponScope(user, c.vendorId);
-    await this.assertCouponVendorNotFrozen(user, c.vendorId);
-    // Money-adv5 P2-1: deleting a capped coupon that already has
-    // usage and re-creating the same code minted a fresh cap
-    // (new identity, zero count). Deactivate instead — the usage
-    // history and its cap survive.
-    if (c.maxUses != null || c.maxUsesPerUser != null) {
-      const used = await this.ds.query<Array<{ n: number }>>(
-        `SELECT count(*)::int AS n FROM orders
-          WHERE "couponId" = $1
-             OR ("couponId" IS NULL AND "couponCode" = $2)`,
-        [c.id, c.code],
-      );
-      if (Number(used?.[0]?.n ?? 0) > 0)
-        throw new ConflictException(
-          'الكوبون ده له حد استخدام واتستخدم قبل كده — ماينفعش يتمسح عشان حدّه ما يتصفّرش بإعادة إنشائه، عطّله بدل الحذف',
-        );
-    }
+    const c0 = await this.coupons.findOne({ where: { id } });
+    if (!c0) throw new NotFoundException('الكوبون غير موجود');
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     await this.withCouponTx(async (tx) => {
       const coupons = tx ? tx.getRepository(Coupon) : this.coupons;
       const audit = tx ? tx.getRepository(AuditLog) : this.audit;
+      // Money-adv8 P2-5: row lock + scope/freeze/usage checks all
+      // inside the tx (was: checks on other connections, delete
+      // of a stale entity).
+      const c = tx
+        ? await tx.findOne(Coupon, {
+            where: { id },
+            lock: { mode: 'pessimistic_write' },
+          })
+        : c0;
+      if (!c) throw new NotFoundException('الكوبون غير موجود');
+      // R1-D401 + own-activity delegation (see assertCouponScope).
+      await this.assertCouponScope(user, c.vendorId, tx);
+      await this.assertCouponVendorNotFrozen(user, c.vendorId, tx);
+      // Money-adv5 P2-1: deleting a capped coupon that already has
+      // usage and re-creating the same code minted a fresh cap
+      // (new identity, zero count). Deactivate instead.
+      if (c.maxUses != null || c.maxUsesPerUser != null) {
+        const q = (tx ? tx.query.bind(tx) : this.ds.query.bind(this.ds)) as <T>(
+          sql: string,
+          params?: unknown[],
+        ) => Promise<T>;
+        const used = await q<Array<{ n: number }>>(
+          `SELECT count(*)::int AS n FROM orders
+            WHERE "couponId" = $1
+               OR ("couponId" IS NULL AND "couponCode" = $2)`,
+          [c.id, c.code],
+        );
+        if (Number(used?.[0]?.n ?? 0) > 0)
+          throw new ConflictException(
+            'الكوبون ده له حد استخدام واتستخدم قبل كده — ماينفعش يتمسح عشان حدّه ما يتصفّرش بإعادة إنشائه، عطّله بدل الحذف',
+          );
+      }
       await coupons.remove(c);
       await audit.save(
         audit.create({

@@ -18,6 +18,10 @@ import {
   healCategories,
 } from './seed';
 import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
+import {
+  checkWalletReversalSchema,
+  assertWalletReversalSchemaForBoot,
+} from './wallet-reversal-schema-guard';
 import { enforceAuditAppendOnly } from './audit-append-only';
 import {
   enforceAuditHashChain,
@@ -581,6 +585,25 @@ async function bootstrap() {
   // every replica; its norm-heal mutation is leader-only.
   await assertNoDuplicateLiveReceipts(runBootWork);
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Money-adv8 P1-3: migration-order guard — wallet reversals write
+  // wallet_ledger."reversesEntryId"; with DB_SYNCHRONIZE=false that
+  // column/index exist only after the migration chain. Publishing
+  // this backend first broke every reversal silently. Fail the
+  // boot in production-like envs (every replica — a non-leader
+  // serving reversals is just as broken); local synchronize boots
+  // have already created both by now. Launch order is binding in
+  // backend/migrations/README.md.
+  {
+    const ds = app.get(DataSource);
+    const reversalSchema = await checkWalletReversalSchema((sql, params) =>
+      ds.query(sql, params),
+    );
+    console.log(
+      '[wallet-reversal-schema]',
+      redactLogString(JSON.stringify(reversalSchema), 500),
+    );
+    assertWalletReversalSchemaForBoot(reversalSchema);
+  }
   // Audit-arch: SIGTERM (every deploy) drains HTTP + runs module
   // destroy hooks (scheduler timers, TypeORM pool) instead of
   // killing in-flight transactions mid-write.
