@@ -177,12 +177,12 @@ describe('backup-crypto envelope (TS + JS wire-compatible)', () => {
     expect(parseBackupKey(key.toString('hex')).equals(key)).toBe(true);
     // Copy/paste tolerance: whitespace, base64url, missing padding.
     const b64 = key.toString('base64');
-    expect(parseBackupKey(` ${b64.slice(0, 20)}\n${b64.slice(20)} `).equals(key)).toBe(true);
+    expect(
+      parseBackupKey(` ${b64.slice(0, 20)}\n${b64.slice(20)} `).equals(key),
+    ).toBe(true);
     expect(parseBackupKey(b64.replace(/=$/, '')).equals(key)).toBe(true);
     expect(
-      parseBackupKey(
-        b64.replace(/\+/g, '-').replace(/\//g, '_'),
-      ).equals(key),
+      parseBackupKey(b64.replace(/\+/g, '-').replace(/\//g, '_')).equals(key),
     ).toBe(true);
     // A long passphrase is still refused, never silently derived.
     expect(() =>

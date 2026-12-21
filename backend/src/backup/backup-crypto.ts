@@ -54,8 +54,7 @@ export function keyFingerprint(key: Buffer): string {
 export function parseBackupKey(material: unknown): Buffer {
   // Tolerate copy/paste whitespace and base64url / missing padding
   // (password managers often strip '='); a passphrase still refuses.
-  const s =
-    typeof material === 'string' ? material.replace(/\s+/g, '') : '';
+  const s = typeof material === 'string' ? material.replace(/\s+/g, '') : '';
   let buf: Buffer | null = null;
   if (/^[0-9a-fA-F]{64}$/.test(s)) buf = Buffer.from(s, 'hex');
   else if (/^[A-Za-z0-9+/_-]{43}=?$/.test(s))
