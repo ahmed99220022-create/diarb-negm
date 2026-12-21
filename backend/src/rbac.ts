@@ -30,6 +30,7 @@ import {
   In,
   type EntityTarget,
   type FindOptionsSelect,
+  type ObjectLiteral,
 } from 'typeorm';
 import {
   RoleEntity,
@@ -104,7 +105,11 @@ export async function findScopeRow<T>(
   select?: Record<string, boolean>,
 ): Promise<T | null> {
   try {
-    return await ds.getRepository(entity).findOne({ where, select } as never);
+    // T may be a plain row interface (ScopeTargetRow), which does
+    // not satisfy TypeORM's ObjectLiteral index signature; the
+    // entity target itself is always a real entity class.
+    const repo = ds.getRepository(entity as EntityTarget<ObjectLiteral>);
+    return (await repo.findOne({ where, select } as never)) as T | null;
   } catch (e) {
     if (isProvenMissingTableError(e)) return null;
     throw new ForbiddenException(SCOPE_RESOLUTION_DENIED);

@@ -1913,7 +1913,7 @@ export class FinanceService {
             ? vendorTerms.get(o.vendorId ?? '')!
             : {
                 rate: 0,
-                model: 'subscription',
+                model: 'subscription' as const,
                 accrues: false,
                 orderEligible: false,
                 rentalEligible: false,
@@ -2082,7 +2082,7 @@ export class FinanceService {
             ? vendorTerms.get(vId)!
             : {
                 rate: 0,
-                model: 'subscription',
+                model: 'subscription' as const,
                 accrues: false,
                 orderEligible: false,
                 rentalEligible: false,
@@ -2193,7 +2193,7 @@ export class FinanceService {
               ? vendorTerms.get(o.vendorId)!
               : {
                   rate: 0,
-                  model: 'subscription',
+                  model: 'subscription' as const,
                   accrues: false,
                   orderEligible: false,
                   rentalEligible: false,
@@ -2317,7 +2317,7 @@ export class FinanceService {
               ? vendorTerms.get(vId)!
               : {
                   rate: 0,
-                  model: 'subscription',
+                  model: 'subscription' as const,
                   accrues: false,
                   orderEligible: false,
                   rentalEligible: false,

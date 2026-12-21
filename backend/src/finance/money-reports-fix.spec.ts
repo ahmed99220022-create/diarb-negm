@@ -597,6 +597,9 @@ describe('7) عمولة الموظفين بحدود القاهرة لا UTC', ()
         mkOrder('o3', 700, '2027-01-01T00:30:00+02:00'),
       ]),
       bookings: empty,
+      // Money-adv2: orphan bookings (vendorId=null) resolve via
+      // their resource's vendor — the report now reads resources.
+      resources: empty,
       refunds: qbRepo([]),
     });
     const rep = await svc.employeeCommissionsReport(owner, {

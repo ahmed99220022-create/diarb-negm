@@ -263,8 +263,6 @@ import {
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
 import {
   VendorTeamInvitation,
-  VendorVerification,
-  VerificationDocument,
   AiProductImageVariant,
 } from '../entities';
 
@@ -4856,7 +4854,7 @@ export class CatalogService {
           details: { nameAr, ownerId, counts: previewState.counts },
         }),
       );
-      await this.deleteVendorCascade(id, v, nameAr, ownerId);
+      await this.deleteVendorCascade(id, v, nameAr, ownerId, admin);
     } finally {
       await releasePlatformLock?.();
     }
@@ -4869,6 +4867,7 @@ export class CatalogService {
     v: Vendor,
     nameAr: string,
     ownerId: string,
+    admin: AuthedUser,
   ) {
     await this.ds.transaction(async (tx) => {
       // Fix round 26 (W3) — live-order guard, the same rule as the
