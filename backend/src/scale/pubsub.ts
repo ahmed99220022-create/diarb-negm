@@ -32,6 +32,9 @@ export interface BusEvent {
   /** HMAC-SHA256 hex over the canonical fields (notify-extra
    *  P2-9). Required for control kinds (kind starting '__'). */
   sig?: string;
+  /** Coverage P2-15: per-event nonce — signed, deduped on
+   *  receipt, so a captured control event cannot replay. */
+  nonce?: string;
 }
 
 /** Bus signing secret: dedicated env, else the JWT secret (always
@@ -57,6 +60,7 @@ export function signBusEvent(
     event.tag ?? '',
     String(event.at),
     event.origin,
+    event.nonce ?? '',
   ].join('\n');
   return createHmac('sha256', secret).update(canonical).digest('hex');
 }
@@ -70,7 +74,21 @@ export function verifyBusEvent(
   // Control kinds ('__revoke', '__revoke-session', '__invalidate')
   // MUST carry a valid signature — anyone able to PUBLISH to a
   // shared Redis must not cut another user's SSE stream.
-  if (!event.kind.startsWith('__')) return true;
+  // Freshness for every kind: a captured frame (control or
+  // ordinary) older than 5 minutes, or from the future beyond
+  // clock skew, is a replay — drop it.
+  if (
+    typeof event.at !== 'number' ||
+    Date.now() - event.at > 5 * 60_000 ||
+    event.at - Date.now() > 60_000
+  )
+    return false;
+  if (!event.kind.startsWith('__')) {
+    // Ordinary hints: unsigned accepted only for rolling-deploy
+    // compatibility; a present signature must verify.
+    if (!event.sig) return true;
+    if (!secret) return false;
+  }
   if (!secret || typeof event.sig !== 'string' || !event.sig) return false;
   const expected = signBusEvent(event, secret);
   const a = Buffer.from(expected);
@@ -109,6 +127,8 @@ export class InProcessEventBus implements EventBus {
 export const SSE_CHANNEL = 'dn:sse:events';
 
 export class RedisEventBus implements EventBus {
+  private seenNonces = new Map<string, number>();
+  private resubscribeAttempt = 0;
   private pub: RedisRespClient;
   private sub: RedisRespClient | null = null;
   private handler: ((event: BusEvent) => void) | null = null;
@@ -124,7 +144,13 @@ export class RedisEventBus implements EventBus {
   }
   async publish(event: Omit<BusEvent, 'origin'>): Promise<void> {
     try {
-      const full: BusEvent = { ...event, origin: this.instanceId };
+      const full: BusEvent = {
+        ...event,
+        origin: this.instanceId,
+        nonce:
+          event.nonce ??
+          `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
+      };
       const secret = busSigningSecret();
       if (secret) full.sig = signBusEvent(full, secret);
       await this.pub.command('PUBLISH', this.channel, JSON.stringify(full));
@@ -150,6 +176,7 @@ export class RedisEventBus implements EventBus {
     });
     try {
       await this.sub.subscribe(this.channel, (_ch, message) => {
+        this.resubscribeAttempt = 0;
         try {
           const event = JSON.parse(message) as BusEvent;
           if (!event || event.origin === this.instanceId) return;
@@ -177,6 +204,16 @@ export class RedisEventBus implements EventBus {
           if (typeof event.at !== 'number' || !Number.isFinite(event.at))
             return;
           if (!verifyBusEvent(event, busSigningSecret())) return;
+          if (event.nonce) {
+            const nowMs = Date.now();
+            if (this.seenNonces.has(event.nonce)) return;
+            this.seenNonces.set(event.nonce, nowMs);
+            if (this.seenNonces.size > 10000) {
+              for (const [k, t] of this.seenNonces)
+                if (nowMs - t > 10 * 60_000) this.seenNonces.delete(k);
+              if (this.seenNonces.size > 10000) this.seenNonces.clear();
+            }
+          }
           handler(event);
         } catch {
           /* malformed frame: drop */
@@ -188,10 +225,18 @@ export class RedisEventBus implements EventBus {
   }
   private scheduleResubscribe(): void {
     if (this.closedBus || this.resubscribeTimer) return;
+    // Coverage P2-15: exponential backoff + jitter — a Redis
+    // restart must not get a thundering herd of 1s resubscribes.
+    const backoff = Math.min(
+      30000,
+      this.resubscribeDelayMs * 2 ** this.resubscribeAttempt,
+    );
+    this.resubscribeAttempt = Math.min(this.resubscribeAttempt + 1, 6);
+    const delay = backoff * (0.5 + Math.random());
     this.resubscribeTimer = setTimeout(() => {
       this.resubscribeTimer = null;
       void this.connectSub();
-    }, this.resubscribeDelayMs);
+    }, delay);
     this.resubscribeTimer.unref?.();
   }
   close(): void {

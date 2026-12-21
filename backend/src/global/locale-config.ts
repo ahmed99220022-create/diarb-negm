@@ -236,8 +236,18 @@ export function toMinorUnits(
   currency: string,
 ): number | null {
   const exp = currencyMinorUnits(currency);
-  if (exp === null || !Number.isFinite(amountMajor)) return null;
-  return Math.round(amountMajor * 10 ** exp);
+  // Coverage P2-9: negative money never converts; decimal-string
+  // arithmetic avoids float error (1.005 EGP -> 101 piasters,
+  // half-up, not 100).
+  if (exp === null || !Number.isFinite(amountMajor) || amountMajor < 0)
+    return null;
+  const text = amountMajor.toFixed(Math.min(exp + 4, 10));
+  const [whole, fracRaw = ''] = text.split('.');
+  const frac = (fracRaw + '0'.repeat(exp + 1)).slice(0, exp + 1);
+  let minor =
+    Number(whole) * 10 ** exp + Number(frac.slice(0, exp) || '0');
+  if (Number(frac[exp] ?? '0') >= 5) minor += 1;
+  return Number.isSafeInteger(minor) ? minor : null;
 }
 
 export function isValidIanaTimezone(tz: unknown): boolean {
@@ -280,18 +290,80 @@ export function toE164(
   if (typeof phone !== 'string') return null;
   const raw = phone.replace(/[\s\-()]/g, '');
   if (!raw) return null;
-  if (raw.startsWith('+')) return isValidE164(raw) ? raw : null;
-  if (raw.startsWith('00')) {
-    const intl = '+' + raw.slice(2);
-    return isValidE164(intl) ? intl : null;
+  const intl = raw.startsWith('+')
+    ? raw
+    : raw.startsWith('00')
+      ? '+' + raw.slice(2)
+      : null;
+  if (intl !== null) {
+    if (!isValidE164(intl)) return null;
+    // Coverage P2-9: only dial codes of supported countries —
+    // a well-formed number for an unsupported market is not
+    // silently canonicalised into this platform.
+    const digits = intl.slice(1);
+    const match = Object.values(COUNTRIES)
+      .map((c) => c.dialCode)
+      .sort((a, b) => b.length - a.length)
+      .find((d) => digits.startsWith(d));
+    if (!match) return null;
+    return nationalLengthOk(match, digits.slice(match.length)) ? intl : null;
   }
   if (!/^\d+$/.test(raw)) return null;
   const country = COUNTRIES[defaultCountry];
   if (!country) return null;
-  const national = raw.replace(/^0+/, '');
-  if (!national) return null;
+  // Strip ONE trunk zero (countries that keep a leading zero in
+  // the national number are not in the supported table; stripping
+  // all zeros corrupted numbers).
+  const national = raw.startsWith('0') ? raw.slice(1) : raw;
+  if (!national || !nationalLengthOk(country.dialCode, national))
+    return null;
   const candidate = `+${country.dialCode}${national}`;
   return isValidE164(candidate) ? candidate : null;
+}
+
+/** National-number length rules per dial code (mobile-first
+ *  table; EG keeps the exact 01xxxxxxxxx rule). Unknown dial
+ *  codes fail closed. */
+function nationalLengthOk(dialCode: string, national: string): boolean {
+  if (!/^\d+$/.test(national)) return false;
+  switch (dialCode) {
+    case '20': // EG mobile 1xxxxxxxxx (trunk 0 stripped)
+      return /^1[0125]\d{8}$/.test(national);
+    case '965': // KW 8 digits
+    case '973': // BH 8
+    case '974': // QA 8
+    case '968': // OM 8
+      return national.length === 8;
+    case '966': // SA 9
+    case '971': // AE 9
+    case '962': // JO 9
+    case '970': // PS 9
+      return national.length === 9;
+    case '964': // IQ 10
+      return national.length === 10;
+    case '961': // LB 7-8
+      return national.length >= 7 && national.length <= 8;
+    case '212':
+    case '213':
+    case '218':
+    case '249':
+    case '963':
+    case '90':
+    case '33':
+    case '81':
+      return national.length === 9;
+    case '216':
+      return national.length === 8;
+    case '967':
+      return national.length === 9;
+    case '1': // US NANP 10
+      return national.length === 10;
+    case '44': // GB 10
+    case '49': // DE 10-11
+      return national.length >= 10 && national.length <= 11;
+    default:
+      return false;
+  }
 }
 
 /** Display an instant (stored UTC) in a branch/user IANA zone.
@@ -388,7 +460,9 @@ export function resolveGlobalConfig(
     }
   }
 
-  let language: string = GLOBAL_DEFAULTS.language;
+  // Coverage P2-9: language follows the resolved country unless
+  // explicitly overridden (was stuck at ar-EG for KW etc.).
+  let language: string = COUNTRIES[country].language;
   const wantLanguage = (env.GLOBAL_LANGUAGE ?? '').trim();
   if (wantLanguage) {
     const normalized = normalizeLanguageTag(wantLanguage);
@@ -397,7 +471,7 @@ export function resolveGlobalConfig(
         `GLOBAL_LANGUAGE=${wantLanguage} is not a valid BCP-47 tag — using ${language}`,
       );
     } else if (
-      normalized !== GLOBAL_DEFAULTS.language &&
+      normalized !== COUNTRIES[country].language &&
       !multiLanguageEnabled
     ) {
       warnings.push(
@@ -414,6 +488,12 @@ export function resolveGlobalConfig(
     if (!isValidIanaTimezone(wantTz)) {
       warnings.push(
         `GLOBAL_TIMEZONE=${wantTz} is not a valid IANA timezone — using ${timezone}`,
+      );
+    } else if (wantTz !== timezone && !multiCountryEnabled) {
+      // Coverage P2-9: a foreign zone alone (multi-country off)
+      // would skew every Cairo-day rule — warn and keep default.
+      warnings.push(
+        `GLOBAL_TIMEZONE=${wantTz} ignored: GLOBAL_MULTI_COUNTRY_ENABLED is off — using ${timezone}`,
       );
     } else {
       timezone = wantTz;
@@ -494,18 +574,22 @@ export function resolveBranchLocale(
   }
   if (branch.language) {
     const normalized = normalizeLanguageTag(branch.language);
-    if (normalized) locale.language = normalized;
-    else
+    if (!normalized)
       warnings.push(
         `branch language ${branch.language} is not a valid BCP-47 tag — using ${cfg.language}`,
       );
+    else if (normalized !== cfg.language && !cfg.multiBranchEnabled)
+      warnings.push('branch language ignored: multi-branch is off');
+    else locale.language = normalized;
   }
   if (branch.timezone) {
-    if (isValidIanaTimezone(branch.timezone)) locale.timezone = branch.timezone;
-    else
+    if (!isValidIanaTimezone(branch.timezone))
       warnings.push(
         `branch timezone ${branch.timezone} is not a valid IANA timezone — using ${cfg.timezone}`,
       );
+    else if (branch.timezone !== cfg.timezone && !cfg.multiBranchEnabled)
+      warnings.push('branch timezone ignored: multi-branch is off');
+    else locale.timezone = branch.timezone;
   }
   return { locale, warnings };
 }

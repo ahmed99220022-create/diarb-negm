@@ -163,6 +163,9 @@ export interface LimiterRedis {
 
 export class RedisSharedLimiter implements SharedLimiter {
   private fallback = new InProcessSharedLimiter();
+  /** Keys whose live count sits in the fallback (outage-era), so
+   *  release() frees exactly one side, never both (P1-12). */
+  private fallbackKeys = new Set<string>();
   constructor(
     private redis: LimiterRedis,
     private prefix = 'dn:lim:',
@@ -170,6 +173,17 @@ export class RedisSharedLimiter implements SharedLimiter {
 
   private redisKey(key: string): string {
     return this.prefix + createHash('sha256').update(key).digest('hex');
+  }
+  /** Coverage P1-12: claims live in their OWN namespace — a
+   *  reserve counter can no longer block claimOnce, a claim no
+   *  longer counts as a reserve, and clear() removes both
+   *  explicitly instead of colliding on one key. */
+  private claimKey(key: string): string {
+    return (
+      this.prefix +
+      'claim:' +
+      createHash('sha256').update(key).digest('hex')
+    );
   }
   async reserve(
     key: string,
@@ -188,13 +202,19 @@ export class RedisSharedLimiter implements SharedLimiter {
       if (res !== 0 && res !== 1) throw new Error('malformed limiter reply');
       return res === 1;
     } catch {
-      return this.fallback.reserve(key, limit, windowMs);
+      const ok = await this.fallback.reserve(key, limit, windowMs);
+      if (ok) this.fallbackKeys.add(key);
+      return ok;
     }
   }
   async release(key: string): Promise<void> {
-    // Always release the local fallback too: the slot may have been
-    // reserved there during an outage.
-    await this.fallback.release(key);
+    // Coverage P1-12: free exactly the side that counted the slot.
+    if (this.fallbackKeys.has(key)) {
+      await this.fallback.release(key);
+      if ((await this.fallback.count(key, Number.MAX_SAFE_INTEGER)) === 0)
+        this.fallbackKeys.delete(key);
+      return;
+    }
     try {
       await this.redis.command('EVAL', RELEASE_LUA, 1, this.redisKey(key));
     } catch {
@@ -202,9 +222,13 @@ export class RedisSharedLimiter implements SharedLimiter {
     }
   }
   async clear(key: string): Promise<void> {
+    // Success reset: counter AND claim, both namespaces, both
+    // stores — explicit, never a collision side-effect.
+    this.fallbackKeys.delete(key);
     await this.fallback.clear(key);
     try {
       await this.redis.command('DEL', this.redisKey(key));
+      await this.redis.command('DEL', this.claimKey(key));
     } catch {
       /* window expiry is the backstop */
     }
@@ -227,7 +251,7 @@ export class RedisSharedLimiter implements SharedLimiter {
     try {
       const res = await this.redis.command(
         'SET',
-        this.redisKey(key),
+        this.claimKey(key),
         '1',
         'PX',
         ttlMs,
@@ -259,6 +283,7 @@ export type LimiterQuery = (
 
 export class DbSharedLimiter implements SharedLimiter {
   private fallback = new InProcessSharedLimiter();
+  private fallbackKeys = new Set<string>();
   private warned = false;
   constructor(private query: LimiterQuery) {}
 
@@ -301,11 +326,18 @@ export class DbSharedLimiter implements SharedLimiter {
       return Array.isArray(rows) && rows.length === 1;
     } catch (e) {
       this.fail(e);
-      return this.fallback.reserve(key, limit, windowMs);
+      const ok = await this.fallback.reserve(key, limit, windowMs);
+      if (ok) this.fallbackKeys.add(key);
+      return ok;
     }
   }
   async release(key: string): Promise<void> {
-    await this.fallback.release(key);
+    if (this.fallbackKeys.has(key)) {
+      await this.fallback.release(key);
+      if ((await this.fallback.count(key, Number.MAX_SAFE_INTEGER)) === 0)
+        this.fallbackKeys.delete(key);
+      return;
+    }
     try {
       const rows = (await this.query(
         `UPDATE auth_lockout_counters SET "count" = "count" - 1, "updatedAt" = now()
@@ -323,11 +355,13 @@ export class DbSharedLimiter implements SharedLimiter {
     }
   }
   async clear(key: string): Promise<void> {
+    this.fallbackKeys.delete(key);
     await this.fallback.clear(key);
     try {
+      // Counter + claim rows, explicitly (claim is namespaced).
       await this.query(
-        `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1`,
-        [this.hash(key)],
+        `DELETE FROM auth_lockout_counters WHERE "keyHash" IN ($1, $2)`,
+        [this.hash(key), this.hash(`claim:${key}`)],
       );
     } catch (e) {
       this.fail(e);

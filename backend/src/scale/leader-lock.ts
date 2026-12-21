@@ -71,10 +71,25 @@ const defaultFactory: LockClientFactory = (url) => {
  *  dedicated connection. Fail-closed: any lock error means fn
  *  does NOT run (exclusive scheduler tasks must never double-run
  *  because lock infra hiccuped — same rule as the existing lock). */
+export interface LeaderLockContext {
+  /** Monotonic fencing token for this acquisition (null when the
+   *  fencing table is not migrated yet — heartbeat still guards). */
+  fencingToken: number | null;
+  /** False once the heartbeat detects the lock connection died:
+   *  the holder must stop — another replica may already run. */
+  isCurrent(): boolean;
+  assertCurrent(): void;
+  signal: AbortSignal;
+}
+
 export async function withLeaderLock<T>(
   name: string,
-  fn: () => Promise<T>,
-  opts: { url?: string; factory?: LockClientFactory } = {},
+  fn: (ctx: LeaderLockContext) => Promise<T>,
+  opts: {
+    url?: string;
+    factory?: LockClientFactory;
+    heartbeatMs?: number;
+  } = {},
 ): Promise<LeaderLockResult<T>> {
   const url = (
     opts.url ??
@@ -94,7 +109,65 @@ export async function withLeaderLock<T>(
       throw new Error('malformed advisory-lock answer');
     locked = rows[0].locked;
     if (!locked) return { acquired: false, reason: 'lock-held' };
-    return { acquired: true, result: await fn() };
+    // Coverage P1-13: fencing token + heartbeat. The token bumps
+    // on every acquisition (scheduler_fencing_tokens); the
+    // heartbeat probes the lock connection while fn runs and
+    // aborts the context the moment it dies, so a holder whose
+    // connection dropped mid-run learns it is stale instead of
+    // silently double-running beside the next replica. fn should
+    // check ctx.isCurrent()/signal at its commit points; tasks
+    // that ignore it still rely on their own idempotency/CAS.
+    let fencingToken: number | null = null;
+    try {
+      const fr = await client.query(
+        `INSERT INTO scheduler_fencing_tokens (name, token, "updatedAt")
+         VALUES ($1, 1, now())
+         ON CONFLICT (name) DO UPDATE
+           SET token = scheduler_fencing_tokens.token + 1, "updatedAt" = now()
+         RETURNING token`,
+        [name],
+      );
+      const tok = Number(fr.rows?.[0]?.token);
+      fencingToken = Number.isFinite(tok) && tok > 0 ? tok : null;
+    } catch {
+      fencingToken = null; // pre-migration: heartbeat still guards
+    }
+    const ac = new AbortController();
+    let current = true;
+    const heartbeatMs = opts.heartbeatMs ?? 15000;
+    const timer =
+      heartbeatMs > 0
+        ? setInterval(() => {
+            void client
+              .query('SELECT 1 AS ok')
+              .then((r) => {
+                if (!r.rows?.length) throw new Error('empty heartbeat');
+              })
+              .catch(() => {
+                if (current) {
+                  current = false;
+                  ac.abort(new Error(`leader lock ${name} lost`));
+                  console.error(
+                    `[leader-lock ${name}] heartbeat lost — holder is stale, aborting context`,
+                  );
+                }
+              });
+          }, heartbeatMs)
+        : null;
+    timer?.unref?.();
+    const ctx: LeaderLockContext = {
+      fencingToken,
+      isCurrent: () => current,
+      assertCurrent: () => {
+        if (!current) throw new Error(`leader lock ${name} lost`);
+      },
+      signal: ac.signal,
+    };
+    try {
+      return { acquired: true, result: await fn(ctx) };
+    } finally {
+      if (timer) clearInterval(timer);
+    }
   } catch (e) {
     // fn errors propagate only when the lock WAS held (the run
     // happened); lock-infra errors fail closed.

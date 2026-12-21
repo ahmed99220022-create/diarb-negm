@@ -40,7 +40,9 @@ describe('computeOnboardingReadiness', () => {
   it('complete pending vendor can request approval, next is activate', () => {
     const r = computeOnboardingReadiness(ready);
     expect(r.canRequestApproval).toBe(true);
-    expect(r.percentRequired).toBe(100);
+    // Coverage P2-8: readiness+activate are required steps too —
+    // a ready-but-not-live vendor is 8/9, never a false 100%.
+    expect(r.percentRequired).toBe(89);
     expect(r.blockersAr).toEqual([]);
     expect(r.nextStepKey).toBe('activate');
     expect(r.isLive).toBe(false);

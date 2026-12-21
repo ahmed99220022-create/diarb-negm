@@ -3549,6 +3549,10 @@ export class Coupon {
  *  visible to the employer. */
 @Entity('job_applications')
 @Index(['jobId', 'userId'], { unique: true })
+@Index('UQ_job_applications_user_idempotency', ['userId', 'idempotencyKey'], {
+  unique: true,
+  where: '"idempotencyKey" IS NOT NULL',
+})
 @Index(['userId'])
 export class JobApplication {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -3567,6 +3571,8 @@ export class JobApplication {
    *  opens it from the vendor inbox. No filename-only path survives. */
   @Column({ type: 'text', nullable: true }) cvData?: string;
   @Column({ type: 'text', nullable: true }) summary?: string;
+  /** Coverage-service P2-5: client idempotency key. */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -4122,6 +4128,10 @@ export const SERVICE_REQUEST_TRANSITIONS: Record<
 
 @Entity('service_requests')
 @Index('IDX_dbh_service_requests_vendor', ['vendorId'])
+@Index('UQ_service_requests_booking', ['bookingId'], {
+  unique: true,
+  where: '"bookingId" IS NOT NULL',
+})
 @Index('UQ_service_requests_user_idempotency', ['userId', 'idempotencyKey'], {
   unique: true,
   where: '"idempotencyKey" IS NOT NULL',
@@ -5339,6 +5349,40 @@ export class BookingWaitlist {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** Coverage-service P1-8: recruiter attribution HISTORY. The
+ *  commission report must credit the employee who recruited the
+ *  vendor AT THE TIME of each order/booking, never whoever the
+ *  vendor row points at today — reassigning a recruiter used to
+ *  move the whole past between employees. One open row
+ *  (effectiveTo IS NULL) per vendor mirrors
+ *  vendors.recruitedByEmployeeId; closed rows are immutable
+ *  history. RLS enabled in the creating migration
+ *  (coverage-service-20261221.sql). */
+@Entity('vendor_recruiter_history')
+@Index(['vendorId', 'effectiveFrom'])
+@Index(['employeeId'])
+export class VendorRecruiterHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) employeeId?: string | null;
+  @Column({ type: 'timestamptz' }) effectiveFrom!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) effectiveTo?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** Coverage-service P1-13: scheduler leader fencing tokens — a
+ *  monotonically increasing token per lock name, bumped on every
+ *  acquisition, so a holder whose connection died mid-run can be
+ *  recognised as stale by any consumer that records the token.
+ *  RLS enabled in the creating migration. */
+@Entity('scheduler_fencing_tokens')
+export class SchedulerFencingToken {
+  @PrimaryColumn() name!: string;
+  @Column({ type: 'bigint', default: 0 }) token!: string;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User,
   OtpCode,
@@ -5437,4 +5481,8 @@ export const ALL_ENTITIES = [
   CardGatewayDispute,
   ContentTranslation,
   BookingWaitlist,
+  VendorRecruiterHistory,
+  SchedulerFencingToken,
+
 ];
+

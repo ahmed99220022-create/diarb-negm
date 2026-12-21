@@ -12,6 +12,12 @@
 //   → Awaiting review → Completed / Cancelled / Rejected / Disputed
 //
 // Pure helpers, no imports (unit suite cannot import Nest/TypeORM).
+// Coverage P2-7 honesty: this is a translation layer + a legality
+// FLOOR (domainTransitionPlausible, wired into jobs application
+// status and ops ticket status) — it does NOT replace any domain
+// transition map, and no report reads it yet. Seeker profiles and
+// news items carry no stored status column, so they have no domain
+// map here rather than an invented vocabulary.
 // An unknown status maps to null — never guessed into a state that
 // could hide a real row from a report.
 
@@ -26,7 +32,9 @@ export type CanonicalStatus =
   | 'completed'
   | 'cancelled'
   | 'rejected'
-  | 'disputed';
+  | 'disputed'
+  | 'no_show'
+  | 'terminated';
 
 export const CANONICAL_STATUSES: readonly CanonicalStatus[] = [
   'draft',
@@ -40,6 +48,8 @@ export const CANONICAL_STATUSES: readonly CanonicalStatus[] = [
   'cancelled',
   'rejected',
   'disputed',
+  'no_show',
+  'terminated',
 ];
 
 export const CANONICAL_LABEL_AR: Readonly<Record<CanonicalStatus, string>> = {
@@ -54,6 +64,8 @@ export const CANONICAL_LABEL_AR: Readonly<Record<CanonicalStatus, string>> = {
   cancelled: 'ملغي',
   rejected: 'مرفوض',
   disputed: 'متنازع عليه',
+  no_show: 'لم يحضر',
+  terminated: 'منتهية خدمته',
 };
 
 /** Canonical forward moves. Terminal: completed/cancelled/rejected.
@@ -86,6 +98,7 @@ export const CANONICAL_TRANSITIONS: Readonly<
     'completed',
     'cancelled',
     'disputed',
+    'no_show',
   ],
   assigned: [
     'assigned',
@@ -127,6 +140,8 @@ export const CANONICAL_TRANSITIONS: Readonly<
   completed: ['completed', 'disputed'],
   cancelled: ['cancelled'],
   rejected: ['rejected'],
+  no_show: ['no_show', 'disputed'],
+  terminated: ['terminated'],
   disputed: ['disputed', 'awaiting_review', 'completed', 'cancelled'],
 };
 
@@ -137,7 +152,12 @@ export function canonicalTransitionAllowed(
   return (CANONICAL_TRANSITIONS[from] ?? []).includes(to);
 }
 export function isCanonicalTerminal(s: CanonicalStatus): boolean {
-  return s === 'cancelled' || s === 'rejected';
+  return (
+    s === 'cancelled' ||
+    s === 'rejected' ||
+    s === 'no_show' ||
+    s === 'terminated'
+  );
 }
 /** Completed is final for work but a dispute may still open on it. */
 export function isCanonicalFinal(s: CanonicalStatus): boolean {
@@ -161,7 +181,9 @@ export type StatusDomain =
   | 'employee'
   | 'subscription'
   | 'verification_document'
-  | 'quote';
+  | 'quote'
+  | 'job_application'
+  | 'payment';
 
 /** Domain status → canonical. Vocabularies copied from entities.ts
  *  types; a spec pins every listed value so a new domain status
@@ -183,7 +205,7 @@ export const DOMAIN_STATUS_MAP: Readonly<
     awaiting_payment_confirmation: 'awaiting_review',
     confirmed: 'confirmed',
     completed: 'completed',
-    no_show: 'completed',
+    no_show: 'no_show',
     cancelled: 'cancelled',
   },
   // Courier stages are settled: accept → received(picked_up) →
@@ -220,7 +242,7 @@ export const DOMAIN_STATUS_MAP: Readonly<
     in_progress: 'in_progress',
     waiting_customer: 'on_hold',
     resolved: 'completed',
-    closed: 'completed',
+    closed: 'cancelled',
   },
   task: {
     open: 'pending',
@@ -268,7 +290,7 @@ export const DOMAIN_STATUS_MAP: Readonly<
     active: 'confirmed',
     suspended: 'on_hold',
     on_leave: 'on_hold',
-    terminated: 'cancelled',
+    terminated: 'terminated',
   },
   subscription: {
     active: 'confirmed',
@@ -286,6 +308,21 @@ export const DOMAIN_STATUS_MAP: Readonly<
     open: 'pending',
     chosen: 'confirmed',
     withdrawn: 'cancelled',
+  },
+  job_application: {
+    review: 'awaiting_review',
+    accepted: 'confirmed',
+    rejected: 'rejected',
+  },
+  payment: {
+    awaiting_payment_confirmation: 'awaiting_review',
+    receipt_submitted: 'awaiting_review',
+    paid: 'completed',
+    partially_paid: 'in_progress',
+    pending_cod: 'pending',
+    refunded: 'cancelled',
+    unpaid: 'pending',
+    verified: 'completed',
   },
 };
 
@@ -389,16 +426,21 @@ export function deriveEmployeeLifecycle(input: {
   if (acc === 'terminated') return 'terminated';
   if (acc === 'suspended') return 'suspended';
   if (acc === 'on_leave') return 'on_leave';
-  if (acc === 'active') return 'active';
-  if (input.teamMemberStatus === 'active') return 'active';
+  // Coverage P2-7: an inactive team row or a still-pending
+  // invitation beats a stale accountStatus='active' (no powers
+  // until both the account AND the membership are active), and
+  // an unknown accountStatus never falls through to active.
   if (input.teamMemberStatus === 'inactive') return 'suspended';
   if (input.invitationStatus === 'pending') return 'invited';
+  if (acc === 'active') return 'active';
+  if (acc !== null) return null; // unknown stored value: fail closed
+  if (input.teamMemberStatus === 'active') return 'active';
   if (input.invitationStatus === 'accepted') return 'pending_verification';
   if (
     input.invitationStatus === 'rejected' ||
     input.invitationStatus === 'cancelled'
   )
-    return 'terminated';
+    return null; // declined invitation is not a terminated employee
   return null;
 }
 

@@ -17,6 +17,7 @@ import {
 } from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
+import { createHash } from 'crypto';
 
 // Exact desugaring of an async method with no await: the body runs
 // synchronously (atomicity preserved), a throw becomes a rejected
@@ -63,7 +64,9 @@ export class RedisRateLimitStore implements RateLimitStore {
         'EVAL',
         FIXED_WINDOW_LUA,
         1,
-        this.prefix + key,
+        // Coverage P2-16: keys carry IPs/subjects — hash them like
+        // the shared limiter, never cleartext in Redis.
+        this.prefix + createHash('sha256').update(key).digest('hex'),
         windowMs,
       );
       return typeof count === 'number' && count <= limit;
@@ -136,7 +139,8 @@ export function distributedGlobalRateLimitMiddleware(
     void (async () => {
       const ipOk = await store.hit(`ip:${ip}`, ipLimit, windowMs);
       const userOk =
-        !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
+        // Coverage P2-16: per-USER budget is global, not per-IP.
+        !sub || (await store.hit(`u:${sub}`, userLimit, windowMs));
       if (!ipOk || !userOk) {
         res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
         res.status(429).json({
@@ -146,7 +150,16 @@ export function distributedGlobalRateLimitMiddleware(
         return;
       }
       next();
-    })().catch(() => next()); // store itself never throws; belt & braces
+    })().catch(() => {
+      // Coverage P2-16: a store failure must not silently open the
+      // flood cap — refuse with the same 429 contract (the store's
+      // own in-process fallback makes this path near-unreachable).
+      res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
+      res.status(429).json({
+        statusCode: 429,
+        message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',
+      });
+    });
   };
 }
 

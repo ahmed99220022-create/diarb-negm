@@ -71,6 +71,20 @@ export interface ScaleConfig {
   warnings: string[];
 }
 
+/** Coverage P2-14: ONE instance identity per process (per env
+ *  prefix) — every resolveScaleConfig() call used to mint a fresh
+ *  random id, so queue/pubsub/realtime disagreed on who "self"
+ *  was and origin-echo suppression could fail. */
+const instanceIdByPrefix = new Map<string, string>();
+function stableInstanceId(prefix: string): string {
+  let id = instanceIdByPrefix.get(prefix);
+  if (!id) {
+    id = `${prefix}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    instanceIdByPrefix.set(prefix, id);
+  }
+  return id;
+}
+
 export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
   const warnings: string[] = [];
   const redisUrl = (env.REDIS_URL ?? '').trim() || null;
@@ -154,9 +168,9 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // events whose origin equals ours, so two replicas sharing an
     // operator-set INSTANCE_ID would silently drop each other's
     // events. The env value stays as a human-readable prefix only.
-    instanceId:
-      `${(env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim() || 'inst'}` +
-      `-${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
+    instanceId: stableInstanceId(
+      (env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim() || 'inst',
+    ),
     warnings,
   };
 }
@@ -430,6 +444,13 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
           'by the pooler; lower DB_POOL_MAX/DB_REPLICAS or raise the pooler ceiling',
       );
     }
+  } else if (ceiling === 0 && replicasAssumed) {
+    // Coverage P2-14: replicas=1 is an ASSUMPTION when DB_REPLICAS
+    // is unset — say so at boot instead of silently budgeting for
+    // one replica while the platform may run several.
+    warnings.push(
+      'pool budget assumes DB_REPLICAS=1 (unset) and no DB_POOL_CEILING is known — set DB_REPLICAS + DB_POOL_CEILING before scaling out, or replicas x DB_POOL_MAX can exceed the pooler ceiling unchecked',
+    );
   } else if (ceiling === 0 && replicas > 1) {
     warnings.push(
       `pool budget unverifiable: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) + ` +

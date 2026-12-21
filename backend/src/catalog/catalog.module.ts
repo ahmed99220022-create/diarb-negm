@@ -122,6 +122,7 @@ import type {
   PaymentMethod,
   VendorPaymentMode,
 } from '../entities';
+import { recordRecruiterChange } from '../recruiter-history';
 import {
   JwtAuthGuard,
   OptionalJwtGuard,
@@ -2172,6 +2173,17 @@ export class CatalogService {
     excludeVendorId?: string,
   ): Promise<void> {
     const cat = await this.cats.findOne({ where: { id: categoryId } });
+    // Coverage P1-6: the merged name is reserved globally — a
+    // same-named vendor in another section must not inherit the
+    // merged activity's exemptions (ops checks name+category too).
+    if (
+      cat?.slug !== 'classifieds' &&
+      (nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME
+    ) {
+      throw new ConflictException(
+        'اسم «الإعلانات المبوبة» محجوز للنشاط المدمج في قسم الإعلانات المبوبة — اختر اسمًا تاني لنشاطك',
+      );
+    }
     if (cat?.slug !== 'classifieds') return;
     // Product-rules audit 2026-12-15: naming a NEW activity exactly
     // «الإعلانات المبوبة» used to bypass the single-activity guard and
@@ -2504,8 +2516,19 @@ export class CatalogService {
         )
           ? sanitizePaymentDetails(dto.paymentDetails)
           : {},
+        // Coverage P1-8: the validated recruiter was resolved but
+        // never persisted on owner-create — save it + history.
+        recruitedByEmployeeId: _recruiter ? _recruiter.id : null,
       }),
     );
+    if (_recruiter) {
+      await recordRecruiterChange(
+        this.ds,
+        saved.id,
+        _recruiter.id,
+        admin.id,
+      );
+    }
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
       await this.users.save(owner);
@@ -3153,7 +3176,7 @@ export class CatalogService {
             select: { id: true, slug: true },
           })
         : null,
-      this.products.count({ where: { vendorId: v.id } }),
+      this.products.count({ where: { vendorId: v.id, isAvailable: true } }),
       this.resources.count({ where: { vendorId: v.id } }),
       this.ds
         .getRepository(VendorTeamMember)
@@ -3511,6 +3534,18 @@ export class CatalogService {
       // in the same category mints the same invisible-orders twin as a
       // duplicate approval. (A pending row renamed this way is caught
       // at its approval flip instead.)
+      // Coverage P1-6: renaming TO the merged name outside
+      // classifieds is blocked at any status.
+      if (name === MERGED_ADS_ACTIVITY_NAME) {
+        const curCat = await this.cats.findOne({
+          where: { id: v.categoryId },
+        });
+        if (curCat?.slug !== 'classifieds') {
+          throw new ConflictException(
+            'اسم «الإعلانات المبوبة» محجوز للنشاط المدمج في قسم الإعلانات المبوبة — اختر اسمًا تاني لنشاطك',
+          );
+        }
+      }
       if (v.status === 'approved' && name !== v.nameAr) {
         // R1-D202: إعادة تسمية النشاط المدمج بعيدًا عن اسمه تكسر
         // مسار إعلانات الأهالي (يُبحث عنه بالاسم) — ممنوعة.
@@ -4588,6 +4623,12 @@ export class CatalogService {
       const prevRecruiterId = v.recruitedByEmployeeId ?? null;
       v.recruitedByEmployeeId = recruiter ? recruiter.id : null;
       await this.vendors.save(v);
+      await recordRecruiterChange(
+        this.ds,
+        id,
+        v.recruitedByEmployeeId,
+        admin.id,
+      );
       await this.audit.save(
         this.audit.create({
           actorId: admin.id,

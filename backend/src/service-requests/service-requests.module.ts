@@ -443,6 +443,8 @@ export class ServiceRequestsService {
     const catIds = cats.map((c) => c.id);
     let vendors = await this.vendors.find({
       where: { status: 'approved', categoryId: In(catIds) },
+      // Coverage P2-3: bounded scan — cheapest offers win below.
+      take: 1000,
     });
     vendors = vendors.filter(
       (v) => !isActivityFrozen(v) && (!vendorId || v.id === vendorId),
@@ -455,6 +457,8 @@ export class ServiceRequestsService {
         isAvailable: true,
         vendorId: In(vendors.map((v) => v.id)),
       },
+      order: { price: 'ASC' },
+      take: 1000,
     });
     const out: Array<{
       name: string;
@@ -670,7 +674,10 @@ export class ServiceRequestsService {
           prior.area !== (dto.area ?? '').trim() ||
           String(prior.date).slice(0, 10) !== dto.date ||
           prior.timeHour !== dto.timeHour ||
-          (prior.vendorId ?? null) !== (dto.vendorId ?? null)
+          (prior.vendorId ?? null) !== (dto.vendorId ?? null) ||
+          (prior.description ?? '') !== (dto.description ?? '').trim() ||
+          (prior.pickup ?? null) !== (dto.pickup?.trim() || null) ||
+          (prior.destination ?? null) !== (dto.destination?.trim() || null)
         ) {
           throw new ConflictException(
             'مفتاح عدم التكرار ده اتستخدم لطلب خدمة مختلف — ابدأ طلبًا جديدًا',
@@ -810,14 +817,8 @@ export class ServiceRequestsService {
       ) {
         return this.present(dup);
       }
-      const openCount = await this.requests.count({
-        where: { userId: user.id, status: 'open' },
-      });
-      if (openCount >= 20) {
-        throw new BadRequestException(
-          'عندك طلبات خدمة مفتوحة كتير — اقفل أو ألغي منها الأول',
-        );
-      }
+      // Coverage P2-3: the old second open-cap (20) was unreachable
+      // behind the 10-cap above — removed, one honest cap.
       const recent =
         typeof this.requests.createQueryBuilder === 'function'
           ? await this.requests
@@ -938,7 +939,7 @@ export class ServiceRequestsService {
         }
       }
       const notified = new Set<string>();
-      for (const v of recipients.slice(0, 100)) {
+      const notifyOne = async (v: Vendor) => {
         if (!notified.has(v.ownerId)) {
           notified.add(v.ownerId);
           await this.notify(
@@ -960,6 +961,10 @@ export class ServiceRequestsService {
           { ...reqData, vendorId: v.id },
           user.id,
         );
+      };
+      const capped = recipients.slice(0, 100);
+      for (let i = 0; i < capped.length; i += 10) {
+        await Promise.allSettled(capped.slice(i, i + 10).map(notifyOne));
       }
     } catch {
       /* best effort — the request itself is already saved */
@@ -1112,6 +1117,41 @@ export class ServiceRequestsService {
         'ده طلبك — ماينفعش تقدّم عرض سعر على طلبك بنفسك',
       );
     }
+    // Coverage P2-1: idempotent replay BEFORE status/expiry/freeze
+    // gates (like create) — a landed quote returns as-is even if
+    // the request closed since; different content (note included)
+    // under the same key is a 409.
+    {
+      const earlyKey = normalizeIdemKey(dto.idempotencyKey);
+      if (earlyKey && UUID_RE.test(dto.productId)) {
+        const earlyProduct = await this.products.findOne({
+          where: { id: dto.productId },
+        });
+        if (earlyProduct) {
+          const mineEarly = await this.myServiceVendors(user.id, true);
+          if (mineEarly.some((v) => v.id === earlyProduct.vendorId)) {
+            const prior = await this.quotes.findOne({
+              where: { vendorId: earlyProduct.vendorId, idempotencyKey: earlyKey },
+            });
+            if (prior) {
+              if (
+                prior.requestId !== requestId ||
+                prior.productId !== earlyProduct.id ||
+                Number(prior.price) !== Number(dto.price) ||
+                (prior.note ?? null) !== (dto.note?.trim() || null)
+              ) {
+                throw new ConflictException(
+                  'مفتاح عدم التكرار ده اتستخدم لعرض سعر مختلف',
+                );
+              }
+              return (await this.presentQuotes(requestId)).find(
+                (q) => q.id === prior.id,
+              );
+            }
+          }
+        }
+      }
+    }
     if (!(
       r.status === 'open' ||
       ((r.status === 'accepted' || r.status === 'assigned') && !r.vendorId)
@@ -1184,7 +1224,8 @@ export class ServiceRequestsService {
         if (
           prior.requestId !== requestId ||
           prior.productId !== product.id ||
-          Number(prior.price) !== Number(dto.price)
+          Number(prior.price) !== Number(dto.price) ||
+          (prior.note ?? null) !== (dto.note?.trim() || null)
         ) {
           throw new ConflictException(
             'مفتاح عدم التكرار ده اتستخدم لعرض سعر مختلف',
@@ -1467,7 +1508,7 @@ export class ServiceRequestsService {
       isOwner &&
       dto.vendorId &&
       !isMine &&
-      ['accepted', 'assigned'].includes(dto.status)
+      ['accepted', 'assigned', 'done'].includes(dto.status)
     ) {
       if (r.vendorId && r.vendorId !== dto.vendorId) {
         throw new BadRequestException('الطلب ده مثبّت على نشاط تاني خلاص');
@@ -1503,6 +1544,14 @@ export class ServiceRequestsService {
         }
         pinVendorId = target.id;
       }
+    }
+    // Coverage P1-1: finishing an UNPINNED broadcast request must
+    // name the activity that did the work — reports/money never
+    // attach to an unconfirmed activity.
+    if (isOwner && !isMine && dto.status === 'done' && !r.vendorId && !pinVendorId) {
+      throw new BadRequestException(
+        'حدد النشاط اللي نفّذ الطلب قبل تعليمه منجز — الطلب لسه مش مثبّت على نشاط',
+      );
     }
     if (!isOwner) {
       if (!isMine) {
@@ -1564,6 +1613,15 @@ export class ServiceRequestsService {
               'قبول طلب الخدمة لنشاط مطابق لنوع الخدمة بس',
             );
           }
+          // Coverage P1-1: a matching vendor may not finish a
+          // broadcast request that was never pinned to HIS
+          // activity (it may have been accepted/executed by
+          // someone else) — accept/pin first, then finish.
+          if (dto.status === 'done') {
+            throw new ForbiddenException(
+              'الطلب ده لسه مش مثبّت على نشاطك — اقبله الأول عشان يتثبّت عليك وبعدين علّمه منجز',
+            );
+          }
           const serviceProducts = await this.products.find({
             where: {
               kind: 'service',
@@ -1595,8 +1653,10 @@ export class ServiceRequestsService {
               assertActivityNotFrozen(chosen);
               pinVendorId = chosen.id;
             } else if (candidates.length === 1) {
+              // Coverage P1-1: freeze check on the sole candidate too.
+              assertActivityNotFrozen(candidates[0]);
               pinVendorId = candidates[0].id;
-            } else if (dto.status !== 'done') {
+            } else {
               // Several of his activities match: pinning the wrong
               // one would hand the job (and its reports) to the
               // wrong activity — the inbox sends its business id.
@@ -1636,6 +1696,7 @@ export class ServiceRequestsService {
       paymentStatus: string;
       date: string;
       startTime: string;
+      totalPrice?: string | number | null;
     } | null = null;
     const effectiveBookingId = dto.bookingId || r.bookingId || null;
     let confirmVendorId: string | null = null;
@@ -1669,9 +1730,10 @@ export class ServiceRequestsService {
           paymentStatus: string;
           date: string;
           startTime: string;
+          totalPrice?: string | number | null;
         }>
       >(
-        'SELECT "userId", "vendorId", "productId", "resourceId", status, "paymentStatus", date::text AS date, "startTime" FROM bookings WHERE id = $1',
+        'SELECT "userId", "vendorId", "productId", "resourceId", status, "paymentStatus", date::text AS date, "startTime", "totalPrice" FROM bookings WHERE id = $1',
         [effectiveBookingId],
       );
       if (!bkRows?.length)
@@ -1702,6 +1764,47 @@ export class ServiceRequestsService {
         });
         if (!prod || prod.kind !== 'service') {
           throw new BadRequestException('الحجز المرتبط لازم يكون حجز خدمة');
+        }
+        // Coverage P2-2: the booked product must name THIS request
+        // type, its section must be active and the activity not
+        // frozen at confirm time, and a chosen quote's price must
+        // be the booking price.
+        if (!this.productNamesType(prod, r.type)) {
+          throw new BadRequestException(
+            'الخدمة المحجوزة مش من نوع الخدمة المطلوب في الطلب',
+          );
+        }
+        if (bk.vendorId) {
+          const bkVendor = await this.vendors.findOne({
+            where: { id: bk.vendorId },
+          });
+          if (bkVendor) {
+            assertActivityNotFrozen(bkVendor, isOwner);
+            const catMap = await this.serviceCategoryMap();
+            const cat = catMap.get(bkVendor.categoryId);
+            if (cat && !cat.isActive) {
+              throw new BadRequestException(
+                'قسم الخدمة دي موقوف مؤقتًا من إدارة المنصة',
+              );
+            }
+          }
+          const chosenQuote = await this.quotes.findOne({
+            where: {
+              requestId: r.id,
+              vendorId: bk.vendorId,
+              productId: bk.productId,
+            },
+            order: { createdAt: 'DESC' },
+          });
+          if (
+            chosenQuote &&
+            bk.totalPrice != null &&
+            Number(bk.totalPrice) !== Number(chosenQuote.price)
+          ) {
+            throw new BadRequestException(
+              'سعر الحجز لازم يكون سعر عرض السعر المختار بالظبط',
+            );
+          }
         }
         confirmVendorId = bk.vendorId;
         const linked = await this.requests.findOne({
@@ -1782,7 +1885,9 @@ export class ServiceRequestsService {
       }
     }
     const statusBefore = r.status;
-    const claim = await this.requests.update(
+    let claim: { affected?: number | null };
+    try {
+      claim = await this.requests.update(
       // Pinning claims the still-unpinned row too: two vendors
       // racing to accept/assign an owner-moved (accepted, unpinned)
       // request — exactly one pins it, the loser 409s.
@@ -1798,7 +1903,18 @@ export class ServiceRequestsService {
             : {}),
         ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
       },
-    );
+      );
+    } catch (e) {
+      // Coverage P1-3: partial unique index on bookingId is the
+      // concurrent-confirm backstop — surface it as a clean 409.
+      const code =
+        (e as { code?: string; driverError?: { code?: string } }).driverError
+          ?.code ?? (e as { code?: string }).code;
+      if (e instanceof QueryFailedError && code === '23505') {
+        throw new ConflictException('الحجز ده مرتبط بطلب خدمة تاني خلاص');
+      }
+      throw e;
+    }
     if (!claim.affected) {
       const fresh = await this.requests.findOne({ where: { id: r.id } });
       throw new ConflictException(
@@ -2088,22 +2204,50 @@ export class ServiceRequestsService {
     const { requestNumber, type, status } = r;
     const notifyVendorId = r.vendorId ?? null;
     const notifyCustomerId = r.userId;
-    await this.ds.transaction(async (tx) => {
-      await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
-      await tx.getRepository(ServiceRequest).delete({ id });
-    });
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'service_request.deleted',
-        resourceType: 'service_request',
-        resourceId: id,
-        resourceName: requestNumber,
-        details: { requestNumber, type, status },
-      }),
-    );
+    // Coverage P1-2: lock the row and RE-CHECK the money guard
+    // inside the transaction (a concurrent confirm-with-booking
+    // between the pre-check and the delete used to lose its
+    // record), and write the audit row in the SAME transaction —
+    // no 500-after-delete, no unaudited delete.
+    await this.ds.transaction(async (tx) => {
+      const reqRepo = tx.getRepository(ServiceRequest);
+      const locked =
+        typeof reqRepo.findOne === 'function'
+          ? await reqRepo.findOne({
+              where: { id },
+              lock: { mode: 'pessimistic_write' },
+            })
+          : r;
+      if (!locked) throw new NotFoundException('طلب الخدمة غير موجود');
+      if (
+        locked.status === 'confirmed' ||
+        (locked.status === 'done' && locked.bookingId)
+      ) {
+        throw new ConflictException(
+          'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
+        );
+      }
+      await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
+      await reqRepo.delete({ id });
+      const auditRepo = tx.getRepository(AuditLog);
+      if (
+        typeof auditRepo.save === 'function' &&
+        typeof auditRepo.create === 'function'
+      ) {
+        await auditRepo.save(
+          auditRepo.create({
+            actorId: admin.id,
+            actorName: actor?.fullName ?? null,
+            action: 'service_request.deleted',
+            resourceType: 'service_request',
+            resourceId: id,
+            resourceName: requestNumber,
+            details: { requestNumber, type, status: locked.status },
+          }),
+        );
+      }
+    });
     // P2-4: the concerned parties hear about the deletion.
     try {
       if (notifyCustomerId !== admin.id) {

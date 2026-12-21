@@ -71,6 +71,7 @@ import { RealtimeService } from './push/push.module';
 import { sharedQueue } from './scale/queue';
 import { resolveTrustProxy } from './trust-proxy';
 import { resolveScaleConfig } from './scale/scale-config';
+import { resolveGlobalConfig } from './global/locale-config';
 import {
   rateLimitStoreFromEnv,
   distributedGlobalRateLimitMiddleware,
@@ -620,6 +621,12 @@ async function bootstrap() {
   const scaleCfg = resolveScaleConfig();
   for (const w of scaleCfg.warnings)
     console.warn(`[scale] ${redactLogString(w)}`);
+  // Coverage P2-9: global config seam is validated at boot and
+  // its warnings surface here — flags OFF keeps Egypt/EGP/ar-EG/
+  // Africa-Cairo exactly; nothing silently half-activates.
+  const globalCfg = resolveGlobalConfig();
+  for (const w of globalCfg.warnings)
+    console.warn(`[global] ${redactLogString(w)}`);
   // Phase6 Team C: cross-instance cache coherence. With
   // SCALE_SSE_REDIS on, a mutation here broadcasts '__invalidate'
   // and every other replica clears its public cache / tiers cache

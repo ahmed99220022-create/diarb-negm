@@ -102,13 +102,19 @@ export function computeOnboardingReadiness(
   const hasLocation =
     nonEmpty(s.city) ||
     nonEmpty(s.area) ||
-    (typeof s.lat === 'number' && typeof s.lng === 'number');
+    (typeof s.lat === 'number' &&
+      Number.isFinite(s.lat) &&
+      Math.abs(s.lat) <= 90 &&
+      typeof s.lng === 'number' &&
+      Number.isFinite(s.lng) &&
+      Math.abs(s.lng) <= 180);
   const branchCount = s.branchCount ?? (hasLocation ? 1 : 0);
   const methods = s.enabledPaymentMethods ?? [];
   const configured = s.noPaymentSection === true || methods.length > 0;
   const hasSchedule =
-    (Array.isArray(s.workingDays) && s.workingDays.length > 0) ||
-    nonEmpty(s.workingHours?.from) ||
+    (Array.isArray(s.workingDays) &&
+      s.workingDays.some((d) => Number.isInteger(d) && d >= 0 && d <= 6)) ||
+    (nonEmpty(s.workingHours?.from) && nonEmpty(s.workingHours?.to)) ||
     nonEmpty(s.hoursText);
   const verified = ['verified', 'trusted', 'premium_partner'].includes(
     s.verificationStatus ?? '',
@@ -219,11 +225,14 @@ export function computeOnboardingReadiness(
   ];
 
   const requiredSteps = steps.filter((x) => x.required);
-  const requiredDone = requiredSteps.filter((x) => x.state === 'done').length;
   const blockersAr = requiredSteps
     .filter((x) => x.state !== 'done')
     .map((x) => `${x.labelAr}: ${x.hintAr}`);
-  const canRequestApproval = blockersAr.length === 0;
+  // Coverage P2-8: a rejected/suspended vendor cannot request
+  // approval again through readiness — owner decision first.
+  const ownerBlocked =
+    s.vendorStatus === 'rejected' || s.vendorStatus === 'suspended';
+  const canRequestApproval = blockersAr.length === 0 && !ownerBlocked;
 
   steps.push({
     key: 'readiness',
@@ -238,7 +247,13 @@ export function computeOnboardingReadiness(
     key: 'activate',
     labelAr: 'التفعيل',
     required: true,
-    state: isLive ? 'done' : canRequestApproval ? 'missing' : 'blocked',
+    state: isLive
+      ? 'done'
+      : ownerBlocked
+        ? 'blocked'
+        : canRequestApproval
+          ? 'missing'
+          : 'blocked',
     hintAr: isLive
       ? 'النشاط شغال وظاهر للعملاء'
       : s.vendorStatus === 'approved'
@@ -251,15 +266,20 @@ export function computeOnboardingReadiness(
   });
 
   const firstMissing = steps.find((x) => x.required && x.state === 'missing');
+  // Coverage P2-8: percent/total cover ALL required steps
+  // including readiness + activate — 100% only when live.
+  const allRequired = steps.filter((x) => x.required);
+  const requiredDone = allRequired.filter((x) => x.state === 'done').length;
   return {
     steps,
-    nextStepKey: isLive ? null : (firstMissing?.key ?? 'activate'),
+    nextStepKey:
+      isLive || ownerBlocked ? null : (firstMissing?.key ?? 'activate'),
     requiredDone,
-    requiredTotal: requiredSteps.length,
+    requiredTotal: allRequired.length,
     percentRequired:
-      requiredSteps.length === 0
+      allRequired.length === 0
         ? 100
-        : Math.round((requiredDone / requiredSteps.length) * 100),
+        : Math.round((requiredDone / allRequired.length) * 100),
     blockersAr,
     canRequestApproval,
     isLive,

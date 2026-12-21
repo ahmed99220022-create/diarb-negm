@@ -386,6 +386,18 @@ function jobsSvc(vendor: Row) {
     create: (x: Row) => x,
     save: (x: Row) => Promise.resolve({ ...x, id: AD }),
     count: () => Promise.resolve(1),
+    // Coverage P2-4: listJobs scans via a cloned query builder.
+    createQueryBuilder: () => {
+      const qb: Row = {};
+      for (const m of ['where', 'andWhere', 'orderBy', 'addOrderBy', 'skip', 'take'])
+        qb[m] = () => qb;
+      qb.clone = () => qb;
+      qb.getMany = () =>
+        Promise.resolve([
+          { id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' },
+        ]);
+      return qb;
+    },
   };
   svc.apps = {
     count: () => Promise.resolve(0),

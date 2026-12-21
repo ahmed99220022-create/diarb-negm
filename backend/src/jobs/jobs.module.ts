@@ -44,6 +44,7 @@ import {
   Notification,
   AuditLog,
   VendorTeamMember,
+  AppConfig,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import {
@@ -85,6 +86,7 @@ import { dayStr } from '../common';
 import { HttpException } from '@nestjs/common';
 import { isCategoryActive } from '../category-gates';
 import { sniffImageType, sanitizeImageBytes } from '../image-sanitize';
+import { inflateSync } from 'zlib';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -160,6 +162,36 @@ export function sniffCvType(buf: Buffer): string | null {
     const text = buf.toString('latin1');
     if (/\/(JavaScript|JS|OpenAction|AA|Launch|EmbeddedFiles)\b/.test(text))
       return null;
+    // Coverage P2-5: compressed object/content streams can hide
+    // the same markers — inflate every Flate stream (bounded) and
+    // scan the plain text too; a stream that will not inflate is
+    // left to the reader, never trusted here.
+    let idx = 0;
+    let scanned = 0;
+    while (scanned < 64) {
+      const st = text.indexOf('stream', idx);
+      if (st === -1) break;
+      let start = st + 6;
+      if (text[start] === '\r') start++;
+      if (text[start] === '\n') start++;
+      const en = text.indexOf('endstream', start);
+      if (en === -1) break;
+      idx = en + 9;
+      scanned++;
+      try {
+        const inflated = inflateSync(buf.subarray(start, en), {
+          maxOutputLength: 8 * 1024 * 1024,
+        }).toString('latin1');
+        if (
+          /\/(JavaScript|JS|OpenAction|AA|Launch|EmbeddedFiles)\b/.test(
+            inflated,
+          )
+        )
+          return null;
+      } catch {
+        /* not a Flate stream (image data etc.) */
+      }
+    }
     return 'application/pdf';
   }
   if (
@@ -291,6 +323,7 @@ export class ApplyJobDto {
    *  3,000,000 chars here as the backstop). */
   @IsOptional() @IsString() @MaxLength(3000000) cvData?: string;
   @IsOptional() @IsString() @MaxLength(5000) summary?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** R35 (S4-D04): vendor edit of his own job — every field optional,
  *  at least the title/salary the form always sends. */
@@ -464,6 +497,22 @@ export class JobsService {
     resourceId: string,
     details: Record<string, unknown> = {},
   ) {
+    // Coverage P1-11: audit/notify after a landed mutation are
+    // best-effort — their failure must never 500 a succeeded write
+    // (retry then collides with duplicate/404).
+    try {
+      await this.logInner(actorId, action, resourceType, resourceId, details);
+    } catch {
+      /* best effort */
+    }
+  }
+  private async logInner(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
     const actor = actorId
       ? await this.users.findOne({ where: { id: actorId } })
       : null;
@@ -485,6 +534,19 @@ export class JobsService {
    *  application, a new job post, or a seeker profile never reached
    *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
   private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    try {
+      await this.notifyInner(userId, type, titleAr, bodyAr, data);
+    } catch {
+      /* Coverage P1-11: best-effort bell — see log(). */
+    }
+  }
+  private async notifyInner(
     userId: string,
     type: string,
     titleAr: string,
@@ -570,7 +632,9 @@ export class JobsService {
     });
     for (const a of admins) {
       if (skip.includes(a.id)) continue;
-      await this.notify(a.id, type, titleAr, bodyAr, data);
+      await this.notify(a.id, type, titleAr, bodyAr, data).catch(
+        () => undefined,
+      );
     }
   }
 
@@ -614,72 +678,92 @@ export class JobsService {
   async healJobsSeed() {
     if (this.jobsSeedHealed)
       return { seeded: false, reason: 'already healed this process' };
-    // Classifieds-extra P2-5: قفل استشاري يمنع زرعًا مزدوجًا من
-    // أول طلبين متزامنين على جدول فارغ، وإعادة عدّ داخل القفل.
+    // Coverage P1-4: seed ONCE ever. A durable marker in
+    // app_config records that seeding already happened (or that
+    // real jobs existed), so an owner who deletes every job does
+    // NOT get the seed jobs resurrected by the next boot/GET, and
+    // listJobs no longer takes an advisory lock on every public
+    // read (boot-only now). Seed vendors must themselves be
+    // eligible publishers (approved/unfrozen/activated, sections
+    // on) — name match alone never publishes.
+    const MARKER = 'jobs_seed_done';
+    const run = async (
+      jobsRepo: Repository<Job>,
+      vendorsRepo: Repository<Vendor>,
+      configRepo: Repository<AppConfig> | null,
+    ) => {
+      const marker = configRepo
+        ? await configRepo.findOne({ where: { key: MARKER } }).catch(() => null)
+        : null;
+      if (marker) return { seeded: false, reason: 'already seeded' };
+      const count = await jobsRepo.count();
+      const mark = async () => {
+        if (!configRepo) return;
+        await configRepo
+          .save(
+            configRepo.create({
+              key: MARKER,
+              value: { at: new Date().toISOString() },
+            }),
+          )
+          .catch(() => undefined);
+      };
+      if (count > 0) {
+        await mark();
+        return { seeded: false, reason: 'jobs already exist', count };
+      }
+      const names = [...new Set(JOBS_R8.map((j) => j.vendorName))];
+      const vendors = await vendorsRepo.find({
+        where: { nameAr: In(names) },
+      });
+      const byName = new Map<string, Vendor>();
+      for (const v of vendors) {
+        if (
+          this.vendorMayPublishJobs(v) &&
+          (await this.jobVendorEligible(v).catch(() => false))
+        ) {
+          if (!byName.has(v.nameAr)) byName.set(v.nameAr, v);
+        }
+      }
+      let inserted = 0;
+      for (const j of JOBS_R8) {
+        const v = byName.get(j.vendorName);
+        if (!v) continue;
+        await jobsRepo.save(
+          jobsRepo.create({
+            vendorId: v.id,
+            title: j.title,
+            companyName: j.companyName,
+            location: j.location,
+            salaryText: j.salaryText,
+            description: j.description,
+            specialization: j.specialization,
+          }),
+        );
+        inserted++;
+      }
+      if (inserted > 0) await mark();
+      return { seeded: inserted > 0, inserted };
+    };
     if (typeof this.ds?.transaction === 'function') {
       return this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           'jobs-seed-heal',
         ]);
-        const count = await tx.getRepository(Job).count();
-        if (count > 0) {
-          this.jobsSeedHealed = true;
-          return { seeded: false, reason: 'jobs already exist', count };
-        }
-        const names = [...new Set(JOBS_R8.map((j) => j.vendorName))];
-        const vendors = await tx
-          .getRepository(Vendor)
-          .find({ where: { nameAr: In(names) } });
-        const byName = new Map(vendors.map((v) => [v.nameAr, v]));
-        let inserted = 0;
-        for (const j of JOBS_R8) {
-          const v = byName.get(j.vendorName);
-          if (!v) continue;
-          await tx.getRepository(Job).save(
-            tx.getRepository(Job).create({
-              vendorId: v.id,
-              title: j.title,
-              companyName: j.companyName,
-              location: j.location,
-              salaryText: j.salaryText,
-              description: j.description,
-              specialization: j.specialization,
-            }),
-          );
-          inserted++;
-        }
-        this.jobsSeedHealed = true;
-        return { seeded: true, inserted };
+        return run(
+          tx.getRepository(Job),
+          tx.getRepository(Vendor),
+          tx.getRepository(AppConfig),
+        );
       });
     }
-    const count = await this.jobs.count();
-    if (count > 0) {
-      this.jobsSeedHealed = true;
-      return { seeded: false, reason: 'jobs already exist', count };
-    }
-    const vendors = await this.vendors.find({
-      where: { nameAr: In([...new Set(JOBS_R8.map((j) => j.vendorName))]) },
-    });
-    const byName = new Map(vendors.map((v) => [v.nameAr, v]));
-    let inserted = 0;
-    for (const j of JOBS_R8) {
-      const v = byName.get(j.vendorName);
-      if (!v) continue;
-      await this.jobs.save(
-        this.jobs.create({
-          vendorId: v.id,
-          title: j.title,
-          companyName: j.companyName,
-          location: j.location,
-          salaryText: j.salaryText,
-          description: j.description,
-          specialization: j.specialization,
-        }),
-      );
-      inserted++;
-    }
-    this.jobsSeedHealed = true;
-    return { seeded: true, inserted };
+    return run(
+      this.jobs,
+      this.vendors,
+      typeof this.ds?.getRepository === 'function'
+        ? this.ds.getRepository(AppConfig)
+        : null,
+    );
   }
 
   /** GEO-EXTRA P1-1: one public-visibility gate for jobs — the
@@ -720,6 +804,23 @@ export class JobsService {
       );
     return new Date(t);
   }
+  /** Coverage P1-5: the jobs section switch closes seekers too —
+   *  an explicitly disabled section refuses list/create. */
+  private async assertJobsSectionActive(): Promise<void> {
+    try {
+      const cat = await this.ds
+        .getRepository(Category)
+        .findOne({ where: { slug: 'jobs' } });
+      if (cat && cat.isActive === false) {
+        throw new ForbiddenException(
+          'قسم الوظائف موقوف مؤقتًا من إدارة المنصة',
+        );
+      }
+    } catch (e) {
+      if (e instanceof ForbiddenException) throw e;
+      /* category read failure: other gates still apply */
+    }
+  }
   private async assertJobVendorEligible(v: Vendor | null): Promise<void> {
     if (!(await this.jobVendorEligible(v))) {
       throw new ForbiddenException(
@@ -737,8 +838,8 @@ export class JobsService {
     const specFilter = scalarQueryParam(specialization, 'التخصص');
     const qFilter = scalarQueryParam(q);
     const pg = parsePagination(page);
-    const today = dayStr(new Date())!;
-    await this.healJobsSeed();
+    // Coverage P1-4: no seed heal / advisory lock on the public
+    // read path — boot heals once (marker-guarded).
     // GEO-EXTRA P1-1: public board only — approved employer +
     // enabled sections, enforced in SQL (EXISTS gates) so paging
     // stays exact and ineligible rows never load.
@@ -895,6 +996,7 @@ export class JobsService {
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     if (v) this.assertVendorMayPublishJobs(v, user);
+    await this.assertJobsSectionActive();
     // adv5 P2-10: whitespace-only title, and companyName impersonation
     // (a job could claim to be another company / the platform).
     // companyName is the vendor's own name, always — the DTO field is
@@ -1027,9 +1129,19 @@ export class JobsService {
     }
     // تجميد/اعتماد/تفعيل: إنشاء وظيفة نشر عام — نشاط غير معتمَد
     // أو موقوف أو غير مفعَّل ممنوع (P1-3).
-    this.assertVendorMayPublishJobs(v, user);
-    // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    // Coverage P2-6: even the owner cannot mint a job for a
+    // pending/frozen/unactivated activity — it would be invisible
+    // and un-appliable. Same publisher gate for everyone.
+    if (!this.vendorMayPublishJobs(v)) {
+      throw new ForbiddenException(
+        'النشاط لسه مش معتمد أو صلاحياته مش مفعّلة — الوظائف بتتنشر بعد اعتماد النشاط وتفعيل صلاحيات التاجر',
+      );
+    }
+    if (!dto.title?.trim())
+      throw new BadRequestException('عنوان الوظيفة مطلوب');
+    if (dto.companyName !== undefined && !dto.companyName.trim())
+      throw new BadRequestException('اسم الشركة مطلوب');
+    assertActivityNotFrozen(v, false);
     // GEO-EXTRA P1-1: no publishing for a non-approved activity or
     // into a disabled section (admin included — the row would be
     // public the moment it lands).
@@ -1073,8 +1185,64 @@ export class JobsService {
     if (!UUID_RE.test(jobId)) throw new NotFoundException('الوظيفة غير موجودة');
     const j = await this.jobs.findOne({ where: { id: jobId } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
+    // Coverage P2-5: idempotent replay returns the landed
+    // application (lost response), different job under the key 409s.
+    const idemKey = dto.idempotencyKey?.trim() || null;
+    if (idemKey) {
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idemKey)) {
+        throw new BadRequestException(
+          'مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق',
+        );
+      }
+      const prior = await this.apps.findOne({
+        where: { userId: user.id, idempotencyKey: idemKey },
+      });
+      if (prior) {
+        if (prior.jobId !== jobId) {
+          throw new ConflictException(
+            'مفتاح عدم التكرار ده اتستخدم لتقديم مختلف',
+          );
+        }
+        return {
+          id: prior.id,
+          jobId,
+          jobTitle: j.title,
+          companyName: j.companyName,
+          name: prior.name,
+          phone: prior.phone,
+          notes: prior.notes ?? null,
+          status: prior.status,
+          cv: prior.cvFileName ?? null,
+          cvData: prior.cvData ?? null,
+          summary: prior.summary ?? null,
+          createdAt: prior.createdAt,
+          deduped: true,
+        };
+      }
+    }
     // تجميد النشاط: نشاط مجمّد ما يستقبلش طلبات تقديم جديدة.
     const jobVendor = await this.vendors.findOne({ where: { id: j.vendorId } });
+    // Coverage P2-5: the employer and his team cannot apply to
+    // their own job (fake applications / phone harvesting).
+    if (jobVendor && jobVendor.ownerId === user.id) {
+      throw new ForbiddenException('دي وظيفة نشاطك — ماينفعش تقدّم عليها');
+    }
+    if (jobVendor && typeof this.ds?.getRepository === 'function') {
+      const teamRow = await this.ds
+        .getRepository(VendorTeamMember)
+        .findOne({ where: { vendorId: jobVendor.id, userId: user.id } })
+        .catch(() => null);
+      if (
+        teamRow &&
+        (teamRow as { vendorId?: string }).vendorId === jobVendor.id &&
+        (teamRow as { userId?: string }).userId === user.id &&
+        (teamRow as { status?: string }).status !== 'inactive'
+      ) {
+        throw new ForbiddenException(
+          'إنت من فريق النشاط صاحب الوظيفة — ماينفعش تقدّم عليها',
+        );
+      }
+    }
     if (isActivityFrozen(jobVendor))
       throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (!this.vendorMayPublishJobs(jobVendor))
@@ -1088,6 +1256,14 @@ export class JobsService {
     // (withdrawal used to erase the attempt). Name/phone binding to
     // the applicant account stays here.
     const applicant = await this.users.findOne({ where: { id: user.id } });
+    // Coverage P2-5: phone binding must not silently drop when the
+    // account has no phone — the applicant adds his number to his
+    // account first, then applies with that same number.
+    if (applicant && !applicant.phone) {
+      throw new BadRequestException(
+        'ضيف رقم موبايلك لحسابك الأول — التقديم لازم يكون برقم حسابك المسجل',
+      );
+    }
     if (
       applicant?.phone &&
       normalizeEgyptianPhone(dto.phone) !==
@@ -1143,6 +1319,7 @@ export class JobsService {
               ? validateCvDataUrl(dto.cvData)
               : undefined,
             summary: dto.summary?.trim() || undefined,
+            idempotencyKey: idemKey,
           });
         if (typeof this.ds?.transaction === 'function') {
           return this.ds.transaction(async (tx) => {
@@ -1161,6 +1338,11 @@ export class JobsService {
               throw new BadRequestException(
                 'الوظيفة دي اتقفلت أو انتهت — مش بتستقبل تقديمات',
               );
+            const dup = await tx
+              .getRepository(JobApplication)
+              .findOne({ where: { jobId, userId: user.id } });
+            if (dup)
+              throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
             const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
             const attempts = tx.getRepository(JobApplicationAttempt);
             const [total, perJob] = await Promise.all([
@@ -1311,6 +1493,7 @@ export class JobsService {
   ) {
     // Classifieds-extra P2-5: تصفح محدود (كان كل الملفات وأرقامها
     // في طلب واحد).
+    await this.assertJobsSectionActive();
     const pg = parsePagination(page);
     // adv5 P2-12: specialization matches original OR either twin
     // (jobs already did; seekers were exact-only), and expired
@@ -1349,6 +1532,9 @@ export class JobsService {
 
   // أنشئ ملف باحث عن عمل.
   async createSeeker(user: AuthedUser, dto: CreateSeekerDto) {
+    await this.assertJobsSectionActive();
+    if (!dto.name?.trim())
+      throw new BadRequestException('اسم الباحث عن عمل مطلوب');
     // Fix round 10 (J-1): the frontend never sends `title` — derive
     // it from the specialization (the seeker's headline), so the
     // submit is a 201 instead of a 400. `area` + `note` are stored
@@ -1612,6 +1798,11 @@ export class JobsService {
         'طلب التقديم اتغيّر أو اتسحب — حدّث الصفحة وحاول تاني',
       );
     const saved = { ...a, status: dto.status };
+    await this.log(user.id, 'job_application.status_changed', 'job_application', id, {
+      from: a.status,
+      to: dto.status,
+      jobId: j.id,
+    }).catch(() => undefined);
     // F32 (notifs-matrix): the employer changing an application's
     // review status created NO notification (known open hook S4-D07)
     // — the applicant only learned by re-opening his list. Tell him

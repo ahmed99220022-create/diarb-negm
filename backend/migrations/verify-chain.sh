@@ -164,6 +164,7 @@ FILES=(
   # Coverage-card P2-12: per-provider uniques + FKs (no new table).
   card-coverage-fix-20261221.sql
   coverage1-banners-recurring.sql
+  coverage-service-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
