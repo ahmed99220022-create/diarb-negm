@@ -24739,7 +24739,7 @@ function w3SetRxMethod(id){
     if(typeof w3MirrorRxOrder==='function') w3MirrorRxOrder(res);
     if(typeof w3MirrorOrder==='function') w3MirrorOrder(res);
     closeModal();
-    if(res && (res.status==='confirmed' || res.paymentStatus==='paid')){ toast('تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.'); if(typeof render==='function') render(); return; }
+    if(res && res.receiptStatus!=='pending' && (res.status==='confirmed' || res.paymentStatus==='paid')){ toast('تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.'); if(typeof render==='function') render(); return; }
     openModal(w3PayDetailHTML(r, 'ادفع لصيدليتك — '+(r.no||'')));
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نتسجيل طريقة الدفع.', true); });
 }

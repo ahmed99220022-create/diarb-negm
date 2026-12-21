@@ -342,8 +342,8 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     noSwallow(block(gh, 'frontend', 2));
     noSwallow(block(gh, 'e2e', 2), [
       [
-        '          if [ -n "${ONLY_SUITE:-}" ] && [ "${{ matrix.shard }}" != "0" ]; then',
-        '            echo "PARTIAL: skipping shard ${{ matrix.shard }} (partial mode, shard 0 only)"',
+        '          if [ -n "${ONLY_SUITE:-}" ] && [ "$SHARD" != "0" ]; then',
+        '            echo "PARTIAL: skipping shard $SHARD (partial mode, shard 0 only)"',
         '            exit 0',
         '          fi',
       ].join('\n'),
@@ -405,9 +405,13 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
   });
 
-  it('GitHub Actions runs Python FULL by default (not opt-in, not conditional)', () => {
+  it('GitHub Actions runs Python FULL on every gate trigger', () => {
     const py = block(gh, 'python-full', 2);
-    expect(py).not.toMatch(/^ {4}if:/m); // job-level condition only; step-level if: always() is fine
+    // Gate triggers = manual dispatch + ci-* branches; main/PR
+    // pushes run the lighter jobs only (documented in ci.yml).
+    expect(py).toContain(
+      "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+    );
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -432,13 +436,14 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
   it('gate summary needs every job, so it cannot go green over a red job', () => {
     const summary = block(gh, 'summary', 2);
     expect(summary).toContain(
-      'needs: [lint, unit, frontend, e2e, python-full]',
+      'needs: [lint, unit, frontend, e2e, python-full, supplychain]',
     );
     for (const v of [
       'LINT_RESULT',
       'UNIT_RESULT',
       'FRONTEND_RESULT',
       'PYTHON_FULL_RESULT',
+      'SUPPLYCHAIN_RESULT',
       'E2E_RESULT',
     ]) {
       expect(summary).toContain(v);
@@ -474,18 +479,25 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // GitHub: exact push branches + manual dispatch, no path/tag/
     // ignore filters that could skip the gate on a gate branch,
     // and no conditional (job or step) other than always().
-    expect(gh).toContain("branches: [ci-github-actions, 'ci-verify-*']");
+    expect(gh).toContain(
+      "branches: [main, ci-github-actions, 'ci-verify-*']",
+    );
     expect(gh).toContain('workflow_dispatch:');
     expect(gh).not.toMatch(/^\s*paths(-ignore)?:/m);
     expect(gh).not.toMatch(/^\s*branches-ignore:/m);
     expect(gh).not.toMatch(/^\s*tags(-ignore)?:/m);
     expect(gh).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of gh.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
-    // Exactly one job-level if: in the whole workflow (summary's).
-    expect(gh.match(/^ {4}if:/gm)).toHaveLength(1);
-    expect(block(gh, 'summary', 2)).toContain('    if: always()');
+    // Exactly two job-level ifs: summary + python-full, both the
+    // documented gate-trigger condition.
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(2);
+    expect(block(gh, 'summary', 2)).toContain('    if: always() &&');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.

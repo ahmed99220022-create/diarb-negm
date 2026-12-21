@@ -160,6 +160,10 @@ export async function auditRowsByDetail(
   detailKey: string,
   detailValue: string,
 ): Promise<AuditLike[]> {
+  // detailKey is interpolated as a JSON key literal — only a
+  // plain identifier may reach SQL (callers pass literals).
+  if (!/^[A-Za-z0-9_]+$/.test(detailKey))
+    throw new Error('invalid audit detail key');
   const qbFactory = repo?.createQueryBuilder;
   if (typeof qbFactory === 'function') {
     try {

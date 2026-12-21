@@ -69,6 +69,7 @@ import {
   AppConfig,
 } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
+import { redactLogString } from '../observability';
 import { PushModule, PushService } from '../push/push.module';
 import {
   dispatchWorkMirror,
@@ -248,7 +249,7 @@ export class ServiceRequestsService {
     } catch (e) {
       console.error(
         '[service-requests] notification failed (swallowed):',
-        e instanceof Error ? e.message : 'unknown',
+        redactLogString(e instanceof Error ? e.message : 'unknown'),
       );
     }
   }

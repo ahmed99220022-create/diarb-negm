@@ -1063,7 +1063,10 @@ export function translateArToEn(text?: string | null): string {
         ((ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) ||
           /^(واحده|واحد|نصف|ربع|الا|إلا)$/.test(normKey(toks[ti + 1] ?? '')))
       ) {
-        return lead + 'hour' + trail;
+        const prevNum = Number(
+          westernDigits(toks[ti - 1] ?? '').replace(/[^\d.]/g, ''),
+        );
+        return lead + (prevNum > 1 ? 'hours' : 'hour') + trail;
       }
       const bare =
         core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
