@@ -697,6 +697,8 @@ export function validateVendorPaymentSave(
 @Index('IDX_dbh_users_scope_vendor', ['scopeVendorId'])
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   /** Phone is the login identity for the phone path. NULL for email-only
    *  accounts (registered by name + email, the app's signup form). */
   @Column({ type: 'varchar', nullable: true }) phone?: string | null;
@@ -950,6 +952,8 @@ export class Category {
 ])
 export class Vendor {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @ManyToOne(() => User, (u) => u.vendors)
   @JoinColumn({ name: 'ownerId' })
   owner!: User;
@@ -1163,6 +1167,8 @@ export class Vendor {
 @Index('IDX_uperf_products_vendor_created', ['vendorId', 'createdAt'])
 export class Product {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @ManyToOne(() => Vendor, (v) => v.products)
   @JoinColumn({ name: 'vendorId' })
   vendor!: Vendor;
@@ -1338,6 +1344,8 @@ export class Address {
 @Index('IDX_perf_orders_vendor_created', ['vendorId', 'createdAt'])
 export class Order {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() orderNumber!: string;
   @Column() userId!: string;
   /** «اطلب أي حاجة» — طلب مفتوح بلا تاجر مسجل: vendorId null حين
@@ -1723,6 +1731,8 @@ export type VisitReason = 'new' | 'followup';
 @Index(['vendorId'])
 export class BookableResource {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() vendorId!: string;
   @Column() categoryId!: string;
   @Column({ type: 'varchar' }) type!: string; // field | table | doctor | hall | lesson | outings
@@ -1859,6 +1869,8 @@ export class BookableResource {
 @Index('IDX_arch2_bookings_product', ['productId'])
 export class Booking {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() bookingNumber!: string;
   @Column() userId!: string;
   /** Fix round 8 (service bookings) — NULL for service bookings (a
@@ -3168,6 +3180,8 @@ export class Report {
 @Index(['createdAt'])
 export class NewsItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() title!: string;
   @Column({ type: 'text' }) body!: string;
   /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
@@ -3200,6 +3214,8 @@ export class NewsItem {
 @Index(['idempotencyKey'], { unique: true })
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() vendorId!: string;
   @Column({ type: 'varchar' }) package!: AdPackage; // weekly | monthly
   @Column() titleAr!: string;
@@ -3453,6 +3469,8 @@ export class PaymentConfirmation {
 @Index(['specialization'])
 export class Job {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
+  @Column({ default: false }) isDemo!: boolean;
   @Column() vendorId!: string;
   @Column() title!: string;
   @Column() companyName!: string;

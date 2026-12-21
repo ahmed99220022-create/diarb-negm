@@ -2985,22 +2985,16 @@ function dnOfflineQueueEnqueue(path, body){
       if(fresh.filter(function(r){ return r.subH === subH; }).length >= DN_QUEUE_MAX)
         return dnQueueRefuse('full',
           'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.');
-      /* PWA P1-7: same intent edited and retried offline REPLACES
-         the older pending entry instead of executing both. */
+      /* Coverage-seed O1: NEVER replace a same-intent entry. The
+         older entry was queued after an attempt whose outcome is
+         unknown (no response / 5xx) — it may already have landed
+         on the server, so discarding it and executing the edited
+         retry would duplicate the order/booking/ad. Both stay;
+         each carries its own idempotency key. */
       var replaced = 0;
-      if(intent){
-        fresh = fresh.filter(function(r){
-          if(r.subH === subH && r.intent === intent && r.state === 'pending' && r.dedupe !== dedupe){
-            replaced++;
-            delete __dnQueueDecrypted[r.id];
-            return false;
-          }
-          return true;
-        });
-      }
       fresh.push({
         v: 2, id: id, subH: subH, dedupe: dedupe, intent: intent,
-        state: 'pending', attempts: 0, createdAt: Date.now(),
+        state: 'pending', attempts: 0, maybeSent: true, createdAt: Date.now(),
         nextRetryAt: 0, lastError: null, confirmedAt: 0, iv: enc.iv, ct: enc.ct
       });
       __dnQueueDecrypted[id] = {sub: sub, path: path, body: JSON.parse(serialized)};
@@ -3009,9 +3003,7 @@ function dnOfflineQueueEnqueue(path, body){
         return dnQueueRefuse('quota',
           'ماقدرناش نحفظ العملية على الجهاز وماتحفظتش للارسال التلقائي — جرّب تاني بنفسك أول ما الاتصال يرجع.');
       }
-      if(typeof toast === 'function') toast(replaced
-        ? 'الاتصال مقطوع — العملية المعلّقة القديمة اتبدلت بالنسخة المعدّلة، وهتتبعت لوحدها أول ما الاتصال يرجع.'
-        : 'الاتصال مقطوع — العملية اتحفظت مشفّرة وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
+      if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت مشفّرة وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
       return true;
     }, function(){
       return dnQueueRefuse('crypto-unavailable',
@@ -3089,8 +3081,10 @@ function dnOfflineQueueSync(force){
     return dnOfflineQueueInit().then(function(){
       var records = dnOfflineQueueRecords();
       var chain = Promise.resolve();
+      var networkDown = false; /* O4: stop after first network failure instead of timing out per entry */
       records.slice().forEach(function(entry){
         chain = chain.then(function(){
+          if(networkDown) return;
           if(entry.state !== 'pending') return;
           /* Re-read CURRENT account per entry: switch/logout mid-sync
              must never send this entry under another token. */
@@ -3103,7 +3097,7 @@ function dnOfflineQueueSync(force){
           /* PWA P1-7: older than 24h and not re-confirmed by the
              user — hold (badge offers confirm/cancel), never
              execute a stale intent silently. */
-          if(Date.now() - (entry.createdAt || 0) > DN_QUEUE_CONFIRM_AFTER_MS && !entry.confirmedAt) return;
+          if(Date.now() - (entry.createdAt || 0) > DN_QUEUE_CONFIRM_AFTER_MS && !(entry.confirmedAt && Date.now() - entry.confirmedAt < 3600000)) return; /* O4: confirmation expires after 1h */
           /* OFF-20: cancelled/purged after the snapshot — never dispatch. */
           if(__dnQueueCancelledIds[entry.id]) return;
           if(!dnOfflineQueueRecords().some(function(r){ return r.id === entry.id; })) return;
@@ -3184,6 +3178,7 @@ function dnOfflineQueueSync(force){
               if(r.id !== entry.id) return;
               r.attempts = entry.attempts;
               r.lastError = err && err.status ? String(err.status) : 'network';
+              if(!err || !err.status) networkDown = true;
               if(err && err.status && err.status >= 400 && err.status < 500 &&
                  err.status !== 408 && err.status !== 429){
                 r.state = 'failed'; /* definitive answer: never auto-retry */
@@ -18514,6 +18509,7 @@ function askReset(){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إعادة تعيين البيانات</h3><p>هنمسح كل التعديلات المحفوظة على الجهاز ده (منتجات، أصحاب أنشطة، اشتراكات، طلبات، مهام) وهنرجع للحالة الافتراضية للنموذج.</p><div class="form-actions"><button class="btn btn-danger" onclick="doReset()">نعم، إعادة التعيين</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function doReset(){
+  if(window.__API_BOOT){ toast('إعادة التعيين المحلية مش متاحة في وضع المنصة الحية — استخدم إعادة تعيين المنصة من لوحة المالك.', true); return; }
   if(guardCode('admin.reset','إعادة تعيين البيانات')) return;
   resetState(); actingAs = null; editingProd = null; view = {page:'home', cat:null, biz:null, q:''};
   mineTab = 'orders'; vendorTab = 'products'; adminTab = 'dash';
@@ -57630,7 +57626,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false, retryUntil:0, retryToken:'' };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false, retryUntil:0, retryToken:'', lastEventAt:0, lastEventId:'' };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -57665,13 +57661,16 @@ function dnRtConnect(){
     if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return; /* evicted tab parks 5min: no eviction rotation */
     if(Date.now() < __dnRt.shedUntil) return; /* 503 shed: park for the server Retry-After, polling covers the gap */
     if(__dnRt.retryToken === tok && Date.now() < __dnRt.retryUntil) return; /* jittered-backoff park: the 5s check must not defeat it (new token = not parked) */
+    /* E1 watchdog: heartbeat is 25s — 70s of silence = half-open
+       connection; abort and reconnect instead of looking connected. */
+    if(__dnRt.ctrl && __dnRt.token === tok && __dnRt.lastEventAt && Date.now() - __dnRt.lastEventAt > 70000){ dnRtStop(); }
     if(__dnRt.ctrl && __dnRt.token === tok) return;
     dnRtStop();
     __dnRt.token = tok;
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     __dnRt.ctrl = ctrl;
     fetch(API_BASE + '/push/events', {
-      headers: dnApiHeaders(tok, { 'Accept': 'text/event-stream' }),
+      headers: dnApiHeaders(tok, Object.assign({ 'Accept': 'text/event-stream' }, __dnRt.lastEventId ? { 'Last-Event-ID': __dnRt.lastEventId } : {})),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
       if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
@@ -57681,7 +57680,7 @@ function dnRtConnect(){
         throw new Error('sse shed 503');
       }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
-      __dnRt.backoff = 2000;
+      __dnRt.backoff = 2000; __dnRt.lastEventAt = Date.now();
       if(__dnRt.connectedOnce) dnRtRefresh(); /* resync on reconnect (not first connect): missed signal self-heals now, not at the 2-4min poll; refresh is hidden-tab aware + 3s throttled */
       __dnRt.connectedOnce = true;
       var reader = res.body.getReader();
@@ -57690,10 +57689,13 @@ function dnRtConnect(){
       function pump(){
         return reader.read().then(function(r){
           if(r.done) throw new Error('sse closed');
+          __dnRt.lastEventAt = Date.now();
           buf += dec.decode(r.value, { stream:true });
+          if(buf.length > 262144) throw new Error('sse buffer overflow'); /* E1 bounded parse buffer */
           var idx;
           while((idx = buf.indexOf('\n\n')) >= 0){
             var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+            var idm = block.match(/^id:\s*(\d+)/m); if(idm) __dnRt.lastEventId = idm[1];
             if(block.indexOf('event: revoked') >= 0){ if(block.indexOf('revalidate-failed') >= 0 || block.indexOf('permissions-changed') >= 0) __dnRt.revokedRetry = true; else __dnRt.revoked = true; } /* permissions-changed: reconnect+resync, token still valid as customer */
             else if(block.indexOf('event: evicted') >= 0){ if(block.indexOf('draining') >= 0) __dnRt.draining = true; else __dnRt.evicted = true; }
             else if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();

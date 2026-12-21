@@ -51,6 +51,7 @@ import {
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
+import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { isLocalDevEnv } from '../prod-env';
 import { parseOpsBool } from '../env-bool';
 
@@ -332,13 +333,23 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  SCHEDULER_MAX_CONCURRENT_LOCKS clamps to 1..4, default 2 — the
    *  pool budget in scale-config.ts reserves for this bound. */
   private lockSlotsInUse = 0;
-  private lockSlotWaiters: Array<() => void> = [];
+  private lockSlotWaiters: Array<{ resolve: () => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
+  private inFlight = new Set<Promise<unknown>>();
   private async acquireLockSlot(): Promise<() => void> {
     const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
     const cap =
       Number.isFinite(raw) && raw >= 1 ? Math.min(4, Math.floor(raw)) : 2;
     if (this.lockSlotsInUse >= cap) {
-      await new Promise<void>((resolve) => this.lockSlotWaiters.push(resolve));
+      // C3: bounded wait — a zombie holding slots must not queue
+      // every later task forever; timeout skips this tick.
+      await new Promise<void>((resolve, reject) => {
+        const waiter = { resolve, reject, timer: setTimeout(() => {
+          this.lockSlotWaiters = this.lockSlotWaiters.filter((w) => w !== waiter);
+          reject(new Error('scheduler lock-slot wait timed out'));
+        }, 5 * 60_000) };
+        waiter.timer.unref?.();
+        this.lockSlotWaiters.push(waiter);
+      });
     } else {
       this.lockSlotsInUse++;
     }
@@ -347,7 +358,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       if (released) return;
       released = true;
       const next = this.lockSlotWaiters.shift();
-      if (next) next();
+      if (next) { clearTimeout(next.timer); next.resolve(); }
       else this.lockSlotsInUse--;
     };
   }
@@ -627,6 +638,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     timeoutMs?: number,
   ) {
     const runOnce = () => {
+      // C4/R4: scheduler writes freeze during restore/wipe (backup
+      // tasks exempt — they are the safety net itself).
+      if (restoreWriteGateActive() && !name.includes('backup')) return;
       if (this.intervalRunning.has(name)) {
         console.error(
           `[interval-task ${name}] previous run still in flight — tick skipped`,
@@ -652,7 +666,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // Gap-ops H: timeout INSIDE the lock callback, so an overrun
       // releases the advisory lock and the in-flight guard instead
       // of freezing every later tick behind a hung task.
-      this.withDistributedLock(
+      const taskPromise = this.withDistributedLock(
         name,
         () =>
           runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
@@ -694,7 +708,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         .finally(() => {
           this.intervalRunning.delete(name);
           this.intervalZombies.delete(name);
+          this.inFlight.delete(taskPromise);
         });
+      this.inFlight.add(taskPromise);
     };
     runOnce();
     const t = setInterval(runOnce, ms);
@@ -768,11 +784,26 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     this.started = false;
     for (const t of this.intervalTimers.values()) clearInterval(t);
     this.intervalTimers.clear();
+    // C3: queued lock waiters are rejected, never left hanging.
+    for (const w of this.lockSlotWaiters.splice(0)) {
+      clearTimeout(w.timer);
+      w.reject(new Error('scheduler stopping'));
+    }
+  }
+  /** C3: wait (bounded) for in-flight tasks + daily run to settle. */
+  async drain(timeoutMs = 10_000): Promise<void> {
+    const pending = [...this.inFlight, ...(this.currentRun ? [this.currentRun] : [])];
+    if (!pending.length) return;
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((r) => setTimeout(r, timeoutMs)),
+    ]);
   }
   /** Graceful shutdown (enableShutdownHooks in main.ts): timers stop
    *  with the module instead of firing into a closing DataSource. */
-  onModuleDestroy() {
+  async onModuleDestroy() {
     this.stop();
+    await this.drain();
   }
 
   /** One full daily run. Concurrent callers share the in-flight run.
@@ -785,6 +816,14 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     opts: { suspend?: boolean } = {},
   ): Promise<DailyJobReport> {
     const suspendEnabled = opts.suspend !== false;
+    if (restoreWriteGateActive() && !this.currentRun) {
+      const at = new Date().toISOString();
+      return { date: dayStr(now) ?? at.slice(0,10), startedAt: at, finishedAt: at, suspendEnabled,
+        graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [],
+        suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0, tasks: {},
+        skippedLocked: true, skippedReason: 'write-gate-active',
+        errors: ['skipped: write gate active (restore/wipe)'] };
+    }
     if (this.currentRun) {
       // Audit-arch: a suspend-enabled caller (manual owner trigger /
       // midnight) must not silently share the boot run's

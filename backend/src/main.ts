@@ -905,7 +905,7 @@ async function bootstrap() {
   // the leader and its restart retries.
   // SEED=FALSE (any case/spelling) disables seeding (adv3 P2-1:
   // literal !== 'false' seeded anyway); typo throws / prod gate refuses.
-  if (runBootWork && opsBool(process.env, 'SEED', true)) {
+  if (runBootWork && opsBool(process.env, 'SEED', false)) {
     try {
       const ds = app.get(DataSource);
       const result = await seed(ds);
@@ -1230,13 +1230,14 @@ async function bootstrap() {
       );
     }
 
+  const demoHealEnabled = opsBool(process.env, 'SEED', false);
   // Round-8c user-names heal (2026-11-28): strip «تجريبي» from seed
   // user display names («مستخدم تجريبي», «مسؤول توصيل تجريبي»,
   // «صاحب نشاط تجريبي 2/3/4») — they render in the owner panel
   // (directory, delete dialogs). Idempotent (second run changes 0);
   // also runs lazily on every subscribers/dues read. A failure here
   // must never fail the boot.
-  if (runBootWork)
+  if (runBootWork && demoHealEnabled)
     try {
       const people = app.get(PeopleService);
       const r8c = await people.cleanTrialUserNames();
@@ -1258,7 +1259,7 @@ async function bootstrap() {
   // guarded (only applies when the old value is still present); also
   // runs lazily via GET /jobs (jobs) — the product insert has no lazy
   // path, boot is its line. A failure here must never fail the boot.
-  if (runBootWork)
+  if (runBootWork && demoHealEnabled)
     try {
       const catalog = app.get(CatalogService);
       const r8 = await catalog.healRound8Catalog();
@@ -1279,7 +1280,7 @@ async function bootstrap() {
   // 0); also runs first inside healRound8Catalog so the product-insert
   // loop never duplicates a renamed row. A failure here must never
   // fail the boot.
-  if (runBootWork)
+  if (runBootWork && demoHealEnabled)
     try {
       const catalog = app.get(CatalogService);
       const r8b = await catalog.cleanTrialWording();
@@ -1296,7 +1297,7 @@ async function bootstrap() {
 
   // Round-8 jobs heal: seed the 4 frontend JOBS_SEED jobs when the jobs
   // table is empty. Idempotent; also runs lazily on every GET /jobs.
-  if (runBootWork)
+  if (runBootWork && demoHealEnabled)
     try {
       const jobs = app.get(JobsService);
       const r8j = await jobs.healJobsSeed();
@@ -1311,7 +1312,7 @@ async function bootstrap() {
   // Fix round 2 (D7) — coupon seed heal: DIARB10 (10% off) must keep
   // working — it was the local demo coupon customers already know.
   // Idempotent; also runs lazily on every GET /coupons.
-  if (runBootWork)
+  if (runBootWork && demoHealEnabled)
     try {
       const coupons = app.get(CouponsService);
       const r2c = await coupons.healCouponsSeed();

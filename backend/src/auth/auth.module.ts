@@ -74,6 +74,7 @@ import {
 import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
+import { isDemoPhone } from '../reset-spare';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
@@ -665,6 +666,22 @@ export class AuthService {
    *  Rides the existing scheduler as a 6h interval task (main.ts). */
   async pruneExpiredOtps(now = new Date()): Promise<{ deleted: number }> {
     const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    // C2: bounded batches (1000 x 20) like session prune.
+    const mgr = (this.otps as unknown as { manager?: { query?: unknown } }).manager;
+    if (mgr && typeof mgr.query === 'function') {
+      const q = mgr.query.bind(mgr) as (sql: string, p: unknown[]) => Promise<unknown>;
+      let deleted = 0;
+      for (let i = 0; i < 20; i++) {
+        const rows = (await q(
+          `DELETE FROM otp_codes WHERE id IN (SELECT id FROM otp_codes WHERE "expiresAt" < $1 LIMIT 1000) RETURNING id`,
+          [cutoff],
+        )) as unknown[];
+        const n = Array.isArray(rows) ? rows.length : 0;
+        deleted += n;
+        if (n < 1000) break;
+      }
+      return { deleted };
+    }
     const r = await this.otps.delete({ expiresAt: LessThan(cutoff) });
     return { deleted: r.affected ?? 0 };
   }
@@ -2686,6 +2703,8 @@ export class AuthService {
     const due = await this.phoneClaims
       .find({
         where: { status: 'pending', objectionDeadline: LessThan(now) },
+        order: { objectionDeadline: 'ASC' },
+        take: 500,
       })
       .catch(() => [] as PhoneClaim[]);
     let finalized = 0;
@@ -2874,6 +2893,7 @@ export class AuthService {
     // code. Same Egyptian-mobile rule as registerEmail / updateMe
     // (R61): 11 digits, 01[0125] + 8. Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
+    if (isDemoPhone(phone)) throw new BadRequestException('رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي');
     if (!isEgyptianMobile(phone)) {
       throw new BadRequestException(
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
@@ -3026,7 +3046,7 @@ export class AuthService {
     const u = await this.findUserWithHash({ id: adminId });
     if (!u || u.role !== 'admin')
       throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
-    const key = `acct:${u.id}`; // auth-extra P2-1: same account budget as login
+    const key = `reset:${u.id}`; // coverage-seed R7: reset proof has its OWN budget — login failures must not block a wipe proof and vice versa
     await this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
@@ -3414,6 +3434,7 @@ export class AuthService {
     // valid Egyptian mobile, unique across accounts (same 400 message
     // as the phone path on conflict). Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
+    if (isDemoPhone(phone)) throw new BadRequestException('رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي');
     if (!isEgyptianMobile(phone)) {
       throw new BadRequestException(
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',

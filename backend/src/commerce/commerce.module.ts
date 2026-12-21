@@ -5583,6 +5583,11 @@ export class CommerceService {
     // after creation must not turn a landed booking into an error
     // on retry (same contract as order replay). Current state is
     // visible in the presented fields themselves.
+    // Coverage-seed O2: an idempotent replay returns the booking
+    // that already landed even if the vendor/resource later became
+    // unavailable — a 400 here made the offline queue mark it failed
+    // and the user could book/pay twice. (New bookings still check
+    // availability on their own path.)
     const product = b.productId
       ? await this.products.findOne({ where: { id: b.productId } })
       : null;
@@ -13916,6 +13921,8 @@ export class CommerceService {
       .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
       .andWhere(`o.total > 0`)
       .andWhere(`o."createdAt" < :cutoff`, { cutoff })
+      .orderBy('o."createdAt"', 'ASC')
+      .take(500) /* C1 bounded sweep */
       .getMany();
     out.checked = candidates.length;
     const staffIds = await this.staleOrderStaffUserIds();
@@ -13948,7 +13955,31 @@ export class CommerceService {
           reminderCount: count,
           actionKind: 'stale_order_reminder',
         };
+        // Gap-ops B (2026-12-17): conditional stamp, never a
+        // full-entity save of the row read before the notifications
+        // — a confirm/cancel/receipt landing while we notified was
+        // overwritten back to awaiting by save(o). The CAS re-checks
+        // the stale shape (status + paymentStatus + no pending
+        // receipt + the reminder count we read); losing it means
+        // the order was resolved meanwhile: skip the audit/count.
+        const stamp = await this.orders
+          .createQueryBuilder()
+          .update(Order)
+          .set({ staleRemindedAt: now, staleReminderCount: count })
+          .where('id = :id', { id: o.id })
+          .andWhere(`status = 'awaiting_payment_confirmation'`)
+          .andWhere(`"paymentStatus" = 'awaiting_payment_confirmation'`)
+          .andWhere(`("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')`)
+          .andWhere(`"staleReminderCount" = :prevCount`, {
+            prevCount: Number(o.staleReminderCount ?? 0),
+          })
+          .execute();
+        if (!stamp.affected) {
+          out.skipped++;
+          continue;
+        }
         const notified = new Set<string>([o.userId]);
+
         // العميل صاحب الطلب.
         await this.notify(
           o.userId,
@@ -13991,29 +14022,6 @@ export class CommerceService {
           data,
           [...notified],
         );
-        // Gap-ops B (2026-12-17): conditional stamp, never a
-        // full-entity save of the row read before the notifications
-        // — a confirm/cancel/receipt landing while we notified was
-        // overwritten back to awaiting by save(o). The CAS re-checks
-        // the stale shape (status + paymentStatus + no pending
-        // receipt + the reminder count we read); losing it means
-        // the order was resolved meanwhile: skip the audit/count.
-        const stamp = await this.orders
-          .createQueryBuilder()
-          .update(Order)
-          .set({ staleRemindedAt: now, staleReminderCount: count })
-          .where('id = :id', { id: o.id })
-          .andWhere(`status = 'awaiting_payment_confirmation'`)
-          .andWhere(`"paymentStatus" = 'awaiting_payment_confirmation'`)
-          .andWhere(`("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')`)
-          .andWhere(`"staleReminderCount" = :prevCount`, {
-            prevCount: Number(o.staleReminderCount ?? 0),
-          })
-          .execute();
-        if (!stamp.affected) {
-          out.skipped++;
-          continue;
-        }
         o.staleRemindedAt = now;
         o.staleReminderCount = count;
         await this.audit.save(
@@ -24310,9 +24318,16 @@ export class CommerceService {
   async escalateExpiredWaitlistOffers(
     now: Date = new Date(),
   ): Promise<{ expired: number; reoffered: number; errors: number }> {
-    const live = await this.bookings.find({
-      where: { status: In(['confirmed', 'awaiting_payment_confirmation']) },
-    });
+    // C1: filter waitlisted offers in SQL + bound — never load
+    // every confirmed/future booking every 15 minutes.
+    const live = await this.bookings
+      .createQueryBuilder('b')
+      .where(`b.status IN ('confirmed','awaiting_payment_confirmation')`)
+      .andWhere(`b."emergencyRecovery"->>'status' = 'waitlisted'`)
+      .andWhere(`b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`, { nowIso: now.toISOString() })
+      .orderBy('b."createdAt"', 'ASC')
+      .take(500)
+      .getMany();
     const expiredRows = live.filter((b) => {
       const st =
         b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
@@ -31281,6 +31296,7 @@ export class CommerceService {
     const rows = await this.bookings.find({
       where: { status: 'confirmed', date: LessThanOrEqual(today) },
       order: { date: 'ASC', startTime: 'ASC' },
+      take: 500,
     });
     let reminded = 0;
     let escalated = 0;
@@ -31611,12 +31627,14 @@ export class CommerceService {
       // P2-2: expiry at 24h from creation OR at the appointment,
       // whichever comes first (Cairo wall clock, server-pinned).
       `UPDATE bookings SET status = 'cancelled'
-         WHERE status = 'awaiting_payment_confirmation'
+         WHERE id IN (SELECT id FROM bookings
+           WHERE status = 'awaiting_payment_confirmation'
            AND "paymentStatus" = 'awaiting_payment_confirmation'
            AND ("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')
            AND COALESCE("walletCreditApplied", 0) <= 0
            AND ("createdAt" < $1 OR date < $2::date
                 OR (date = $2::date AND "startTime" <= $3))
+           ORDER BY "createdAt" ASC LIMIT 500)
          RETURNING id, "bookingNumber", "userId", "vendorId",
                    "resourceId", "productId", "durationMinutes",
                    "walletCreditApplied", date, "startTime", "hoursCount"`,

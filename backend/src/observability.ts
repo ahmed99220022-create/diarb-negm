@@ -154,6 +154,7 @@ export function redactLogString(
       /\b(vapid[_-]?(?:private|public)?[_-]?key|vapid_private|vapid_public)(["']?\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}/gi,
       '$1$2[redacted]',
     )
+    .replace(/\b(generatedPasswords|generated[_-]?passwords?)\b["']?\s*[:=]\s*(\{[^}]*\}|"[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi,'$1=[redacted]')
     // scheme://user:pass@host (postgres/redis/https signed URLs)
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s'"]+@/gi, '$1[redacted]@')
     // Authorization: Bearer/Basic <value>, bare Bearer <jwt-ish>

@@ -150,7 +150,10 @@ self.addEventListener('fetch', function (event) {
              navigation — never from privacy/offline siblings. */
           try {
             var ct = res.headers.get('content-type') || '';
-            if (shellNav && res.ok && ct.indexOf('text/html') !== -1) {
+            var reqPath = new URL(event.request.url).pathname;
+            var scopePath = new URL(scope).pathname;
+            var isShellDoc = reqPath === scopePath || reqPath === scopePath + 'index.html';
+            if (shellNav && res.ok && ct.indexOf('text/html') !== -1 && event.request.url.indexOf(scope) === 0 && isShellDoc /* O4: never let privacy/test pages overwrite the shell */) {
               var copy = res.clone();
               caches
                 .open(DN_SHELL_CACHE)

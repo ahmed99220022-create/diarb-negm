@@ -963,6 +963,12 @@ export class RecurringService {
     // draft-save failure after the claim skips this week — the
     // same advance-on-skip rule every other path here follows.)
     const scheduledFor = sub.nextRunAt;
+    // C3: a draft already generated for this exact scheduled run
+    // (crash/retry) must not duplicate.
+    const sameRun = await this.drafts.findOne({
+      where: { recurringOrderId: sub.id, scheduledFor },
+    }).catch(() => null);
+    if (sameRun) { await advance(); return; }
     if (!(await advance({ lastDraftAt: now }))) return;
     sub.lastDraftAt = now;
     const draft = await this.drafts.save(

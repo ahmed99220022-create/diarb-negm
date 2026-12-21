@@ -5743,7 +5743,13 @@ export class OpsService {
         }
         if (
           (dto.titleAr ?? '').trim() !== (prior.titleAr ?? '').trim() ||
-          (dto.kind ?? 'campaign') !== (prior.kind ?? 'campaign')
+          (dto.kind ?? 'campaign') !== (prior.kind ?? 'campaign') ||
+          (dto.vendorId !== undefined &&
+            (prior.vendorId ?? null) !== dto.vendorId) ||
+          (dto.price !== undefined &&
+            Number(prior.price) !== Number(dto.price)) ||
+          (dto.itemPrice !== undefined &&
+            Number(prior.itemPrice ?? 0) !== Number(dto.itemPrice))
         ) {
           throw new ConflictException(
             'مفتاح عدم التكرار ده اتستخدم لإعلان مختلف — ابدأ عملية جديدة بمفتاح جديد',

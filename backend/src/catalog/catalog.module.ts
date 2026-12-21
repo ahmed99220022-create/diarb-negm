@@ -60,6 +60,7 @@ import {
   OnModuleInit,
   OnModuleDestroy,
 } from '@nestjs/common';
+import { seedHealEnabled } from '../env-bool';
 import { prepareNotification, statusAr } from '../notification-copy';
 import { moneyHasValidScale } from '../education-resources';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
@@ -8963,6 +8964,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cleanTrialWording() {
+    if (!seedHealEnabled()) return { productsRenamed:0, productsRedescribed:0, vendorsRenamed:0, vendorsRedescribed:0 };
     const out: Record<string, number> = {
       productsRenamed: 0,
       productsRedescribed: 0,
@@ -9042,6 +9044,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  Returns counts; a failure must never fail the boot (main.ts wraps
    *  the call in try/catch). */
   async healRound8Catalog() {
+    if (!seedHealEnabled()) return { hallFixed:0, doctorsFixed:0, doctorVendorsFilled:0, productsInserted:0, skippedSeedOff:1 };
     // Trial wording FIRST: the sources were fixed to clean names, so the
     // insert loop below must see the renamed live rows (else it would
     // insert clean duplicates alongside the dirty originals).

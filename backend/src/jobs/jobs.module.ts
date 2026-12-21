@@ -21,6 +21,7 @@ import {
   BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
+import { seedHealEnabled } from '../env-bool';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -676,6 +677,7 @@ export class JobsService {
   private jobsSeedHealed = false;
   // بذرة الإصلاح: تأكد من وجود وظائف تجريبية دون تكرارها إن وُجدت.
   async healJobsSeed() {
+    if (!seedHealEnabled()) return { seeded: false, reason: 'SEED off' };
     if (this.jobsSeedHealed)
       return { seeded: false, reason: 'already healed this process' };
     // Coverage P1-4: seed ONCE ever. A durable marker in
