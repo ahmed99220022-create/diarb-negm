@@ -20,6 +20,7 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -70,6 +71,7 @@ import type { BackupAlertEvent, RetentionRow } from './backup-automation';
 import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { auditChainVerificationStatus } from '../audit-hash-chain';
+import { PushService } from '../push/push.module';
 
 export interface BackupActor {
   id: string | null;
@@ -308,7 +310,12 @@ export class BackupService {
   private limiter?: SharedLimiter;
   private deniedAuditAt = new Map<string, number>();
 
-  constructor(@InjectDataSource() private ds: DataSource) {}
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    // Notify-extra P2-3: owner backup alerts also push (bell-only
+    // could sit unseen). Optional for positional unit construction.
+    @Optional() private push?: PushService,
+  ) {}
 
   enabled(): boolean {
     // Same normalization as the boot gate: TRUE enables, a typo
@@ -1885,6 +1892,17 @@ export class BackupService {
            VALUES ($1, $2, $3, $4, $5::jsonb)`,
           [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })],
         );
+        // P2-3 push + SSE signal, best-effort (unconfigured VAPID
+        // throws inside sendToUser — swallow, bell row is durable).
+        try {
+          await this.push?.sendToUser(o.id, {
+            title: titleAr,
+            body: bodyAr,
+            tag: `backup-${dedupeKey}`.slice(0, 100),
+          });
+        } catch {
+          /* best effort */
+        }
       }
     } catch (e) {
       console.error(

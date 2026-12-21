@@ -41,6 +41,8 @@ import {
   ServiceUnavailableException,
   Inject,
   Optional,
+  HttpException,
+  Put,
   Logger,
   MessageEvent,
 } from '@nestjs/common';
@@ -48,7 +50,7 @@ import { redactLogString } from '../observability';
 import { Observable, Subject, interval, finalize, takeUntil } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import {
   IsString,
@@ -58,6 +60,7 @@ import {
   ValidateNested,
   MinLength,
   MaxLength,
+  IsBoolean,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import * as webpush from 'web-push';
@@ -71,6 +74,7 @@ import {
   type EventBus,
 } from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
+import { effectiveAccountStatus } from '../grant-duration';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 import {
   RealtimeCapacityError,
@@ -112,6 +116,11 @@ export class UnsubscribeDto {
   @MaxLength(2000)
   @IsUrl({ require_protocol: true, protocols: ['https'] })
   endpoint!: string;
+}
+
+export class PushPreferencesDto {
+  @IsOptional() @IsBoolean() pushEnabled?: boolean;
+  @IsOptional() @IsBoolean() whatsappEnabled?: boolean;
 }
 
 /** تدقيق أمني 2026-12-12 — SSRF عبر نقطة نهاية الـpush: الاشتراك كان
@@ -184,6 +193,14 @@ function normalizeDigits(s: string): string {
 }
 export function maskPhonesForPush(text: string): string {
   const masked = String(text ?? '')
+    // Notify-extra P2-7: zero-width/bidi controls inside a number
+    // («0101\u200b2345678») split the digit run and slipped past every
+    // pattern below. They carry no meaning in notification copy —
+    // strip them before any scan (also kills bidi-spoofed labels).
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]/g, '')
+    // «+20 (101) 234 5678»: parenthesised trunk group after the
+    // country code — fold it into the digit run before scanning.
+    .replace(/(\+[0-9٠-٩۰-۹]{1,3})\s*\(\s*([0-9٠-٩۰-۹]{2,4})\s*\)/g, '$1$2')
     // معرّف إنستاباي والبريد أولًا (قبل مسح الأرقام).
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, 'رقم مخفي')
     .replace(/@?[A-Za-z0-9._-]+@instapay\b/gi, 'رقم مخفي')
@@ -197,9 +214,9 @@ export function maskPhonesForPush(text: string): string {
       '$1$2رقم مخفي',
     )
     .replace(
-      /(حساب بنكي(?:\s+[^\s\d٠-٩۰-۹،,]+){0,4}\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{6,}[0-9٠-٩۰-۹])/g,
+      /(حساب بنكي(?:\s+[^\s\d٠-٩۰-۹،,]+){0,4}\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/_]{6,}[0-9٠-٩۰-۹])/g,
       (whole, prefix: string, token: string) =>
-        normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 8
+        normalizeDigits(token).replace(/[\s.\-/_]/g, '').length >= 8
           ? `${prefix}رقم مخفي`
           : whole,
     )
@@ -220,9 +237,9 @@ export function maskPhonesForPush(text: string): string {
       // وقوسا رقم كامل «(01012345678)» يفضلان حول «رقم مخفي».
       .replace(/\((0[0-9٠-٩۰-۹]{2,3})\)\s*(?=[0-9٠-٩۰-۹])/g, '$1 ')
       .replace(
-        /(?<![0-9٠-٩۰-۹+])(?<![A-Za-z]{2}-)\+?[0-9٠-٩۰-۹](?:[\s.\-/]?[0-9٠-٩۰-۹]){7,}(?![0-9٠-٩۰-۹])/g,
+        /(?<![0-9٠-٩۰-۹+])(?<![A-Za-z]{2}-)\+?[0-9٠-٩۰-۹](?:[\s.\-/_]?[0-9٠-٩۰-۹]){7,}(?![0-9٠-٩۰-۹])/g,
         (token) => {
-          const digits = normalizeDigits(token).replace(/[\s.\-/()]/g, '');
+          const digits = normalizeDigits(token).replace(/[\s.\-/_()]/g, '');
           const isMobile =
             /^(\+20|0020|0)?1[0125]\d{8}$/.test(digits) &&
             (digits.startsWith('01') ||
@@ -270,16 +287,24 @@ export function maskPrivateForPush(text: string): string {
       // bare «رمز 1234» reached the lock screen. Generic «وكود 4821»
       // (order code, no separator) deliberately stays — pinned spec.
       .replace(
-        /(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل)|الكود|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|رمز|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
+        /(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل|السري)|الكود(?:\s+السري)?|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام|السري)|رمزك(?:\s+السري)?|الرقم\s+السري|رمز|كودك|otp|verification\s+code|delivery\s+code|your\s+code|passcode|pin\s+code)(\s*(?:هو|is|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
         '$1$2مخفي',
       )
-      .replace(/(كود)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/g, '$1$2مخفي')
+      .replace(/(كود|code)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/gi, '$1$2مخفي')
+      // «Your code is 482913» / «code is …» (notify-extra P2-7).
+      .replace(/\b(code\s+is)(\s+)[0-9٠-٩۰-۹]{3,8}/gi, '$1$2مخفي')
       // Labelled short wallet/account number (below the >=11 bare-run
       // rule in maskPhonesForPush): «المحفظة: 12345678».
       .replace(
-        /(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{4,}[0-9٠-٩۰-۹])/g,
+        /(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي|الحساب|حسابك|حسابه|حسابها|حساب)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/_]{4,}[0-9٠-٩۰-۹])/g,
         (whole, label: string, sep: string, token: string) =>
-          normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 6
+          // Bare «حساب 1234567890» (10 digits, no «بنكي») leaked
+          // (P2-7); a bare حساب needs >=8 digits so «حساب 123456»
+          // (a short reference) stays, labelled forms keep >=6.
+          normalizeDigits(token).replace(/[\s.\-/_]/g, '').length >=
+          (['حساب', 'الحساب', 'حسابك', 'حسابه', 'حسابها'].includes(label)
+            ? 8
+            : 6)
             ? `${label}${sep}رقم مخفي`
             : whole,
       )
@@ -311,11 +336,17 @@ export function maskPrivateForPush(text: string): string {
         /(العميل|المستخدم|المريض|الزبون)(\s*[:：]\s*)[^\s،,—(]+(?:\s+[^\s،,—(]+){0,2}/g,
         '$1$2مخفي',
       )
-      // Quoted spans: embedded names/shops/products. Fixed UI labels
-      // the instruction needs stay readable.
-      .replace(/«([^»]{1,80})»/g, (whole, inner: string) =>
+      // Notify-extra P1-1: a «…» span longer than 80 chars (free-text
+      // order/review/ticket copy, up to 2000 chars) was NOT masked at
+      // all, and a stray » inside free text ended the span early so
+      // the remainder leaked unquoted. Mask quoted spans of ANY
+      // length, the tail after an embedded », and an unclosed « to
+      // end-of-text. Fixed UI labels stay readable (allowlist).
+      .replace(/»[^«»]+»/g, '»')
+      .replace(/«([^»]*)»/g, (whole, inner: string) =>
         PUSH_QUOTED_ALLOWLIST.has(inner.trim()) ? whole : '«مخفي»',
       )
+      .replace(/«[^»]*$/, '«مخفي»')
   );
 }
 
@@ -328,6 +359,9 @@ export interface PushPayload {
    *  share one tag (`order-<id>`) so a newer one replaces the older;
    *  distinct orders/events use different tags so they stack. */
   tag?: string;
+  /** false = a same-tag replacement must not vibrate/renotify again
+   *  (order-chat bursts, notify-extra P2-6). Default true. */
+  renotify?: boolean;
 }
 
 /** A fresh unique tag for a send that carries no explicit one (e.g. the
@@ -366,6 +400,15 @@ function fcmTopic(tag: string): string | undefined {
 export function safePushUrl(raw: string | undefined): string {
   const u = String(raw ?? '').trim();
   if (!u || u.length > 500) return '/';
+  // Notify-extra P2-4: notificationDestinationUrl emits
+  // «./#notif/<kind>/<id>» (relative so the GitHub-Pages subpath
+  // scope resolves it inside the app), but this guard rejected
+  // anything not starting with '/' — every push tap opened home.
+  // Accept exactly that constrained deep-link shape (and its
+  // root-relative spelling, normalised back to relative so the SW
+  // scope check keeps it inside /diarb-negm/).
+  const deep = u.match(/^\.?\/#notif\/([a-z_]+)\/([A-Za-z0-9._~-]+)$/);
+  if (deep) return `./#notif/${deep[1]}/${deep[2]}`;
   if (
     !u.startsWith('/') ||
     u.startsWith('//') ||
@@ -1408,18 +1451,122 @@ export class PushService {
   // SCALE_QUEUE_ENABLED=true, else null = direct awaited sends.
   private queue: JobQueue | null = sharedQueue();
 
+  // Notify-extra P2-6: per-user test-push cooldown (self-flood of
+  // up to 10 devices was bounded only by the global rate limit).
+  private testCooldown = new Map<string, number>();
+  // Notify-extra P2-8: short-TTL cache of the per-user channel
+  // preference so the mute check is not a DB read per push.
+  private prefCache = new Map<
+    string,
+    { at: number; pushEnabled: boolean; whatsappEnabled: boolean }
+  >();
+
   constructor(
     @InjectRepository(PushSubscription)
     private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
     @Optional() private realtime?: RealtimeService,
+    // Notify-extra P1-3/P2-8: account-status + preference checks at
+    // send time. Optional last so positional unit construction and
+    // fake-repo specs keep working (absent = pre-fix behaviour).
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {
-    this.queue?.register<{ userId: string; payload: PushPayload }>(
-      'push.send',
-      async (job) => {
-        await this.runPushJob(job.payload.userId, job.payload.payload);
-      },
-    );
+    this.queue?.register<{
+      userId: string;
+      payload: PushPayload;
+      allowInactive?: boolean;
+    }>('push.send', async (job) => {
+      await this.runPushJob(
+        job.payload.userId,
+        job.payload.payload,
+        job.payload.allowInactive,
+      );
+    });
+  }
+
+  /** Per-user notification channel preferences (P2-8), stored in
+   *  app_config under `notif-pref:<userId>` — no schema change.
+   *  Defaults: both channels on (existing behaviour). */
+  async getPreferences(userId: string): Promise<{
+    pushEnabled: boolean;
+    whatsappEnabled: boolean;
+  }> {
+    const cached = this.prefCache.get(userId);
+    if (cached && Date.now() - cached.at < 60_000) {
+      return {
+        pushEnabled: cached.pushEnabled,
+        whatsappEnabled: cached.whatsappEnabled,
+      };
+    }
+    let prefs = { pushEnabled: true, whatsappEnabled: true };
+    if (this.ds && typeof this.ds.query === 'function') {
+      try {
+        const rows = await this.ds.query<Array<{ value?: unknown }>>(
+          `SELECT value FROM app_config WHERE key = $1 LIMIT 1`,
+          [`notif-pref:${userId}`],
+        );
+        const v = (rows[0]?.value ?? {}) as Record<string, unknown>;
+        prefs = {
+          pushEnabled: v.pushEnabled !== false,
+          whatsappEnabled: v.whatsappEnabled !== false,
+        };
+      } catch {
+        /* preference read failure never blocks a notification */
+      }
+    }
+    this.prefCache.set(userId, { at: Date.now(), ...prefs });
+    if (this.prefCache.size > 5000) this.prefCache.clear();
+    return prefs;
+  }
+
+  async setPreferences(
+    userId: string,
+    dto: PushPreferencesDto,
+  ): Promise<{ pushEnabled: boolean; whatsappEnabled: boolean }> {
+    const current = await this.getPreferences(userId);
+    const next = {
+      pushEnabled: dto.pushEnabled ?? current.pushEnabled,
+      whatsappEnabled: dto.whatsappEnabled ?? current.whatsappEnabled,
+    };
+    if (this.ds && typeof this.ds.query === 'function') {
+      await this.ds.query(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, $2::jsonb, 'notification channel preferences')
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+           "updatedAt" = now()`,
+        [`notif-pref:${userId}`, JSON.stringify(next)],
+      );
+    }
+    this.prefCache.set(userId, { at: Date.now(), ...next });
+    return next;
+  }
+
+  /** P1-3: a suspended/banned/deleted account must stop receiving
+   *  lock-screen push (SSE was already cut on suspend; push was
+   *  not). Fail-open only when no DataSource is wired (unit fakes);
+   *  a DB error fails closed for push — the bell row is durable. */
+  private async accountPushAllowed(
+    userId: string,
+    allowInactive?: boolean,
+  ): Promise<boolean> {
+    if (allowInactive) return true;
+    if (!this.ds || typeof this.ds.query !== 'function') return true;
+    try {
+      const rows = await this.ds.query<
+        Array<{ status?: string; statusExpiresAt?: Date | string | null }>
+      >(`SELECT status, "statusExpiresAt" FROM users WHERE id = $1 LIMIT 1`, [
+        userId,
+      ]);
+      if (!rows.length) return false;
+      return (
+        effectiveAccountStatus(
+          rows[0].status ?? '',
+          rows[0].statusExpiresAt,
+        ) === 'active'
+      );
+    } catch {
+      return false;
+    }
   }
 
   /** Queue worker body (P4 ops/integration, 2026-12-17).
@@ -1436,9 +1583,14 @@ export class PushService {
    *  (retrying would re-notify devices that already received it;
    *  the failures are logged per endpoint in sendToUserDirect);
    *  no subscriptions is a successful no-op (bell row is durable). */
-  async runPushJob(userId: string, payload: PushPayload): Promise<void> {
+  async runPushJob(
+    userId: string,
+    payload: PushPayload,
+    allowInactive?: boolean,
+  ): Promise<void> {
     const res = await this.sendToUserDirect(userId, payload, {
       skipRealtime: true,
+      allowInactive,
     });
     const retryable = res.results.filter((r) => !r.ok && !r.pruned);
     if (res.sent === 0 && retryable.length > 0) {
@@ -1599,6 +1751,7 @@ export class PushService {
   async sendToUser(
     userId: string,
     payload: PushPayload,
+    opts: { allowInactive?: boolean } = {},
   ): Promise<{
     subscriptions: number;
     sent: number;
@@ -1633,7 +1786,7 @@ export class PushService {
       try {
         await this.queue.enqueue(
           'push.send',
-          { userId, payload },
+          { userId, payload, allowInactive: opts.allowInactive },
           { idempotencyKey },
         );
       } catch (e) {
@@ -1643,7 +1796,10 @@ export class PushService {
         this.logger.error(
           `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
-        return this.sendToUserDirect(userId, payload, { skipRealtime: true });
+        return this.sendToUserDirect(userId, payload, {
+          skipRealtime: true,
+          allowInactive: opts.allowInactive,
+        });
       }
       return {
         subscriptions: 0,
@@ -1653,13 +1809,13 @@ export class PushService {
         queued: true,
       };
     }
-    return this.sendToUserDirect(userId, payload);
+    return this.sendToUserDirect(userId, payload, opts);
   }
 
   private async sendToUserDirect(
     userId: string,
     payload: PushPayload,
-    opts: { skipRealtime?: boolean } = {},
+    opts: { skipRealtime?: boolean; allowInactive?: boolean } = {},
   ): Promise<{
     subscriptions: number;
     sent: number;
@@ -1677,6 +1833,19 @@ export class PushService {
         });
       } catch {
         /* */
+      }
+    }
+    // P1-3/P2-8 gate BEFORE VAPID/subscription work: suspended or
+    // deleted accounts and users who muted push get no lock-screen
+    // push (the SSE signal above and the bell row are unaffected).
+    // Account-security alerts pass allowInactive explicitly.
+    if (!(await this.accountPushAllowed(userId, opts.allowInactive))) {
+      return { subscriptions: 0, sent: 0, failed: 0, results: [] };
+    }
+    if (!opts.allowInactive) {
+      const prefs = await this.getPreferences(userId);
+      if (!prefs.pushEnabled) {
+        return { subscriptions: 0, sent: 0, failed: 0, results: [] };
       }
     }
     const cfg = this.requireConfigured();
@@ -1699,6 +1868,7 @@ export class PushService {
       body: slicePushText(maskPrivateForPush(payload.body), 200),
       url: safePushUrl(payload.url),
       tag,
+      renotify: payload.renotify !== false,
     });
     // Audit-resilience (Team O): sends were sequential with NO
     // timeout — one stalled push endpoint (web-push defaults to no
@@ -1774,6 +1944,14 @@ export class PushService {
   /** Test push to the caller's own subscriptions. */
   // إشعار تجريبي للمستخدم الحالي للتأكد أن الإشعارات تصله فعلًا.
   sendTest(userId: string) {
+    // P2-6 cooldown: one test push per user per minute.
+    const now = Date.now();
+    const last = this.testCooldown.get(userId) ?? 0;
+    if (now - last < 60_000) {
+      throw new HttpException('استنى دقيقة قبل ما تبعت إشعار تجريبي تاني', 429);
+    }
+    this.testCooldown.set(userId, now);
+    if (this.testCooldown.size > 5000) this.testCooldown.clear();
     return this.sendToUser(userId, {
       title: 'ديرب نجم — إشعار تجريبي',
       body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
@@ -1873,6 +2051,21 @@ export class PushController {
   @Get('subscriptions')
   listMine(@CurrentUser() user: AuthedUser) {
     return this.push.listMine(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('preferences')
+  getPreferences(@CurrentUser() user: AuthedUser) {
+    return this.push.getPreferences(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Put('preferences')
+  setPreferences(
+    @CurrentUser() user: AuthedUser,
+    @Body() dto: PushPreferencesDto,
+  ) {
+    return this.push.setPreferences(user.id, dto);
   }
 
   @UseGuards(JwtAuthGuard)

@@ -98,6 +98,23 @@ export class StockWatchService {
       where: { userId, productId },
     });
     if (existing) return { watching: true, already: true, productId };
+    // Notify-extra P2-6 fan-out caps: one product's restock must
+    // not become an unbounded push flood, and one account must not
+    // arm thousands of watchers.
+    if (typeof this.watchers.count === 'function') {
+      const [perProduct, perUser] = await Promise.all([
+        this.watchers.count({ where: { productId } }),
+        this.watchers.count({ where: { userId } }),
+      ]);
+      if (perProduct >= 5000)
+        throw new BadRequestException(
+          'وصل المنتج ده لأقصى عدد تنبيهات توفر — جرّب بعدين',
+        );
+      if (perUser >= 200)
+        throw new BadRequestException(
+          'وصلت لأقصى عدد منتجات بتتابع توفرها — شيل منتج الأول',
+        );
+    }
     try {
       await this.watchers.save(this.watchers.create({ userId, productId }));
     } catch (e) {
@@ -163,15 +180,64 @@ export class StockWatchService {
     }
     const eventAt = p.lastStockoutAt;
     const eventMs = new Date(eventAt).getTime();
-    const rows = await this.watchers.find({ where: { productId } });
+    // P2-6: bounded fan-out per restock event (oldest watchers
+    // first; the rest stay armed for the next event) and parallel
+    // batches instead of a sequential await per watcher inside the
+    // vendor's product-update request.
+    const rows = await this.watchers.find({
+      where: { productId },
+      order: { createdAt: 'ASC' },
+      take: 1000,
+    });
     const vendor = await this.vendors.findOne({ where: { id: p.vendorId } });
     const vendorName = vendor?.nameAr ?? '';
     let notified = 0;
-    for (const w of rows) {
+    // P2-6 cooldown: toggling out->in repeatedly re-armed every
+    // watcher each cycle. A watcher whose last notified stockout
+    // event started <10min before this one is skipped (and re-armed
+    // to this event, so continued toggling stays suppressed).
+    const COOLDOWN_MS = 10 * 60_000;
+    // Stronger cooldown when the real repo is wired: anyone who
+    // already got a back_in_stock bell for this product in the
+    // last 10min is skipped, whatever the stockout timestamps say
+    // (the event-diff check alone allows two rapid cycles).
+    const recentlyNotified = new Set<string>();
+    const qbFactory = (
+      this.notifications as unknown as {
+        createQueryBuilder?: unknown;
+      }
+    ).createQueryBuilder;
+    if (typeof qbFactory === 'function') {
+      try {
+        const recent = await this.notifications
+          .createQueryBuilder('n')
+          .select('n.userId', 'userId')
+          .where('n.type = :type', { type: 'back_in_stock' })
+          .andWhere("n.data->>'productId' = :pid", { pid: p.id })
+          .andWhere('n.createdAt > :since', {
+            since: new Date(Date.now() - COOLDOWN_MS),
+          })
+          .getRawMany<{ userId: string }>();
+        for (const r of recent) recentlyNotified.add(String(r.userId));
+      } catch {
+        /* cooldown read failure: event-diff check still applies */
+      }
+    }
+    const notifyOne = async (w: (typeof rows)[number]): Promise<void> => {
       const lastMs = w.lastNotifiedStockoutAt
         ? new Date(w.lastNotifiedStockoutAt).getTime()
         : null;
-      if (lastMs !== null && lastMs === eventMs) continue; // already notified for THIS stockout event
+      if (lastMs !== null && lastMs === eventMs) return;
+      if (recentlyNotified.has(w.userId)) {
+        w.lastNotifiedStockoutAt = eventAt;
+        await this.watchers.save(w);
+        return;
+      }
+      if (lastMs !== null && eventMs - lastMs < COOLDOWN_MS) {
+        w.lastNotifiedStockoutAt = eventAt;
+        await this.watchers.save(w);
+        return;
+      }
       const _prep = prepareNotification(
         w.userId,
         'back_in_stock',
@@ -195,8 +261,6 @@ export class StockWatchService {
           data: _prep.data,
         }),
       );
-      // Push, best-effort: no VAPID keys / dead endpoint / push
-      // outage must never fail the restock or the in-app row.
       try {
         await this.push.sendToUser(w.userId, {
           title: _prep.titleAr,
@@ -210,6 +274,9 @@ export class StockWatchService {
       w.lastNotifiedStockoutAt = eventAt;
       await this.watchers.save(w);
       notified++;
+    };
+    for (let i = 0; i < rows.length; i += 50) {
+      await Promise.all(rows.slice(i, i + 50).map((w) => notifyOne(w)));
     }
     return { restocked: true, notified, stockedOut: false };
   }

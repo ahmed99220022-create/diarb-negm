@@ -2122,6 +2122,9 @@ export class CommerceService {
   /** Phase4 D-3 — negative-ledger alarm dedup: scope+sum -> last
    *  alerted epoch ms. Lazily created (see alarmNegativeLedger). */
   private negativeLedgerAlarms?: Map<string, number>;
+  /** Notify-extra P2-6: last order-chat notification per
+   *  order+recipient (epoch ms) for 60s coalescing. */
+  private chatNotifyAt = new Map<string, number>();
   constructor(
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(OrderItem) private orderItems: Repository<OrderItem>,
@@ -3235,13 +3238,24 @@ export class CommerceService {
     // events with no order/booking get R62's fresh unique tag.
     const oid = scalarIdText(data.orderId);
     const bid = scalarIdText(data.bookingId);
-    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    // Notify-extra P2-6: chat gets its own tag and no renotify —
+    // every message used to vibrate the device again under the
+    // shared order tag.
+    const tag =
+      type === 'order_chat' && oid
+        ? `order-chat-${oid}`
+        : oid
+          ? `order-${oid}`
+          : bid
+            ? `booking-${bid}`
+            : undefined;
     try {
       await this.push.sendToUser(userId, {
         title: titleAr,
         body: bodyAr,
         url: _prep.url,
         tag,
+        renotify: type !== 'order_chat',
       });
     } catch {
       // Best-effort only: the bell row above is the durable record.
@@ -30402,6 +30416,39 @@ export class CommerceService {
     });
     await this.orderMessages.save(row);
     const otherId = role === 'customer' ? courierUserId : order.userId;
+    // P2-6 coalescing: a burst of chat messages produced a bell +
+    // push + WhatsApp + mirror PER message. One notification per
+    // order+recipient per 60s; the messages themselves are all
+    // saved above and visible in the chat. DB check first (works
+    // across replicas), in-process map as fallback.
+    const chatKey = `${order.id}:${otherId}`;
+    const nowMs = Date.now();
+    let coalesce = nowMs - (this.chatNotifyAt.get(chatKey) ?? 0) < 60_000;
+    if (!coalesce && this.ds && typeof this.ds.query === 'function') {
+      try {
+        const recent = await this.ds.query<unknown[]>(
+          `SELECT 1 FROM notifications
+            WHERE "userId" = $1 AND type = 'order_chat'
+              AND data->>'orderId' = $2
+              AND "createdAt" > now() - interval '60 seconds' LIMIT 1`,
+          [otherId, order.id],
+        );
+        coalesce = recent.length > 0;
+      } catch {
+        /* map fallback already applied */
+      }
+    }
+    if (coalesce) {
+      return {
+        id: row.id,
+        orderId: order.id,
+        senderRole: role,
+        body: row.body,
+        createdAt: row.createdAt,
+      };
+    }
+    this.chatNotifyAt.set(chatKey, nowMs);
+    if (this.chatNotifyAt.size > 5000) this.chatNotifyAt.clear();
     const senderName =
       (await this.users.findOne({ where: { id: user.id } }))?.fullName ?? '';
     const titleAr =

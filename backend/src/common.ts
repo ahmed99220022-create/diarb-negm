@@ -518,7 +518,17 @@ export class JwtAuthGuard implements CanActivate {
           ['POST', '/push/subscriptions'],
           ['DELETE', '/push/subscriptions'],
           ['POST', '/push/test'],
+          // Notify-extra P2-5: impersonation must not enumerate the
+          // employee's push devices (endpoints/userAgents) nor
+          // delete/mark-read his bell, nor change his channel prefs.
+          ['GET', '/push/subscriptions'],
+          ['GET', '/push/preferences'],
+          ['PUT', '/push/preferences'],
+          ['DELETE', '/notifications'],
+          ['POST', '/notifications/read-all'],
         ].some(([m, p]) => m === method && path === p) ||
+        (method === 'DELETE' && path.startsWith('/notifications/')) ||
+        (method === 'POST' && /^\/notifications\/[^/]+\/read$/.test(path)) ||
         // Phase2 track B: impersonation must not enumerate or revoke
         // the employee's real device sessions either. Segment-
         // bounded prefix on the NORMALISED path (not includes,

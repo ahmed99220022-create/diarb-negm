@@ -109,7 +109,7 @@ describe('ADM-040 broadcast', () => {
       { titleAr: 'إعلان', bodyAr: 'نص الإعلان', audience: 'vendors' },
       { id: 'owner1' } as never,
     );
-    expect(r).toEqual({ sent: 2, audience: 'vendors' });
+    expect(r).toMatchObject({ sent: 2, audience: 'vendors' });
     expect(saved).toHaveLength(2);
     expect(saved[0].type).toBe('broadcast');
     expect(saved[0].titleAr).toContain('إعلان');

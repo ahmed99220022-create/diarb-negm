@@ -5108,8 +5108,8 @@ function checkAppVersion(){
       if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
       __dnVerNotifiedFor = v.build;
       notifyNewVersion();
-    }).catch(function(){});
-  }catch(e){}
+    }).catch(function(_e){ void _e; });
+  }catch(_e){ void _e; }
 }
 try{ setTimeout(function(){ try{ checkAppVersion(); }catch(e){} }, 15000); setInterval(function(){ try{ checkAppVersion(); }catch(e){} }, 300000); }catch(e){}
 /* الصفحات الداخلية: تُفتح كصفحة كاملة عادية (لا لوحة جانبية ولا شاشة عائمة) —
@@ -7710,6 +7710,7 @@ function mineHeadExtras(){
       + '<div class="form-actions" style="margin-top:10px">'
       + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">تفعيل الإشعارات</button>'
       + '<button class="btn btn-soft btn-sm" onclick="sendPushTest()">إرسال إشعار تجريبي</button>'
+      + '<button class="btn btn-soft btn-sm" id="pushMuteBtn" onclick="togglePushMute()">كتم إشعارات الجهاز وواتساب</button>'
       + '</div></section>';
     setTimeout(function(){ try{ refreshPushCard(); }catch(e){} }, 50);
   }
@@ -7811,6 +7812,16 @@ async function pushSW(){
   return navigator.serviceWorker.register(pushBasePath() + 'sw.js', { scope: pushBasePath() });
 }
 async function refreshPushCard(){
+  /* P2-8 mute button label reflects the stored preference. */
+  try{
+    var muteBtn = document.getElementById('pushMuteBtn');
+    if(muteBtn){ muteBtn.onclick = togglePushMute; apiGet('/push/preferences').then(function(pref){
+      var b = document.getElementById('pushMuteBtn');
+      if(b) b.textContent = (pref && pref.pushEnabled === false)
+        ? 'إلغاء كتم إشعارات الجهاز وواتساب'
+        : 'كتم إشعارات الجهاز وواتساب';
+    }).catch(function(_e){ void _e; }); }
+  }catch(_e){ void _e; }
   var body = document.getElementById('pushCardBody');
   var btn = document.getElementById('pushToggleBtn');
   if(!body) return;
@@ -7854,6 +7865,48 @@ async function refreshPushCard(){
     }
   }catch(e){
     body.textContent = 'ماقدرناش نفحص الإشعارات دلوقتي — شيّك على الاتصال وحاول بعدين.';
+  }
+}
+/* Notify-extra P1-3: logout must detach THIS device's push
+   subscription from the outgoing account — server row first
+   (while the token still works), then the browser subscription —
+   or the previous account keeps pinging a shared device and the
+   next account's card falsely shows «مفعّلة». Fire-and-forget:
+   local logout never waits on it. Captures the token NOW because
+   clearToken() runs right after. */
+function dnDetachPushOnLogout(){
+  try{
+    var tok = (typeof getToken === 'function') ? getToken() : '';
+    if(!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.getRegistration(pushBasePath()).then(function(reg){
+      if(!reg || !reg.pushManager) return null;
+      return reg.pushManager.getSubscription();
+    }).then(function(sub){
+      if(!sub) return;
+      var endpoint = sub.endpoint;
+      var done = function(){ try{ sub.unsubscribe(); }catch(_e){ void _e; } };
+      if(tok){
+        fetch(API_BASE + '/push/subscriptions', {
+          method: 'DELETE', credentials: 'include',
+          headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
+          body: JSON.stringify({endpoint: endpoint})
+        }).then(done).catch(done);
+      } else done();
+    }).catch(function(_e){ void _e; });
+  }catch(_e){ void _e; }
+}
+/* Notify-extra P2-8: per-account channel mute (push + WhatsApp),
+   stored server-side; the bell always stays. */
+async function togglePushMute(){
+  try{
+    var pref = await apiGet('/push/preferences');
+    var next = !(pref && pref.pushEnabled === false);
+    var saved = await api('/push/preferences', 'PUT', {pushEnabled: !next, whatsappEnabled: !next});
+    toast(saved && saved.pushEnabled === false ? 'اتكتمت إشعارات الجهاز وواتساب — الجرس داخل التطبيق شغال زي ما هو.' : 'اتفعّلت إشعارات الجهاز وواتساب تاني.');
+    refreshPushCard();
+  }catch(_e){
+    void _e;
+    toast('ماقدرناش نغيّر كتم الإشعارات — حاول بعدين.', true);
   }
 }
 async function togglePush(){
@@ -19706,14 +19759,17 @@ function msBroadcastAsk(){
   var b = ((document.getElementById('ms-bc-body')||{}).value || '').trim();
   if(!t || !b){ toast(dnPick('اكتب عنوان الإعلان ونصه الأول.','Write the announcement title and text first.'), true); return; }
   MS_BROADCAST.title = t; MS_BROADCAST.body = b; MS_BROADCAST.confirming = true;
+  /* Notify-extra P2-1: one idempotency key per compose/confirm — a
+     double-click or retry after failure resumes, never duplicates. */
+  MS_BROADCAST.idempotencyKey = 'bc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
   render();
 }
 function msBroadcastSend(){
   if(MS_BROADCAST.sending) return;
   MS_BROADCAST.sending = true; render();
-  apiPost('/admin/broadcast', {titleAr: MS_BROADCAST.title, bodyAr: MS_BROADCAST.body, audience: MS_BROADCAST.audience}).then(function(res){
+  apiPost('/admin/broadcast', {titleAr: MS_BROADCAST.title, bodyAr: MS_BROADCAST.body, audience: MS_BROADCAST.audience, idempotencyKey: MS_BROADCAST.idempotencyKey || ''}).then(function(res){
     MS_BROADCAST.sending = false; MS_BROADCAST.confirming = false;
-    MS_BROADCAST.title = ''; MS_BROADCAST.body = '';
+    MS_BROADCAST.title = ''; MS_BROADCAST.body = ''; MS_BROADCAST.idempotencyKey = '';
     toast(dnPickContent('اتبعت الإعلان لـ ' + (Number(res && res.sent) || 0) + ' حساب.', 'Announcement sent to ' + (Number(res && res.sent) || 0) + ' accounts.'));
     render();
   }).catch(function(e){
@@ -28253,6 +28309,7 @@ function empLogout(){
   try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
   /* R56 (NEW-3): إبطال التوكن على الخادم أيضًا قبل مسحه محلي — خروج
      الموظف يستخدم نفس التوكن، فلو بقي صالحًا على الخادم لظل يعمل بعد الخروج. */
+  try{ dnDetachPushOnLogout(); }catch(_e){ void _e; }
   try{ revokeServerSession(); }catch(e){}
   clearToken();
   try{ if(typeof dnClearSavedScreen === 'function') dnClearSavedScreen(); }catch(e){}
@@ -28309,6 +28366,7 @@ function doLogout(){
   if(!accountActive()){ toast('أنت تتصفح كضيف الآن — لا توجد جلسة مسجّلة للخروج منها.', true); return; }
   /* R56 (NEW-3): أبطل التوكن على الخادم الأول — قبل مسحه محلي — حتى
      لا يبقى صالحًا 30 يومًا بعد الخروج. */
+  try{ dnDetachPushOnLogout(); }catch(_e){ void _e; }
   try{ revokeServerSession(); }catch(e){}
   try{ dnClearLocalSessionDrafts(); }catch(e){}
   /* Blocker-privacy: الخروج يمسح مسودات الحساب الخارج كلها (ذاكرة R15

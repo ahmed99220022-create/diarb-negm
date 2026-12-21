@@ -15321,60 +15321,98 @@ export class PeopleService {
    *  counts so the owner panel can show what was cleaned. Only the
    *  owner runs this (the bell's lazy sweep below calls the same code
    *  for the owner's own list). */
-  async cleanupOrphanNotifications(admin: AuthedUser) {
+  // Notify-extra P2-2: lazy sweep throttle (per process). The old
+  // sweep loaded the WHOLE notifications table on every owner bell
+  // open; now it is bounded anti-join SQL, at most once an hour
+  // lazily (the manual endpoint forces it).
+  private lastOrphanSweepAt = 0;
+  async cleanupOrphanNotifications(admin: AuthedUser, force = false) {
     await this.assertOwner(admin, 'admin.users');
-    const all = await this.notifications.find();
-    const refsOf = (key: string): string[] => [
-      ...new Set(
-        all
-          .map((n) => n.data?.[key])
-          .filter((x): x is string => typeof x === 'string' && !!x),
-      ),
-    ];
-    const orphanBy = (key: string, live: Set<string>) =>
-      all.filter((n) => {
-        const ref = n.data?.[key];
-        return !!ref && !(typeof ref === 'string' && live.has(ref));
-      });
-    const vendorRefs = refsOf('vendorId');
-    const ticketRefs = refsOf('ticketId');
-    const liveVendors = vendorRefs.length
-      ? await this.vendors.findBy({ id: In(vendorRefs) })
-      : [];
-    const liveTickets = ticketRefs.length
-      ? await this.tickets.findBy({ id: In(ticketRefs) })
-      : [];
-    const liveV = new Set(liveVendors.map((v) => v.id));
-    const liveT = new Set(liveTickets.map((t) => t.id));
-    const orphanV = orphanBy('vendorId', liveV);
-    const orphanT = orphanBy('ticketId', liveT);
-    // R64 Path A (D21-B5) — نفس الكسح لإشعارات الطلبات والحجوزات:
-    // طلب/حجز حُذف (قبل R64 بلا تنظيف، أو بأي مسار) لا يبقى
-    // إشعاره يفتح صفحة فارغة.
-    const orderRefs = refsOf('orderId');
-    const bookingRefs = refsOf('bookingId');
-    const liveOrders = orderRefs.length
-      ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) })
-      : [];
-    const liveBookings = bookingRefs.length
-      ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) })
-      : [];
-    const liveO = new Set(liveOrders.map((o) => o.id));
-    const liveB = new Set(liveBookings.map((b) => b.id));
-    const orphanO = orphanBy('orderId', liveO);
-    const orphanB = orphanBy('bookingId', liveB);
-    const ids = [
-      ...new Set(
-        [...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id),
-      ),
-    ];
-    if (ids.length) await this.notifications.delete({ id: In(ids) });
+    const zero = {
+      deleted: 0,
+      deletedVendors: 0,
+      deletedTickets: 0,
+      deletedOrders: 0,
+      deletedBookings: 0,
+      deletedRetention: 0,
+      skipped: false,
+    };
+    if (!force && Date.now() - this.lastOrphanSweepAt < 3_600_000) {
+      return { ...zero, skipped: true };
+    }
+    this.lastOrphanSweepAt = Date.now();
+    if (!this.ds || typeof this.ds.query !== 'function') return zero;
+    // Bounded batches: each DELETE removes at most 500 rows whose
+    // STRING ref (jsonb_typeof = 'string' — a numeric/object ref
+    // never condemns a row, fixing the old orphanBy bug that
+    // deleted every user's row for a non-string ref) has no live
+    // target. At most 20 batches per ref per sweep.
+    const sweepRef = async (key: string, table: string): Promise<number> => {
+      let total = 0;
+      for (let i = 0; i < 20; i++) {
+        const rows = await this.ds.query<unknown[]>(
+          `DELETE FROM notifications WHERE id IN (
+             SELECT n.id FROM notifications n
+              WHERE jsonb_typeof(n.data->$1) = 'string'
+                AND n.data->>$1 <> ''
+                AND NOT EXISTS (
+                  SELECT 1 FROM ${table} t WHERE t.id::text = n.data->>$1
+                )
+              LIMIT 500
+           ) RETURNING id`,
+          [key],
+        );
+        total += rows.length;
+        if (rows.length < 500) break;
+      }
+      return total;
+    };
+    const deletedVendors = await sweepRef('vendorId', 'vendors');
+    const deletedTickets = await sweepRef('ticketId', 'support_tickets');
+    const deletedOrders = await sweepRef('orderId', 'orders');
+    const deletedBookings = await sweepRef('bookingId', 'bookings');
+    // Notify-extra P2-8 retention mechanism, OFF by default: the
+    // retention period is Ahmed's pending decision, so nothing is
+    // deleted until he sets NOTIFICATION_RETENTION_READ_DAYS /
+    // NOTIFICATION_RETENTION_UNREAD_DAYS (>0). When set, the same
+    // bounded sweep prunes rows older than the period.
+    let deletedRetention = 0;
+    const retentionDays = (name: string): number => {
+      const n = Number(process.env[name] ?? '');
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    for (const [days, isRead] of [
+      [retentionDays('NOTIFICATION_RETENTION_READ_DAYS'), true],
+      [retentionDays('NOTIFICATION_RETENTION_UNREAD_DAYS'), false],
+    ] as Array<[number, boolean]>) {
+      if (!days) continue;
+      for (let i = 0; i < 20; i++) {
+        const rows = await this.ds.query<unknown[]>(
+          `DELETE FROM notifications WHERE id IN (
+             SELECT id FROM notifications
+              WHERE "isRead" = $1
+                AND "createdAt" < now() - ($2::int * interval '1 day')
+              LIMIT 500
+           ) RETURNING id`,
+          [isRead, days],
+        );
+        deletedRetention += rows.length;
+        if (rows.length < 500) break;
+      }
+    }
     return {
-      deleted: ids.length,
-      deletedVendors: orphanV.length,
-      deletedTickets: orphanT.length,
-      deletedOrders: orphanO.length,
-      deletedBookings: orphanB.length,
+      deleted:
+        deletedVendors +
+        deletedTickets +
+        deletedOrders +
+        deletedBookings +
+        deletedRetention,
+      deletedVendors,
+      deletedTickets,
+      deletedOrders,
+      deletedBookings,
+      deletedRetention,
+      skipped: false,
     };
   }
 
@@ -16520,7 +16558,7 @@ export class NotificationsController {
    *  (the owner's bell also sweeps lazily on every list). Owner-only
    *  inside the service; the controller guard is notifications.view. */
   @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) {
-    return this.svc.cleanupOrphanNotifications(u);
+    return this.svc.cleanupOrphanNotifications(u, true);
   }
   @Post(':id/read') read(
     @Param('id') id: string,
