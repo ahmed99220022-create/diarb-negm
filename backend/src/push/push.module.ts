@@ -1366,6 +1366,14 @@ export class PushService {
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
   private testCooldown = new Map<string, number>();
+  // Notify8 P2-9: in-flight coalescing ONLY (no TTL cache): a
+  // burst of concurrent notifications for one user shares one
+  // fresh preference/account/lang read; the entry is deleted
+  // when the read settles, so the next notification re-reads —
+  // mute/OFF immediacy is unchanged, DB trips per burst drop.
+  private prefInflight = new Map<string, Promise<{ pushEnabled: boolean; whatsappEnabled: boolean }>>();
+  private accountInflight = new Map<string, Promise<boolean>>();
+  private langInflight = new Map<string, Promise<'ar' | 'en'>>();
   // Notify7 P2-9: NO preference cache. The old 60s per-process
   // cache meant a mute on one instance kept sending from another
   // for up to a minute (OFF was not immediate across instances)
@@ -1404,7 +1412,20 @@ export class PushService {
   /** Per-user notification channel preferences (P2-8), stored in
    *  app_config under `notif-pref:<userId>` — no schema change.
    *  Defaults: both channels on (existing behaviour). */
-  async getPreferences(userId: string): Promise<{
+  getPreferences(userId: string): Promise<{
+    pushEnabled: boolean;
+    whatsappEnabled: boolean;
+  }> {
+    const inflight = this.prefInflight.get(userId);
+    if (inflight) return inflight;
+    const run = this.readPreferencesFresh(userId).finally(() => {
+      if (this.prefInflight.get(userId) === run)
+        this.prefInflight.delete(userId);
+    });
+    this.prefInflight.set(userId, run);
+    return run;
+  }
+  private async readPreferencesFresh(userId: string): Promise<{
     pushEnabled: boolean;
     whatsappEnabled: boolean;
   }> {
@@ -1456,11 +1477,21 @@ export class PushService {
    *  lock-screen push (SSE was already cut on suspend; push was
    *  not). Fail-open only when no DataSource is wired (unit fakes);
    *  a DB error fails closed for push — the bell row is durable. */
-  private async accountPushAllowed(
+  private accountPushAllowed(
     userId: string,
     allowInactive?: boolean,
   ): Promise<boolean> {
-    if (allowInactive) return true;
+    if (allowInactive) return Promise.resolve(true);
+    const inflight = this.accountInflight.get(userId);
+    if (inflight) return inflight;
+    const run = this.readAccountPushAllowed(userId).finally(() => {
+      if (this.accountInflight.get(userId) === run)
+        this.accountInflight.delete(userId);
+    });
+    this.accountInflight.set(userId, run);
+    return run;
+  }
+  private async readAccountPushAllowed(userId: string): Promise<boolean> {
     if (!this.ds || typeof this.ds.query !== 'function') return true;
     try {
       const rows = await this.ds.query<
@@ -1713,17 +1744,46 @@ export class PushService {
             bodyEn: payload.bodyEn,
           }
         : null;
+    let whatsappDispatched = false;
     const dispatchWhatsapp = () => {
-      if (!whatsappJob || !this.whatsapp) return;
+      if (!whatsappJob || !this.whatsapp || whatsappDispatched) return;
+      whatsappDispatched = true;
+      const waOpts = {
+        allowInactive: opts.allowInactive,
+        titleEn: whatsappJob.titleEn,
+        bodyEn: whatsappJob.bodyEn,
+        idempotencyKey: opts.whatsappIdempotencyKey,
+        coalesceKey:
+          payload.renotify === false && payload.tag ? payload.tag : undefined,
+      };
+      // Notify8 P1-2: bounded queue inside WhatsappService —
+      // a broadcast no longer launches every send at once.
+      const wa = this.whatsapp as WhatsappService & {
+        enqueueNotification?: (
+          u: string,
+          t: string,
+          b: string,
+          o: typeof waOpts,
+        ) => unknown;
+      };
+      try {
+        if (typeof wa.enqueueNotification === 'function') {
+          wa.enqueueNotification(
+            userId,
+            whatsappJob.title,
+            whatsappJob.body,
+            waOpts,
+          );
+          return;
+        }
+      } catch (e) {
+        this.logger.warn(
+          `WhatsApp enqueue failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+        );
+        return;
+      }
       void this.whatsapp
-        .sendNotification(userId, whatsappJob.title, whatsappJob.body, {
-          allowInactive: opts.allowInactive,
-          titleEn: whatsappJob.titleEn,
-          bodyEn: whatsappJob.bodyEn,
-          idempotencyKey: opts.whatsappIdempotencyKey,
-          coalesceKey:
-            payload.renotify === false && payload.tag ? payload.tag : undefined,
-        })
+        .sendNotification(userId, whatsappJob.title, whatsappJob.body, waOpts)
         .catch((e: unknown) => {
           this.logger.warn(
             `WhatsApp background dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
@@ -1732,57 +1792,65 @@ export class PushService {
     };
     // P1-6: لغة المستلم على الخادم تحسم نص push؛ إنجليزي
     // بترجمة مكتملة الجودة فقط، وإلا الأصل العربي كما هو.
-    payload = await this.localizePayload(userId, payload);
-    if (this.queue) {
-      // Instant SSE signal now; the web-push fan-out rides the
-      // queue (retry + concurrency cap). Callers get a queued ack
-      // instead of per-endpoint results — only in queue mode.
-      if (await this.accountPushAllowed(userId, opts.allowInactive)) {
-        try {
-          this.realtime?.emit(userId, {
-            kind: 'notification',
-            tag: payload.tag ?? null,
-            at: Date.now(),
-          });
-        } catch {
-          /* */
+    try {
+      payload = await this.localizePayload(userId, payload);
+      if (this.queue) {
+        // Instant SSE signal now; the web-push fan-out rides the
+        // queue (retry + concurrency cap). Callers get a queued ack
+        // instead of per-endpoint results — only in queue mode.
+        if (await this.accountPushAllowed(userId, opts.allowInactive)) {
+          try {
+            this.realtime?.emit(userId, {
+              kind: 'notification',
+              tag: payload.tag ?? null,
+              at: Date.now(),
+            });
+          } catch {
+            /* */
+          }
         }
-      }
-      // P2-8: idempotency key ALWAYS (content hash), not only with
-      // a tag — an ambiguous retry must not stack duplicates.
-      const idempotencyKey = `push:${userId}:${payload.tag ?? 'notag'}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`;
-      try {
-        await this.queue.enqueue(
-          'push.send',
-          { userId, payload, allowInactive: opts.allowInactive },
-          { idempotencyKey },
-        );
-      } catch (e) {
-        // Queue/Redis down or queue full must degrade to the direct
-        // send, never fail the order/booking transition that awaited
-        // this (the bell row is already the durable record).
-        this.logger.error(
-          `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
-        );
-        const direct = await this.sendToUserDirect(userId, payload, {
-          skipRealtime: true,
-          allowInactive: opts.allowInactive,
-        });
+        // P2-8: idempotency key ALWAYS (content hash), not only with
+        // a tag — an ambiguous retry must not stack duplicates.
+        const idempotencyKey = `push:${userId}:${payload.tag ?? 'notag'}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`;
+        try {
+          await this.queue.enqueue(
+            'push.send',
+            { userId, payload, allowInactive: opts.allowInactive },
+            { idempotencyKey },
+          );
+        } catch (e) {
+          // Queue/Redis down or queue full must degrade to the direct
+          // send, never fail the order/booking transition that awaited
+          // this (the bell row is already the durable record).
+          this.logger.error(
+            `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+          );
+          const direct = await this.sendToUserDirect(userId, payload, {
+            skipRealtime: true,
+            allowInactive: opts.allowInactive,
+          });
+          dispatchWhatsapp();
+          return direct;
+        }
         dispatchWhatsapp();
-        return direct;
+        return {
+          subscriptions: 0,
+          sent: 0,
+          failed: 0,
+          results: [],
+          queued: true,
+        };
       }
+      const direct = await this.sendToUserDirect(userId, payload, opts);
       dispatchWhatsapp();
-      return {
-        subscriptions: 0,
-        sent: 0,
-        failed: 0,
-        results: [],
-        queued: true,
-      };
+      return direct;
+    } catch (e) {
+      // Notify8 P2-7: a localize/queue/direct-push failure must
+      // not silently swallow the WhatsApp copy (it used to run
+      // first; backgrounding it made it depend on push success).
+      dispatchWhatsapp();
+      throw e;
     }
-    const direct = await this.sendToUserDirect(userId, payload, opts);
-    dispatchWhatsapp();
-    return direct;
   }
 
   private async localizePayload(
@@ -1791,24 +1859,37 @@ export class PushService {
   ): Promise<PushPayload> {
     let lang: 'ar' | 'en' = payload.lang === 'en' ? 'en' : 'ar';
     if (!payload.lang) {
-      try {
-        const mgr = (
-          this.subs as unknown as {
-            manager?: {
-              query?: (sql: string, p: unknown[]) => Promise<unknown>;
-            };
+      // Notify8 P2-9: concurrent notifications for one user
+      // share one in-flight language read (no TTL cache).
+      let inflight = this.langInflight.get(userId);
+      if (!inflight) {
+        inflight = (async (): Promise<'ar' | 'en'> => {
+          try {
+            const mgr = (
+              this.subs as unknown as {
+                manager?: {
+                  query?: (sql: string, p: unknown[]) => Promise<unknown>;
+                };
+              }
+            ).manager;
+            if (mgr?.query) {
+              const rows = (await mgr.query(
+                'SELECT "preferredLang" FROM public.users WHERE id = $1',
+                [userId],
+              )) as Array<{ preferredLang?: string }>;
+              if (rows?.[0]?.preferredLang === 'en') return 'en';
+            }
+          } catch {
+            /* لغة غير معروفة = عربي افتراضي، لا كسر للإشعار */
           }
-        ).manager;
-        if (mgr?.query) {
-          const rows = (await mgr.query(
-            'SELECT "preferredLang" FROM public.users WHERE id = $1',
-            [userId],
-          )) as Array<{ preferredLang?: string }>;
-          if (rows?.[0]?.preferredLang === 'en') lang = 'en';
-        }
-      } catch {
-        /* لغة غير معروفة = عربي افتراضي، لا كسر للإشعار */
+          return 'ar';
+        })().finally(() => {
+          if (this.langInflight.get(userId) === inflight)
+            this.langInflight.delete(userId);
+        });
+        this.langInflight.set(userId, inflight);
       }
+      lang = await inflight;
     }
     if (lang !== 'en') return { ...payload, lang: 'ar' };
     const titleEn =

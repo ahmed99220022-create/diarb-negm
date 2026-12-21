@@ -1417,11 +1417,18 @@ export function assessTranslationQuality(
       /(لا|ممنوع|محظور|حساسية|حمل|حامل|حوامل|دواء|أدوية|مرضى|جرعة|جرعات|قرص|أقراص|كبسولة|ساعات|يصلح|أطفال|رضاعة|مرضعة|كلى|كبد|تحذير|تنبيه|جلوتين|مكسرات|صلاحية|انتهاء|وصفة|روشتة|طبيب|صيدلي|يوميا|يوميًا|مرتين|تناول|يؤخذ|يستخدم|يحفظ)/.test(
         src,
       );
-    // Notify7 P2-8: a short all-unknown text (<=4 words) is a
-    // proper/product name («زعبوطي فلنكاتي برقوقي») — transliteration
-    // IS its translation, like brands. Safety context still blocks.
+    // Notify7 P2-8 + Notify8 P2-2: a short all-unknown text is a
+    // proper/product name («زعبوطي فلنكاتي برقوقي») only when it
+    // is name-shaped: <=3 tokens, each >=3 chars, no sentence
+    // punctuation. A 4-word slogan/instruction of unknown words
+    // is NOT transliterated-as-complete any more — it falls back
+    // to original + language label (Ahmed's last-resort rule).
     const properNameOnly =
-      toks.length > 0 && toks.length <= 4 && unknown.length === toks.length;
+      toks.length > 0 &&
+      toks.length <= 3 &&
+      unknown.length === toks.length &&
+      toks.every((t) => t.length >= 3) &&
+      !/[!؟?؛:]/.test(src);
     const incomplete =
       safetyUnknown ||
       (safetyContext && unknown.length > 0) ||
@@ -1475,13 +1482,15 @@ export function assessTranslationQuality(
     /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
       src,
     );
-  // Notify7 P2-8 mirror: short all-capitalised unknown text is a
-  // proper name kept as-is (brand rule), not a failed translation.
+  // Notify7 P2-8 mirror + Notify8 P2-2: short all-capitalised
+  // unknown text is a proper name kept as-is only when
+  // name-shaped (<=3 tokens, no sentence punctuation).
   const properNameOnly =
     toks.length > 0 &&
-    toks.length <= 4 &&
+    toks.length <= 3 &&
     unknown.length >= 2 &&
-    toks.every((t) => /^[A-Z]/.test(t));
+    toks.every((t) => /^[A-Z]/.test(t)) &&
+    !/[!?:;]/.test(src);
   const incomplete =
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||

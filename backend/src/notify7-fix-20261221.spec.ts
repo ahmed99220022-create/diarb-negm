@@ -50,13 +50,26 @@ describe('P1-1 AI image: blacklist + explicit moderation limit', () => {
         AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'yes',
       }),
     ).toBe('blocked-no-vision-moderator');
+    // Notify8 P1-1: bare true is no longer enough — the recorded
+    // governance bundle (who/when/scope) is required.
     expect(
       aiImageModerationMode({
         AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'true',
       }),
+    ).toBe('blocked-no-vision-moderator');
+    expect(
+      aiImageModerationMode(
+        {
+          AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'true',
+          AI_IMAGE_ATTESTATION_APPROVED_BY: 'platform-owner',
+          AI_IMAGE_ATTESTATION_APPROVED_AT: '2026-12-20T00:00:00Z',
+          AI_IMAGE_ATTESTATION_SCOPE: 'all',
+        },
+        '11111111-1111-4111-8111-111111111111',
+      ),
     ).toBe('owner-approved-self-attestation');
     const catalog = read('catalog/catalog.module.ts');
-    expect(catalog).toContain('aiImageModerationMode(process.env)');
+    expect(catalog).toContain('aiImageModerationMode(process.env, vendorId)');
     // audit row inside all-or-nothing publish, not swallowed after
     expect(catalog).not.toContain('التدقيق لا يكسر النشر بعد نجاحه');
     expect(catalog).toContain(
@@ -77,6 +90,8 @@ describe('P1-2/P2-7/P2-8 translation stale + label + proper names', () => {
     expect(a.ar).not.toBe('فراخ مشوية');
     const b = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
     expect(b.en).not.toBe('My Kofta');
+    // Notify8 P2-1: the erased manual twin is preserved
+    // recoverably in the translation lifecycle (see notify8 spec).
   });
   it('manual translation edit keeps manual original', () => {
     expect(
@@ -151,11 +166,13 @@ describe('P1-3/P2-1/P2-10 WhatsApp background, claim release, metrics', () => {
     process.env = { ...OLD };
   });
 
-  it('Meta failure releases claim+counters; retry succeeds', async () => {
+  it('Meta confirmed failure releases claim+counters; retry succeeds', async () => {
     let fail = true;
     const { svc, sender } = waSvc(() =>
       Promise.resolve(
-        fail ? { ok: false, status: 500 } : { ok: true, status: 200 },
+        // Notify8 P1-3: 4xx = confirmed refusal (releasable);
+        // 5xx is ambiguous and keeps the claim (notify8 spec).
+        fail ? { ok: false, status: 400 } : { ok: true, status: 200 },
       ),
     );
     const r1 = await svc.sendNotification('u1', 'عنوان', 'نص', {

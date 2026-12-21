@@ -21,6 +21,7 @@ import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
 import {
   AppConfig,
+  AuditLog,
   Product,
   User,
   Vendor,
@@ -472,6 +473,12 @@ function makeService(
           getRepository: (entity?: unknown) =>
             entity === AppConfig
               ? appConfigRepo
+              : entity === AuditLog
+                ? {
+                    // Notify8 P1-4: undo audit lives in the tx.
+                    create: (x: Record<string, unknown>) => x,
+                    save: (x: unknown) => Promise.resolve(x),
+                  }
               : {
                   create: (x: Record<string, unknown>) => x,
                   save: (rows: Array<Record<string, unknown>>) => {
@@ -545,9 +552,17 @@ function makeService(
         return Promise.resolve();
       },
     } as never,
+    // users + notifications + audit (writeAudit on import/undo;
+    // the bare {} fakes broke every successful-import test).
+    {
+      findOne: ({ where }: { where: { id: string } }) =>
+        Promise.resolve({ id: where.id, fullName: 'Owner' }),
+    } as never,
     {} as never,
-    {} as never,
-    {} as never,
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    } as never,
     {} as never,
     {} as never,
     {} as never,
@@ -876,5 +891,40 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     await expect(
       svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
     ).rejects.toMatchObject({ status: 403 });
+    // Notify8 P2-6: latest after undo is not a live batch.
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toBeNull();
+  });
+  it('Notify8 P1-4: منتج اتعدل بعد الاستيراد ما يتحذفش في التراجع', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const { svc, saved } = makeService({ existing: [] });
+    const out = await svc.importProducts(
+      VENDOR_ID,
+      'owner-1',
+      FILE(csv),
+      false,
+      false,
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    expect(out.createdCount).toBe(2);
+    saved[0].price = 999; // manual edit after import
+    const undone = await svc.undoImportProducts(
+      VENDOR_ID,
+      'owner-1',
+      out.batchId,
+    );
+    expect(undone.deleted).toHaveLength(1);
+    expect(undone.skipped).toHaveLength(1);
+    expect(undone.skipped[0].reason).toMatch(/اتعدل بعد الاستيراد/);
+    expect(saved.map((r) => r.nameAr)).toEqual(['كفتة']);
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toMatchObject({ createdCount: 1, undone: true });
+  });
+  it('Notify8 P2-5: تأكيد معاينة غيرك يترفض', async () => {
+    const { svc } = makeService({ teamPerms: ['products.create'] });
+    const opts = await confirmOpts(svc, 'owner-1', FILE(GOOD));
+    await expect(
+      svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false, false, opts),
+    ).rejects.toThrow(/اعمل معاينة/);
   });
 });

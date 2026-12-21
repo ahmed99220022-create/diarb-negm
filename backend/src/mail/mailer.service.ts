@@ -12,7 +12,7 @@ import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHmac } from 'crypto';
 import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
@@ -125,6 +125,25 @@ export function mailGlobalCaps(
     hourCap: clamp(env.MAIL_GLOBAL_HOUR_CAP, 200, 1000),
     dayCap: clamp(env.MAIL_GLOBAL_DAY_CAP, 450, 5000),
   };
+}
+
+/** Notify8 P1-3: a transport failure is CONFIRMED (provider
+ *  answered and refused — Gmail 4xx except 408, SMTP reply code)
+ *  or AMBIGUOUS (timeout / 5xx / network — the mail may already
+ *  be delivered). Quota is released only on confirmed refusal;
+ *  releasing on ambiguous let a retry loop resend delivered
+ *  mail without ever burning the global cap. */
+export function classifyMailFailure(e: unknown): 'confirmed' | 'ambiguous' {
+  const err = e as { message?: string; responseCode?: number; code?: string };
+  if (typeof err?.responseCode === 'number') return 'confirmed';
+  const m = /HTTP (\d{3})/.exec(err?.message ?? '');
+  if (m) {
+    const status = Number(m[1]);
+    return status >= 400 && status < 500 && status !== 408
+      ? 'confirmed'
+      : 'ambiguous';
+  }
+  return 'ambiguous';
 }
 
 @Injectable()
@@ -627,7 +646,26 @@ export class MailerService {
     const day = now.toISOString().slice(0, 10);
     const dayKey = `mail-rate:d:${day}`;
     const distinctKey = `mail-rate:distinct-count:${day}`;
-    const addrKey = `mail-rate:distinct:${day}:${createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
+    // Notify8 P2-4: HMAC with a server-side key (dedicated env or
+    // the transport secret, never stored) instead of a bare
+    // SHA256 of the address — a leaked app_config/backup must not
+    // be dictionary-reversible to the recipient list.
+    const hashKey =
+      process.env.MAIL_RATE_HASH_SECRET ||
+      this.gmailClientSecret ||
+      this.smtpPass ||
+      'diarb-negm-mail-rate-v1';
+    const addrKey = `mail-rate:distinct:${day}:${createHmac('sha256', hashKey).update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
+    const claimOwner = randomBytes(12).toString('hex');
+    // Notify8 P2-4: opportunistic expiry — mail-rate rows (incl.
+    // address fingerprints) must not accumulate forever.
+    if (Math.random() < 0.01) {
+      void q(
+        `DELETE FROM app_config WHERE key LIKE 'mail-rate:%'
+          AND "updatedAt" < now() - interval '2 days'`,
+        [],
+      ).catch(() => undefined);
+    }
     const bump = async (key: string): Promise<number> => {
       const rows = (await q(
         `INSERT INTO app_config (key, value, description)
@@ -653,32 +691,47 @@ export class MailerService {
         ),
       );
     };
+    // Notify8 P2-4: track every step actually taken; ANY failure
+    // mid-reservation releases exactly those steps (the old code
+    // burned the hour bump when the day/claim step threw), and
+    // the distinct-address claim carries an ownership token so
+    // releasing never deletes a concurrent send's claim.
+    let hourTaken = false;
+    let dayTaken = false;
     let distinctCreated = false;
+    let distinctCountTaken = false;
+    const releaseTaken = async () => {
+      if (distinctCreated) {
+        await q(
+          "DELETE FROM app_config WHERE key = $1 AND value->>'owner' = $2",
+          [addrKey, claimOwner],
+        ).catch(() => undefined);
+        if (distinctCountTaken) await dec(distinctKey);
+      }
+      if (dayTaken) await dec(dayKey);
+      if (hourTaken) await dec(hourKey);
+    };
     try {
-      if ((await bump(hourKey)) > hourCap) {
-        await dec(hourKey);
-        throw capError();
-      }
-      if ((await bump(dayKey)) > dayCap) {
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
-      }
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
       const claimed = (await q(
         `INSERT INTO app_config (key, value, description)
-         VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
+         VALUES ($1, jsonb_build_object('n', 1, 'owner', $2::text), 'mail distinct address')
          ON CONFLICT (key) DO NOTHING RETURNING key`,
-        [addrKey],
+        [addrKey, claimOwner],
       )) as unknown[];
       distinctCreated = claimed.length > 0;
-      if (distinctCreated && (await bump(distinctKey)) > dayCap) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
-        await dec(distinctKey);
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
+      if (distinctCreated) {
+        const distinctN = await bump(distinctKey);
+        distinctCountTaken = true;
+        if (distinctN > dayCap) throw capError();
       }
     } catch (e) {
+      await releaseTaken();
       if (e instanceof ServiceUnavailableException) throw e;
       // Cap store unreachable: fail closed for real transports —
       // an unbounded mail flood burns the owner's Gmail quota.
@@ -687,16 +740,7 @@ export class MailerService {
       );
       throw capError();
     }
-    return async () => {
-      await dec(hourKey);
-      await dec(dayKey);
-      if (distinctCreated) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
-          () => undefined,
-        );
-        await dec(distinctKey);
-      }
-    };
+    return releaseTaken;
   }
 
   private async deliver(
@@ -736,7 +780,9 @@ export class MailerService {
       try {
         await this.sendViaGmailApi(email, subject, text, html);
       } catch (e) {
-        if (releaseQuota) await releaseQuota();
+        // Notify8 P1-3: ambiguous failure keeps the quota burn.
+        if (releaseQuota && classifyMailFailure(e) === 'confirmed')
+          await releaseQuota();
         this.log.warn(
           `${opts.label} via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );
@@ -761,7 +807,8 @@ export class MailerService {
           html,
         });
       } catch (e) {
-        if (releaseQuota) await releaseQuota();
+        if (releaseQuota && classifyMailFailure(e) === 'confirmed')
+          await releaseQuota();
         this.log.warn(
           `${opts.label} via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
         );
