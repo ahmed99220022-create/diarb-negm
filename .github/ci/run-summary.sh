@@ -66,7 +66,8 @@ fi
 # ADV2: every gate job counts, not only e2e. A green summary must
 # never coexist with a red lint/unit/frontend/Python FULL job.
 for pair in "e2e:$E2E_RESULT" "lint:${LINT_RESULT:-}" "unit:${UNIT_RESULT:-}" \
-            "frontend:${FRONTEND_RESULT:-}" "python-full:${PYTHON_FULL_RESULT:-}"; do
+            "frontend:${FRONTEND_RESULT:-}" "python-full:${PYTHON_FULL_RESULT:-}" \
+            "supplychain:${SUPPLYCHAIN_RESULT:-}"; do
   job="${pair%%:*}"; result="${pair#*:}"
   # ADV3: a missing/empty result is a failure, never silently
   # ignored — a workflow edit that forgets to pass a variable (or

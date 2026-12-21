@@ -11,7 +11,7 @@ name: diarb-negm-staging
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-diarbnegm}
       POSTGRES_USER: ${POSTGRES_USER:-diarbnegm}
@@ -27,7 +27,7 @@ services:
         limits: { cpus: '2', memory: 2G }
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command:
       [
         'redis-server',
@@ -47,7 +47,7 @@ services:
         limits: { cpus: '1', memory: 512M }
 
   pgbouncer:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-diarbnegm}
       POOL_MODE: transaction
@@ -56,6 +56,9 @@ services:
       # statement_timeout is sent by the app as a startup param;
       # PgBouncer >=1.21 must track it in transaction mode.
       TRACK_EXTRA_PARAMETERS: statement_timeout
+      # trust = no password check INSIDE the private compose network
+      # only; pgbouncer publishes no host port. Never copy this stack
+      # to a public host without switching to md5/scram + userlist.
       AUTH_TYPE: trust # staging-only, private compose network
     depends_on:
       postgres: { condition: service_healthy }
@@ -87,7 +90,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set in .env}
       # VAPID_*, mail, owner seed etc. come from .env at rehearsal.
     ports:
-      - '3001-3002:3000' # one host port per replica
+      - '127.0.0.1:3001-3002:3000' # localhost only, one host port per replica
     depends_on:
       pgbouncer: { condition: service_started }
       redis: { condition: service_healthy }

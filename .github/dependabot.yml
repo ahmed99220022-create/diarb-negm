@@ -1,7 +1,12 @@
-# Ultimate-infra: free dependency-update PRs. Grouped + capped so a
-# solo maintainer is not flooded; security updates still arrive
-# individually via GitHub's default Dependabot alerts. Merging is
-# always a human decision after CI — nothing auto-merges.
+# Dependency updates. Supplychain 2026-12-21: patch and minor are
+# grouped SEPARATELY (a security patch must not hide inside a minor
+# bundle), Actions are weekly (they are SHA-pinned; Dependabot bumps
+# the SHA), and Docker / docker-compose images are covered (they are
+# digest-pinned; Dependabot bumps tag+digest). CircleCI executor
+# images (.circleci/config.yml) have no Dependabot ecosystem — bump
+# those digests manually. Every PR gets the CI light gate
+# (lint/unit/frontend/supplychain) via the pull_request trigger;
+# merging is always a human decision — nothing auto-merges.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -9,16 +14,51 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     groups:
-      backend-minor-patch:
-        update-types: [minor, patch]
+      backend-patch:
+        update-types: [patch]
+      backend-minor:
+        update-types: [minor]
     commit-message:
       prefix: 'deps(backend)'
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
     commit-message:
       prefix: 'deps(ci)'
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: 'deps(docker)'
+  - package-ecosystem: docker
+    directory: /hf-space
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: 'deps(docker)'
+  - package-ecosystem: docker-compose
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: 'deps(compose)'
+  - package-ecosystem: docker-compose
+    directory: /infra/compose
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: 'deps(compose)'

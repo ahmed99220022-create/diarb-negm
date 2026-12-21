@@ -1,0 +1,11 @@
+# Supply-chain-sensitive paths need the owner's eyes on every change.
+# (No catch-all "*": a solo maintainer cannot approve his own PRs, so
+# CODEOWNERS review is required only where it matters — Dependabot
+# and other authors' PRs touching these paths. See SECURITY.md.)
+/.github/ @ahmed99220022-create
+/.circleci/ @ahmed99220022-create
+/backend/Dockerfile @ahmed99220022-create
+/backend/package.json @ahmed99220022-create
+/backend/package-lock.json @ahmed99220022-create
+/render.yaml @ahmed99220022-create
+/infra/ @ahmed99220022-create

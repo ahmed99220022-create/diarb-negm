@@ -1,15 +1,17 @@
-FROM node:24-alpine AS build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+# Install scripts OFF in build (tsc needs no native code).
+RUN npm ci --ignore-scripts
 COPY . .
 RUN npm run build
 
-FROM node:24-alpine
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# Install scripts OFF, then rebuild ONLY allowlisted bcrypt.
+RUN npm ci --omit=dev --ignore-scripts && npm rebuild bcrypt && npm cache clean --force
 COPY --from=build /app/dist ./dist
 # Ultimate-infra: run unprivileged. mail-outbox is the only path the
 # app writes (dev/fallback mail sink) — pre-create it owned by node

@@ -39,6 +39,11 @@
 #     node + terser from backend/node_modules (`cd backend && npm ci` once);
 #     preflight fails BEFORE writing anything if either is missing.
 #     DN_MINIFY=0 publishes the stamped file unminified (escape hatch).
+#   - writes provenance.json into the gh-pages worktree: source commit
+#     (full SHA), build stamp, timestamp and sha256 of every published
+#     file, so what is live can be tied back to an exact commit
+#     (supplychain P1-7/P2-10; cryptographic signing needs a CI publish
+#     pipeline and is not claimed here).
 #   - verifies BEFORE replacing the published file: assignment stamped (1),
 #     placeholder left in the guard only (1 minified / 2 unminified),
 #     0 localhost refs, index.html identical to 404.html, prints sizes
@@ -95,8 +100,15 @@ STAMPED_COUNT="$(grep -oE "DN_BUILD *= *['\"]$SHA['\"]" "$TMP_FINAL" | wc -l | t
 [ "$STAMPED_COUNT" = "1" ] || { echo "expected exactly 1 stamped DN_BUILD assignment, found $STAMPED_COUNT — refusing to publish" >&2; exit 1; }
 PLACEHOLDER_COUNT="$(grep -o '__DN_BUILD__' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$PLACEHOLDER_COUNT" = "$EXPECT_PLACEHOLDER" ] || { echo "expected $EXPECT_PLACEHOLDER __DN_BUILD__ placeholder(s) left (version guard), found $PLACEHOLDER_COUNT — refusing to publish" >&2; exit 1; }
+# Known localhost refs in the source (supplychain P2-6): the meta CSP
+# connect-src loopback entries (local dev) + the dev-origin guard in
+# code — 4 occurrences at 2026-12-21. Ratchet: more than that, or any
+# concrete localhost:<port> endpoint, refuses to publish. (The old
+# expect-0 check could never pass since the CSP loopback landed.)
 LOCALHOST_COUNT="$(grep -o 'localhost' "$TMP_FINAL" | wc -l | tr -d ' ')"
-[ "$LOCALHOST_COUNT" = "0" ] || { echo "found $LOCALHOST_COUNT localhost refs — refusing to publish" >&2; exit 1; }
+[ "$LOCALHOST_COUNT" -le 4 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 4: CSP + dev guard) — refusing to publish" >&2; exit 1; }
+LOCALHOST_ENDPOINTS="$(grep -oE 'https?://localhost:[0-9]+' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$LOCALHOST_ENDPOINTS" = "0" ] || { echo "found $LOCALHOST_ENDPOINTS localhost:<port> endpoints — refusing to publish" >&2; exit 1; }
 chmod 644 "$TMP_FINAL"
 mv "$TMP_FINAL" "$PAGES/index.html"
 # SPA fallback: 404.html is ALWAYS a verbatim copy of the stamped index.html
@@ -125,7 +137,7 @@ cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html 
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $STAMPED_COUNT"
 echo "placeholder left in published index.html (guard only, expect $EXPECT_PLACEHOLDER): $PLACEHOLDER_COUNT"
-echo "localhost refs in published index.html: $LOCALHOST_COUNT"
+echo "localhost refs in published index.html: $LOCALHOST_COUNT (known max 4), endpoints: $LOCALHOST_ENDPOINTS"
 echo "onrender refs in published index.html: $(grep -o 'onrender.com' "$PAGES/index.html" | wc -l | tr -d ' ')"
 echo "index.html size: $(wc -c < "$PAGES/index.html" | tr -d ' ') bytes raw, $(gzip -9 -c "$PAGES/index.html" | wc -c | tr -d ' ') bytes gzip -9"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
@@ -138,3 +150,17 @@ for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.pn
   echo "icon copied: $asset $(wc -c < "$PAGES/$asset" | tr -d ' ') bytes"
 done
 echo "version.json: $(cat "$PAGES/version.json" | tr -d '\n ')"
+# Provenance manifest (see header): full source SHA + sha256 per file.
+FULL_SHA="$(git -C "$MAIN" rev-parse HEAD)"
+{
+  printf '{\n  "sourceCommit": "%s",\n  "build": "%s",\n  "builtAt": "%s",\n  "files": {\n' "$FULL_SHA" "$SHA" "$BUILT_AT"
+  first=1
+  for f in index.html 404.html privacy.html sw.js manifest.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
+    [ -f "$PAGES/$f" ] || continue
+    [ "$first" = "1" ] || printf ',\n'
+    first=0
+    printf '    "%s": "sha256:%s"' "$f" "$(sha256sum "$PAGES/$f" | cut -d' ' -f1)"
+  done
+  printf '\n  }\n}\n'
+} > "$PAGES/provenance.json"
+echo "provenance.json: sourceCommit=$FULL_SHA files=$(grep -c 'sha256:' "$PAGES/provenance.json")"

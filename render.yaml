@@ -30,7 +30,11 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /health
-    autoDeploy: true
+    # Supplychain P1-7: no auto-deploy race — a push to main must pass
+    # the CI light gate (lint/unit/frontend/supplychain) + CircleCI
+    # heavy gate first; deploy manually from the Render dashboard (or
+    # a deploy hook fired only after green CI) for the exact SHA.
+    autoDeploy: false
     envVars:
       - key: NODE_ENV
         value: production

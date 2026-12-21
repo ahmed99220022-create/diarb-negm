@@ -14,8 +14,9 @@ if ! command -v psql >/dev/null 2>&1; then
 fi
 sudo -n pg_ctlcluster 16 main start || true
 sleep 1
+DB_PASSWORD="${DB_PASSWORD:-diarbnegm_dev}" # local dev only; prod boot refuses this value
 sudo -n -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='diarbnegm'" | grep -q 1 || \
-  sudo -n -u postgres psql -c "CREATE USER diarbnegm WITH PASSWORD 'diarbnegm_dev' CREATEDB;"
+  sudo -n -u postgres psql -v pw="$DB_PASSWORD" -c "CREATE USER diarbnegm WITH PASSWORD :'pw' CREATEDB;"
 sudo -n -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='diarbnegm'" | grep -q 1 || \
   sudo -n -u postgres psql -c "CREATE DATABASE diarbnegm OWNER diarbnegm;"
 
