@@ -37,10 +37,10 @@ function loadDict(): Record<string, string> {
   const b = html.indexOf('\n};', a);
   expect(a).toBeGreaterThan(-1);
   expect(b).toBeGreaterThan(a);
-  return vm.runInNewContext(`(${html.slice(a + 'var DICT = '.length, b + 2)})`, {}) as Record<
-    string,
-    string
-  >;
+  return vm.runInNewContext(
+    `(${html.slice(a + 'var DICT = '.length, b + 2)})`,
+    {},
+  ) as Record<string, string>;
 }
 
 describe('i18n dictionary injection closure', () => {
@@ -49,7 +49,7 @@ describe('i18n dictionary injection closure', () => {
       slice('function esc(s)', '/* محتوى مترجم') +
       slice('function dnLang()', '/* ===== Team C');
     const sandbox: Record<string, unknown> = {
-      window: {} as Record<string, unknown>,
+      window: {},
       document: { documentElement: { getAttribute: () => 'ar' } },
       localStorage: { getItem: () => null },
     };
@@ -83,7 +83,12 @@ describe('i18n dictionary injection closure', () => {
   it('no variable-content call site uses registering dnPick', () => {
     // Every dnPick( call must start with a string literal (or the
     // static hour ternary / audOpts table). Content variables were
-    // the injection vector.
+    // the injection vector. ADV3: a literal-STARTING composite
+    // ('...' + variable + '...') is also refused — it registered a
+    // one-off pair whose English twin could be Arabic (guest-gate
+    // action), which the merge rejected while pickPhraseRes still
+    // rewrote it to the literal text "undefined". Composites use
+    // dnPickContent (never registers) or split literal pairs.
     const calls = [...html.matchAll(/\bdnPick\(([^)]{0,40})/g)].map(
       (m) => m[1],
     );
@@ -95,6 +100,45 @@ describe('i18n dictionary injection closure', () => {
         !c.startsWith('ar, en'),
     );
     expect(suspicious).toEqual([]);
+    // Parse the first two arguments of every dnPick( call (string-
+    // aware) and refuse a '+' outside string literals in either.
+    const composites: string[] = [];
+    for (const m of html.matchAll(/\bdnPick\(/g)) {
+      const rest = html.slice(m.index + 'dnPick('.length, m.index + 700);
+      const args: string[] = [];
+      let depth = 0;
+      let inStr: string | null = null;
+      let esc = false;
+      let start = 0;
+      for (let i = 0; i < rest.length && args.length < 2; i++) {
+        const c = rest[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (c === '\\') esc = true;
+          else if (c === inStr) inStr = null;
+        } else if (c === "'" || c === '"' || c === '`') inStr = c;
+        else if ('([{'.includes(c)) depth++;
+        else if (')]}'.includes(c)) {
+          if (depth === 0) {
+            args.push(rest.slice(start, i));
+            break;
+          }
+          depth--;
+        } else if (c === ',' && depth === 0) {
+          args.push(rest.slice(start, i));
+          start = i + 1;
+        }
+      }
+      for (const arg of args.slice(0, 2)) {
+        const outsideStrings = arg.replace(
+          /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g,
+          "''",
+        );
+        if (outsideStrings.includes('+'))
+          composites.push(arg.trim().slice(0, 80));
+      }
+    }
+    expect(composites).toEqual([]);
   });
 
   it('mergePickPairs refuses Arabic->Arabic and never overwrites DICT', () => {
@@ -187,6 +231,16 @@ describe('maps override allowlist', () => {
     expect(loadMaps('https://user:pass@www.openstreetmap.org')).toBeNull();
     expect(loadMaps('https://www.openstreetmap.org', true)).toBeNull();
     expect(loadMaps(null)).toBeNull();
+    // ADV3: pathname + port are allowlisted too — no arbitrary
+    // path or non-standard port on an allowlisted host.
+    expect(loadMaps('https://www.google.com/search')).toBeNull();
+    expect(loadMaps('https://www.google.com/maps')).toBeNull();
+    expect(loadMaps('https://www.openstreetmap.org/user/evil')).toBeNull();
+    expect(loadMaps('https://maps.apple.com:8443')).toBeNull();
+    expect(loadMaps('https://www.bing.com/search')).toBeNull();
+    expect(loadMaps('https://www.bing.com/maps')).toBe(
+      'https://www.bing.com/maps',
+    );
   });
 });
 
@@ -261,19 +315,48 @@ describe('serverCan exact action mapping', () => {
 
 describe('inline-JS lint tool', () => {
   const tool = path.join(root, 'tools', 'lint-frontend-inline.mjs');
-  function runTool(htmlBody: string): { code: number; out: string } {
+  // ADV3: the tool is strict against its baseline (fingerprints,
+  // shrink, block count), so tests seed a temp baseline for their
+  // temp html via --baseline= instead of the repo baseline.
+  function runTool(
+    htmlBody: string,
+    seedBaselineFrom?: string,
+  ): { code: number; out: string } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dn-inline-lint-'));
     const file = path.join(dir, 'index.html');
+    const baseline = path.join(dir, 'baseline.json');
     fs.writeFileSync(file, htmlBody);
+    const run = (args: string[]) => {
+      try {
+        const out = execFileSync('node', [tool, ...args], {
+          encoding: 'utf8',
+        });
+        return { code: 0, out };
+      } catch (e) {
+        const err = e as { status?: number; stdout?: string; stderr?: string };
+        return {
+          code: err.status ?? 1,
+          out: `${err.stdout ?? ''}${err.stderr ?? ''}`,
+        };
+      }
+    };
     try {
-      const out = execFileSync('node', [tool, file], { encoding: 'utf8' });
-      return { code: 0, out };
-    } catch (e) {
-      const err = e as { status?: number; stdout?: string; stderr?: string };
-      return {
-        code: err.status ?? 1,
-        out: `${err.stdout ?? ''}${err.stderr ?? ''}`,
-      };
+      if (seedBaselineFrom !== undefined) {
+        fs.writeFileSync(file, seedBaselineFrom);
+        const seeded = run([
+          '--write-baseline',
+          `--baseline=${baseline}`,
+          file,
+        ]);
+        expect(seeded.code).toBe(0);
+        fs.writeFileSync(file, htmlBody);
+      } else {
+        fs.writeFileSync(
+          baseline,
+          JSON.stringify({ blocks: 1, counts: {}, fingerprints: {} }),
+        );
+      }
+      return run([`--baseline=${baseline}`, file]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -293,5 +376,68 @@ describe('inline-JS lint tool', () => {
     );
     expect(r.code).toBe(0);
     expect(r.out).toContain('1 inline blocks');
+  });
+
+  it('ADV3: swapping one violation for another of the same rule fails (fingerprint)', () => {
+    const before =
+      '<html><body><script>var a = 1; var a = 2;</script></body></html>';
+    const swapped =
+      '<html><body><script>var b = 1; var b = 2;</script></body></html>';
+    const r = runTool(swapped, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('new violation fingerprint');
+  });
+
+  it('ADV3: shrinking below the baseline fails until regenerated', () => {
+    const before =
+      '<html><body><script>var a = 1; var a = 2;</script></body></html>';
+    const clean = '<html><body><script>window.__x = 1;</script></body></html>';
+    const r = runTool(clean, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('shrank');
+  });
+
+  it('ADV3: a changed inline-block count fails', () => {
+    const before = '<html><body><script>window.__x = 1;</script></body></html>';
+    const two =
+      '<html><body><script>window.__x = 1;</script><script>window.__y = 2;</script></body></html>';
+    const r = runTool(two, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('block count changed');
+  });
+
+  it('ADV3: repo baseline counts stay at or below the pinned ceilings', () => {
+    // --write-baseline cannot quietly raise the ratchet: raising
+    // any ceiling is a reviewed edit to THIS pin.
+    const baseline = JSON.parse(
+      fs.readFileSync(
+        path.join(root, 'tools', 'lint-frontend-inline-baseline.json'),
+        'utf-8',
+      ),
+    ) as {
+      blocks: number;
+      counts: Record<string, number>;
+      fingerprints: Record<string, Record<string, number>>;
+    };
+    const ceilings: Record<string, number> = {
+      'no-dupe-keys': 234,
+      'no-empty': 1923,
+      'no-func-assign': 598,
+      'no-redeclare': 33,
+      'no-undef': 23,
+      'no-unreachable': 12,
+      'no-unused-vars': 2698,
+      'no-useless-escape': 206,
+    };
+    expect(baseline.blocks).toBe(45);
+    for (const [rule, count] of Object.entries(baseline.counts)) {
+      expect(ceilings[rule]).toBeDefined();
+      expect(count).toBeLessThanOrEqual(ceilings[rule]);
+      const fpTotal = Object.values(baseline.fingerprints[rule] ?? {}).reduce(
+        (a, b) => a + b,
+        0,
+      );
+      expect(fpTotal).toBe(count);
+    }
   });
 });

@@ -68,10 +68,16 @@ fi
 for pair in "e2e:$E2E_RESULT" "lint:${LINT_RESULT:-}" "unit:${UNIT_RESULT:-}" \
             "frontend:${FRONTEND_RESULT:-}" "python-full:${PYTHON_FULL_RESULT:-}"; do
   job="${pair%%:*}"; result="${pair#*:}"
-  if [ -n "$result" ] && [ "$result" != "success" ]; then
+  # ADV3: a missing/empty result is a failure, never silently
+  # ignored — a workflow edit that forgets to pass a variable (or
+  # a local run) must not read as a green gate.
+  if [ -z "$result" ]; then
+    echo "$job job result: MISSING (not passed to summary) — summary fails" >> "$out"
+    status=1
+  elif [ "$result" != "success" ]; then
     echo "$job job result: $result (not success) — summary fails" >> "$out"
     status=1
-  elif [ -n "$result" ]; then
+  else
     echo "$job job result: success" >> "$out"
   fi
 done

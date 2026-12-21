@@ -276,8 +276,9 @@ jobs:
   # ci-github-actions / ci-verify-* and manual dispatch), as its own
   # parallel job: it is heavy but GitHub-hosted runners are free for
   # this public repo, and gate numbers for it must come from CI
-  # (adversarial audit 2026-12-21). On CircleCI the same job stays
-  # opt-in (metered credits) — cite which system a number came from.
+  # (adversarial audit 2026-12-21). On CircleCI the same job is also
+  # ON by default since adv2 (run-python-full defaults true) — cite
+  # which system a number came from.
   python-full:
     name: Python FULL (test-e2e.py)
     runs-on: ubuntu-latest

@@ -222,6 +222,9 @@ import {
   PRODUCT_NAME_MAX,
   PRODUCT_DESCRIPTION_MAX,
   MAX_QUANTITY,
+  PRODUCT_SIZES_MAX_COUNT,
+  isValidProductSize,
+  PRODUCT_SIZE_INVALID_MESSAGE_AR,
 } from '../product-quantity';
 import type { QuantityType } from '../product-quantity';
 import {
@@ -681,8 +684,18 @@ export function normalizeSizes(input: unknown): string[] | null {
   const out: string[] = [];
   for (const s of raw) {
     const t = s.trim();
-    if (t && !out.includes(t)) out.push(t);
+    if (!t || out.includes(t)) continue;
+    // ADV3: reject markup-bearing / overlong sizes at write time on
+    // every path through here (create, update) — a size is rendered
+    // into an <option> for every visitor, so '<'/'"'/'=' etc. must
+    // never be stored. The frontend esc()s too (defence in depth
+    // for legacy rows).
+    if (!isValidProductSize(t))
+      throw new BadRequestException(PRODUCT_SIZE_INVALID_MESSAGE_AR);
+    out.push(t);
   }
+  if (out.length > PRODUCT_SIZES_MAX_COUNT)
+    throw new BadRequestException('المقاسات كتيرة أوي — قلّلها.');
   return out.length ? out : null;
 }
 
@@ -5512,7 +5525,11 @@ export class CatalogService {
             : '',
         isAvailable: src.isAvailable,
         kind: src.kind ?? 'product',
-        sizes: src.sizes ?? null,
+        // ADV3: a legacy markup-bearing size is dropped on copy,
+        // never propagated to the new product.
+        sizes: src.sizes?.length
+          ? src.sizes.filter((x) => isValidProductSize(x))
+          : null,
       },
       isAdmin,
     );
