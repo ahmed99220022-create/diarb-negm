@@ -222,6 +222,9 @@ FILES=(
   # Money-adv7 (2026-12-21): same column/index, idempotent no-op
   # after semantic2 (kept chained; varchar ADD is IF NOT EXISTS).
   money-adv7-20261221.sql
+  # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
+  # payment reminder stamp; before RLS sweep/default-privileges.
+  bookings-adv7-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

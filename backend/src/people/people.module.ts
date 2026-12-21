@@ -747,7 +747,7 @@ export class TeamInvitationDto {
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
   @IsNumber() @Min(-180) @Max(180) lng!: number;
-  /** GEO-EXTRA P2-1: browser-reported accuracy (metres), optional
+  /** GEO-EXTRA P2-1: browser-reported accuracy (metres), required by updateLocation on every fix
    *  for older clients; a fix worse than the service threshold is
    *  refused server-side instead of pinning a fake nearest spot. */
   @IsOptional() @IsNumber() @Min(0) @Max(100000) accuracy?: number;
@@ -4936,7 +4936,14 @@ export class PeopleService {
         'الموقع الحي بيتبعت وانت متاح أو في مهمة توصيل بس — فعّل حالتك «متاح» الأول',
       );
     }
-    if (accuracy != null && accuracy > 500) {
+    // ADV7 P2-10: accuracy is required on EVERY fix — omitting it
+    // after the first fix used to bypass the precision gate entirely.
+    if (accuracy == null || !Number.isFinite(accuracy) || accuracy < 0) {
+      throw new BadRequestException(
+        'دقة GPS مطلوبة مع كل موقع — فعّل GPS وانتظر إشارة وحاول تاني',
+      );
+    }
+    if (accuracy > 500) {
       throw new BadRequestException(
         'دقة الموقع ضعيفة جدًا — فعّل GPS وانتظر إشارة أدق وحاول تاني',
       );

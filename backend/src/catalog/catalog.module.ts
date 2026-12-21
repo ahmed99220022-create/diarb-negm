@@ -7765,6 +7765,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    * covers file bytes + effective mapping; the frontend echoes it on
    * confirm and any change (file or mapping edited after preview)
    * forces a fresh preview instead of importing unpreviewed values. */
+  /** ADV7 P2-5: selection fingerprint binds an idempotency key to
+   *  the exact confirm choice (onlyRows + duplicate strategy), not
+   *  just file+mapping — replaying the same key with a different
+   *  selection must conflict, never silently return batch #1. */
+  private importSelectionFingerprint(
+    fingerprint: string,
+    onlyRows?: number[],
+    duplicateStrategy?: string,
+  ): string {
+    const rows = onlyRows?.length
+      ? [...new Set(onlyRows)].sort((a, b) => a - b).join(',')
+      : 'all';
+    return createHash('sha256')
+      .update(fingerprint)
+      .update('|rows:')
+      .update(rows)
+      .update('|strategy:')
+      .update(duplicateStrategy ?? 'allow')
+      .digest('hex');
+  }
   private importFingerprint(
     file: { buffer: Buffer } | undefined,
     mapping?: Partial<Record<ProductImportField, number>>,
@@ -7911,6 +7931,28 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
       );
     }
+    const selectionFingerprint = this.importSelectionFingerprint(
+      options.fingerprint,
+      options.onlyRows,
+      options.duplicateStrategy,
+    );
+    const isDefaultSelection =
+      !options.onlyRows?.length &&
+      (options.duplicateStrategy ?? 'allow') === 'allow';
+    const assertSelectionMatch = (prior: { selectionFingerprint?: string }) => {
+      if (prior.selectionFingerprint) {
+        if (prior.selectionFingerprint !== selectionFingerprint)
+          throw new BadRequestException(
+            'مفتاح منع التكرار ده اتستخدم قبل كده لاختيار صفوف أو استراتيجية تكرار مختلفة — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+          );
+      } else if (!isDefaultSelection) {
+        // Legacy record without a selection fingerprint: a
+        // non-default selection cannot be verified against it.
+        throw new BadRequestException(
+          'مفتاح منع التكرار ده اتستخدم قبل كده ومش قادرين نتحقق من اختيار الصفوف الأصلي — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+        );
+      }
+    };
     const idemKey = `product-import-idem:${vendorId}:${options.idempotencyKey}`;
     const prior = await this.importBatchRecord(idemKey);
     if (prior) {
@@ -7919,7 +7961,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
         );
       }
+      assertSelectionMatch(prior);
       return { ...prior.result, idempotentReplay: true };
+    }
+    // ADV7 P2-5: a file whose rows are ALL invalid (no onlyRows)
+    // is an error, not a stored createdCount:0 success. (skip_existing
+    // filtering every valid row still succeeds with skipped>0 below.)
+    if (!result.valid.length) {
+      throw new BadRequestException(
+        'كل صفوف الملف فيها أخطاء — راجع المعاينة وصلّح الصفوف قبل التأكيد، مفيش حاجة اتستوردت.',
+      );
     }
     let valid = result.valid;
     const skipped: Array<{ row: number; name: string; reason: string }> = [];
@@ -7963,6 +8014,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           throw new BadRequestException(
             'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
           );
+        assertSelectionMatch(priorInTx);
         return { replay: priorInTx.result };
       }
       if (options?.duplicateStrategy === 'skip_existing' && valid.length) {
@@ -8029,6 +8081,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         vendorId,
         actorId: ownerId,
         fingerprint: options.fingerprint,
+        selectionFingerprint,
         productIds: created.map((c) => c.id),
         createdAt: new Date().toISOString(),
         result: batchResult,
@@ -8128,6 +8181,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     manager?: { getRepository: (e: never) => unknown },
   ): Promise<{
     fingerprint: string;
+    selectionFingerprint?: string;
     vendorId: string;
     productIds: string[];
     createdAt: string;

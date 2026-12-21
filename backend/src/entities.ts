@@ -1907,6 +1907,16 @@ export class Booking {
   @Column({ type: 'int', nullable: true }) durationMinutes?: number | null;
   /** تذكير قبل الموعد (P2-1): ختم الإرسال مرة واحدة (CAS). */
   @Column({ type: 'timestamptz', nullable: true }) reminderSentAt?: Date | null;
+  /** ADV7 P2-8: payment-deadline reminder stamp (CAS, once) —
+   *  separate from reminderSentAt so it never eats the appointment
+   *  reminder. Migration: bookings-adv7-columns.sql. */
+  @Column({ type: 'timestamptz', nullable: true })
+  paymentReminderSentAt?: Date | null;
+  /** ADV7 P2-7: extra service product ids chosen with this booking
+   *  (sorted); null = legacy row created before storage existed.
+   *  Migration: bookings-adv7-columns.sql. */
+  @Column({ type: 'jsonb', nullable: true })
+  extraProductIds?: string[] | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   depositPaid!: number;

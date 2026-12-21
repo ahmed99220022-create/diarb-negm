@@ -6913,12 +6913,13 @@ export class OpsService {
       area?: string;
       requester?: AuthedUser;
       pg: { take: number; skip: number };
+      rawServing?: boolean;
       today: string;
       toDay: (v: unknown) => string | null;
       collectAll?: boolean;
     },
   ) {
-    const { sectionId, zone, type, area, requester, pg, today, toDay } = ctx;
+    const { sectionId, zone, type, area, requester, pg, today, toDay, rawServing } = ctx;
     const all = allIn.filter(
       (a) =>
         a.status === 'approved' &&
@@ -7041,7 +7042,9 @@ export class OpsService {
             { imageUrl: 'hasImage' },
           );
         });
-    return ctx.collectAll ? servingRows : paginateArray(servingRows, pg);
+    return ctx.collectAll || rawServing
+      ? servingRows
+      : paginateArray(servingRows, pg);
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in
