@@ -276,7 +276,9 @@ describe('gap-security 6) notification IDOR by direct id', () => {
   it('non-UUID id is a clean 404, owner still succeeds (regression)', async () => {
     const s = svc();
     await expect(s.markRead(USER_ID, "1' OR '1'='1")).rejects.toThrow();
-    await expect(s.deleteNotification(USER_ID, "1' OR '1'='1")).rejects.toThrow();
+    await expect(
+      s.deleteNotification(USER_ID, "1' OR '1'='1"),
+    ).rejects.toThrow();
     // Non-UUID ids never reach the repository at all.
     expect(s.__calls).toEqual([]);
     await expect(s.markRead(USER_ID, SID)).resolves.toMatchObject({

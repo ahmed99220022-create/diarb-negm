@@ -262,7 +262,7 @@ const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
   updated_at:
     'ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS "updated_at" timestamptz NOT NULL DEFAULT now()',
   expires_at:
-    "ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS \"expires_at\" timestamptz NOT NULL DEFAULT now() + interval '10 minutes'",
+    'ALTER TABLE public.action_idempotency_records ADD COLUMN IF NOT EXISTS "expires_at" timestamptz NOT NULL DEFAULT now() + interval \'10 minutes\'',
 };
 
 /** Create/verify action_idempotency_records (table + columns +
@@ -2117,10 +2117,9 @@ export class OwnerRestoreService {
         // gap-security: timeouts are bound parameters via
         // set_config (is_local=true == SET LOCAL), never
         // interpolated into the SQL text.
-        await runner.query(
-          "SELECT set_config('statement_timeout', $1, true)",
-          [`${Math.floor(stmtMs)}ms`],
-        );
+        await runner.query("SELECT set_config('statement_timeout', $1, true)", [
+          `${Math.floor(stmtMs)}ms`,
+        ]);
         await runner.query("SELECT set_config('lock_timeout', $1, true)", [
           `${Math.floor(Math.min(10_000, stmtMs))}ms`,
         ]);

@@ -204,13 +204,10 @@ export { scalarQueryParam };
 import {
   syncNewsSectionBase,
   newsSectionEffectivelyVisible,
-  loadOwnerOptionsStore,
-  effectiveOption,
 } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
-  paginateArray,
   paginationQueryError,
   slimProductForList,
 } from '../pagination';
@@ -2099,7 +2096,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // pass onto one name/slug.
     let c: Category;
     let saved: Category;
-    let beforeRow: { nameAr: string; slug: string; isActive: boolean; sortOrder: number };
+    let beforeRow: {
+      nameAr: string;
+      slug: string;
+      isActive: boolean;
+      sortOrder: number;
+    };
     try {
       ({ c, saved, beforeRow } = await this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -2671,12 +2673,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }),
     );
     if (_recruiter) {
-      await recordRecruiterChange(
-        this.ds,
-        saved.id,
-        _recruiter.id,
-        admin.id,
-      );
+      await recordRecruiterChange(this.ds, saved.id, _recruiter.id, admin.id);
     }
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -9012,7 +9009,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cleanTrialWording() {
-    if (!seedHealEnabled()) return { productsRenamed:0, productsRedescribed:0, vendorsRenamed:0, vendorsRedescribed:0 };
+    if (!seedHealEnabled())
+      return {
+        productsRenamed: 0,
+        productsRedescribed: 0,
+        vendorsRenamed: 0,
+        vendorsRedescribed: 0,
+      };
     const out: Record<string, number> = {
       productsRenamed: 0,
       productsRedescribed: 0,
@@ -9092,7 +9095,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  Returns counts; a failure must never fail the boot (main.ts wraps
    *  the call in try/catch). */
   async healRound8Catalog() {
-    if (!seedHealEnabled()) return { hallFixed:0, doctorsFixed:0, doctorVendorsFilled:0, productsInserted:0, skippedSeedOff:1 };
+    if (!seedHealEnabled())
+      return {
+        hallFixed: 0,
+        doctorsFixed: 0,
+        doctorVendorsFilled: 0,
+        productsInserted: 0,
+        skippedSeedOff: 1,
+      };
     // Trial wording FIRST: the sources were fixed to clean names, so the
     // insert loop below must see the renamed live rows (else it would
     // insert clean duplicates alongside the dirty originals).
@@ -10193,7 +10203,8 @@ export class VendorsController {
       id,
       u.id,
       file,
-      this.parseImportOptions(body as unknown as Record<string, unknown>).mapping,
+      this.parseImportOptions(body as unknown as Record<string, unknown>)
+        .mapping,
       u.role === 'admin',
     );
   }

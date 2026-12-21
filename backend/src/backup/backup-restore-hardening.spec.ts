@@ -4,6 +4,8 @@
 // 3 BACKUP_OFFSITE_REQUIRED enforcement, 4 production boot gate,
 // 5 isolated-restore idempotency table, 6 runtime chain verify.
 import { readFileSync } from 'fs';
+import type { DataSource, Repository } from 'typeorm';
+import type { AuditLog, User } from '../entities';
 import { join } from 'path';
 import { ActionExecutorService } from '../action-registry/action-executor.service';
 import {
@@ -81,15 +83,15 @@ describe('1: preview approval is one-time, actor/target/TTL bound', () => {
       }),
     };
     const executor = new ActionExecutorService(
-      ds,
+      ds as unknown as DataSource,
       {
         create: (x: unknown) => x,
         save: (x: unknown) => Promise.resolve(x),
-      },
+      } as unknown as Repository<AuditLog>,
       {
         findOne: ({ where }: { where: { id: string } }) =>
           Promise.resolve(users[where.id] ?? null),
-      },
+      } as unknown as Repository<User>,
     );
     let restores = 0;
     executor.registerHandler('backup.restore', {
@@ -226,7 +228,10 @@ describe('2: writes during safety backup abort before any wipe', () => {
       },
     };
     const ds = { createQueryRunner: () => runner };
-    const svc = new OwnerRestoreService(ds, {} as never);
+    const svc = new OwnerRestoreService(
+      ds as unknown as DataSource,
+      {} as never,
+    );
     type RestorePrivate = {
       restoreInTransaction: (...a: unknown[]) => Promise<unknown>;
     };
@@ -274,7 +279,7 @@ describe('3: BACKUP_OFFSITE_REQUIRED actually requires', () => {
     try {
       const svc = new BackupService({
         query: () => Promise.resolve([]),
-      });
+      } as unknown as DataSource);
       const out = await (
         svc as unknown as Record<
           string,
