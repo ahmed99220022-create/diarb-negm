@@ -1,0 +1,1 @@
+{"customizations":{"codespaces":{"repositories":{"ahmed99220022-create/diarb-negm":{"permissions":{"contents":"write"}}}}},"image":"mcr.microsoft.com/devcontainers/javascript-node:22","name":"bk7p2-checks","postCreateCommand":"bash .devcontainer/run-checks.sh"}
