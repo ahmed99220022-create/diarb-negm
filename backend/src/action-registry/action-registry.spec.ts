@@ -901,7 +901,10 @@ describe('admin route classification gate', () => {
   const adminRoutes = inv.routes.filter(
     (r) =>
       r.path.startsWith('/admin') ||
-      r.permissions.some((p) => p.startsWith('admin.')),
+      r.permissions.some((p) => p.startsWith('admin.')) ||
+      // Destructive legacy route outside /admin/*, inventoried
+      // explicitly so it cannot escape classification by path.
+      (r.method === 'DELETE' && r.path === '/vendors/:id'),
   );
 
   it('every admin route is classified; no stale or duplicate entries', () => {
@@ -959,10 +962,14 @@ describe('admin route classification gate', () => {
     expect(byKey.get('DELETE /admin/users/:id')?.justification).toContain(
       'true owner-only in the backend',
     );
+    expect(byKey.get('DELETE /vendors/:id')?.justification).toContain(
+      'true owner-only in the backend',
+    );
     for (const key of [
       'POST /admin/reset',
       'DELETE /admin/storage/*path',
       'DELETE /admin/users/:id',
+      'DELETE /vendors/:id',
     ]) {
       expect(byKey.get(key)?.risk).toBe('destructive');
       expect(byKey.get(key)?.enabled).toBe(false);

@@ -124,6 +124,7 @@ import {
   effectivePermissions,
   assertOwnerOrGranted,
   assertOwnerOrGrantedForVendor,
+  assertDestructiveOwnerOnly,
   scopedStaffMayAccessVendor,
   isManagerOf,
   assertNotSelfDealing,
@@ -4631,9 +4632,14 @@ export class CatalogService {
    *  the role falls back to 'customer'. Audit-logged + the owner
    *  notified. One transaction: nothing is half-deleted. */
   async deleteVendor(id: string, admin: AuthedUser) {
-    // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
-    // hardening as the other vendor setters here).
-    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage']);
+    // P0 (Hassan/Claude review, 2026-12-21) — hard-deleting a
+    // business is a destructive legacy execution: Platform Owner
+    // alone (DB admin + owner email, re-read every call), checked
+    // FIRST, before step-up or any effect. A granted
+    // vendors.manage / '*' / another admin / the vendor's own owner
+    // never executes it; grants stay preparation-only. Classified
+    // destructive, enabled:false in admin-route-classification.
+    await assertDestructiveOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
@@ -6982,9 +6988,11 @@ export class VendorsController {
   }
   /** Owner-only hard delete: the business and everything under it
    *  (products, resources + bookings, subscriptions, ads, team,
-   *  orders). The user account itself stays. */
+   *  orders). The user account itself stays. No grantable
+   *  permission decorator: execution is assertDestructiveOwnerOnly
+   *  in the service (Platform Owner alone), so vendors.manage can
+   *  never be read as delete authority. */
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions('vendors.manage')
   @Delete(':id')
   remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteVendor(id, u);
