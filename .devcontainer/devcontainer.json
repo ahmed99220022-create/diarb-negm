@@ -1,0 +1,1 @@
+{"customizations":{"codespaces":{"repositories":{"ahmed99220022-create/diarb-negm":{"permissions":{"contents":"write"}}}}},"image":"mcr.microsoft.com/devcontainers/javascript-node:22","name":"diarb-negm-bk8-proof","postCreateCommand":"bash .devcontainer/run-bk8.sh"}
