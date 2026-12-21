@@ -146,6 +146,68 @@ describe('recurring-expenses (pure)', () => {
     ]);
   });
 
+  it('حدود التاريخ: يوم 1، حد 7/8 أيام، قصّ فبراير، آخر يوم في الشهر', () => {
+    // يوم 1 نفسه: قاعدة يوم 1 غير المولَّدة قرب موعدها بـ 0 —
+    // ليست متأخرة (المتأخر يبدأ من يوم 2). كسر هذا الافتراض
+    // اختبار الـ e2e كل أول شهر.
+    const first = classifyReminder(RENT, '2026-12-01', false);
+    expect(first!.status).toBe('due-soon');
+    expect(first!.dueDate).toBe('2026-12-01');
+    expect(first!.daysLeft).toBe(0);
+    const second = classifyReminder(RENT, '2026-12-02', false);
+    expect(second!.status).toBe('overdue');
+    expect(second!.daysLeft).toBe(-1);
+    // المولَّدة هذا الشهر (يوم 1): حد النافذة بالضبط — 24 ديسمبر
+    // استحقاق 1 يناير بعد 8 أيام فلا تذكير، و25 ديسمبر بعد 7
+    // فيظهر due-soon. افتراض «المولَّدة لا تظهر أبدًا» كسر الـ
+    // e2e في آخر 7 أيام من كل شهر.
+    expect(classifyReminder(RENT, '2026-12-24', true)).toBeNull();
+    const edge = classifyReminder(RENT, '2026-12-25', true);
+    expect(edge!.status).toBe('due-soon');
+    expect(edge!.dueDate).toBe('2027-01-01');
+    expect(edge!.daysLeft).toBe(7);
+    const lastDay = classifyReminder(RENT, '2026-12-31', true);
+    expect(lastDay!.status).toBe('due-soon');
+    expect(lastDay!.daysLeft).toBe(1);
+    // «البعيد» المقصوص لآخر الشهر: يوم 31 في 21 ديسمبر بعد 10
+    // أيام فلا يظهر، وفي 24 ديسمبر بعد 7 فيظهر. (القصّ القديم
+    // عند 28 في الـ e2e جعله يظهر من يوم 21 — فشل CI 2026-12-21.)
+    const far = { ...SALARIES, dayOfMonth: 31 };
+    expect(classifyReminder(far, '2026-12-21', false)).toBeNull();
+    expect(classifyReminder(far, '2026-12-24', false)!.daysLeft).toBe(7);
+    // قصّ فبراير: قاعدة يوم 31 تستحق 28 فبراير؛ في 21 فبراير
+    // بعد 7 أيام due-soon، وفي 28 فبراير بـ 0، وفي 1 مارس
+    // استحقاقها التالي 31 مارس بعيد فلا تذكير (التأخر يُحسب
+    // داخل شهر الاستحقاق نفسه فقط).
+    expect(classifyReminder(far, '2026-02-21', false)!.dueDate).toBe(
+      '2026-02-28',
+    );
+    expect(classifyReminder(far, '2026-02-21', false)!.daysLeft).toBe(7);
+    expect(classifyReminder(far, '2026-02-28', false)!.daysLeft).toBe(0);
+    expect(classifyReminder(far, '2026-03-01', false)).toBeNull();
+    // خطة التوليد في آخر يوم: كل قاعدة حلّ يومها (المقصوصة
+    // أيضًا) فتُولَّد؛ وقبل آخر يوم بيوم تبقى قاعدة آخر يوم
+    // not_due_yet.
+    const planLast = planGeneration(
+      [RENT, far],
+      '2026-02',
+      '2026-02-28',
+      new Set(),
+    );
+    expect(planLast.map((p) => p.action)).toEqual(['generate', 'generate']);
+    expect(planLast[1].dueDate).toBe('2026-02-28');
+    const planBefore = planGeneration(
+      [RENT, far],
+      '2026-02',
+      '2026-02-27',
+      new Set(),
+    );
+    expect(planBefore.map((p) => p.action)).toEqual([
+      'generate',
+      'not_due_yet',
+    ]);
+  });
+
   it('بيان المصروف المولَّد يحمل شهر التوليد', () => {
     expect(generatedCostLabel('إيجار المقر', '2026-12')).toBe(
       'إيجار المقر — 2026-12',

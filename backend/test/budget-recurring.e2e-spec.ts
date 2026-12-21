@@ -15,7 +15,9 @@
 //   مستقبلي/فاسد 400؛ المصروف المولَّد يظهر في تقرير المصروفات
 //   والتقرير المالي (المعادلة كما هي).
 // - التذكيرات: متأخر (فات موعده ولم يُولَّد) + قرب موعد (خلال 7 أيام)
-//   + البعيد لا يظهر؛ المولَّد هذا الشهر لا يظهر متأخرًا.
+//   + البعيد خارج النافذة لا يظهر؛ المولَّد هذا الشهر لا يظهر متأخرًا
+//   (ويظهر قرب موعد حين يقرب استحقاق الشهر التالي). التوقعات مشتقة
+//   من «اليوم» الذي يرجعه الخادم فتصح في كل يوم من الشهر.
 // - مسح قاعدة لا يمسح مصروفاتها المولَّدة؛ التدقيق يسجل الإنشاء والتوليد.
 import { lettersOnlyName } from './letters-name';
 
@@ -172,6 +174,63 @@ function shiftMonth(month: string, n: number): string {
   return `${yy}-${String(mm).padStart(2, '0')}`;
 }
 
+// آخر يوم في شهر YYYY-MM.
+function lastDayOf(month: string): number {
+  return new Date(
+    Number(month.slice(0, 4)),
+    Number(month.slice(5, 7)),
+    0,
+  ).getDate();
+}
+
+// تاريخ استحقاق يوم من الشهر، مقصوصًا لآخر يوم في الشهر.
+function dueDateOf(month: string, dayOfMonth: number): string {
+  const day = Math.min(dayOfMonth, lastDayOf(month));
+  return `${month}-${String(day).padStart(2, '0')}`;
+}
+
+// الفرق بالأيام بين يومين YYYY-MM-DD (b − a).
+function dayDiffStr(a: string, b: string): number {
+  const pa = a.split('-').map(Number);
+  const pb = b.split('-').map(Number);
+  return Math.round(
+    (Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) /
+      86400000,
+  );
+}
+
+// التذكير المتوقع بالضبط لقاعدة يومها dayOfMonth في يوم today،
+// إن وُلّدت في شهر generatedMonth (null = لم تُولَّد). مرآة دقيقة
+// لعقد classifyReminder الموثّق في recurring-expenses.ts:
+// فات موعد هذا الشهر ولم تُولَّد → overdue؛ وإلا أقرب استحقاق
+// (هذا الشهر أو التالي إن فات/تولّد) خلال 7 أيام → due-soon؛
+// وغير ذلك لا تذكير. التوقعات تُشتق من «اليوم» الذي يرجعه الخادم
+// في رد التذكيرات نفسه، فلا تنكسر عند يوم 1 ولا آخر الشهر ولا
+// عبور منتصف الليل أثناء الـ suite (سبب فشل CI في 2026-12-21/22:
+// قصّ «البعيد» عند 28 جعله داخل نافذة 7 أيام من يوم 21).
+function expectedReminder(
+  dayOfMonth: number,
+  today: string,
+  generatedMonth: string | null,
+): { status: string; dueDate: string; daysLeft: number } | null {
+  const month = today.slice(0, 7);
+  const dueThisMonth = dueDateOf(month, dayOfMonth);
+  if (generatedMonth !== month && dueThisMonth < today) {
+    return {
+      status: 'overdue',
+      dueDate: dueThisMonth,
+      daysLeft: dayDiffStr(today, dueThisMonth),
+    };
+  }
+  const nextDue =
+    dueThisMonth >= today
+      ? dueThisMonth
+      : dueDateOf(shiftMonth(month, 1), dayOfMonth);
+  const left = dayDiffStr(today, nextDue);
+  if (left < 0 || left > 7) return null;
+  return { status: 'due-soon', dueDate: nextDue, daysLeft: left };
+}
+
 describe('budget-recurring (Ahmed 2026-12-08)', () => {
   let owner = '';
   let empView: {
@@ -244,8 +303,12 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect(month).toMatch(/^\d{4}-\d{2}$/);
     todayDay = Number(rem.body.today.slice(8, 10));
     expect(rem.body.windowDays).toBe(7);
-    // يوم لم يحلّ بعد في الشهر الحالي (لاختبار not_due_yet).
-    notDueDay = todayDay + 5 <= 28 ? todayDay + 5 : 28;
+    // يوم لم يحلّ بعد في الشهر الحالي (لاختبار not_due_yet) —
+    // مقصوص لآخر يوم فعلي في الشهر لا 28 (القصّ عند 28 كان
+    // يجعل اليوم يحلّ فعلًا من يوم 28 لآخر الشهر فينكسر التوليد).
+    // في آخر يوم من الشهر لا يوجد يوم مستقبلي أصلًا؛ اختبار
+    // التوليد يتعامل مع تلك الحالة بتوقعات دقيقة منفصلة.
+    notDueDay = Math.min(todayDay + 5, lastDayOf(month));
     const rep = await get('/finance/expenses', owner);
     expect(rep.status).toBe(200);
     monthFrom = rep.body.from;
@@ -474,6 +537,23 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
   });
 
   it('التوليد: الحالّ يومه فقط في الشهر الحالي، والكل في شهر ماضٍ، ولا تكرار', async () => {
+    // «اليوم» طازج من الخادم: عبور منتصف الليل (أو الشهر) منذ
+    // beforeAll لا يجب أن يكسّر التوقعات.
+    const fresh = await get('/finance/recurring-reminders', owner);
+    expect(fresh.status).toBe(200);
+    todayDay = Number(fresh.body.today.slice(8, 10));
+    if (fresh.body.month !== month) {
+      month = fresh.body.month;
+      prevMonth = shiftMonth(month, -1);
+      const rep0 = await get('/finance/expenses', owner);
+      expect(rep0.status).toBe(200);
+      monthFrom = rep0.body.from;
+      monthTo = rep0.body.to;
+    }
+    // الرواتب يومها notDueDay: لم يحلّ إلا إن كنا في آخر يوم من
+    // الشهر (لا يوم مستقبلي أصلًا) أو عبر منتصف الليل إلى يومها.
+    const salariesDue = Math.min(notDueDay, lastDayOf(month)) <= todayDay;
+    const firstDelta = 2100 + (salariesDue ? 5000 : 0);
     const before = await get('/finance/expenses', owner);
     const baseTotal = Number(before.body.totals?.total ?? 0);
     const repBefore = await get(
@@ -490,19 +570,34 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     );
     expect([200, 201]).toContain(gen.status);
     expect(gen.body.month).toBe(month);
-    expect(gen.body.counts.generated).toBe(1);
-    expect(gen.body.generated[0].ruleId).toBe(rentRuleId);
-    expect(gen.body.generated[0].date).toBe(monthFrom);
-    expect(Number(gen.body.generated[0].amount)).toBe(2100);
-    expect(gen.body.generated[0].label).toBe(`${rentLabel} — ${month}`);
-    expect(gen.body.generated[0].costId).toBeTruthy();
+    expect(gen.body.counts.generated).toBe(salariesDue ? 2 : 1);
+    const genRent = gen.body.generated.find(
+      (g: ApiBody) => g.ruleId === rentRuleId,
+    ) as ApiBody;
+    expect(genRent).toBeTruthy();
+    expect(genRent.date).toBe(monthFrom);
+    expect(Number(genRent.amount)).toBe(2100);
+    expect(genRent.label).toBe(`${rentLabel} — ${month}`);
+    expect(genRent.costId).toBeTruthy();
     const skippedReasons = new Map(
       gen.body.skipped.map((s: ApiBody) => [s.ruleId, s.reason]),
     );
-    expect(skippedReasons.get(salariesRuleId)).toBe('not_due_yet');
+    if (salariesDue) {
+      // آخر يوم في الشهر: الرواتب حلّ يومها فتُولَّد مع الإيجار.
+      const genSal = gen.body.generated.find(
+        (g: ApiBody) => g.ruleId === salariesRuleId,
+      ) as ApiBody;
+      expect(genSal).toBeTruthy();
+      expect(genSal.date).toBe(dueDateOf(month, notDueDay));
+      expect(Number(genSal.amount)).toBe(5000);
+      expect(genSal.label).toBe(`${salariesLabel} — ${month}`);
+      expect(skippedReasons.has(salariesRuleId)).toBe(false);
+    } else {
+      expect(skippedReasons.get(salariesRuleId)).toBe('not_due_yet');
+    }
     // المصروف المولَّد في تقرير المصروفات + التقرير المالي (المعادلة كما هي).
     const after = await get('/finance/expenses', owner);
-    expect(Number(after.body.totals.total) - baseTotal).toBe(2100);
+    expect(Number(after.body.totals.total) - baseTotal).toBe(firstDelta);
     expect(
       after.body.items.some(
         (i: ApiBody) => i.label === `${rentLabel} — ${month}`,
@@ -513,7 +608,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       owner,
     );
     const t = rep.body.totals;
-    expect(Number(t.costs) - baseCosts).toBe(2100);
+    expect(Number(t.costs) - baseCosts).toBe(firstDelta);
     const expected =
       Number(t.paid) +
       Number(t.subscription) +
@@ -535,9 +630,11 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       gen2.body.skipped.map((s: ApiBody) => [s.ruleId, s.reason]),
     );
     expect(skipped2.get(rentRuleId)).toBe('already_generated');
-    expect(skipped2.get(salariesRuleId)).toBe('not_due_yet');
+    expect(skipped2.get(salariesRuleId)).toBe(
+      salariesDue ? 'already_generated' : 'not_due_yet',
+    );
     const after2 = await get('/finance/expenses', owner);
-    expect(Number(after2.body.totals.total) - baseTotal).toBe(2100);
+    expect(Number(after2.body.totals.total) - baseTotal).toBe(firstDelta);
     // شهر ماضٍ: الكل حلّ — القاعدتان معًا، ثم 0 في الإعادة.
     const past = await req(
       'POST',
@@ -577,9 +674,19 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     ).toBe(400);
   });
 
-  it('التذكيرات: متأخر + قرب موعد، والبعيد والمولَّد لا يظهران', async () => {
-    // الإيجار مولَّد هذا الشهر → لا يظهر متأخرًا رغم أن يوم 1 فات.
-    // قواعد جديدة: متأخرة (يوم 1 لم تُولَّد)، قرب موعد (اليوم + 3)، بعيدة (اليوم + 10).
+  it('التذكيرات: متأخر + قرب موعد، والبعيد والمولَّد بحسب نافذة 7 أيام', async () => {
+    // الإيجار مولَّد هذا الشهر → لا يظهر متأخرًا رغم أن يوم 1 فات؛
+    // لكنه يظهر due-soon في آخر 7 أيام حين يقرب استحقاق الشهر
+    // التالي (سلوك مقصود موثّق في recurring-expenses.ts).
+    // قواعد جديدة: متأخرة (يوم 1 لم تُولَّد — وفي يوم 1 نفسه تكون
+    // due-soon بـ 0 لا متأخرة)، قرب موعد (اليوم + 3)، بعيدة
+    // (اليوم + 10، وآخر الشهر قد يقصّرها داخل النافذة).
+    // «اليوم» طازج من الخادم قبل الإنشاء، والتوقعات النهائية
+    // مشتقة من «اليوم» في رد التذكيرات نفسه — لا افتراض تاريخ.
+    const fresh = await get('/finance/recurring-reminders', owner);
+    expect(fresh.status).toBe(200);
+    const freshMonth = fresh.body.today.slice(0, 7);
+    const freshDay = Number(fresh.body.today.slice(8, 10));
     const overdue = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: rentCatId,
       label: `إيجار متأخر ${TAG}`,
@@ -588,12 +695,8 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     });
     expect([200, 201]).toContain(overdue.status);
     overdueRuleId = overdue.body.id;
-    const lastDay = new Date(
-      Number(month.slice(0, 4)),
-      Number(month.slice(5, 7)),
-      0,
-    ).getDate();
-    const soonDay = Math.min(todayDay + 3, lastDay);
+    const lastDay = lastDayOf(freshMonth);
+    const soonDay = Math.min(freshDay + 3, lastDay);
     const soon = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
       label: `راتب قريب ${TAG}`,
@@ -602,7 +705,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     });
     expect([200, 201]).toContain(soon.status);
     soonRuleId = soon.body.id;
-    const farDay = Math.min(todayDay + 10, lastDay);
+    const farDay = Math.min(freshDay + 10, lastDay);
     const far = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
       label: `راتب بعيد ${TAG}`,
@@ -615,23 +718,63 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect(rem.status).toBe(200);
     expect(rem.body.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     const byRule = new Map(rem.body.items.map((i: ApiBody) => [i.ruleId, i]));
-    // المتأخرة: يوم 1 فات ولم تُولَّد.
-    const od = byRule.get(overdueRuleId) as ApiBody;
-    expect(od).toBeTruthy();
-    expect(od.status).toBe('overdue');
-    expect(od.dueDate).toBe(`${month}-01`);
-    expect(od.daysLeft).toBe(1 - todayDay);
-    expect(Number(od.amount)).toBe(111);
-    // قرب الموعد: خلال 7 أيام.
-    const sn = byRule.get(soonRuleId) as ApiBody;
-    expect(sn).toBeTruthy();
-    expect(sn.status).toBe('due-soon');
-    expect(sn.daysLeft).toBe(soonDay - todayDay);
-    // البعيدة لا تظهر ما دامت خارج نافذة 7 أيام (آخر الشهر قد يقصّرها)؛
-    // والمولَّدة (الإيجار) لا تظهر.
-    if (farDay - todayDay > 7) expect(byRule.has(farRuleId)).toBe(false);
-    else expect(byRule.get(farRuleId)?.status).toBe('due-soon');
-    expect(byRule.has(rentRuleId)).toBe(false);
+    // توقع دقيق لكل قاعدة من «اليوم» الذي أرجعه الخادم في هذا
+    // الرد نفسه: الحالة وتاريخ الاستحقاق والأيام المتبقية، أو
+    // الغياب التام إن كان خارج النافذة. الإيجار وُلّد في month
+    // (شهر اختبار التوليد) — إن عبر الشهر منذ ذلك فهو غير مولَّد
+    // في الشهر الجديد وتوقّعه يتبع ذلك بدقة أيضًا.
+    const today = rem.body.today;
+    const cases: Array<{
+      ruleId: string;
+      dayOfMonth: number;
+      generatedMonth: string | null;
+      amount: number;
+    }> = [
+      {
+        ruleId: overdueRuleId,
+        dayOfMonth: 1,
+        generatedMonth: null,
+        amount: 111,
+      },
+      {
+        ruleId: soonRuleId,
+        dayOfMonth: soonDay,
+        generatedMonth: null,
+        amount: 222,
+      },
+      {
+        ruleId: farRuleId,
+        dayOfMonth: farDay,
+        generatedMonth: null,
+        amount: 333,
+      },
+      {
+        ruleId: rentRuleId,
+        dayOfMonth: 1,
+        generatedMonth: month,
+        amount: 2100,
+      },
+    ];
+    for (const c of cases) {
+      const expected = expectedReminder(c.dayOfMonth, today, c.generatedMonth);
+      const item = rem.body.items.find((i: ApiBody) => i.ruleId === c.ruleId);
+      if (expected === null) {
+        expect(item).toBeUndefined();
+      } else if (!item) {
+        throw new Error(
+          `missing reminder for rule ${c.ruleId}: expected ${JSON.stringify(expected)} on ${today}`,
+        );
+      } else {
+        expect(item.status).toBe(expected.status);
+        expect(item.dueDate).toBe(expected.dueDate);
+        expect(item.daysLeft).toBe(expected.daysLeft);
+        expect(Number(item.amount)).toBe(c.amount);
+      }
+    }
+    // المولَّدة لا تظهر متأخرة أبدًا ما دامت في شهر توليدها.
+    if (today.slice(0, 7) === month) {
+      expect(byRule.get(rentRuleId)?.status).not.toBe('overdue');
+    }
     // القراءة فقط ترى التذكيرات أيضًا.
     expect(
       (await get('/finance/recurring-reminders', empView.token)).status,
