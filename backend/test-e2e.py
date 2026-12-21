@@ -3390,7 +3390,7 @@ assert s == 200, f"R36 hsv wallet -> {s} {_r36_pd}"
 _R8D3 = (_cairo_today() + datetime.timedelta(days=_OFF + 12)).isoformat()
 _svc_prod = next((p for p in _prods(_hsv1) if p.get("nameAr") == "محمود السباك"), None)
 s, _svc1 = call("POST", "/bookings/service", r8_token, {
-    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_qdate,
     "timeSlot": "morning", "paymentMethod": "vodafone_cash", "notes": "تسريب في الحمام.",
 })
 check("R8 service booking created from product (200, morning 09:00-10:00, prepaid awaiting)",
@@ -6964,7 +6964,8 @@ _f15_hsv1 = next(v for v in _f15_vendors if "أبو يوسف" in v["nameAr"])
 _f15_hsv2 = next(v for v in _f15_vendors if "اللمسة للنظافة" in v["nameAr"])
 _f15_evt1 = next(v for v in _f15_vendors if "ليالينا" in v["nameAr"])
 _f15_hsv_owner = login("01000000011", SEED_PW)
-_f15_svc_date = (_cairo_today() + datetime.timedelta(days=50)).isoformat()
+# Services-extra P2-5: server horizon is 30 days (same as the form).
+_f15_svc_date = (_cairo_today() + datetime.timedelta(days=20)).isoformat()
 _f15_view_date = _cairo_today() + datetime.timedelta(days=45)
 _f15_view_day = (_f15_view_date.weekday() + 1) % 7  # JS getUTCDay: Sunday=0
 _f15_view_s = _f15_view_date.isoformat()
@@ -7150,7 +7151,7 @@ check("F15 BD-NEW-1 confirm with ANOTHER customer's booking -> 403",
 _f15_offer = _f15sr_offers[0]
 s, _f15sr_bk = call("POST", "/bookings/service", _f15s_tok,
                     {"vendorId": _f15_offer["vendorId"], "productId": _f15_offer["productId"],
-                     "date": (_cairo_today() + datetime.timedelta(days=_OFF + 50)).isoformat(),
+                     "date": _f15_svc_date,  # P1-7: booking must match the request date+hour
                      "timeSlot": "14:00", "paymentMethod": "vodafone_cash"})
 check("F15 BD-NEW-1 customer books the chosen offer for real (own booking)",
       s in (200, 201) and _f15sr_bk.get("id"), _f15sr_bk)
@@ -7160,8 +7161,10 @@ check("F15 BD-NEW-1 customer confirms his request (offer chosen) -> 200, booking
 s, _f15sr_done403 = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "done"})
 check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 403, s)
 s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
-check("F15 BD-NEW-1 owner marks the confirmed request done -> 200",
-      s in (200, 201) and _f15sr_done.get("status") == "done", _f15sr_done)
+# Services-extra P1-7: done on a confirmed request requires the linked
+# booking itself confirmed (paid) — this booking still awaits payment.
+check("F15 BD-NEW-1 owner cannot mark done before booking payment confirms -> 400",
+      s == 400, _f15sr_done)
 
 # --- R35 D-22 transport requests (spec §14: حجز مندوب) ---
 # Transport requests are service-requests with a transport type plus
@@ -7211,7 +7214,7 @@ check("R35 D-22 confirm with a fake non-UUID bookingId -> 400 (never stored)",
 _r35tr_offer = _r35tr_offers[0]
 s, _r35tr_bk = call("POST", "/bookings/service", _f15s_tok,
                     {"vendorId": _r35tr_offer["vendorId"], "productId": _r35tr_offer["productId"],
-                     "date": (_cairo_today() + datetime.timedelta(days=_OFF + 51)).isoformat(),
+                     "date": _f15_svc_date,  # P1-7: booking must match the request date+hour
                      "timeSlot": "14:00", "paymentMethod": "instapay"})
 check("R35 D-22 customer books the chosen transport offer for real (own booking)",
       s in (200, 201) and _r35tr_bk.get("id"), _r35tr_bk)
@@ -10284,8 +10287,9 @@ check("R35 D44 deleted news is gone from the public list",
 call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": False}})
 
 # --- R35 D-46: vendor quotes on a service request; customer chooses one at the quoted price ---
+_r35_qdate = (_cairo_today() + datetime.timedelta(days=20)).isoformat()  # P2-5: 30-day horizon
 s, _r35_qreq = call("POST", "/service-requests", customer, {"type": "سباكة",
-    "area": "ديرب نجم", "date": _R8D3, "timeHour": 12, "description": "تسريب تحت الحوض — اختبار R35."})
+    "area": "ديرب نجم", "date": _r35_qdate, "timeHour": 12, "description": "تسريب تحت الحوض — اختبار R35."})
 _r35_qreqid = _r35_qreq.get("id") if isinstance(_r35_qreq, dict) else None
 assert _r35_qreqid, f"R35 quote request -> {_r35_qreq}"
 s, _r35_quote = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
@@ -10304,7 +10308,7 @@ check("R35 D46 customer sees the vendor quote on his request (GET /service-reque
       s == 200 and any(r.get("id") == _r35_qreqid and any(q.get("id") == _r35_qid and float(q.get("price") or 0) == 180 for q in r.get("quotes", [])) for r in _r35_mine_q), _r35_mine_q)
 s, _r35_qbk = call("POST", "/bookings/service", customer, {
     "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
-    "timeSlot": "morning", "paymentMethod": "vodafone_cash", "quoteId": _r35_qid})
+    "timeSlot": "12:00", "paymentMethod": "vodafone_cash", "quoteId": _r35_qid})  # P2-2: same date+hour as request
 check("R35 D46 choosing the quote books at the QUOTED price (180, not catalog 200)",
       s in (200, 201) and float(_r35_qbk.get("totalPrice") or 0) == 180 and _r35_qbk.get("quoteId") == _r35_qid, _r35_qbk)
 _r35_qbkid = _r35_qbk.get("id") if isinstance(_r35_qbk, dict) else None

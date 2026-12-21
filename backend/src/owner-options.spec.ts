@@ -679,11 +679,12 @@ describe('owner options — adversarial verify 2026-12-15', () => {
     );
     const seg = (from: string, len: number) =>
       commerce.slice(commerce.indexOf(from), commerce.indexOf(from) + len);
-    const svcBooking = seg('async createServiceBooking', 2500);
+    const svcBooking = seg('async createServiceBooking', 4500); // stage2: education sessions preamble
     expect(svcBooking).toContain(
       "assertOwnerOptionEnabled(this.config, 'bookings_new')",
     );
-    expect(seg('async createServiceBooking', 9000)).toContain(
+    // services-extra guards lengthened the path before the payment gate
+    expect(seg('async createServiceBooking', 18000)).toContain(
       'assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)',
     );
     for (const fn of [

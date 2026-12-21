@@ -2244,6 +2244,12 @@ function dnBumpGetGen(p){ return p.then(function(v){ __dnGetGen++; return v; });
        && typeof dnIdemKey === 'function'){
       __bkScope = 'ticket';
       body = Object.assign({}, body, {idempotencyKey: dnIdemKey(__bkScope, JSON.stringify(body))});
+    } else if((path === '/service-requests' || /^\/service-requests\/[^/]+\/quotes$/.test(path))
+       && body && !body.idempotencyKey && typeof dnIdemKey === 'function'){
+      /* Services-extra P2-3: server dedupes on (customer|vendor, key);
+         a lost response / pendingSync replay returns the original. */
+      __bkScope = 'svcreq:' + path;
+      body = Object.assign({}, body, {idempotencyKey: dnIdemKey(__bkScope, JSON.stringify(body))});
     }
   }catch(e){ __bkScope = null; }
   var __p = apiPost(path, body, {timeoutMs: 60000, retries: 0});
@@ -18234,7 +18240,7 @@ function w8ConfirmServiceBooking(){
   var slot = String(o.timeHour).padStart(2,'0')+':00';
   /* R35 (D-46): choosing a vendor quote — quoteId prices the booking
      at the quoted price and confirms the request server-side. */
-  dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined, quoteId:o.quoteId||undefined}).then(function(bk){    closeModal();
+  dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined, quoteId:o.quoteId||undefined, serviceRequestId:o.serviceRequestId||undefined}).then(function(bk){    closeModal();
     var mirror = null;
     try{ if(typeof w3MirrorBooking==='function') mirror = w3MirrorBooking(bk); }catch(e){}
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine'); else if(typeof w3RefreshAll==='function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
@@ -19703,6 +19709,7 @@ function submitTransportRequest(){
   var targetUuid = (W8_TRN_VENDOR && bizOf(W8_TRN_VENDOR) && bizOf(W8_TRN_VENDOR).uuid) || undefined;
   var body = {type:type, area:pickup, date:date, timeHour:time, description:desc, pickup:pickup, destination:dest};
   if(targetUuid) body.vendorId = targetUuid;
+  W8_TRN_VENDOR = '';
   dnCreatePost('/service-requests', body).then(function(srv){
     var r = w3SvcRequestFromServer(srv, offers);
     S.svcRequests.unshift(r);
@@ -19711,6 +19718,7 @@ function submitTransportRequest(){
     if(offers.length) toast('تم إرسال طلب النقل '+r.no+' — وصلك '+offers.length+' عروض أسعار، اختر أحدها لتأكيد الحجز.');
     else toast('تم إرسال طلب النقل '+r.no+' — لا يوجد مقدّم نقل معتمد لهذا النوع دلوقتي، وهيظهر لك أي عرض جديد هنا.');
   }).catch(function(e){
+    if(e && e.status >= 400 && e.status < 500){ toast(e.message || 'اترفض طلب النقل — راجع البيانات وحاول مرة أخرى.', true); render(); return; }
     var r = {id:'svr'+Date.now(), no:'SR-'+(S.seq.svr+1), type:type, area:pickup, date:date, time:time, desc:desc, pickup:pickup, destination:dest, vendorId:targetUuid||null, offers:offers, status:'open', chosen:null, bookingNo:'', mine:true, pendingSync:true};
     S.seq.svr++;
     pushHistory(r, r.status, 'اتبعت طلب النقل — بانتظار اختيار عرض سعر');
@@ -19737,7 +19745,12 @@ function submitSvcRequest(){
   var offers = [];
   /* R15: يُرسَل الطلب إلى الخادم الأول (BD-NEW-1). القائمة المحلية
      مرآة بس — لا تُعرض طلبات لم تصل إلى الخادم كأنها مرسلة. */
+  /* P1-2: targeted request actually sends the vendor UUID, and the
+     targeting is cleared so it cannot stick to later broadcasts. */
+  var targetUuid = (W8_HS_VENDOR && bizOf(W8_HS_VENDOR) && bizOf(W8_HS_VENDOR).uuid) || undefined;
   var body = {type:type, area:area, date:date, timeHour:time, description:desc};
+  if(targetUuid) body.vendorId = targetUuid;
+  W8_HS_VENDOR = '';
   dnCreatePost('/service-requests', body).then(function(srv){
     var r = w3SvcRequestFromServer(srv, offers);
     S.svcRequests.unshift(r);
@@ -19750,7 +19763,8 @@ function submitSvcRequest(){
     /* R15: عند غياب نقطة الخادم (BD-NEW-1 لم تُشحَن بعد) يُحفَظ الطلب
        محلي موسومًا «لم يصل إلى الخادم بعد» ويُعاد إرساله لوحده
        عند كل إقلاع — ولا يُقال للمستخدم إنه اتبعت. */
-    var r = {id:'svr'+Date.now(), no:'SR-'+(S.seq.svr+1), type:type, area:area, date:date, time:time, desc:desc, offers:offers, status:'open', chosen:null, bookingNo:'', mine:true, pendingSync:true};
+    if(e && e.status >= 400 && e.status < 500){ toast(e.message || 'اترفض طلب الخدمة — راجع البيانات وحاول مرة أخرى.', true); render(); return; }
+    var r = {id:'svr'+Date.now(), no:'SR-'+(S.seq.svr+1), type:type, area:area, date:date, time:time, desc:desc, vendorId:targetUuid||null, offers:offers, status:'open', chosen:null, bookingNo:'', mine:true, pendingSync:true};
     S.seq.svr++;
     pushHistory(r, r.status, 'اتبعت الطلب — بانتظار اختيار عرض سعر');
     S.svcRequests.unshift(r);
@@ -19778,7 +19792,7 @@ function w3SyncSvcRequests(){
     rows.forEach(function(s){ var m = w3SvcRequestFromServer(s, null); if(m) merged.push(m); });
     kept.forEach(function(r){
       /* أعد إرسال الطلبات المعلّقة مرة واحدة لكل إقلاع/مزامنة. */
-      if(!r._syncTried){ r._syncTried = true; dnCreatePost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc, pickup:r.pickup||undefined, destination:r.destination||undefined, vendorId:r.vendorId||undefined}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }      merged.push(r);
+      if(!r._syncTried){ r._syncTried = true; dnCreatePost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc, pickup:r.pickup||undefined, destination:r.destination||undefined, vendorId:r.vendorId||undefined}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(e){ if(e && e.status >= 400 && e.status < 500){ var i2 = S.svcRequests.indexOf(r); if(i2>-1) S.svcRequests.splice(i2,1); saveState(); toast(e.message || 'اترفض طلب خدمة محفوظ — راجعه وابعته من جديد.', true); try{ render(); }catch(_e){ void _e; } } }); }      merged.push(r);
     });
     S.svcRequests = merged;
     saveState();
@@ -19790,10 +19804,11 @@ function chooseOffer(reqId, idx){
   if(!r || r.status==='confirmed') return;
   var of = (r.offers||[])[idx]; if(!of || !of.vendorId || !of.productId) return;
   var isTrn = (typeof TRN_TYPES!=='undefined' && TRN_TYPES.indexOf(r.type)>-1);
-  w8OpenServiceBooking({vendorId:of.vendorId, productId:of.productId, title:(isTrn ? 'طلب نقل — ' : 'خدمة منزلية — ')+r.type+' ('+of.name+')', price:of.price, date:r.date, timeHour:r.time, note:(isTrn ? ('من: '+(r.pickup||r.area)+' — إلى: '+(r.destination||'')+' — المنقول: '+r.desc) : ('الموقع: '+r.area+' — المشكلة: '+r.desc)), onDone:function(bk){
+  w8OpenServiceBooking({vendorId:of.vendorId, productId:of.productId, serviceRequestId:r.serverId||undefined, title:(isTrn ? 'طلب نقل — ' : 'خدمة منزلية — ')+r.type+' ('+of.name+')', price:of.price, date:r.date, timeHour:r.time, note:(isTrn ? ('من: '+(r.pickup||r.area)+' — إلى: '+(r.destination||'')+' — المنقول: '+r.desc) : ('الموقع: '+r.area+' — المشكلة: '+r.desc)), onDone:function(bk){
     r.status = 'confirmed'; r.chosen = of; r.bookingNo = (bk && (bk.code || bk.id)) || '';
-    if(r.serverId){ apiPatch('/service-requests/'+r.serverId, {status:'confirmed', bookingId:(bk&&bk.id)||undefined}).catch(function(){}); }
-    saveState(); try{ render(); }catch(e){}
+    /* P1-8: request claimed atomically inside the booking tx. */
+    w3SyncSvcRequests().then(function(){ try{ render(); }catch(e){ void e; } });
+    saveState(); try{ render(); }catch(e){ void e; }
   }});
 }
 /* R35 (D-46): choosing a VENDOR QUOTE — the booking is priced at the
@@ -21363,6 +21378,7 @@ function w3FetchVendorSvcReqs(force){
   });
 }
 function w8VendorSvcReqSetStatus(id, st, vendorId){
+  if(!teamCan('manageServiceRequests')){ teamDeny('إدارة طلبات الخدمة'); return; }
   apiPatch('/service-requests/'+id, {status:st, vendorId:vendorId||undefined}).then(function(){ return w3FetchVendorSvcReqs(true); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلت طلب الخدمة — هيتبلّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث الطلب.', true); });
 }
 /* R35 (D-46): the vendor submits his price quote on a request — one
@@ -21380,6 +21396,14 @@ function w8SubmitSvcQuote(reqId){
     w3FetchVendorSvcReqs(true).then(function(){ try{ render(); }catch(e){} });
     toast('اتبعت عرض سعرك إلى العميل.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نبعت عرض السعر.', true); });
+}
+function w8WithdrawSvcQuote(reqId, quoteId){
+  if(!teamCan('manageServiceRequests')){ teamDeny('عروض أسعار طلبات الخدمة'); return; }
+  apiDelete('/service-requests/' + reqId + '/quotes/' + quoteId).then(function(){
+    W8_VENDOR_SVC_REQS = null;
+    w3FetchVendorSvcReqs(true).then(function(){ try{ render(); }catch(e){ void e; } });
+    toast('انسحب عرض سعرك من الطلب.');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نسحب عرض السعر.', true); });
 }
 function vendorSvcReqTab(b){
   var h = '<p class="muted" style="margin-top:0">طلبات الخدمة والنقل الواردة لنشاطك — الطلبات الموجّهة إليك على طول وطلبات النوع الذي تقدّمه. اقبل الطلب لبدء التنفيذ، أو أرسل عرض سعر خاصًا بهذا الطلب.</p>';
@@ -21400,7 +21424,7 @@ function vendorSvcReqTab(b){
     var _myQuotes = (r.quotes||[]).filter(function(q){ return q.vendorId===b.id; });
     var _qHtml = '';
     if(_myQuotes.length){
-      _qHtml += '<div class="small" style="margin-top:8px">عروضك على هذا الطلب: ' + _myQuotes.map(function(q){ return esc(q.productName||'')+' — '+egp(q.price)+' ('+(q.status==='chosen'?'مُختار':(q.status==='open'?'مفتوح':'مسحوب'))+')'; }).join('؛ ') + '</div>';
+      _qHtml += '<div class="small" style="margin-top:8px">عروضك على هذا الطلب: ' + _myQuotes.map(function(q){ return esc(q.productName||'')+' — '+egp(q.price)+' ('+(q.status==='chosen'?'مُختار':(q.status==='open'?'مفتوح':'مسحوب'))+')' + ((q.status==='open' && teamCan('manageServiceRequests')) ? ' <button class="btn btn-danger btn-sm" onclick="w8WithdrawSvcQuote(\''+escJs(r.id)+'\',\''+escJs(q.id)+'\')">سحب العرض</button>' : ''); }).join('؛ ') + '</div>';
     }
     if(r.status==='open' && _mySvc.length && teamCan('manageServiceRequests')){
       _qHtml += '<div class="form-grid" style="margin-top:10px;grid-template-columns:1fr 120px">'
@@ -21418,10 +21442,10 @@ function vendorSvcReqTab(b){
       + '<span>'+esc(r.description||'')+'</span>'
       + (myOffer ? '<br /><span class="small">عرضك: <b>'+esc(myOffer.name)+'</b> — '+egp(myOffer.price)+'</span>' : '')
       + '</div><div class="row-actions">'
-      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'accepted\',\''+escJs((b.uuid||b.id))+'\')">قبول الطلب</button>' : '')
-      + (r.status==='open' ? '<button class="btn btn-gold btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'assigned\',\''+escJs((b.uuid||b.id))+'\')">تعيينه لي</button>' : '')
-      + (((r.status==='accepted'||r.status==='assigned'||r.status==='confirmed') && targeted) ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'done\')">تم التنفيذ</button>' : '')
-      + ((r.status==='open' && targeted) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'cancelled\')">رفض الطلب</button>' : '')
+      + ((r.status==='open' && teamCan('manageServiceRequests')) ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'accepted\',\''+escJs((b.uuid||b.id))+'\')">قبول الطلب</button>' : '')
+      + ((r.status==='open' && teamCan('manageServiceRequests')) ? '<button class="btn btn-gold btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'assigned\',\''+escJs((b.uuid||b.id))+'\')">تعيينه لي</button>' : '')
+      + (((r.status==='accepted'||r.status==='assigned'||r.status==='confirmed') && targeted && teamCan('manageServiceRequests')) ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'done\')">تم التنفيذ</button>' : '')
+      + ((r.status==='open' && targeted && teamCan('manageServiceRequests')) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+escJs(r.id)+'\',\'cancelled\')">رفض الطلب</button>' : '')
       + '</div>' + _qHtml + '</div>';
   });
   return h + '</div>';
@@ -27582,6 +27606,7 @@ __bridge('submitRefund',function(){return submitRefund;},function(v){submitRefun
 __bridge('submitReview',function(){return submitReview;},function(v){submitReview=v;});
 __bridge('submitRx',function(){return submitRx;},function(v){submitRx=v;});
 __bridge('submitSvcRequest',function(){return submitSvcRequest;},function(v){submitSvcRequest=v;});
+__bridge('w8WithdrawSvcQuote',function(){return w8WithdrawSvcQuote;},function(v){w8WithdrawSvcQuote=v;});
 __bridge('submitVendorDoc',function(){return submitVendorDoc;},function(v){submitVendorDoc=v;});
 __bridge('suspendBiz',function(){return suspendBiz;},function(v){suspendBiz=v;});
 __bridge('switchVendorBiz',function(){return switchVendorBiz;},function(v){switchVendorBiz=v;});

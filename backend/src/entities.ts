@@ -3945,6 +3945,10 @@ export const SERVICE_REQUEST_TRANSITIONS: Record<
 
 @Entity('service_requests')
 @Index('IDX_dbh_service_requests_vendor', ['vendorId'])
+@Index('UQ_service_requests_user_idempotency', ['userId', 'idempotencyKey'], {
+  unique: true,
+  where: '"idempotencyKey" IS NOT NULL',
+})
 @Index(['requestNumber'], { unique: true })
 @Index(['userId'])
 @Index(['type'])
@@ -3983,6 +3987,10 @@ export class ServiceRequest {
   @Column({ type: 'varchar', default: 'open' }) status!: ServiceRequestStatus;
   /** Booking created when an offer was chosen (may be null until then). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  /** Services-extra P2-3: client idempotency key — a lost response /
+   *  pendingSync replay returns the original request instead of
+   *  broadcasting a duplicate. Unique per customer (partial index). */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3996,6 +4004,14 @@ export class ServiceRequest {
  *  Catalog offers (offersFor) still exist alongside quotes; the
  *  frontend no longer fabricates offers by local name-matching. */
 @Entity('service_request_quotes')
+@Index(
+  'UQ_service_request_quotes_vendor_idempotency',
+  ['vendorId', 'idempotencyKey'],
+  {
+    unique: true,
+    where: '"idempotencyKey" IS NOT NULL',
+  },
+)
 @Index(['requestId'])
 @Index(['vendorId'])
 @Index(['requestId', 'vendorId', 'status'])
@@ -4010,6 +4026,9 @@ export class ServiceRequestQuote {
   @Column({ nullable: true }) note?: string;
   @Column({ type: 'varchar', default: 'open' }) status!:
     'open' | 'chosen' | 'withdrawn';
+  /** Services-extra P2-3: quote-submit idempotency key, unique per
+   *  vendor (partial index) — replay returns the original quote. */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

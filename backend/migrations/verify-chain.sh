@@ -147,6 +147,7 @@ FILES=(
   assistant-extra-20261221.sql
   news-events-extra.sql
   education-resources-deposit-policy-snapshot.sql
+  services-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

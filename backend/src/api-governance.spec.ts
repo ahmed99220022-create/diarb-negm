@@ -59,9 +59,10 @@ interface Route {
 // Adv4/extra merge (2026-12-21): 570 -> 577 routes — auth-extra
 // phone-claim object/finalize, notify-extra GET/PUT push/preferences,
 // uploads photo delete/sweep + classifieds edit (all guarded).
-// Stage2 merge (2026-12-21): 577 -> 580 routes — news-events-extra.
+// Stage2 merge (2026-12-21): 577 -> 580 news-events-extra, +2
+// services-extra quote withdraw/edit = 582 routes.
 const SURFACE_SHA256 =
-  'f94e7b7ce4a202b76e893995427b532ca015774498715b99c5982466ce550108';
+  '7f58747421a198dc99519e8bb53d5e898b49d4be5ff3b847ff477aaf1f2c41cf';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes

@@ -78,8 +78,20 @@ function svcReqSvc(): SvcReqMock {
     notifyAdmins: jest.fn(() => Promise.resolve(undefined)),
     presentQuotes: jest.fn(() => Promise.resolve([{ id: 'q1' }])),
     myServiceVendors: jest.fn(() =>
-      Promise.resolve([{ id: VID, ownerId: VOWNER, nameAr: 'نشاط' }]),
+      Promise.resolve([
+        { id: VID, ownerId: VOWNER, nameAr: 'نشاط', categoryId: 'cat-hs' },
+      ]),
     ),
+    categories: {
+      find: () =>
+        Promise.resolve([
+          { id: 'cat-hs', slug: 'home-services', isActive: true },
+        ]),
+    },
+    audit: {
+      create: (x: Record<string, unknown>) => x,
+      save: jest.fn((x: Record<string, unknown>) => Promise.resolve(x)),
+    },
     vendorServiceTypes: jest.fn(() => ['سباكة']),
     requests: {
       findOne: () =>
@@ -90,6 +102,10 @@ function svcReqSvc(): SvcReqMock {
           status: 'open',
           requestNumber: 'SR-1',
           vendorId: null,
+          date: new Date(Date.now() + 2 * 86400000)
+            .toISOString()
+            .slice(0, 10),
+          timeHour: 10,
         }),
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
     },
@@ -98,13 +114,34 @@ function svcReqSvc(): SvcReqMock {
     },
     products: {
       findOne: () =>
-        Promise.resolve({ id: PID, kind: 'service', vendorId: VID }),
+        Promise.resolve({
+          id: PID,
+          kind: 'service',
+          vendorId: VID,
+          isAvailable: true,
+          nameAr: 'سباكة منزلية',
+          description: '',
+        }),
       find: () =>
-        Promise.resolve([{ id: PID, kind: 'service', vendorId: VID }]),
+        Promise.resolve([
+          {
+            id: PID,
+            kind: 'service',
+            vendorId: VID,
+            isAvailable: true,
+            nameAr: 'سباكة منزلية',
+            description: '',
+          },
+        ]),
     },
     vendors: {
       findOne: () =>
-        Promise.resolve({ id: VID, ownerId: VOWNER, nameAr: 'نشاط السباكة' }),
+        Promise.resolve({
+          id: VID,
+          ownerId: VOWNER,
+          nameAr: 'نشاط السباكة',
+          status: 'approved',
+        }),
     },
   });
   return svc;
@@ -159,7 +196,9 @@ describe('workflows rerun — service quote notify + duplicate', () => {
             Promise.resolve(
               entity.name === 'ServiceRequest'
                 ? { id: RID, status: 'open' }
-                : { id: 'q-old', status: 'open' },
+                : entity.name === 'Product'
+                  ? { id: PID, kind: 'service', isAvailable: true }
+                  : { id: 'q-old', status: 'open', productId: PID },
             ),
           create: <T>(_e: unknown, x: T) => x,
           save: (x: Record<string, unknown>) => Promise.resolve(x),
