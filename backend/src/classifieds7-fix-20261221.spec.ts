@@ -325,6 +325,18 @@ describe('adv7 P2 pins', () => {
     expect(ops).toContain('translate(a."receiptNumber"');
   });
 
+  it('proof races: heal insert is ON CONFLICT; report dedupe rechecked in-tx', () => {
+    // Live proof 2026-12-21: heal x8 gave one 500 (catching the UQ
+    // violation aborted the PG tx) and dup reports x6 minted 6
+    // open rows (check-then-insert). Both are pinned here; the
+    // live race proof is in the classifieds7 proof report.
+    const core = src('ad-review-tx.ts');
+    expect(core).toContain('.orIgnore()');
+    const reports = src('reports/reports.module.ts');
+    expect(reports).toContain('report-open:${user.id}:${dto.kind}:${targetId}');
+    expect(reports).toContain('racedDup');
+  });
+
   it('entities referenced by the shared core exist', () => {
     expect(AdCampaign).toBeDefined();
     expect(AdPayment).toBeDefined();

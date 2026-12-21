@@ -295,7 +295,7 @@ export class ReportsService {
     // adv5 P2-2: RP-(101+count) duplicated under concurrency and
     // after deletions. Mint under an advisory lock from the max
     // existing number; UQ_reports_no is the DB backstop.
-    const mint = async (): Promise<Report> => {
+    const mint = async (): Promise<{ report: Report; deduped: boolean }> => {
       const run = async (
         repo: Repository<Report>,
         query?: (sql: string, params?: unknown[]) => Promise<unknown>,
@@ -328,17 +328,37 @@ export class ReportsService {
       };
       if (typeof this.ds?.transaction === 'function') {
         return this.ds.transaction(async (tx) => {
+          // Proof race (2026-12-21): the open-dup check above is
+          // check-then-insert — 6 concurrent identical reports
+          // created 6 open rows. Recheck INSIDE the mint tx under
+          // a per-(reporter,kind,target) advisory lock (acquired
+          // before the global number lock; no inverse order
+          // anywhere), so exactly one open report can be minted.
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `report-open:${user.id}:${dto.kind}:${targetId}`,
+          ]);
+          const raced = await tx.getRepository(Report).findOne({
+            where: {
+              reporterId: user.id,
+              kind: dto.kind,
+              targetId,
+              status: 'new',
+            },
+          });
+          if (raced) return { report: raced, deduped: true };
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             'user-report-number',
           ]);
-          return run(tx.getRepository(Report), (sql, params) =>
+          const report = await run(tx.getRepository(Report), (sql, params) =>
             tx.query(sql, params),
           );
+          return { report, deduped: false };
         });
       }
-      return run(this.reports);
+      return { report: await run(this.reports), deduped: false };
     };
-    const r = await mint();
+    const { report: r, deduped: racedDup } = await mint();
+    if (racedDup) return { ...presentReport(r), deduped: true };
     await this.notifyAdmins(
       'report',
       'بلاغ جديد بانتظار مراجعتك',
