@@ -106,7 +106,9 @@ describe('R4 accessibility A1 — Excel file picker keyboard reachable', () => {
 describe('R4 accessibility A2 — keyboard alternative for ad card + order badge', () => {
   it('ad card carries a real open button with the ad title as its name', () => {
     expect(html).toContain('aria-label="فتح الإعلان: ');
-    expect(html).toContain("event.stopPropagation();adClick(\\''+a.id+'\\')");
+    expect(html).toContain(
+      "event.stopPropagation();adClick(\\''+escJs(a.id)+'\\')",
+    );
     expect(html).toContain('>فتح الإعلان</button>');
   });
   it('order badge is a button, not a click-only span', () => {
@@ -303,7 +305,7 @@ describe('R4 accessibility A7 — programmatic labels on money/recurring/code/ch
   });
   it('delivery code and order chat inputs are named', () => {
     expect(html).toContain('aria-label="كود تأكيد التسليم (6 أرقام)"');
-    expect(html).toContain(`aria-label="اكتب رسالة إلى '+esc(other)+'"`);
+    expect(html).toContain("esc(dnPickContent('اكتب رسالة إلى ' + other"); // ADV5 EN surface
   });
   it('fee matrix cells and delete buttons name the zone pair; table captioned', () => {
     expect(html).toContain(
@@ -450,13 +452,13 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
 });
 
 describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => {
-  it('every tab-btn template (40) marks the active one and is focus-restorable', () => {
-    expect((html.match(/class="tab-btn/g) || []).length).toBe(40); // +profile/settings (CUS-098)
-    expect((html.match(/aria-current="true"/g) || []).length).toBe(40);
+  it('every tab-btn template (41) marks the active one and is focus-restorable', () => {
+    expect((html.match(/class="tab-btn/g) || []).length).toBe(41); // +profile/settings (CUS-098)
+    expect((html.match(/aria-current="true"/g) || []).length).toBe(41);
     expect(
       (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
         .length,
-    ).toBe(40);
+    ).toBe(41);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });
@@ -695,7 +697,12 @@ describe('R4-D439-8 — phone display LTR-isolated', () => {
   it('remaining esc(phone) sites are option/value/href/already-isolated only', () => {
     const lines = html
       .split('\n')
-      .filter((l) => /esc\([^)]*(phone|contact)/.test(l));
+      // ADV5: dnPickContent prose mentioning phone numbers is
+      // not a phone-number display site.
+      .filter(
+        (l) =>
+          /esc\([^)]*(phone|contact)/.test(l) && !l.includes('dnPickContent'),
+      );
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) {
       expect(l).toMatch(/<option|value=|dir="ltr"|contactTitle|href="tel:/);

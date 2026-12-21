@@ -29,19 +29,22 @@
 <html lang="ar" dir="rtl">
   <head>
     <meta charset="utf-8" />
-    <!-- CSP/XSS closure 2026-12-18: GitHub Pages (primary) ignores
-         frontend/_headers, so the same policy ships as meta here,
-         before any script. frame-ancestors is header-only and stays
-         in _headers for the Cloudflare mirror. connect-src is pinned
-         to the real API host + the OCR CDN paths (adv6-sec P2-1);
-         the loopback entries are source-only for the local gate/dev
-         backend — stamp-version.sh strips them from the published
-         copy and refuses to publish if they survive. img/media stay
-         https:-wide by product design (vendors paste arbitrary
-         https image URLs, validated server-side). script/style keep
-         'unsafe-inline' (one inline-script file; nonce/hash needs a
-         build step) — everything else locked down. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <!-- CSP/XSS closure 2026-12-18 + ADV6-UI/adv6-sec P2-1 (2026-12-21):
+         GitHub Pages (primary) ignores frontend/_headers, so the same
+         policy ships as meta here, before any script. frame-ancestors
+         is header-only and stays in _headers for the Cloudflare mirror.
+         script/style keep 'unsafe-inline' (one inline-script file;
+         nonce/hash needs a build step). connect-src is exact: the API
+         origin only (OCR is self-hosted under vendor/tesseract-5.1.1/;
+         migrating the backend means updating this + _headers +
+         DN_API_BASE_ALLOWLIST in one reviewed deploy). The loopback
+         entries exist ONLY so the local gate/dev stack keeps working
+         from source; tools/stamp-version.sh strips them from the
+         published file and refuses to publish if they survive. No
+         iframe exists in the app, so frame-src is 'none'. img/media
+         stay https:-wide (vendors paste arbitrary https image URLs,
+         validated server-side). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
@@ -58,7 +61,21 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
     <title>المنصة الخدمية - ديرب نجم</title>
-    <script>/* PWA P2-5: a path deep link (404.html fallback) breaks every
+    <script>/* ADV6-UI P2-2 clickjacking: the primary (GitHub Pages)
+       sends no X-Frame-Options/frame-ancestors (header-only), so a
+       cross-origin frame gets a hidden, non-interactive page and a
+       bust-out attempt before <body> renders. Same-origin framing
+       stays allowed (frontend/tests harnesses iframe this file).
+       Folded into this existing head block: no new inline block. */
+    (function(){try{
+      if(window.top===window.self)return;
+      var same=false;
+      try{same=window.top.location.origin===window.self.location.origin;}catch(e){void e;}
+      if(same)return;
+      document.documentElement.style.display='none';
+      try{window.top.location.replace(window.self.location.href);}catch(e2){void e2;}
+    }catch(e3){void e3;}})();
+    /* PWA P2-5: a path deep link (404.html fallback) breaks every
        relative asset. Resolve the app base once, before anything
        loads: /diarb-negm/ on GitHub Pages, / on the mirror root,
        the file's directory for local *.html. */
@@ -68,7 +85,7 @@
     window.__dnAppBase=_b;
     document.querySelectorAll('link[rel="manifest"],link[rel="icon"],link[rel="apple-touch-icon"]').forEach(function(l){var h=l.getAttribute('href')||'';if(h.indexOf('./')===0)l.setAttribute('href',_b+h.slice(2));});
     }catch{ /* best-effort */ }
-    try{var _l=localStorage.getItem('dn-lang');if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){}</script>
+    try{var _q=new URLSearchParams(location.search).get('lang');var _l=(_q==='en'||_q==='ar')?_q:localStorage.getItem('dn-lang');if(_q==='en'||_q==='ar'){try{localStorage.setItem('dn-lang',_q);localStorage.setItem('dn_lang',_q);}catch(e2){void e2;}window.DN_LANG=_q;}if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){void e;}</script>
     <script>try{var _t=localStorage.getItem('dn-theme');if(_t==='dark')document.documentElement.setAttribute('data-theme','dark');else if(_t==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1634,7 +1651,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    manual clearing per user). Migrating the backend to a new origin
    requires adding that exact origin here in a reviewed deploy BEFORE
    activating it in the expansion centre; until then clients keep the
-   default. Local dev only: a page served from localhost/127.0.0.1 may
+   default. Local dev only: a page served from a loopback host may
    override to a loopback backend. */
 var DN_API_BASE_ALLOWLIST = ['https://diarb-negm-production.up.railway.app'];
 function dnApiBaseAllowed(v){
@@ -1663,6 +1680,23 @@ try{
    the version check is skipped. */
 var DN_BUILD = '__DN_BUILD__';
 window.__DN_BUILD = DN_BUILD;
+/* ADV5-UI P1-3: ONE header builder for every API request — api()
+   AND every direct fetch/XHR (imports, push detach, uploads).
+   A direct mutation without X-DN-Build bypassed the server's
+   minimum-build gate (headerless = allowed for non-web clients),
+   so a stale tab could still grant permissions / undo imports.
+   tok: explicit bearer (outgoing account) or undefined to use the
+   current token; pass null for no Authorization. extra merges last
+   (but never drops the build header). */
+function dnApiHeaders(tok, extra){
+  var headers = {'X-DN-Client':'web'};
+  try{ if(typeof DN_BUILD !== 'undefined' && DN_BUILD && DN_BUILD !== '__DN_BUILD__') headers['X-DN-Build'] = DN_BUILD; }catch{ /* best-effort */ }
+  var t = (tok === undefined && typeof getToken === 'function') ? getToken() : tok;
+  if(t) headers['Authorization'] = 'Bearer ' + t;
+  if(extra) Object.keys(extra).forEach(function(k){ headers[k] = extra[k]; });
+  try{ if(typeof DN_BUILD !== 'undefined' && DN_BUILD && DN_BUILD !== '__DN_BUILD__') headers['X-DN-Build'] = DN_BUILD; }catch{ /* best-effort */ }
+  return headers;
+}
 /* PWA P2-5: app base path for sw.js / version.json / manifest —
    correct on path deep links too, not just at the app root. */
 function dnAppBasePath(){
@@ -1770,14 +1804,14 @@ function dnAttemptPendingLogout(){
   if(pending.lo && pending.sub){
     attempts.push(fetch(API_BASE + '/auth/logout-pending', {
       method: 'POST',
-      headers: {'Content-Type':'application/json'},
+      headers: dnApiHeaders(null, {'Content-Type':'application/json'}),
       body: JSON.stringify({userId: pending.sub, nonce: pending.lo})
     }).then(function(res){ return !!(res && res.ok); }).catch(function(){ return false; }));
   }
   if(pending.sid){
     attempts.push(fetch(API_BASE + '/auth/logout-device', {
       method: 'POST', credentials: 'include',
-      headers: {'Content-Type':'application/json', 'X-DN-Client':'web'},
+      headers: dnApiHeaders(null, {'Content-Type':'application/json'}),
       body: JSON.stringify({sessionId: pending.sid})
     }).then(function(res){ return !!(res && res.ok); }).catch(function(){ return false; }));
   }
@@ -1835,8 +1869,16 @@ function setToken(t, keepCache){
     try{ if(__prevTok && typeof dnOfflineQueuePurgeOnSwitch === 'function') dnOfflineQueuePurgeOnSwitch(__prevTok, t); }catch(e){}
     /* PWA P1-1: account switch must not inherit the previous
        account's push subscription on a shared device. */
-    try{ if(__prevTok && typeof dnPushOnAccountSwitch === 'function') dnPushOnAccountSwitch(__prevTok, t); }catch{ /* best-effort */ }
-    try{ if(typeof dnPushSyncOwnership === 'function') dnPushSyncOwnership(); }catch{ /* best-effort */ }
+    /* ADV5-UI P2-3: sequence push on account switch — detach of the
+       previous account must SETTLE before ownership sync for the new
+       one, or the late unsubscribe/server-delete kills the new
+       account's subscription on a shared device. */
+    try{
+      var __pushSwitch = (__prevTok && typeof dnPushOnAccountSwitch === 'function')
+        ? Promise.resolve(dnPushOnAccountSwitch(__prevTok, t)).catch(function(){})
+        : Promise.resolve();
+      __pushSwitch.then(function(){ try{ if(typeof dnPushSyncOwnership === 'function') dnPushSyncOwnership(); }catch{ /* best-effort */ } });
+    }catch{ /* best-effort */ }
     try{ if(typeof dnPendingLogoutSupersedeCheck === 'function') dnPendingLogoutSupersedeCheck(t); }catch(e){}
     try{ if(typeof dnOfflineQueueSync === 'function') dnOfflineQueueSync(); }catch(e){}
   }
@@ -1885,7 +1927,7 @@ function dnRefreshSession(){
   }
   __dnRefreshPromise = fetch(API_BASE + '/auth/refresh', {
     method: 'POST', credentials: 'include',
-    headers: {'Content-Type':'application/json', 'X-DN-Client':'web'},
+    headers: dnApiHeaders(null, {'Content-Type':'application/json'}),
     body: '{}'
   }).then(function(res){
     return res.text().then(function(txt){
@@ -2012,12 +2054,8 @@ function apiAttempt(path, method, body, attempt, opts){
      caller that knows its call is idempotent may still pass
      opts.retries explicitly. dnCreatePost / apiDelete already pass 0. */
   var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : (((method || 'GET') === 'GET') ? 2 : 0);
-  var headers = {'Content-Type':'application/json', 'X-DN-Client':'web'};
-  /* PWA P1-4: stamped build on every call so the server can enforce
-     a minimum client build for mutations when the owner sets one. */
-  try{ if(typeof DN_BUILD !== 'undefined' && DN_BUILD && DN_BUILD !== '__DN_BUILD__') headers['X-DN-Build'] = DN_BUILD; }catch{ /* best-effort */ }
-  var tok = getToken();
-  if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  /* PWA P1-4 + ADV5-UI P1-3: stamped build on every call (helper). */
+  var headers = dnApiHeaders(undefined, {'Content-Type':'application/json'});
   /* R4-D456 (F6): كائن fetch اسمه fetchOpts — تظليله لوسيط opts كان
      يُسقط timeoutMs/retries الخاصة بالمستدعي في إعادة المحاولة. */
   var fetchOpts = {method: method || 'GET', headers: headers, credentials: 'include'};
@@ -2126,6 +2164,21 @@ function apiAttempt(path, method, body, attempt, opts){
   });
 }
 function api(path, method, body, opts){
+  /* ADV5-UI P2-1: __dnUpdateRequired is READ here — once a hard
+     minimum build is known, mutations are refused locally (426,
+     same shape as the server) until reload; reads and auth/logout
+     stay open so the user can still sign out / update. Queue replay
+     also gets the 426 and the queue HOLDS it pending (P2-2). */
+  if(typeof window !== 'undefined' && window.__dnUpdateRequired &&
+     (method || 'GET') !== 'GET' && (method || 'GET') !== 'HEAD' &&
+     !/^\/auth\/(logout|refresh)/.test(path)){
+    var __upErr = new Error((typeof dnLang === 'function' && dnLang() === 'en')
+      ? 'A new version is required — reload the page before continuing.'
+      : 'لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني وحاول مرة أخرى.');
+    __upErr.status = 426; __upErr.code = 'CLIENT_UPDATE_REQUIRED';
+    try{ if(typeof notifyNewVersion === 'function') notifyNewVersion(true); }catch{ /* best-effort */ }
+    return Promise.reject(__upErr);
+  }
   /* Account switch with a pending offline logout: complete the old
      session's revoke BEFORE a session-creating call overwrites the
      refresh cookie — afterwards the cookie is the new account's and
@@ -3083,6 +3136,20 @@ function dnOfflineQueueSync(force){
               }));
               return;
             }
+            if(err && err.status === 426){
+              /* ADV5-UI P2-2: minimum-build refusal is a HOLD, not a
+                 definitive rejection — keep pending with backoff so
+                 the op replays by itself after the user updates. */
+              var q426 = dnOfflineQueueRecords();
+              q426.forEach(function(r){
+                if(r.id !== entry.id) return;
+                r.attempts = entry.attempts;
+                r.lastError = 'update-required';
+                r.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+              });
+              dnOfflineQueueSaveRecords(q426);
+              return;
+            }
             if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || ''))){
               /* OFF-03 step-up hold: the op needs a fresh password
                  proof the background queue must never collect or
@@ -3143,20 +3210,21 @@ function dnOfflineQueueSync(force){
 function dnQueueEntryLabel(r){
   var d = __dnQueueDecrypted[r.id];
   var p = d && d.path ? d.path : '';
-  if(p === '/orders') return 'طلب شراء';
-  if(p === '/orders/open-request') return 'طلب مفتوح';
-  if(p === '/bookings' || p === '/bookings/service') return 'حجز';
-  if(p === '/ads') return 'إعلان';
-  if(/mark-cash-paid|record-payment|commission-cash-paid|payments$/.test(p)) return 'تسجيل دفعة';
-  return 'عملية معلّقة';
+  if(p === '/orders') return dnPick('طلب شراء', 'Purchase order');
+  if(p === '/orders/open-request') return dnPick('طلب مفتوح', 'Open request');
+  if(p === '/bookings' || p === '/bookings/service') return dnPick('حجز', 'Booking');
+  if(p === '/ads') return dnPick('إعلان', 'Ad');
+  if(/mark-cash-paid|record-payment|commission-cash-paid|payments$/.test(p)) return dnPick('تسجيل دفعة', 'Record payment');
+  return dnPick('عملية معلّقة', 'Pending operation');
 }
 function dnQueueErrorLabel(r){
   var e = String(r.lastError || '');
-  if(e === 'step-up-required') return 'محتاجة تأكيد كلمة المرور الأول';
-  if(e === 'decrypt-failed' || e.indexOf('decrypt-failed') === 0) return 'ماقدرناش نفك تشفيرها على الجهاز ده';
-  if(e === 'network') return 'الاتصال قطع أثناء الإرسال';
-  if(/^\d+$/.test(e)) return 'المنصة رفضتها (خطأ ' + e + ')';
-  return e ? 'سبب غير معروف' : '';
+  if(e === 'step-up-required') return dnPick('محتاجة تأكيد كلمة المرور الأول', 'Needs password confirmation first');
+  if(e === 'update-required') return dnPick('مستنية تحديث المنصة — حمّل الصفحة تاني وهتتبعت لوحدها', 'Waiting for the app update — reload and it will send itself');
+  if(e === 'decrypt-failed' || e.indexOf('decrypt-failed') === 0) return dnPick('ماقدرناش نفك تشفيرها على الجهاز ده', 'Could not decrypt it on this device');
+  if(e === 'network') return dnPick('الاتصال قطع أثناء الإرسال', 'Connection dropped while sending');
+  if(/^\d+$/.test(e)) return dnPickContent('المنصة رفضتها (خطأ ' + e + ')', 'Refused by the platform (error ' + e + ')');
+  return e ? dnPick('سبب غير معروف', 'Unknown reason') : '';
 }
 function dnOfflineQueueDiscardOne(id){
   __dnQueueCancelledIds[id] = true;
@@ -3202,7 +3270,7 @@ function dnOfflineQueueRender(records){
         el.style.cssText = 'position:static;margin-top:12px;background:#7a4d00;color:#fff;padding:11px 15px;border-radius:13px;font-size:.92rem;font-weight:700';
         (document.getElementById('dnInlineBannerZone') || document.body).appendChild(el);
       }
-      el.textContent = 'عندك ' + records.length + ' عملية معلّقة محفوظة على الجهاز — سجّل دخولك أول ما الاتصال يرجع عشان تتبعت أو تلغيها.';
+      el.textContent = dnPickContent('عندك ' + records.length + ' عملية معلّقة محفوظة على الجهاز — سجّل دخولك أول ما الاتصال يرجع عشان تتبعت أو تلغيها.', 'You have ' + records.length + ' pending operation(s) saved on this device — sign in when connection returns to send or cancel them.');
       return;
     }
     var pending = mine.filter(function(r){ return r.state === 'pending'; }).length;
@@ -3220,11 +3288,11 @@ function dnOfflineQueueRender(records){
     head.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
     var span = document.createElement('span');
     span.textContent = pending
-      ? 'عندك ' + pending + ' عملية معلّقة مشفّرة — هتتبعت لوحدها أول ما الاتصال يرجع.'
-      : 'فيه ' + failed + ' عملية معلّقة اترفضت من المنصة ومش هتتبعت تاني.';
+      ? dnPickContent('عندك ' + pending + ' عملية معلّقة مشفّرة — هتتبعت لوحدها أول ما الاتصال يرجع.', 'You have ' + pending + ' encrypted pending operation(s) — they will send automatically when connection returns.')
+      : dnPickContent('فيه ' + failed + ' عملية معلّقة اترفضت من المنصة ومش هتتبعت تاني.', failed + ' pending operation(s) were refused by the platform and will not be sent again.');
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = 'إلغاء المعلّق كله';
+    btn.textContent = dnPick('إلغاء المعلّق كله', 'Cancel all pending');
     btn.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:2px 8px;cursor:pointer';
     btn.onclick = function(){ dnOfflineQueueDiscardAll(); };
     head.appendChild(span);
@@ -3236,14 +3304,14 @@ function dnOfflineQueueRender(records){
       var row = document.createElement('div');
       row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:600';
       var when = '';
-      try{ when = new Date(r.createdAt).toLocaleString('ar-EG-u-nu-latn'); }catch{ /* best-effort */ }
+      try{ when = new Date(r.createdAt).toLocaleString((typeof dnLang === 'function' && dnLang() === 'en') ? 'en-EG' : 'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'}); }catch{ /* best-effort */ }
       var needsConfirm = r.state === 'pending' &&
         Date.now() - (r.createdAt || 0) > DN_QUEUE_CONFIRM_AFTER_MS && !r.confirmedAt;
       var txt = document.createElement('span');
       txt.textContent = dnQueueEntryLabel(r) + ' — ' + when +
-        (r.state === 'failed' ? ' — فشلت: ' + dnQueueErrorLabel(r)
-          : needsConfirm ? ' — قديمة ومحتاجة تأكيدك قبل الإرسال'
-          : r.lastError ? ' — آخر محاولة: ' + dnQueueErrorLabel(r) : '');
+        (r.state === 'failed' ? dnPickContent(' — فشلت: ', ' — failed: ') + dnQueueErrorLabel(r)
+          : needsConfirm ? dnPick(' — قديمة ومحتاجة تأكيدك قبل الإرسال', ' — old, needs your confirmation before sending')
+          : r.lastError ? dnPickContent(' — آخر محاولة: ', ' — last attempt: ') + dnQueueErrorLabel(r) : '');
       row.appendChild(txt);
       var mkBtn = function(label, fn){
         var b = document.createElement('button');
@@ -3253,9 +3321,9 @@ function dnOfflineQueueRender(records){
         b.onclick = fn;
         row.appendChild(b);
       };
-      if(needsConfirm) mkBtn('تأكيد الإرسال', function(){ dnOfflineQueueConfirm(r.id); });
-      if(r.state === 'failed') mkBtn('حاول تاني', function(){ dnOfflineQueueRetryOne(r.id); });
-      mkBtn('إلغاء دي', function(){ dnOfflineQueueDiscardOne(r.id); });
+      if(needsConfirm) mkBtn(dnPick('تأكيد الإرسال', 'Confirm sending'), function(){ dnOfflineQueueConfirm(r.id); });
+      if(r.state === 'failed') mkBtn(dnPick('حاول تاني', 'Try again'), function(){ dnOfflineQueueRetryOne(r.id); });
+      mkBtn(dnPick('إلغاء دي', 'Cancel this one'), function(){ dnOfflineQueueDiscardOne(r.id); });
       el.appendChild(row);
     });
   }catch(e){}
@@ -4363,7 +4431,31 @@ function actAsBarHTML(){
    بالعربي عبر 'ar-EG-u-nu-latn' (أسماء شهور عربية بأرقام غربية) —
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
-function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+/* ADV6-UI P2-5: strip bidi control characters (embeddings/overrides
+   U+202A-202E, isolates U+2066-2069, marks U+200E/200F) from every
+   escaped value — a vendor/product/payee name carrying U+202E could
+   visually reorder text next to a price or transfer number. One
+   choke point: esc() and escJs() both strip it (inline, so each
+   stays self-contained for the specs that extract them alone). Legitimate
+   isolation is re-applied AFTER escaping via isolateLtr(esc(x)) at
+   the toast/log/notification renders. */
+function dnStripBidi(s){ return String(s==null?'':s).replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g,''); }
+function esc(s){ return String(s==null?'':s).replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+/* ADV6-UI P2-7: one hex-shape gate for every dynamic colour that
+   lands in a style attribute (esc() does not stop ';' CSS
+   injection). Anything not #rrggbb falls back. */
+function safeColor(c, fallback){ return /^#[0-9a-fA-F]{6}$/.test(String(c==null?'':c).trim()) ? String(c).trim() : (fallback || '#4b3ca3'); }
+/* ADV6-UI P2-8: keyboard activation for clickable cards
+   (role=button, tabindex=0, keydown routed to dnCardKey).
+   Only when the card itself is focused — Enter/Space on an inner
+   button/link keeps its native behaviour. */
+function dnCardKey(ev){
+  if(!ev || ev.target !== ev.currentTarget) return;
+  if(ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar'){
+    ev.preventDefault();
+    ev.currentTarget.click();
+  }
+}
 /* User-generated content (business/product/ad names, descriptions, areas,
    hours, review text): escaped AND wrapped in data-no-i18n so the EN
    dictionary partial-replacement can never mangle a name the user wrote
@@ -4510,7 +4602,7 @@ function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(
    placeName). escJs additionally backslash-escapes backslash,
    single quote and line breaks for that JS-string context.
    Use escJs for EVERY interpolation inside onclick='...'. */
-function escJs(s){ return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function escJs(s){ return String(s==null?'':s).replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g,'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 /* R4-D428 — scheme allowlist for every dynamic (server/user) URL.
    esc() only escapes HTML; a poisoned javascript:/data:text/html/http:
    value stayed clickable. safeUrl returns '' for anything not allowed:
@@ -4632,7 +4724,7 @@ function auditDetailsLabelAr(details){
    are stripped first, so double application is a no-op. */
 function isolateLtr(text){
   if(text == null) return '';
-  var s = String(text).replace(/[\u2066\u2069]/g, '');
+  var s = dnStripBidi(text);
   var LRI = '\u2066', PDI = '\u2069';
   function wrap(m){ return LRI + m + PDI; }
   s = s.replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB)-[A-Z0-9-]+/g, wrap);
@@ -4640,8 +4732,8 @@ function isolateLtr(text){
   s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, wrap);
   return s;
 }
-function fmt(n){ var num = Number(n||0); if(isNaN(num)) return String(n); return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. */
-function egp(n){ var suf = (typeof dnLang==='function' && dnLang()==='en') ? ' EGP' : ' ج.م'; var num = Number(n||0); if(isNaN(num)) return String(n) + suf; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suf; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
+function fmt(n){ var num = Number(n||0); if(isNaN(num)) return esc(String(n)); if(!isFinite(num)) return '—'; return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. ADV6-UI P2-7: مهربّة، فنتيجة fmt تدخل HTML بلا esc في كل المواضع. */
+function egp(n){ var suf = (typeof dnLang==='function' && dnLang()==='en') ? ' EGP' : ' ج.م'; var num = Number(n||0); if(isNaN(num)) return esc(String(n)) + suf; if(!isFinite(num)) return '—' + suf; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suf; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
 function catOf(id){
   if(id == null) return null;
   var i, c;
@@ -5293,7 +5385,7 @@ function toast(msg, err){
      وسقف 3 تنبيهات، وكلها في تدفق الصفحة فمش بتغطي الكروت ولا الشريط السفلي */
   while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
   var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status'); d.setAttribute('data-msg-key', _key); d.setAttribute('data-toast-msg', String(msg));
-  d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
+  d.innerHTML = icon(err?'x':'check') + '<span>'+isolateLtr(esc(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
   var timer = setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
@@ -5343,11 +5435,11 @@ function dnInlineBanner(msg, key){
    إعادة الجلب تحصل بزر المستخدم أو بتحديث خلفي مجدول بس.
    ============================================================ */
 function dnLoadErrHTML(msg, retryKey, retryArg){
-  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+String(retryArg).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'");
+  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+escJs(retryArg)+"'"); /* ADV6-UI P2-7: escJs لا هروب جزئي */
   return '<div class="empty" role="alert">'+esc(msg)+' <button class="btn btn-gold btn-sm" onclick="dnRetryLoad(\''+escJs(retryKey)+'\''+arg+')">إعادة المحاولة</button></div>';
 }
 function dnStaleNoteHTML(retryKey, retryArg){
-  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+String(retryArg).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'");
+  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+escJs(retryArg)+"'"); /* ADV6-UI P2-7: escJs لا هروب جزئي */
   return '<div class="notice notice-gold" role="alert" style="margin-bottom:12px">'+icon('info')+'<span>ماقدرناش نحدّث هذه البيانات من المنصة — المعروض قدامك ممكن يكون قديم.</span> <button class="btn btn-gold btn-sm" onclick="dnRetryLoad(\''+escJs(retryKey)+'\''+arg+')">إعادة المحاولة</button></div>';
 }
 /* جلب واحد شغال لكل مفتاح: رسمات متتالية أثناء التحميل لا تُطلق
@@ -5479,14 +5571,14 @@ function notifyNewVersion(force){
     if(document.getElementById('dnVersionToast')) return true;
     var d = document.createElement('div'); d.className = 'toast err'; d.id = 'dnVersionToast'; d.setAttribute('role', 'status');
     d.innerHTML = icon('x') + '<span>' + (force
-      ? 'لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني عشان تاخد آخر إصدار.'
-      : 'يوجد إصدار جديد من المنصة — حمّل الصفحة تاني عشان تاخد آخر التحديثات.') + '</span>';
+      ? dnPick('لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني عشان تاخد آخر إصدار.', 'You must update the app before continuing — reload the page to get the latest version.')
+      : dnPick('يوجد إصدار جديد من المنصة — حمّل الصفحة تاني عشان تاخد آخر التحديثات.', 'A new version of the app is available — reload the page to get the latest updates.')) + '</span>';
     var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
-    var r = document.createElement('button'); r.className = 'toast-x'; r.textContent = 'إعادة تحميل';
+    var r = document.createElement('button'); r.className = 'toast-x'; r.textContent = dnPick('إعادة تحميل', 'Reload');
     r.onclick = function(){ try{ location.reload(); }catch(e){} };
     d.appendChild(r);
     if(!force){
-      var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+      var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', dnPick('إغلاق', 'Close')); x.textContent = '✕';
       x.onclick = function(){
         __dnVerSnoozeUntil = Date.now() + 30 * 60 * 1000;
         try{ d.remove(); }catch{ /* best-effort */ }
@@ -5503,11 +5595,24 @@ function checkAppVersion(){
     if(typeof fetch !== 'function') return;
     fetch(dnAppBasePath() + 'version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
       if(!v || !v.build) return;
-      if(v.minBuild && v.minBuild !== DN_BUILD){
+      /* ADV5-UI P2-1: minBuild is a FLOOR, not exact equality.
+         version.json carries build (latest published) + minBuild +
+         allowedBuilds (stamp-version.sh: minBuild and every build
+         published after it is allowed by construction — the list
+         is [minBuild, build]). A client NEWER than minBuild (its
+         build is the published build, or in allowedBuilds) must
+         never be force-looped; only a build that is neither the
+         published build nor allowed is below the floor. When the
+         floor no longer applies the flag is CLEARED. */
+      var __allowed = Array.isArray(v.allowedBuilds) ? v.allowedBuilds : [];
+      var __belowFloor = !!(v.minBuild && v.minBuild !== DN_BUILD &&
+        v.build !== DN_BUILD && __allowed.indexOf(DN_BUILD) === -1);
+      if(__belowFloor){
         window.__dnUpdateRequired = true;
         notifyNewVersion(true);
         return;
       }
+      if(window.__dnUpdateRequired) window.__dnUpdateRequired = false;
       if(v.build === DN_BUILD) return;
       if(Date.now() < __dnVerSnoozeUntil) return;
       /* Only mark notified when the prompt actually rendered — a
@@ -5640,8 +5745,61 @@ document.addEventListener('change', function(ev){
 function dnNormDigits(v){
   return String(v == null ? '' : v)
     .replace(/[٠-٩]/g, function(ch){ return String(ch.charCodeAt(0) - 0x660); })
-    .replace(/[۰-۹]/g, function(ch){ return String(ch.charCodeAt(0) - 0x6F0); });
+    .replace(/[۰-۹]/g, function(ch){ return String(ch.charCodeAt(0) - 0x6F0); })
+    /* ADV5-UI P2-6: Arabic decimal separator ٫ and thousands ٬ —
+       «١٢٫٥» must read 12.5, «١٬٠٠٠» must read 1000. */
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '');
 }
+/* ADV5-UI P2-6: type=number fields silently EMPTY Arabic-digit
+   input in the browser before any input listener can normalise it.
+   Convert every number field to text+inputmode at runtime (source
+   markup/min/max/step stay as authored; bounds move to data-* and
+   are re-checked on change), so Arabic keyboards work everywhere
+   without rewriting 138 call sites. Reads via Number(el.value)
+   are unchanged; required still applies. */
+function dnEnhanceNumberFields(root){
+  try{
+    var scope = root || document;
+    var fields = [];
+    if(scope.tagName === 'INPUT' && scope.type === 'number' && scope.getAttribute('data-dn-num') === null) fields.push(scope);
+    if(scope.querySelectorAll) scope.querySelectorAll('input[type="number"]:not([data-dn-num])').forEach(function(el){ fields.push(el); });
+    for(var i = 0; i < fields.length; i++){
+      var inp = fields[i];
+      inp.setAttribute('data-dn-num', '1');
+      var step = inp.getAttribute('step') || '';
+      var decimal = step === 'any' || (step && step.indexOf('.') > -1) || inp.getAttribute('inputmode') === 'decimal';
+      ['min','max','step'].forEach(function(a){ var val = inp.getAttribute(a); if(val !== null){ inp.setAttribute('data-dn-' + a, val); inp.removeAttribute(a); } });
+      inp.setAttribute('type', 'text');
+      if(!inp.getAttribute('inputmode')) inp.setAttribute('inputmode', decimal ? 'decimal' : 'numeric');
+      inp.setAttribute('data-dn-digits', '');
+      inp.setAttribute('dir', 'ltr');
+    }
+  }catch(e){ void e; }
+}
+try{
+  if(typeof MutationObserver === 'function' && typeof document !== 'undefined'){
+    new MutationObserver(function(records){
+      /* Only scan added subtrees — a full-document scan on every
+         render mutation would tax polling re-renders. */
+      records.forEach(function(rec){
+        (rec.addedNodes || []).forEach(function(node){
+          if(node && node.nodeType === 1) dnEnhanceNumberFields(node);
+        });
+      });
+    }).observe(document.documentElement, {childList:true, subtree:true});
+  }
+  document.addEventListener('change', function(ev){
+    var t = ev && ev.target;
+    if(!t || !t.getAttribute || t.getAttribute('data-dn-num') === null) return;
+    var raw = dnNormDigits(String(t.value || '')).trim();
+    if(raw === ''){ t.removeAttribute('aria-invalid'); return; }
+    var num = Number(raw);
+    var min = t.getAttribute('data-dn-min'), max = t.getAttribute('data-dn-max');
+    var bad = !isFinite(num) || (min !== null && num < Number(min)) || (max !== null && num > Number(max));
+    if(bad) t.setAttribute('aria-invalid', 'true'); else t.removeAttribute('aria-invalid');
+  }, true);
+}catch(e){ void e; }
 try{
   document.addEventListener('input', function(ev){
     var t = ev && ev.target;
@@ -5780,6 +5938,9 @@ function dnEnhancePasswordFields(root){
     for(var i = 0; i < fields.length; i++){
       (function(inp){
         inp.setAttribute('data-dn-pass-toggle', '1');
+        /* ADV6-UI P2-6: a password field stays draft-sensitive after
+           «إظهار» flips it to type=text. */
+        inp.setAttribute('data-sensitive', '1');
         if(!inp.parentNode) return;
         var wrap = document.createElement('span'); wrap.className = 'dn-pass-wrap';
         inp.parentNode.insertBefore(wrap, inp); wrap.appendChild(inp);
@@ -5861,6 +6022,7 @@ var __dnModalDismissable = true;
 var __dnModalHistory = false;
 var __dnModalPopSuppress = false;
 var __dnModalPopSuppressUntil = 0;
+var __dnPendingNavHash = ''; /* ADV5-UI P2-8: hash that arrived while a sheet was open */
 function closeModal(fromPop){
   var mz = document.getElementById('modalZone');
   if(!mz || !mz.innerHTML){ __dnModalHistory = false; return; }
@@ -5900,6 +6062,18 @@ function closeModal(fromPop){
     try{ history.back(); }catch(e){ void e; __dnModalPopSuppress = false; __dnModalPopSuppressUntil = 0; }
   } else {
     __dnModalHistory = false;
+  }
+  /* ADV5-UI P2-8: apply a hash that arrived while the sheet was
+     open (deep link / notification) instead of losing it; if it no
+     longer differs from the shown screen, just resync the URL. */
+  if(__dnPendingNavHash){
+    var __pendingHash = __dnPendingNavHash; __dnPendingNavHash = '';
+    if(__pendingHash !== location.hash){
+      try{ history.replaceState({dnScreen:__pendingHash}, '', __pendingHash); }catch(e){ void e; }
+    }
+    if(typeof navHash === 'function' && navHash() !== __pendingHash && typeof applyNavHash === 'function'){
+      setTimeout(function(){ try{ applyNavHash(true, __pendingHash); }catch(e){ void e; } }, 0);
+    }
   }
 }
 function dnModalFocusDescriptor(el){
@@ -6557,7 +6731,13 @@ window.addEventListener('hashchange', function(){
       return;
     }
     var _mz = (typeof document !== 'undefined') ? document.getElementById('modalZone') : null;
-    if(_mz && _mz.innerHTML) return;
+    if(_mz && _mz.innerHTML){
+      /* ADV5-UI P2-8: remember the destination; closeModal applies
+         it. (Back-button sheet close goes through popstate, which
+         clears this — see below.) */
+      if(location.hash && location.hash !== '#') window.__dnPendingNavHash = location.hash;
+      return;
+    }
     if(location.hash && location.hash !== '#' && navHash() !== location.hash) applyNavHash(true);
   }catch(e){ void e; }
 });
@@ -6576,6 +6756,7 @@ window.addEventListener('popstate', function(ev){
         try{ history.pushState({dnModal:1, dnScreen:(location.hash || '#home')}, '', location.href); window.__dnModalHistory = true; }catch(e){ void e; }
         return;
       }
+      window.__dnPendingNavHash = '';
       closeModal(true);
       return;
     }
@@ -6618,7 +6799,7 @@ function dnCatalogStateHTML(txt){
   return dnCatalogLoadingHTML(txt);
 }
 function catCardHTML(c){
-  var col = c.color || '#4b3ca3';
+  var col = safeColor(c.color);
   var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : (dnCatalogFailed() ? 'التحميل وقف — حاول تاني' : 'جاري تحميل الأنشطة…');
   return '<button class="cat-card" onclick="goCat(\''+escJs(c.id)+'\')"><span class="cat-band" style="--dn-accent:'+col+'"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+cnt+'</span></span></button>';
 }
@@ -6671,10 +6852,10 @@ function bizCard(b){
      clicks on buttons, so the star never opens the business page. */
   var _fav = (S.favVendors||[]).indexOf(b.id)>-1;
   var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'" onclick="toggleFavVendor(\''+escJs(b.id)+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
-  return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+escJs(b.id)+'\')">'
+  return '<article class="card biz-card" style="cursor:pointer;position:relative" role="button" tabindex="0" aria-label="عرض النشاط: '+esc(b.name)+'" onkeydown="dnCardKey(event)" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+escJs(b.id)+'\')">'
     + _star
     + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
-    + '<div class="biz-band" style="--dn-accent:'+b.colorFor+'">'
+    + '<div class="biz-band" style="--dn-accent:'+safeColor(b.colorFor)+'">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+escU(b.name)+'</b></div>'
     + '<div class="biz-body">'
@@ -6695,6 +6876,7 @@ function w8RatingStarsHTML(b){
   return '<span class="stars">★ ' + Number(b.rating||0).toFixed(1) + ' (' + b.ratingCount + ')</span>';
 }
 function shade(hex){
+  hex = safeColor(hex);
   var n = parseInt(hex.slice(1),16), r=(n>>16)&255, g=(n>>8)&255, bl=n&255;
   r=Math.max(0,r-38); g=Math.max(0,g-38); bl=Math.max(0,bl-38);
   return 'rgb('+r+','+g+','+bl+')';
@@ -7366,9 +7548,30 @@ function locationUrl(b){
   var q = b.name + '، ' + (b.area || '') + '، ' + cityName();
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
 }
+/* ADV6-UI P2-4: directionsUrl is labelled «جوجل مابس», so its host
+   must be a known maps host (DN_MAPS_HOSTS) — any other https host
+   is refused and the caller falls back to the locally built search
+   link. A known non-Google maps host gets a neutral label. */
+function dnDirectionsUrl(u){
+  var v = safeUrl(u);
+  if(!v) return '';
+  try{
+    var url = new URL(v);
+    if(url.username || url.password) return '';
+    if(DN_MAPS_HOSTS.indexOf(url.hostname) === -1) return '';
+    return v;
+  }catch(e){ return ''; }
+}
+function dnDirectionsLabel(u){
+  try{
+    var host = new URL(String(u)).hostname;
+    return (host === 'www.google.com' || host === 'maps.google.com')
+      ? 'اتجاهات الوصول في جوجل مابس' : 'اتجاهات الوصول';
+  }catch(e){ return 'اتجاهات الوصول'; }
+}
 function locationLinkHTML(b){
   /* Zone-to-zone (2026-12-08): رابط اتجاهات جوجل المسجَّل للنشاط الأول (directionsUrl من الخادم) — وإلا رابط بحث جوجل مابس كما قبل. */
-  if(b && safeUrl(b.directionsUrl)) return '<a class="btn btn-green btn-sm" href="' + safeHref(b.directionsUrl) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' اتجاهات الوصول (جوجل مابس)</a>';
+  if(b && dnDirectionsUrl(b.directionsUrl)) return '<a class="btn btn-green btn-sm" href="' + safeHref(dnDirectionsUrl(b.directionsUrl)) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' ' + dnDirectionsLabel(b.directionsUrl).replace(' في جوجل مابس',' (جوجل مابس)') + '</a>';
   return '<a class="btn btn-green btn-sm" href="' + safeHref(locationUrl(b)) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' الموقع في جوجل مابس</a>';
 }
 /* رابط فتح مركز المدينة في جوجل مابس بإحداثياته الحقيقية من إعدادات المدينة */
@@ -8539,7 +8742,7 @@ function mineHeadExtras(){
   if(mineTab==='orders') h += '<div class="notice notice-gold" style="margin-top:12px">'+icon('bell')+'<span><b>الأصوات:</b> '+(soundsOn() ? 'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.' : 'مكتومة دلوقتي.')+' <button class="btn btn-ghost btn-sm" onclick="toggleSounds()">'+(soundsOn() ? 'كتم الأصوات' : 'تشغيل الأصوات')+'</button></span></div>';
   if(mineTab==='orders' && notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:16px">'
-      + notifs.map(function(n){ var _pp = (typeof w4NotifPerson === 'function') ? w4NotifPerson(n) : ''; var _hh = (n.title ? '<b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') : esc(n.text)); return '<div class="notif-item">'+icon('bell')+'<span>'+_hh+(_pp ? '<br /><span class="small">' + esc(_pp) + '</span>' : '')+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
+      + notifs.map(function(n){ var _pp = (typeof w4NotifPerson === 'function') ? w4NotifPerson(n) : ''; var _hh = (n.title ? '<b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') : isolateLtr(esc(n.text))); return '<div class="notif-item">'+icon('bell')+'<span>'+_hh+(_pp ? '<br /><span class="small">' + esc(_pp) + '</span>' : '')+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
   var cu = currentCustomer();
@@ -8583,13 +8786,13 @@ function mineHeadExtras(){
      rendered on every mine tab and buried the tickets/support screen
      identity under an unrelated card. */
   if(mineTab==='orders' && typeof accountActive==='function' && accountActive() && S.account){
-    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>إشعارات التطبيق</b><br />'
-      + '<span class="small">استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو قفلت التطبيق.</span>'
-      + '<div id="pushCardBody" class="small" style="margin-top:8px">جاري فحص دعم الإشعارات…</div>'
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>' + dnPick('إشعارات التطبيق', 'App notifications') + '</b><br />'
+      + '<span class="small">' + dnPick('استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو قفلت التطبيق.', 'Get an alert on your device when your order or booking updates — even if you close the app.') + '</span>'
+      + '<div id="pushCardBody" class="small" style="margin-top:8px">' + dnPick('جاري فحص دعم الإشعارات…', 'Checking notification support…') + '</div>'
       + '<div class="form-actions" style="margin-top:10px">'
-      + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">تفعيل الإشعارات</button>'
-      + '<button class="btn btn-soft btn-sm" onclick="sendPushTest()">إرسال إشعار تجريبي</button>'
-      + '<button class="btn btn-soft btn-sm" id="pushMuteBtn" onclick="togglePushMute()">كتم إشعارات الجهاز وواتساب</button>'
+      + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">' + dnPick('تفعيل الإشعارات', 'Enable notifications') + '</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="sendPushTest()">' + dnPick('إرسال إشعار تجريبي', 'Send a test notification') + '</button>'
+      + '<button class="btn btn-soft btn-sm" id="pushMuteBtn" onclick="togglePushMute()">' + dnPick('كتم إشعارات الجهاز وواتساب', 'Mute device & WhatsApp notifications') + '</button>'
       + '</div></section>';
     setTimeout(function(){ try{ refreshPushCard(); }catch(e){} }, 50);
   }
@@ -8649,12 +8852,12 @@ function pushDetect(){
 function pushUnsupportedHTML(p){
   if(p.os === 'ios'){
     if(p.iosMajor !== null && (p.iosMajor < 16 || (p.iosMajor === 16 && (p.iosMinor || 0) < 4)))
-      return 'إصدار iOS عندك أقدم من 16.4، والإشعارات مش مدعومة فيه. حدّث الآيفون من «الإعدادات» ← «عام» ← «تحديث البرنامج»، وبعدين فعّل الإشعارات من هنا.';
-    return 'الجهاز ده مش بيدعم إشعارات التطبيق — حدّث الآيفون لآخر إصدار وحاول تاني.';
+      return dnPick('إصدار iOS عندك أقدم من 16.4، والإشعارات مش مدعومة فيه. حدّث الآيفون من «الإعدادات» ← «عام» ← «تحديث البرنامج»، وبعدين فعّل الإشعارات من هنا.', 'Your iOS is older than 16.4 and does not support notifications. Update your iPhone from Settings → General → Software Update, then enable notifications here.');
+    return dnPick('الجهاز ده مش بيدعم إشعارات التطبيق — حدّث الآيفون لآخر إصدار وحاول تاني.', 'This device does not support app notifications — update your iPhone to the latest version and try again.');
   }
   if(p.os === 'android')
-    return 'الجهاز ده مش بيدعم إشعارات التطبيق — حدّث نظام أندرويد لآخر إصدار وحاول تاني.';
-  return 'متصفحك مش بيدعم إشعارات التطبيق — حدّث Chrome أو Firefox لآخر إصدار وحاول تاني.';
+    return dnPick('الجهاز ده مش بيدعم إشعارات التطبيق — حدّث نظام أندرويد لآخر إصدار وحاول تاني.', 'This device does not support app notifications — update Android to the latest version and try again.');
+  return dnPick('متصفحك مش بيدعم إشعارات التطبيق — حدّث Chrome أو Firefox لآخر إصدار وحاول تاني.', 'Your browser does not support app notifications — update Chrome or Firefox to the latest version and try again.');
 }
 /* push-mobile-steps (تصحيح أحمد 2026-12-07) — نص «الإذن مرفوض» حسب
    المنصة. على آيفون وأندرويد الحل واحد: إعدادات نظام الموبايل للتطبيق
@@ -8662,16 +8865,16 @@ function pushUnsupportedHTML(p){
    المكتب بس. */
 function pushDeniedHTML(p){
   if(p.os === 'ios')
-    return 'الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في الآيفون<br>2) انزل لحد ما تلاقي «ديرب نجم» ودوس عليه<br>3) «الإشعارات» ← فعّل «السماح بالإشعارات»<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».';
+    return dnPick('الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في الآيفون<br>2) انزل لحد ما تلاقي «ديرب نجم» ودوس عليه<br>3) «الإشعارات» ← فعّل «السماح بالإشعارات»<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».', 'Notifications are off for this app. Turn them on:<br>1) Open Settings on your iPhone<br>2) Scroll to Diarb Negm and tap it<br>3) Notifications → turn on Allow Notifications<br>4) Come back, tap Re-check permission, then Enable notifications.');
   if(p.os === 'android')
-    return 'الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في موبايلك<br>2) «التطبيقات» ← «ديرب نجم»<br>3) «الإشعارات» ← فعّلها<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».';
-  return 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس أيقونة الضبط اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».';
+    return dnPick('الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في موبايلك<br>2) «التطبيقات» ← «ديرب نجم»<br>3) «الإشعارات» ← فعّلها<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».', 'Notifications are off for this app. Turn them on:<br>1) Open Settings on your phone<br>2) Apps → Diarb Negm<br>3) Notifications → turn them on<br>4) Come back, tap Re-check permission, then Enable notifications.');
+  return dnPick('الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس أيقونة الضبط اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».', 'Notifications are blocked for this site. Allow them:<br>1) Tap the settings icon next to the site address<br>2) Choose Site settings<br>3) Notifications → Allow<br>4) Come back, tap Re-check permission (or reload), then Enable notifications.');
 }
 /* push-mobile-steps (تصحيح أحمد 2026-12-07) — نص الدعوة للتفعيل (لسه
    ما اتفعّلش): واحد لكل المنصات — التفعيل من داخل التطبيق، ومفيش خطوة
    تثبيت أو متصفح للموبايل. */
 function pushPromptHTML(p){
-  return 'دوس «تفعيل الإشعارات» وهيطلب منك التطبيق الإذن مرة واحدة.';
+  return dnPick('دوس «تفعيل الإشعارات» وهيطلب منك التطبيق الإذن مرة واحدة.', 'Tap Enable notifications and the app will ask for permission once.');
 }
 function pushBasePath(){
   /* PWA P2-5: deep-link-safe app base (see dnAppBasePath). */
@@ -8772,7 +8975,7 @@ async function dnPushUnsubscribeOnLogout(tok){
       try{
         await fetch(API_BASE + '/push/subscriptions', {
           method: 'DELETE', credentials: 'include',
-          headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
+          headers: dnApiHeaders(tok, {'Content-Type':'application/json'}),
           body: JSON.stringify({endpoint: endpoint})
         });
       }catch{ /* offline: local unsubscribe below still stops delivery */ }
@@ -8784,11 +8987,15 @@ async function dnPushUnsubscribeOnLogout(tok){
 function dnPushOnAccountSwitch(prevTok, nextTok){
   try{
     var prev = dnTokenClaims(prevTok), next = dnTokenClaims(nextTok);
-    if(!prev || !next || !prev.sub || !next.sub) return;
-    if(String(prev.sub) === String(next.sub)) return;
-    if(prev.imp || next.imp) return; /* impersonation keeps owner's device sub */
-    dnPushUnsubscribeOnLogout(prevTok);
-  }catch{ /* best-effort */ }
+    if(!prev || !next || !prev.sub || !next.sub) return Promise.resolve();
+    if(String(prev.sub) === String(next.sub)) return Promise.resolve();
+    if(prev.imp || next.imp) return Promise.resolve(); /* impersonation keeps owner's device sub */
+    /* ADV5-UI P2-3: return the detach promise — setToken awaits it
+       before syncing ownership for the new account. Reset the sync
+       throttle so the new account's sync is never skipped. */
+    __dnPushSyncAt = 0;
+    return dnPushUnsubscribeOnLogout(prevTok);
+  }catch{ return Promise.resolve(); }
 }
 async function refreshPushCard(){
   /* P2-8 mute button label reflects the stored preference. */
@@ -8797,8 +9004,8 @@ async function refreshPushCard(){
     if(muteBtn){ muteBtn.onclick = togglePushMute; apiGet('/push/preferences').then(function(pref){
       var b = document.getElementById('pushMuteBtn');
       if(b) b.textContent = (pref && pref.pushEnabled === false)
-        ? 'إلغاء كتم إشعارات الجهاز وواتساب'
-        : 'كتم إشعارات الجهاز وواتساب';
+        ? dnPick('إلغاء كتم إشعارات الجهاز وواتساب', 'Unmute device & WhatsApp notifications')
+        : dnPick('كتم إشعارات الجهاز وواتساب', 'Mute device & WhatsApp notifications');
     }).catch(function(_e){ void _e; }); }
   }catch(_e){ void _e; }
   var body = document.getElementById('pushCardBody');
@@ -8821,13 +9028,13 @@ async function refreshPushCard(){
   try{
     var cfg = await apiGet('/push/vapid-public-key');
     if(!cfg || !cfg.configured){
-      body.textContent = 'الإشعارات ليست مفعّلة على الخادم بعد — هتظهر هنا أول ما نجهّزها.';
+      body.textContent = dnPick('الإشعارات ليست مفعّلة على الخادم بعد — هتظهر هنا أول ما نجهّزها.', 'Notifications are not enabled on the server yet — they will appear here once ready.');
       if(btn) btn.style.display = 'none';
       return;
     }
     if(window.Notification && Notification.permission === 'denied'){
       body.innerHTML = pushDeniedHTML(platform);
-      if(btn){ btn.style.display = ''; btn.textContent = 'أعد فحص الإذن'; btn.onclick = function(){ refreshPushCard(); }; }
+      if(btn){ btn.style.display = ''; btn.textContent = dnPick('أعد فحص الإذن', 'Re-check permission'); btn.onclick = function(){ refreshPushCard(); }; }
       return;
     }
     var reg = await pushSW();
@@ -8836,20 +9043,20 @@ async function refreshPushCard(){
        account's notifications — verify server ownership. */
     var owned = sub ? await dnPushOwnership(sub) : null;
     if(sub && owned === false){
-      body.innerHTML = '<b>الإشعارات على الجهاز ده مربوطة بحساب تاني.</b> فعّلها لحسابك عشان توصلك إشعاراتك انت.';
-      if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات لحسابي'; btn.onclick = togglePush; }
+      body.innerHTML = '<b>' + dnPick('الإشعارات على الجهاز ده مربوطة بحساب تاني.', 'Notifications on this device are linked to another account.') + '</b> ' + dnPick('فعّلها لحسابك عشان توصلك إشعاراتك انت.', 'Enable them for your account so your own alerts reach you.');
+      if(btn){ btn.style.display = ''; btn.textContent = dnPick('تفعيل الإشعارات لحسابي', 'Enable notifications for my account'); btn.onclick = togglePush; }
     } else if(sub){
-      body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
-      if(btn){ btn.style.display = ''; btn.textContent = 'إيقاف الإشعارات على هذا الجهاز'; btn.onclick = togglePush; }
+      body.innerHTML = '<b>' + dnPick('الإشعارات مفعّلة على هذا الجهاز.', 'Notifications are enabled on this device.') + '</b>';
+      if(btn){ btn.style.display = ''; btn.textContent = dnPick('إيقاف الإشعارات على هذا الجهاز', 'Turn off notifications on this device'); btn.onclick = togglePush; }
     } else {
       /* تصحيح أحمد 2026-12-07: الآيفون نفس تطبيق الأندرويد — مفيش
          متصفح لحد فيهم، فزر «تفعيل الإشعارات» ظاهر دايمًا على الموبايل
          (فرع iOS-مش-مثبّت القديم اللي كان يخفي الزر اتشال). */
       body.textContent = pushPromptHTML(platform);
-      if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات'; btn.onclick = togglePush; }
+      if(btn){ btn.style.display = ''; btn.textContent = dnPick('تفعيل الإشعارات', 'Enable notifications'); btn.onclick = togglePush; }
     }
   }catch(e){
-    body.textContent = 'ماقدرناش نفحص الإشعارات دلوقتي — شيّك على الاتصال وحاول بعدين.';
+    body.textContent = dnPick('ماقدرناش نفحص الإشعارات دلوقتي — شيّك على الاتصال وحاول بعدين.', 'Could not check notifications right now — check your connection and try later.');
   }
 }
 /* Notify-extra P1-3: logout must detach THIS device's push
@@ -8859,26 +9066,23 @@ async function refreshPushCard(){
    next account's card falsely shows «مفعّلة». Fire-and-forget:
    local logout never waits on it. Captures the token NOW because
    clearToken() runs right after. */
+var __dnPushDetachPromise = null;
+var __dnPushDetachTok = '';
 function dnDetachPushOnLogout(){
+  /* ADV5-UI P2-3: ONE detach implementation. This entry point only
+     captures the outgoing token NOW (clearToken runs right after)
+     and delegates to dnPushUnsubscribeOnLogout; concurrent calls
+     for the same token (doLogout + revokeServerSession) share one
+     in-flight detach instead of double DELETE/unsubscribe. */
   try{
     var tok = (typeof getToken === 'function') ? getToken() : '';
-    if(!('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.getRegistration(pushBasePath()).then(function(reg){
-      if(!reg || !reg.pushManager) return null;
-      return reg.pushManager.getSubscription();
-    }).then(function(sub){
-      if(!sub) return;
-      var endpoint = sub.endpoint;
-      var done = function(){ try{ sub.unsubscribe(); }catch(_e){ void _e; } };
-      if(tok){
-        fetch(API_BASE + '/push/subscriptions', {
-          method: 'DELETE', credentials: 'include',
-          headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
-          body: JSON.stringify({endpoint: endpoint})
-        }).then(done).catch(done);
-      } else done();
-    }).catch(function(_e){ void _e; });
-  }catch(_e){ void _e; }
+    if(__dnPushDetachPromise && __dnPushDetachTok === tok) return __dnPushDetachPromise;
+    __dnPushDetachTok = tok;
+    __dnPushDetachPromise = Promise.resolve(dnPushUnsubscribeOnLogout(tok))
+      .catch(function(){})
+      .then(function(){ __dnPushDetachPromise = null; __dnPushDetachTok = ''; });
+    return __dnPushDetachPromise;
+  }catch(_e){ void _e; return Promise.resolve(); }
 }
 /* Notify-extra P2-8: per-account channel mute (push + WhatsApp),
    stored server-side; the bell always stays. */
@@ -11065,13 +11269,13 @@ function courierCashHeld(o){
    /orders/:id/courier-cash-settled: بيصفّر دين المندوب في كشفه.
    الخادم يعيد التحقق (صاحب النشاط/صلاحية orders.update_status +
    الطلب متسلّم) والتأكيد idempotent. */
-function confirmCourierCashSettled(oid){
+async function confirmCourierCashSettled(oid){
   if(!teamCan('updateOrderStatus')){ teamDeny('تأكيد استلام كاش المندوب'); return; }
   var o = null; S.orders.forEach(function(x){ if(x.id===oid) o=x; });
   if(!o || !o.serverId){ toast('ماقدرناش نلاقي هذا الطلب — قد يكون محذوفًا.', true); return; }
   var held = courierCashHeld(o);
   if(!(held>0)){ toast(dnPick('مفيش كاش مندوب مستني تأكيد على الطلب ده.', 'No courier cash is awaiting confirmation on this order.'), true); return; }
-  if(!confirm(dnPickContent('المندوب سلّمك كاش الطلب ده ('+egp(held)+')؟ التأكيد هيصفّر دينه في كشفه.', 'Did the courier hand you this order\'s cash ('+egp(held)+')? Confirming clears his statement debt.'))) return;
+  if(!await dnConfirm(dnPickContent('المندوب سلّمك كاش الطلب ده ('+egp(held)+')؟ التأكيد هيصفّر دينه في كشفه.', 'Did the courier hand you this order\'s cash ('+egp(held)+')? Confirming clears his statement debt.'))) return;
   apiPost('/orders/'+o.serverId+'/courier-cash-settled', {}).then(function(res){
     o.courierCashSettledAt = (res && res.courierCashSettledAt) || new Date().toISOString();
     toast(dnPick('تم تأكيد استلام كاش المندوب — دينه في الكشف اتصفّر.', 'Courier cash confirmed — his statement debt is cleared.'));
@@ -11933,45 +12137,45 @@ function sellRouteHTML(){
    الافتراضية الداخلية. عند التفعيل: توليد = معاينة معلّقة موسومة،
    ولا نشر إلا بزر موافقة صريح (الخادم يرفعها وينشرها على المنتج
    عند التعديل، أو ترجع رابطًا يُحفظ مع المنتج عند الإضافة). */
-var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0};
+var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0, busy:false};
 function aiImgPanelHTML(){
   return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
-    + '<label>صورة بالذكاء الاصطناعي (اختياري)</label>'
-    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">بنراجع حالة توليد الصور…</span></div></div>';
+    + '<label>' + dnPick('صورة بالذكاء الاصطناعي (اختياري)', 'AI image (optional)') + '</label>'
+    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">' + dnPick('بنراجع حالة توليد الصور…', 'Checking image generation status…') + '</span></div></div>';
 }
 function aiImgRender(){
   var el = document.getElementById('pf-ai-body'); if(!el) return;
   var st = AI_IMG.state;
   var msg = {
-    loading:'بنراجع حالة توليد الصور…',
-    disabled:'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
-    idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر. اسم المنتج ووصفه هيتبعتوا لمزوّد توليد الصور الخارجي عشان يعمل الصورة.',
-    generating:'بنولّد الصورة… استنى شوية.',
-    preview:'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.',
-    approved:'تم اعتماد الصورة بوسم «صورة مولّدة بالذكاء الاصطناعي». لو المنتج لسه جديد، هتظهر بعد ما تحفظه.',
-    rejected:'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
-    failed:'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
-    quota_exhausted:'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.'
+    loading:dnPick('بنراجع حالة توليد الصور…', 'Checking image generation status…'),
+    disabled:dnPick('توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.', 'AI image generation is not enabled right now — upload a photo or leave it and we will use a suitable default.'),
+    idle:dnPick('ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر. اسم المنتج ووصفه هيتبعتوا لمزوّد توليد الصور الخارجي عشان يعمل الصورة.', 'We can generate a product image with AI, and you approve it before it is published. The product name and description are sent to the external image provider to create it.'),
+    generating:dnPick('بنولّد الصورة… استنى شوية.', 'Generating the image… please wait.'),
+    preview:dnPick('صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.', 'AI-generated image — awaiting your approval before publishing. It will not be published without your approval.'),
+    approved:dnPick('تم اعتماد الصورة بوسم «صورة مولّدة بالذكاء الاصطناعي». لو المنتج لسه جديد، هتظهر بعد ما تحفظه.', 'Image approved with the AI-generated label. If the product is new, it will show after you save it.'),
+    rejected:dnPick('رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.', 'You rejected the image; it will not be published. Generate another or upload your own.'),
+    failed:dnPick('التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.', 'Generation did not finish. Try again, upload a photo, or leave it for a suitable default.'),
+    quota_exhausted:dnPick('خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.', 'Today\'s free generation quota is used up. Upload a photo or leave it for a default, and try tomorrow.')
   }[st] || '';
-  var h = '<span class="pill pill-new">ذكاء اصطناعي</span> <span class="small">' + esc(msg) + '</span>';
+  var h = '<span class="pill pill-new">' + dnPick('ذكاء اصطناعي', 'AI') + '</span> <span class="small">' + esc(msg) + '</span>';
   if((st === 'preview' || st === 'approved') && AI_IMG.imageUrl){
-    h += '<div style="margin-top:8px"><img src="' + safeHref(AI_IMG.imageUrl, {img:true}) + '" alt="معاينة الصورة المولّدة بالذكاء الاصطناعي" style="max-width:220px;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px" onerror="window.__imgFallback(this)" /></div>';
+    h += '<div style="margin-top:8px"><img src="' + safeHref(AI_IMG.imageUrl, {img:true}) + '" alt="' + esc(dnPick('معاينة الصورة المولّدة بالذكاء الاصطناعي', 'Preview of the AI-generated image')) + '" style="max-width:220px;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px" onerror="window.__imgFallback(this)" /></div>';
   }
   h += '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px">';
   if(st === 'preview'){
-    h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgApprove()">موافق، استخدمها</button>'
-      + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">ولّد غيرها</button>'
-      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">رفض</button>';
+    h += '<button type="button" class="btn btn-green" style="min-height:44px"' + ((AI_IMG.imageUrl && !AI_IMG.busy) ? '' : ' disabled') + ' onclick="aiImgApprove()">' + dnPick('موافق، استخدمها', 'Approve, use it') + '</button>'
+      + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">' + dnPick('ولّد غيرها', 'Generate another') + '</button>'
+      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">' + dnPick('رفض', 'Reject') + '</button>';
   } else if(st === 'generating'){
-    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>بنولّد…</button>';
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>' + dnPick('ولّد صورة بالذكاء الاصطناعي', 'Generate an AI image') + '</button>';
   } else if(st === 'disabled'){
     h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>ولّد صورة بالذكاء الاصطناعي</button>';
   } else if(st !== 'loading' && st !== 'approved'){
     h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgGenerate()">'
-      + (st === 'idle' ? 'ولّد صورة بالذكاء الاصطناعي' : 'حاول تاني') + '</button>';
+      + (st === 'idle' ? dnPick('ولّد صورة بالذكاء الاصطناعي', 'Generate an AI image') : dnPick('حاول تاني', 'Try again')) + '</button>';
   }
   if(AI_IMG.quotaRemaining != null && st !== 'disabled' && st !== 'loading'){
-    h += '<span class="small muted">باقي توليدات النهاردة: ' + esc(String(AI_IMG.quotaRemaining)) + '</span>';
+    h += '<span class="small muted">' + dnPickContent('باقي توليدات النهاردة: ' + AI_IMG.quotaRemaining, 'Generations left today: ' + AI_IMG.quotaRemaining) + '</span>';
   }
   h += '</div>';
   el.innerHTML = h;
@@ -11987,7 +12191,7 @@ function aiImgInit(){
   if(!biz || !document.getElementById('pf-ai-body')) return;
   if(AI_IMG.biz === biz && AI_IMG.prod === prod && AI_IMG.state !== 'loading'){ aiImgRender(); return; }
   var ctx = (AI_IMG.ctx || 0) + 1;
-  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod, ctx:ctx};
+  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod, ctx:ctx, busy:false};
   aiImgRender();
   apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
     if(!aiImgCtxOk(biz, prod, ctx)) return;
@@ -12005,8 +12209,15 @@ function aiImgInit(){
       apiGet('/vendors/' + biz + '/products/ai-image/' + pend.variantId + '/preview').then(function(pr){
         if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== pend.variantId) return;
         AI_IMG.imageUrl = (pr && pr.imageUrl) || null;
+        /* ADV5-UI P2-4: no visible preview = no approval. A pending
+           image whose preview cannot load is a failure state, not
+           an approvable preview. */
+        if(!AI_IMG.imageUrl) AI_IMG.state = 'failed';
         aiImgRender();
-      }).catch(function(){});
+      }).catch(function(){
+        if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== pend.variantId) return;
+        AI_IMG.state = 'failed'; AI_IMG.imageUrl = null; aiImgRender();
+      });
     } else {
       AI_IMG.state = (r && r.enabled) ? 'idle' : 'disabled';
       aiImgRender();
@@ -12017,56 +12228,71 @@ function aiImgInit(){
   });
 }
 function aiImgGenerate(){
+  if(AI_IMG.busy) return;
   var bizAtStart = AI_IMG.biz, prodAtStart = AI_IMG.prod;
   var nameEl = document.getElementById('pf-name');
   var descEl = document.getElementById('pf-desc');
   var name = nameEl ? nameEl.value.trim() : '';
   if(!name){ toast('اكتب اسم المنتج الأول عشان نولّد له صورة.', true); return; }
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx;
+  AI_IMG.busy = true;
   AI_IMG.state = 'generating'; aiImgRender();
   dnCreatePost('/vendors/' + biz + '/products/ai-image/generate', {
     nameAr: name, description: descEl ? descEl.value.trim() : '',
     productId: prod || undefined
   }).then(function(r){
+    AI_IMG.busy = false;
     if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.state = (r && r.state) || 'failed';
     AI_IMG.variantId = (r && r.variantId) || null;
     AI_IMG.imageUrl = (r && r.imageUrl) || null;
+    if(AI_IMG.state === 'preview' && !AI_IMG.imageUrl) AI_IMG.state = 'failed';
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
   }).catch(function(err){
+    AI_IMG.busy = false;
     if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.state = 'failed'; aiImgRender();
     toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
   });
 }
-function aiImgApprove(){
-  if(!AI_IMG.variantId) return;
+async function aiImgApprove(){
+  /* ADV5-UI P2-4: approve only a preview the vendor actually saw,
+     once — busy lock covers the confirm dialog + request. */
+  if(AI_IMG.busy || !AI_IMG.variantId || AI_IMG.state !== 'preview' || !AI_IMG.imageUrl) return;
+  AI_IMG.busy = true; aiImgRender();
   var nameEl = document.getElementById('pf-name');
-  var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : 'المنتج ده';
-  if(!window.confirm('هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟')) return;
+  var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : dnPick('المنتج ده', 'this product');
+  var ok = await dnConfirm(dnPickContent(
+    'هتنشر الصورة المولّدة بالذكاء الاصطناعي على «' + pname + '» بوسمها. متأكد إنها شبه منتجك فعلًا؟',
+    'This will publish the AI-generated image on "' + pname + '" with its AI label. Are you sure it really looks like your product?'));
+  if(!ok){ AI_IMG.busy = false; aiImgRender(); return; }
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
   dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/approve', {})
   .then(function(r){
+    AI_IMG.busy = false;
     if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== vid) return;
     AI_IMG.state = 'approved';
     AI_IMG.imageUrl = (r && r.imageUrl) || AI_IMG.imageUrl;
     if(AI_IMG.imageUrl && typeof IMG_TMP !== 'undefined') IMG_TMP.pf = AI_IMG.imageUrl;
     if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
     aiImgRender();
-    toast(prod ? 'تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.' : 'تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نعتمد الصورة — حاول مرة أخرى.'), true); });
+    toast(prod ? dnPick('تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.', 'AI image approved — it will show with the product, labelled.') : dnPick('تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.', 'Image approved — it will show, labelled, after you save the product.'));
+  }).catch(function(err){ AI_IMG.busy = false; aiImgRender(); toast(srvErrMsg(err, dnPick('ماقدرناش نعتمد الصورة — حاول مرة أخرى.', 'Could not approve the image — try again.')), true); });
 }
 function aiImgReject(){
-  if(!AI_IMG.variantId) return;
+  if(AI_IMG.busy || !AI_IMG.variantId) return;
+  AI_IMG.busy = true; aiImgRender();
   var biz = AI_IMG.biz, prod = AI_IMG.prod, ctx = AI_IMG.ctx, vid = AI_IMG.variantId;
   dnCreatePost('/vendors/' + biz + '/products/ai-image/' + vid + '/reject', {})
   .then(function(){
+    AI_IMG.busy = false;
     if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.variantId !== vid) return;
     AI_IMG.state = 'rejected'; AI_IMG.variantId = null; AI_IMG.imageUrl = null;
     aiImgRender();
-  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نرفض الصورة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ AI_IMG.busy = false; aiImgRender(); toast(srvErrMsg(err, dnPick('ماقدرناش نرفض الصورة — حاول مرة أخرى.', 'Could not reject the image — try again.')), true); });
 }
+window.aiImgApprove = aiImgApprove;
 function vendorProducts(b){
   if(typeof imgCtxSwitch==='function') imgCtxSwitch('pf', 'prod:'+(editingProd||'new'));
   var prods = S.products.filter(function(p){return p.biz===VENDOR_BIZ;});
@@ -12117,7 +12343,7 @@ function vendorProducts(b){
     + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية</label><select id="pf-quantity-type" aria-required="true" onchange="pfQtyTypeToggle()"><option value="limited"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
     + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح (كسور الكيلو/اللتر مسموحة)</label><input id="pf-stock" type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.stock:(_pfDraft&&_pfDraft.stock!==''&&_pfDraft.stock!=null?_pfDraft.stock:'10'))+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
     + '<div class="field"><label for="pf-kind">نوع العنصر</label><select id="pf-kind" onchange="pfKindToggle()" aria-required="true"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:''))||'piece')==='piece'?' selected':'')+'>قطعة</option><option value="kilo"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='kilo'?' selected':'')+'>كيلو</option><option value="liter"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='liter'?' selected':'')+'>لتر</option><option value="pack"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='pack'?' selected':'')+'>عبوة</option></select></div>'
-    + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:'#4b3ca3'))+'" style="padding:4px;height:44px" /></div>'
+    + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+safeColor(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:''))+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
     + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد لوحده وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
@@ -12833,7 +13059,7 @@ function adminSettings(){
     var __cgWebhook = (typeof API_BASE !== 'undefined' ? API_BASE : '') + '/card-gateway/webhook';
     function __cgField(id, label, help, type, val){
       return '<div class="field"><label for="'+id+'">'+label+'</label>'
-        + '<input id="'+id+'" type="'+type+'" dir="ltr" autocomplete="off" placeholder="'+esc(__cgPh)+'" value="'+esc(val || '')+'" />'
+        + '<input id="'+id+'" type="'+type+'" dir="ltr" autocomplete="off"'+(type==='password'?' data-sensitive="1"':'')+' placeholder="'+esc(__cgPh)+'" value="'+esc(val || '')+'" />'
         + '<div class="small muted" style="margin-top:4px">'+help+'</div></div>';
     }
     h += '<section class="card form-card" id="card-gateway-owner-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">الدفع بالبطاقة <span class="demo-badge">للمالك بس</span></h3>'
@@ -13208,14 +13434,19 @@ function adminServersControl(){
         var val = f.secret ? '' : (draft[f.key] || '');
         var ph = f.secret && draft.secretPresent ? 'محفوظ ومشفّر — سيبه فاضي لو مش هتغيّره' : 'اكتب المطلوب هنا';
         return '<div class="field"><label for="'+id+'">'+esc(f.labelAr)+'</label>'
-          + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
+          + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+(f.secret?' data-sensitive="1"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
           + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
       }).join('');
       var __exampleData = /example\.(com|net|org|test)|@example\.|placeholder/i.test([svc.accountEmail||'',svc.currentLink||'',svc.currentProvider||'',draft.provider||'',draft.link||'',draft.accountEmail||''].join(' ')) || /^(\+?2010{9}|010{9})$/.test(String(svc.accountMobile||draft.accountMobile||'').replace(/\s/g,''));
       var exampleBadge = __exampleData ? ' <span class="demo-badge">بيانات مثال — مش بيانات حقيقية</span>' : '';
-      var currentLink = safeUrl(svc.currentLink)
-        ? '<a href="'+safeHref(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+escJs(svc.id)+'\')">نسخ اللينك الشغال</button>'
-        : (svc.currentLink ? '<span dir="ltr">'+esc(svc.currentLink)+'</span>' : 'رابط داخلي سري — مش بيظهر');
+      /* ADV6-UI P2-3: expansion links go through safeHref like every
+         other dynamic URL; a refused scheme renders as plain text,
+         never a clickable javascript:/data: href in the owner session. */
+      var currentLink = svc.currentLink
+        ? (safeUrl(svc.currentLink)
+            ? '<a href="'+safeHref(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+escJs(svc.id)+'\')">نسخ اللينك الشغال</button>'
+            : '<span dir="ltr">'+esc(svc.currentLink)+'</span>')
+        : 'رابط داخلي سري — مش بيظهر';
       return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
@@ -13227,7 +13458,7 @@ function adminServersControl(){
         + '</div><div class="form-actions" style="margin-top:8px"><button class="btn" onclick="expansionSaveAccount(\''+escJs(svc.id)+'\')">حفظ بيانات الحساب</button></div>'
         + '<div class="small muted" style="margin:10px 0 0">تجهيز بديل جديد (مش بيغير الشغال لحد الاختبار والتفعيل):</div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
-        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(safeUrl(svc.dashboardLink) ? ' — <a href="'+safeHref(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
+        + '<div class="small muted" style="margin:6px 0">التصنيف: '+esc(svc.categoryAr || 'خدمة خارجية')+(svc.dashboardLink && safeUrl(svc.dashboardLink) ? ' — <a href="'+safeHref(svc.dashboardLink)+'" target="_blank" rel="noopener noreferrer">فتح لوحة المزود</a>' : ' — مفيش لوحة خارجية للخدمة دي')+'</div>'
         + ((svc.alternativesAr && svc.alternativesAr.length) ? '<div class="small muted" style="margin:6px 0">بدائل ممكنة: '+svc.alternativesAr.map(function(a){ return esc(a); }).join('، ')+'</div>' : '')
         + (svc.autoApplyAr ? '<div class="small" style="margin:6px 0">بيتضبط لوحده من الخانة: '+esc(svc.autoApplyAr)+'</div>' : '')
         + (svc.externalStepAr ? '<div class="small muted" style="margin:6px 0">خطوة خارجية لازمة (مش تلقائية): '+esc(svc.externalStepAr)+'. تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا.</div>' : '')
@@ -13612,7 +13843,7 @@ function expansionRollback(serviceId){
 }
 function expansionCopyLink(serviceId){
   var svc = ((W4.expansionCenter && W4.expansionCenter.services) || []).filter(function(s){ return s.id === serviceId; })[0];
-  if(!svc || !svc.currentLink) return;
+  if(!svc || !safeUrl(svc.currentLink)) return; /* ADV6-UI P2-3 */
   if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(svc.currentLink).then(function(){ toast('اتنسخ اللينك الشغال.'); });
 }
 function expansionFilter(q){
@@ -13778,7 +14009,7 @@ function adminDash(){
     h += '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w16LoadDashViewings();render()">تحديث طلبات المعاينة</button></div>';
   }
   if(actingAs===null){ h += '<div class="sec-head"><h2>أحدث العمليات المسجلة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">'
-     + S.logs.slice(0,6).map(function(l){ return '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+esc(l.text)+'</span></div>'; }).join('')
+     + S.logs.slice(0,6).map(function(l){ return '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+isolateLtr(esc(l.text))+'</span></div>'; }).join('')
      + '</div></section>'; }
   return h;
 }
@@ -14670,7 +14901,7 @@ function adminLog(){
   var h = '<p class="muted" style="margin-top:0">سجل تدقيق: كل إجراء مهم داخل المنصة (تنبيهات الدفع، التعطيل، التمديدات، تأكيدات الكاش، إدارة الأقسام وأصحاب الأنشطة) يُسجَّل هنا مع وقته.</p>'
     + '<section class="card" style="padding:8px 18px"><div class="log-list">';
   if(!S.logs.length) h += '<div class="empty" style="border:0">لا توجد عمليات مسجلة بعد.</div>';
-  S.logs.forEach(function(l){ h += '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+esc(l.text)+'</span></div>'; });
+  S.logs.forEach(function(l){ h += '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+isolateLtr(esc(l.text))+'</span></div>'; });
   return h + '</div></section>';
 }
 
@@ -16418,13 +16649,13 @@ function orderChatTime(iso){
 }
 function orderChatFootHTML(orderId, d){
   var st = ORDER_CHAT[orderId] || {};
-  var other = st.otherLabel || 'مسؤول التوصيل';
-  if(!d) return '<p class="small muted" style="margin:8px 0 0">جاري تحميل المحادثة…</p>';
-  if(d.readOnly) return '<p class="small muted" style="margin:8px 0 0">انتهى الطلب — المحادثة للقراءة بس.</p>';
-  if(!d.hasCourier) return '<p class="small muted" style="margin:8px 0 0">يظهر الشات فور إسناد مسؤول توصيل للطلب — راسله هنا عن العنوان أو البوابة من غير تبادل أرقام.</p>';
-  if(!d.canSend) return '<p class="small muted" style="margin:8px 0 0">المحادثة للقراءة بس.</p>';
-  return '<div class="chat-input-row"><input id="chat-input-'+orderId+'" class="chat-input" type="text" maxlength="500" aria-label="اكتب رسالة إلى '+esc(other)+'" placeholder="اكتب رسالة لـ'+esc(other)+'… (بلا أرقام تليفونات)" onkeydown="if(event.key===\'Enter\'){orderChatSend(\''+escJs(orderId)+'\');}" /><button class="btn btn-green btn-sm" onclick="orderChatSend(\''+escJs(orderId)+'\')">إرسال</button></div>'
-    + '<p class="small muted" style="margin:6px 0 0">رسالة قصيرة عن العنوان أو الاستلام — من غير تبادل أرقام تليفونات.</p>';
+  var other = st.otherLabel || dnPick('مسؤول التوصيل', 'the courier');
+  if(!d) return '<p class="small muted" style="margin:8px 0 0">' + dnPick('جاري تحميل المحادثة…', 'Loading the conversation…') + '</p>';
+  if(d.readOnly) return '<p class="small muted" style="margin:8px 0 0">' + dnPick('انتهى الطلب — المحادثة للقراءة بس.', 'The order has ended — this conversation is read-only.') + '</p>';
+  if(!d.hasCourier) return '<p class="small muted" style="margin:8px 0 0">' + dnPick('يظهر الشات فور إسناد مسؤول توصيل للطلب — راسله هنا عن العنوان أو البوابة من غير تبادل أرقام.', 'Chat appears once a courier is assigned — message them here about the address or gate, without exchanging phone numbers.') + '</p>';
+  if(!d.canSend) return '<p class="small muted" style="margin:8px 0 0">' + dnPick('المحادثة للقراءة بس.', 'This conversation is read-only.') + '</p>';
+  return '<div class="chat-input-row"><input id="chat-input-'+orderId+'" class="chat-input" type="text" maxlength="500" aria-label="' + esc(dnPickContent('اكتب رسالة إلى ' + other, 'Write a message to ' + other)) + '" placeholder="' + esc(dnPickContent('اكتب رسالة لـ' + other + '… (بلا أرقام تليفونات)', 'Message ' + other + '… (no phone numbers)')) + '" onkeydown="if(event.key===\'Enter\'){orderChatSend(\''+escJs(orderId)+'\');}" /><button class="btn btn-green btn-sm" onclick="orderChatSend(\''+escJs(orderId)+'\')">' + dnPick('إرسال', 'Send') + '</button></div>'
+    + '<p class="small muted" style="margin:6px 0 0">' + dnPick('رسالة قصيرة عن العنوان أو الاستلام — من غير تبادل أرقام تليفونات.', 'A short message about the address or handover — without exchanging phone numbers.') + '</p>';
 }
 function orderChatRenderBox(orderId){
   var box = document.getElementById('chat-box-'+orderId);
@@ -16433,13 +16664,13 @@ function orderChatRenderBox(orderId){
   var msgsEl = document.getElementById('chat-msgs-'+orderId);
   var footEl = document.getElementById('chat-foot-'+orderId);
   if(st.error){
-    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">ماقدرناش نحمّل المحادثة.</p>';
-    if(footEl) footEl.innerHTML = '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">إعادة المحاولة</button></div>';
+    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">' + dnPick('ماقدرناش نحمّل المحادثة.', 'Could not load the conversation.') + '</p>';
+    if(footEl) footEl.innerHTML = '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">' + dnPick('إعادة المحاولة', 'Retry') + '</button></div>';
     return;
   }
   var d = st.data;
   if(!d){
-    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">جاري تحميل المحادثة…</p>';
+    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">' + dnPick('جاري تحميل المحادثة…', 'Loading the conversation…') + '</p>';
     return;
   }
   /* طلب منتهي بلا رسائل: لا صندوق أصلًا — لا ضجيج في شاشة التتبع. */
@@ -16451,7 +16682,7 @@ function orderChatRenderBox(orderId){
       ? ms.map(function(m){
           return '<div class="chat-msg '+(m.mine?'mine':'theirs')+'"><div>'+escU(m.body)+'</div><div class="chat-meta">'+escU(m.senderName||'')+' — '+esc(orderChatTime(m.createdAt))+'</div></div>';
         }).join('')
-      : '<p class="small muted">لا رسائل بعد — ابدأ المحادثة من هنا.</p>';
+      : '<p class="small muted">' + dnPick('لا رسائل بعد — ابدأ المحادثة من هنا.', 'No messages yet — start the conversation here.') + '</p>';
     try{ msgsEl.scrollTop = msgsEl.scrollHeight; }catch(e){}
   }
   /* حقل الكتابة يُعاد بناؤه بس إن تغيّرت حالته (نشط/منتهي/بلا
@@ -16460,13 +16691,13 @@ function orderChatRenderBox(orderId){
   if(footEl && st.footKey !== footKey){
     st.footKey = footKey;
     footEl.innerHTML =
-      (d.hiddenBeforeAssignment ? '<p class="small muted" style="margin:6px 0 0">رسائل قبل إسنادك للمهمة مش ظاهرة لك حفاظًا على خصوصية العميل.</p>' : '')
-      + '<p class="small muted" style="margin:6px 0 0">' + esc(d.reviewNoticeAr || 'إدارة المنصة ممكن تراجع المحادثة للدعم وحل النزاعات — متكتبش بيانات حساسة أو أرقام تليفونات.') + '</p>'
+      (d.hiddenBeforeAssignment ? '<p class="small muted" style="margin:6px 0 0">' + dnPick('رسائل قبل إسنادك للمهمة مش ظاهرة لك حفاظًا على خصوصية العميل.', 'Messages from before you were assigned are hidden to protect the customer\'s privacy.') + '</p>' : '')
+      + '<p class="small muted" style="margin:6px 0 0">' + esc(dnPickContent(d.reviewNoticeAr || 'إدارة المنصة ممكن تراجع المحادثة للدعم وحل النزاعات — متكتبش بيانات حساسة أو أرقام تليفونات.', d.reviewNoticeEn || 'Platform management may review this conversation for support and disputes — do not write sensitive data or phone numbers.')) + '</p>'
       + orderChatFootHTML(orderId, d)
       + '<div class="form-actions" style="margin-top:6px;gap:6px;flex-wrap:wrap">'
-      + (d.hasMore ? '<button class="btn btn-ghost btn-sm" onclick="orderChatLoadOlder(\''+escJs(orderId)+'\')">رسائل أقدم</button>' : '')
-      + '<button class="btn btn-ghost btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">تحديث المحادثة</button>'
-      + '<button class="btn btn-ghost btn-sm" onclick="orderChatReport(\''+escJs(orderId)+'\')">إبلاغ الإدارة عن المحادثة</button></div>';
+      + (d.hasMore ? '<button class="btn btn-ghost btn-sm" onclick="orderChatLoadOlder(\''+escJs(orderId)+'\')">' + dnPick('رسائل أقدم', 'Older messages') + '</button>' : '')
+      + '<button class="btn btn-ghost btn-sm" onclick="orderChatLoad(\''+escJs(orderId)+'\',true)">' + dnPick('تحديث المحادثة', 'Refresh conversation') + '</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="orderChatReport(\''+escJs(orderId)+'\')">' + dnPick('إبلاغ الإدارة عن المحادثة', 'Report this conversation') + '</button></div>';
   }
 }
 function orderChatLoad(orderId, force){
@@ -16494,12 +16725,12 @@ function orderChatLoadOlder(orderId){
       st.footKey = null;
     }
     orderChatRenderBox(orderId);
-  }).catch(function(){ st.loading = false; toast('ماقدرناش نجيب الرسائل الأقدم.', true); });
+  }).catch(function(){ st.loading = false; toast(dnPick('ماقدرناش نجيب الرسائل الأقدم.', 'Could not load older messages.'), true); });
 }
 function orderChatReport(orderId){
   apiPost('/orders/'+orderId+'/chat/report', {}).then(function(r){
-    toast((r && r.messageAr) || 'وصل بلاغك للإدارة.');
-  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نبعت البلاغ.', true); });
+    toast(dnPickContent((r && r.messageAr) || 'وصل بلاغك للإدارة.', (r && r.messageEn) || 'Your report reached management.'));
+  }).catch(function(e){ toast((e && e.message) || dnPick('ماقدرناش نبعت البلاغ.', 'Could not send the report.'), true); });
 }
 window.orderChatLoadOlder = orderChatLoadOlder;
 window.orderChatReport = orderChatReport;
@@ -16507,14 +16738,14 @@ function orderChatSend(orderId){
   var input = document.getElementById('chat-input-'+orderId);
   if(!input) return;
   var text = (input.value || '').trim();
-  if(!text){ toast('اكتب رسالة الأول.', true); return; }
+  if(!text){ toast(dnPick('اكتب رسالة الأول.', 'Write a message first.'), true); return; }
   input.disabled = true;
   apiPost('/orders/'+orderId+'/chat', {body: text}).then(function(){
     input.value = '';
     orderChatLoad(orderId, true);
-    toast('اتبعتت الرسالة — سيصل تنبيه للطرف التاني.');
+    toast(dnPick('اتبعتت الرسالة — سيصل تنبيه للطرف التاني.', 'Message sent — the other side will be notified.'));
   }).catch(function(e){
-    toast((e && e.message) || 'ماقدرناش نبعت الرسالة — حاول مرة أخرى.', true);
+    toast((e && e.message) || dnPick('ماقدرناش نبعت الرسالة — حاول مرة أخرى.', 'Could not send the message — try again.'), true);
   }).then(function(){ try{ input.disabled = false; }catch(err){} });
 }
 /* صندوق الشات لطلب على الخادم (serverId): حاوية + تحميل كسول بعد
@@ -16523,12 +16754,12 @@ function orderChatSend(orderId){
 function orderChatHTML(orderId, otherLabel){
   if(!orderId) return '';
   var st = ORDER_CHAT[orderId] = ORDER_CHAT[orderId] || {};
-  st.otherLabel = otherLabel || 'مسؤول التوصيل';
+  st.otherLabel = otherLabel || dnPick('مسؤول التوصيل', 'the courier');
   setTimeout(function(){ orderChatLoad(orderId, true); }, 0); /* الكاش للعرض بس — الحالة تتجدد من الخادم دايمًا */
   var cached = st.data ? st.data : null;
-  return '<section class="chat-box" id="chat-box-'+orderId+'"><h4>محادثة الطلب — مع '+esc(st.otherLabel)+'</h4>'
+  return '<section class="chat-box" id="chat-box-'+orderId+'"><h4>' + esc(dnPickContent('محادثة الطلب — مع ' + st.otherLabel, 'Order chat — with ' + st.otherLabel)) + '</h4>'
     + '<div class="chat-msgs" id="chat-msgs-'+orderId+'">'
-    + (cached ? '' : '<p class="small muted">جاري تحميل المحادثة…</p>')
+    + (cached ? '' : '<p class="small muted">' + dnPick('جاري تحميل المحادثة…', 'Loading the conversation…') + '</p>')
     + '</div><div id="chat-foot-'+orderId+'">'
     + (cached ? orderChatFootHTML(orderId, cached) : '')
     + '</div></section>';
@@ -16622,7 +16853,7 @@ function vendorPaymentsTab(b){
   var h = '';
   if(notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:14px">'
-      + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
+      + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+isolateLtr(esc(n.text))+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
   if(canFin){
@@ -17318,7 +17549,7 @@ function adminBanners(){
   else if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
   if(window.__w35BannersFallback) h += '<div class="notice notice-gold" style="margin-bottom:10px">' + icon('info') + '<span>ماقدرناش نقراءة القائمة الكاملة من المنصة — تُعرض هنا البنرات الظاهرة للجمهور بس (المخفية لا تظهر). <button class="btn btn-ghost btn-sm" onclick="try{ window.__w35BannersSynced=false; window.__w35BannersFallback=false; }catch(e){} render()">إعادة المحاولة</button></span></div>';
   S.banners.forEach(function(bn){
-    h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+esc(bn.color)+'"></span>'
+    h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+safeColor(bn.color)+'"></span>'
       + '<div class="grow"><div class="field"><label for="bnt-'+bn.id+'">العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.title)+'" /></div>'
       + '<div class="field" style="margin-top:8px"><label for="bnx-'+bn.id+'">النص</label><textarea id="bnx-'+bn.id+'" rows="2">'+esc(bn.text)+'</textarea></div></div>'
       + '<div class="row-actions"><span class="pill '+(bn.active?'pill-paid':'pill-off')+'">'+(bn.active?'يظهر للمستخدمين':'مخفي')+'</span>'
@@ -17725,7 +17956,7 @@ function empActivityHTML(empId){
   var rows = S.logs.filter(function(l){ return l.text && l.text.indexOf(e.name)>-1; });
   var h = '<div class="sec-head"><h2>سجل نشاط الموظف</h2><span class="line"></span><p>'+rows.length+' حدث</p></div><section class="card" style="padding:8px 18px"><div class="log-list">';
   if(!rows.length) h += '<div class="empty" style="border:0">لا توجد أحداث مسجلة باسم هذا الموظف بعد — تظهر هنا الإجراءات التي نفّذها أو استهدفته (إسناد دور، تغيير حالة، إعادة تعيين كلمة مرور…).</div>';
-  rows.forEach(function(l){ h += '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+esc(l.text)+'</span></div>'; });
+  rows.forEach(function(l){ h += '<div class="log-item"><time>'+esc(l.t)+'</time><span>'+isolateLtr(esc(l.text))+'</span></div>'; });
   return h + '</div></section>';
 }
 /* نافذة تفاصيل الموظف: سجله الكامل + سجل نشاطه من سجل العمليات. */
@@ -18692,7 +18923,7 @@ function openNotifications(){
   if(!list.length) h += '<div class="empty">لا توجد إشعارات بعد — هتظهر هنا أحداث طلباتك وحجوزاتك ودفعاتك.</div>';
   else{
     h += '<div class="grid" style="gap:7px">'
-      + list.map(function(n){ return '<div class="notif-item'+(n.read?'':' unread')+'">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+(n.read?'':' — <b>جديد</b>')+'</span></span></div>'; }).join('')
+      + list.map(function(n){ return '<div class="notif-item'+(n.read?'':' unread')+'">'+icon('bell')+'<span>'+isolateLtr(esc(n.text))+'<br /><span class="small muted">'+esc(n.time)+(n.read?'':' — <b>جديد</b>')+'</span></span></div>'; }).join('')
       + '</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button></div>';
   }
@@ -23184,11 +23415,11 @@ function asstMicBtnHtml(){
   return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">🎤 '+(asstEn()?'Speak':'تحدث')+'</button>';
 }
 function asstSpkBtnHtml(){
-  return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="تشغيل أو كتم نطق ردود المساعد صوتيًا">'+(ASST_VOICE.speak?'🔊':'🔇')+' '+(asstEn()?'Reply voice':'صوت الرد')+'</button>';
+  return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="'+(asstEn()?'Turn reply voice on or off':'تشغيل أو كتم نطق ردود المساعد صوتيًا')+'">'+(ASST_VOICE.speak?'🔊':'🔇')+' '+(asstEn()?'Reply voice':'صوت الرد')+'</button>';
 }
 function asstVoiceNoteHtml(){
-  if(ASST_VOICE.listening) return '<div class="asst-voice-note live" id="asst-voice-note">🎙️ أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.</div>';
-  if(!ASST_VOICE.supported) return '<div class="asst-voice-note" id="asst-voice-note">المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم. المساعد بالكتابة يعمل كالمعتاد.</div>';
+  if(ASST_VOICE.listening) return '<div class="asst-voice-note live" id="asst-voice-note">🎙️ ' + (asstEn() ? 'Listening… speak now, tap Stop to cancel.' : 'أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.') + '</div>';
+  if(!ASST_VOICE.supported) return '<div class="asst-voice-note" id="asst-voice-note">' + (asstEn() ? 'Voice chat is not available in this browser — try Chrome. The text assistant works as usual.' : 'المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم. المساعد بالكتابة يعمل كالمعتاد.') + '</div>';
   if(ASST_VOICE.note) return '<div class="asst-voice-note'+(ASST_VOICE.noteErr?' err':'')+'" id="asst-voice-note">'+esc(ASST_VOICE.note)+'</div>';
   return '<div class="asst-voice-note" id="asst-voice-note">'+(asstEn()?'Voice recognition runs in your browser (in Chrome your voice may go to the browser/Google service) — it is not sent to the platform server. Recognised text appears for review before sending.':'التعرف على الصوت بيتم في متصفحك (في كروم صوتك ممكن يروح لخدمة المتصفح/جوجل) ومش بيتبعت لخادم المنصة. النص اللي هيتسمع هيظهر لك تراجعه قبل الإرسال.')+'</div>';
 }
@@ -23205,11 +23436,11 @@ function asstToggleMic(){
 }
 function asstStartListen(){
   var SR = (typeof window !== 'undefined') ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
-  if(!SR){ ASST_VOICE.supported = false; asstSetNote('المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم.', true); return; }
+  if(!SR){ ASST_VOICE.supported = false; asstSetNote(asstEn() ? 'Voice chat is not available in this browser — try Chrome.' : 'المحادثة الصوتية غير متاحة في هذا المتصفح — جرّب متصفح كروم.', true); return; }
   /* إيقاف أي نطق جاري حتى لا يلتقط المايك صوت المساعد نفسه */
   if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){} }
   var r;
-  try{ r = new SR(); }catch(e){ asstSetNote('ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
+  try{ r = new SR(); }catch(e){ void e; asstSetNote(asstEn() ? 'Could not start the microphone in this browser.' : 'ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
   r.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG';
   r.interimResults = false;
   r.maxAlternatives = 1;
@@ -23227,19 +23458,19 @@ function asstStartListen(){
       if(inp){ inp.value = txt.slice(0, 500); try{ inp.focus(); }catch(e){ void e; } }
       asstVoiceUi();
     } else {
-      asstSetNote('لم أسمع سؤالًا واضحًا — حاول مرة أخرى.', true);
+      asstSetNote(asstEn() ? 'I did not hear a clear question — try again.' : 'لم أسمع سؤالًا واضحًا — حاول مرة أخرى.', true);
     }
   };
   r.onerror = function(ev){
     ASST_VOICE.listening = false; ASST_VOICE.recog = null;
     if(ev.error === 'not-allowed' || ev.error === 'service-not-allowed'){
-      asstSetNote('تم رفض إذن المايكروفون — اسمح بالوصول إلى المايكروفون من إعدادات المتصفح وبعدين حاول مرة أخرى. المساعد بالكتابة يعمل كالمعتاد.', true);
+      asstSetNote(asstEn() ? 'Microphone permission was denied — allow microphone access in browser settings and try again. The text assistant works as usual.' : 'تم رفض إذن المايكروفون — اسمح بالوصول إلى المايكروفون من إعدادات المتصفح وبعدين حاول مرة أخرى. المساعد بالكتابة يعمل كالمعتاد.', true);
     } else if(ev.error === 'no-speech'){
-      asstSetNote('لم أسمع شيئًا — قرّب المايكروفون وحاول مرة أخرى.', true);
+      asstSetNote(asstEn() ? 'I heard nothing — move closer to the microphone and try again.' : 'لم أسمع شيئًا — قرّب المايكروفون وحاول مرة أخرى.', true);
     } else if(ev.error === 'audio-capture'){
-      asstSetNote('لا يوجد مايكروفون متاح على هذا الجهاز.', true);
+      asstSetNote(asstEn() ? 'No microphone is available on this device.' : 'لا يوجد مايكروفون متاح على هذا الجهاز.', true);
     } else if(ev.error !== 'aborted'){
-      asstSetNote('حدثت مشكلة في التعرف على الصوت — حاول مرة أخرى.', true);
+      asstSetNote(asstEn() ? 'Speech recognition hit a problem — try again.' : 'حدثت مشكلة في التعرف على الصوت — حاول مرة أخرى.', true);
     } else {
       asstVoiceUi();
     }
@@ -23250,7 +23481,7 @@ function asstStartListen(){
   };
   ASST_VOICE.listening = true;
   ASST_VOICE.note = ''; ASST_VOICE.noteErr = false;
-  try{ r.start(); }catch(e){ ASST_VOICE.listening = false; ASST_VOICE.recog = null; asstSetNote('ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
+  try{ r.start(); }catch(e){ void e; ASST_VOICE.listening = false; ASST_VOICE.recog = null; asstSetNote(asstEn() ? 'Could not start listening — try again.' : 'ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
   asstVoiceUi();
 }
 function asstStopListen(){
@@ -23279,11 +23510,11 @@ function asstPlainText(html){
   for(var i = 0; i < btns.length; i++){ btns[i].parentNode.removeChild(btns[i]); }
   return (d.textContent || '').replace(/\s+/g, ' ').trim();
 }
-function asstArabicVoice(){
+function asstVoiceFor(langPrefix){
   try{
     var vs = window.speechSynthesis.getVoices() || [];
-    for(var i = 0; i < vs.length; i++){ if((vs[i].lang || '').toLowerCase().indexOf('ar') === 0) return vs[i]; }
-  }catch(e){}
+    for(var i = 0; i < vs.length; i++){ if((vs[i].lang || '').toLowerCase().indexOf(langPrefix) === 0) return vs[i]; }
+  }catch(e){ void e; }
   return null;
 }
 function asstSpeak(html){
@@ -23294,9 +23525,14 @@ function asstSpeak(html){
   try{
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG';
-    var v = asstArabicVoice();
-    if(v) u.voice = v; /* إن لم يوجد صوت عربي يُنطق بالصوت الافتراضي */
+    /* ADV5-UI P2-5: voice follows the REPLY's language, not always
+       Arabic — an English reply gets an English voice/lang. */
+    var __arChars = (text.match(/[\u0600-\u06FF]/g) || []).length;
+    var __enChars = (text.match(/[A-Za-z]/g) || []).length;
+    var __replyEn = __enChars > __arChars;
+    u.lang = __replyEn ? 'en-US' : 'ar-EG';
+    var v = asstVoiceFor(__replyEn ? 'en' : 'ar');
+    if(v) u.voice = v; /* no matching voice: browser default for u.lang */
     window.speechSynthesis.speak(u);
   }catch(e){}
 }
@@ -25912,9 +26148,7 @@ function uploadPhotoFile(blob, kind, onProgress){
   var fd = new FormData();
   fd.append('file', blob, blob.name || 'photo.jpg');
   fd.append('kind', kind);
-  var headers = {};
-  var tok = (typeof getToken === 'function') ? getToken() : '';
-  if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  var headers = dnApiHeaders();
   /* XHR عشان شريط تقدّم الرفع الحقيقي (fetch مفيهوش upload progress).
      لا Content-Type: المتصفح يضبط multipart boundary بنفسه. */
   return new Promise(function(resolve, reject){
@@ -27178,7 +27412,7 @@ function w3SaveVendorLocation(){
 /* Zone-to-zone (2026-12-08): بطاقة بيانات الاستلام من المحل بعد إنشاء طلب استلام — منطقة النشاط + رابط الاتجاهات + التعليمات، بلا رسوم توصيل. */
 function w3PickupInfoHTML(pi){
   if(!pi) return '';
-  return '<div class="notice notice-green" style="margin-top:10px">'+icon('check')+'<span><b>استلام من المحل — بلا رسوم توصيل ولا مندوب توصيل.</b><br />عنوان النشاط: <b>'+esc(pi.vendorArea||'')+'</b>'+(pi.vendorCity ? ' — '+esc(pi.vendorCity) : '')+'<br />'+(safeUrl(pi.directionsUrl) ? '<a href="'+safeHref(pi.directionsUrl)+'" target="_blank" rel="noopener noreferrer">اتجاهات الوصول في جوجل مابس</a><br />' : '')+'<span class="small muted">'+esc(pi.instructionsAr||'')+'</span>'+(pi.locationComplete===false ? '<br /><span class="small muted">تنبيه: هذا النشاط لم يحدّد دبوس موقعه بعد — العنوان أعلاه هو منطقته المسجلة.</span>' : '')+'</span></div>';
+  return '<div class="notice notice-green" style="margin-top:10px">'+icon('check')+'<span><b>استلام من المحل — بلا رسوم توصيل ولا مندوب توصيل.</b><br />عنوان النشاط: <b>'+esc(pi.vendorArea||'')+'</b>'+(pi.vendorCity ? ' — '+esc(pi.vendorCity) : '')+'<br />'+(dnDirectionsUrl(pi.directionsUrl) ? '<a href="'+safeHref(dnDirectionsUrl(pi.directionsUrl))+'" target="_blank" rel="noopener noreferrer">'+dnDirectionsLabel(pi.directionsUrl)+'</a><br />' : '')+'<span class="small muted">'+esc(pi.instructionsAr||'')+'</span>'+(pi.locationComplete===false ? '<br /><span class="small muted">تنبيه: هذا النشاط لم يحدّد دبوس موقعه بعد — العنوان أعلاه هو منطقته المسجلة.</span>' : '')+'</span></div>';
 }
 /* Zone-to-zone (2026-12-08): طريقة الاستلام المختارة لنشاط في نافذة تأكيد الطلب (توصيل افتراضيًا). */
 function w3PickedDeliveryType(bid){
@@ -27201,7 +27435,7 @@ function w3DeliveryTypeChanged(){
     if(!note) return;
     if(w3PickedDeliveryType(bid)==='pickup'){
       var b = bizOf(bid);
-      var dir = (b && safeUrl(b.directionsUrl)) ? ' <a href="'+safeHref(b.directionsUrl)+'" target="_blank" rel="noopener noreferrer">اتجاهات الوصول في جوجل مابس</a>' : '';
+      var dir = (b && dnDirectionsUrl(b.directionsUrl)) ? ' <a href="'+safeHref(dnDirectionsUrl(b.directionsUrl))+'" target="_blank" rel="noopener noreferrer">'+dnDirectionsLabel(b.directionsUrl)+'</a>' : '';
       note.innerHTML = 'استلام من المحل — بلا رسوم توصيل ولا عنوان توصيل. عنوان النشاط: <b>'+esc(b ? (b.area||'') : '')+'</b>.'+dir;
     } else {
       note.textContent = (ctx.addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختار «استلام من المحل».');
@@ -28521,7 +28755,7 @@ function openNotifications(){
   if(!list.length) h += '<div class="empty">لا توجد إشعارات بعد — هتظهر هنا الأحداث أول بأول.</div>';
   else{
     h += '<div class="grid" style="gap:7px">'
-      + list.map(function(n){ return '<div class="notif-item'+(n.read?'':' unread')+'">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+(n.read?'':' — <b>جديد</b>')+'</span>'+(isAdmin && n.actionTab ? '<br /><button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="gotoAdminAction(\''+escJs(n.actionTab)+'\')">'+esc(n.actionLabel||'اتخاذ إجراء')+'</button>' : '')+'</span></div>'; }).join('')
+      + list.map(function(n){ return '<div class="notif-item'+(n.read?'':' unread')+'">'+icon('bell')+'<span>'+isolateLtr(esc(n.text))+'<br /><span class="small muted">'+esc(n.time)+(n.read?'':' — <b>جديد</b>')+'</span>'+(isAdmin && n.actionTab ? '<br /><button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="gotoAdminAction(\''+escJs(n.actionTab)+'\')">'+esc(n.actionLabel||'اتخاذ إجراء')+'</button>' : '')+'</span></div>'; }).join('')
       + '</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button></div>';
   }
@@ -28689,7 +28923,7 @@ function renderHome(){
   if(activeBanners.length){
     h += '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
     activeBanners.forEach(function(bn){
-      h += '<div class="card" style="padding:16px 18px;border-inline-start:5px solid '+esc(bn.color)+'"><b style="font-size:1.08rem;color:'+esc(bn.color)+'">'+esc(bn.title)+'</b> <span class="demo-badge">بنر تديره الإدارة</span><p style="margin:5px 0 0;color:var(--ink-2)">'+esc(bn.text)+'</p></div>';
+      h += '<div class="card" style="padding:16px 18px;border-inline-start:5px solid '+safeColor(bn.color)+'"><b style="font-size:1.08rem;color:'+safeColor(bn.color)+'">'+esc(bn.title)+'</b> <span class="demo-badge">بنر تديره الإدارة</span><p style="margin:5px 0 0;color:var(--ink-2)">'+esc(bn.text)+'</p></div>';
     });
     h += '</div>';
   }
@@ -28886,7 +29120,7 @@ function prodCard(p, showBiz){
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+escJs(p.id)+'\')">قارن السعر في المحلات الأخرى</button>';
   }
   return '<article class="card prod-card">'
-    + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;width:100%;cursor:pointer;--dn-accent:'+(p.color||'#4b3ca3')+'">'+off+imgHtml+'</button>'
+    + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;width:100%;cursor:pointer;--dn-accent:'+safeColor(p.color)+'">'+off+imgHtml+'</button>'
     + '<div class="prod-body"><button type="button" onclick="goProduct(\''+escJs(p.id)+'\')" style="border:0;background:none;padding:0;font:inherit;font-weight:800;color:inherit;text-align:start;cursor:pointer">'+dnContentSpan(p.nameAr || p.name, p.nameEn)+'</button> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
     + (p.imgAi ? '<span class="pill pill-new">صورة مولّدة بالذكاء الاصطناعي</span>' : '')
@@ -29135,7 +29369,7 @@ function renderBizPage(){
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
      + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
-     + '<div class="biz-band" style="--dn-accent:'+(c?c.color:'#4b3ca3')+';height:auto;padding:20px 18px">'
+     + '<div class="biz-band" style="--dn-accent:'+safeColor(c?c.color:'')+';height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
      + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
      + trustBadgeRowHTML(b.id)
@@ -29291,7 +29525,7 @@ function renderCatPage(){
      panel. The extras banner (w46ReadOnlyExtras) sits further down
      with the extras themselves; this one is visible on arrival. */
   if(w46OwnerPreview()) h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>معاينة للمراجعة بس — صفحة القسم كما يراها المستخدم.</b> الحجز والطلب والنشر معطّلة هنا؛ الإدارة من لوحة التحكم.</span> <button class="btn btn-green btn-sm" onclick="w46ExitCatPreview()">عودة للوحة التحكم</button></div>';
-  h += '<div class="cat-hero" style="--dn-accent:'+(c.color||'#4b3ca3')+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
+  h += '<div class="cat-hero" style="--dn-accent:'+safeColor(c.color)+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   /* T1-PATTERN6 (REVISE 2026-12-17): section landings are discovery
@@ -29711,7 +29945,7 @@ function revokeServerSession(){
      deleted with this token (best effort) and the browser
      subscription unsubscribed locally even offline, so the next
      user of a shared device never receives this account's pushes. */
-  try{ if(typeof dnPushUnsubscribeOnLogout === 'function') dnPushUnsubscribeOnLogout(tok); }catch{ /* best-effort */ }
+  try{ if(typeof dnDetachPushOnLogout === 'function') dnDetachPushOnLogout(); else if(typeof dnPushUnsubscribeOnLogout === 'function') dnPushUnsubscribeOnLogout(tok); }catch{ /* best-effort */ }
   /* OFF-09: purge this account's queued bodies on logout and say
      so if anything was dropped. */
   try{
@@ -29732,7 +29966,7 @@ function revokeServerSession(){
        logout revokes this sid directly while the token exists. */
     fetch(API_BASE + '/auth/logout', {
       method: 'POST', credentials: 'include',
-      headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
+      headers: dnApiHeaders(tok, {'Content-Type':'application/json'}),
       body: '{}'
     }).then(function(res){ if(res.ok) dnClearPendingLogout(); })
       .catch(function(){ /* flag stands; retried at boot/online */ });
@@ -30721,8 +30955,8 @@ function adminExpenses(){
    عرض بس. الفعلي يُحسب من مصروفات الشركة في نفس الشهر، والفئة
    المتجاوزة ميزانيتها تظهر بالأحمر. */
 var BUDGET = {data: null, loading: false, error: null, month: '', editingId: null};
-function budgetCanView(){ return canNow('budget', 'r') || canNow('budget', 'm'); }
-function budgetCanManage(){ return canNow('budget', 'm'); }
+function budgetCanView(){ try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ void e; return false; } }
+function budgetCanManage(){ try{ return canNow('budget', 'm'); }catch(e){ void e; return false; } }
 function budgetMonthDefault(){
   var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
   return today.slice(0, 7);
@@ -31687,7 +31921,7 @@ function adCardHTML(a, label){
   var who = b ? b.name : (a.ownerName || 'معلن');
   /* الإعلان المجاني يُوسم «إعلان» بس — بلا «ممول» وبلا شارة عدّادات تجريبية */
   var lbl = a.isFree ? 'إعلان' : label;
-  return '<div class="card" style="padding:16px 18px;border-inline-start:5px solid #c19a3f;cursor:pointer" onclick="adClick(\''+escJs(a.id)+'\')">'
+  return '<div class="card" style="padding:16px 18px;border-inline-start:5px solid #c19a3f;cursor:pointer" role="button" tabindex="0" aria-label="فتح الإعلان: '+esc(a.title)+'" onkeydown="dnCardKey(event)" onclick="adClick(\''+escJs(a.id)+'\')">'
      + '<b style="font-size:1.08rem;color:var(--warn)">'+escU(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">'+lbl+'</span>'
     + '<p style="margin:5px 0 0;color:var(--ink-2)">'+escU(a.text||'')+'</p>'
     + '<p class="small muted" style="margin:6px 0 0">'+escU(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p>'
@@ -32348,7 +32582,7 @@ function listingCard(l, showReport){
      «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
      spec §8 defines no platform payment — stated on the card.) */
   var __img = safeUrl(l.img,{img:true}) ? '<img loading="lazy" decoding="async" src="'+safeHref(l.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(l.titleAr || l.title, l.titleEn) + ' style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
-  return '<article class="card biz-card"><div class="biz-band" style="--dn-accent:'+l.color+'">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
+  return '<article class="card biz-card"><div class="biz-band" style="--dn-accent:'+safeColor(l.color)+'">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
     + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
     + '<p>'+esc(l.desc)+'</p>'
@@ -32658,7 +32892,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       wsProds.forEach(function(p){
         var vb = bizOf(p.biz);
-        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card" role="button" tabindex="0" aria-label="عرض الورشة: '+esc(p.name)+'" onkeydown="dnCardKey(event)" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
@@ -32675,7 +32909,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" role="button" tabindex="0" aria-label="عرض المعرض: '+esc(p.name)+'" onkeydown="dnCardKey(event)" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+escJs(p.biz)+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'
@@ -34081,7 +34315,7 @@ __bridge('deleteProduct', function(){ return deleteProduct; }, function(v){ dele
 __bridge('toggleProductActive', function(){ return toggleProductActive; }, function(v){ toggleProductActive = v; });
 __bridge('saveVendorPayDetails', function(){ return saveVendorPayDetails; }, function(v){ saveVendorPayDetails = v; });
 __bridge('finishOnboarding', function(){ return finishOnboarding; }, function(v){ finishOnboarding = v; });
-__bridge('goBiz', function(){ return goBiz; }, function(v){ goBiz = v; });
+/* goBiz bridged earlier (duplicate bridge removed, ADV6 merge) */
 __bridge('refreshServerJoinRequests', function(){ return refreshServerJoinRequests; }, function(v){ refreshServerJoinRequests = v; });
 __bridge('refreshCatalogFromServer', function(){ return refreshCatalogFromServer; }, function(v){ refreshCatalogFromServer = v; });
 /* مزامنة أولى إن كانت الجلسة مفعّلة أصلًا عند تحميل هذا السكربت */
@@ -47006,7 +47240,13 @@ var W6_DRAFT_EXCLUDE = {'mine-f-type': true, 'mine-f-status': true};
 /* Blocker-privacy: حقول الأكواد والبيانات المالية والهوية لا تُحفظ
    كمسودة أبدًا — كود تفعيل/تسليم أو حساب بنكي/محفظة أو رقم إيصال أو
    رخصة لا يبقى في الذاكرة ليظهر بعد خروج أو تبديل حساب. */
-var W6_DRAFT_SENSITIVE_RE = /(code|otp|pin|pass|bank|wallet|insta|iban|receipt|licen[cs]e|card|national|secret|token|payee)/i;
+/* ADV6-UI P2-6: gateway key fields (cg-kashier-api, cg-paymob-public,
+   cg-generic-api, *-hmac, *-webhook) matched nothing here, so after
+   «إظهار» flipped them to type=text their values were kept as drafts.
+   api/public/hmac/webhook + a bounded key segment join the list
+   (bounded so an innocent id merely containing «key» keeps its draft);
+   the fields themselves also carry data-sensitive (below). */
+var W6_DRAFT_SENSITIVE_RE = /(code|otp|pin|pass|bank|wallet|insta|iban|receipt|licen[cs]e|card|national|secret|token|payee|api|public|hmac|webhook|(^|[-_])key($|[-_]))/i;
 function w6DraftIdSensitive(id){ return W6_DRAFT_SENSITIVE_RE.test(String(id || '')); }
 function w6DraftSensitive(el){
   if(!el) return false;
@@ -50849,14 +51089,9 @@ if(__w9orig_renderBizPage){
 /* هل يحق للجلسة الحالية رؤية المقارنة؟ المالك دائمًا، والموظف بحامل
    budget.view أو budget.manage — عبر canNow نفسها التي تحترم وضع
    «تصرّف كموظف» وجلسة الخادم. */
-function budgetCanView(){
-  try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ return false; }
-}
-/* هل يحق لها إدارتها (تسجيل تكلفة)؟ المالك أو حامل budget.manage —
-   تُستخدم بس في نص التلميح أدناه؛ الصفحة نفسها بلا أي زر تعديل. */
-function budgetCanManage(){
-  try{ return canNow('budget', 'm'); }catch(e){ return false; }
-}
+/* ADV5-UI P2-7: budgetCanView/budgetCanManage are defined ONCE
+   (budget section, canNow semantics); receivables/cashflow keep
+   their stricter serverCan variants under their own names. */
 var WCMP = {from:'', to:'', data:null, loading:false, err:'', _seq:0};
 /* الفترة الافتراضية: الشهر الحالي (من أول الشهر إلى اليوم بتوقيت
    القاهرة) لا كل الفترات. */
@@ -51727,7 +51962,7 @@ function adminOrdersBookings(){
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
       var _stCls = x.status==='confirmed' ? 'pill-paid' : ((x.status==='cancelled' || x.status==='rejected') ? 'pill-late' : ((x.status==='completed' || x.status==='attended' || x.status==='done') ? 'pill-done' : ((x.status==='pending_payment' || x.status==='awaiting_payment_confirmation' || x.status==='pending') ? 'pill-conf' : 'pill-new')));
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + escJs(sid) + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill ' + _stCls + '">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : '—') + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      h += '<div class="card row-card" style="cursor:pointer" role="button" tabindex="0" aria-label="فتح الحجز" onkeydown="dnCardKey(event)" onclick="w4OpsShowBooking(\'' + escJs(sid) + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill ' + _stCls + '">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : '—') + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + w47BookingContactHTML(x)
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b><br />'
@@ -53571,7 +53806,7 @@ function w14ReportsExportCSV(){
   });
   var url = '/admin/reports/bookings-counts.csv' + (parts.length ? '?' + parts.join('&') : '');
   var tok = (typeof getToken === 'function') ? getToken() : '';
-  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+  fetch(API_BASE + url, {headers: dnApiHeaders(tok || null)}).then(function(res){
     if(!res.ok) throw new Error('HTTP ' + res.status);
     return res.text();
   }).then(function(txt){
@@ -53596,7 +53831,7 @@ function w14ReportsExportXlsx(){
   });
   var url = '/admin/reports/bookings-counts.xlsx' + (parts.length ? '?' + parts.join('&') : '');
   var tok = (typeof getToken === 'function') ? getToken() : '';
-  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+  fetch(API_BASE + url, {headers: dnApiHeaders(tok || null)}).then(function(res){
     if(!res.ok) throw new Error('HTTP ' + res.status);
     return res.blob();
   }).then(function(blob){
@@ -53624,7 +53859,7 @@ function w14ReportsExportFile(suffix, filename, binary, doneMsg){
   });
   var url = '/admin/reports/' + suffix + (parts.length ? '?' + parts.join('&') : '');
   var tok = (typeof getToken === 'function') ? getToken() : '';
-  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+  fetch(API_BASE + url, {headers: dnApiHeaders(tok || null)}).then(function(res){
     if(!res.ok) throw new Error('HTTP ' + res.status);
     return binary ? res.blob() : res.text();
   }).then(function(data){
@@ -55086,13 +55321,13 @@ if(__w45orig_w6SearchAll){
    (إدارة بس، يُبنى داخل فرع manage أصلًا فلا يظهر للقراءة بس — نفس قاعدة
    الإخفاء حرفيًا): يرسل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة
    أو القريبة ولا يعدّل أي سجل مالي. معادلة الربح لا تُحسب هنا أصلًا. */
-function budgetCanView(){
+function budgetReceivablesCanView(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'r');
   }catch(e){ return false; }
 }
-function budgetCanManage(){
+function budgetReceivablesCanManage(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'm');
@@ -55138,7 +55373,7 @@ function wrcFiltersHTML(){
     + '</div>';
 }
 function wrcLoad(force){
-  if(!budgetCanView()) return Promise.resolve(null);
+  if(!budgetReceivablesCanView()) return Promise.resolve(null);
   if(WRC.loading && !force) return Promise.resolve(WRC.data);
   WRC.loading = true; WRC.err = '';
   return apiGet('/finance/receivables' + wrcQS()).then(function(d){
@@ -55203,7 +55438,7 @@ function wrcStatusBadge(st){
    هذا الزر (أو نقطة POST /finance/receivables/check) هو الفحص. */
 var WRC_CHECK = {msg:''};
 function wrcCheckNotifs(){
-  if(!budgetCanManage()) return;
+  if(!budgetReceivablesCanManage()) return;
   w6ConfirmDo('فحص إشعارات المستحقات', 'سيُعاد حساب كل المستحقات، وتُرسَل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة أو القريبة (خلال 7 أيام) التي لم تُرسَل بعد — كل مستحق يُنبَّه مرة واحدة بس لكل حالة، واللي ملوش علاقة لا يصله شيء.', 'فحص وإرسال', function(){
     return apiPost('/finance/receivables/check', {}).then(function(d){
       WRC_CHECK.msg = 'تم الفحص: ' + (d && d.createdCount != null ? d.createdCount : 0) + ' تنبيه جديد من ' + (d && d.checked != null ? d.checked : 0) + ' بند مستحق.';
@@ -55222,7 +55457,7 @@ function wrcItemsTable(title, items, emptyText){
   return h + '</tbody></table></div>';
 }
 function adminReceivables(){
-  if(!budgetCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
+  if(!budgetReceivablesCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
   var d = WRC.data;
   if(!d && !WRC.err) { wrcLoad(); return '<div class="empty">جاري تحميل المستحقات…</div>'; }
   if(WRC.err) return '<div class="empty">ماقدرناش نحمّل المستحقات: ' + esc(WRC.err) + ' <button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">إعادة المحاولة</button></div>';
@@ -55236,7 +55471,7 @@ function adminReceivables(){
      + statCard('chart','الصافي (ليه − عليه)', dnDashEgp((d.totals || {}).net), 'إجمالي المستحقات')
     + '</div>'
     + '<button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">تحديث</button>'
-    + (budgetCanManage() ? '<button class="btn btn-ghost btn-sm" onclick="wrcCheckNotifs()">فحص إشعارات المستحقات</button>' : '')
+    + (budgetReceivablesCanManage() ? '<button class="btn btn-ghost btn-sm" onclick="wrcCheckNotifs()">فحص إشعارات المستحقات</button>' : '')
     + (WRC_CHECK.msg ? '<p class="small" style="margin:8px 0 0">' + esc(WRC_CHECK.msg) + '</p>' : '')
     + wrcItemsTable('ليه — مستحق للمنصة', d.dueToUs.items, 'لا توجد مستحقات للمنصة دلوقتي.')
     + wrcItemsTable('وعليه — مستحق على المنصة', d.dueFromUs.items, 'لا توجد مستحقات على المنصة دلوقتي.');
@@ -55377,16 +55612,10 @@ function wfinSet(view, field, value){
    budget.manage هي إدارة الميزانية كلها (منها تسجيل التكاليف في
    صفحة التقارير المالية)، لا أزرار هنا). */
 var WCF_STATE = {data:null, loading:false, err:'', from:'', to:'', weekly:false};
-function budgetCanView(){
+function budgetCashflowCanView(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'r');
-  }catch(e){ return false; }
-}
-function budgetCanManage(){
-  try{
-    if(typeof S !== 'undefined' && S && S.isOwner) return true;
-    return (typeof serverCan === 'function') && serverCan('budget', 'm');
   }catch(e){ return false; }
 }
 /* مجاميع عرض بس من الصفوف المعروضة — للمطابقة مع إجماليات الخادم. */
@@ -55406,7 +55635,7 @@ function wcfQS(){
   return q.length ? '?' + q.join('&') : '';
 }
 function wcfLoad(force){
-  if(!budgetCanView()) return Promise.resolve(null);
+  if(!budgetCashflowCanView()) return Promise.resolve(null);
   if(WCF_STATE.loading && !force) return Promise.resolve(WCF_STATE.data);
   /* الفترة الافتراضية: الشهر الحالي من أوله إلى اليوم (بتوقيت
      القاهرة) — تُثبَّت هنا لتظهر في حقلي التاريخ، والخادم يطبق
@@ -55451,7 +55680,7 @@ function wcfToggleWeekly(){
 /* صفحة «التدفق كاش»: سلسلة يومية (وأسبوعية) داخل مقابل خارج +
    إجماليات + جدول يومي + المتوقع. قراءة بس — بلا أي زر تعديل. */
 function adminBudgetCashflow(){
-  if(!budgetCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
+  if(!budgetCashflowCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
   if(!WCF_STATE.data && !WCF_STATE.loading && !WCF_STATE.err) wcfLoad();
   var st = WCF_STATE;
   var h = '<p class="muted" style="margin-top:0">التدفق كاش — مصدر واحد بس: <b>GET /finance/cashflow</b> (الخادم يجمع الدفتر يوميًا؛ المتوقع من الاشتراكات). الداخل مال دخل فعلًا، والخارج مال خرج فعلًا — لا مبالغ معلّقة هنا.</p>';
@@ -55852,8 +56081,7 @@ function wfinSetPerson(view, value){
    لأن التوكن في ترويسة Authorization لا في الرابط). أي رد غير
    ناجح يُقرأ كـ JSON خطأ ويُعرض في toast بدل تنزيل صفحة خطأ. */
 function wfinDownloadCSV(path, filename){
-  var headers = {};
-  try{ var tok = getToken(); if(tok) headers['Authorization'] = 'Bearer ' + tok; }catch(e){}
+  var headers = dnApiHeaders();
   return fetch(API_BASE + path, {headers: headers}).then(function(res){
     if(!res.ok) return res.text().then(function(txt){
       var msg = 'ماقدرناش نتصدير الملف.';
@@ -55952,13 +56180,9 @@ function wfinMyReportHTML(view, title){
 /* هل يحق للجلسة الحالية رؤية قائمة الدخل؟ المالك دائمًا، والموظف
    بحامل budget.view أو budget.manage — عبر canNow نفسها التي تحترم
    وضع «تصرّف كموظف» وجلسة الخادم. */
-function budgetCanView(){
-  try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ return false; }
-}
-/* هل يحق لها إدارتها (تسجيل تكلفة)؟ المالك أو حامل budget.manage. */
-function budgetCanManage(){
-  try{ return canNow('budget', 'm'); }catch(e){ return false; }
-}
+/* ADV5-UI P2-7: budgetCanView/budgetCanManage are defined ONCE
+   (budget section, canNow semantics); receivables/cashflow keep
+   their stricter serverCan variants under their own names. */
 /* رياضيات العرض — مرآة computeBudgetPL في backend/src/finance/
    budget-pl.ts حرفيًا؛ الصافي المعروض هو totals.profit من الخادم،
    والمحسوب هنا للمطابقة بس (إن اختلفا ظهر تنبيه لا رقم بديل). */
@@ -56186,7 +56410,7 @@ function downloadProductTemplate(){
   var b = prodImportBiz(); if(!b) return;
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + b.id + '/products/import-template', {
-    headers: tok ? {'Authorization': 'Bearer ' + tok} : {}
+    headers: dnApiHeaders(tok || null)
   }).then(function(res){
     if(!res.ok){
       return res.text().then(function(txt){
@@ -56222,8 +56446,9 @@ function prodImportUpload(url, file, extra, onProgress){
     Object.keys(extra || {}).forEach(function(k){ fd.append(k, extra[k]); });
     var xhr = new XMLHttpRequest();
     xhr.open('POST', API_BASE + url);
-    var tok = (typeof getToken === 'function') ? getToken() : '';
-    if(tok) xhr.setRequestHeader('Authorization', 'Bearer ' + tok);
+    /* ADV5-UI P1-3: XHR mutations carry the build header too. */
+    var __impHeaders = dnApiHeaders();
+    Object.keys(__impHeaders).forEach(function(k){ xhr.setRequestHeader(k, __impHeaders[k]); });
     xhr.timeout = 120000;
     if(xhr.upload) xhr.upload.onprogress = function(e){
       if(e.lengthComputable && onProgress) onProgress(Math.round(e.loaded * 100 / e.total));
@@ -56345,8 +56570,7 @@ async function prodImportUndo(){
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + b.id + '/products/import/undo', {
     method: 'POST',
-    headers: Object.assign({ 'Content-Type': 'application/json' },
-      tok ? { 'Authorization': 'Bearer ' + tok } : {}),
+    headers: dnApiHeaders(tok || null, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ productIds: r.created.map(function(c){ return c.id; }) }),
   }).then(function(res){ return res.json().then(function(d){
     if(!res.ok) throw new Error((d && d.message) || 'ماقدرناش نتراجع عن الدفعة.');
@@ -56534,8 +56758,7 @@ function wBackupFmtSize(n){
 function wBackupDownload(id, fileName, __steppedUp){
   var B = wBackupState(); if(!B || (B.dlBusy && !__steppedUp)) return;
   B.dlBusy = id; render();
-  var headers = {};
-  var tok = getToken(); if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  var headers = dnApiHeaders();
   fetch(API_BASE + '/admin/backups/' + id + '/download', {headers: headers}).then(function(res){
     if(!res.ok) return res.text().then(function(t){
       var msg = 'فشل التنزيل (' + res.status + ')';
@@ -56923,7 +57146,7 @@ function dnRtConnect(){
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     __dnRt.ctrl = ctrl;
     fetch(API_BASE + '/push/events', {
-      headers: { 'Authorization': 'Bearer ' + tok, 'Accept': 'text/event-stream' },
+      headers: dnApiHeaders(tok, { 'Accept': 'text/event-stream' }),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
       if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
@@ -68562,7 +68785,7 @@ function dnPermImportChosen(input){
 function dnPermImportTemplate(bizId){
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + bizId + '/team/permissions-import/template', {
-    headers: tok ? {'Authorization': 'Bearer ' + tok} : {}
+    headers: dnApiHeaders(tok || null)
   }).then(function(res){
     if(!res.ok) throw new Error('HTTP ' + res.status);
     return res.blob();
@@ -68584,7 +68807,7 @@ async function dnPermImportSend(bizId, apply){
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + bizId + '/team/permissions-import' + (apply ? '' : '/preview'), {
     method: 'POST',
-    headers: tok ? {'Authorization': 'Bearer ' + tok} : {},
+    headers: dnApiHeaders(tok || null),
     body: fd
   }).then(function(res){
     return res.json().catch(function(){ return {}; }).then(function(d){

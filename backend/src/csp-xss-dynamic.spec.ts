@@ -82,9 +82,10 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     for (const [name, values] of fromHeaders) {
       if (name === 'frame-ancestors') continue;
       if (name === 'connect-src') {
-        // adv6-sec P2-1: meta source keeps loopback for the local
-        // gate/dev backend; stamp-version.sh strips it from the
-        // published copy. Everything else must mirror exactly.
+        // ADV6-UI P2-1: source meta additionally carries the two
+        // loopback entries for the local gate/dev stack;
+        // stamp-version.sh strips them from the published file, so
+        // production meta == _headers exactly.
         expect(fromMeta.get(name)).toEqual([
           ...values,
           'http://127.0.0.1:*',
@@ -96,7 +97,15 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     }
   });
 
-  it('connect-src is pinned to the API host only — OCR self-hosted (adv6-sec P2-1 + capacity-debt stricter)', () => {
+  it('connect-src is exact (ADV6-UI P2-1 + adv6-sec P2-1, OCR self-hosted): API only, loopback source-only', () => {
+    // The gate/dev environment serves the backend over plain http on
+    // loopback; without these two entries the source meta CSP blocks
+    // it (Chromium Arabic 6/15 on the 5acd601e gate first run).
+    // Production must not carry them: _headers never had them and
+    // stamp-version.sh strips them from the published meta (pinned
+    // in ui-adv6-fix-20261221.spec.ts). No https:/wss: wide opening:
+    // every fetch/XHR in the file goes to the API origin, same-origin
+    // version.json, or the pinned jsDelivr OCR packages.
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
@@ -123,6 +132,15 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     );
     expect(stamp).toContain('CSP_LOOPBACK_LEFT');
     expect(stamp).toContain('CSP_LOOPBACK_FINAL');
+    for (const policy of [metaCsp(), headerPolicy]) {
+      const d = directives(policy);
+      expect(d.get('frame-src')).toEqual(["'none'"]);
+      const connect = d.get('connect-src') ?? [];
+      expect(connect).not.toContain('https:');
+      expect(connect).not.toContain('wss:');
+      expect(connect).not.toContain('http:');
+      expect(connect).not.toContain('*');
+    }
   });
 
   it('referrer meta is no-referrer (Pages serves no Referrer-Policy)', () => {
