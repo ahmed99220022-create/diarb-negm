@@ -2455,6 +2455,7 @@ export class AdminService {
       couriers,
       teamMemberships,
       pushSubscriptions,
+      adCampaignsCreated,
     ] = await Promise.all([
       this.orders.count({ where: { userId: u.id } }),
       this.bookings.count({ where: { userId: u.id } }),
@@ -2475,6 +2476,7 @@ export class AdminService {
       count(Courier, { userId: u.id }),
       count(VendorTeamMember, { userId: u.id }),
       count(PushSubscription, { userId: u.id }),
+      count(AdCampaign, { createdById: u.id }),
     ]);
     const walletRow = await this.ds.query<Array<{ bal: string | number }>>(
       'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1',
@@ -2510,6 +2512,7 @@ export class AdminService {
         couriers,
         teamMemberships,
         pushSubscriptions,
+        adCampaignsCreated,
       },
     };
   }
@@ -3352,6 +3355,47 @@ export class AdminService {
           await tx.query(
             "DELETE FROM notifications WHERE data ->> 'vendorId' = $1",
             [v.id],
+          );
+        }
+        // Classifieds-extra P2-8: إعلاناته كمقيم (createdById تحت
+        // النشاط المدمج أو أي نشاط) تذهب معه بدفترها وإيصالاتها
+        // وإشعاراتها — كانت تبقى معتمَدة برقم تواصل ظاهر وردودها
+        // تذهب لحساب محذوف. (إعلانات أنشطته حُذفت في حلقة الأنشطة.)
+        const myAds = await tx
+          .getRepository(AdCampaign)
+          .find({ where: { createdById: id }, select: { id: true } });
+        if (myAds.length) {
+          const myAdIds = myAds.map((a) => a.id);
+          bump(
+            'adPayments',
+            (await tx.getRepository(AdPayment).delete({ adId: In(myAdIds) }))
+              .affected,
+          );
+          bump(
+            'paymentReceipts',
+            (
+              await tx
+                .getRepository(PaymentReceipt)
+                .delete({ kind: 'ad', adId: In(myAdIds) })
+            ).affected,
+          );
+          bump(
+            'adCampaigns',
+            (await tx.getRepository(AdCampaign).delete({ createdById: id }))
+              .affected,
+          );
+          bump(
+            'notifications',
+            firstCount(
+              await tx.query(
+                "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'adId' = ANY($1)",
+                [myAdIds],
+              ),
+            ),
+          );
+          await tx.query(
+            "DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)",
+            [myAdIds],
           );
         }
         // Courier record (his deliveries lose the link, history kept).

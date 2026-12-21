@@ -177,6 +177,7 @@ import {
   realPhone,
   isolateLtrAr,
   dayStr,
+  addCalendarDays,
 } from '../common';
 import {
   orderIdempotencyFingerprint,
@@ -19352,7 +19353,32 @@ export class CommerceService {
       cairoNowMinutes(),
     );
     if (vwPastErr) throw new BadRequestException(vwPastErr);
+    // Classifieds-extra P2-7: أفق 90 يومًا وحد طلبات نشطة لكل
+    // مستخدم (حجز احتكاري لكل مواعيد نشاط لأشهر كان ممكنًا)،
+    // و«meeting» في ساعات معقولة لا أي ساعة.
+    if (dto.date > addCalendarDays(cairoTodayStr(), 90)) {
+      throw new BadRequestException(
+        'تاريخ المعاينة ماينفعش يكون بعد أكتر من 90 يوم من النهاردة',
+      );
+    }
+    const activeMine = await this.viewingRequests.count({
+      where: [
+        { userId: user.id, status: 'pending' },
+        { userId: user.id, status: 'confirmed' },
+      ],
+    });
+    if (activeMine >= 10 && user.role !== 'admin') {
+      throw new BadRequestException(
+        'عندك طلبات معاينة نشطة كتير — استنى تأكيدها أو الغي اللي مش محتاجه الأول',
+      );
+    }
     const purpose = dto.purpose ?? 'viewing';
+    if (purpose === 'meeting') {
+      const h = Number(dto.startTime.slice(0, 2));
+      if (h < 8 || h > 22) {
+        throw new BadRequestException('مواعيد المقابلة من 8 صباحًا لـ10 مساءً');
+      }
+    }
     const hours = await this.viewingHours.findOne({
       where: { vendorId: v.id },
     });
@@ -19404,6 +19430,27 @@ export class CommerceService {
     }
     try {
       const created = await this.ds.transaction(async (tx) => {
+        // Classifieds-extra P1-5: قفل استشاري على (النشاط، اليوم)
+        // قبل فحص التداخل — معاملتان متزامنتان لا تقرآن نفس
+        // الفراغ (القيد الفريد على وقت البدء بالضبط لا يمسك
+        // بدايتين متداخلتين مختلفتين).
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `viewing-user:${user.id}`,
+        ]);
+        const activeInTx = await tx.count(ViewingRequest, {
+          where: [
+            { userId: user.id, status: 'pending' },
+            { userId: user.id, status: 'confirmed' },
+          ],
+        });
+        if (activeInTx >= 10 && user.role !== 'admin') {
+          throw new BadRequestException(
+            'عندك طلبات معاينة نشطة كتير — استنى تأكيدها أو الغي اللي مش محتاجه الأول',
+          );
+        }
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `viewing:${v.id}:${dto.date}`,
+        ]);
         // R35-HALLS (D-06): overlap guard on [start, end) against
         // every pending/confirmed request for this vendor + date
         // (viewings AND meetings share the owner's time). Each stored
@@ -19510,6 +19557,7 @@ export class CommerceService {
     const list = await this.viewingRequests.find({
       where: { userId: user.id },
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     return this.enrichViewingRequests(list);
   }
@@ -19537,6 +19585,7 @@ export class CommerceService {
     const list = await this.viewingRequests.find({
       where: { vendorId },
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     const users = list.length
       ? await this.users.find({
@@ -19629,6 +19678,20 @@ export class CommerceService {
       throw new ForbiddenException(
         'تغيير حالة طلب المعاينة لصاحب النشاط بس (والعميل يقدر يلغي طلبه)',
       );
+    }
+    // Classifieds-extra P2-7: تأكيد طلب فات موعده ممنوع.
+    if (status === 'confirmed') {
+      const pastErr = bookingPastError(
+        String(vr.date).slice(0, 10),
+        vr.startTime,
+        cairoTodayStr(),
+        cairoNowMinutes(),
+      );
+      if (pastErr) {
+        throw new BadRequestException(
+          'الطلب ده موعده فات — ماينفعش تأكيده، اعتذر عنه أو أعد جدولته لموعد جديد',
+        );
+      }
     }
     // Workflows rerun (2026-12-14): plain save(vr) let concurrent
     // confirm-vs-cancel both pass the transition map on the stale
@@ -19772,6 +19835,20 @@ export class CommerceService {
     }
     const dateChanged = newDate !== vr.date;
     const timeChanged = newStart !== vr.startTime;
+    if (newDate > addCalendarDays(cairoTodayStr(), 90)) {
+      throw new BadRequestException(
+        'تاريخ المعاينة ماينفعش يكون بعد أكتر من 90 يوم من النهاردة',
+      );
+    }
+    // Classifieds-extra P2-7: إعادة جدولة بلا تغيير فعلي (نفس
+    // الموعد ونفس الملاحظات) لا ترسل إشعارات ولا تُحفظ.
+    const notesChanged =
+      dto.notes !== undefined && dto.notes !== (vr.notes ?? undefined);
+    if (!dateChanged && !timeChanged && !notesChanged) {
+      throw new BadRequestException(
+        'مفيش حاجة تتغيّر — الموعد والملاحظات زي ما هما',
+      );
+    }
     let newEnd = vr.endTime;
     if (dateChanged || timeChanged) {
       const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
@@ -19816,7 +19893,16 @@ export class CommerceService {
           _vrSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل',
         );
       try {
-        await this.ds.transaction(async (tx) => {
+        // Classifieds-extra P1-5: القفل الاستشاري على (النشاط،
+        // اليوم الجديد) والحفظ داخل نفس المعاملة — كان الفحص في
+        // معاملة تُغلق والحفظ خارجها فالسباق يمر.
+        const savedInTx = await this.ds.transaction(async (tx) => {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `viewing-row:${vr.id}`,
+          ]);
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `viewing:${v.id}:${newDate}`,
+          ]);
           const existing = await tx.find(ViewingRequest, {
             where: [
               { vendorId: v.id, date: newDate, status: 'pending' },
@@ -19836,7 +19922,24 @@ export class CommerceService {
               );
             }
           }
+          const fresh = await tx.findOne(ViewingRequest, {
+            where: { id: vr.id },
+          });
+          if (!fresh || fresh.status !== vr.status) {
+            throw new ConflictException(
+              'حالة طلب المعاينة اتغيرت في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+            );
+          }
+          fresh.date = newDate;
+          fresh.startTime = newStart;
+          fresh.endTime = newEnd;
+          if (dto.notes !== undefined) fresh.notes = dto.notes;
+          return tx.save(fresh);
         });
+        vr.date = savedInTx.date;
+        vr.startTime = savedInTx.startTime;
+        vr.endTime = savedInTx.endTime;
+        vr.notes = savedInTx.notes;
       } catch (e) {
         if (
           e instanceof QueryFailedError &&
@@ -19848,12 +19951,12 @@ export class CommerceService {
         }
         throw e;
       }
+    } else {
+      // ملاحظات فقط: حفظ بلا قفل موعد (لا تغيير في الحجز).
+      if (dto.notes !== undefined) vr.notes = dto.notes;
+      await this.viewingRequests.save(vr);
     }
-    vr.date = newDate;
-    vr.startTime = newStart;
-    vr.endTime = newEnd;
-    if (dto.notes !== undefined) vr.notes = dto.notes;
-    const saved = await this.viewingRequests.save(vr);
+    const saved = vr;
     const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
     await this.notify(
       vr.userId,
@@ -19923,6 +20026,7 @@ export class CommerceService {
     }
     const list = await this.viewingRequests.find({
       order: { createdAt: 'DESC' },
+      take: 200,
     });
     const users = list.length
       ? await this.users.find({

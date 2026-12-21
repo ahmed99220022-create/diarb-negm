@@ -287,7 +287,8 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     });
     expect(paid.status).toBe(201);
     createdAdIds.push(paid.body.id);
-    // سيارة جديدة خارج نطاق المرتين — قاعدتها القائمة (مجانية) زي ما هي.
+    // سيارة جديدة خارج نطاق المرتين ومش مجانية للمقيم — تحت
+    // نشاط سيارات جديدة مفعَّل بس (classifieds-extra P1-2).
     const newCar = await req('POST', '/ads', cust.token, {
       package: 'weekly',
       titleAr: uniq('سيارة جديدة خارج النطاق'),
@@ -299,7 +300,6 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
       description: 'زيرو',
       contactPhone: '01012345678',
     });
-    expect(newCar.status).toBe(201);
-    createdAdIds.push(newCar.body.id);
+    expect(newCar.status).toBe(403);
   });
 });

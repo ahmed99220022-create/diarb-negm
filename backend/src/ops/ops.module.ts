@@ -59,6 +59,9 @@ import {
   Between,
   IsNull,
   LessThan,
+  LessThanOrEqual,
+  MoreThanOrEqual,
+  Not,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
 import {
@@ -115,7 +118,6 @@ import {
   Category,
   PaymentReceipt,
   ESTATE_AD_TYPES,
-  CARS_SALE_AD_TYPES,
   NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
   RefundRequest,
@@ -152,6 +154,8 @@ import {
   OptionalJwtGuard,
   CurrentUser,
   dayStr,
+  isEgyptianMobile,
+  normalizeEgyptianPhone,
   cairoDayStartInstant,
   addCalendarDays,
   calendarDayDiff,
@@ -179,6 +183,8 @@ import {
   teamPermissionOptionsForActivity,
   teamPermissionLabelAr,
   teamRowDenies,
+  teamRowGrantsWithToggles,
+  scopedStaffMayAccessVendor,
   TEAM_GRANTABLE_PERMISSIONS,
   teamOptionEnabled,
   teamMembershipActive,
@@ -241,6 +247,8 @@ import {
   FREE_LISTINGS_LIMIT_STEPS_AR,
   isFreeTwoScope,
   countFreeListingsUsed,
+  NEW_CAR_AD_TYPE,
+  USED_CAR_AD_TYPE,
 } from '../free-listings';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
@@ -4127,6 +4135,7 @@ export class OpsService {
         // بلا رسم (بلا نوع قديم = مستعملة)، تأجير/ورشة مش معفية.
         const kind = v.carsKind ?? 'used';
         if (kind !== 'used' && kind !== 'new') return false;
+        if (dto.adType === NEW_CAR_AD_TYPE && kind !== 'new') return false;
         return !dto.targetSectionId || dto.targetSectionId === carsCat.id;
       }
       // تاجر قسم تاني — منهم نشاط «الإعلانات المبوبة» المشترك اللي
@@ -4136,10 +4145,170 @@ export class OpsService {
       // في reviewAd رغم إن إنشاءها اتعامل مجاني).
       // صف التاجر مش موجود (اتمسح): نفس الوقوع تحت.
     }
-    if (dto.adType && CARS_SALE_AD_TYPES.includes(dto.adType)) return true;
-    if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id)
+    // Classifieds-extra P1-1+P1-2 (معًا): الوقوع على النوع/القسم
+    // للمقيم/النشاط المدمج/تاجر قسم آخر يشمل المستعملة فقط —
+    // «سيارات جديدة» مجانية فقط تحت نشاط سيارات جديدة مفعَّل
+    // (الفرع فوق)، وإلا فهي مدفوعة/ممنوعة عند الإنشاء، فلا يفتح
+    // إصلاح الظهور نشرًا مجانيًا غير محدود للجديدة.
+    if (dto.adType === USED_CAR_AD_TYPE) return true;
+    if (
+      dto.targetSectionId &&
+      carsCat &&
+      dto.targetSectionId === carsCat.id &&
+      dto.adType !== NEW_CAR_AD_TYPE
+    )
       return true;
     return false;
+  }
+  /** هل صلاحيات هذا النشاط مفعّلة الآن (معتمَد + تفعيل شغال)؟ */
+  private vendorPowersOn(v: Vendor): boolean {
+    return (
+      v.status === 'approved' &&
+      activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(new Date())!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      )
+    );
+  }
+  /** Classifieds-extra P1-1: نفس منطق «مجاني» في الإنشاء/الاعتماد/
+   *  التقديم — دالة واحدة على صف النشاط المحمَّل: تاجر سيارات
+   *  مستعملة/جديدة يقرر بنوعه، وغيره (المدمج/قسم آخر/مفقود) يقع
+   *  على إشارتي النوع/القسم للمستعملة والعقارات. */
+  private isFreeAdWithVendor(
+    a: {
+      adType?: string | null;
+      targetSectionId?: string | null;
+      price?: number | string | null;
+    },
+    v: Vendor | null | undefined,
+    estateCatId?: string | null,
+    carsCatId?: string | null,
+  ): boolean {
+    if (
+      (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
+      (estateCatId != null && a.targetSectionId === estateCatId)
+    )
+      return true;
+    if (v && carsCatId && v.categoryId === carsCatId) {
+      const kind = v.carsKind ?? 'used';
+      if (kind !== 'used' && kind !== 'new') return false;
+      // نشاط مستعملة لا يمنح إعفاء «جديدة» والعكس مسموح تاريخيًا
+      // لنشاط الجديدة (يبيع مستعملة أيضًا) — الجديد لغير نشاط
+      // الجديدة ليس مجانيًا.
+      if (a.adType === NEW_CAR_AD_TYPE && kind !== 'new') return false;
+      return !a.targetSectionId || a.targetSectionId === carsCatId;
+    }
+    if (a.adType === USED_CAR_AD_TYPE) return true;
+    if (
+      carsCatId != null &&
+      a.targetSectionId === carsCatId &&
+      a.adType !== NEW_CAR_AD_TYPE
+    )
+      return true;
+    return false;
+  }
+  /** شرط «منشور الآن» الواحد (P1-6 + P2-3): معتمَد + فترة حالية
+   *  محدودة + مجاني/مدفوع مؤكد + نشاطه (غير المدمج) معتمَد غير
+   *  مجمّد + قسم الهدف وقسم النشاط مفعّلان (لا حكومي/أخبار) +
+   *  canAds للمعلن شغالة والمعلن موجود. القوائم تستخدم نسخة
+   *  مجمّعة بنفس القواعد؛ والمفرد/الرد/النقر يستخدمون هذه. */
+  private async isAdCurrentlyServing(a: AdCampaign): Promise<boolean> {
+    const today = dayStr(new Date())!;
+    const start = a.startsAt ? dayStr(a.startsAt) : null;
+    const end = a.endsAt ? dayStr(a.endsAt) : null;
+    if (a.status !== 'approved' || !start || !end) return false;
+    if (start > today || end < today) return false;
+    const v = a.vendorId
+      ? await this.vendors?.findOne({ where: { id: a.vendorId } })
+      : null;
+    if (a.vendorId && this.vendors?.findOne && !v) return false;
+    const cats = this.categories?.find ? await this.categories.find({}) : [];
+    const catById = new Map(cats.map((c) => [c.id, c]));
+    const estateCat = cats.find((c) => c.slug === 'real-estate');
+    const carsCat = cats.find((c) => c.slug === 'cars');
+    const paidConfirmed =
+      a.paidAmount != null &&
+      Number(a.paidAmount) > 0 &&
+      (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
+    const free =
+      this.isFreeAdWithVendor(a, v, estateCat?.id, carsCat?.id) ||
+      (Number(a.price) === 0 && a.adType !== NEW_CAR_AD_TYPE);
+    if (!free && !paidConfirmed) return false;
+    if (cats.length) {
+      const target = a.targetSectionId
+        ? catById.get(a.targetSectionId)
+        : undefined;
+      if (a.targetSectionId && (!target || target.isActive === false))
+        return false;
+      if (target && ['government', 'news'].includes(target.slug)) return false;
+      const vendorCat = v?.categoryId ? catById.get(v.categoryId) : undefined;
+      if (v?.categoryId && (!vendorCat || vendorCat.isActive === false))
+        return false;
+      if (vendorCat && ['government', 'news'].includes(vendorCat.slug))
+        return false;
+    }
+    if (v && v.nameAr !== 'الإعلانات المبوبة') {
+      if (v.status !== 'approved' || isActivityFrozen(v)) return false;
+    }
+    if (a.createdById && this.users?.findOne) {
+      const creator = await this.users.findOne({
+        where: { id: a.createdById },
+      });
+      if (!creator) return false;
+      if (!userToggleAllowed(creator.canAds, creator.canAdsExpiresAt))
+        return false;
+    }
+    return true;
+  }
+  /** Classifieds-extra P1-2: إعلان «سيارات جديدة» (قائمة) لا
+   *  يُنشأ إلا تحت نشاط سيارات جديدة مفعَّل يملكه المعلن أو
+   *  فريقه بمنح ads.create — المقيم يُوجَّه لطلب تاجر بالخطوات. */
+  private async assertNewCarListingAllowed(
+    user: AuthedUser,
+    vendorId?: string | null,
+  ): Promise<void> {
+    if (user.role === 'admin') return;
+    const carsCat = await this.categories.findOne({
+      where: { slug: 'cars' },
+    });
+    const v =
+      vendorId && UUID_RE.test(vendorId)
+        ? await this.vendors.findOne({ where: { id: vendorId } })
+        : null;
+    let allowed = false;
+    if (
+      v &&
+      carsCat &&
+      v.nameAr !== 'الإعلانات المبوبة' &&
+      v.categoryId === carsCat.id &&
+      v.carsKind === 'new' &&
+      this.vendorPowersOn(v) &&
+      !isActivityFrozen(v)
+    ) {
+      if (v.ownerId === user.id) allowed = true;
+      else {
+        const teamRow = await this.team.findOne({
+          where: { vendorId: v.id, userId: user.id },
+        });
+        allowed =
+          (await teamRowGrantsWithToggles(this.ds, teamRow, 'ads.create')) ||
+          (await scopedStaffMayAccessVendor(this.ds, user, v.id, 'ads.create'));
+      }
+    }
+    if (!allowed) {
+      throw new ForbiddenException({
+        error: 'NEW_CAR_VENDOR_REQUIRED',
+        message:
+          'إعلانات السيارات الجديدة للتجار أصحاب نشاط سيارات جديدة مفعَّل بس — فعّل صلاحيات التاجر الأول. الخطوات: ' +
+          FREE_LISTINGS_LIMIT_STEPS_AR.map((x, i) => `${i + 1}) ${x}`).join(
+            ' ',
+          ),
+        steps: FREE_LISTINGS_LIMIT_STEPS_AR,
+      });
+    }
   }
   /** قاعدة أحمد 2026-12-11 — هل صلاحيات التاجر مفعّلة للمعلن؟
    *  نشاط معتمَد يملكه (أو النشاط المستهدف نفسه لو هو صاحبه/من فريقه)
@@ -4207,9 +4376,26 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    if (a.status !== 'approved') {
+    if (!(await this.isAdCurrentlyServing(a))) {
       throw new BadRequestException(
         'الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس',
+      );
+    }
+    // Classifieds-extra P2-1: حد معدل للرد (كان بلا حد — إغراق
+    // إشعارات المعلن): 10 ردود/ساعة لكل مستخدم على الإعلان الواحد
+    // و30/ساعة إجمالًا.
+    this.limiter ??= sharedLimiter();
+    if (
+      !(await this.limiter.reserve(
+        `ad-reply:${user.id}:${a.id}`,
+        10,
+        60 * 60 * 1000,
+      )) ||
+      !(await this.limiter.reserve(`ad-reply:${user.id}`, 30, 60 * 60 * 1000))
+    ) {
+      throw new HttpException(
+        'ردود كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+        429,
       );
     }
     const text = (message ?? '').trim();
@@ -4326,7 +4512,10 @@ export class OpsService {
   ): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
+    // Classifieds-extra P2-5: لا تحميل لكل الإعلانات — الصفوف
+    // الحاملة لإيصال فقط وبأعمدة مختارة (التطبيع في JS كما كان).
     const rows = await (mgr ? mgr.getRepository(AdCampaign) : this.ads).find({
+      where: { receiptNumber: Not(IsNull()) },
       select: {
         id: true,
         receiptNumber: true,
@@ -4450,6 +4639,13 @@ export class OpsService {
       if (start < dayStr(new Date())!) {
         throw new BadRequestException(
           'تاريخ بداية الإعلان ماينفعش يكون في الماضي — الإعلان يبدأ من النهاردة أو بعده',
+        );
+      }
+      // Classifieds-extra P2-4: أفق جدولة — بداية بعد 90 يومًا
+      // (إعلان سنة 9999 معلّق للأبد) مرفوضة.
+      if (start > addCalendarDays(dayStr(new Date())!, 90)) {
+        throw new BadRequestException(
+          'تاريخ بداية الإعلان ماينفعش يكون بعد أكتر من 90 يوم من النهاردة',
         );
       }
       if (end !== addCalendarDays(start, pkgDays)) {
@@ -4615,7 +4811,46 @@ export class OpsService {
           `المنطقة لازم تكون واحدة من: ${areas.join('، ')}`,
         );
       }
-    } // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
+    }
+    // Classifieds-extra P2-4: عنوان مقصوص غير فارغ، رقم تواصل
+    // موبايل مصري صحيح (يُنشر للمسجلين)، وقسم هدف موجود فعلًا.
+    dto.titleAr = dto.titleAr?.trim() ?? dto.titleAr;
+    if (!dto.titleAr) {
+      throw new BadRequestException('عنوان الإعلان إجباري');
+    }
+    if (dto.contactPhone?.trim()) {
+      if (!isEgyptianMobile(dto.contactPhone)) {
+        throw new BadRequestException(
+          'رقم التواصل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+        );
+      }
+      dto.contactPhone = normalizeEgyptianPhone(dto.contactPhone);
+    }
+    if (dto.targetSectionId) {
+      if (!UUID_RE.test(dto.targetSectionId)) {
+        throw new BadRequestException('قسم الإعلان غير موجود');
+      }
+      const targetCat = await this.categories.findOne({
+        where: { id: dto.targetSectionId },
+      });
+      if (!targetCat) {
+        throw new BadRequestException('قسم الإعلان غير موجود');
+      }
+      if (targetCat.isActive === false && user.role !== 'admin') {
+        throw new BadRequestException(
+          'القسم ده معطّل حاليًا — ماينفعش تنشر إعلان فيه دلوقتي',
+        );
+      }
+    }
+    // Classifieds-extra P1-2: «سيارات جديدة» قائمةً تحت نشاط
+    // سيارات جديدة مفعَّل فقط (قبل حساب المجانية/الباقة).
+    if (
+      (dto.kind ?? 'campaign') === 'listing' &&
+      dto.adType === NEW_CAR_AD_TYPE
+    ) {
+      await this.assertNewCarListingAllowed(user, dto.vendorId);
+    }
+    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
     // اتشال — إعلان العقارات مفيهوش أي رسم لكل إعلان، وبينشر تحت نموذج
     // اشتراك/عمولة التاجر العادي. الباقة هنا {سعر 0، مدة 30 يوم} للإعلانات
     // المجانية (عقارات + بيع سيارات مستعملة/جديدة — أحمد 2026-12-09)
@@ -4678,7 +4913,21 @@ export class OpsService {
           v.ownerId !== user.id &&
           user.role !== 'admin'
         ) {
-          throw new ForbiddenException('النشاط ده مش بتاعك');
+          // Classifieds-extra P2-8: موظف فريق بمنح ads.create
+          // الصريح (أو مقيّد بنطاق النشاط) ينشر قائمة باسم نشاطه —
+          // المنح كان ميتًا في هذا الاتجاه.
+          const teamRow = await this.team.findOne({
+            where: { vendorId: v.id, userId: user.id },
+          });
+          const may =
+            (await teamRowGrantsWithToggles(this.ds, teamRow, 'ads.create')) ||
+            (await scopedStaffMayAccessVendor(
+              this.ds,
+              user,
+              v.id,
+              'ads.create',
+            ));
+          if (!may) throw new ForbiddenException('النشاط ده مش بتاعك');
         }
       }
     } else {
@@ -4688,7 +4937,28 @@ export class OpsService {
         throw new BadRequestException(
           'الحملة الممولة لازم تكون لنشاط — اختر النشاط الأول',
         );
-      await this.vendorOrAdmin(vendorId, user);
+      try {
+        await this.vendorOrAdmin(vendorId, user);
+      } catch (e) {
+        // Classifieds-extra P2-8: الحملة تقبل منح ads.create
+        // لفريق النشاط نفسه (كانت تقبل vendor_team/vendors فقط).
+        const cv = await this.vendors.findOne({ where: { id: vendorId } });
+        const teamRow = cv
+          ? await this.team.findOne({
+              where: { vendorId: cv.id, userId: user.id },
+            })
+          : null;
+        const may =
+          !!cv &&
+          ((await teamRowGrantsWithToggles(this.ds, teamRow, 'ads.create')) ||
+            (await scopedStaffMayAccessVendor(
+              this.ds,
+              user,
+              cv.id,
+              'ads.create',
+            )));
+        if (!may) throw e;
+      }
     }
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
     // التاجر الجديد لا يُنشأ قبل تأكيد دفع أول اشتراك — المالك
@@ -5245,33 +5515,26 @@ export class OpsService {
     const today = dayStr(new Date())!;
     const toDay = (v: unknown): string | null =>
       dayStr(v as Date | string | null);
-    const all = await this.ads.find({ where: { status: 'approved' } });
-    // D-05: unpaid ads never serve (legacy pre-R35 free rows included)
-    // — EXCEPT free listings: أحمد 2026-12-09 («شيلها من الكود»)
-    // إعلانات العقارات مجانية (تحت اشتراك/عمولة التاجر، بلا رسم لكل
-    // إعلان)، فالاعتماد وحده هو بوابتها للظهور. بلا الاستثناء ده كان
-    // الإعلان العقاري المعتمَد مخفي عن العموم للأبد (paidAmount null
-    // وpaymentStatus 'unpaid'). غير العقارات يفضل على قاعدة D-05.
-    // (2026-12-09: بيع السيارات المستعملة/الجديدة مجاني زي العقارات —
-    // نوع نشاط التاجر مستعملة/جديدة، أو نوع بيع سيارات/قسم السيارات
-    // لإعلان مقيم بلا تاجر.)
-    const realEstateCat = await this.categories.findOne({
-      where: { slug: 'real-estate' },
+    const pg = parsePagination(page);
+    // Classifieds-extra P2-5: قراءة محدودة — الحالة والفترة
+    // الحالية في الاستعلام نفسه وسقف صلب للصفوف المحمّلة (كان
+    // يحمّل كل المعتمَدة في كل طلب عام)، أحدث أولًا.
+    const all = await this.ads.find({
+      where: {
+        status: 'approved',
+        startsAt: LessThanOrEqual(today),
+        endsAt: MoreThanOrEqual(today),
+      },
+      order: { createdAt: 'DESC' },
+      take: Math.min(2000, pg.skip + pg.take + 500),
     });
-    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
-    // Team11 R1: حظر النشر في الحكومي والأخبار (دليل/قراءة فقط،
-    // نفس قاعدة المنتجات D-16-01) يشمل الإعلانات — صف معتمَد قديم
-    // مستهدف القسمين أو تابع لنشاط فيهما لا يُخدَم للعموم.
-    const noPublishCats = await this.categories.find({
-      where: [{ slug: 'government' }, { slug: 'news' }],
-    });
-    const noPublishCatIds = new Set(noPublishCats.map((c) => c.id));
-    // Gap ops C (2026-12-17): the stored endsAt is the truth. The
-    // old serve-time cap (startsAt + TODAY's package days) clipped
-    // a live, already-paid ad whenever the owner later shrank the
-    // package — the advertiser bought the stored window, and
-    // createAd already enforces endsAt = startsAt + package days
-    // at purchase time, so no client-extended window can be minted.
+    // D-05 + free listings (عقارات/مستعملة للمقيم، وجديدة تحت
+    // نشاطها): شرط «منشور الآن» الواحد — نفس isAdCurrentlyServing
+    // لكن مجمّعًا بلا استعلام لكل صف (P1-1/P1-6/P2-3).
+    const cats = this.categories?.find ? await this.categories.find({}) : [];
+    const catById = new Map(cats.map((c) => [c.id, c]));
+    const realEstateCat = cats.find((c) => c.slug === 'real-estate');
+    const carsCat = cats.find((c) => c.slug === 'cars');
     const adVendorIds = [
       ...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId)),
     ];
@@ -5279,89 +5542,87 @@ export class OpsService {
       ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) })
       : [];
     const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
-    const isEstateAd = (a: AdCampaign) =>
-      (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
-      (realEstateCat != null && a.targetSectionId === realEstateCat.id);
-    const isFreeAd = (a: AdCampaign): boolean => {
-      if (isEstateAd(a)) return true;
+    const creatorIds = [
+      ...new Set(all.map((a) => a.createdById).filter((x): x is string => !!x)),
+    ];
+    const creators =
+      creatorIds.length && this.users?.find
+        ? await this.users.find({
+            where: creatorIds.map((id) => ({ id })),
+            select: { id: true, canAds: true, canAdsExpiresAt: true },
+          })
+        : null;
+    const creatorById = creators
+      ? new Map(creators.map((u) => [u.id, u]))
+      : null;
+    const serving = (a: AdCampaign): boolean => {
+      const start = toDay(a.startsAt);
+      const end = toDay(a.endsAt);
+      if (!start || start > today || !end || end < today) return false;
       const v = a.vendorId ? adVendorById.get(a.vendorId) : undefined;
-      if (v) {
-        return (
-          (v.carsKind === 'used' || v.carsKind === 'new') &&
-          (!a.targetSectionId || !carsCat || a.targetSectionId === carsCat.id)
-        );
+      if (a.vendorId && !v) return false;
+      const paidConfirmed =
+        a.paidAmount != null &&
+        Number(a.paidAmount) > 0 &&
+        (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
+      const free =
+        this.isFreeAdWithVendor(a, v, realEstateCat?.id, carsCat?.id) ||
+        (Number(a.price) === 0 && a.adType !== NEW_CAR_AD_TYPE);
+      if (!free && !paidConfirmed) return false;
+      if (cats.length) {
+        const target = a.targetSectionId
+          ? catById.get(a.targetSectionId)
+          : undefined;
+        if (a.targetSectionId && (!target || target.isActive === false))
+          return false;
+        if (target && ['government', 'news'].includes(target.slug))
+          return false;
+        const vendorCat = v?.categoryId ? catById.get(v.categoryId) : undefined;
+        if (v?.categoryId && (!vendorCat || vendorCat.isActive === false))
+          return false;
+        if (vendorCat && ['government', 'news'].includes(vendorCat.slug))
+          return false;
       }
-      return (
-        (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType)) ||
-        (carsCat != null && a.targetSectionId === carsCat.id)
-      );
+      // P1-6: نشاط موقوف/مرفوض/مجمّد لا تُخدَم إعلاناته (المدمج
+      // مستثنى من حالة النشاط — قسمه يحكمه فوق).
+      if (v && v.nameAr !== 'الإعلانات المبوبة') {
+        if (v.status !== 'approved' || isActivityFrozen(v)) return false;
+      }
+      // P1-6/P2-8: canAds موقوفة أو معلن محذوف = لا ظهور.
+      if (a.createdById && creatorById) {
+        const creator = creatorById.get(a.createdById);
+        if (!creator) return false;
+        if (!userToggleAllowed(creator.canAds, creator.canAdsExpiresAt))
+          return false;
+      }
+      return true;
     };
-    // A2-05 (2026-12-17): serving requires CONFIRMED payment — a
-    // 'receipt_submitted' (unverified) approved row used to serve
-    // publicly. Only 'verified'/'paid' serve; free listings keep
-    // their approval-only gate.
-    const paidOnly = all.filter(
-      (a) =>
-        isFreeAd(a) ||
-        (a.paidAmount != null &&
-          Number(a.paidAmount) > 0 &&
-          (a.paymentStatus === 'verified' || a.paymentStatus === 'paid')),
-    );
-    // ترقيم صفحات بعد كل المرشحات (مدفوع/تاريخ/نوع/منطقة).
     return paginateArray(
-      paidOnly
-        .filter((a) => {
-          const start = toDay(a.startsAt);
-          const end = toDay(a.endsAt);
-          const vendorCatId = a.vendorId
-            ? adVendorById.get(a.vendorId)?.categoryId
-            : undefined;
-          if (
-            (a.targetSectionId && noPublishCatIds.has(a.targetSectionId)) ||
-            (vendorCatId && noPublishCatIds.has(vendorCatId))
-          )
-            return false;
-          return (
+      all
+        .filter(serving)
+        .filter(
+          (a) =>
             (!sectionId ||
               !a.targetSectionId ||
               a.targetSectionId === sectionId) &&
             (!zone || !a.targetZone || a.targetZone === zone) &&
-            // Fix round 14 (B4): the ONE merged section filters by type
-            // (exact «النوع») and by area (an ad with no area, or area
-            // 'الكل', targets everywhere and matches any area filter).
             (!type || a.adType === type) &&
             (!area ||
               area === 'الكل' ||
               !a.area ||
               a.area === 'الكل' ||
-              a.area === area) &&
-            // A2-05: a dateless approved row served forever; a paid/free
-            // period must be bounded and current to serve.
-            !!start &&
-            start <= today &&
-            !!end &&
-            end >= today
-          );
-        })
+              a.area === area),
+        )
         .map((a) => {
-          // A FREE ad (no package price and no payment recorded) is NOT
-          // sponsored — only a paid campaign is. The frontend labels from
-          // this flag; a free ad must never render «ممول» (fix round 2,
-          // 2026-11-28). "Free" is priced by the package price: a paid
-          // package (price > 0) is sponsored even when the payment record
-          // was not attached at creation.
           const isFree =
             Number(a.price) === 0 &&
             (a.paidAmount == null || Number(a.paidAmount) === 0);
-          // F32 api-contract (F3): the public list never carries receipt
-          // evidence or internal fields — see publicAd(). أحمد 2026-12-09
-          // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
           return slimHeavyFields(
             { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
             { imageUrl: 'hasImage' },
           );
         }),
-      parsePagination(page),
+      pg,
     );
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
@@ -5510,6 +5771,23 @@ export class OpsService {
     // (isFreeListing — عقارات + بيع سيارات مستعملة/جديدة) — إعلان
     // مجاني لازم ميدخلش بوابة D-05 تحت.
     const _r35isEstate = await this.isFreeListing(a);
+    // Classifieds-extra P1-2: صف «سيارات جديدة» قديم/محوَّل تحت
+    // غير نشاط سيارات جديدة لا يُعتمد مجانًا أبدًا.
+    if (
+      status === 'approved' &&
+      a.kind === 'listing' &&
+      a.adType === NEW_CAR_AD_TYPE &&
+      !_r35isEstate &&
+      !(
+        a.paidAmount != null &&
+        Number(a.paidAmount) > 0 &&
+        a.paymentStatus === 'verified'
+      )
+    ) {
+      throw new BadRequestException(
+        'إعلان السيارات الجديدة لازم يكون تحت نشاط سيارات جديدة مفعَّل — ماينفعش يتعتمد كإعلان مقيم مجاني',
+      );
+    }
     // R35 F-Ads (D-05/D2): payment is enforced BEFORE approval —
     // an unpaid ad (or one with no receipt) can never be approved
     // into public visibility, even a legacy pre-R35 row. Free
@@ -5539,10 +5817,15 @@ export class OpsService {
       }
     }
     if (status === 'approved' && !_r35isEstate) {
+      // Classifieds-extra P1-4: إعلان بطاقة مسوّى (verified بلا
+      // رقم إيصال يدوي) بديل كامل عن الإيصال — كان يُرفض دائمًا
+      // رغم تحصيل المال.
+      const cardVerified =
+        a.paymentMethod === 'card_gateway' && a.paymentStatus === 'verified';
       if (
         a.paidAmount == null ||
         Number(a.paidAmount) <= 0 ||
-        !a.receiptNumber ||
+        (!a.receiptNumber && !cardVerified) ||
         a.paymentStatus === 'unpaid'
       ) {
         throw new BadRequestException(
@@ -5636,7 +5919,8 @@ export class OpsService {
       status === 'approved' &&
       a.paidAmount != null &&
       Number(a.paidAmount) > 0 &&
-      a.receiptNumber
+      (a.receiptNumber ||
+        (a.paymentMethod === 'card_gateway' && a.paymentStatus === 'verified'))
     ) {
       const existing = await this.adPayments.find({ where: { adId: a.id } });
       if (!existing.length) {
@@ -5680,7 +5964,13 @@ export class OpsService {
     // same createdById first (resident listings), else same vendorId.
     const bannedSiblingIds: string[] = [];
     if (status === 'banned' && banOwner) {
-      const sibs = await this.ads.find({ where: {} });
+      // Classifieds-extra P2-5: استعلام مستهدف بالمعلن/النشاط
+      // بدل تحميل كل الإعلانات.
+      const sibs = await this.ads.find({
+        where: a.createdById
+          ? { createdById: a.createdById }
+          : { vendorId: a.vendorId },
+      });
       for (const sib of sibs) {
         if (
           sib.id === id ||
@@ -5765,9 +6055,13 @@ export class OpsService {
     // be readable by UUID guessing. Only its creator, the owning
     // vendor, or the platform admin may read it; everyone else
     // (guest included) gets the same 404 as a nonexistent ad.
-    const published = a.status === 'approved';
+    // Classifieds-extra P2-3: القراءة المفردة بنفس شرط «منشور
+    // الآن» كالقائمة — منتهي/لم يبدأ/غير مؤكد الدفع/نشاط موقوف
+    // لا يُقرأ برقمه ولا يسرّب رقم التواصل. المالك/المنشئ/صاحب
+    // النشاط يقرؤون صفهم دائمًا.
     if (!requester) {
-      if (!published) throw new NotFoundException('الإعلان غير موجود');
+      if (!(await this.isAdCurrentlyServing(a)))
+        throw new NotFoundException('الإعلان غير موجود');
       return publicAd(a);
     }
     const me = await this.users.findOne({ where: { id: requester.id } });
@@ -5775,7 +6069,8 @@ export class OpsService {
     if (a.createdById && a.createdById === requester.id) return a;
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     if (v && v.ownerId === requester.id) return a;
-    if (!published) throw new NotFoundException('الإعلان غير موجود');
+    if (!(await this.isAdCurrentlyServing(a)))
+      throw new NotFoundException('الإعلان غير موجود');
     // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
     // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
     return publicAd(a, true);
@@ -5820,6 +6115,14 @@ export class OpsService {
     await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
       'ads.manage',
     ]);
+    // Classifieds-extra P2-2: لا تعديل/حذف بصلاحية مفوَّضة
+    // لإعلان أنشأه المفوَّض نفسه أو لنشاطه (نفس قاعدة الاعتماد).
+    await assertNotSelfDealing(this.ds, user, a.createdById);
+    const _updVendor = a.vendorId
+      ? await this.vendors.findOne({ where: { id: a.vendorId } })
+      : null;
+    if (_updVendor)
+      await assertNotSelfDealing(this.ds, user, _updVendor.ownerId);
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
       if (typeof val !== 'string')
@@ -5833,20 +6136,92 @@ export class OpsService {
     // ad banned/rejected a moment earlier came back pending with
     // its old payment state. A status change now 409s for re-read.
     const patch: Record<string, unknown> = {};
+    // Classifieds-extra P2-2: حدود طول + قوائم بيضاء كالإنشاء.
+    const capped = (key: string, val: unknown, max: number): string | null => {
+      const t = asText(key, val);
+      if (t != null && t.length > max)
+        throw new BadRequestException(
+          `قيمة «${key}» طويلة أوي — الحد الأقصى ${max} حرف`,
+        );
+      return t;
+    };
     if (dto.titleAr !== undefined) {
-      const t = asText('titleAr', dto.titleAr);
+      const t = capped('titleAr', dto.titleAr, 255);
       if (!t)
         throw new BadRequestException('العنوان بالعربية ماينفعش يكون فاضي');
       patch.titleAr = t;
     }
     if (dto.description !== undefined)
-      patch.description = asText('description', dto.description);
-    if (dto.area !== undefined) patch.area = asText('area', dto.area);
-    if (dto.adType !== undefined) patch.adType = asText('adType', dto.adType);
-    if (dto.contactPhone !== undefined)
-      patch.contactPhone = asText('contactPhone', dto.contactPhone);
+      patch.description = capped('description', dto.description, 5000);
+    if (dto.area !== undefined) {
+      const area = capped('area', dto.area, 255);
+      if (area != null) {
+        const { areas } = await this.adAreas();
+        if (!areas.includes(area))
+          throw new BadRequestException(
+            `المنطقة لازم تكون واحدة من: ${areas.join('، ')}`,
+          );
+      }
+      patch.area = area;
+    }
+    if (dto.adType !== undefined) {
+      const adType = capped('adType', dto.adType, 255);
+      if (
+        adType != null &&
+        !AD_TYPES.includes(adType) &&
+        !ESTATE_AD_TYPES.includes(adType)
+      )
+        throw new BadRequestException(
+          `نوع الإعلان لازم يكون واحد من: ${AD_TYPES.join('، ')}`,
+        );
+      // تحويل النوع لا يفتح إعفاءً: إعلان مدفوع غير مدفوع يتحوّل
+      // لنوع مجاني (عقاري/مستعملة) أو «جديدة» يُرفض — التصنيف
+      // المدفوع/المجاني ثابت بعد الإنشاء إلا باعتماد مدفوع مؤكد.
+      if (adType != null && adType !== a.adType) {
+        const wasFree = await this.isFreeListing(a);
+        const becomesFree = await this.isFreeListing({
+          ...a,
+          adType,
+        });
+        const paidConfirmed =
+          a.paidAmount != null &&
+          Number(a.paidAmount) > 0 &&
+          (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
+        if (!wasFree && becomesFree && !paidConfirmed)
+          throw new BadRequestException(
+            'ماينفعش تحوّل إعلان مدفوع غير مدفوع لنوع مجاني — اعمل إعلان جديد بالنوع الصح',
+          );
+        if (adType === NEW_CAR_AD_TYPE && a.kind === 'listing') {
+          const carsCat = await this.categories.findOne({
+            where: { slug: 'cars' },
+          });
+          const v = _updVendor;
+          if (
+            !v ||
+            !carsCat ||
+            v.categoryId !== carsCat.id ||
+            v.carsKind !== 'new' ||
+            !this.vendorPowersOn(v)
+          )
+            throw new BadRequestException(
+              'إعلان السيارات الجديدة لازم يكون تحت نشاط سيارات جديدة مفعَّل',
+            );
+        }
+      }
+      patch.adType = adType;
+    }
+    if (dto.contactPhone !== undefined) {
+      const phone = capped('contactPhone', dto.contactPhone, 32);
+      if (phone) {
+        if (!isEgyptianMobile(phone))
+          throw new BadRequestException(
+            'رقم التواصل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+          );
+        patch.contactPhone = normalizeEgyptianPhone(phone);
+      } else patch.contactPhone = phone;
+    }
     if (dto.features !== undefined)
-      patch.features = asText('features', dto.features);
+      patch.features = capped('features', dto.features, 5000);
     if (dto.imageUrl !== undefined) {
       const img = asText('imageUrl', dto.imageUrl);
       if (!isSafePublicImageUrl(img)) {
@@ -5859,18 +6234,23 @@ export class OpsService {
         dto.itemPrice !== null &&
         (typeof dto.itemPrice !== 'number' ||
           !Number.isFinite(dto.itemPrice) ||
-          dto.itemPrice < 0)
+          dto.itemPrice < 0 ||
+          dto.itemPrice > 9999999999.99)
       )
-        throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
+        throw new BadRequestException(
+          'سعر السلعة لازم يكون صفر أو أكتر وبحد أقصى معقول',
+        );
       patch.itemPrice = dto.itemPrice;
     }
     if (dto.sizeSqm !== undefined) {
       if (
         dto.sizeSqm !== null &&
-        (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1)
+        (!Number.isInteger(dto.sizeSqm) ||
+          (dto.sizeSqm as number) < 1 ||
+          (dto.sizeSqm as number) > 1000000)
       )
         throw new BadRequestException(
-          'المساحة بالمتر لازم تكون عددًا صحيحًا 1 على الأقل',
+          'المساحة بالمتر لازم تكون عددًا صحيحًا من 1 إلى 1000000',
         );
       patch.sizeSqm = dto.sizeSqm;
     }
@@ -5914,6 +6294,12 @@ export class OpsService {
     await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
       'ads.manage',
     ]);
+    await assertNotSelfDealing(this.ds, user, a.createdById);
+    const _delVendor = a.vendorId
+      ? await this.vendors.findOne({ where: { id: a.vendorId } })
+      : null;
+    if (_delVendor)
+      await assertNotSelfDealing(this.ds, user, _delVendor.ownerId);
     // Gap ops F (2026-12-17): the delete used to read the ad, strip
     // its ledger/receipts, then remove the stale row — a review
     // decision landing in between was silently overwritten (an
@@ -6043,25 +6429,8 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    const today = dayStr(new Date())!;
-    const start = a.startsAt ? dayStr(a.startsAt) : null;
-    const end = a.endsAt ? dayStr(a.endsAt) : null;
-    // A2-05: same serving predicate as activeAds — approved, bounded
-    // current period, and (for a paid package) CONFIRMED payment.
-    // An unpaid/unverified approved row used to collect impressions.
-    const paidPackage = Number(a.price) > 0;
-    const paymentConfirmed =
-      a.paidAmount != null &&
-      Number(a.paidAmount) > 0 &&
-      (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
-    if (
-      a.status !== 'approved' ||
-      !start ||
-      !end ||
-      start > today ||
-      end < today ||
-      (paidPackage && !paymentConfirmed)
-    ) {
+    // Classifieds-extra P2-3: نفس شرط «منشور الآن» كالقائمة/المفرد.
+    if (!(await this.isAdCurrentlyServing(a))) {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
     this.limiter ??= sharedLimiter();
@@ -6156,47 +6525,97 @@ export class OpsService {
    *  The backfill only touches campaigns that still exist, so it can
    *  never resurrect a reversed row (the campaign row is gone). */
   async adReport() {
-    // A2 reverify (Hassan, 2026-12-17): a READ must never create or
-    // delete a ledger entry. The lazy heal + backfill that used to
-    // run here turned a mere report read (even repeated/concurrent
-    // reads) into a ledger write; revenue is now summed from the
-    // EXISTING ledger only. Entries are created exactly once at
-    // approval (reviewAd, unique adId) and reversed on reject/ban/
-    // delete; orphan sweeping stays a boot-time heal (main.ts).
-    const all = await this.ads.find();
+    // A2 reverify: READ never writes ledger (see history). Classifieds-
+    // extra P2-5: aggregates in SQL — no full ads+ledger load per read.
+    if (typeof this.ds?.query === 'function') {
+      const [agg] = await this.ds.query<Array<Record<string, unknown>>>(
+        `SELECT
+           (SELECT COUNT(*) FROM ad_campaigns) AS total,
+           (SELECT COUNT(*) FROM ad_campaigns WHERE status='approved') AS approved,
+           (SELECT COUNT(*) FROM ad_campaigns WHERE status='pending') AS pending,
+           (SELECT COALESCE(SUM(impressions),0) FROM ad_campaigns) AS impressions,
+           (SELECT COALESCE(SUM(clicks),0) FROM ad_campaigns) AS clicks,
+           (SELECT COUNT(*) FROM ad_campaigns
+             WHERE status IN ('approved','stopped')
+               AND "paidAmount" IS NOT NULL AND "paidAmount" > 0) AS live_paid,
+           (SELECT COALESCE(SUM("paidAmount"),0) FROM ad_campaigns
+             WHERE status='pending') AS revenue_pending,
+           (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
+             JOIN ad_campaigns a ON a.id = p."adId"
+             WHERE a.status IN ('approved','stopped')) AS revenue_paid,
+           (SELECT COUNT(*) FROM ad_payments p
+             JOIN ad_campaigns a ON a.id = p."adId"
+             WHERE a.status IN ('approved','stopped')) AS ledger_rows,
+           (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
+             JOIN ad_campaigns a ON a.id = p."adId"
+             WHERE a.status='approved'
+               AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)) AS approved_revenue`,
+      );
+      const n = (x: unknown) => Number(x ?? 0);
+      return {
+        total: n(agg?.total),
+        approved: n(agg?.approved),
+        pending: n(agg?.pending),
+        totalImpressions: n(agg?.impressions),
+        totalClicks: n(agg?.clicks),
+        revenueAds: n(agg?.revenue_paid),
+        revenuePaidTotal: n(agg?.revenue_paid),
+        paidCampaignsEver: n(agg?.ledger_rows),
+        approvedCampaignsRevenue: n(agg?.approved_revenue),
+        livePaidCampaigns: n(agg?.live_paid),
+        revenuePending: n(agg?.revenue_pending),
+        paidCampaigns: n(agg?.live_paid),
+      };
+    }
+    // Unit fakes without a DataSource: selected columns only.
+    const all = await this.ads.find({
+      select: {
+        id: true,
+        status: true,
+        impressions: true,
+        clicks: true,
+        paidAmount: true,
+        endsAt: true,
+      },
+    });
     const live = all.filter(
       (a) => a.status === 'approved' || a.status === 'stopped',
     );
-    const approved = all.filter((a) => a.status === 'approved');
-    const existingLedger = await this.adPayments.find();
     const liveIds = new Set(live.map((a) => a.id));
+    const existingLedger = await this.adPayments.find({
+      select: { adId: true, amount: true },
+    });
     const ledger = existingLedger.filter((p) => p.adId && liveIds.has(p.adId));
-    const revenuePaidTotal = ledger.reduce((s, p) => s + Number(p.amount), 0);
+    const revenuePaidTotal = ledger.reduce(
+      (sum, p) => sum + Number(p.amount),
+      0,
+    );
+    const byId = new Map(all.map((a) => [a.id, a]));
     return {
       total: all.length,
-      approved: approved.length,
+      approved: all.filter((a) => a.status === 'approved').length,
       pending: all.filter((a) => a.status === 'pending').length,
-      totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
-      totalClicks: all.reduce((s, a) => s + a.clicks, 0),
+      totalImpressions: all.reduce((sum, a) => sum + a.impressions, 0),
+      totalClicks: all.reduce((sum, a) => sum + a.clicks, 0),
       revenueAds: revenuePaidTotal,
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
       approvedCampaignsRevenue: ledger
         .filter((p) => {
-          const a = all.find((x) => x.id === p.adId);
+          const a = p.adId ? byId.get(p.adId) : undefined;
           return (
             a?.status === 'approved' &&
             !(a.endsAt && new Date(a.endsAt).getTime() < Date.now())
           );
         })
-        .reduce((s, p) => s + Number(p.amount), 0),
+        .reduce((sum, p) => sum + Number(p.amount), 0),
       livePaidCampaigns: live.filter(
         (a) => a.paidAmount != null && Number(a.paidAmount) > 0,
       ).length,
       revenuePending: all
         .filter((a) => a.status === 'pending')
         .reduce(
-          (s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0),
+          (sum, a) => sum + (a.paidAmount != null ? Number(a.paidAmount) : 0),
           0,
         ),
       paidCampaigns: live.filter(

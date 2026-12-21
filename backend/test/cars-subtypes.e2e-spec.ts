@@ -59,7 +59,7 @@ const must = <T>(value: T | undefined, label = 'expected row'): T => {
 //       workshop (b-car1 / b-car3 / b-car4 / b-car2)
 //   C2  used-car ad: free (price 0, paid 0, no receipt) + owner
 //       approval passes WITHOUT the D-05 payment gate (like estate)
-//   C3  new-car ad ('سيارات جديدة'): same — free + D-05 exempt
+//   C3  new-car ad: resident 403; new-cars vendor free + D-05 exempt
 //   C4  a rental vendor's car ad is NOT free: unpaid creation -> 400
 //       (D-05 at creation); paid creation (150 + receipt) -> 201 at
 //       150, then owner approval passes
@@ -303,10 +303,12 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect(review.body.status).toBe('approved');
   });
 
-  it('C3 — new-car ad (سيارات جديدة) is free and D-05 exempt too', async () => {
-    const ad = await req('POST', '/ads', customer, {
+  it('C3 — new-car ad: resident rejected, new-cars vendor free + D-05 exempt', async () => {
+    // Classifieds-extra P1-2: المقيم بلا نشاط سيارات جديدة مفعَّل
+    // لا ينشر «جديدة» مجانًا.
+    const resident = await req('POST', '/ads', customer, {
       package: 'weekly',
-      titleAr: 'تويوتا كورولا 2026 — زيرو',
+      titleAr: 'تويوتا كورولا 2026 — زيرو مقيم',
       price: 0,
       kind: 'listing',
       itemPrice: 950000,
@@ -314,6 +316,20 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
       adType: 'سيارات جديدة',
       description: 'جديدة زيرو من الوكيل',
       contactPhone: '01000000003',
+      idempotencyKey: 'cars-c3-new-resident',
+    });
+    expect(resident.status).toBe(403);
+    const ad = await req('POST', '/ads', carsOwner, {
+      package: 'weekly',
+      titleAr: 'تويوتا كورولا 2026 — زيرو',
+      price: 0,
+      kind: 'listing',
+      vendorId: vendorsByName['معرض الفجر للسيارات الجديدة'].id,
+      itemPrice: 950000,
+      targetSectionId: carsCatId,
+      adType: 'سيارات جديدة',
+      description: 'جديدة زيرو من الوكيل',
+      contactPhone: '01000000010',
       idempotencyKey: 'cars-c3-new',
     });
     expect([200, 201]).toContain(ad.status);
