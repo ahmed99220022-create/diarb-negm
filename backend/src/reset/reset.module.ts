@@ -2464,8 +2464,8 @@ export class ResetService {
       demoPhones.push(demoPhone(n));
     const orphans = await this.ds.query<{ id: string }[]>(
       `SELECT id FROM users WHERE phone = ANY($1) AND "isDemo" = true
-       AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId" = users.id::text)
-       AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId" = users.id::text)`,
+       AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId"::text = users.id::text)
+       AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId"::text = users.id::text)`,
       [demoPhones],
     );
     if (!orphans.length) return 0;

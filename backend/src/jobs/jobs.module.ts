@@ -865,12 +865,12 @@ export class JobsService {
     const qb = this.jobs
       .createQueryBuilder('j')
       .where(
-        `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = j."vendorId"
+        `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = j."vendorId"::text
            AND v.status = 'approved'
            AND v."activityFrozen" IS NOT TRUE
            AND ${JOB_VENDOR_POWERS_SQL}
            AND EXISTS (SELECT 1 FROM categories c
-             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+             WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE))`,
         { jobsToday: today },
       )
       .andWhere(

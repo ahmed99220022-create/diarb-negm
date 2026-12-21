@@ -1063,7 +1063,7 @@ async function runAuditChainVerificationLocked(
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
-               WHERE n."userId" = u.id::text AND n.type = 'audit_chain_stale'
+               WHERE n."userId"::text = u.id::text AND n.type = 'audit_chain_stale'
                  AND n.data->>'dedupeKey' = $1)`,
         [dedupeKey],
       );
@@ -1090,7 +1090,7 @@ async function runAuditChainVerificationLocked(
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
-               WHERE n."userId" = u.id::text AND n.type = 'audit_chain_broken'
+               WHERE n."userId"::text = u.id::text AND n.type = 'audit_chain_broken'
                  AND n.data->>'dedupeKey' = $1)`,
         [dedupeKey, result.brokenAtSeq],
       );

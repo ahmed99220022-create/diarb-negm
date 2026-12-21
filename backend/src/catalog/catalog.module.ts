@@ -1792,7 +1792,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
        UNION
        SELECT DISTINCT COALESCE(NULLIF(b."vendorId", ''), r."vendorId") AS "vendorId"
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          WHERE b."userId" = $1 AND (b.status IN ('awaiting_payment_confirmation','confirmed') OR b."receiptStatus" = 'pending')
            AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") IS NOT NULL
            AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") <> ''`,
@@ -2939,7 +2939,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ? await newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig))
       : false;
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
-      WHERE c.id::text = v."categoryId" AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
+      WHERE c.id::text = v."categoryId"::text AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
     const qb = this.vendors.createQueryBuilder('v');
     if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -3048,7 +3048,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       addOrder(
         `CASE WHEN EXISTS (SELECT 1 FROM favorites f
           WHERE f."userId" = :favUser AND f."targetType" = 'vendor'
-            AND f."targetId" = v.id::text) THEN 0 ELSE 1 END`,
+            AND f."targetId"::text = v.id::text) THEN 0 ELSE 1 END`,
         'ASC',
       );
       qb.setParameter('favUser', requester.id);
@@ -5989,12 +5989,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // delete (pg rejects params in multi-statement queries) —
       // the vendor id is bound as $1, never interpolated.
       for (const sql of [
-        'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
+        'DELETE FROM bookings WHERE "resourceId"::text IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM deliveries WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM payment_confirmations WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',
         'DELETE FROM products WHERE "vendorId" = $1',
         'DELETE FROM bookable_resources WHERE "vendorId" = $1',
@@ -8326,7 +8326,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // adv5-sections P1-3: government/news publish no products —
       // rows carried there by a transfer leave the public catalog.
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
-        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE
+        WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE
           AND c.slug NOT IN ('government', 'news'))`);
       // adv5 P2-14: frozen / non-activated vendors' products stayed
       // public while their ads/jobs hid. SQL mirror of
@@ -8344,7 +8344,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.orderBy(
         `CASE WHEN EXISTS (SELECT 1 FROM favorites f
           WHERE f."userId" = :favUser AND f."targetType" = 'product'
-            AND f."targetId" = p.id::text) THEN 0 ELSE 1 END`,
+            AND f."targetId"::text = p.id::text) THEN 0 ELSE 1 END`,
         'ASC',
       ).setParameter('favUser', caller.id);
       qb.addOrderBy('p.menuSection', 'ASC')
@@ -8856,10 +8856,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // team09-r1 (2026-12-12): categories.id is uuid while
       // vendors."categoryId" is varchar — the uncast comparison
       // 500'd every compare call (uuid = character varying).
-      // Cast like admin/people do (c.id::text = v."categoryId").
+      // Cast like admin/people do (c.id::text = v."categoryId"::text).
       .andWhere(
         // adv5-sections P1-3: directory sections publish no products.
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
       )
       .orderBy('p.price', 'ASC')
       .addOrderBy('p.id', 'ASC');

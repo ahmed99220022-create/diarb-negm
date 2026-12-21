@@ -41,7 +41,7 @@ SELECT v.id, v."recruitedByEmployeeId"::uuid, v."createdAt"
  WHERE v."recruitedByEmployeeId" IS NOT NULL
    AND v."recruitedByEmployeeId" ~ '^[0-9a-fA-F-]{36}$'
    AND NOT EXISTS (SELECT 1 FROM vendor_recruiter_history h
-                    WHERE h."vendorId" = v.id AND h."effectiveTo" IS NULL);
+                    WHERE h."vendorId"::text = v.id::text AND h."effectiveTo" IS NULL);
 -- P1-13: scheduler leader fencing tokens (new table => RLS in-file).
 CREATE TABLE IF NOT EXISTS scheduler_fencing_tokens (
   name varchar PRIMARY KEY,

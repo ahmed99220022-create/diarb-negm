@@ -93,14 +93,14 @@ FROM orders WHERE "receiptNumber" = 'R15BU-RCPT-7103' ORDER BY "createdAt";
 
 -- Q5: the customers (expect the R15 test customers — test accounts, NOT real customers)
 SELECT id, "fullName", email, phone FROM users
-WHERE id IN (SELECT "userId" FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103');
+WHERE id::text IN (SELECT "userId"::text FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103');
 
 -- Q6: money moved? (expect 0 rows in both — no refund, no wallet entry touches these bookings)
 SELECT id, "requestNumber", kind, amount, status FROM refund_requests
 WHERE "bookingId" IN (SELECT "bookingId" FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103');
 SELECT id, kind, amount, "balanceAfter", note FROM wallet_ledger
 WHERE "orderId" IN (SELECT "orderId" FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103')
-   OR "refundRequestId" IN (SELECT id FROM refund_requests
+   OR "refundRequestId"::text IN (SELECT id::text FROM refund_requests
      WHERE "bookingId" IN (SELECT "bookingId" FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103'));
 
 -- Q7: the index must NOT exist yet (expect 0 rows — if it exists, the cleanup already ran)

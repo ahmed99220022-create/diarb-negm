@@ -5703,13 +5703,13 @@ export class PeopleService {
       `SELECT s.id AS "subId", s."vendorId" AS "vendorId",
               s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
          FROM subscriptions s
-         JOIN vendors v ON v.id::text = s."vendorId"
+         JOIN vendors v ON v.id::text = s."vendorId"::text
          JOIN users u ON u.id::text = v."ownerId"::text
         WHERE s."startsAt" < '2026-12-01'
           AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
           AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
           AND NOT EXISTS (SELECT 1 FROM subscription_payments p
-                           WHERE p."vendorId" = v.id::text AND p.kind = 'subscription')
+                           WHERE p."vendorId"::text = v.id::text AND p.kind = 'subscription')
         ORDER BY s."createdAt" ASC`,
     );
     let reset = 0;
@@ -5788,7 +5788,7 @@ export class PeopleService {
               s."graceUntil" AS "oldGraceUntil", v."nameAr" AS "vendorName"
          FROM audit_log a
          JOIN subscriptions s ON s.id::text = a.details ->> 'subscriptionId'
-         JOIN vendors v ON v.id::text = s."vendorId"
+         JOIN vendors v ON v.id::text = s."vendorId"::text
         WHERE a.action = 'vendor.reactivated'
           AND a.details ->> 'graceUntil' = '2026-12-10'
           AND a."createdAt" >= '2026-12-03T21:00:00Z'
@@ -5890,13 +5890,13 @@ export class PeopleService {
 
   async cleanupOrphanSubscriptions() {
     const subRes = await this.subs.query<DeleteQueryResult>(
-      `DELETE FROM subscriptions WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
+      `DELETE FROM subscriptions WHERE "vendorId"::text NOT IN (SELECT id::text FROM vendors)`,
     );
     const payVendorRes = await this.payments.query<DeleteQueryResult>(
-      `DELETE FROM subscription_payments WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
+      `DELETE FROM subscription_payments WHERE "vendorId"::text NOT IN (SELECT id::text FROM vendors)`,
     );
     const paySubRes = await this.payments.query<DeleteQueryResult>(
-      `DELETE FROM subscription_payments WHERE "subscriptionId" IS NOT NULL AND "subscriptionId" NOT IN (SELECT id::text FROM subscriptions)`,
+      `DELETE FROM subscription_payments WHERE "subscriptionId" IS NOT NULL AND "subscriptionId"::text NOT IN (SELECT id::text FROM subscriptions)`,
     );
     const out = {
       deletedSubscriptions: Number(subRes?.[1] ?? 0),
@@ -8105,9 +8105,9 @@ export class PeopleService {
   private async runSubscriptionHealsOnce(): Promise<void> {
     const rows = await this.subs.query<HealProbeRow[]>(
       `SELECT
-        (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId" WHERE v.status = 'approved'
+        (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId"::text WHERE v.status = 'approved'
           AND v."revenueModel" IS DISTINCT FROM 'commission'
-          AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" = v.id::text)) AS "missingTermSlugs",
+          AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId"::text = v.id::text)) AS "missingTermSlugs",
         (EXISTS (SELECT 1 FROM audit_log a
           WHERE a.action IN ('subscription.cash_paid', 'commission.cash_paid')
           AND NOT EXISTS (SELECT 1 FROM subscription_payments p
@@ -8117,25 +8117,25 @@ export class PeopleService {
           AND CASE WHEN a.action = 'commission.cash_paid'
             THEN CASE WHEN a.details ->> 'amount' ~ '^[0-9]+(\\.[0-9]+)?$' THEN (a.details ->> 'amount')::numeric ELSE 0 END
             ELSE COALESCE(
-              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId" WHERE s.id::text = a."resourceId"),
-              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId" WHERE s."vendorId" = COALESCE(a.details ->> 'vendorId', a."resourceId") ORDER BY s."createdAt" DESC LIMIT 1),
+              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId"::text WHERE s.id::text = a."resourceId"::text),
+              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId"::text WHERE s."vendorId" = COALESCE(a.details ->> 'vendorId', a."resourceId") ORDER BY s."createdAt" DESC LIMIT 1),
               0) END > 0)
-        OR EXISTS (SELECT 1 FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId"
+        OR EXISTS (SELECT 1 FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId"::text
           WHERE s."paidAt" IS NOT NULL AND sp."priceMonthly" > 0
           AND NOT EXISTS (SELECT 1 FROM subscription_payments p
             WHERE p."vendorId" = s."vendorId" AND p.kind = 'subscription'
             AND DATE(p."paidAt" AT TIME ZONE 'Africa/Cairo') = DATE(s."paidAt" AT TIME ZONE 'Africa/Cairo')))) AS "needBackfill",
-        (EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" NOT IN (SELECT id::text FROM vendors))
-          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."vendorId" NOT IN (SELECT id::text FROM vendors))
-          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
+        (EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId"::text NOT IN (SELECT id::text FROM vendors))
+          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."vendorId"::text NOT IN (SELECT id::text FROM vendors))
+          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId"::text NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
         (EXISTS (SELECT 1 FROM subscriptions s
-                   JOIN vendors v ON v.id::text = s."vendorId"
+                   JOIN vendors v ON v.id::text = s."vendorId"::text
                    JOIN users u ON u.id::text = v."ownerId"::text
                   WHERE s."startsAt" < '2026-12-01'
                     AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
                     AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
                     AND NOT EXISTS (SELECT 1 FROM subscription_payments p
-                                     WHERE p."vendorId" = v.id::text AND p.kind = 'subscription'))) AS "needSeedArrearsReset",
+                                     WHERE p."vendorId"::text = v.id::text AND p.kind = 'subscription'))) AS "needSeedArrearsReset",
         (EXISTS (SELECT 1 FROM audit_log a
                    JOIN subscriptions s ON s.id::text = a.details ->> 'subscriptionId'
                   WHERE a.action = 'vendor.reactivated'
@@ -16609,7 +16609,7 @@ export class PeopleService {
     const evidenceGuard = `AND n2.type !~* '(payment|receipt|refund|commission|subscription|wallet|settlement)'
                  AND NOT EXISTS (
                    SELECT 1 FROM users ou
-                    WHERE ou.id = n2."userId" AND ou.role = 'admin'
+                    WHERE ou.id::text = n2."userId"::text AND ou.role = 'admin'
                       AND lower(ou.email) = lower($2))`;
     for (const [key, table, countKey] of kinds) {
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
