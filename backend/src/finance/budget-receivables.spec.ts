@@ -38,7 +38,13 @@ describe('budget-receivables (pure)', () => {
       planPrice: 500,
       priceHistory: [],
       subs: [{ startsAt: '2026-10-01' }],
-      payments: [{ paidAt: '2026-10-05T00:00:00Z', periodStart: '2026-10-01' }],
+      payments: [
+        {
+          paidAt: '2026-10-05T00:00:00Z',
+          periodStart: '2026-10-01',
+          amount: 500,
+        },
+      ],
       revenueModel: 'subscription',
       today: '2026-12-08',
     };
@@ -49,7 +55,7 @@ describe('budget-receivables (pure)', () => {
     expect(items.map((i) => i.status)).toEqual(['overdue', 'due']);
     expect(items[0].dueDate).toBe('2026-11-01');
     expect(items[0].side).toBe('due_to_us');
-    // نموذج عمولة فقط لا يجمع اشتراكات.
+    // نموذج عمولة فقط بلا سجل شروط لا يجمع اشتراكات جديدة.
     expect(
       subscriptionArrears({ ...base, revenueModel: 'commission' }),
     ).toEqual([]);
@@ -76,6 +82,76 @@ describe('budget-receivables (pure)', () => {
       today: '2026-12-08',
     });
     expect(items.map((i) => i.amount)).toEqual([500, 500]);
+  });
+
+  it('مستحقات: دفعة جزئية تترك الباقي، والتخصيص الأقدم أولًا', () => {
+    const items = subscriptionArrears({
+      vendorId: 'v1',
+      vendorName: 'مطعم',
+      planName: 'أساسية',
+      planPrice: 500,
+      priceHistory: [],
+      subs: [{ startsAt: '2026-10-01' }],
+      // 700 في ديسمبر: تغطي أكتوبر كاملًا و200 من نوفمبر.
+      payments: [
+        {
+          paidAt: '2026-12-05T00:00:00Z',
+          periodStart: '2026-12-01',
+          amount: 700,
+        },
+      ],
+      revenueModel: 'subscription',
+      today: '2026-12-08',
+    });
+    expect(items.map((i) => [i.ref, i.amount])).toEqual([
+      ['2026-11', 300],
+      ['2026-12', 500],
+    ]);
+  });
+
+  it('مستحقات: شهر تجربة صفر، ومتأخرات ما قبل التبديل لعمولة-فقط باقية', () => {
+    const items = subscriptionArrears({
+      vendorId: 'v1',
+      vendorName: 'مطعم',
+      planName: 'أساسية',
+      planPrice: 500,
+      priceHistory: [],
+      subs: [{ startsAt: '2026-09-01' }],
+      payments: [],
+      revenueModel: 'commission',
+      termsHistory: [
+        {
+          revenueModel: 'subscription',
+          amountMonthly: 500,
+          commissionPercent: 0,
+          kind: 'trial',
+          validFrom: '2026-09-01T00:00:00Z',
+          validTo: '2026-10-01T00:00:00Z',
+        },
+        {
+          revenueModel: 'subscription',
+          amountMonthly: 500,
+          commissionPercent: 0,
+          kind: 'terms',
+          validFrom: '2026-10-01T00:00:00Z',
+          validTo: '2026-12-01T00:00:00Z',
+        },
+        {
+          revenueModel: 'commission',
+          amountMonthly: 0,
+          commissionPercent: 10,
+          kind: 'terms',
+          validFrom: '2026-12-01T00:00:00Z',
+          validTo: null,
+        },
+      ],
+      today: '2026-12-08',
+    });
+    // سبتمبر تجربة = صفر، ديسمبر عمولة-فقط = صفر، أكتوبر/نوفمبر دين تاريخي.
+    expect(items.map((i) => [i.ref, i.amount])).toEqual([
+      ['2026-10', 500],
+      ['2026-11', 500],
+    ]);
   });
 
   it('باقي قسط: جزئي مؤكد = الإجمالي − المدفوع؛ الملغي والمدفوع كاملًا بلا باقي', () => {

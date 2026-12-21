@@ -47,7 +47,11 @@
 import { round2, isSoldOrderStatus } from './finance-buckets';
 import { commissionOf } from '../money';
 import { unpaidMonths, priceAtMonth } from '../people/subscription-math';
-import { subscriptionAccrues } from '../commission';
+import {
+  vendorSubscriptionDueForMonth,
+  owedSubscriptionMonths,
+  type VendorTermsRow,
+} from '../people/vendor-terms-math';
 import { nameMatches } from '../report-filters';
 import type { ResolvedReportFilters } from '../report-filters';
 
@@ -130,8 +134,18 @@ export interface SubscriptionArrearsInput {
   /** صفوف الاشتراك (الأقدم أولًا). */
   subs: { startsAt: string | Date | null }[];
   /** مدفوعات الاشتراك (kind = 'subscription' فقط). */
-  payments: { periodStart?: string | Date | null; paidAt: Date | string }[];
+  payments: {
+    periodStart?: string | Date | null;
+    paidAt: Date | string;
+    /** مبلغ الدفعة — التخصيص الأقدم أولًا يحتاجه (دفعة جزئية
+     *  لا تُغلق شهرًا كاملًا). غيابه في صفوف قديمة = صفر. */
+    amount?: number | string | null;
+  }[];
   revenueModel: string | null | undefined;
+  /** سجل شروط التاجر (تجربة/صفر مجمّد/تبديل نموذج) — نفس
+   *  مصدر buildSubscriptionSummary. غيابه = الشروط الحالية. */
+  termsHistory?: VendorTermsRow[];
+  commissionPercent?: number | null;
   today: string;
 }
 
@@ -143,12 +157,19 @@ export interface SubscriptionArrearsInput {
 export function subscriptionArrears(
   input: SubscriptionArrearsInput,
 ): ReceivableItem[] {
-  if (!subscriptionAccrues(input.revenueModel ?? 'subscription')) return [];
-  if (input.planPrice == null) return [];
+  // Money review 2026-12-21 (high): mirror buildSubscriptionSummary
+  // exactly — due per month from the vendor terms history (trial /
+  // frozen-zero / commission-only months accrue 0, historical
+  // subscription arrears survive a switch to commission-only), and
+  // payments allocated OLDEST first by amount (a partial payment
+  // leaves the remainder owed; any payment in a month no longer
+  // marks that month fully paid). Headline here must equal
+  // duesSummary totalOwed for the same vendor.
+  if (!input.subs.length && !input.payments.length) return [];
   const currentMonth = input.today.slice(0, 7);
   let firstMonth: string | null = null;
-  for (const s of input.subs) {
-    const d = dayKey(s.startsAt);
+  for (const sub of input.subs) {
+    const d = dayKey(sub.startsAt);
     if (d) {
       firstMonth = d.slice(0, 7);
       break;
@@ -157,37 +178,69 @@ export function subscriptionArrears(
   const paidMonths = [
     ...new Set(
       input.payments
-        .map((p) => {
-          const ps = dayKey(p.periodStart ?? null);
+        .map((pay) => {
+          const ps = dayKey(pay.periodStart ?? null);
           if (ps) return ps.slice(0, 7);
-          return dayKey(p.paidAt)?.slice(0, 7) ?? '';
+          return dayKey(pay.paidAt)?.slice(0, 7) ?? '';
         })
         .filter(Boolean),
     ),
   ].sort();
   if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth))
     firstMonth = paidMonths[0];
-  const unpaid = unpaidMonths(firstMonth, paidMonths, currentMonth);
-  const out: ReceivableItem[] = [];
-  for (const mm of unpaid) {
-    const amount = round2(
-      priceAtMonth(input.priceHistory, Number(input.planPrice), mm),
+  if (!firstMonth) return [];
+  const dueForMonth = (mm: string): number =>
+    vendorSubscriptionDueForMonth(
+      input.termsHistory ?? [],
+      {
+        revenueModel: input.revenueModel ?? 'subscription',
+        amountMonthly: priceAtMonth(
+          input.priceHistory,
+          Number(input.planPrice ?? 0),
+          mm,
+        ),
+        commissionPercent: Number(input.commissionPercent ?? 0),
+      },
+      mm,
     );
-    if (!(amount > 0)) continue; // شهر بسعر 0 لا دين فيه.
+  const dueMonthsAll = owedSubscriptionMonths(
+    unpaidMonths(firstMonth, [], currentMonth),
+    dueForMonth,
+  );
+  let allocable = round2(
+    input.payments
+      .filter((pay) => {
+        const ps = dayKey(pay.periodStart ?? null);
+        const key = ps ? ps.slice(0, 7) : dayKey(pay.paidAt)?.slice(0, 7);
+        return !key || key <= currentMonth;
+      })
+      .reduce((a, pay) => a + Number(pay.amount ?? 0), 0),
+  );
+  const out: ReceivableItem[] = [];
+  for (const row of dueMonthsAll) {
+    const covered = Math.min(allocable, row.amount);
+    allocable = round2(allocable - covered);
+    const remaining = round2(row.amount - covered);
+    if (!(remaining > 0.005)) continue;
     out.push({
-      id: `sub:${input.vendorId}:${mm}`,
+      id: `sub:${input.vendorId}:${row.month}`,
       kind: 'subscription',
       side: 'due_to_us',
-      amount,
-      dueDate: `${mm}-01`,
-      status: mm < currentMonth ? 'overdue' : 'due',
+      amount: remaining,
+      dueDate: `${row.month}-01`,
+      status: row.month < currentMonth ? 'overdue' : 'due',
       debtorName: input.vendorName,
       debtorId: input.vendorId,
       creditorName: 'المنصة',
       creditorId: null,
-      ref: mm,
-      label: `اشتراك ${input.planName ?? ''} — شهر ${mm}`.trim(),
-      details: { month: mm, planName: input.planName, amountMonthly: amount },
+      ref: row.month,
+      label: `اشتراك ${input.planName ?? ''} — شهر ${row.month}`.trim(),
+      details: {
+        month: row.month,
+        planName: input.planName,
+        amountMonthly: row.amount,
+        paidAllocated: round2(covered),
+      },
     });
   }
   return out;

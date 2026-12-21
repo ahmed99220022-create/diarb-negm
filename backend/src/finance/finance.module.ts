@@ -95,6 +95,7 @@ import {
   RoleEntity,
   EmployeeCommissionRate,
   VendorTeamMember,
+  VendorTermsHistory,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
@@ -5932,7 +5933,7 @@ export class FinanceService {
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
     if (vendors.length) {
       const vIds = vendors.map((v) => v.id);
-      const [subs, pays, plans, history] = await Promise.all([
+      const [subs, pays, plans, history, termsHist] = await Promise.all([
         this.subscriptions.find({
           where: vIds.map((id) => ({ vendorId: id })),
           order: { startsAt: 'ASC' },
@@ -5942,6 +5943,11 @@ export class FinanceService {
         }),
         this.plans.find(),
         this.priceHistory.find(),
+        // سجل شروط التاجر — receivables لازم تطابق duesSummary
+        // (تجربة/صفر/تبديل نموذج) لا السعر الحالي وحده.
+        this.ds.getRepository(VendorTermsHistory).find({
+          where: vIds.map((id) => ({ vendorId: id })),
+        }),
       ]);
       const planById = new Map(plans.map((p) => [p.id, p]));
       const subsByVendor = new Map<string, Subscription[]>();
@@ -5962,6 +5968,12 @@ export class FinanceService {
         l.push(h);
         histByPlan.set(h.planId, l);
       }
+      const termsByVendor = new Map<string, VendorTermsHistory[]>();
+      for (const h of termsHist) {
+        const l = termsByVendor.get(h.vendorId) ?? [];
+        l.push(h);
+        termsByVendor.set(h.vendorId, l);
+      }
       for (const v of vendors) {
         // نفس فلتر subscriberRows في تقرير المستحقات (duesSummary):
         // المعلّق/المرفوض لا يدخل في المستحقات — وإلا اختلف السطحان.
@@ -5981,8 +5993,18 @@ export class FinanceService {
             payments: (paysByVendor.get(v.id) ?? []).map((p) => ({
               periodStart: p.periodStart,
               paidAt: p.paidAt,
+              amount: Number(p.amount ?? 0),
             })),
             revenueModel: v.revenueModel,
+            termsHistory: (termsByVendor.get(v.id) ?? []).map((h) => ({
+              revenueModel: h.revenueModel ?? null,
+              amountMonthly: Number(h.amountMonthly),
+              commissionPercent: Number(h.commissionPercent),
+              kind: h.kind ?? 'terms',
+              validFrom: h.validFrom,
+              validTo: h.validTo ?? null,
+            })),
+            commissionPercent: Number(v.commissionPercent ?? 0),
             today,
           }),
         );
