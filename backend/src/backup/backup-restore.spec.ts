@@ -447,6 +447,12 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
           );
         return Promise.resolve([]);
       },
+      // Session execute lock (ported 2026-12-21): always free here.
+      createQueryRunner: () => ({
+        connect: () => Promise.resolve(),
+        query: () => Promise.resolve([{ ok: true }]),
+        release: () => Promise.resolve(),
+      }),
     } as unknown as DataSource;
     const svc = new OwnerRestoreService(ds, backups);
     const doc = makeDoc();

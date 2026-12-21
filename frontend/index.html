@@ -56959,6 +56959,7 @@ function dnRtConnect(){
       }
       return pump();
     }).catch(function(){
+      __dnRt.connectedOnce = true; /* a failed attempt counts: the next success IS a reconnect and must resync */
       if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
       if(__dnRt.deadToken === tok) return; /* auth rejected: no reconnect loop */
       if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; } /* revoked server-side: no reconnect with this token */

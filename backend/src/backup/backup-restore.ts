@@ -1221,6 +1221,17 @@ export class OwnerRestoreService {
     this.running = true;
     let lockRunner: QueryRunner | null = null;
     try {
+      // Owner + confirm phrase first (re-checked in executeClaimed):
+      // a rejected attempt must not claim the cross-process lock.
+      await this.assertOwner(user);
+      const confirmText = (
+        typeof body?.confirmText === 'string' ? body.confirmText : ''
+      ).trim();
+      if (!RESTORE_CONFIRM_PHRASES.includes(confirmText)) {
+        throw new BadRequestException(
+          'اكتب كلمة التأكيد «استعادة» بالظبط عشان نكمل',
+        );
+      }
       // Cross-process claim BEFORE loading the backup or taking a
       // safety backup (owner-restore-evidence, ported 2026-12-21):
       // a second restore on another replica is refused 409 here,
