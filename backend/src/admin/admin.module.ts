@@ -240,6 +240,7 @@ import {
   resolveCategoryId,
   assertScalarReportFilters,
   normName,
+  nameMatches,
 } from '../report-filters';
 import type {
   ReportFilterOpts,
@@ -6268,19 +6269,35 @@ export class AdminService {
     if (opts.customerName?.trim()) {
       // Folded-name candidates in SQL (same folding as normName),
       // exact match re-verified by resolveReportFilters.
+      // adv8 P2-4: SQL now also collapses whitespace runs like
+      // normName (a stored double-space name was unfindable), and
+      // candidates are scanned in ordered batches keeping only
+      // exact JS matches — the old unordered take(5000) silently
+      // dropped the intended customer behind a common name.
       const needle = normName(opts.customerName);
       if (needle && typeof this.users.createQueryBuilder === 'function') {
-        const cands = await this.users
-          .createQueryBuilder('u')
-          .select(['u.id', 'u.fullName', 'u.gender'])
-          .where(
-            `translate(lower(regexp_replace(COALESCE(u."fullName", ''), '[ً-ٰٟـ]', '', 'g')), 'إأآةىؤئ', 'اااهيوي') LIKE :needle`,
-            { needle: `%${needle.replace(/[%_\\]/g, '\\$&')}%` },
-          )
-          .take(5000)
-          .getMany();
         const seen = new Set(users.map((u) => u.id));
-        users = [...users, ...cands.filter((u) => !seen.has(u.id))];
+        const BATCH = 5000;
+        for (let offset = 0; ; offset += BATCH) {
+          const cands = await this.users
+            .createQueryBuilder('u')
+            .select(['u.id', 'u.fullName', 'u.gender'])
+            .where(
+              `translate(lower(regexp_replace(regexp_replace(COALESCE(u."fullName", ''), '[ً-ٰٟـ]', '', 'g'), '\\s+', ' ', 'g')), 'إأآةىؤئ', 'اااهيوي') LIKE :needle`,
+              { needle: `%${needle.replace(/[%_\\]/g, '\\$&')}%` },
+            )
+            .orderBy('u.id', 'ASC')
+            .take(BATCH)
+            .skip(offset)
+            .getMany();
+          for (const c of cands) {
+            if (!seen.has(c.id) && nameMatches(c.fullName, opts.customerName)) {
+              seen.add(c.id);
+              users.push(c);
+            }
+          }
+          if (cands.length < BATCH) break;
+        }
       } else if (needle) {
         const all = await this.users.find({
           select: { id: true, fullName: true, gender: true },
@@ -7055,10 +7072,11 @@ export class AdminService {
       ? [eff.scopeVendorId]
       : null;
     if (!scope && u.role !== 'admin') {
+      // adv8 P2-3: confinement fails CLOSED — a team-query error
+      // used to read as "no team rows" = platform-wide counters.
       const team = await this.ds
         .getRepository(VendorTeamMember)
-        .find({ where: { userId: caller.id } })
-        .catch(() => []);
+        .find({ where: { userId: caller.id } });
       const active = team
         .filter((m) => teamMembershipActive(m))
         .map((m) => m.vendorId);
@@ -7113,11 +7131,14 @@ export class AdminService {
     // platform summary his admin.reports grant implies, and the
     // platform admin always reads all.
     const me = await this.users.findOne({ where: { id: caller.id } });
-    if (me && me.role !== 'admin') {
+    // adv8 P2-3: unknown caller / team-query failure must never
+    // fall through to the platform-wide dues summary.
+    if (!me)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (me.role !== 'admin') {
       const team = await this.ds
         .getRepository(VendorTeamMember)
-        .find({ where: { userId: caller.id } })
-        .catch(() => []);
+        .find({ where: { userId: caller.id } });
       const active = [
         ...new Set(
           team.filter((m) => teamMembershipActive(m)).map((m) => m.vendorId),

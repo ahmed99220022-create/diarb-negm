@@ -216,6 +216,10 @@ FILES=(
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
   coverage-seed-demo-flag.sql
+  # Classifieds adv8 (2026-12-22): ad receiptNumberNorm column/index
+  # + one-open-report partial unique (no new table; RLS in-file),
+  # before the deny-all sweep.
+  classifieds8-20261222.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

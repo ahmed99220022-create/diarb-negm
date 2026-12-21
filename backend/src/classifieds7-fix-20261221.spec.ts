@@ -274,7 +274,9 @@ describe('adv7 P2 pins', () => {
 
   it('P2-3: activeAds batches until the serving page fills', () => {
     const ops = src('ops/ops.module.ts');
-    expect(ops).toContain('MAX_BATCHES = 40');
+    // adv8 P2-9 superseded the flat 40-batch cap (need + 20k
+    // candidates, explicit scanTruncated).
+    expect(ops).toContain('const MAX_CANDIDATES = need + 20000;');
     expect(ops).toContain('collectAll: true');
     expect(ops).not.toContain('pg.skip + pg.take + 2000');
   });
@@ -322,7 +324,9 @@ describe('adv7 P2 pins', () => {
     expect(reply.indexOf('اكتب ردك الأول')).toBeLessThan(
       reply.indexOf('this.limiter.reserve'),
     );
-    expect(ops).toContain('translate(a."receiptNumber"');
+    // adv8 P1-1 superseded the SQL translate() candidate query
+    // (exotic-digit evasion) with the stored receiptNumberNorm.
+    expect(ops).toContain('a."receiptNumberNorm" = :norm');
   });
 
   it('entities referenced by the shared core exist', () => {

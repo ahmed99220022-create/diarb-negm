@@ -29,6 +29,7 @@ import {
   Repository,
   QueryFailedError,
   DataSource,
+  type EntityManager,
   In,
   LessThan,
   MoreThanOrEqual,
@@ -353,7 +354,8 @@ export class UpdateApplicationDto {
  *  stored and returned. `note` is the frontend's field name; the
  *  column stays `notes` (both names are returned). */
 export class CreateSeekerDto {
-  @IsString() @MaxLength(255) name!: string;
+  // adv8 P2-11: optional — the account name is authoritative.
+  @IsOptional() @IsString() @MaxLength(255) name?: string;
   @IsOptional() @IsString() @MaxLength(255) title?: string;
   @IsOptional() @IsString() @MaxLength(255) specialization?: string;
   @IsOptional() @IsString() @MaxLength(5000) experience?: string;
@@ -834,6 +836,41 @@ export class JobsService {
     }
   }
 
+  /** adv8 P2-7: lock the eligibility rows (vendor + jobs/vendor
+   *  categories) inside the caller's transaction, in a fixed order
+   *  (vendor, then categories by id), and return the locked vendor.
+   *  applyJob/updateJob used to re-read eligibility unlocked: a
+   *  suspension/section-disable committing between the read and the
+   *  insert still harvested a CV / reopened the job. With the rows
+   *  locked, the disabling writer waits for this transaction, so
+   *  the eligibility decision and the write are atomic together. */
+  private async lockJobEligibilityRows(
+    tx: EntityManager,
+    vendorId: string,
+  ): Promise<Vendor | null> {
+    const vendor = await tx
+      .getRepository(Vendor)
+      .createQueryBuilder('v')
+      .setLock('pessimistic_write')
+      .where('v.id = :id', { id: vendorId })
+      .getOne();
+    if (!vendor) return null;
+    const catQb = tx
+      .getRepository(Category)
+      .createQueryBuilder('c')
+      .setLock('pessimistic_write');
+    if (vendor.categoryId && UUID_RE.test(vendor.categoryId)) {
+      catQb.where('(c.slug = :slug OR c.id = :catId)', {
+        slug: 'jobs',
+        catId: vendor.categoryId,
+      });
+    } else {
+      catQb.where('c.slug = :slug', { slug: 'jobs' });
+    }
+    await catQb.orderBy('c.id', 'ASC').getMany();
+    return vendor;
+  }
+
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(
     specialization?: unknown,
@@ -1016,34 +1053,45 @@ export class JobsService {
     // (a job could claim to be another company / the platform).
     // companyName is the vendor's own name, always — the DTO field is
     // accepted for form compatibility and ignored when it differs.
+    // adv8 P2-7: build a PATCH of only the fields the caller sent.
+    // The old code merged the DTO into the stale pre-read `j` and
+    // then assigned EVERY field onto the locked row, so two
+    // concurrent edits silently lost the first one's changes.
+    const patch: Partial<Job> = {};
     if (dto.title !== undefined) {
       if (!dto.title.trim())
         throw new BadRequestException('عنوان الوظيفة إجباري');
-      j.title = dto.title.trim();
+      patch.title = dto.title.trim();
     }
-    if (v) j.companyName = v.nameAr;
+    if (v) patch.companyName = v.nameAr;
     if (dto.status !== undefined) {
-      j.status = dto.status;
-      j.closedAt = dto.status === 'closed' ? new Date() : null;
+      patch.status = dto.status;
+      patch.closedAt = dto.status === 'closed' ? new Date() : null;
     }
     const exp = this.parseJobExpiry(dto.expiresAt);
-    if (exp !== undefined) j.expiresAt = exp;
-    // adv7 P2-1: reopening (or keeping open) an expired job with
-    // no new future expiry "succeeded" while serving nothing.
-    if (
-      (j.status ?? 'open') === 'open' &&
-      j.expiresAt &&
-      new Date(j.expiresAt).getTime() <= Date.now()
-    ) {
-      throw new BadRequestException(
-        'الوظيفة دي انتهت — حدّد تاريخ انتهاء جديد في المستقبل عشان تفتحها تاني',
-      );
-    }
-    if (dto.location !== undefined) j.location = dto.location;
-    if (dto.type !== undefined) j.type = dto.type;
-    if (dto.salaryText !== undefined) j.salaryText = dto.salaryText;
-    if (dto.description !== undefined) j.description = dto.description;
-    if (dto.specialization !== undefined) j.specialization = dto.specialization;
+    if (exp !== undefined) patch.expiresAt = exp;
+    if (dto.location !== undefined) patch.location = dto.location;
+    if (dto.type !== undefined) patch.type = dto.type;
+    if (dto.salaryText !== undefined) patch.salaryText = dto.salaryText;
+    if (dto.description !== undefined) patch.description = dto.description;
+    if (dto.specialization !== undefined)
+      patch.specialization = dto.specialization;
+    const assertNotExpiredOpen = (row: Job) => {
+      // adv7 P2-1: reopening (or keeping open) an expired job with
+      // no new future expiry "succeeded" while serving nothing.
+      if (
+        (row.status ?? 'open') === 'open' &&
+        row.expiresAt &&
+        new Date(row.expiresAt).getTime() <= Date.now()
+      ) {
+        throw new BadRequestException(
+          'الوظيفة دي انتهت — حدّد تاريخ انتهاء جديد في المستقبل عشان تفتحها تاني',
+        );
+      }
+    };
+    // Pre-check on the read row (fast 400); the authoritative check
+    // runs again on the locked row inside the transaction.
+    assertNotExpiredOpen({ ...j, ...patch } as Job);
     // adv7 P2-2: full-row save of the stale read resurrected a
     // concurrently deleted job. Lock the row, re-read, apply the
     // edited fields onto the locked row; gone = 404.
@@ -1057,40 +1105,39 @@ export class JobsService {
           .where('j.id = :id', { id })
           .getOne();
         if (!locked) throw new NotFoundException('الوظيفة غير موجودة');
-        Object.assign(locked, {
-          title: j.title,
-          companyName: j.companyName,
-          status: j.status,
-          closedAt: j.closedAt,
-          expiresAt: j.expiresAt,
-          location: j.location,
-          type: j.type,
-          salaryText: j.salaryText,
-          description: j.description,
-          specialization: j.specialization,
-        });
+        // adv8 P2-7: eligibility re-proven under vendor/category
+        // row locks when the result stays open — a suspension or
+        // section-disable racing this edit can no longer commit
+        // between the pre-check and the write.
+        const resultingStatus = patch.status ?? locked.status ?? 'open';
+        if (resultingStatus === 'open') {
+          const lockedVendor = await this.lockJobEligibilityRows(
+            tx,
+            locked.vendorId,
+          );
+          if (
+            !lockedVendor ||
+            !(await this.jobVendorEligible(
+              lockedVendor,
+              tx.getRepository(Category),
+            ))
+          ) {
+            throw new ForbiddenException(
+              'الوظائف متاحة للأنشطة المعتمدة في قسم مفعّل بس — النشاط ده لسه مش معتمد أو القسم معطّل',
+            );
+          }
+          if (lockedVendor) patch.companyName = lockedVendor.nameAr;
+        }
+        Object.assign(locked, patch);
+        assertNotExpiredOpen(locked);
         return tx.getRepository(Job).save(locked);
       });
     } else if (typeof this.jobs.update === 'function') {
-      const upd = await this.jobs.update(
-        { id },
-        {
-          title: j.title,
-          companyName: j.companyName,
-          status: j.status,
-          closedAt: j.closedAt,
-          expiresAt: j.expiresAt,
-          location: j.location,
-          type: j.type,
-          salaryText: j.salaryText,
-          description: j.description,
-          specialization: j.specialization,
-        },
-      );
+      const upd = await this.jobs.update({ id }, patch);
       if (!upd.affected) throw new NotFoundException('الوظيفة غير موجودة');
-      savedJob = j;
+      savedJob = { ...j, ...patch } as Job;
     } else {
-      savedJob = await this.jobs.save(j);
+      savedJob = await this.jobs.save({ ...j, ...patch } as Job);
     }
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {
@@ -1415,9 +1462,13 @@ export class JobsService {
             // insert transaction on fresh rows — suspension /
             // freeze / section disable in the window between the
             // pre-checks and the insert no longer harvests a CV.
-            const freshVendor = await tx
-              .getRepository(Vendor)
-              .findOne({ where: { id: lockedJob.vendorId } });
+            // adv8 P2-7: vendor/category rows LOCKED, not just
+            // re-read — a concurrent suspension/disable commits
+            // only after this application decision is final.
+            const freshVendor = await this.lockJobEligibilityRows(
+              tx,
+              lockedJob.vendorId,
+            );
             if (isActivityFrozen(freshVendor))
               throw new BadRequestException(
                 ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
@@ -1626,8 +1677,11 @@ export class JobsService {
   // أنشئ ملف باحث عن عمل.
   async createSeeker(user: AuthedUser, dto: CreateSeekerDto) {
     await this.assertJobsSectionActive();
-    if (!dto.name?.trim())
-      throw new BadRequestException('اسم الباحث عن عمل مطلوب');
+    // adv8 P2-11: the public seeker name is the ACCOUNT name, like
+    // applyJob — dto.name is form compatibility only and is never
+    // stored or notified (a profile under someone else's name with
+    // the publisher's number was possible when the account row was
+    // missing/nameless).
     // Fix round 10 (J-1): the frontend never sends `title` — derive
     // it from the specialization (the seeker's headline), so the
     // submit is a 201 instead of a 400. `area` + `note` are stored
@@ -1653,6 +1707,12 @@ export class JobsService {
     // Classifieds-extra P2-6: ملف باحث واحد لكل مستخدم (إعادة
     // الإرسال تحدّث ملفه بدل إغراق القائمة) ورقمه رقم حسابه.
     const me = await this.users.findOne({ where: { id: user.id } });
+    const seekerName = me?.fullName?.trim();
+    if (!seekerName) {
+      throw new BadRequestException(
+        'ضيف اسمك لحسابك الأول — ملف الباحث بيتنشر باسم حسابك المسجل',
+      );
+    }
     // adv7 P2-8: an account with NO phone could publish any valid
     // Egyptian number under its name — same binding as applyJob:
     // add the number to the account first.
@@ -1679,7 +1739,7 @@ export class JobsService {
           order: { createdAt: 'DESC' },
         });
         if (existingSeeker) {
-          existingSeeker.name = me?.fullName ?? dto.name;
+          existingSeeker.name = seekerName;
           existingSeeker.title = title;
           // adv5 P2-12: partial update must not wipe absent fields.
           if (dto.specialization !== undefined)
@@ -1701,7 +1761,7 @@ export class JobsService {
           saved: await seekersRepo.save(
             seekersRepo.create({
               userId: user.id,
-              name: me?.fullName ?? dto.name,
+              name: seekerName,
               title,
               specialization: dto.specialization,
               experience: dto.experience,
@@ -1729,8 +1789,8 @@ export class JobsService {
     await this.notifyAdmins(
       'job',
       'باحث عن عمل جديد',
-      `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
-      { seekerId: saved.id, customerId: user.id, customerName: dto.name },
+      `باحث عن عمل جديد: «${seekerName}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
+      { seekerId: saved.id, customerId: user.id, customerName: seekerName },
     );
     return presentSeeker(saved, true);
   }
