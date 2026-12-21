@@ -243,6 +243,15 @@ export function isBaseRoleName(name: string | null | undefined): boolean {
 export interface BackupAccessInput {
   userRole: string | null;
   userStatus: string | null;
+  /** DB email of the caller + the platform owner email: owner
+   *  identity is admin AND owner email, never any admin. */
+  userEmail?: string | null;
+  ownerEmail?: string | null;
+  /** 'full' = create/download/delete a complete backup (owner
+   *  identity only); 'metadata' = status/list read (explicit
+   *  admin.backup grant, or a non-owner admin, may prepare/read).
+   *  Defaults to 'full' — fail closed when a caller forgets. */
+  action?: 'full' | 'metadata';
   /** اسم الدور المخصص الفعّال (customRoleId بعد فحص نشاط الموظف)
    *  أو null — إضافات الأدوار الأساسية لا تدخل الحكم أصلًا. */
   customRoleName: string | null;
@@ -250,14 +259,26 @@ export interface BackupAccessInput {
   scopeVendorId: string | null;
 }
 
-/** D-BK1: يقبل فقط مالكًا نشطًا، أو دورًا مخصصًا (غير أساسي)
- *  يحمل admin.backup صراحةً وبلا نطاق تاجر. '*' في دور مخصص لا
- *  تكفي — المنح صريح بالاسم. */
+/** D-BK1 + adversarial audit 2026-12-21: a complete backup is
+ *  the whole database — create/download/delete belong to the
+ *  Platform Owner identity alone (active admin AND owner email;
+ *  any other admin was previously treated as the owner). An
+ *  explicit unscoped admin.backup grant (or a non-owner admin)
+ *  may only read metadata / prepare. '*' in a custom role never
+ *  suffices — the grant is explicit by name. Missing email or
+ *  owner-email input fails closed for 'full'. */
 export function backupAccessAllowed(
   input: BackupAccessInput,
 ): 'owner' | 'granted' | null {
   if (input.userStatus !== 'active') return null;
-  if (input.userRole === 'admin') return 'owner';
+  const isOwner =
+    input.userRole === 'admin' &&
+    !!input.ownerEmail &&
+    (input.userEmail ?? '').trim().toLowerCase() ===
+      input.ownerEmail.trim().toLowerCase();
+  if (isOwner) return 'owner';
+  if ((input.action ?? 'full') === 'full') return null;
+  if (input.userRole === 'admin') return 'granted';
   if (input.scopeVendorId) return null;
   if (!input.customRoleName || isBaseRoleName(input.customRoleName))
     return null;

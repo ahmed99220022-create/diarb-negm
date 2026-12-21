@@ -1389,13 +1389,11 @@ export class UploadsService {
     const out: Array<StorageObjectEntry & { bucket: string }> = [];
     for (const bucket of buckets) {
       const entries: StorageObjectEntry[] = [];
-      try {
-        await this.walkBucketObjects(bucket, prefix, entries);
-      } catch (e) {
-        if (bucket === buckets[buckets.length - 1] && out.length === 0)
-          throw e;
-        continue;
-      }
+      // Fail closed (adversarial audit 2026-12-21): this listing
+      // backs the bound storage-delete preview, so a failed bucket
+      // must never read as "object absent" while the other bucket
+      // answered — any listing failure throws, no partial exists.
+      await this.walkBucketObjects(bucket, prefix, entries);
       for (const e of entries)
         out.push({
           ...e,
@@ -1501,7 +1499,11 @@ export class UploadsService {
         if (rows.length < 1000) break;
       }
     };
-    await walk(prefix, 0);
+    // The walk concatenates prefix+row.name, so a non-empty folder
+    // prefix must end in '/' — normalize here (defence in depth:
+    // a slash-less caller prefix used to produce mangled paths
+    // that matched nothing, i.e. a false exists:false preview).
+    await walk(prefix && !prefix.endsWith('/') ? `${prefix}/` : prefix, 0);
   }
 
   /** جلب كائن حساس من التخزين بمفتاح الخادم — للبروكسي الموقّع بس.

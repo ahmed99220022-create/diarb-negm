@@ -555,7 +555,14 @@ export class ResetService {
    *  both fail closed, never a silent "unknown". */
   private async storageObjectState(clean: string) {
     const parent = clean.split('/').slice(0, -1).join('/');
-    const listed = await this.uploads.listObjectsDetailed(parent || clean);
+    // Folder prefix MUST end in '/': the bucket walk concatenates
+    // prefix+row.name, so a slash-less parent ('receipt/u1') yielded
+    // 'receipt/u1a.jpg', never matched `clean`, and the preview lied
+    // exists:false for a real object (adversarial audit 2026-12-21).
+    // A root-level object lists the bucket root ('').
+    const listed = await this.uploads.listObjectsDetailed(
+      parent ? `${parent}/` : '',
+    );
     const entries = listed
       .filter((e) => e.path === clean)
       .map((e) => ({

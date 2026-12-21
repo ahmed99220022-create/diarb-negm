@@ -433,6 +433,17 @@ export const ADMIN_PERMISSIONS = [
   // ولا يعطّل نشاطًا لمجرد أنه يقرأ التقارير المالية.
   'user_reports.view',
   'user_reports.manage',
+  // Adversarial audit 2026-12-21: these real route/service codes
+  // were in NEITHER list, so the base-role strip (which only knew
+  // ADMIN_ONLY) let them be written on the customer base row and
+  // distributed to every customer. They are admin/financial codes:
+  // explicit custom-role grant only, never a base role.
+  'hosting.view',
+  'hosting.pay',
+  'stale_orders.cancel',
+  'stale_orders.manage',
+  'viewing.delete',
+  'ads.delete',
 ];
 
 /** D1 (fix-temppass, 2026-12-08) — is this user an ACTIVE employee?
@@ -720,8 +731,10 @@ async function effectivePermissionsInner(
   // AdminService); they are grantable only via an explicit custom role.
   for (const r of roleRows)
     for (const p of r.permissions ?? []) {
-      if (p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p))
-        continue;
+      // Fail-closed classification: anything that is not a base
+      // capability code is admin-only for base-row purposes, even
+      // if a future code is forgotten from ADMIN_PERMISSIONS.
+      if (isAdminOnlyPermission(p)) continue;
       perms.add(p);
     }
   if (customRoleId) {
@@ -836,13 +849,28 @@ export function staffMayAccessVendor(
   return !eff.scopeVendorId || eff.scopeVendorId === vendorId;
 }
 
+/** Every code some base role (customer/vendor/courier) holds by
+ *  design — the only codes a base role ROW may carry as extras. */
+const BASE_PERMISSION_CODES: ReadonlySet<string> = new Set(
+  Object.values(BASE_ROLE_PERMISSIONS).flat(),
+);
+
 /** Codes that must never sit on a base role row (least privilege):
- *  wildcard, admin.*, and every admin-only code. */
+ *  wildcard, admin.*, every admin-only code — and, fail-closed,
+ *  ANY code no base role holds by design. The old list-only check
+ *  leaked hosting.pay / stale_orders.manage / viewing.delete /
+ *  ads.delete to every customer when written on the customer row
+ *  (adversarial audit 2026-12-21); a forgotten future code must
+ *  default to admin-only, not to mass distribution. Explicit
+ *  custom-role grants are unaffected (they never pass through
+ *  this check), and team own-activity codes stay team-grantable
+ *  via TEAM_OWN_ACTIVITY_PERMISSIONS. */
 export function isAdminOnlyPermission(code: string): boolean {
   return (
     code === '*' ||
     code.startsWith('admin.') ||
-    ADMIN_ONLY_PERMISSIONS.has(code)
+    ADMIN_ONLY_PERMISSIONS.has(code) ||
+    !BASE_PERMISSION_CODES.has(code)
   );
 }
 
@@ -886,6 +914,14 @@ export const PLATFORM_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
   'ops.view',
   'things.view',
   'stale_orders.cancel',
+  // Adversarial audit 2026-12-21: stale_orders.manage runs
+  // platform-wide sweeps with no vendor target to confine to;
+  // its sibling cancel was classified, manage was not, so a
+  // scope-confined employee could trigger every sweep. Scoped
+  // holders are denied; an UNSCOPED explicit grant (or the
+  // owner/admin) still works — assertOwnerOrGranted applies the
+  // same platform-only filter in the service layer.
+  'stale_orders.manage',
   'vendors.approve',
   'vendors.create',
   'ads.manage',
@@ -2352,9 +2388,7 @@ export async function isManagerOf(
  *  (الموظف الموقوف صلاحياته الفعّالة فاضية مؤقتًا لكن دوره لسه
  *  مربوط بيه ويرجع عند التفعيل — ما ينفعش الاستيلاء عليه وهو
  *  موقوف). الفاعل على نفسه مسموح (مفيش تصعيد). */
-const BASE_PERMISSION_SET: ReadonlySet<string> = new Set(
-  Object.values(BASE_ROLE_PERMISSIONS).flat(),
-);
+const BASE_PERMISSION_SET: ReadonlySet<string> = BASE_PERMISSION_CODES;
 function privilegedPermissions(permissions: string[]): string[] {
   // ADMIN_ONLY (مش ADMIN_PERMISSIONS كلها): refunds.view/create
   // موجودة في قائمة الأدمن وفي دور العميل الأساسي معًا — كل عميل

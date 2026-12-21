@@ -532,11 +532,26 @@ export class BackupService {
   }
 
   // ---------- إنشاء ----------
+  /** Complete-backup create/download/delete: Platform Owner
+   *  identity only (the guard sets role='owner' solely for admin
+   *  + owner email; restore's safety backup passes the same).
+   *  A granted delegate or another admin is refused here too, so
+   *  no future caller can reopen exfiltration by skipping the
+   *  guard. Nightly automation uses the private create(). */
+  private assertBackupOwner(actor: BackupActor): void {
+    if (actor?.role !== 'owner') {
+      throw new ForbiddenException(
+        'إنشاء أو تنزيل أو حذف نسخة كاملة لمالك المنصة بس',
+      );
+    }
+  }
+
   async createManual(
     actor: BackupActor,
     ip?: string,
     ua?: string,
   ): Promise<BackupRow> {
+    this.assertBackupOwner(actor);
     this.assertEnabled();
     await this.checkRate(actor, 'create', 10);
     return this.create('manual', actor, 1, null, ip, ua);
@@ -1378,6 +1393,7 @@ export class BackupService {
     ip?: string,
     ua?: string,
   ): Promise<{ deleted: true }> {
+    this.assertBackupOwner(actor);
     this.assertEnabled();
     await this.ensureSchema();
     const row = await this.getRow(id);
@@ -1420,6 +1436,7 @@ export class BackupService {
     ip?: string,
     ua?: string,
   ): Promise<BackupRow> {
+    this.assertBackupOwner(actor);
     this.assertEnabled();
     await this.checkRate(actor, 'download', 30);
     await this.ensureSchema();
