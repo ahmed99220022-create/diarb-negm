@@ -189,6 +189,12 @@ import {
   isWithinServiceArea,
 } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
+import {
+  normalizeArabicName,
+  hasReservedOfficialName,
+  isOfficialTrustSlug,
+  normalizeVendorPhone,
+} from '../news-events-extra';
 import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import {
@@ -393,8 +399,9 @@ export class VendorDto {
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional()
   @IsString()
-  @Matches(/^01[0-9]{9}$/, {
-    message: 'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
+  @Matches(/^0[0-9]{8,10}$/, {
+    message:
+      'رقم الهاتف لازم يكون موبايل مصري (01 وبعده 9 أرقام) — والجهات الحكومية/الإخبارية تقدر تسجل رقمًا أرضيًا',
   })
   phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
@@ -1877,12 +1884,40 @@ export class CatalogService {
     const approved = await this.vendors.find({
       where: { categoryId, status: 'approved' },
     });
+    // P1-2: مقارنة مطبّعة (همزة/ة/ه/مسافات/تشكيل) — «مدينه» بمسافة
+    // مزدوجة ما تعدّيش كاسم مختلف عن «مدينة».
+    const folded = normalizeArabicName(name);
     const twin = approved.find(
-      (v) => v.id !== excludeId && (v.nameAr ?? '').trim() === name,
+      (v) =>
+        v.id !== excludeId && normalizeArabicName(v.nameAr ?? '') === folded,
     );
     if (twin) {
       throw new ConflictException(
         `يوجد نشاط آخر معتمد بالاسم نفسه «${name}» في هذا القسم — اختر اسمًا مختلفًا يميّز نشاطك.`,
+      );
+    }
+  }
+
+  /** P1-2: اعتماد اسم جهة رسمية محجوز في قسم حكومي/أخبار لمالك
+   *  المنصة (DB admin) بس — مفوّض vendors.approve ما يعتمدش منتحلًا.
+   *  برّه القسمين دول الاسم المحجوز مرفوض أصلًا عند الاعتماد. */
+  private async assertReservedOfficialApproval(
+    categoryId: string,
+    nameAr: string,
+    adminId?: string,
+  ): Promise<void> {
+    if (!hasReservedOfficialName(nameAr)) return;
+    const cat = await this.cats.findOne({ where: { id: categoryId } });
+    if (!isOfficialTrustSlug(cat?.slug)) {
+      throw new ConflictException(
+        'الاسم ده اسم جهة رسمية — ماينفعش نشاط ياخده برّه قسم الخدمات الحكومية/الأخبار.',
+      );
+    }
+    if (!adminId) return; // system reactivation of an approved row
+    const actor = await this.users.findOne({ where: { id: adminId } });
+    if (!actor || actor.role !== 'admin') {
+      throw new ForbiddenException(
+        'اعتماد جهة رسمية الاسم لمالك المنصة بس — لازم يراجعها بنفسه.',
       );
     }
   }
@@ -2017,6 +2052,15 @@ export class CatalogService {
     // row id — the other vendor's panel would read 0 for orders placed
     // on this row. Reject the join request now, with the name to change.
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
+    // P2-6: هاتف النشاط — موبايل، وأرضي للجهات الحكومية/الإخبارية بس.
+    if (dto.phone) {
+      const ph = normalizeVendorPhone(dto.phone, joinCat.slug);
+      if (!ph)
+        throw new BadRequestException(
+          'رقم الهاتف لازم يكون موبايل مصري (01 وبعده 9 أرقام) — والرقم الأرضي للجهات الحكومية/الإخبارية بس',
+        );
+      dto.phone = ph;
+    }
     // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): للسيارات بس،
     // قيمة صحيحة من الأربعة (بلا قيمة = 'used')؛ في قسم تاني
     // carsKind مرفوضة (نشاط واحد = قسم واحد = نوع واحد). القسم
@@ -2148,6 +2192,19 @@ export class CatalogService {
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
+    await this.assertReservedOfficialApproval(
+      dto.categoryId,
+      dto.nameAr,
+      admin.id,
+    );
+    if (dto.phone) {
+      const ph = normalizeVendorPhone(dto.phone, cat.slug);
+      if (!ph)
+        throw new BadRequestException(
+          'رقم الهاتف لازم يكون موبايل مصري (01 وبعده 9 أرقام) — والرقم الأرضي للجهات الحكومية/الإخبارية بس',
+        );
+      dto.phone = ph;
+    }
     const saved = await this.vendors.save(
       this.vendors.create({
         ...business,
@@ -3102,6 +3159,21 @@ export class CatalogService {
       const actor = await this.users.findOne({ where: { id: u.id } });
       assertActivityNotFrozen(v, actor?.role === 'admin' || platformDelegate);
     }
+    // P1-2: لقطة الهوية قبل التعديل + هل الفاعل منصة (مالك/مفوّض
+    // vendors.manage) — تغيير هوية جهة حكومية/إخبارية معتمدة من
+    // صاحبها/فريقها يرجّعها لانتظار إعادة اعتماد المالك.
+    const _identityBefore = {
+      nameAr: v.nameAr,
+      description: v.description ?? null,
+      phone: v.phone ?? null,
+      area: v.area ?? null,
+      city: v.city ?? null,
+      imageUrl: (v as unknown as Record<string, unknown>).imageUrl ?? null,
+      lat: v.lat ?? null,
+      lng: v.lng ?? null,
+    };
+    const _actorRow = await this.users.findOne({ where: { id: u.id } });
+    const _isPlatformActor = _actorRow?.role === 'admin' || platformDelegate;
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
       if (typeof val !== 'string')
@@ -3147,12 +3219,21 @@ export class CatalogService {
     }
     if (b.phone !== undefined) {
       const phone = asText('phone', b.phone);
-      if (phone && !/^01[0-9]{9}$/.test(phone)) {
-        throw new BadRequestException(
-          'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
-        );
+      if (phone) {
+        // P2-6: أرضي (055…) للجهات الحكومية/الإخبارية، موبايل لغيرها.
+        const cat = await this.cats.findOne({
+          where: { id: v.categoryId },
+        });
+        const ph = normalizeVendorPhone(phone, cat?.slug);
+        if (!ph) {
+          throw new BadRequestException(
+            'رقم الهاتف لازم يكون موبايل مصري (01 وبعده 9 أرقام) — والرقم الأرضي للجهات الحكومية/الإخبارية بس',
+          );
+        }
+        v.phone = ph;
+      } else {
+        v.phone = phone;
       }
-      v.phone = phone;
     }
     /* «فاتح دلوقتي» — مواعيد العمل والإجازة (الحد الأدنى من
      *  vendorops): التاجر (أو المالك) بيحفظ أيامه وساعاته ونطاق
@@ -3320,20 +3401,60 @@ export class CatalogService {
       if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
       if (cat?.slug !== 'cars') v.carsKind = null;
     }
+    // P1-2: هوية جهة رسمية معتمدة اتغيّرت من غير المنصة => إعادة اعتماد.
+    let _needsReapproval = false;
+    if (!_isPlatformActor && v.status === 'approved') {
+      const cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (isOfficialTrustSlug(cat?.slug)) {
+        const now = {
+          nameAr: v.nameAr,
+          description: v.description ?? null,
+          phone: v.phone ?? null,
+          area: v.area ?? null,
+          city: v.city ?? null,
+          imageUrl: (v as unknown as Record<string, unknown>).imageUrl ?? null,
+          lat: v.lat ?? null,
+          lng: v.lng ?? null,
+        };
+        _needsReapproval = (Object.keys(now) as (keyof typeof now)[]).some(
+          (k) => now[k] !== _identityBefore[k],
+        );
+        if (_needsReapproval) v.status = 'pending';
+      }
+    }
     const saved = await this.vendors.save(v);
     await this.audit.save(
       this.audit.create({
         actorId: u.id,
-        action: 'vendor.profile_updated',
+        action: _needsReapproval
+          ? 'vendor.identity_reapproval_required'
+          : 'vendor.profile_updated',
         resourceType: 'vendor',
         resourceId: id,
-        // GEO-EXTRA P2-2: pin moves are auditable old -> new, not
-        // just the activity name.
+        // GEO-EXTRA P2-2 + news-events-extra: pin moves and identity
+        // before-state/reapproval are both auditable.
         details: pinAudit
-          ? { nameAr: saved.nameAr, pin: pinAudit }
-          : { nameAr: saved.nameAr },
+          ? {
+              nameAr: saved.nameAr,
+              before: _identityBefore,
+              reapprovalRequired: _needsReapproval,
+              pin: pinAudit,
+            }
+          : {
+              nameAr: saved.nameAr,
+              before: _identityBefore,
+              reapprovalRequired: _needsReapproval,
+            },
       }),
     );
+    if (_needsReapproval) {
+      await this.notifyAdmins(
+        'vendor',
+        'جهة حكومية/إخبارية غيّرت بياناتها — إعادة اعتماد',
+        `«${saved.nameAr}» غيّرت بيانات هويتها ورجعت لانتظار إعادة الاعتماد قبل ما تظهر تاني.`,
+        { vendorId: id },
+      );
+    }
     return this.getVendor(id, u);
   }
 
@@ -3718,8 +3839,14 @@ export class CatalogService {
     // status endpoint, extra-section re-approval). The category/owner
     // re-points above already landed on `v`, so the check reads the
     // row's final identity. First approved wins; the second 409s.
-    if (status === 'approved')
+    if (status === 'approved') {
       await this.assertNoApprovedNameTwin(v.categoryId, v.nameAr, id);
+      await this.assertReservedOfficialApproval(
+        v.categoryId,
+        v.nameAr,
+        adminId,
+      );
+    }
     // Fix round 6, I2 — the toggle intent lives on the row: an explicit
     // owner suspension (toggle OFF, or the status endpoint) marks it, so
     // payment-driven reactivation (mark-cash-paid / grace / reactivate)

@@ -1515,6 +1515,8 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['subject', 'subjectEn'],
   ['label', 'labelEn'],
   ['placeName', 'placeNameEn'],
+  ['source', 'sourceEn'],
+  ['cat', 'catEn'],
 ];
 
 function arabicTwinKey(primaryKey: string): string {
