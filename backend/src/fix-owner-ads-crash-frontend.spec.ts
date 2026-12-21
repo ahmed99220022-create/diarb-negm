@@ -93,6 +93,12 @@ type AdsSandbox = {
 function makeSandbox(finData: unknown) {
   const parts = [
     'esc',
+    // Stage4 union: adminAds now renders user content via escU
+    // (depths) and handler args via escJs — both are defined next
+    // to esc in the page, so the harness must extract the real
+    // helpers too or it throws ReferenceError: escU is not defined.
+    'escU',
+    'escJs',
     'fmt',
     'egp',
     'catOf',
