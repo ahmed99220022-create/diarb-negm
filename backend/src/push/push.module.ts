@@ -68,7 +68,7 @@ import * as webpush from 'web-push';
 import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { createHash, timingSafeEqual } from 'crypto';
+import { createHash, createPublicKey, timingSafeEqual } from 'crypto';
 import {
   eventBusFromEnv,
   INVALIDATE_KIND,
@@ -101,6 +101,33 @@ export type PushSenderFn = (
 export class PushKeysDto {
   @IsString() @MinLength(10) @MaxLength(1000) p256dh!: string;
   @IsString() @MinLength(10) @MaxLength(1000) auth!: string;
+}
+
+/** Dynamic-mutations run5: a syntactically plausible but off-curve
+ *  p256dh was stored happily and every later send failed in the
+ *  background («Public key is not valid for specified curve») with
+ *  the user believing push was on. Validate at subscribe time:
+ *  p256dh must be a 65-byte uncompressed P-256 point ON the curve
+ *  and auth a 16-byte secret (RFC 8291), both base64url. */
+export function isValidPushKeys(p256dh: string, auth: string): boolean {
+  try {
+    const pub = Buffer.from(p256dh, 'base64url');
+    const secret = Buffer.from(auth, 'base64url');
+    if (pub.length !== 65 || pub[0] !== 0x04 || secret.length !== 16)
+      return false;
+    createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: pub.subarray(1, 33).toString('base64url'),
+        y: pub.subarray(33, 65).toString('base64url'),
+      },
+      format: 'jwk',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class SubscribeDto {
@@ -1669,6 +1696,11 @@ export class PushService {
     const auth = dto.keys.auth.trim();
     if (endpoint.length > 2000 || !isAllowedPushEndpoint(endpoint)) {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
+    }
+    if (!isValidPushKeys(p256dh, auth)) {
+      throw new BadRequestException(
+        'مفاتيح الإشعارات غير صحيحة — فعّل الإشعارات من المتصفح نفسه وحاول تاني',
+      );
     }
     // Phase4 security audit: the proof-of-possession + 10-device cap
     // checks were check-then-act with no serialisation — 20 concurrent
