@@ -64,7 +64,7 @@ describe('fk-classification manifest', () => {
     expect(byClass('A-existing-fk')).toBe(5);
     expect(byClass('B-uuid-ready')).toBe(34); // +auth-extra phone_claims claimantId/holderId
     expect(byClass('D-non-fk')).toBe(24); // +support_tickets.disputeRefId polymorphic
-    expect(byClass('C-varchar-convert-first')).toBe(104); // +wallet_ledger.bookingId // +points_ledger_entries.userId varchar
+    expect(byClass('C-varchar-convert-first')).toBe(108); // +booking_waitlist (4) // +wallet_ledger.bookingId // +points_ledger_entries.userId varchar
     expect(byClass('E-actor')).toBe(42); // +content_translations.reviewedBy
   });
 });

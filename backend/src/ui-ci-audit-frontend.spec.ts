@@ -173,6 +173,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
     expect(s).not.toContain('branches-ignore');
     expect(s).not.toMatch(/\bset\s+\+e\b/);
+    // Gate-trigger job conditions contain `|| startsWith(...)` —
+    // a YAML condition, not a shell swallow.
+    s = s.replace(/^\s*if:.*startsWith.*$/gm, '');
     for (const m of s.matchAll(/\|\|\s*(\S)/g)) {
       expect(['{', '(']).toContain(m[1]);
     }
@@ -398,7 +401,10 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // log-excerpt grep counts above; a new one anywhere fails.
     expect(gh.match(/\|\| true/g)).toHaveLength(3);
     expect(cc.match(/\|\| true/g)).toHaveLength(3);
-    expect(gh).not.toContain('continue-on-error');
+    // Exactly one continue-on-error: the report-only all-deps
+    // npm audit (production-deps audit above it is a hard gate).
+    expect(gh.match(/continue-on-error/g)).toHaveLength(1);
+    expect(gh).toContain('npm audit — all deps incl. dev (report only)');
     expect(cc).not.toContain('continue-on-error');
   });
 
@@ -506,11 +512,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.
     const workflows = cc.slice(cc.indexOf('\nworkflows:'));
-    expect(workflows.match(/- main/g)).toHaveLength(5);
-    expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(5);
-    expect(workflows.match(/^\s*filters:/gm)).toHaveLength(5);
-    expect(workflows.match(/^\s*branches:/gm)).toHaveLength(5);
-    expect(workflows.match(/^\s*only:/gm)).toHaveLength(5);
+    expect(workflows.match(/- main/g)).toHaveLength(6);
+    expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(6);
+    expect(workflows.match(/^\s*filters:/gm)).toHaveLength(6);
+    expect(workflows.match(/^\s*branches:/gm)).toHaveLength(6);
+    expect(workflows.match(/^\s*only:/gm)).toHaveLength(6);
     expect(workflows).not.toContain('ignore:');
     expect(cc).not.toContain('ignore:');
     expect(cc).not.toContain('when: on_fail');
