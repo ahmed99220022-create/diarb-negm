@@ -170,6 +170,20 @@ function makeSvc() {
     findOne: ({ where }: Where) =>
       Promise.resolve(where.id === PRODUCT ? product : null),
     save: (p: ProductRow) => Promise.resolve(p),
+    // Notify7 P2-6: partial update of image fields only.
+    update: (
+      criteria: Record<string, unknown>,
+      patch: Record<string, unknown>,
+    ) => {
+      if (criteria.id !== PRODUCT) return Promise.resolve({ affected: 0 });
+      Object.assign(product, patch);
+      return Promise.resolve({ affected: 1 });
+    },
+  };
+  // Notify7 P1-1: attestation audit row is mandatory (not swallowed).
+  (svc as unknown as { audit: unknown }).audit = {
+    create: (x: Record<string, unknown>) => x,
+    save: (x: Record<string, unknown>) => Promise.resolve(x),
   };
   svc.ds = {
     getRepository: (e: unknown) =>
@@ -206,6 +220,7 @@ const ENV_KEYS = [
   'CLOUDFLARE_ACCOUNT_ID',
   'CLOUDFLARE_WORKERS_AI_TOKEN',
   'AI_PRODUCT_IMAGE_DAILY_LIMIT',
+  'AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION',
 ];
 let savedEnv: Record<string, string | undefined>;
 let savedFetch: typeof fetch;
@@ -226,6 +241,8 @@ afterEach(() => {
 });
 function enable(fetchImpl: unknown) {
   process.env.AI_PRODUCT_IMAGE_ENABLED = 'true';
+  // Notify7 P1-1: owner-approved self-attestation exception.
+  process.env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION = 'true';
   process.env.AI_PRODUCT_IMAGE_PROVIDER = 'cloudflare';
   process.env.CLOUDFLARE_ACCOUNT_ID = 'acct';
   process.env.CLOUDFLARE_WORKERS_AI_TOKEN = 'tok';

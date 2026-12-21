@@ -321,7 +321,7 @@ describe('Source-level closures', () => {
       'whatsapp.sendNotification',
     );
     expect(read('push/push.module.ts')).toContain(
-      'this.whatsapp.sendNotification',
+      '.sendNotification(userId, whatsappJob.title',
     );
   });
   it('broadcast: fail-closed dedupe + rate limit + no WhatsApp', () => {

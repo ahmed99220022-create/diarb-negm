@@ -329,6 +329,7 @@ import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
   AI_IMAGE_STATE_AR,
   AI_IMAGE_STATE_EN,
+  aiImageModerationMode,
   buildAiImagePrompt,
 } from '../ai-product-image';
 import {
@@ -2099,7 +2100,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // pass onto one name/slug.
     let c: Category;
     let saved: Category;
-    let beforeRow: { nameAr: string; slug: string; isActive: boolean; sortOrder: number };
+    let beforeRow: {
+      nameAr: string;
+      slug: string;
+      isActive: boolean;
+      sortOrder: number;
+    };
     try {
       ({ c, saved, beforeRow } = await this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -2671,12 +2677,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }),
     );
     if (_recruiter) {
-      await recordRecruiterChange(
-        this.ds,
-        saved.id,
-        _recruiter.id,
-        admin.id,
-      );
+      await recordRecruiterChange(this.ds, saved.id, _recruiter.id, admin.id);
     }
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -6751,10 +6752,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       confirmMatchesProduct?: unknown;
     },
   ) {
-    // Coverage AI-P1-1: no free vision moderator is wired, so
-    // publishing requires the approver's explicit attestation that
-    // the preview shows no people/brands/text and matches the
-    // product — recorded in the audit row below.
+    // Notify7 P1-1 explicit limit: no free local vision moderator
+    // exists in this stack (output screening sees metadata/
+    // dimensions, never pixels), so self-attestation publishing
+    // is an exception the platform owner must explicitly approve
+    // (AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true). Without
+    // that recorded approval, approval is refused — preview and
+    // reject still work, nothing publishes on attestation alone.
+    if (
+      aiImageModerationMode(process.env) !== 'owner-approved-self-attestation'
+    ) {
+      throw new BadRequestException(
+        'نشر الصور المولّدة واقف دلوقتي: مفيش فحص آلي لمحتوى الصورة نفسها، واعتمادها بإقرار صاحبها بس محتاج موافقة صريحة من مالك المنصة الأول. ارفع صورة بنفسك أو سيبها وهنحط صورة افتراضية.',
+      );
+    }
     if (
       attestation?.confirmNoPeopleOrBrands !== true ||
       attestation?.confirmMatchesProduct !== true
@@ -6810,6 +6821,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // rolls the claim back to preview (imageData restored), removes
     // the orphan upload, and rethrows so approval can be retried.
     let oldImageUrl: string | null | undefined;
+    let oldImageAi = false;
     try {
       const linked = await this.aiImageRepo().update(
         { id: row.id, state: 'approved', decidedBy: userId },
@@ -6823,11 +6835,46 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         if (!p || p.vendorId !== vendorId)
           throw new NotFoundException('المنتج غير موجود');
         oldImageUrl = p.imageUrl;
-        p.imageUrl = up.url;
-        p.imageAiGenerated = true;
-        await this.products.save(p);
+        oldImageAi = !!p.imageAiGenerated;
+        // Notify7 P2-6: partial UPDATE of the two image fields
+        // only — save(p) rewrote the whole stale entity and
+        // silently clobbered a concurrent price/name/stock edit.
+        const upd = await this.products.update(
+          { id: p.id, vendorId },
+          { imageUrl: up.url, imageAiGenerated: true },
+        );
+        if (!upd.affected) throw new NotFoundException('المنتج غير موجود');
       }
+      // Notify7 P1-1: the attestation audit row is part of the
+      // all-or-nothing publish — if it cannot be written, the
+      // publish rolls back (below) instead of the old silent
+      // catch that left an unattested publish with no record.
+      await this.audit.save(
+        this.audit.create({
+          actorId: userId,
+          action: 'ai_image.approved',
+          resourceType: 'ai_product_image_variant',
+          resourceId: row.id,
+          details: {
+            vendorId,
+            productId: row.productId ?? null,
+            attestedNoPeopleOrBrands: true,
+            attestedMatchesProduct: true,
+            moderationMode: 'owner-approved-self-attestation',
+          },
+        }),
+      );
     } catch (e) {
+      // Restore the product's previous image if we linked ours
+      // before a later step (e.g. audit) failed.
+      if (row.productId && oldImageUrl !== undefined) {
+        await this.products
+          .update(
+            { id: row.productId, vendorId, imageUrl: up.url },
+            { imageUrl: oldImageUrl, imageAiGenerated: oldImageAi },
+          )
+          .catch(() => undefined);
+      }
       await this.aiImageRepo()
         .update(
           { id: row.id, state: 'approved', decidedBy: userId },
@@ -6849,24 +6896,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     row.decidedBy = userId;
     if (oldImageUrl && oldImageUrl !== up.url)
       await this.cleanupProductPhoto(oldImageUrl, [userId]);
-    try {
-      await this.audit?.save(
-        this.audit.create({
-          actorId: userId,
-          action: 'ai_image.approved',
-          resourceType: 'ai_product_image_variant',
-          resourceId: row.id,
-          details: {
-            vendorId,
-            productId: row.productId ?? null,
-            attestedNoPeopleOrBrands: true,
-            attestedMatchesProduct: true,
-          },
-        }),
-      );
-    } catch {
-      /* التدقيق لا يكسر النشر بعد نجاحه */
-    }
     if (userId !== vendor.ownerId) {
       try {
         await this.notify(
@@ -7716,16 +7745,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ...result.errors.map((e) => e.name ?? ''),
     ]);
     const warnByRow = new Map(result.warnings.map((w) => [w.row, w.warnings]));
+    // Notify7 P2-5: the fingerprint alone is computable by any
+    // client (SHA256 of file+mapping) — preview was mandatory in
+    // form only. Record the preview server-side (app_config,
+    // owner-only key prefix) and require that record at confirm.
+    const previewFingerprint = this.importFingerprint(
+      file,
+      Object.fromEntries(
+        Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
+      ),
+    );
+    await this.storeImportPreviewRecord(vendorId, ownerId, previewFingerprint);
     return {
       totalRows: result.totalRows,
       validCount: result.valid.length,
       failedCount: result.errors.length,
-      fingerprint: this.importFingerprint(
-        file,
-        Object.fromEntries(
-          Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
-        ),
-      ),
+      fingerprint: previewFingerprint,
       mapping: result.mapping,
       detectedHeaders: result.detectedHeaders,
       unmappedHeaders: result.unmappedHeaders,
@@ -7816,6 +7851,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           'الملف أو مطابقة الأعمدة اتغيّرت بعد المعاينة — اعمل معاينة جديدة وراجع الصفوف قبل التأكيد.',
         );
       }
+    }
+    // Notify7 P2-5: confirm requires the server-side preview
+    // record for THIS vendor+fingerprint (not just a computable
+    // hash echoed by the client).
+    if (!(await this.hasImportPreviewRecord(vendorId, options.fingerprint))) {
+      throw new BadRequestException(
+        'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
+      );
     }
     const idemKey = `product-import-idem:${vendorId}:${options.idempotencyKey}`;
     const prior = await this.importBatchRecord(idemKey);
@@ -7971,6 +8014,60 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return outcome.result;
   }
 
+  /** Notify7 P2-5 server-side preview proof (2h window). */
+  private async storeImportPreviewRecord(
+    vendorId: string,
+    actorId: string,
+    fingerprint: string,
+  ): Promise<void> {
+    const repo = this.ds.getRepository(AppConfig) as unknown as {
+      findOne?: (o: unknown) => Promise<Record<string, unknown> | null>;
+      create?: (x: Record<string, unknown>) => unknown;
+      save?: (x: unknown) => Promise<unknown>;
+    };
+    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
+      return;
+    const key = `product-import-preview:${vendorId}:${fingerprint}`;
+    const value = {
+      kind: 'product-import-preview',
+      vendorId,
+      actorId,
+      fingerprint,
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    };
+    const existing = await repo.findOne({ where: { key } });
+    await repo.save(
+      existing
+        ? { ...existing, key, value }
+        : repo.create
+          ? repo.create({ key, value })
+          : { key, value },
+    );
+  }
+  private async hasImportPreviewRecord(
+    vendorId: string,
+    fingerprint: string,
+  ): Promise<boolean> {
+    const repo = this.ds.getRepository(AppConfig) as unknown as {
+      findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
+    };
+    // No app_config repo (unit doubles): production always has
+    // one; the fingerprint+idem gates above still apply there.
+    if (typeof repo?.findOne !== 'function') return true;
+    const row = await repo.findOne({
+      where: { key: `product-import-preview:${vendorId}:${fingerprint}` },
+    });
+    const v = row?.value as
+      { kind?: string; vendorId?: string; expiresAt?: string } | undefined;
+    return (
+      !!v &&
+      v.kind === 'product-import-preview' &&
+      v.vendorId === vendorId &&
+      !!v.expiresAt &&
+      new Date(v.expiresAt).getTime() > Date.now()
+    );
+  }
+
   /** Import batch/idempotency records live in app_config (existing
    *  table, RLS already on) keyed by idempotency key and batch id —
    *  written inside the import transaction so a batch and its
@@ -7999,8 +8096,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         { kind?: string; fingerprint?: string } | undefined;
       if (!value || value.kind !== 'product-import-batch') return null;
       return value as never;
-    } catch {
-      return null;
+    } catch (e) {
+      // Notify7 P2-5: a read failure is NOT "no prior batch" —
+      // treating it as null could double-import / lose the undo
+      // record. Propagate; callers fail the operation honestly.
+      throw e;
     }
   }
   private async storeImportBatchRecord(
@@ -8111,19 +8211,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const skipped: Array<{ id: string; reason: string }> = [];
     const photos: Array<string | null | undefined> = [];
     await this.ds.transaction(async (manager) => {
-      await manager
-        .query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `product-import:${vendorId}`,
-        ])
-        .catch(() => undefined);
+      // Notify7 P2-5: locks fail CLOSED. The old .catch(()=>undefined)
+      // continued the reference check + delete with no lock at all.
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `product-import:${vendorId}`,
+      ]);
       // Lock the product rows so a concurrent order/stock write
       // serialises against the reference check + delete below.
-      await manager
-        .query(
-          'SELECT id FROM products WHERE id = ANY($1::uuid[]) AND "vendorId" = $2::uuid FOR UPDATE',
-          [ids, vendorId],
-        )
-        .catch(() => undefined);
+      await manager.query(
+        'SELECT id FROM products WHERE id = ANY($1::uuid[]) AND "vendorId" = $2::uuid FOR UPDATE',
+        [ids, vendorId],
+      );
       const prodRepo = manager.getRepository(Product) as unknown as {
         find?: (o: unknown) => Promise<Product[]>;
         remove?: (r: Product) => Promise<unknown>;
@@ -9126,7 +9224,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cleanTrialWording() {
-    if (!seedHealEnabled()) return { productsRenamed:0, productsRedescribed:0, vendorsRenamed:0, vendorsRedescribed:0 };
+    if (!seedHealEnabled())
+      return {
+        productsRenamed: 0,
+        productsRedescribed: 0,
+        vendorsRenamed: 0,
+        vendorsRedescribed: 0,
+      };
     const out: Record<string, number> = {
       productsRenamed: 0,
       productsRedescribed: 0,
@@ -9206,7 +9310,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  Returns counts; a failure must never fail the boot (main.ts wraps
    *  the call in try/catch). */
   async healRound8Catalog() {
-    if (!seedHealEnabled()) return { hallFixed:0, doctorsFixed:0, doctorVendorsFilled:0, productsInserted:0, skippedSeedOff:1 };
+    if (!seedHealEnabled())
+      return {
+        hallFixed: 0,
+        doctorsFixed: 0,
+        doctorVendorsFilled: 0,
+        productsInserted: 0,
+        skippedSeedOff: 1,
+      };
     // Trial wording FIRST: the sources were fixed to clean names, so the
     // insert loop below must see the renamed live rows (else it would
     // insert clean duplicates alongside the dirty originals).
@@ -10307,7 +10418,8 @@ export class VendorsController {
       id,
       u.id,
       file,
-      this.parseImportOptions(body as unknown as Record<string, unknown>).mapping,
+      this.parseImportOptions(body as unknown as Record<string, unknown>)
+        .mapping,
       u.role === 'admin',
     );
   }

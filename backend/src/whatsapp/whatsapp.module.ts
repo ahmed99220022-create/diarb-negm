@@ -118,17 +118,23 @@ export interface WhatsappSendOpts {
 /** Coverage-mail P1-2 caps (env-tunable, sane defaults): a paid
  *  channel must never mirror every chat line / retry / broadcast
  *  recipient without a ceiling. */
-function waCap(name: string, dflt: number): number {
+function waCap(name: string, dflt: number, max: number): number {
+  // Notify7: env caps are clamped — a typo'd 10^9 must not delete
+  // the paid-channel ceiling, a negative must not lock everyone.
   const v = Number(process.env[name]);
-  return Number.isFinite(v) && v > 0 ? Math.floor(v) : dflt;
+  return Number.isFinite(v) && v > 0 && v <= max ? Math.floor(v) : dflt;
 }
 export function whatsappCaps() {
   return {
-    perUserHour: waCap('WHATSAPP_PER_USER_HOUR_CAP', 20),
-    perUserDay: waCap('WHATSAPP_PER_USER_DAY_CAP', 50),
-    globalDay: waCap('WHATSAPP_GLOBAL_DAY_CAP', 1000),
-    dedupeWindowMs: waCap('WHATSAPP_DEDUPE_WINDOW_MS', 10 * 60_000),
-    coalesceWindowMs: waCap('WHATSAPP_COALESCE_WINDOW_MS', 5 * 60_000),
+    perUserHour: waCap('WHATSAPP_PER_USER_HOUR_CAP', 20, 200),
+    perUserDay: waCap('WHATSAPP_PER_USER_DAY_CAP', 50, 500),
+    globalDay: waCap('WHATSAPP_GLOBAL_DAY_CAP', 1000, 10000),
+    dedupeWindowMs: waCap('WHATSAPP_DEDUPE_WINDOW_MS', 10 * 60_000, 86_400_000),
+    coalesceWindowMs: waCap(
+      'WHATSAPP_COALESCE_WINDOW_MS',
+      5 * 60_000,
+      3_600_000,
+    ),
   };
 }
 /** Meta template params reject newlines/tabs/5+ spaces; strip links
@@ -296,6 +302,7 @@ export class WhatsappService {
       ...(await this.activationPackageFor(user, s)),
       caps: whatsappCaps(),
       metricsSinceBoot: { ...this.metrics },
+      metricsToday: await this.durableMetricsToday(),
     };
   }
 
@@ -579,8 +586,101 @@ export class WhatsappService {
     return true;
   }
 
+  /** Notify7 P2-1: release a claim/counter taken for a send that
+   *  was refused by a later cap or failed at Meta, so a legitimate
+   *  retry is not rejected as duplicate and quota is not burned
+   *  by a message that never went out. */
+  private async releaseClaim(key: string): Promise<void> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    try {
+      if (ds && typeof ds.query === 'function') {
+        await ds.query('DELETE FROM app_config WHERE key = $1', [key]);
+      } else {
+        this.memSeen.delete(key);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `WhatsApp claim release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  private async decrementCounter(key: string): Promise<void> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    try {
+      if (ds && typeof ds.query === 'function') {
+        await ds.query(
+          `UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $1`,
+          [key],
+        );
+      } else {
+        this.memCounters.set(
+          key,
+          Math.max(0, (this.memCounters.get(key) ?? 0) - 1),
+        );
+      }
+    } catch (e) {
+      this.logger.warn(
+        `WhatsApp counter release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  /** Notify7 P2-10: durable daily metrics in app_config (atomic
+   *  counters, owner-only keys) so sent/failed/skipped history —
+   *  i.e. channel cost — survives restart and spans instances.
+   *  metricsSinceBoot stays for compatibility. */
+  private async recordMetric(
+    kind: 'sent' | 'failed' | 'skipped',
+  ): Promise<void> {
+    const day = new Date().toISOString().slice(0, 10);
+    try {
+      await this.bumpCounter(`wa-metrics:${day}:${kind}`);
+    } catch (e) {
+      this.logger.warn(
+        `WhatsApp metric persist failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  async durableMetricsToday(): Promise<{
+    day: string;
+    sent: number;
+    failed: number;
+    skipped: number;
+  }> {
+    const day = new Date().toISOString().slice(0, 10);
+    const read = async (kind: string): Promise<number> => {
+      const ds = this.ds as unknown as {
+        query?: (sql: string, params: unknown[]) => Promise<unknown>;
+      };
+      const key = `wa-metrics:${day}:${kind}`;
+      if (ds && typeof ds.query === 'function') {
+        const rows = (await ds
+          .query(
+            `SELECT (value->>'n')::int AS n FROM app_config WHERE key = $1`,
+            [key],
+          )
+          .catch(() => [])) as Array<{ n?: number }>;
+        return Number(rows?.[0]?.n ?? 0);
+      }
+      return this.memCounters.get(key) ?? 0;
+    };
+    return {
+      day,
+      sent: await read('sent'),
+      failed: await read('failed'),
+      skipped: await read('skipped'),
+    };
+  }
+
   private skip(reason: string) {
     this.metrics.skipped++;
+    void this.recordMetric('skipped');
     return { ok: false, skipped: reason };
   }
 
@@ -635,6 +735,7 @@ export class WhatsappService {
       const res = await send({ url, token, body });
       if (!res.ok) {
         this.metrics.failed++;
+        await this.recordMetric('failed');
         // P2-4: failure is visible (status only — never phone/text).
         this.logger.warn(
           `WhatsApp send failed: meta-http-${res.status} template=${templateName} lang=${language}`,
@@ -642,9 +743,11 @@ export class WhatsappService {
         return { ok: false, error: 'meta-http-' + res.status };
       }
       this.metrics.sent++;
+      await this.recordMetric('sent');
       return { ok: true };
     } catch (e) {
       this.metrics.failed++;
+      await this.recordMetric('failed');
       this.logger.warn(
         `WhatsApp send failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
@@ -664,6 +767,7 @@ export class WhatsappService {
     bodyAr: string,
     opts: WhatsappSendOpts = {},
   ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+    let undoClaim: (() => Promise<void>) | null = null;
     try {
       const s = await this.readSettings();
       if (!s.enabled) return this.skip('disabled');
@@ -695,45 +799,52 @@ export class WhatsappService {
       if (!to) return this.skip('no-phone');
       const caps = whatsappCaps();
       // Dedupe/idempotency/coalesce claims BEFORE counters so a
-      // duplicate never burns quota. Explicit key wins; else
-      // same user+content inside the window is one message; a
-      // coalesce key (chat tag) sends at most once per window.
+      // duplicate never burns quota. Notify7 P2-1: the claim and
+      // every counter taken are RELEASED if a later cap refuses
+      // or Meta fails — a legitimate retry must not be rejected
+      // as duplicate for 10min/24h, and sequential counters must
+      // not burn hour/day quota on a global-day refusal.
       const hash = (x: string) =>
         createHash('sha256').update(x).digest('hex').slice(0, 32);
-      if (opts.idempotencyKey) {
-        const first = await this.claimOnce(
-          `wa-claim:idem:${hash(userId + ':' + opts.idempotencyKey)}`,
-          24 * 3600_000,
-        );
-        if (!first) return this.skip('duplicate');
-      } else if (opts.coalesceKey) {
-        const first = await this.claimOnce(
-          `wa-claim:coal:${hash(userId + ':' + opts.coalesceKey)}`,
-          caps.coalesceWindowMs,
-        );
-        if (!first) return this.skip('coalesced');
-      } else {
-        const first = await this.claimOnce(
-          `wa-claim:content:${hash(userId + '\n' + titleAr + '\n' + bodyAr)}`,
-          caps.dedupeWindowMs,
-        );
-        if (!first) return this.skip('duplicate');
-      }
+      const claimKey = opts.idempotencyKey
+        ? `wa-claim:idem:${hash(userId + ':' + opts.idempotencyKey)}`
+        : opts.coalesceKey
+          ? `wa-claim:coal:${hash(userId + ':' + opts.coalesceKey)}`
+          : `wa-claim:content:${hash(userId + '\n' + titleAr + '\n' + bodyAr)}`;
+      const claimWindow = opts.idempotencyKey
+        ? 24 * 3600_000
+        : opts.coalesceKey
+          ? caps.coalesceWindowMs
+          : caps.dedupeWindowMs;
+      if (!(await this.claimOnce(claimKey, claimWindow)))
+        return this.skip(opts.coalesceKey ? 'coalesced' : 'duplicate');
       const now = new Date();
       const day = now.toISOString().slice(0, 10);
       const hour = now.toISOString().slice(0, 13);
-      if (
-        (await this.bumpCounter(`wa-rate:u:${userId}:h:${hour}`)) >
-        caps.perUserHour
-      )
-        return this.skip('rate-limited-user-hour');
-      if (
-        (await this.bumpCounter(`wa-rate:u:${userId}:d:${day}`)) >
-        caps.perUserDay
-      )
-        return this.skip('rate-limited-user-day');
-      if ((await this.bumpCounter(`wa-rate:g:d:${day}`)) > caps.globalDay)
-        return this.skip('rate-limited-global-day');
+      const counterKeys = [
+        `wa-rate:u:${userId}:h:${hour}`,
+        `wa-rate:u:${userId}:d:${day}`,
+        `wa-rate:g:d:${day}`,
+      ];
+      const counterCaps = [caps.perUserHour, caps.perUserDay, caps.globalDay];
+      const counterReasons = [
+        'rate-limited-user-hour',
+        'rate-limited-user-day',
+        'rate-limited-global-day',
+      ];
+      const taken: string[] = [];
+      const releaseAll = async () => {
+        await this.releaseClaim(claimKey);
+        for (const k of taken) await this.decrementCounter(k);
+      };
+      undoClaim = releaseAll;
+      for (let i = 0; i < counterKeys.length; i++) {
+        taken.push(counterKeys[i]);
+        if ((await this.bumpCounter(counterKeys[i])) > counterCaps[i]) {
+          await releaseAll();
+          return this.skip(counterReasons[i]);
+        }
+      }
       // Language: English-preference user gets English params +
       // en template version when a quality translation exists;
       // otherwise Arabic (original, never hidden).
@@ -757,14 +868,18 @@ export class WhatsappService {
           body = bEn;
         }
       }
-      return await this.sendTemplate(
+      const sent = await this.sendTemplate(
         to,
         WHATSAPP_TEMPLATES[0].name,
         [maskPrivateForPush(title), maskPrivateForPush(body)],
         lang,
       );
+      if (!sent.ok) await releaseAll();
+      return sent;
     } catch (e) {
+      if (undoClaim) await undoClaim();
       this.metrics.failed++;
+      await this.recordMetric('failed');
       this.logger.warn(
         `WhatsApp notification failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );

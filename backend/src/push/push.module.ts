@@ -701,7 +701,11 @@ export class RealtimeService {
       // gone / non-active / forced password change => all streams;
       // tokenVersion moved => only streams bound to a stale one;
       // session revoked/expired => only streams bound to that sid.
-      if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' || u.mustChangePassword) {
+      if (
+        !u ||
+        effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' ||
+        u.mustChangePassword
+      ) {
         invalid.set(b.userId, 'all');
         continue;
       }
@@ -749,7 +753,8 @@ export class RealtimeService {
         const osess = ib.impSid ? sessById.get(ib.impSid) : undefined;
         const live =
           !!owner &&
-          effectiveAccountStatus(owner.status, owner.statusExpiresAt) === 'active' &&
+          effectiveAccountStatus(owner.status, owner.statusExpiresAt) ===
+            'active' &&
           owner.role === 'admin' &&
           ib.impTv !== null &&
           (owner.tokenVersion ?? 0) === ib.impTv &&
@@ -952,7 +957,11 @@ export class RealtimeService {
     }
   }
 
-  private deliverLocal(userId: string, event: RealtimeEvent, seq?: number): number {
+  private deliverLocal(
+    userId: string,
+    event: RealtimeEvent,
+    seq?: number,
+  ): number {
     if (
       event.kind === REALTIME_REVOKE_KIND ||
       event.kind === REALTIME_REVOKE_SESSION_KIND
@@ -960,7 +969,11 @@ export class RealtimeService {
       return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
-    const msg: MessageEvent = { type: 'dn', data: event, ...(seq ? { id: String(seq) } : {}) } as MessageEvent;
+    const msg: MessageEvent = {
+      type: 'dn',
+      data: event,
+      ...(seq ? { id: String(seq) } : {}),
+    } as MessageEvent;
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -1456,12 +1469,12 @@ export class PushService {
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
   private testCooldown = new Map<string, number>();
-  // Notify-extra P2-8: short-TTL cache of the per-user channel
-  // preference so the mute check is not a DB read per push.
-  private prefCache = new Map<
-    string,
-    { at: number; pushEnabled: boolean; whatsappEnabled: boolean }
-  >();
+  // Notify7 P2-9: NO preference cache. The old 60s per-process
+  // cache meant a mute on one instance kept sending from another
+  // for up to a minute (OFF was not immediate across instances)
+  // and a cached "enabled" crossed a partial DB outage. One
+  // indexed app_config read per notification is the price of an
+  // honest OFF; WhatsApp already read fresh.
 
   constructor(
     @InjectRepository(PushSubscription)
@@ -1498,13 +1511,6 @@ export class PushService {
     pushEnabled: boolean;
     whatsappEnabled: boolean;
   }> {
-    const cached = this.prefCache.get(userId);
-    if (cached && Date.now() - cached.at < 60_000) {
-      return {
-        pushEnabled: cached.pushEnabled,
-        whatsappEnabled: cached.whatsappEnabled,
-      };
-    }
     let prefs = { pushEnabled: true, whatsappEnabled: true };
     if (this.ds && typeof this.ds.query === 'function') {
       try {
@@ -1523,15 +1529,6 @@ export class PushService {
         // outage; the bell row is durable. Not cached, so recovery
         // is immediate on the next read.
         return { pushEnabled: false, whatsappEnabled: false };
-      }
-    }
-    this.prefCache.set(userId, { at: Date.now(), ...prefs });
-    if (this.prefCache.size > 5000) {
-      // Evict oldest half — clear-all reset every cooldown (P2-9).
-      let i = 0;
-      for (const k of this.prefCache.keys()) {
-        if (++i > 2500) break;
-        this.prefCache.delete(k);
       }
     }
     return prefs;
@@ -1555,7 +1552,6 @@ export class PushService {
         [`notif-pref:${userId}`, JSON.stringify(next)],
       );
     }
-    this.prefCache.set(userId, { at: Date.now(), ...next });
     return next;
   }
 
@@ -1806,27 +1802,37 @@ export class PushService {
     // owner-enabled, secret, per-user mute fail-closed, caps,
     // dedupe/coalesce). Chat bursts coalesce by tag; renotify=false
     // marks burst traffic. Never throws into the caller.
-    if (this.whatsapp && !opts.skipWhatsapp) {
-      try {
-        await this.whatsapp.sendNotification(
-          userId,
-          payload.title,
-          payload.body,
-          {
-            allowInactive: opts.allowInactive,
+    // Notify7 P1-3: WhatsApp is dispatched in the BACKGROUND
+    // after push/SSE below — never awaited on this choke point.
+    // It used to sit before localize/queue/SSE, so a hanging Meta
+    // (5s timeout x sequential recipients) stalled the original
+    // HTTP transition and delayed the instant push channel.
+    const whatsappJob =
+      this.whatsapp && !opts.skipWhatsapp
+        ? {
+            title: payload.title,
+            body: payload.body,
             titleEn: payload.titleEn,
             bodyEn: payload.bodyEn,
-            idempotencyKey: opts.whatsappIdempotencyKey,
-            coalesceKey:
-              payload.renotify === false && payload.tag
-                ? payload.tag
-                : undefined,
-          },
-        );
-      } catch {
-        /* best-effort — bell + push continue */
-      }
-    }
+          }
+        : null;
+    const dispatchWhatsapp = () => {
+      if (!whatsappJob || !this.whatsapp) return;
+      void this.whatsapp
+        .sendNotification(userId, whatsappJob.title, whatsappJob.body, {
+          allowInactive: opts.allowInactive,
+          titleEn: whatsappJob.titleEn,
+          bodyEn: whatsappJob.bodyEn,
+          idempotencyKey: opts.whatsappIdempotencyKey,
+          coalesceKey:
+            payload.renotify === false && payload.tag ? payload.tag : undefined,
+        })
+        .catch((e: unknown) => {
+          this.logger.warn(
+            `WhatsApp background dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+          );
+        });
+    };
     // P1-6: لغة المستلم على الخادم تحسم نص push؛ إنجليزي
     // بترجمة مكتملة الجودة فقط، وإلا الأصل العربي كما هو.
     payload = await this.localizePayload(userId, payload);
@@ -1861,11 +1867,14 @@ export class PushService {
         this.logger.error(
           `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
-        return this.sendToUserDirect(userId, payload, {
+        const direct = await this.sendToUserDirect(userId, payload, {
           skipRealtime: true,
           allowInactive: opts.allowInactive,
         });
+        dispatchWhatsapp();
+        return direct;
       }
+      dispatchWhatsapp();
       return {
         subscriptions: 0,
         sent: 0,
@@ -1874,7 +1883,9 @@ export class PushService {
         queued: true,
       };
     }
-    return this.sendToUserDirect(userId, payload, opts);
+    const direct = await this.sendToUserDirect(userId, payload, opts);
+    dispatchWhatsapp();
+    return direct;
   }
 
   private async localizePayload(
@@ -2159,17 +2170,37 @@ export class PushController {
     }
   }
 
-  private async admissionClassFor(user: AuthedUser): Promise<RealtimeAdmissionClass> {
+  private async admissionClassFor(
+    user: AuthedUser,
+  ): Promise<RealtimeAdmissionClass> {
     try {
-      const db = this.ds ? await this.ds.getRepository(User).findOne({ where: { id: user.id }, select: { id: true, role: true, email: true, scopeVendorId: true } }) : null;
+      const db = this.ds
+        ? await this.ds
+            .getRepository(User)
+            .findOne({
+              where: { id: user.id },
+              select: {
+                id: true,
+                role: true,
+                email: true,
+                scopeVendorId: true,
+              },
+            })
+        : null;
       if (db) {
         if (isPlatformOwnerIdentity(db)) return 'owner';
         if (db.role === 'vendor' || db.scopeVendorId) return 'vendor';
         if (db.role === 'courier') return 'courier';
         return 'customer';
       }
-    } catch { /* fall through to claim-based */ }
-    return user.role === 'vendor' ? 'vendor' : user.role === 'courier' ? 'courier' : 'customer';
+    } catch {
+      /* fall through to claim-based */
+    }
+    return user.role === 'vendor'
+      ? 'vendor'
+      : user.role === 'courier'
+        ? 'courier'
+        : 'customer';
   }
 
   /** Public: the frontend needs the public key to subscribe, and the
