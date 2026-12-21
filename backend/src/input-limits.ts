@@ -18,6 +18,23 @@ import { BadRequestException } from '@nestjs/common';
 /** Ceiling of a decimal(10,2) money column (65 such columns). */
 export const MAX_MONEY_EGP = 99999999.99;
 
+/** ADV5 catalog P1-1: a duplicated query param (?q=a&q=b) or a
+ *  bracket param (?q[x]=a) arrives as array/object — .trim() on it
+ *  500'd public search. Normalise at the boundary: first string of
+ *  an array wins; anything else is an honest Arabic 400. */
+export function scalarQueryParam(
+  value: unknown,
+  label = 'قيمة البحث',
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const first = value.find((v) => typeof v === 'string');
+    if (first !== undefined) return first;
+  }
+  throw new BadRequestException(`${label} مش صحيحة — اكتبها مرة واحدة كنص`);
+}
+
 /** Pagination offset ceiling — far past any real list, far below the
  *  int4 overflow a raw `?offset=1e30` used to risk in OFFSET. */
 export const MAX_OFFSET = 1000000;
