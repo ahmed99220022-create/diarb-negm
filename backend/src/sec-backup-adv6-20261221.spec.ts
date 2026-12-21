@@ -158,18 +158,49 @@ describe('sec P2-5 ad counter fingerprint dedupe', () => {
   });
 });
 
-describe('sec P2-6 tesseract core integrity verified before init', () => {
-  it('both LSTM core variants pinned sha384 and verified pre-createWorker', () => {
-    expect(HTML).toContain(
+describe('sec P2-6 tesseract core integrity (self-hosted merge)', () => {
+  // Semantic-stage3 (2026-12-21): capacity-debt self-hosted
+  // tesseract under vendor/tesseract-5.1.1/, superseding the
+  // CDN-era runtime w3VerifyTesseractCore() — same-origin core
+  // files are pinned by SHA256SUMS (supplychain-check.sh) and
+  // the main script by sha384 SRI. The two LSTM core sha384
+  // pins from the sec branch must still match the vendored
+  // bytes exactly, or the merge swapped the core silently.
+  it('vendored core bytes match the sec sha384 pins; SRI + sums hold', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const crypto = require('crypto') as typeof import('crypto');
+    const dir = path.join(ROOT, 'frontend', 'vendor', 'tesseract-5.1.1');
+    const sha384 = (f: string) =>
+      'sha384-' +
+      crypto
+        .createHash('sha384')
+        .update(fs.readFileSync(path.join(dir, f)))
+        .digest('base64');
+    expect(sha384('tesseract-core-simd-lstm.wasm.js')).toBe(
       'sha384-YM1G+zaWYy9VSRP2C101LCgzh7n3Hqb6OEm9qDoZYgCADsni3nnECskC3WialQB7',
     );
-    expect(HTML).toContain(
+    expect(sha384('tesseract-core-lstm.wasm.js')).toBe(
       'sha384-EKWY5JDwphQoyxhvYU7eaCcyQ0EdV6fZK3L2vzfZcv2ichRdNd6pSnyWPNv6fMuR',
     );
-    expect(HTML).toContain('w3VerifyTesseractCore()');
-    expect(HTML.indexOf('w3VerifyTesseractCore()')).toBeLessThan(
-      HTML.indexOf('T.createWorker'),
-    );
+    // Main script SRI in the page matches the vendored file.
+    expect(HTML).toContain(sha384('tesseract.min.js'));
+    expect(HTML).toContain('s.integrity = W3_TESS_SRI');
+    // SHA256SUMS covers every vendored asset and matches bytes.
+    const sums = read(path.join(dir, 'SHA256SUMS'));
+    for (const line of sums.trim().split('\n')) {
+      const [hex, file] = line.split(/\s+/);
+      const actual = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(dir, file)))
+        .digest('hex');
+      expect(actual).toBe(hex);
+    }
+    // No CDN fetch remains in the OCR loader; worker/core/lang
+    // are all same-origin vendored paths.
+    const ocr = HTML.slice(HTML.indexOf('function w3LoadTesseract'));
+    expect(ocr.slice(0, 4000)).not.toContain('jsdelivr');
+    expect(HTML).toContain("workerPath: w3TessBase() + 'worker.min.js'");
+    expect(HTML).toContain("langPath: w3TessBase() + 'lang'");
   });
 });
 

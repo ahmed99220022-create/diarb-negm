@@ -174,14 +174,18 @@ describe('migration chain completeness', () => {
     // (2026-12-21), rls-deny-all-tables.sql too (convergent sweep):
     // the only two duplicates.
     expect(runAll.filter((f) => f === 'platform-backup.sql')).toHaveLength(2);
-    expect(
-      runAll.filter((f) => f === 'rls-deny-all-tables.sql'),
-    ).toHaveLength(2);
+    expect(runAll.filter((f) => f === 'rls-deny-all-tables.sql')).toHaveLength(
+      2,
+    );
     const runAllUnique = [...new Set(runAll)];
     expect([...runAllUnique].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAllUnique);
-    expect(runAll.length).toBe(97); // 95 unique + 2 dual-listed
-    expect(verify.length).toBe(95); // +coverage-db-convergent.sql (2026-12-21)
+    // Semantic-stage3 P1-3/P2-3 (2026-12-21): 95 at coverage-db
+    // (a real convergent file, not an alias of sec-adv6; the
+    // capacity-debt unit added no migration) + sec-backup-adv6 +
+    // classifieds-admin-adv5 + bookings-catalog-adv6 = 98 unique.
+    expect(runAll.length).toBe(100); // 98 unique + 2 dual-listed
+    expect(verify.length).toBe(98);
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

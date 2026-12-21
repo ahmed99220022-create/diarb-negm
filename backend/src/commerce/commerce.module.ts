@@ -376,7 +376,6 @@ import {
   intervalInsideWorkingWindow,
   serviceBookingCapacity,
   salonTotalPrice,
-  bookingCompletableAt,
   customerMayReschedule,
   WAITLIST_HOLD_MINUTES,
   waitlistHoldActive,
@@ -8735,9 +8734,6 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const editCat = v.categoryId
-      ? await this.categories.findOne({ where: { id: v.categoryId } })
-      : null;
     // Food-extra F-03: edit runs the SAME vendor gates as create —
     // suspended/frozen/unapproved/disabled-section/not-activated/
     // closed shop edits used to sail through and reprice.
@@ -10844,7 +10840,7 @@ export class CommerceService {
     // vendor row lock so a duplicate call (the old code called
     // this twice per verdict) can never double-count a strike.
     let strikes: number | null = null;
-    let vendorName = '';
+    let vendorName: string = '';
     const run = async (
       findVendor: () => Promise<Vendor | null>,
       alreadyRecorded: () => Promise<boolean>,
@@ -10906,7 +10902,7 @@ export class CommerceService {
     } else {
       await run(
         () => this.vendors.findOne({ where: { id: vendorId } }),
-        async () => false,
+        () => Promise.resolve(false),
         async (n) => {
           await this.vendors.update(
             { id: vendorId },
@@ -10918,12 +10914,16 @@ export class CommerceService {
         },
       );
     }
-    if (strikes !== null && strikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES) {
+    const finalStrikes: number | null = strikes;
+    if (
+      finalStrikes !== null &&
+      finalStrikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES
+    ) {
       await this.notifyAdmins(
         'payment',
         'تاجر بيرفض تأكيدات صحيحة',
-        `النشاط «${vendorName}» اترفضت منه ${strikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
-        { vendorId, strikes, actionKind: 'vendor_flagged' },
+        `النشاط «${vendorName}» اترفضت منه ${finalStrikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        { vendorId, strikes: finalStrikes, actionKind: 'vendor_flagged' },
       );
     }
   }
@@ -20056,7 +20056,7 @@ export class CommerceService {
     // same-staff bookings occupy THIS chair; unassigned service
     // bookings + other chairs occupy the POOL (they close this
     // chair only when the pool is full, never one-for-one).
-    let salonPoolRows: Array<Booking & { startMin: number; endMin: number }> =
+    const salonPoolRows: Array<Booking & { startMin: number; endMin: number }> =
       [];
     let salonPoolCap: { half: number; hour: number } | null = null;
     if (r.type === 'salon' || r.assignedUserId) {
@@ -20804,9 +20804,9 @@ export class CommerceService {
     }
     // adv5 P2-13: booked slots were public for ANY vendor (suspended/
     // pending/frozen/government/news/disabled section) and any date.
-    const cat = v.categoryId
-      ? await this.categories.findOne({ where: { id: v.categoryId } })
-      : null;
+    // (Semantic-stage3: merge left a second `const cat` here —
+    // SyntaxError at load; the category row above is reused and
+    // BOTH guards stay, union of the two branches.)
     if (
       v.status !== 'approved' ||
       isActivityFrozen(v) ||
@@ -27290,15 +27290,23 @@ export class CommerceService {
     } catch (e) {
       const code = (e as { code?: string; driverError?: { code?: string } })
         ?.code;
-      const driverCode = (e as { driverError?: { code?: string } })
-        ?.driverError?.code;
+      const driverCode = (e as { driverError?: { code?: string } })?.driverError
+        ?.code;
       if (code === '23505' || driverCode === '23505') {
+        // Semantic-stage3 P1-1: the winner lookup must use the
+        // SAME duplicate definition as the dup check above
+        // (resource+product+duration included) — returning a
+        // different-resource row would silently join the wrong
+        // doctor's queue.
         const existing = await this.ds.getRepository(BookingWaitlist).findOne({
           where: {
             userId: user.id,
             vendorId: vendor.id,
             date: dto.date,
             startTime,
+            resourceId: dto.resourceId ?? IsNull(),
+            productId: dto.productId ?? IsNull(),
+            durationMinutes: duration,
             status: 'waiting',
           },
         });
@@ -29123,14 +29131,12 @@ export class CommerceService {
             half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
             hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
           };
-          salonPoolShifted = liveShifted.filter(
-            (x) => (x as Booking).resourceId === r!.id,
-          );
+          salonPoolShifted = liveShifted.filter((x) => x.resourceId === r!.id);
         }
         for (const off of [-1, 0, 1]) {
           const rows = await tx.find(Booking, {
             where: {
-              vendorId: r!.vendorId,
+              vendorId: r.vendorId,
               date: shiftDateStr(newDate, off),
               status: In(['confirmed', 'awaiting_payment_confirmation']),
             },
