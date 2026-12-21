@@ -51,7 +51,7 @@ describe('D-5 dead temp-password generators / local-demo paths', () => {
     expect(HTML).toContain(
       "apiPost('/admin/employees/' + id + '/temp-password'",
     );
-    expect(HTML).toContain('addTeamMember = function(){');
+    expect(HTML).toContain('addTeamMember = async function(){');
     expect(HTML).toContain('resetTeamPass = function(memberId){');
     expect(HTML).toContain('vendorTeamTab = function(b){');
     expect(HTML).toContain('saveEmployeeForm = function(){');

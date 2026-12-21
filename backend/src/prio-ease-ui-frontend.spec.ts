@@ -135,10 +135,10 @@ describe('F4 — «تم الاستلام» disambiguated for customers', () => {
   });
   it('refund confirm button reads «استلمت الفلوس», handler unchanged', () => {
     expect(html).toContain(
-      "w8ConfirmRefundReceived(\\''+r.id+'\\')\">استلمت الفلوس</button>",
+      "w8ConfirmRefundReceived(\\''+escJs(r.id)+'\\')\">استلمت الفلوس</button>",
     );
     expect(html).not.toContain(
-      "w8ConfirmRefundReceived(\\''+r.id+'\\')\">تم الاستلام</button>",
+      "w8ConfirmRefundReceived(\\''+escJs(r.id)+'\\')\">تم الاستلام</button>",
     );
   });
   it('order-received keeps «تم الاستلام»', () => {

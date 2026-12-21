@@ -115,9 +115,9 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     // (map + /[٠-٩]/ replacers), never a displayed string.
     const lines = code.split('\n');
     const hits = lines.filter((l) => /[١٢٣٤٥٦٧٨٩٠]/.test(l));
-    expect(hits.length).toBe(4); // +1 ref-code digit normalizer (unify 2026-12-16)
+    expect(hits.length).toBe(6); // digit normalizers + 24h-pharmacy detection regex
     for (const h of hits) {
-      expect(h).toMatch(/replace|\bmap\b/);
+      expect(h).toMatch(/replace|\bmap\b|open24/);
     }
   });
 

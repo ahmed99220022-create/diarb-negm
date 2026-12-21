@@ -30,7 +30,9 @@ describe('team E ease frontend', () => {
 
   it('toast zone is inline in page flow, close button tappable', () => {
     expect(html).toMatch(/\.toast-zone\{position:static;/);
-    expect(html).not.toMatch(/\.toast-zone\{[^}]*position:fixed/);
+    expect(html).not.toMatch(
+      /^\s*\.toast-zone\{[^}]*position:fixed/m,
+    ); // U-01: fixed only under body.page-open (sheet open)
     expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
   });
 

@@ -202,7 +202,7 @@ describe('R4-D458 — ad idempotency key stable per intent', () => {
     vm.createContext(sandbox);
     vm.runInContext(
       [
-        "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;",
+        "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000; var DN_IDEM_TTL_MS = 604800000; var __dnIdemSnapshot = {}; var __dnIdemPersistFailed = false; var __dnIdemPersistWarned = false; var __dnIdemExpiryWarned = false;",
         extractFn('dnIdemHash'),
         extractFn('dnIdemHashLegacy'),
         extractFn('dnIdemLoad'),
@@ -245,11 +245,14 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     expect(HTML).not.toContain('__w5obs');
     expect(HTML).not.toContain('w5ScheduleSweep');
     expect(HTML).not.toContain('document.body.textContent');
-    // Two observers only: the short-lived modal one that disconnects
-    // itself on success, and the AR/EN i18n one (2026-12-15) which
-    // runs ONLY while English is active — disconnected in Arabic,
-    // callback no-ops unless lang==='en', never a full-page scan.
-    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(2);
+    // Three observers only: the short-lived modal one that
+    // disconnects itself on success, the AR/EN i18n one
+    // (2026-12-15) which runs ONLY while English is active, and
+    // the U-14 password-toggle enhancer (targeted: only reacts
+    // to added password inputs, queued once) — never a
+    // full-page scan.
+    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(3);
+    expect(HTML).toContain('dnEnhancePasswordFields(document)');
     expect(HTML).toContain('obs.disconnect()');
     expect(HTML).toContain("if(lang !== 'en' || applying) return;");
     expect(HTML).toContain('function stopObserver()');

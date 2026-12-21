@@ -109,8 +109,8 @@ describe('Phase7-B: pool sizing across replica counts (budget formula)', () => {
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://x/y',
     });
     expect(pool.max).toBe(10);
-    expect(pool.budget.total).toBe(102); // 10x10 + boot 1 + lock 1
-    expect(pool.budget.headroom).toBe(-52);
+    expect(pool.budget.total).toBe(103); // 10x10 + boot 1 + scheduler lock reserve 2
+    expect(pool.budget.headroom).toBe(-53);
     expect(pool.warnings.join(' ')).toMatch(/pool budget exceeded/);
   });
 

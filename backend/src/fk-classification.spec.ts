@@ -52,7 +52,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(209); // +auth-extra phone_claims claimantId/holderId +support_tickets.disputeRefId (2026-12-21)
+    expect(live.size).toBe(213); // +booking_waitlist userId/vendorId/resourceId/productId (P2-2) // +auth-extra phone_claims claimantId/holderId +support_tickets.disputeRefId (2026-12-21)
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {

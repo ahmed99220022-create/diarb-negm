@@ -197,7 +197,7 @@ describe('catalog service contracts (source pins)', () => {
     );
     expect(seg).toContain('isCategoryActive(cat)');
     expect(seg).toContain('scopedStaffMayAccessVendor');
-    expect(seg).toContain("order: { createdAt: 'DESC', id: 'DESC' }");
+    expect(seg).toContain("order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' }");
   });
   it('P1-6 no JS full-catalog path remains in vendor/product lists', () => {
     expect(catalog).not.toContain('const dbPage');

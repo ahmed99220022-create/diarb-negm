@@ -141,7 +141,7 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 1 money-adv3 Order.courierCashSettledAt = 248 (unpinned at
     // merge), + 4 auth-extra PhoneClaim objectionDeadline/resolvedAt/
     // createdAt/updatedAt = 252.
-    expect(timestamptz).toBe(252);
+    expect(timestamptz).toBe(260); // +8 instant columns since 252 pin (incl. BookingWaitlist notifiedAt/createdAt/updatedAt)
     await ds.destroy().catch(() => undefined);
   });
 });

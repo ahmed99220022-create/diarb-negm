@@ -44,8 +44,8 @@ describe('F32 discovery — frontend pins', () => {
   });
 
   it('favorites: star buttons on the vendor card, the product card and the vendor page', () => {
-    expect(HTML).toContain("onclick=\"toggleFavVendor(\\''+b.id+'\\')\"");
-    expect(HTML).toContain("onclick=\"toggleFavProduct(\\''+p.id+'\\')\"");
+    expect(HTML).toContain("onclick=\"toggleFavVendor(\\''+escJs(b.id)+'\\')\"");
+    expect(HTML).toContain("onclick=\"toggleFavProduct(\\''+escJs(p.id)+'\\')\"");
     expect(HTML).toContain('ثبّت النشاط في مفضلتي');
   });
 
@@ -67,8 +67,8 @@ describe('F32 discovery — frontend pins', () => {
     expect(HTML).toContain("NEAR_SORT.mode==='gps'");
     expect(HTML).toContain("NEAR_SORT.mode==='zone'");
     // The refresh carries the sort to the server so the annotations arrive.
-    expect(HTML).toContain("'&sort=nearest&lat='");
-    expect(HTML).toContain("'&sort=nearest&area='");
+    expect(HTML).toContain('&sort=nearest&lat=');
+    expect(HTML).toContain('&sort=nearest&area=');
   });
 
   it('nearest-first: distance / zone labels come only from the server annotations', () => {

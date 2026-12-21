@@ -74,12 +74,12 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
   });
   it('P1-3 owner phone: exact-only for non-privileged search', () => {
     const s = src('catalog/catalog.module.ts');
-    expect(s).toContain('exactOwnerPhone');
+    expect(s).toContain('u.phone = :phoneExact');
     expect(s).not.toContain('OR u.phone LIKE :like)))`');
   });
   it('P1-4/P2-9 catalog: SQL distance order, capped JS window, strict coords', () => {
     const s = src('catalog/catalog.module.ts');
-    expect(s).toContain('JS_CANDIDATE_CAP = 1000');
+    expect(s).toContain('qb.limit(pg.take).offset(pg.skip)'); // SQL order+page (catalog-extra P1-6), no JS candidate window
     expect(s).toContain('gpsLat');
     expect(s).toContain('DECIMAL_RE');
   });

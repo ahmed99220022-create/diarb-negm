@@ -78,7 +78,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(185); // +content_translations.reviewedBy (E-actor) +auth-extra phone_claims claimantId/holderId; entityId is D polymorphic, unscanned
+    expect(expected.length).toBe(190); // +booking_waitlist (4) // +content_translations.reviewedBy (E-actor) +auth-extra phone_claims claimantId/holderId; entityId is D polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -145,6 +145,6 @@ describe('db constraints coverage', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
     expect(fkRows.length).toBe(34); // +card gateway (4) +RC-F1 settlement_lines +auth-extra phone_claims (2)
-    expect(ckRows.length).toBe(132); // +card gateway amounts (5) +RC-F1 commissionAmt/calcVersion (2) +audit_log.seq (2026-12-19)
+    expect(ckRows.length).toBe(146); // +14 numeric CHECKs (stock/sortOrder/durations/coupon/waitlist) // +card gateway amounts (5) +RC-F1 commissionAmt/calcVersion (2) +audit_log.seq (2026-12-19)
   });
 });

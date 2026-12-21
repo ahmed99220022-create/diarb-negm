@@ -75,6 +75,6 @@ describe('R4-HEADERS employee panel note (EN)', () => {
       "dnT('صلاحياتك الفعلية دلوقتي بس:', 'Your actual permissions right now are only:')",
     );
     expect(HTML).toContain("dnT('محتاج إجراء دلوقتي:', 'Needs action now:')");
-    expect(HTML).toContain('dnPick(p.label, p.labelEn || p.label)');
+    expect(HTML).toContain('dnPickContent(p.label, p.labelEn || p.label)');
   });
 });

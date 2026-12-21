@@ -116,7 +116,7 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
     expect(cat).toContain('pharmacyNameEn');
     const jobs = read('jobs/jobs.module.ts');
     for (const f of ['titleAr', 'titleEn', 'descriptionAr', 'specializationEn'])
-      expect(jobs).toContain(`'${f}'`);
+      expect(jobs).toContain(f);
   });
   it('لقطة الطلب وإضافاته بالإنجليزية', () => {
     expect(read('entities.ts')).toContain('nameSnapshotEn');
@@ -136,7 +136,7 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
       path.join(__dirname, '..', '..', 'frontend/sw.js'),
       'utf8',
     );
-    expect(sw).toContain("data.lang === 'en' ? 'ltr' : 'rtl'");
+    expect(sw).toContain("dir: lang === 'en' ? 'ltr' : 'rtl'");
     expect(html()).toContain("apiPatch('/auth/me', {preferredLang: lang})");
   });
 });

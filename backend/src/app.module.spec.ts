@@ -16,6 +16,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
     delete process.env.RAILWAY_ENVIRONMENT_NAME;
     delete process.env.BUILD_COMMIT_SHA;
     delete process.env.GIT_COMMIT_SHA;
+    delete process.env.SCHEDULER_ENABLED;
   });
 
   afterEach(() => {
@@ -27,6 +28,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
     expect(new HealthController().health()).toEqual({
       status: 'ok',
       commit: 'unknown',
+      scheduler: 'enabled',
     });
   });
 
@@ -43,6 +45,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
     expect(new HealthController().health()).toEqual({
       status: 'ok',
       commit: 'abcdef123456',
+      scheduler: 'enabled',
     });
   });
 });

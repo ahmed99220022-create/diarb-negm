@@ -165,7 +165,7 @@ describe('platform backup — frontend pins', () => {
       '.restore-fp-group{display:inline-block;white-space:nowrap}',
     );
     expect(HTML).toContain(
-      '#owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline-end:28px;font-size:15px}',
+      '#owner-restore-card select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline-end:28px;font-size:16px}',
     );
     expect(HTML).toContain(
       '.notice-green.restore-summary{border-inline-start:6px solid #16a34a}',
