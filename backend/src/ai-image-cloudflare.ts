@@ -58,6 +58,59 @@ export type AiFetch = (
 
 export class AiImageQuotaError extends Error {}
 
+/* CATALOG-EXTRA P2-13: provider bytes are validated BEFORE anything
+ * is stored or shown — raster only (never SVG/script), hard byte cap,
+ * magic-byte sniff must agree with the claimed type. The approval
+ * upload re-checks (defence in depth), but a giant/SVG preview must
+ * never reach the DB or the vendor's screen in the first place. */
+export const AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const AI_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export function sniffAiImageType(bytes: Buffer): string | null {
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  )
+    return 'image/jpeg';
+  if (
+    bytes.length >= 8 &&
+    bytes
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  )
+    return 'image/png';
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  )
+    return 'image/webp';
+  return null;
+}
+/** Validate a provider data-URL; returns it normalised or throws. */
+export function assertAiImageDataUrl(imageUrl: string): string {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(
+    imageUrl ?? '',
+  );
+  if (!m) throw new Error('cloudflare-ai-bad-image');
+  const bytes = Buffer.from(m[2], 'base64');
+  if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
+    throw new Error('cloudflare-ai-bad-image');
+  if (sniffAiImageType(bytes) !== m[1])
+    throw new Error('cloudflare-ai-bad-image');
+  return `data:${m[1]};base64,${bytes.toString('base64')}`;
+}
+function checkedProviderImage(bytes: Buffer, claimed: string): string {
+  if (!bytes.length || bytes.length > AI_IMAGE_MAX_BYTES)
+    throw new Error('cloudflare-ai-bad-image');
+  const sniffed = sniffAiImageType(bytes);
+  if (!sniffed || !(AI_IMAGE_TYPES as readonly string[]).includes(claimed))
+    throw new Error('cloudflare-ai-bad-image');
+  if (sniffed !== claimed) throw new Error('cloudflare-ai-bad-image');
+  return `data:${sniffed};base64,${bytes.toString('base64')}`;
+}
+
 /**
  * مزوّد Cloudflare الحقيقي. يُبنى فقط بإعدادات كاملة؛ بلا إعدادات
  * يرجع المزوّد المعطّل. الصورة ترجع data URL (base64) حتى تُحفظ
@@ -73,7 +126,18 @@ export function createCloudflareAiImageProvider(
       prompt: string,
       signal: AbortSignal,
     ): Promise<{ imageUrl: string }> {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(settings.accountId)}/ai/run/${settings.model}`;
+      // P2-13: the env model is operator input pasted into a URL path
+      // carrying the API key — encode every segment and refuse
+      // dot-segments so it can never retarget the request path.
+      const modelPath = settings.model
+        .split('/')
+        .map((seg) => {
+          if (!seg || seg === '.' || seg === '..')
+            throw new Error('cloudflare-ai-bad-model');
+          return encodeURIComponent(seg);
+        })
+        .join('/');
+      const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(settings.accountId)}/ai/run/${modelPath}`;
       const res = await fetchFn(url, {
         method: 'POST',
         headers: {
@@ -85,22 +149,28 @@ export function createCloudflareAiImageProvider(
       });
       if (res.status === 429) throw new AiImageQuotaError('quota');
       if (!res.ok) throw new Error(`cloudflare-ai-${res.status}`);
-      const type = res.headers.get('content-type') ?? '';
+      const type = (res.headers.get('content-type') ?? '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
       if (type.startsWith('image/')) {
         const bytes = Buffer.from(await res.arrayBuffer());
         if (!bytes.length) throw new Error('cloudflare-ai-empty');
-        return {
-          imageUrl: `data:${type.split(';')[0]};base64,${bytes.toString('base64')}`,
-        };
+        return { imageUrl: checkedProviderImage(bytes, type) };
       }
       const body = (await res.json()) as { result?: { image?: string } };
       const image = body?.result?.image;
-      if (!image) throw new Error('cloudflare-ai-empty');
-      return {
-        imageUrl: image.startsWith('data:')
-          ? image
-          : `data:image/jpeg;base64,${image}`,
-      };
+      if (!image || typeof image !== 'string')
+        throw new Error('cloudflare-ai-empty');
+      // Bare base64 from the JSON API is JPEG by contract — sniff it
+      // instead of trusting the label; a data: URL must pass the same
+      // raster/size/sniff gate (SVG and giants die here).
+      if (image.startsWith('data:'))
+        return { imageUrl: assertAiImageDataUrl(image) };
+      const bare = Buffer.from(image, 'base64');
+      const sniffed = sniffAiImageType(bare);
+      if (!sniffed) throw new Error('cloudflare-ai-bad-image');
+      return { imageUrl: checkedProviderImage(bare, sniffed) };
     },
   };
 }

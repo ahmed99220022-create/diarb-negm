@@ -404,12 +404,99 @@ function attr(tag: string, name: string): string | null {
   return m ? xmlDecode(m[1]) : null;
 }
 
+/* CATALOG-EXTRA P1-1: linear XML tag scanner. The old lazy regexes
+ * (<row...>([\s\S]*?)</row> etc.) are quadratic on repeated UNCLOSED
+ * tags: no match ever completes, so no counter is reached and every
+ * attempt rescans to end-of-text, freezing the single Node thread
+ * (8k unclosed tags ≈ 500ms; an 8MB sheet holds millions). This
+ * scanner walks indexOf once, caps block count BEFORE collecting,
+ * and rejects an unclosed block immediately — O(n) always. */
+const XLSX_TOO_BIG_AR =
+  'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.';
+const XLSX_BAD_AR =
+  'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه وحاول تاني.';
+interface XmlBlock {
+  attrs: string;
+  body: string | null; // null = self-closing
+}
+function scanXmlBlocks(
+  xml: string,
+  tag: string,
+  maxBlocks: number,
+): XmlBlock[] {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  const out: XmlBlock[] = [];
+  let pos = 0;
+  for (;;) {
+    const at = xml.indexOf(open, pos);
+    if (at < 0) return out;
+    const after = xml[at + open.length];
+    if (after !== '>' && after !== '/' && !/\s/.test(after ?? '')) {
+      pos = at + open.length;
+      continue;
+    }
+    // End of the opening tag, respecting quoted attribute values.
+    let i = at + open.length;
+    let quote = '';
+    while (i < xml.length) {
+      const ch = xml[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+      i++;
+    }
+    if (i >= xml.length) throw new ProductImportFileError(XLSX_BAD_AR);
+    const attrs = xml.slice(at + open.length, i);
+    if (out.length >= maxBlocks)
+      throw new ProductImportFileError(XLSX_TOO_BIG_AR);
+    if (attrs.trimEnd().endsWith('/')) {
+      out.push({ attrs, body: null });
+      pos = i + 1;
+      continue;
+    }
+    const end = xml.indexOf(close, i + 1);
+    if (end < 0) throw new ProductImportFileError(XLSX_BAD_AR);
+    out.push({ attrs, body: xml.slice(i + 1, end) });
+    pos = end + close.length;
+  }
+}
+/** Opening tags only (workbook sheets / relationships). */
+function scanXmlOpenTags(xml: string, tag: string, max: number): string[] {
+  const open = `<${tag}`;
+  const out: string[] = [];
+  let pos = 0;
+  for (;;) {
+    const at = xml.indexOf(open, pos);
+    if (at < 0) return out;
+    const after = xml[at + open.length];
+    if (after !== '>' && after !== '/' && !/\s/.test(after ?? '')) {
+      pos = at + open.length;
+      continue;
+    }
+    let i = at + open.length;
+    let quote = '';
+    while (i < xml.length) {
+      const ch = xml[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+      i++;
+    }
+    if (i >= xml.length) throw new ProductImportFileError(XLSX_BAD_AR);
+    if (out.length >= max) throw new ProductImportFileError(XLSX_TOO_BIG_AR);
+    out.push(xml.slice(at, i + 1));
+    pos = i + 1;
+  }
+}
+
 /** كل نصوص <t> داخل مقطع XML (shared string أو inlineStr). */
 function tTexts(xml: string): string {
   let out = '';
-  const re = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>|<t(?:\s[^>]*)?\/>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) out += xmlDecode(m[1] ?? '');
+  for (const b of scanXmlBlocks(xml, 't', 10_000))
+    out += xmlDecode(b.body ?? '');
   return out;
 }
 
@@ -430,16 +517,16 @@ export function parseXlsx(buf: Buffer): string[][] {
     );
   const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '';
   const relMap = new Map<string, string>();
-  for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id = attr(m[0], 'Id');
-    const target = attr(m[0], 'Target');
+  for (const tagText of scanXmlOpenTags(rels, 'Relationship', 1000)) {
+    const id = attr(tagText, 'Id');
+    const target = attr(tagText, 'Target');
     if (id && target)
       relMap.set(id, target.replace(/^\/?xl\//, '').replace(/^\//, ''));
   }
   const sheets: Array<{ name: string; path: string }> = [];
-  for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
-    const name = attr(m[0], 'name') ?? '';
-    const rid = attr(m[0], 'r:id');
+  for (const tagText of scanXmlOpenTags(workbook, 'sheet', 1000)) {
+    const name = attr(tagText, 'name') ?? '';
+    const rid = attr(tagText, 'r:id');
     const target = rid ? relMap.get(rid) : undefined;
     sheets.push({
       name,
@@ -464,15 +551,11 @@ export function parseXlsx(buf: Buffer): string[][] {
   const shared: string[] = [];
   const sharedXml = files.get('xl/sharedStrings.xml')?.toString('utf8');
   if (sharedXml) {
-    for (const m of sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-      // H2: bound retained shared strings (500 rows × 12 cols of
-      // real data needs nowhere near this).
-      if (shared.length >= 20_000)
-        throw new ProductImportFileError(
-          'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
-        );
-      shared.push(tTexts(m[1]));
-    }
+    // H2 + P1-1: cap enforced by the linear scanner before the
+    // 20,001st block is collected (500 rows × 12 cols of real data
+    // needs nowhere near this).
+    for (const b of scanXmlBlocks(sharedXml, 'si', 20_000))
+      shared.push(tTexts(b.body ?? ''));
   }
 
   // H2: row/column indexes are attacker-controlled — cap them
@@ -483,10 +566,8 @@ export function parseXlsx(buf: Buffer): string[][] {
   const grid: string[][] = [];
   const seenRows = new Set<number>();
   let cellCount = 0;
-  for (const rowMatch of sheetXml.matchAll(
-    /<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g,
-  )) {
-    const rowAttrs = rowMatch[1] ?? rowMatch[3] ?? '';
+  for (const rowBlock of scanXmlBlocks(sheetXml, 'row', MAX_GRID_ROW + 1)) {
+    const rowAttrs = rowBlock.attrs;
     const rAttr = attr(rowAttrs, 'r');
     const rowIdx = rAttr ? parseInt(rAttr, 10) - 1 : grid.length;
     if (!Number.isInteger(rowIdx) || rowIdx < 0 || rowIdx > MAX_GRID_ROW) {
@@ -504,15 +585,13 @@ export function parseXlsx(buf: Buffer): string[][] {
     const cells: string[] = [];
     const seenCols = new Set<number>();
     let nextCol = 0;
-    const body = rowMatch[2] ?? '';
-    for (const c of body.matchAll(
-      /<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/g,
-    )) {
+    const body = rowBlock.body ?? '';
+    for (const c of scanXmlBlocks(body, 'c', 10_000)) {
       if (++cellCount > 100_000)
         throw new ProductImportFileError(
           'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
         );
-      const cAttrs = c[1] ?? c[3] ?? '';
+      const cAttrs = c.attrs;
       const ref = attr(cAttrs, 'r');
       const col = ref ? colIndex(ref) : nextCol;
       if (!Number.isInteger(col) || col < 0 || col > MAX_GRID_COL) {
@@ -527,11 +606,13 @@ export function parseXlsx(buf: Buffer): string[][] {
       seenCols.add(col);
       nextCol = col + 1;
       const type = attr(cAttrs, 't');
-      const inner = c[2] ?? '';
+      const inner = c.body ?? '';
       let value = '';
       if (type === 'inlineStr') value = tTexts(inner);
       else {
-        const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
+        const vAt = inner.indexOf('<v>');
+        const vEnd = vAt < 0 ? -1 : inner.indexOf('</v>', vAt + 3);
+        const v = vAt < 0 || vEnd < 0 ? undefined : inner.slice(vAt + 3, vEnd);
         if (v !== undefined) {
           if (type === 'e') {
             // Gap 2026-12-17: an Excel error cell (#DIV/0!) used
@@ -563,8 +644,16 @@ export function parseXlsx(buf: Buffer): string[][] {
 /** قراءة CSV (فاصلة/فاصلة منقوطة/تاب، اقتباس RFC4180، BOM). */
 export function parseCsv(text: string): string[][] {
   const src = text.replace(/^\uFEFF/, '');
-  const firstLine = src.split(/\r\n|\r|\n/, 1)[0] ?? '';
-  const counts = [',', ';', '\t'].map((d) => firstLine.split(d).length - 1);
+  const nlAt = src.search(/\r|\n/);
+  const firstLine = nlAt < 0 ? src : src.slice(0, nlAt);
+  // P2-9: count delimiters with a capped loop — split() on a
+  // million-comma first line materialised a million-entry array.
+  const counts = [',', ';', '\t'].map((d) => {
+    let n = 0;
+    for (let i = 0; i < firstLine.length && n <= 64; i++)
+      if (firstLine[i] === d) n++;
+    return n;
+  });
   const delim = [',', ';', '\t'][counts.indexOf(Math.max(...counts))];
   const rows: string[][] = [];
   let row: string[] = [];
@@ -572,6 +661,18 @@ export function parseCsv(text: string): string[][] {
   let quoted = false;
   // H2: a 2 MB CSV of bare newlines/commas must not materialise a
   // million-row grid before validation counts it.
+  const pushCell = () => {
+    // CATALOG-EXTRA P2-9: cap DURING the scan — a million-comma row
+    // used to build a million-entry array before pushRow rejected it,
+    // and a giant cell was echoed whole into row-error messages.
+    if (row.length >= 64 || cell.length > 10_000) {
+      throw new ProductImportFileError(
+        'الملف فيه صفوف كتير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
+      );
+    }
+    row.push(cell);
+    cell = '';
+  };
   const pushRow = () => {
     if (rows.length > 2000 || row.length > 64) {
       throw new ProductImportFileError(
@@ -588,21 +689,31 @@ export function parseCsv(text: string): string[][] {
           cell += '"';
           i++;
         } else quoted = false;
-      } else cell += ch;
+      } else {
+        cell += ch;
+        if (cell.length > 10_000)
+          throw new ProductImportFileError(
+            'الملف فيه خلية كبيرة أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
+          );
+      }
       // Gap 2026-12-17: a quote mid-cell (عسل "بلدي) used to flip
       // into quoted mode and swallow delimiters/newlines; RFC4180
       // quoting only starts at the beginning of a cell.
     } else if (ch === '"' && cell === '') quoted = true;
     else if (ch === delim) {
-      row.push(cell);
-      cell = '';
+      pushCell();
     } else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && src[i + 1] === '\n') i++;
-      row.push(cell);
-      cell = '';
+      pushCell();
       pushRow();
       row = [];
-    } else cell += ch;
+    } else {
+      cell += ch;
+      if (cell.length > 10_000)
+        throw new ProductImportFileError(
+          'الملف فيه خلية كبيرة أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.',
+        );
+    }
   }
   // Gap 2026-12-17: an unterminated quote silently merged the
   // rest of the file into one cell — reject with an Arabic fix.
@@ -611,7 +722,7 @@ export function parseCsv(text: string): string[][] {
       'الملف فيه علامة اقتباس مش مقفولة — راجع الصفوف اللي فيها اقتباس وحاول تاني، أو نزّل القالب من هنا.',
     );
   if (cell !== '' || row.length) {
-    row.push(cell);
+    pushCell();
     pushRow();
   }
   return rows;
@@ -924,12 +1035,19 @@ export function validateProductImport(
     );
   // مطابقة يدوية (خطوة ٤): التاجر يربط أعمدة ملفه بنفسه من المعاينة.
   if (ctx.mapping) {
+    // CATALOG-EXTRA P2-7: seed the collision map with the
+    // auto-detected columns — mapping description onto the detected
+    // price column used to make one column serve two fields.
     const usedCols = new Map<number, Field>();
+    for (const [f, c] of colOf) usedCols.set(c, f);
     for (const [field, col] of Object.entries(ctx.mapping) as Array<
       [Field, number]
     >) {
       if (!PRODUCT_IMPORT_FIELDS.includes(field)) continue;
       if (col === -1) {
+        const prev = colOf.get(field);
+        if (prev !== undefined && usedCols.get(prev) === field)
+          usedCols.delete(prev);
         colOf.delete(field);
         continue;
       }
@@ -944,6 +1062,13 @@ export function validateProductImport(
           'نفس العمود مربوط بحقلين — كل عمود يروح لحقل واحد بس.',
         );
       }
+      const prevCol = colOf.get(field);
+      if (
+        prevCol !== undefined &&
+        prevCol !== col &&
+        usedCols.get(prevCol) === field
+      )
+        usedCols.delete(prevCol);
       usedCols.set(col, field);
       colOf.set(field, col);
       headerOf.set(field, String(grid[headerIdx][col] ?? '').trim());
@@ -967,6 +1092,9 @@ export function validateProductImport(
       `الملف فيه ${dataRows.length} منتج — الحد الأقصى ${PRODUCT_IMPORT_MAX_ROWS} منتج في المرة الواحدة. قسّم الملف وحاول تاني.`,
     );
 
+  // CATALOG-EXTRA P2-9: never echo a giant cell whole in an error.
+  const short = (v: string): string =>
+    v.length > 80 ? `${v.slice(0, 80)}…` : v;
   const cell = (cells: string[], field: Field): string => {
     const i = colOf.get(field);
     return i === undefined ? '' : String(cells[i] ?? '').trim();
@@ -991,7 +1119,7 @@ export function validateProductImport(
     if (!priceRaw) errs.push('السعر فاضي — اكتب سعر المنتج بالجنيه.');
     else if (price === null)
       errs.push(
-        `السعر «${priceRaw}» مش رقم مفهوم — اكتبه أرقام بس زي 150 أو 150.50.`,
+        `السعر «${short(priceRaw)}» مش رقم مفهوم — اكتبه أرقام بس زي 150 أو 150.50.`,
       );
     else if (round2(price) <= 0) errs.push('السعر لازم يكون أكبر من صفر.');
     else if (price > 99999999.99) errs.push('السعر كبير أوي — راجع الرقم.');
@@ -1001,8 +1129,8 @@ export function validateProductImport(
     if (oldRaw) {
       const parsed = parseArNumber(oldRaw);
       if (parsed === null)
-        errs.push(`السعر قبل الخصم «${oldRaw}» مش رقم مفهوم.`);
-      else if (price !== null && parsed <= price)
+        errs.push(`السعر قبل الخصم «${short(oldRaw)}» مش رقم مفهوم.`);
+      else if (price !== null && round2(parsed) <= round2(price))
         errs.push(
           'السعر قبل الخصم لازم يكون أكبر من السعر الحالي — أو سيبه فاضي لو مفيش خصم.',
         );
@@ -1048,7 +1176,7 @@ export function validateProductImport(
         quantityType = 'limited';
       else
         errs.push(
-          `نوع الكمية «${qtRaw}» مش معروف — اكتب «محدودة» أو «مفتوحة» (أو سيبه فاضي = محدودة).`,
+          `نوع الكمية «${short(qtRaw)}» مش معروف — اكتب «محدودة» أو «مفتوحة» (أو سيبه فاضي = محدودة).`,
         );
     }
     let stock = 0;
@@ -1070,7 +1198,9 @@ export function validateProductImport(
     } else {
       const parsed = parseArNumber(stockRaw);
       if (parsed === null || !Number.isInteger(parsed))
-        errs.push(`الكمية «${stockRaw}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`);
+        errs.push(
+          `الكمية «${short(stockRaw)}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`,
+        );
       else if (parsed < 0) errs.push('الكمية بالمخزون مينفعش تكون بالسالب.');
       else if (parsed > MAX_QUANTITY)
         errs.push('الكمية كبيرة أوي — راجع الرقم.');
@@ -1083,7 +1213,7 @@ export function validateProductImport(
       const mapped = UNIT_ALIASES[normalizeAr(unitRaw)];
       if (!mapped)
         errs.push(
-          `وحدة البيع «${unitRaw}» مش معروفة — اكتب: قطعة أو كيلو أو لتر أو عبوة.`,
+          `وحدة البيع «${short(unitRaw)}» مش معروفة — اكتب: قطعة أو كيلو أو لتر أو عبوة.`,
         );
       else unit = mapped;
     }
@@ -1124,7 +1254,10 @@ export function validateProductImport(
       const k = normalizeAr(kindRaw);
       if (k === normalizeAr('منتج') || k === 'product') kind = 'product';
       else if (k === normalizeAr('خدمة') || k === 'service') kind = 'service';
-      else errs.push(`النوع «${kindRaw}» مش معروف — اكتب «منتج» أو «خدمة».`);
+      else
+        errs.push(
+          `النوع «${short(kindRaw)}» مش معروف — اكتب «منتج» أو «خدمة».`,
+        );
     }
 
     let isAvailable = true;
@@ -1139,7 +1272,7 @@ export function validateProductImport(
         isAvailable = false;
       else
         errs.push(
-          `«متاح للبيع؟» قيمتها «${availRaw}» مش مفهومة — اكتب نعم أو لا.`,
+          `«متاح للبيع؟» قيمتها «${short(availRaw)}» مش مفهومة — اكتب نعم أو لا.`,
         );
     }
 
@@ -1150,7 +1283,7 @@ export function validateProductImport(
         .map((v) => normalizeAr(v));
       if (wanted.length && !wanted.includes(normalizeAr(catRaw))) {
         errs.push(
-          `القسم «${catRaw}» مش قسم نشاطك («${ctx.categoryName ?? ''}») — منتجاتك كلها في قسم نشاطك، سيب عمود القسم فاضي.`,
+          `القسم «${short(catRaw)}» مش قسم نشاطك («${ctx.categoryName ?? ''}») — منتجاتك كلها في قسم نشاطك، سيب عمود القسم فاضي.`,
         );
       }
     }
@@ -1163,7 +1296,7 @@ export function validateProductImport(
     }
     if (nameAr) seenInFile.add(normalizeAr(nameAr));
 
-    if (errs.length) errors.push({ row, name: nameAr, errors: errs });
+    if (errs.length) errors.push({ row, name: short(nameAr), errors: errs });
     else {
       valid.push({
         row,

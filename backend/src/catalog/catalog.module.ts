@@ -44,6 +44,7 @@ import {
   UseInterceptors,
   UseFilters,
   UploadedFile,
+  SetMetadata,
   Catch,
   HttpException,
 } from '@nestjs/common';
@@ -51,6 +52,7 @@ import { prepareNotification, statusAr } from '../notification-copy';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Reflector } from '@nestjs/core';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, Like } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
@@ -169,6 +171,7 @@ import {
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import {
   vendorClosedStatus,
+  cairoParts,
   validateVendorClosedInput,
   assertWholeVacationRange,
 } from '../open-now';
@@ -216,7 +219,12 @@ import {
 } from '../category-gates';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
-import { sortVendorsNearest } from '../delivery-math';
+import {
+  sortVendorsNearest,
+  AREA_ZONE_KEYWORDS,
+  areaZoneId,
+  normalizeArea,
+} from '../delivery-math';
 import {
   FavoritesService,
   FavoritesModule,
@@ -267,8 +275,10 @@ import {
   AI_IMAGE_LABEL_AR,
   AI_IMAGE_LABEL_EN,
   AiImageQuotaError,
+  assertAiImageDataUrl,
   resolveAiImageProvider,
 } from '../ai-image-cloudflare';
+import { createHash } from 'crypto';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
 import { AiProductImageVariant } from '../entities';
 
@@ -2371,24 +2381,16 @@ export class CatalogService {
     // EXISTS gate is inactiveCategoryIds in SQL (missing category =
     // inactive; isActive NULL counts active, as isCategoryActive).
     const pg = parsePagination(opts);
+    /* CATALOG-EXTRA P1-6: EVERY listVendors path now filters/orders/
+     * limits in SQL — q, from/to, openNow, nearest (GPS haversine /
+     * zone rank) and favoritesFirst used to cancel the SQL page and
+     * load the whole matching catalog into JS on every request.
+     * Semantics preserved: category gate (missing category inactive,
+     * isActive NULL active), createdAt DESC + id DESC total order,
+     * favorites partition first, nearest inside it, open-now by
+     * Cairo wall clock, date range by Cairo calendar day. */
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
       WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
-    // GEO-EXTRA P1-4: ONE query builder for every path. Distance
-    // ordering and favorites-first are pushed into SQL, so the
-    // nearest/favorites page is exact with LIMIT/OFFSET in the DB
-    // instead of loading + JS-sorting the whole catalog per page.
-    // The remaining JS-only filters (openNow, zone fallback, exact
-    // Cairo-day range) run over a hard-capped candidate window
-    // (1000 rows, newest / nearest first) — never the full table.
-    const JS_CANDIDATE_CAP = 1000;
-    let favIdsForSort: string[] = [];
-    if (requester && opts?.favoritesFirst) {
-      const ids = await this.favorites.favoriteIds(requester.id);
-      favIdsForSort = ids.vendors;
-    }
-    const zoneFallback =
-      opts?.sort === 'nearest' && !gps && !!opts.area?.trim();
-    const exactPage = !openNow && !from && !to && !zoneFallback;
     const qb = this.vendors.createQueryBuilder('v');
     if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -2411,33 +2413,28 @@ export class CatalogService {
           .replace(/ى/g, 'ي')
           .replace(/ؤ/g, 'و')
           .replace(/ئ/g, 'ي');
-      const needle = foldAr(q.trim().slice(0, 200).toLowerCase()); // R4-D463 search ceiling
+      const needle = foldAr(q.trim().slice(0, 200).toLowerCase());
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const nameArFold = `translate(v."nameAr", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const ownerNameFold = `translate(u."fullName", 'إأآٱةىؤئ', 'ااااهيوي')`;
-      // أحمد 2026-12-09 (أرقام للمسجلين بس): بحث الضيف مبيطابقش
-      // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
-      // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
-      // يبحث بالرقم زي قبل كده.
-      // GEO-EXTRA P1-3: the owner's PERSONAL phone is not shown in
-      // the row, so partial matching on it was a digit-by-digit
-      // oracle for any registered account. Non-privileged search
-      // now matches the owner phone only on an EXACT full number
-      // (the searcher already knows it); partial owner-phone search
-      // stays for privileged staff. The business phone (shown to
-      // registered users anyway) keeps partial matching.
-      // بحث باللغتين (أحمد 2026-12-15): الاسم/الوصف عربي وإنجليزي.
       const i18nLike =
         ` OR COALESCE(v."nameEn",'') ILIKE :like` +
         ` OR COALESCE(v.description,'') ILIKE :like` +
         ` OR COALESCE(v."descriptionEn",'') ILIKE :like` +
         ` OR COALESCE(v."descriptionAr",'') ILIKE :like`;
-      const exactOwnerPhone = /^01\d{9}$/.test(needle) ? needle : null;
-      const ownerPhoneClause = privileged
-        ? ' OR u.phone LIKE :like'
-        : exactOwnerPhone
-          ? ' OR u.phone = :exactOwnerPhone'
-          : '';
+      /* CATALOG-EXTRA P2-2: owner-phone substring search was a
+       * digit-by-digit oracle for any signed-in user. The vendor's
+       * own published phone stays substring-searchable for signed-in
+       * callers (it is displayed to them); the OWNER's account phone
+       * matches only on a full-number query, or for privileged
+       * staff / the owner himself. */
+      const digits = needle.replace(/\D/g, '');
+      const ownerPhoneClause =
+        privileged || ownScope
+          ? ' OR u.phone LIKE :like'
+          : digits.length >= 10
+            ? ' OR u.phone = :phoneExact'
+            : '';
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
@@ -2446,67 +2443,121 @@ export class CatalogService {
           : `(${nameArFold} ILIKE :like${i18nLike} OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND ${ownerNameFold} ILIKE :like))`,
-        exactOwnerPhone && !privileged && requester
-          ? { like, exactOwnerPhone }
+        digits.length >= 10 && !(privileged || ownScope)
+          ? { like, phoneExact: digits }
           : { like },
       );
     }
-    // Coarse SQL bounds for the exact Cairo-day JS filter below
-    // (±2 days absorbs any timezone offset; JS decides the day).
-    if (from && /^\d{4}-\d{2}-\d{2}$/.test(from))
-      qb.andWhere(`v."createdAt" >= (:fromDay::date - interval '2 days')`, {
-        fromDay: from,
-      });
-    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to))
-      qb.andWhere(`v."createdAt" < (:toDay::date + interval '3 days')`, {
-        toDay: to,
-      });
-    if (opts?.favoritesFirst && requester && favIdsForSort.length) {
-      qb.orderBy(
-        'CASE WHEN v.id IN (:...favIds) THEN 0 ELSE 1 END',
-        'ASC',
-      ).setParameter('favIds', favIdsForSort);
-    }
-    if (opts?.sort === 'nearest' && gps) {
-      // Haversine `a` is monotonic in distance — order by it
-      // directly (no asin/sqrt needed), coord-less vendors last,
-      // matching sortVendorsNearest's grouping exactly.
-      const distA = `(sin(radians((v.lat::float8 - :gpsLat) / 2)) ^ 2
-        + cos(radians(:gpsLat)) * cos(radians(v.lat::float8))
-          * sin(radians((v.lng::float8 - :gpsLng) / 2)) ^ 2)`;
-      qb.addOrderBy(
-        'CASE WHEN v.lat IS NULL OR v.lng IS NULL THEN 1 ELSE 0 END',
-        'ASC',
-      )
-        .addOrderBy(distA, 'ASC')
-        .setParameters({ gpsLat: gps.lat, gpsLng: gps.lng });
-    }
-    // PHASE3-PERF: id tie-breaker — createdAt ties (seed/clone
-    // batches share timestamps) made page boundaries nondeterministic:
-    // the same vendor could repeat or vanish between limit/offset
-    // pages. (createdAt DESC, id DESC) is a total order on all paths.
-    qb.addOrderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC');
-    if (exactPage) qb.limit(pg.take).offset(pg.skip);
-    else qb.limit(JS_CANDIDATE_CAP);
-    let out: Vendor[] = await qb.getMany();
-    if (from || to) {
-      out = out.filter((v) => {
-        const day = dayStr(new Date(v.createdAt)) ?? '';
-        if (from && day < from) return false;
-        if (to && day > to) return false;
-        return true;
-      });
-    }
-    // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب
-    // (بتوقيت القاهرة): المقفول دلوقتي — إجازة أو برّه أيامه أو
-    // ساعات شغله — بيخرج من القائمة. تاجر مظبطش مواعيد بيفضل فاتح.
+    if (from)
+      qb.andWhere(
+        `(v."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text >= :fromDay`,
+        { fromDay: from },
+      );
+    if (to)
+      qb.andWhere(
+        `(v."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text <= :toDay`,
+        { toDay: to },
+      );
     if (openNow) {
-      const now = new Date();
-      out = out.filter((v) => !vendorClosedStatus(v, now).closed);
+      // vendorClosedStatus in SQL: vacation range, working day,
+      // working hours (Cairo). Unconfigured = open, as before.
+      const parts = cairoParts(new Date());
+      const hhmm = `${String(Math.floor(parts.minutes / 60)).padStart(2, '0')}:${String(parts.minutes % 60).padStart(2, '0')}`;
+      qb.andWhere(
+        `NOT (
+          (v."closedFrom" IS NOT NULL AND v."closedUntil" IS NOT NULL
+            AND :cairoDay BETWEEN v."closedFrom" AND v."closedUntil")
+          OR (v."workingDays" IS NOT NULL
+            AND jsonb_array_length(v."workingDays") > 0
+            AND NOT (v."workingDays" @> to_jsonb(:cairoWeekday::int)))
+          OR (v."workingHours" IS NOT NULL
+            AND v."workingHours"->>'from' IS NOT NULL
+            AND v."workingHours"->>'to' IS NOT NULL
+            AND (:cairoHhmm < v."workingHours"->>'from'
+              OR :cairoHhmm >= v."workingHours"->>'to'))
+        )`,
+        {
+          cairoDay: parts.date,
+          cairoWeekday: parts.weekday,
+          cairoHhmm: hhmm,
+        },
+      );
     }
-    // F32 DISCOVERY — nearest-first ordering (GPS, else zone fallback)
-    // + favorites-first partition. Annotations ride in maps keyed by
-    // vendor id so enrichment below can attach them to its rows.
+    // Ordering: favorites partition, then nearest (GPS/zone), then
+    // the standing createdAt DESC, id DESC total order.
+    let orderStarted = false;
+    const addOrder = (expr: string, dir: 'ASC' | 'DESC') => {
+      if (!orderStarted) {
+        qb.orderBy(expr, dir);
+        orderStarted = true;
+      } else qb.addOrderBy(expr, dir);
+    };
+    if (opts?.favoritesFirst && requester) {
+      addOrder(
+        `CASE WHEN EXISTS (SELECT 1 FROM favorites f
+          WHERE f."userId" = :favUser AND f."targetType" = 'vendor'
+            AND f."targetId" = v.id::text) THEN 0 ELSE 1 END`,
+        'ASC',
+      );
+      qb.setParameter('favUser', requester.id);
+    }
+    const nearestArea =
+      opts?.sort === 'nearest' && !gps && opts.area?.trim()
+        ? opts.area.trim()
+        : null;
+    if (opts?.sort === 'nearest' && gps) {
+      // Haversine in SQL; coordinate-less vendors sort last.
+      addOrder(
+        `CASE WHEN v.lat IS NULL OR v.lng IS NULL THEN 1 ELSE 0 END`,
+        'ASC',
+      );
+      addOrder(
+        `(6371 * 2 * asin(LEAST(1, sqrt(
+          power(sin(radians(v.lat::float8 - :gpsLat) / 2), 2) +
+          cos(radians(:gpsLat)) * cos(radians(v.lat::float8)) *
+          power(sin(radians(v.lng::float8 - :gpsLng) / 2), 2)))))`,
+        'ASC',
+      );
+      qb.setParameters({ gpsLat: gps.lat, gpsLng: gps.lng });
+    } else if (nearestArea) {
+      // zoneRank in SQL: same zone keyword = 0, same normalised base
+      // area = 1, else 2. Keyword CASE built from the same table
+      // areaZoneId reads (longest keyword wins per row, as in JS).
+      const zoneOf = areaZoneId(nearestArea);
+      const baseOf = normalizeArea(nearestArea);
+      const baseExpr = `btrim(regexp_replace(split_part(split_part(split_part(split_part(split_part(
+        COALESCE(v.area,''), '—', 1), '–', 1), '-', 1), '،', 1), ',', 1), '\\s+', ' ', 'g'))`;
+      if (zoneOf) {
+        const kwParams: Record<string, string> = {};
+        const entries = Object.entries(AREA_ZONE_KEYWORDS)
+          .flatMap(([zone, kws]) => kws.map((kw) => ({ zone, kw })))
+          .sort((a, b) => b.kw.length - a.kw.length);
+        const caseFor = (expr: string, tag: string) =>
+          `(CASE ${entries
+            .map(({ zone, kw }, i) => {
+              kwParams[`zkw${tag}${i}`] = kw;
+              kwParams[`zzone${tag}${i}`] = zone;
+              return `WHEN ${expr} LIKE '%' || :zkw${tag}${i} || '%' THEN :zzone${tag}${i}`;
+            })
+            .join(' ')} ELSE NULL END)`;
+        // areaZoneId: normalised base first, full area as fallback.
+        const zoneExpr = `COALESCE(${caseFor(baseExpr, 'b')}, ${caseFor("COALESCE(v.area,'')", 'f')})`;
+        addOrder(
+          `CASE WHEN ${zoneExpr} = :zoneOf THEN 0
+                WHEN ${baseExpr} = :baseOf THEN 1 ELSE 2 END`,
+          'ASC',
+        );
+        qb.setParameters({ ...kwParams, zoneOf, baseOf });
+      } else if (baseOf) {
+        addOrder(`CASE WHEN ${baseExpr} = :baseOf THEN 1 ELSE 2 END`, 'ASC');
+        qb.setParameter('baseOf', baseOf);
+      }
+    }
+    addOrder('v."createdAt"', 'DESC');
+    addOrder('v.id', 'DESC');
+    qb.limit(pg.take).offset(pg.skip);
+    let out: Vendor[] = await qb.getMany();
+    // Annotations for the returned page only (distance/in-zone/fav).
     let distanceById = new Map<string, number | null>();
     let inZoneById = new Map<string, boolean | null>();
     let favVendorIds = new Set<string>();
@@ -2515,13 +2566,14 @@ export class CatalogService {
       favVendorIds = new Set(ids.vendors);
     }
     if (opts?.sort === 'nearest') {
-      const area = opts.area?.trim() ? opts.area.trim() : null;
-      const byId = new Map(out.map((v) => [v.id, v]));
       const sorted = sortVendorsNearest(
         out,
-        gps ? { lat: gps.lat, lng: gps.lng } : area ? { area } : {},
+        gps
+          ? { lat: gps.lat, lng: gps.lng }
+          : nearestArea
+            ? { area: nearestArea }
+            : {},
       );
-      out = sorted.map((r) => byId.get(r.id)!);
       distanceById = new Map(
         sorted.map((r) => [
           r.id,
@@ -2530,23 +2582,6 @@ export class CatalogService {
       );
       inZoneById = new Map(sorted.map((r) => [r.id, r.inMyZone]));
     }
-    if (opts?.favoritesFirst && requester && !exactPage) {
-      // Exact pages arrive favorites-first from SQL; capped JS
-      // paths (openNow/zone/date) partition here instead.
-      const favs = out.filter((v) => favVendorIds.has(v.id));
-      const rest = out.filter((v) => !favVendorIds.has(v.id));
-      out = [...favs, ...rest];
-    }
-    // S4b (N1/N5) — private visibility is per-row: the platform owner
-    // (fullIds === null) sees names + money on every row; anyone else
-    // only on the rows he OWNS. A live customer is full on his rows
-    // but never private.
-    // ترقيم صفحات حقيقي: القصّ بعد كل المرشحات والترتيب وقبل
-    // الإثراء — ملخصات الاشتراكات والإثراء لصفحة واحدة بس، لا
-    // للكتالوج كله في كل طلب. الافتراضي 100 (سقف 500).
-    // (GEO-EXTRA P1-4: exactPage قصّ في SQL؛ القصّ هنا لمسارات
-    // المرشحات JS المحدودة السقف بس.)
-    if (!exactPage) out = paginateArray(out, pg);
     // Phase1A.2: the scoped merchant employee's OWN activity must be
     // in his catalog even while pending/suspended (his panel reads
     // it from here) — appended for him alone, never other vendors.
@@ -5482,7 +5517,32 @@ export class CatalogService {
     });
     if (!prompt)
       throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
-    if (quotaRemaining <= 0) {
+    /* CATALOG-EXTRA P1-4: reserve the quota slot ATOMICALLY before
+     * any network call — a per-vendor advisory lock serialises the
+     * count+insert, and the reservation row itself is the count, so
+     * N parallel requests cannot all pass and failures/timeouts
+     * consume quota too (they used to write no row at all). */
+    const reserved = await this.ds.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `ai-image-quota:${vendorId}:${dayKey}`,
+      ]);
+      const repo = manager.getRepository(AiProductImageVariant);
+      const usedNow = await repo.count({ where: { vendorId, dayKey } });
+      if (usedNow >= config.dailyLimitPerActivity) return null;
+      return repo.save(
+        repo.create({
+          vendorId,
+          productId,
+          requestedBy: userId,
+          state: 'generating',
+          provider: provider.name,
+          prompt,
+          imageData: '',
+          dayKey,
+        }),
+      );
+    });
+    if (!reserved) {
       return {
         ...base,
         state: 'quota_exhausted',
@@ -5490,30 +5550,45 @@ export class CatalogService {
         messageAr: AI_IMAGE_STATE_AR.quota_exhausted,
       };
     }
+    const remainingAfter = Math.max(0, quotaRemaining - 1);
     let imageUrl: string;
     try {
       ({ imageUrl } = await provider.generate(
         prompt,
         AbortSignal.timeout(60_000),
       ));
+      // P2-13 defence in depth: whatever the provider returned must
+      // pass the raster/size/sniff gate before it is stored/shown.
+      imageUrl = assertAiImageDataUrl(imageUrl);
     } catch (e) {
+      await this.aiImageRepo().update(
+        { id: reserved.id, state: 'generating' },
+        { state: 'failed', imageData: '' },
+      );
       const state =
         e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
-      return { ...base, state, messageAr: AI_IMAGE_STATE_AR[state] };
+      return {
+        ...base,
+        state,
+        quotaRemaining: remainingAfter,
+        messageAr: AI_IMAGE_STATE_AR[state],
+      };
     }
-    const row = await this.aiImageRepo().save(
-      this.aiImageRepo().create({
-        vendorId,
-        productId,
-        requestedBy: userId,
-        state: 'preview',
-        provider: provider.name,
-        prompt,
-        imageData: imageUrl,
-        dayKey,
-      }),
+    const done = await this.aiImageRepo().update(
+      { id: reserved.id, state: 'generating' },
+      { state: 'preview', imageData: imageUrl },
     );
-    return this.aiImagePresent(row, quotaRemaining - 1);
+    if (!done.affected) {
+      return {
+        ...base,
+        state: 'failed',
+        quotaRemaining: remainingAfter,
+        messageAr: AI_IMAGE_STATE_AR.failed,
+      };
+    }
+    reserved.state = 'preview';
+    reserved.imageData = imageUrl;
+    return this.aiImagePresent(reserved, remainingAfter);
   }
   private async aiImageVariantForDecision(
     vendorId: string,
@@ -5539,8 +5614,38 @@ export class CatalogService {
     }
     return row;
   }
-  /** الموافقة الصريحة وحدها تنشر: رفع لتخزين الصور ثم كتابة الرابط
-   *  على المنتج (إن وُجد). فشل التخزين = تفضل معلّقة بلا نشر كاذب. */
+  /* CATALOG-EXTRA P1-5: claim the decision with ONE conditional
+   * UPDATE (preview -> approved/rejected). A parallel approve+reject
+   * (or double approve) now has exactly one winner; the loser gets
+   * the already-decided 400 and never uploads/publishes. P2-14:
+   * imageData is cleared on decision — the base64 preview is not
+   * retained forever beside publishedUrl / after rejection. */
+  private async claimAiImageDecision(
+    row: AiProductImageVariant,
+    state: 'approved' | 'rejected',
+    userId: string,
+    publishedUrl?: string,
+  ): Promise<boolean> {
+    const res = await this.aiImageRepo().update(
+      { id: row.id, state: 'preview' },
+      {
+        state,
+        imageData: '',
+        ...(publishedUrl ? { publishedUrl } : {}),
+        decidedBy: userId,
+        decidedAt: new Date(),
+      },
+    );
+    return !!res.affected;
+  }
+  private aiImageAlreadyDecided(): BadRequestException {
+    return new BadRequestException(
+      'الصورة دي اتاخد قرار فيها قبل كده — ولّد غيرها لو عاوز صورة جديدة.',
+    );
+  }
+  /** الموافقة الصريحة وحدها تنشر: حجز القرار ذريًا أولًا ثم رفع
+   *  لتخزين الصور وكتابة الرابط على المنتج (إن وُجد). فشل الرفع
+   *  بعد الحجز يرجّعها معلّقة (بلا نشر كاذب) بشرط بقاء الحجز لنا. */
   async approveAiProductImage(
     vendorId: string,
     variantId: string,
@@ -5561,21 +5666,42 @@ export class CatalogService {
         'الصورة المعلّقة مش صالحة للنشر — ولّد غيرها.',
       );
     const buffer = Buffer.from(m[2], 'base64');
-    const up = await this.uploads.uploadPhoto(
-      userId,
-      {
-        buffer,
-        mimetype: m[1],
-        size: buffer.length,
-        originalname: 'ai-product-image',
-      },
-      'product',
+    if (!(await this.claimAiImageDecision(row, 'approved', userId)))
+      throw this.aiImageAlreadyDecided();
+    let up: { url: string };
+    try {
+      up = await this.uploads.uploadPhoto(
+        userId,
+        {
+          buffer,
+          mimetype: m[1],
+          size: buffer.length,
+          originalname: 'ai-product-image',
+        },
+        'product',
+      );
+    } catch (e) {
+      // Roll the claim back to preview (only if still our claim:
+      // approved by us with no publishedUrl yet) and restore data.
+      await this.aiImageRepo().update(
+        { id: row.id, state: 'approved', decidedBy: userId },
+        {
+          state: 'preview',
+          imageData: row.imageData,
+          decidedBy: null,
+          decidedAt: null,
+        },
+      );
+      throw e;
+    }
+    await this.aiImageRepo().update(
+      { id: row.id, state: 'approved', decidedBy: userId },
+      { publishedUrl: up.url },
     );
     row.state = 'approved';
     row.publishedUrl = up.url;
+    row.imageData = '';
     row.decidedBy = userId;
-    row.decidedAt = new Date();
-    await this.aiImageRepo().save(row);
     if (row.productId) {
       const p = await this.products.findOne({ where: { id: row.productId } });
       if (p && p.vendorId === vendorId) {
@@ -5605,10 +5731,11 @@ export class CatalogService {
       userId,
       isAdmin,
     );
+    if (!(await this.claimAiImageDecision(row, 'rejected', userId)))
+      throw this.aiImageAlreadyDecided();
     row.state = 'rejected';
+    row.imageData = '';
     row.decidedBy = userId;
-    row.decidedAt = new Date();
-    await this.aiImageRepo().save(row);
     return {
       ...this.aiImagePresent(row, 0),
       imageUrl: null,
@@ -5883,14 +6010,48 @@ export class CatalogService {
 
   /** أسماء منتجات النشاط الحالية (لتنبيه التكرار في المعاينة بس —
    *  قاعدة أحمد: التكرار عبر الدفعات مسموح ما لم يختر التاجر التخطي). */
-  private async existingProductNames(vendorId: string): Promise<Set<string>> {
-    const rows = await this.products.find({
-      where: { vendorId },
-      select: { nameAr: true },
-    });
-    return new Set(rows.map((r) => normalizeAr(r.nameAr)));
+  private async existingProductNames(
+    vendorId: string,
+    onlyNames?: string[],
+  ): Promise<Set<string>> {
+    /* CATALOG-EXTRA P2-10: never load the vendor's whole catalog to
+     * answer "does this name exist" — match only the file's names
+     * (≤500) in SQL with the same Arabic fold normalizeAr applies. */
+    const wanted = [
+      ...new Set((onlyNames ?? []).map((n) => normalizeAr(n)).filter(Boolean)),
+    ];
+    if (!wanted.length) return new Set();
+    // SQL mirror of normalizeAr: lower, fold hamza/ة/ى, strip
+    // diacritics/tatweel (extra FROM chars are deleted by translate),
+    // collapse whitespace, trim.
+    const foldExpr = `btrim(regexp_replace(translate(lower("nameAr"), 'إأآىةؤئًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞـ', 'ااايهوي'), '\\s+', ' ', 'g'))`;
+    const rows: Array<{ folded: string }> = await this.ds.query(
+      `SELECT DISTINCT ${foldExpr} AS folded
+         FROM products WHERE "vendorId" = $1
+          AND ${foldExpr} = ANY($2)`,
+      [vendorId, wanted],
+    );
+    return new Set(rows.map((r) => normalizeAr(r.folded)));
   }
 
+  /* CATALOG-EXTRA P2-11: preview↔confirm binding. The fingerprint
+   * covers file bytes + effective mapping; the frontend echoes it on
+   * confirm and any change (file or mapping edited after preview)
+   * forces a fresh preview instead of importing unpreviewed values. */
+  private importFingerprint(
+    file: { buffer: Buffer } | undefined,
+    mapping?: Partial<Record<ProductImportField, number>>,
+  ): string {
+    const canon = Object.entries(mapping ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${v}`)
+      .join(',');
+    return createHash('sha256')
+      .update(file?.buffer ?? Buffer.alloc(0))
+      .update('|')
+      .update(canon)
+      .digest('hex');
+  }
   /** خطوة المعاينة (٥): تحقق كامل بلا أي كتابة — مطابقة أعمدة،
    *  صفوف سليمة/فاشلة، تكرار داخل الملف ومقابل الموجود. */
   async previewImportProducts(
@@ -5903,12 +6064,21 @@ export class CatalogService {
     const { cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
     await this.assertImportRate(ownerId);
     const result = this.parseAndValidateImport(file, cat, mapping);
-    const existing = await this.existingProductNames(vendorId);
+    const existing = await this.existingProductNames(vendorId, [
+      ...result.valid.map(({ data }) => data.nameAr),
+      ...result.errors.map((e) => e.name ?? ''),
+    ]);
     const warnByRow = new Map(result.warnings.map((w) => [w.row, w.warnings]));
     return {
       totalRows: result.totalRows,
       validCount: result.valid.length,
       failedCount: result.errors.length,
+      fingerprint: this.importFingerprint(
+        file,
+        Object.fromEntries(
+          Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
+        ),
+      ),
       mapping: result.mapping,
       detectedHeaders: result.detectedHeaders,
       unmappedHeaders: result.unmappedHeaders,
@@ -5947,34 +6117,66 @@ export class CatalogService {
       mapping?: Partial<Record<ProductImportField, number>>;
       duplicateStrategy?: 'allow' | 'skip_existing';
       onlyRows?: number[];
+      fingerprint?: string;
     },
   ) {
     const { v, cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
     await this.assertImportRate(ownerId);
+    /* CATALOG-EXTRA P1-3: an explicitly-sent empty onlyRows means
+     * "import NOTHING" (vendor unchecked every row) — it used to be
+     * treated as "no selection" and imported everything. */
+    if (options?.onlyRows !== undefined && options.onlyRows.length === 0) {
+      throw new BadRequestException(
+        'مفيش صفوف مختارة للاستيراد — اختر صفًا واحدًا على الأقل أو ألغِ الاستيراد.',
+      );
+    }
     const result = this.parseAndValidateImport(file, cat, options?.mapping);
+    /* P2-11: when the client echoes a preview fingerprint it must
+     * match this file+mapping exactly; a stale/edited confirm is
+     * refused and must re-preview. (Absent = legacy client.) */
+    if (options?.fingerprint !== undefined) {
+      const effective = Object.fromEntries(
+        Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
+      ) as Partial<Record<ProductImportField, number>>;
+      if (options.fingerprint !== this.importFingerprint(file, effective)) {
+        throw new BadRequestException(
+          'الملف أو مطابقة الأعمدة اتغيّرت بعد المعاينة — اعمل معاينة جديدة وراجع الصفوف قبل التأكيد.',
+        );
+      }
+    }
     let valid = result.valid;
     const skipped: Array<{ row: number; name: string; reason: string }> = [];
     if (options?.onlyRows?.length) {
       const keep = new Set(options.onlyRows);
       valid = valid.filter(({ row }) => keep.has(row));
     }
-    if (options?.duplicateStrategy === 'skip_existing') {
-      const existing = await this.existingProductNames(vendorId);
-      valid = valid.filter(({ row, data }) => {
-        if (existing.has(normalizeAr(data.nameAr))) {
-          skipped.push({
-            row,
-            name: data.nameAr,
-            reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.',
-          });
-          return false;
-        }
-        return true;
-      });
-    }
     const created: Array<{ row: number; id: string; name: string }> = [];
     if (valid.length) {
       const saved = await this.ds.transaction(async (manager) => {
+        /* CATALOG-EXTRA P2-10: skip_existing check INSIDE the write
+         * transaction under a per-vendor advisory lock — two parallel
+         * imports of the same name can no longer both pass. */
+        if (options?.duplicateStrategy === 'skip_existing') {
+          await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `product-import:${vendorId}`,
+          ]);
+          const existing = await this.existingProductNames(
+            vendorId,
+            valid.map(({ data }) => data.nameAr),
+          );
+          valid = valid.filter(({ row, data }) => {
+            if (existing.has(normalizeAr(data.nameAr))) {
+              skipped.push({
+                row,
+                name: data.nameAr,
+                reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.',
+              });
+              return false;
+            }
+            return true;
+          });
+          if (!valid.length) return [];
+        }
         const repo = manager.getRepository(Product);
         return repo.save(
           valid.map(({ data }) =>
@@ -6169,10 +6371,33 @@ export class CatalogService {
     const privileged =
       !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
+    /* CATALOG-EXTRA P1-2: same category gate as getVendor — a
+     * disabled/hidden category's products leaked through this public
+     * path alone. Owner/admin/scoped staff (vendors.view) exempt. */
+    if (!privileged) {
+      const cat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (
+        !isCategoryActive(cat) &&
+        !(
+          caller &&
+          (await scopedStaffMayAccessVendor(
+            this.ds,
+            caller,
+            v.id,
+            'vendors.view',
+          ))
+        )
+      )
+        return [];
+    }
     const pg = parsePagination(page);
     const rows = await this.products.find({
       where: { vendorId },
-      order: { createdAt: 'DESC' },
+      // CATALOG-EXTRA P2-5: id tie-breaker (import batches share
+      // createdAt; pages repeated/vanished rows without it).
+      order: { createdAt: 'DESC', id: 'DESC' },
       take: pg.take,
       skip: pg.skip,
     });
@@ -6221,61 +6446,32 @@ export class CatalogService {
     if (!ownVendor && !isAdmin)
       qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
-    // ULTIMATE-PERF (2026-12-12, measured local, 20,022 products):
-    // the list loaded EVERY product, reloaded every vendor for the
-    // category gate, then paginated in JS — one ?limit=20 request
-    // cost ~270-520ms alone, ~3 rps at concurrency 10. Unless
-    // favoritesFirst needs the full set to reorder, the gate and
-    // LIMIT/OFFSET now run in SQL and one page loads. Gate semantics
-    // identical to inactiveCategoryIds (missing category = inactive;
-    // isActive NULL counts active).
+    // ULTIMATE-PERF + CATALOG-EXTRA P1-6: gate, ordering and
+    // LIMIT/OFFSET all run in SQL on every path (see below).
     const pg = parsePagination(opts);
-    const dbPage = !(opts?.favoritesFirst && caller);
-    if (dbPage && !ownVendor && !isAdmin) {
+    /* CATALOG-EXTRA P1-6: favoritesFirst no longer cancels the SQL
+     * page (it loaded every approved product, flagged and sliced in
+     * JS). The favorites partition is an EXISTS order in SQL and
+     * LIMIT/OFFSET always apply; the category gate stays in SQL. */
+    if (!ownVendor && !isAdmin) {
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
         WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
     }
-    qb.orderBy('p.createdAt', 'DESC').addOrderBy('p.id', 'DESC');
-    if (dbPage) qb.limit(pg.take).offset(pg.skip);
-    else qb.limit(5000); // Capacity P1-3 favoritesFirst JS-scan cap
-    let rows = await qb.getMany();
-    // بوابات الأقسام: منتجات قسم معطّل لا تظهر للعامة (بحث/قائمة).
-    // (ULTIMATE-PERF: على مسار dbPage البوابة في SQL؛ هنا مسار
-    // favoritesFirst بس.)
-    if (!dbPage && !ownVendor && !isAdmin && rows.length) {
-      const vids = [...new Set(rows.map((r) => r.vendorId))];
-      const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
-      const inactive = await this.inactiveCategoryIds(
-        vs.map((v) => v.categoryId),
-      );
-      if (inactive.size) {
-        const catByVendor = new Map(vs.map((v) => [v.id, v.categoryId]));
-        rows = rows.filter(
-          (r) => !inactive.has(catByVendor.get(r.vendorId) ?? ''),
-        );
-      }
-    }
-    // ترقيم صفحات: القصّ بعد بوابة الأقسام وقبل الإثراء/الأعلام.
-    // favoritesFirst يرتّب أولًا ثم يقصّ (يحتاج الأعلام)، وغيره
-    // يقصّ مباشرة فلا تُثرى إلا صفحة واحدة.
     if (opts?.favoritesFirst && caller) {
-      const flagged = await this.attachProductFlags(
-        await this.presentProductRows(rows),
-        caller,
-      );
-      return paginateArray(
-        [
-          ...flagged.filter((r) => r.isFavorite),
-          ...flagged.filter((r) => !r.isFavorite),
-        ],
-        pg,
-      );
+      qb.orderBy(
+        `CASE WHEN EXISTS (SELECT 1 FROM favorites f
+          WHERE f."userId" = :favUser AND f."targetType" = 'product'
+            AND f."targetId" = p.id::text) THEN 0 ELSE 1 END`,
+        'ASC',
+      ).setParameter('favUser', caller.id);
+      qb.addOrderBy('p.createdAt', 'DESC').addOrderBy('p.id', 'DESC');
+    } else {
+      // CATALOG-EXTRA P2-5: id tie-breaker for a total order.
+      qb.orderBy('p.createdAt', 'DESC').addOrderBy('p.id', 'DESC');
     }
-    // ULTIMATE-PERF: dbPage rows are already the page (SQL LIMIT).
-    return this.attachProductFlags(
-      await this.presentProductRows(dbPage ? rows : paginateArray(rows, pg)),
-      caller,
-    );
+    qb.limit(pg.take).offset(pg.skip);
+    const rows = await qb.getMany();
+    return this.attachProductFlags(await this.presentProductRows(rows), caller);
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -6289,6 +6485,11 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged =
       !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
+    /* CATALOG-EXTRA P2-1: an orphan product (vendor row gone) used to
+     * skip both gates and read publicly; listProducts hides it, so
+     * the direct link 404s for everyone but the platform owner. */
+    if (!v && caller?.role !== 'admin')
+      throw new NotFoundException('المنتج غير موجود');
     if (v && v.status !== 'approved' && !privileged)
       throw new NotFoundException('المنتج غير موجود');
     // بوابات الأقسام: منتج نشاط في قسم معطّل = 404 للعامة بالرابط المباشر.
@@ -6499,13 +6700,30 @@ export class CatalogService {
     return { deleted: true };
   }
   async comparePrices(nameAr: string) {
-    if (!nameAr) throw new BadRequestException('اكتب الاسم اللي بتدوّر عليه');
+    if (!nameAr?.trim())
+      throw new BadRequestException('اكتب الاسم اللي بتدوّر عليه');
+    /* CATALOG-EXTRA P2-6: bilingual + Arabic-folded like vendor
+     * search (nameEn/descriptionEn were invisible; «اعلانات» missed
+     * «الإعلانات»), and the category gate is IS NOT FALSE like the
+     * rest of the system (NULL isActive = active). */
+    const needle = nameAr
+      .trim()
+      .slice(0, 200)
+      .toLowerCase()
+      .replace(/[إأآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي');
+    const like = `%${escapeLikePattern(needle)}%`;
+    const fold = (col: string) =>
+      `translate(COALESCE(${col},''), 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :n`;
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
       .where(
-        "(p.nameAr ILIKE :n OR COALESCE(p.\"nameEn\",'') ILIKE :n OR COALESCE(p.description,'') ILIKE :n OR COALESCE(p.\"descriptionEn\",'') ILIKE :n OR COALESCE(p.\"descriptionAr\",'') ILIKE :n)",
-        { n: `%${escapeLikePattern(nameAr.slice(0, 200))}%` },
+        `(${fold('p."nameAr"')} OR ${fold('p."nameEn"')} OR ${fold('p.description')} OR ${fold('p."descriptionEn"')} OR ${fold('p."descriptionAr"')})`,
+        { n: like },
       )
       .andWhere('p.isAvailable = true')
       // Fix round 21, pass 2 (D1): no price comparison against a
@@ -6518,9 +6736,10 @@ export class CatalogService {
       // 500'd every compare call (uuid = character varying).
       // Cast like admin/people do (c.id::text = v."categoryId").
       .andWhere(
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)',
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)',
       )
       .orderBy('p.price', 'ASC')
+      .addOrderBy('p.id', 'ASC')
       .take(100) // ultimate-security: unbounded public result set
       .getMany();
     return rows.map((p) => ({
@@ -6548,24 +6767,39 @@ export class CatalogService {
     const pharmCat = await this.cats.findOne({ where: { slug: 'pharmacies' } });
     // بوابات الأقسام: قسم الصيدليات معطّل = بحث الأدوية فاضي.
     if (!isCategoryActive(pharmCat)) return [];
-    const like = q ? `%${escapeLikePattern(q.slice(0, 200))}%` : null; // R4-D463 search ceiling
-    // GEO-EXTRA P2-5: ONE joined query (approved pharmacy in the
-    // pharmacies section) instead of loading every approved
-    // pharmacy + an unbounded IN (:...ids) on every request.
+    /* CATALOG-EXTRA P2-6: join vendors in SQL instead of loading
+     * every approved pharmacy to build an IN list; whitespace-only q
+     * browses (was a literal spaces search); bilingual + folded. */
+    const needle = (q ?? '')
+      .trim()
+      .slice(0, 200)
+      .toLowerCase()
+      .replace(/[إأآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي');
+    const like = needle ? `%${escapeLikePattern(needle)}%` : null;
+    const fold = (col: string) =>
+      `translate(COALESCE(${col},''), 'إأآٱةىؤئ', 'ااااهيوي') ILIKE :q`;
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
-      .where('v."categoryId" = :catId', { catId: pharmCat!.id })
+      .where('v."categoryId" = :pharmCat', { pharmCat: pharmCat!.id })
       .andWhere('v.status = :approved', { approved: 'approved' })
       .andWhere(
         like
-          ? "(p.nameAr ILIKE :q OR COALESCE(p.\"nameEn\",'') ILIKE :q OR COALESCE(p.description,'') ILIKE :q OR COALESCE(p.\"descriptionEn\",'') ILIKE :q OR COALESCE(p.\"descriptionAr\",'') ILIKE :q)"
+          ? `(${fold('p."nameAr"')} OR ${fold('p."nameEn"')} OR ${fold('p.description')} OR ${fold('p."descriptionEn"')} OR ${fold('p."descriptionAr"')})`
           : '1=1',
         like ? { q: like } : {},
       )
       .orderBy('p.nameAr', 'ASC')
+      .addOrderBy('p.id', 'ASC')
       .take(50)
       .getMany();
+    const byId = new Map(
+      rows.map((p) => [p.vendorId, (p as Product & { vendor: Vendor }).vendor]),
+    );
     return rows.map((p) => ({
       id: p.id,
       name: p.nameAr,
@@ -7117,55 +7351,80 @@ export class CategoriesController {
  *  no other permission — update/delete/publish still go through their
  *  own `products.*` guards. The service re-checks ownership
  *  (`النشاط ده مش بتاعك`) as defence in depth. */
+/* CATALOG-EXTRA P2-12: the guard is per-operation. It used to check
+ * products.create (+ its veto) for AI approve/reject (needs
+ * products.update) and import-undo (needs products.delete) too — an
+ * employee with only update/delete was blocked, and a veto on
+ * update/delete did not stop the vendor owner. Routes declare their
+ * operation with @RequireProductPerm; default stays products.create
+ * (create/copy/import/template/AI status+generate). */
+export const PRODUCT_PERM_KEY = 'productOperationPerm';
+export const RequireProductPerm = (perm: string) =>
+  SetMetadata(PRODUCT_PERM_KEY, perm);
 @Injectable()
 export class CreateProductGuard implements CanActivate {
-  constructor(@InjectDataSource() private ds: DataSource) {}
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    private reflector: Reflector,
+  ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const perm =
+      this.reflector.get<string>(PRODUCT_PERM_KEY, ctx.getHandler()) ??
+      'products.create';
     const req = ctx
       .switchToHttp()
       .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions } = await effectivePermissions(this.ds, user);
-    // Timed option toggles: a global/user disable vetoes
-    // products.create here too (this custom guard bypasses
+    // Timed option toggles: a global/user disable vetoes THIS
+    // operation's permission here too (this custom guard bypasses
     // PermissionsGuard); platform owner ('*') exempt.
     if (
       !permissions.includes('*') &&
-      (await platformOptionVeto(this.ds, user.id, ['products.create']))
+      (await platformOptionVeto(this.ds, user.id, [perm]))
     ) {
-      throw new ForbiddenException('الخيار ده معطّل حاليًا (products.create)');
+      throw new ForbiddenException(`الخيار ده معطّل حاليًا (${perm})`);
     }
-    if (permissions.includes('*') || permissions.includes('products.create'))
-      return true;
+    if (permissions.includes('*') || permissions.includes(perm)) return true;
     const vendorId = req.params?.id;
     if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds
         .getRepository(Vendor)
         .findOne({ where: { id: vendorId } });
-      if (v && v.ownerId === user.id && v.status === 'pending') return true;
-      // فكرة 1: موظف فريق بصلاحية products.create عند النشاط ده.
+      // Onboarding exception (create only): pending vendor's owner.
+      if (
+        perm === 'products.create' &&
+        v &&
+        v.ownerId === user.id &&
+        v.status === 'pending'
+      )
+        return true;
+      // The vendor's own owner holds every product operation on his
+      // activity (the service re-checks ownership + frozen/suspended).
+      if (perm !== 'products.create' && v && v.ownerId === user.id) return true;
+      // موظف فريق بصلاحية العملية دي عند النشاط ده.
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
       if (
         row &&
         teamMembershipActive(row) &&
-        !teamRowDenies(row, 'products.create') &&
+        !teamRowDenies(row, perm) &&
         !teamRowDenies(row, null) &&
         (await teamOptionEnabled(
           this.ds,
           vendorId,
           user.id,
-          'products.create',
-          teamRowGrants(row, 'products.create'),
+          perm,
+          teamRowGrants(row, perm),
         ))
       )
         return true;
     }
     throw new ForbiddenException(
-      `ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)`,
+      `ماعندكش صلاحية تنفيذ العملية دي على المنتجات (الصلاحية المطلوبة: ${perm})`,
     );
   }
 }
@@ -7526,6 +7785,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.update')
   @Post(':id/products/ai-image/:variantId/approve')
   approveAiImage(
     @Param('id') id: string,
@@ -7540,6 +7800,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.update')
   @Post(':id/products/ai-image/:variantId/reject')
   rejectAiImage(
     @Param('id') id: string,
@@ -7599,8 +7860,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 5,
-        parts: 6,
+        fields: 6,
+        parts: 7,
       },
     }),
   )
@@ -7627,6 +7888,10 @@ export class VendorsController {
       onlyRows: Array.isArray(onlyRows)
         ? onlyRows.filter((n): n is number => Number.isInteger(n))
         : undefined,
+      fingerprint:
+        typeof body?.fingerprint === 'string' && body.fingerprint
+          ? body.fingerprint
+          : undefined,
     };
   }
   /** معاينة الاستيراد بلا كتابة (مطابقة + تحقق + تكرار). */
@@ -7637,8 +7902,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 5,
-        parts: 6,
+        fields: 6,
+        parts: 7,
       },
     }),
   )
@@ -7665,8 +7930,8 @@ export class VendorsController {
       limits: {
         fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
         files: 1,
-        fields: 5,
-        parts: 6,
+        fields: 6,
+        parts: 7,
       },
     }),
   )
@@ -7693,6 +7958,7 @@ export class VendorsController {
   }
   /** تراجع عن دفعة الاستيراد بمعرّفات منتجاتها. */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.delete')
   @Post(':id/products/import/undo')
   undoImport(
     @Param('id') id: string,

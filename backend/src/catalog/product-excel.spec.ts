@@ -15,6 +15,7 @@ import {
   parseArNumber,
   PRODUCT_IMPORT_HEADERS,
   ProductImportFileError,
+  normalizeAr,
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
@@ -408,8 +409,33 @@ function makeService(
         count: () => Promise.resolve(0),
       };
     },
+    // Catalog-extra P2-10: existingProductNames matches only the
+    // file's names in SQL; the fake answers from existing+saved rows.
+    query: (sql: string, params?: unknown[]) => {
+      // rbac capacity counts share ds.query when present.
+      if (sql.includes('AS av'))
+        return Promise.resolve([
+          {
+            av: params?.[0] === 'owner-1' ? 1 : 0,
+            sv: 0,
+            ac: 0,
+            sc: 0,
+          },
+        ]);
+      const wanted = new Set((params?.[1] as string[]) ?? []);
+      const names = [
+        ...(opts.existing ?? []).map((r) => r.nameAr),
+        ...saved.map((r) => (typeof r.nameAr === 'string' ? r.nameAr : '')),
+      ];
+      return Promise.resolve(
+        [...new Set(names.map((n) => normalizeAr(n)))]
+          .filter((n) => wanted.has(n))
+          .map((folded) => ({ folded })),
+      );
+    },
     transaction: (
       cb: (tx: {
+        query: () => Promise<unknown[]>;
         getRepository: () => {
           create: (x: Record<string, unknown>) => Record<string, unknown>;
           save: (
@@ -420,6 +446,7 @@ function makeService(
     ) =>
       Promise.resolve(
         cb({
+          query: () => Promise.resolve([]),
           getRepository: () => ({
             create: (x: Record<string, unknown>) => x,
             save: (rows: Array<Record<string, unknown>>) => {
