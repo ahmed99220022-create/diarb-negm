@@ -925,40 +925,58 @@ describe('card gateway OFF hidden foundation', () => {
   });
 
   it('generic adapter posts hosted checkout with idempotency and no card fields', async () => {
-    const fetchFn = jest.fn(() =>
-      Promise.resolve({
-        ok: true,
-        json: () =>
-          Promise.resolve({
+    // Audit3 P2-4: the adapter now goes through the pinned SSRF
+    // guard — exercise it against a loopback fake gateway
+    // (allowLoopback is the explicit test seam).
+    const seen: Array<{
+      url?: string;
+      headers: Record<string, string | string[] | undefined>;
+      body: string;
+    }> = [];
+    const { createServer } = await import('http');
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        seen.push({ url: req.url, headers: req.headers, body });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
             id: 'p1',
             url: 'https://gateway.example.test/pay/p1',
           }),
-      }),
-    );
-    const adapter = new GenericHostedCheckoutAdapter(
-      'https://gateway.example.test',
-      'test-key',
-      fetchFn as never,
-    );
-    const out = await adapter.createHostedCheckout({
-      sessionId: 's1',
-      userId: 'u1',
-      purpose: 'order',
-      referenceId: 'o1',
-      amountMinor: 100,
-      currency: 'EGP',
-      successUrl: 'https://app.example.test/ok',
-      cancelUrl: 'https://app.example.test/no',
-      idempotencyKey: 'key-12345678',
-      metadata: {},
+        );
+      });
     });
-    expect(out.providerSessionId).toBe('p1');
-    const [, init] = fetchFn.mock.calls[0] as unknown as [
-      string,
-      { headers: Record<string, string>; body: string },
-    ];
-    expect(init.headers['Idempotency-Key']).toBe('key-12345678');
-    expect(init.body).not.toMatch(/card|cvv|pan/i);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const addr = server.address() as { port: number };
+      const adapter = new GenericHostedCheckoutAdapter(
+        `http://127.0.0.1:${addr.port}`,
+        'test-key',
+        { allowLoopback: true },
+      );
+      const out = await adapter.createHostedCheckout({
+        sessionId: 's1',
+        userId: 'u1',
+        purpose: 'order',
+        referenceId: 'o1',
+        amountMinor: 100,
+        currency: 'EGP',
+        successUrl: 'https://app.example.test/ok',
+        cancelUrl: 'https://app.example.test/no',
+        idempotencyKey: 'key-12345678',
+        metadata: {},
+      });
+      expect(out.providerSessionId).toBe('p1');
+      expect(seen).toHaveLength(1);
+      expect(seen[0].url).toBe('/checkout/sessions');
+      expect(seen[0].headers['idempotency-key']).toBe('key-12345678');
+      expect(seen[0].headers.authorization).toBe('Bearer test-key');
+      expect(seen[0].body).not.toMatch(/card|cvv|pan/i);
+    } finally {
+      server.close();
+    }
   });
 });
 

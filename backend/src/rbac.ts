@@ -70,6 +70,7 @@ import {
   type OptionToggleScope,
 } from './option-toggles';
 import { platformOwnerEmail } from './platform-owner';
+import { emergencyDelegationState } from './emergency-delegation';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2460,6 +2461,7 @@ export async function assertCanActOnUser(
   const targetTeamRows = await ds
     .getRepository(VendorTeamMember)
     .find({ where: { userId: targetUserId } });
+  const nowMs = Date.now();
   for (const row of targetTeamRows) {
     const stored = Array.isArray(row.permissions) ? row.permissions : [];
     for (const p of privilegedPermissions(
@@ -2469,6 +2471,66 @@ export async function assertCanActOnUser(
       ),
     ))
       targetPrivileged.add(p);
+    // Audit3 P2-2: stored codes were the only team grants counted.
+    // A sensitive code held ONLY via a future/current allow window
+    // (refunds.execute starting tomorrow), an emergency delegation,
+    // or a vendor/employee toggle enable read as unprivileged, so a
+    // delegate lacking it could act on (suspend/edit/end) the
+    // holder — hierarchy-ceiling break. Count every non-expired
+    // allow window (parse already drops malformed/non-grantable
+    // allows), exactly as stored grants count before reactivation.
+    for (const w of parseTeamPermissionWindows(row)) {
+      if (w.effect !== 'allow' || w.code === null) continue;
+      if (w.endsMs <= nowMs) continue;
+      for (const p of privilegedPermissions([w.code])) targetPrivileged.add(p);
+    }
+    // Emergency delegation (active or not-yet-started, i.e. not
+    // expired/revoked) lets the holder edit OTHER members'
+    // scheduling grants — a privilege no platform code the actor
+    // holds offsets, so it counts under a synthetic code only the
+    // owner/admin paths above pass.
+    const delegationState = emergencyDelegationState(
+      (row as { emergencyDelegation?: unknown }).emergencyDelegation,
+      nowMs,
+    );
+    if (delegationState === 'active' || delegationState === 'not_started')
+      targetPrivileged.add('emergency_delegation');
+  }
+  // Vendor/employee toggle enables are timed team grants exactly
+  // like row permissions (teamOptionEnabled). Count a code the
+  // toggle currently enables, and one a timed disable reverts TO
+  // enabled at expiry (future grant). Global/user enables never
+  // grant, so those scopes are not queried. A toggle-read failure
+  // propagates (fail closed), same as the guard's veto read.
+  if (targetTeamRows.length) {
+    const clauses = targetTeamRows.flatMap((row) => [
+      {
+        scope: 'vendor' as const,
+        scopeId: toggleScopeId('vendor', { vendorId: row.vendorId }),
+      },
+      {
+        scope: 'employee' as const,
+        scopeId: toggleScopeId('employee', {
+          vendorId: row.vendorId,
+          userId: targetUserId,
+        }),
+      },
+    ]);
+    const toggleRows = await optionToggleRows(
+      ds,
+      [...TEAM_GRANTABLE_PERMISSIONS],
+      clauses,
+    );
+    for (const t of toggleRows) {
+      if (!TEAM_GRANTABLE_PERMISSIONS.has(t.optionKey)) continue;
+      const expMs = t.expiresAt ? new Date(t.expiresAt).getTime() : NaN;
+      const enablesNow =
+        t.enabled === true && (!Number.isFinite(expMs) || nowMs < expMs);
+      const revertsToEnable = t.revertTo === true;
+      if (!enablesNow && !revertsToEnable) continue;
+      for (const p of privilegedPermissions([t.optionKey]))
+        targetPrivileged.add(p);
+    }
   }
   if (!targetPrivileged.size) return;
   const actorEffective = await effectivePermissions(ds, actor);
