@@ -5193,6 +5193,7 @@ export class CatalogService {
       verificationDocuments,
       violations,
       settlementsInReview,
+      settlementsDebt,
       refunds,
     ] = await Promise.all([
       count(Product, { vendorId: v.id }),
@@ -5209,6 +5210,9 @@ export class CatalogService {
       count(VerificationDocument, { vendorId: v.id }),
       count(VendorViolation, { vendorId: v.id }),
       count(Settlement, { vendorId: v.id, status: 'review' }),
+      // Money-adv5 P2-7: clawback debt rows were invisible to the
+      // preview fingerprint and orphaned by the cascade.
+      count(Settlement, { vendorId: v.id, status: 'debt' }),
       count(RefundRequest, { vendorId: v.id }),
     ]);
     // Wallet-extra P2-3: fingerprint also covers vendor coupons and
@@ -5254,6 +5258,7 @@ export class CatalogService {
         verificationDocuments,
         violations,
         settlementsInReview,
+        settlementsDebt,
         refunds,
         coupons: couponsCount,
         walletBalancesOther,
@@ -5443,6 +5448,22 @@ export class CatalogService {
       if (liveOther > 0) {
         throw new ConflictException(
           `ماينفعش تمسح النشاط «${nameAr}»: عنده ${liveOther} طلب نشط من عملاء تانيين — ألغِ الطلبات دي أو كمّلها الأول`,
+        );
+      }
+      // Money-adv5 P2-7: an open settlement DEBT (clawback) is
+      // money the vendor owes the platform — deleting the vendor
+      // orphaned the row (no screen, never collected). Settle or
+      // write it off first.
+      const debtRows = await tx
+        .query<Array<{ n: number }>>(
+          `SELECT count(*)::int AS n FROM settlements
+          WHERE "vendorId" = $1 AND status = 'debt'`,
+          [id],
+        )
+        .catch(() => [{ n: 0 }]);
+      if (Number(debtRows?.[0]?.n ?? 0) > 0) {
+        throw new ConflictException(
+          `ماينفعش تمسح النشاط «${nameAr}»: عليه دين تسوية مفتوح للمنصة (${debtRows[0].n} صف) — حصّل الدين أو سوِّه الأول وبعدين امسح`,
         );
       }
       const unsettledOther = await tx.getRepository(RefundRequest).count({

@@ -390,7 +390,7 @@ import {
   courierStageAllowsOrderStatus,
   groupOrderDeliveredEligible,
 } from '../order-workflow';
-import type { Coupon } from '../entities';
+import { Coupon } from '../entities';
 import {
   NEAR_MERCHANT_KM,
   allMerchantsNear,
@@ -814,6 +814,7 @@ export function partialAcceptReprice(
     discount?: number | string | null;
     couponType?: string | null;
     couponValue?: number | string | null;
+    couponMinSubtotal?: number | string | null;
   },
   removedValue: number,
 ): {
@@ -831,7 +832,15 @@ export function partialAcceptReprice(
   );
   const newSubtotal = round2(subtotal - removed);
   let newDiscount: number;
-  if (o.couponType && o.couponValue != null) {
+  // Money-adv5 P2-4: a basket that fell below the coupon's floor
+  // (snapshot at creation) loses the discount — the old reprice
+  // kept it on a basket the coupon never qualified for.
+  if (
+    o.couponMinSubtotal != null &&
+    newSubtotal < Number(o.couponMinSubtotal) - 0.005
+  ) {
+    newDiscount = 0;
+  } else if (o.couponType && o.couponValue != null) {
     newDiscount = computeCouponDiscount(
       { type: o.couponType, value: Number(o.couponValue) },
       newSubtotal,
@@ -851,6 +860,31 @@ export function partialAcceptReprice(
     newTotal,
     totalReduction: round2(Math.max(0, total - newTotal)),
   };
+}
+/** Money-adv5 P1-5: reschedule/substitute excess is NET of refunds
+ *  already approved (or pending) on the booking. The old gross
+ *  figure (paid - new total) let move cycles manufacture a fresh
+ *  refund each round trip past the net collected. */
+export function rescheduleExcessAmount(
+  confirmedPaid: number,
+  totalPrice: number,
+  priorRefunds: Array<{
+    amount?: number | string | null;
+    status?: string | null;
+  }>,
+): number {
+  const prior = round2(
+    priorRefunds
+      .filter(
+        (r) =>
+          APPROVED_REFUND_STATUSES.includes(r.status ?? '') ||
+          r.status === 'pending',
+      )
+      .reduce((sum, r) => sum + Math.max(0, Number(r.amount ?? 0)), 0),
+  );
+  return round2(
+    Math.max(0, round2(confirmedPaid) - prior - round2(totalPrice)),
+  );
 }
 export function orderCollectedBasisIsHistorical(o: {
   paymentModeSnapshot?: string | null;
@@ -6073,6 +6107,11 @@ export class CommerceService {
           couponCode: coupon ? coupon.code : null,
           couponType: coupon ? coupon.type : null,
           couponValue: coupon ? Number(coupon.value) : null,
+          couponId: coupon ? coupon.id : null,
+          couponMinSubtotal:
+            coupon && coupon.minSubtotal != null
+              ? Number(coupon.minSubtotal)
+              : null,
           total: coupon
             ? round2(subtotal - computeCouponDiscount(coupon, subtotal))
             : subtotal,
@@ -7278,6 +7317,12 @@ export class CommerceService {
     let rxDiscount = Number(o.discount ?? 0);
     let rxNet = Number(o.total);
     let appliedCoupon: string | null = o.couponCode ?? null;
+    let appliedCouponRow: {
+      id: string;
+      type: string;
+      value: number;
+      minSubtotal?: number | null;
+    } | null = null;
     const claim = await this.ds
       .transaction(async (tx) => {
         if (couponText) {
@@ -7292,6 +7337,7 @@ export class CommerceService {
           rxDiscount = resolved.discount;
           rxNet = round2(Number(o.subtotal) - rxDiscount);
           appliedCoupon = resolved.coupon.code;
+          appliedCouponRow = resolved.coupon;
         }
         const _rxPlan = pharmacyPaymentPlan(rxNet);
         const c = await tx.update(
@@ -7309,6 +7355,16 @@ export class CommerceService {
             discount: rxDiscount,
             total: rxNet,
             couponCode: appliedCoupon,
+            couponId: appliedCouponRow ? appliedCouponRow.id : o.couponId,
+            couponType: appliedCouponRow ? appliedCouponRow.type : o.couponType,
+            couponValue: appliedCouponRow
+              ? Number(appliedCouponRow.value)
+              : o.couponValue,
+            couponMinSubtotal: appliedCouponRow
+              ? appliedCouponRow.minSubtotal != null
+                ? Number(appliedCouponRow.minSubtotal)
+                : null
+              : o.couponMinSubtotal,
             paymentModeSnapshot: _rxPlan.mode,
             amountDueNow: _rxPlan.dueNow,
             balanceDue: _rxPlan.balance,
@@ -8819,16 +8875,43 @@ export class CommerceService {
       let discount = 0;
       if (orderInTx.couponCode) {
         try {
-          const { discount: d } = await this.coupons.resolveForOrder(
-            orderInTx.couponCode,
-            subtotal,
-            v.id,
-            tx,
-            { userId: orderInTx.userId, excludeOrderId: orderInTx.id },
-          );
+          const { coupon: cpn, discount: d } =
+            await this.coupons.resolveForOrder(
+              orderInTx.couponCode,
+              subtotal,
+              v.id,
+              tx,
+              { userId: orderInTx.userId, excludeOrderId: orderInTx.id },
+            );
           discount = d;
+          // Money-adv5 P2-2: refresh the terms snapshot — a later
+          // partial accept used to reprice on stale terms.
+          orderInTx.couponId = cpn.id;
+          orderInTx.couponType = cpn.type;
+          orderInTx.couponValue = Number(cpn.value);
+          orderInTx.couponMinSubtotal =
+            cpn.minSubtotal != null ? Number(cpn.minSubtotal) : null;
         } catch {
-          discount = Math.min(Number(orderInTx.discount ?? 0), subtotal);
+          // Money-adv5 P2-2: below the coupon's CURRENT floor the
+          // discount does not survive the edit (the old keep-it
+          // rule swallowed an explicit new floor); expiry/
+          // deactivation still keeps the granted discount capped.
+          const live = await tx.findOne(Coupon, {
+            where: { code: orderInTx.couponCode },
+          });
+          if (
+            live &&
+            live.minSubtotal != null &&
+            subtotal < Number(live.minSubtotal) - 0.005
+          ) {
+            discount = 0;
+            orderInTx.couponId = live.id;
+            orderInTx.couponType = live.type;
+            orderInTx.couponValue = Number(live.value);
+            orderInTx.couponMinSubtotal = Number(live.minSubtotal);
+          } else {
+            discount = Math.min(Number(orderInTx.discount ?? 0), subtotal);
+          }
         }
       }
       orderInTx.subtotal = subtotal;
@@ -8838,7 +8921,14 @@ export class CommerceService {
         const _plan = resolveOrderPaymentPlan(
           {
             paymentMode: orderInTx.paymentModeSnapshot,
-            depositAmount: v.depositAmount,
+            // Money-adv5 P2-2: the deposit agreed at order time
+            // (amountDueNow while a balance was still due), not
+            // the vendor's live depositAmount.
+            depositAmount:
+              Number(orderInTx.balanceDue ?? 0) > 0 &&
+              Number(orderInTx.amountDueNow ?? 0) > 0
+                ? Number(orderInTx.amountDueNow)
+                : v.depositAmount,
           },
           orderInTx.paymentMethod,
           Number(orderInTx.total),
@@ -15634,18 +15724,59 @@ export class CommerceService {
    *  the full value instead). */
   private async reverseWalletSpend(o: Order): Promise<void> {
     if (!o.vendorId) return;
-    const vendorId = o.vendorId;
-    // معاملة + قفل المحفظة + منع عكس مكرر: عكسان متزامنان (إلغاء
-    // مكرر من مسارين) كانا يرجّعان الرصيد مرتين.
-    await this.ds.transaction(async (tx) => {
+    await this.ds.transaction(async (tx) =>
+      this.reverseWalletSpendTx(tx, {
+        userId: o.userId,
+        vendorId: o.vendorId!,
+        orderId: o.id,
+      }),
+    );
+  }
+
+  /** Money-adv5 P1-1: booking twin — an awaiting booking whose
+   *  wallet spend never confirmed the deposit used to lose the
+   *  credit on expiry/manual cancel (no reversal existed for
+   *  bookings at all). Same idempotent reversal, keyed by
+   *  bookingId (the wallet-extra unique indexes already cover it). */
+  private async reverseBookingWalletSpend(b: {
+    id: string;
+    userId: string;
+    vendorId?: string | null;
+  }): Promise<void> {
+    if (!b.vendorId) return;
+    await this.ds.transaction(async (tx) =>
+      this.reverseWalletSpendTx(tx, {
+        userId: b.userId,
+        vendorId: b.vendorId!,
+        bookingId: b.id,
+      }),
+    );
+  }
+
+  private async reverseWalletSpendTx(
+    tx: EntityManager,
+    input: {
+      userId: string;
+      vendorId: string;
+      orderId?: string;
+      bookingId?: string;
+    },
+  ): Promise<void> {
+    const o = { id: input.orderId ?? input.bookingId!, userId: input.userId };
+    const vendorId = input.vendorId;
+    {
       await this.lockWallet(tx, o.userId, vendorId);
       const spends = await tx.find(WalletLedgerEntry, {
-        where: { orderId: o.id, kind: 'wallet_spend' },
+        where: input.bookingId
+          ? { bookingId: input.bookingId, kind: 'wallet_spend' }
+          : { orderId: input.orderId, kind: 'wallet_spend' },
         order: { createdAt: 'ASC' },
       });
       if (!spends.length) return;
       const already = await tx.find(WalletLedgerEntry, {
-        where: { orderId: o.id, kind: 'spend_reversal' },
+        where: input.bookingId
+          ? { bookingId: input.bookingId, kind: 'spend_reversal' }
+          : { orderId: input.orderId, kind: 'spend_reversal' },
       });
       if (already.length) return;
       // D-3: running balance from the RAW SQL sum (alarms if negative);
@@ -15666,12 +15797,15 @@ export class CommerceService {
             vendorId,
             vendorName,
             refundRequestId: spend.refundRequestId ?? undefined,
-            orderId: o.id,
+            orderId: input.orderId ?? undefined,
+            bookingId: input.bookingId ?? undefined,
             requestNumber: r?.requestNumber ?? undefined,
             kind: 'spend_reversal',
             amount: back,
             balanceAfter: this.balanceAfterOf(running),
-            note: 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
+            note: input.bookingId
+              ? 'إلغاء/انتهاء حجز غير مؤكد — إعادة رصيد الاسترداد المستخدم فيه'
+              : 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
           }),
         );
         if (
@@ -15701,7 +15835,7 @@ export class CommerceService {
           await tx.save(r);
         }
       }
-    });
+    }
   }
 
   // ---- public refund / wallet API ----
@@ -18466,6 +18600,22 @@ export class CommerceService {
         oTx.subtotal = reprice.newSubtotal;
         oTx.discount = reprice.newDiscount;
         oTx.balanceDue = round2(Math.max(0, balanceBefore - removedCapped));
+        // Money-adv5 P2-4: an UNPAID order's due-now follows the
+        // reduced total (receipt expectation read a deposit that
+        // no longer exists). A paid order keeps amountDueNow as
+        // the historical collected basis — refund caps subtract
+        // approved refunds from it, so shrinking it here would
+        // subtract the partial refund twice.
+        if (
+          !['paid', 'partially_paid', 'refunded'].includes(oTx.paymentStatus)
+        ) {
+          oTx.amountDueNow = round2(
+            Math.min(
+              Math.max(0, Number(oTx.amountDueNow ?? 0)),
+              reprice.newTotal,
+            ),
+          );
+        }
         await tx.save(oTx);
         let refundRequest: RefundRequest | null = null;
         let refundCreated = false;
@@ -23175,31 +23325,13 @@ export class CommerceService {
     });
     // Refund any confirmed-paid excess over the (possibly lowered)
     // substitute total; supplementary-capped, wallet-credited.
-    {
-      const excess = round2(
-        bookingConfirmedPaidAmount(updated) - Number(updated.totalPrice),
-      );
-      if (excess > 0.005) {
-        await this.createCancelRefund({
-          userId: updated.userId,
-          vendorId: state.vendorId,
-          kind: 'booking',
-          bookingId: updated.id,
-          comp: {
-            amount: excess,
-            rule: 'emergency_vendor_full',
-            ruleLabelAr: 'فرق سعر الطبيب البديل — ظرف طارئ عند مقدم الخدمة',
-            deliveryFeeIncluded: false,
-            hoursUntilAppointment: null,
-          },
-          reason: 'فرق سعر البديل بعد ظرف طارئ عند مقدم الخدمة',
-          actorId: user.id,
-          autoApprove: true,
-          markRefunded: false,
-          allowAdditionalRefund: true,
-        }).catch(() => undefined);
-      }
-    }
+    await this.refundBookingExcess({
+      booking: updated,
+      vendorId: state.vendorId,
+      actorId: user.id,
+      ruleLabelAr: 'فرق سعر الطبيب البديل — ظرف طارئ عند مقدم الخدمة',
+      reason: 'فرق سعر البديل بعد ظرف طارئ عند مقدم الخدمة',
+    });
     await this.audit
       .save(
         this.audit.create({
@@ -27329,6 +27461,78 @@ export class CommerceService {
    *  لباقي الأنواع — لما تتوفر). بعد الحفظ: تدقيق + إشعار للعميل
    *  (قديم ← جديد) وللتاجر لو الناقل مش هو. */
 
+  /** Money-adv5 P1-5/P2-5: refund the reschedule/substitute
+   *  excess NET of prior approved/pending refunds (gross let
+   *  move cycles manufacture refunds), and never swallow a
+   *  failure silently — the move already committed, so a failed
+   *  excess refund is audited and the owner is notified. */
+  private async refundBookingExcess(input: {
+    booking: Booking;
+    vendorId: string;
+    actorId: string;
+    ruleLabelAr: string;
+    reason: string;
+  }): Promise<void> {
+    const { booking: updated, vendorId, actorId } = input;
+    const prior = await this.refunds
+      .find({ where: { bookingId: updated.id } })
+      .catch(() => []);
+    const excess = rescheduleExcessAmount(
+      bookingConfirmedPaidAmount(updated),
+      Number(updated.totalPrice),
+      prior,
+    );
+    if (excess <= 0.005) return;
+    try {
+      await this.createCancelRefund({
+        userId: updated.userId,
+        vendorId,
+        kind: 'booking',
+        bookingId: updated.id,
+        comp: {
+          amount: excess,
+          rule: 'emergency_vendor_full',
+          ruleLabelAr: input.ruleLabelAr,
+          deliveryFeeIncluded: false,
+          hoursUntilAppointment: null,
+        },
+        reason: input.reason,
+        actorId,
+        autoApprove: true,
+        markRefunded: false,
+        allowAdditionalRefund: true,
+      });
+    } catch (e) {
+      console.error(
+        `[reschedule-excess] booking ${updated.id} excess ${excess} failed:`,
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+      await this.audit
+        .save(
+          this.audit.create({
+            actorId,
+            action: 'booking.excess_refund_failed',
+            resourceType: 'booking',
+            resourceId: updated.id,
+            details: {
+              bookingNumber: updated.bookingNumber,
+              vendorId,
+              excess,
+              reason: input.reason,
+            },
+          }),
+        )
+        .catch(() => undefined);
+      await this.notifyAdmins(
+        'booking',
+        'فشل استرداد فرق سعر إعادة جدولة',
+        `الحجز ${updated.bookingNumber} اتنقل وفيه فرق سعر مستحق للعميل ${excess} جنيه لكن إنشاء الاسترداد فشل — سوّيه يدويًا من مسار الاستردادات.`,
+        { bookingId: updated.id, vendorId, actionKind: 'refund_review' },
+        [],
+      ).catch(() => undefined);
+    }
+  }
+
   /** After a reschedule: refund confirmed-paid excess over the
    *  repriced total, and offer the freed old slot to the waitlist. */
   private async afterReschedule(
@@ -27343,29 +27547,13 @@ export class CommerceService {
     },
     excludeIds?: Set<string>,
   ) {
-    const excess = round2(
-      bookingConfirmedPaidAmount(updated) - Number(updated.totalPrice),
-    );
-    if (excess > 0.005) {
-      await this.createCancelRefund({
-        userId: updated.userId,
-        vendorId,
-        kind: 'booking',
-        bookingId: updated.id,
-        comp: {
-          amount: excess,
-          rule: 'emergency_vendor_full',
-          ruleLabelAr: 'فرق سعر إعادة الجدولة',
-          deliveryFeeIncluded: false,
-          hoursUntilAppointment: null,
-        },
-        reason: 'فرق سعر بعد إعادة جدولة الحجز',
-        actorId,
-        autoApprove: true,
-        markRefunded: false,
-        allowAdditionalRefund: true,
-      }).catch(() => undefined);
-    }
+    await this.refundBookingExcess({
+      booking: updated,
+      vendorId,
+      actorId,
+      ruleLabelAr: 'فرق سعر إعادة الجدولة',
+      reason: 'فرق سعر بعد إعادة جدولة الحجز',
+    });
     if (old.resourceId) {
       const r = await this.resources
         .findOne({ where: { id: old.resourceId } })
@@ -29166,6 +29354,19 @@ export class CommerceService {
       vendorCaused: isStaffCancel,
     });
     const bookingStatusBefore = b.status;
+    // Money-adv5 P1-1: an UNCONFIRMED (awaiting) booking never
+    // earned the wallet credit it consumed — reverse the spend in
+    // full instead of band-refunding it (a <24h cancel used to
+    // zero it). The refund comp then covers only non-wallet money.
+    const reverseWallet =
+      bookingStatusBefore === 'awaiting_payment_confirmation' &&
+      Number(b.walletCreditApplied ?? 0) > 0 &&
+      !!vendorId;
+    if (reverseWallet) {
+      comp.amount = round2(
+        Math.max(0, comp.amount - Number(b.walletCreditApplied ?? 0)),
+      );
+    }
     b.status = 'cancelled';
     let refundRequest = null as RefundRequest | null;
     let refundCreated = false;
@@ -29179,6 +29380,13 @@ export class CommerceService {
       );
       if (!cancelClaim.affected)
         throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
+      if (reverseWallet) {
+        await this.reverseWalletSpendTx(tx, {
+          userId: b.userId,
+          vendorId: vendorId!,
+          bookingId: b.id,
+        });
+      }
       if (vendorId) {
         const res = await this.createCancelRefundTx(tx, {
           userId: b.userId,
@@ -29920,6 +30128,7 @@ export class CommerceService {
         userId: string;
         vendorId: string | null;
         resourceId: string | null;
+        walletCreditApplied: string | null;
         date: string;
         startTime: string;
         hoursCount: number;
@@ -29935,7 +30144,8 @@ export class CommerceService {
            AND ("createdAt" < $1 OR date < $2::date
                 OR (date = $2::date AND "startTime" <= $3))
          RETURNING id, "bookingNumber", "userId", "vendorId",
-                   "resourceId", date, "startTime", "hoursCount"`,
+                   "resourceId", "walletCreditApplied", date,
+                   "startTime", "hoursCount"`,
       [
         cutoff,
         cairoTodayStr(),
@@ -29956,6 +30166,16 @@ export class CommerceService {
       // remaining expiry notice (the UPDATE already committed, so
       // those customers/vendors/owner were never told).
       try {
+        // Money-adv5 P1-1: a partial wallet spend on the expired
+        // awaiting booking returns to the customer's balance —
+        // the bulk UPDATE used to swallow it with no reversal.
+        if (Number(row.walletCreditApplied ?? 0) > 0 && row.vendorId) {
+          await this.reverseBookingWalletSpend({
+            id: row.id,
+            userId: row.userId,
+            vendorId: row.vendorId,
+          });
+        }
         // P2-2: close any open emergency choice on the expired
         // booking, reopen its linked service request for a new
         // offer, and offer the freed seat to the waitlist.

@@ -442,6 +442,20 @@ export class CouponsService {
       throw new ForbiddenException(
         'كوبون 100% (طلب بصفر) لمالك المنصة بس — موظف الكوبونات يقدر يعمل خصم أقل من 100%',
       );
+    // Money-adv5 P1-4: the guard is on the EFFECT, not the type —
+    // a fixed coupon zeroes any basket up to its value (discount
+    // caps at the subtotal), so fixed 50000 was a 100% coupon by
+    // another name. A non-owner fixed coupon must carry a basket
+    // floor strictly above its value: every qualifying basket
+    // then still pays something. The platform owner is exempt
+    // (same rule as pct 100).
+    if (type === 'fixed' && user && user.role !== 'admin') {
+      const floor = dto.minSubtotal == null ? null : Number(dto.minSubtotal);
+      if (floor == null || !(floor > value))
+        throw new ForbiddenException(
+          'كوبون بمبلغ ثابت يقدر يصفّر الطلب لمالك المنصة بس — حط حدًا أدنى للسلة أكبر من قيمة الكوبون عشان العميل يدفع جزءًا دايمًا',
+        );
+    }
   }
 
   private couponSnapshot(c: Coupon) {
@@ -579,7 +593,16 @@ export class CouponsService {
     const nextValue = dto.value ?? Number(c.value);
     if (dto.type !== undefined || dto.value !== undefined)
       this.validateValue(nextType, nextValue);
-    this.validateCaps(dto, nextType, nextValue, user);
+    this.validateCaps(
+      {
+        ...dto,
+        minSubtotal:
+          dto.minSubtotal !== undefined ? dto.minSubtotal : c.minSubtotal,
+      },
+      nextType,
+      nextValue,
+      user,
+    );
     if (dto.type !== undefined) c.type = dto.type;
     if (dto.value !== undefined) c.value = dto.value;
     if (dto.description !== undefined)
@@ -634,6 +657,22 @@ export class CouponsService {
     // coupon's vendor passes — platform coupon / other activity 403.
     await this.assertCouponScope(user, c.vendorId);
     await this.assertCouponVendorNotFrozen(user, c.vendorId);
+    // Money-adv5 P2-1: deleting a capped coupon that already has
+    // usage and re-creating the same code minted a fresh cap
+    // (new identity, zero count). Deactivate instead — the usage
+    // history and its cap survive.
+    if (c.maxUses != null || c.maxUsesPerUser != null) {
+      const used = await this.ds.query<Array<{ n: number }>>(
+        `SELECT count(*)::int AS n FROM orders
+          WHERE "couponId" = $1
+             OR ("couponId" IS NULL AND "couponCode" = $2)`,
+        [c.id, c.code],
+      );
+      if (Number(used?.[0]?.n ?? 0) > 0)
+        throw new ConflictException(
+          'الكوبون ده له حد استخدام واتستخدم قبل كده — ماينفعش يتمسح عشان حدّه ما يتصفّرش بإعادة إنشائه، عطّله بدل الحذف',
+        );
+    }
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     await this.coupons.remove(c);
     await this.audit.save(
@@ -728,11 +767,20 @@ export class CouponsService {
           : this.ds.query<Array<{ n: number }>>(sql, params);
       const exclude = opts?.excludeOrderId ?? null;
       if (c.maxUses != null) {
+        // Money-adv5 P2-1: count by coupon IDENTITY — renaming
+        // the code used to reset maxUses to zero. Legacy orders
+        // (couponId NULL, pre-stamp) still count by code.
         const rows = await q(
           `SELECT count(*)::int AS n FROM orders
-            WHERE "couponCode" = $1 AND status <> 'cancelled'
-              AND ($2::uuid IS NULL OR id <> $2::uuid)`,
-          [c.code, exclude],
+            WHERE ("couponId" = $1
+                   OR ("couponId" IS NULL AND "couponCode" = $2))
+              AND status <> 'cancelled'
+              -- Money-adv5 P2-8: a stale (>24h) unpaid hold no
+              -- longer reserves the cap; fresh holds still do.
+              AND NOT (status = 'awaiting_payment_confirmation'
+                       AND "createdAt" < now() - interval '24 hours')
+              AND ($3::uuid IS NULL OR id <> $3::uuid)`,
+          [c.id, c.code, exclude],
         );
         if (Number(rows?.[0]?.n ?? 0) >= c.maxUses)
           throw new BadRequestException(
@@ -747,10 +795,16 @@ export class CouponsService {
         if (c.maxUsesPerUser != null) {
           const rows = await q(
             `SELECT count(*)::int AS n FROM orders
-              WHERE "couponCode" = $1 AND "userId" = $2
+              WHERE ("couponId" = $1
+                     OR ("couponId" IS NULL AND "couponCode" = $2))
+                AND "userId" = $3
                 AND status <> 'cancelled'
-                AND ($3::uuid IS NULL OR id <> $3::uuid)`,
-            [c.code, opts.userId, exclude],
+              -- Money-adv5 P2-8: a stale (>24h) unpaid hold no
+              -- longer reserves the cap; fresh holds still do.
+              AND NOT (status = 'awaiting_payment_confirmation'
+                       AND "createdAt" < now() - interval '24 hours')
+                AND ($4::uuid IS NULL OR id <> $4::uuid)`,
+            [c.id, c.code, opts.userId, exclude],
           );
           if (Number(rows?.[0]?.n ?? 0) >= c.maxUsesPerUser)
             throw new BadRequestException(
@@ -761,6 +815,10 @@ export class CouponsService {
           const rows = await q(
             `SELECT count(*)::int AS n FROM orders
               WHERE "userId" = $1 AND status <> 'cancelled'
+              -- Money-adv5 P2-8: a stale (>24h) unpaid hold no
+              -- longer reserves the cap; fresh holds still do.
+              AND NOT (status = 'awaiting_payment_confirmation'
+                       AND "createdAt" < now() - interval '24 hours')
                 AND ($2::uuid IS NULL OR id <> $2::uuid)`,
             [opts.userId, exclude],
           );

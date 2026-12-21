@@ -13368,11 +13368,14 @@ export class PeopleService {
             (windowRow
               ? Math.max(
                   1,
+                  // Money-adv5 P2-3: periodEnd is EXCLUSIVE since
+                  // subs-extra (first day after coverage) — the
+                  // old +1 made a 30-day window 31 and over-shrank.
                   Math.round(
                     (new Date(dayStr(windowRow.periodEnd)!).getTime() -
                       new Date(dayStr(windowRow.periodStart)!).getTime()) /
                       86400000,
-                  ) + 1,
+                  ),
                 )
               : 30);
           shrinkWindowDays = windowDays;

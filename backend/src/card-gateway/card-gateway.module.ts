@@ -1120,7 +1120,16 @@ export class CardGatewayService {
         bad('طريقة دفع الحجز مش بطاقة');
       if (balanceStage && b.balanceMethod !== 'online')
         bad('باقي الحجز ده كاش عند الحضور');
-      const deposit = Math.min(remaining, Number(b.vendorDepositAmount || 0));
+      // Money-adv5 P1-3: deposit DUE is net of what already
+      // covered the deposit (partial wallet spend) — charging
+      // the full vendor deposit on top over-collected.
+      const deposit = Math.min(
+        remaining,
+        Math.max(
+          0,
+          Number(b.vendorDepositAmount || 0) - Number(b.depositPaid || 0),
+        ),
+      );
       const dueEgp =
         !balanceStage && deposit > 0 && deposit < remaining
           ? deposit
@@ -1351,7 +1360,14 @@ export class CardGatewayService {
           capTotal,
           Math.round((Number(b.paidOnlineAmount || 0) + amount) * 100) / 100,
         );
-        if (session.metadata.stage === 'deposit') b.depositPaid = amount;
+        if (session.metadata.stage === 'deposit')
+          // Cumulative, capped at the vendor deposit — replacing
+          // it erased the wallet-covered part of the deposit.
+          b.depositPaid = Math.min(
+            Number(b.vendorDepositAmount || 0) ||
+              Number(b.depositPaid || 0) + amount,
+            Math.round((Number(b.depositPaid || 0) + amount) * 100) / 100,
+          );
         if (session.metadata.stage === 'balance') {
           b.balancePaidMethod = 'online';
           b.balancePaidAt = now;

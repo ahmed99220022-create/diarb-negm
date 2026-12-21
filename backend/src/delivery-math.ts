@@ -783,10 +783,12 @@ export function effectiveDeliveryFee(
 
 export interface CashCollectOrderInput {
   total?: number | string | null;
+  status?: string | null;
   paymentStatus?: string | null;
   receiptStatus?: string | null;
   balanceMethod?: string | null;
   balanceDue?: number | string | null;
+  walletCreditApplied?: number | string | null;
   isOpenRequest?: boolean | null;
   purchaseAmount?: number | string | null;
 }
@@ -803,6 +805,15 @@ export function cashToCollectForOrders(
 ): number {
   let sum = Number.isFinite(displayFee) && displayFee > 0 ? displayFee : 0;
   for (const o of orders) {
+    // Money-adv5 P2-6: a cancelled/refunded order still riding a
+    // stale groupOrderIds list is not cash to collect, and a
+    // receipt-submitted order is awaiting confirmation, not COD.
+    if (
+      o.status === 'cancelled' ||
+      o.paymentStatus === 'refunded' ||
+      o.paymentStatus === 'receipt_submitted'
+    )
+      continue;
     if (o.isOpenRequest) {
       const p = Number(o.purchaseAmount ?? 0);
       if (Number.isFinite(p) && p > 0) sum += p;
@@ -830,7 +841,11 @@ export function cashToCollectForOrders(
       continue;
     }
     if (o.paymentStatus === 'partially_paid') continue;
-    const t = Number(o.total ?? 0);
+    // Money-adv5 P2-8: legacy COD rows carrying wallet credit —
+    // the courier collects the total MINUS the credit the vendor
+    // already holds (matches the courier liability side).
+    const t =
+      Number(o.total ?? 0) - Math.max(0, Number(o.walletCreditApplied ?? 0));
     if (Number.isFinite(t) && t > 0) sum += t;
   }
   return Math.round((sum + Number.EPSILON) * 100) / 100;
