@@ -226,6 +226,7 @@ import {
   teamOptionEnabled,
   teamMembershipActive,
   teamRowGrantsWithToggles,
+  effectiveResourceScopes,
 } from '../rbac';
 import {
   dispatchWorkMirror,
@@ -2285,7 +2286,7 @@ export class CommerceService {
       teamRowDenies(row, null)
     )
       return false;
-    if (!resourceScopeAllows(row.resourceScopes, perm, resourceId))
+    if (!resourceScopeAllows(effectiveResourceScopes(row), perm, resourceId))
       return false;
     return teamOptionEnabled(
       this.ds,
@@ -2308,8 +2309,8 @@ export class CommerceService {
       where: { userId, vendorId },
     });
     if (!row || !teamMembershipActive(row)) return false;
-    const scopes = row.resourceScopes;
-    if (!scopes || !(perm in scopes)) return false;
+    const scopes = effectiveResourceScopes(row);
+    if (!(perm in scopes)) return false;
     return !resourceScopeAllows(scopes, perm, resourceId);
   }
   /** Clinic scope: the caller's team row at a vendor (null if none). */
@@ -2330,9 +2331,10 @@ export class CommerceService {
     if (user.role === 'admin' || vendor.ownerId === user.id) return null;
     const row = await this.teamRowOf(user.id, vendor.id);
     if (!row || !teamMembershipActive(row)) return null;
-    const entry = row.resourceScopes?.[perm];
+    const scopes = effectiveResourceScopes(row);
+    const entry = scopes[perm];
     if (entry === undefined || entry.includes('*')) return null;
-    return row.resourceScopes;
+    return scopes;
   }
   private async assertTeamResourceScope(
     user: AuthedUser,
@@ -2446,7 +2448,7 @@ export class CommerceService {
           if (
             (await teamRowGrantsWithToggles(this.ds, row, x)) &&
             resourceScopeAllows(
-              row.resourceScopes,
+              effectiveResourceScopes(row),
               x,
               typeof data.resourceId === 'string' ? data.resourceId : null,
             )
@@ -12545,13 +12547,13 @@ export class CommerceService {
       if (r.kind === 'booking') {
         const b = r.bookingId ? byBid.get(r.bookingId) : undefined;
         return resourceScopeAllows(
-          trow.resourceScopes,
+          effectiveResourceScopes(trow),
           'bookings.confirm_payment',
           b?.resourceId ?? null,
         );
       }
       return resourceScopeAllows(
-        trow.resourceScopes,
+        effectiveResourceScopes(trow),
         'orders.confirm_payment',
         null,
       );

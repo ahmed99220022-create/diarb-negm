@@ -601,6 +601,7 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
       // reviews-extra P1-4/P2-2: own-activity review conflict +
       // self-review checks decide via teamMembershipActive.
       'reviews/reviews.module.ts',
+      'uploads/uploads.module.ts',
     ];
     const nonDecision = [
       'entities.ts',

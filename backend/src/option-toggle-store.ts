@@ -11,6 +11,7 @@
 // so no caller can store a toggle pointing at nothing.
 import type { DataSource, EntityManager } from 'typeorm';
 import { teamRowEffectiveActive, teamMembershipActive } from './rbac';
+import { SENSITIVE_TEAM_PERMISSIONS } from './role-permissions';
 import {
   AuditLog,
   OptionToggle,
@@ -152,6 +153,18 @@ export async function setOptionToggle(
   const now = args.now ?? new Date();
   const optionKey = cleanKey(args.optionKey);
   const scope = cleanScope(args.scope);
+  // Team-extra P1-2 (single write path): a vendor-scope enable of
+  // a sensitive code would silently reach every future team joiner
+  // — sensitive enables are per-employee only, whoever writes.
+  if (
+    scope === 'vendor' &&
+    args.enabled === true &&
+    SENSITIVE_TEAM_PERMISSIONS.has(optionKey)
+  ) {
+    throw new Error(
+      `«${optionKey}» صلاحية حساسة — تفعيلها لكل موظف لوحده بتأكيد صريح، مش للفريق كله مرة واحدة`,
+    );
+  }
   const target = await resolveTarget(ds, scope, args.vendorId, args.userId);
   const repo = ds.getRepository(OptionToggle);
   const existing = await repo.findOne({

@@ -123,6 +123,7 @@ import {
   RefundRequest,
   EmployeeCommissionRate,
   EmployeeCommissionPayment,
+  OptionToggle,
 } from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -190,6 +191,8 @@ import {
   teamOptionEnabled,
   teamMembershipActive,
   isTeamSensitivePermission,
+  effectiveResourceScopes,
+  assertPlatformOwnerOnly,
 } from '../rbac';
 import {
   parseGrantExpiry,
@@ -1139,32 +1142,51 @@ export class OpsService {
       await assertNotSelfDealing(this.ds, user, user.id);
     }
   }
-  private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
+  private async vendorOrAdmin(
+    vendorId: string,
+    user: AuthedUser,
+    teamPerm?: string,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId))
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId === user.id || user.role === 'admin') return v;
-    // تفويض كامل: موظف فريق معاه vendor_team.manage يدير الفريق فعليًا،
-    // وموظف منصة معاه vendors.manage ممنوحة من المالك كمان.
-    const team = await this.ds.getRepository(VendorTeamMember).findOne({
-      where: { vendorId: v.id, userId: user.id },
-    });
-    if (
-      team &&
-      teamMembershipActive(team) &&
-      !teamRowDenies(team, 'vendor_team.manage') &&
-      !teamRowDenies(team, null) &&
-      (await teamOptionEnabled(
-        this.ds,
-        v.id,
-        user.id,
-        'vendor_team.manage',
-        teamRowGrants(team, 'vendor_team.manage'),
-      ))
-    )
+    // Team-extra P1-4: vendor_team.manage ALONE opens nothing here
+    // any more — it is only the key an ACTIVE emergency delegation
+    // (owner-granted, named resources, <=72h) turns. A plain holder
+    // used to pass this gate into document submission / paid ads /
+    // team reads far beyond the label the owner saw. The delegate
+    // passes for his scoped team work; a caller that needs a team
+    // member for a SPECIFIC action names that exact code
+    // (submitDocument: vendors.update_own at THIS activity,
+    // createAd: ads.create at THIS activity) — a code held at
+    // another activity never counts.
+    // A delegate passes only the team-work callers (no teamPerm);
+    // for a named action he needs that exact code like anyone else
+    // — scheduling delegation alone never submits documents/ads.
+    if (!teamPerm && (await this.activeEmergencyDelegate(vendorId, user)))
       return v;
+    if (teamPerm) {
+      const team = await this.ds.getRepository(VendorTeamMember).findOne({
+        where: { vendorId: v.id, userId: user.id },
+      });
+      if (
+        team &&
+        teamMembershipActive(team) &&
+        !teamRowDenies(team, teamPerm) &&
+        !teamRowDenies(team, null) &&
+        (await teamOptionEnabled(
+          this.ds,
+          v.id,
+          user.id,
+          teamPerm,
+          teamRowGrants(team, teamPerm),
+        ))
+      )
+        return v;
+    }
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
     try {
@@ -1278,7 +1300,11 @@ export class OpsService {
     return { verification: v, documents: docs, violations: viols };
   }
   async submitDocument(vendorId: string, user: AuthedUser, dto: CreateDocDto) {
-    const docVendor = await this.vendorOrAdmin(vendorId, user);
+    const docVendor = await this.vendorOrAdmin(
+      vendorId,
+      user,
+      'vendors.update_own',
+    );
     // تجميد النشاط: رفع مستندات توثيق كتابة جانب تاجر؛ المالك وموظف
     // المنصة المخوّل مستثنيان.
     const _docTeam = await this.team.findOne({
@@ -2480,6 +2506,13 @@ export class OpsService {
       return null;
     }
     if (state !== 'active') return null;
+    // Team-extra P1-3: a delegation granted by a PREVIOUS owner of
+    // the activity dies with the transfer — only the current
+    // owner's grant counts.
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    const delegation = normalizeEmergencyDelegation(row.emergencyDelegation);
+    if (!vendor || !delegation || delegation.grantedBy !== vendor.ownerId)
+      return null;
     if (
       !teamMembershipActive(row) ||
       teamRowDenies(row, 'vendor_team.manage') ||
@@ -2494,10 +2527,7 @@ export class OpsService {
     ) {
       return null;
     }
-    return {
-      row,
-      delegation: normalizeEmergencyDelegation(row.emergencyDelegation)!,
-    };
+    return { row, delegation };
   }
   async listTeam(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
@@ -2526,8 +2556,9 @@ export class OpsService {
     if (delegateView) {
       return rows.map((r) => {
         const scopes: Record<string, string[]> = {};
+        const effScopes = effectiveResourceScopes(r);
         for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
-          const entry = (r.resourceScopes ?? {})[code];
+          const entry = effScopes[code];
           if (entry) scopes[code] = entry;
         }
         return {
@@ -2573,6 +2604,7 @@ export class OpsService {
       ...r,
       permissionWindows: visibleTeamWindows(r),
       effectivePermissions: effectiveTeamPermissions(r),
+      effectiveResourceScopes: effectiveResourceScopes(r),
       effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
       name: name ?? null,
       fullName: name ?? null,
@@ -2599,10 +2631,12 @@ export class OpsService {
     // scheduling options + his delegation's named resources. Direct
     // API calls outside that are 403 even if the UI hides them.
     if (vendor.ownerId !== user.id && user.role !== 'admin') {
-      const teamRow = await this.ds.getRepository(VendorTeamMember).findOne({
-        where: { vendorId, userId: user.id },
-      });
-      if (teamRow) {
+      // Team-extra P2-6: a scoped platform employee (vendors.manage,
+      // no team row) used to fall through to the FULL catalogue +
+      // every resource's assignedUserId, while a plain team member
+      // was refused. Grants are the activity owner's alone, so the
+      // catalogue is owner/admin/active-delegate only.
+      {
         const delegate = await this.activeEmergencyDelegate(vendorId, user);
         if (!delegate) {
           throw new ForbiddenException(
@@ -2875,6 +2909,7 @@ export class OpsService {
           userId: r.userId,
           name: nameById.get(r.userId) ?? null,
           permissions: [...(r.permissions ?? [])],
+          permissionWindows: r.permissionWindows ?? [],
         })),
         grantable: TEAM_GRANTABLE_PERMISSIONS,
         sensitive: SENSITIVE_TEAM_PERMISSIONS,
@@ -2972,6 +3007,15 @@ export class OpsService {
               ...(m.permissions ?? []),
               r.code,
             ]);
+            // Explicit owner re-grant clears a dead delegation
+            // record so the standing code is not shadowed by it
+            // (effectiveTeamPermissions legacy-plant guard).
+            if (
+              emergencyDelegationState(m.emergencyDelegation) !== 'active' &&
+              normalizeEmergencyDelegation(m.emergencyDelegation)
+            ) {
+              m.emergencyDelegation = null;
+            }
           }
           if (r.resourceScope !== undefined) {
             m.resourceScopes = {
@@ -2986,16 +3030,22 @@ export class OpsService {
           );
           touched.add(m.id);
         } else if (r.effect === 'deny') {
-          const window = buildTeamPermissionWindow(
-            {
-              code: r.code,
-              effect: 'deny',
-              startsAt: r.startsAt,
-              endsAt: r.endsAt,
-            },
-            { createdBy: user.id, id: crypto.randomUUID() },
-          );
-          m.permissionWindows = mergeTeamPermissionWindow(m, window);
+          // Team-extra P2-3: window validation failures are a 400
+          // Arabic file rejection, never a raw 500 mid-transaction.
+          try {
+            const window = buildTeamPermissionWindow(
+              {
+                code: r.code,
+                effect: 'deny',
+                startsAt: r.startsAt,
+                endsAt: r.endsAt,
+              },
+              { createdBy: user.id, id: crypto.randomUUID() },
+            );
+            m.permissionWindows = mergeTeamPermissionWindow(m, window);
+          } catch (e) {
+            throw new BadRequestException((e as Error).message);
+          }
           touched.add(m.id);
         }
       }
@@ -3192,11 +3242,24 @@ export class OpsService {
     // يتسلسلوا وكلاهما يعيش، وbefore/after في التدقيق حقيقيان.
     const actor = await this.users.findOne({ where: { id: user.id } });
     const saved = await this.ds.transaction(async (tx) => {
-      const m = await tx.findOne(VendorTeamMember, {
-        where: { id: memberId, vendorId },
+      // Team-extra P2-2: lock BOTH the target and the delegate's own
+      // row (id order, so two delegates editing each other cannot
+      // deadlock) — a concurrent revoke/deactivate of the delegate
+      // now serialises with this write instead of committing
+      // underneath it ("revocation is immediate" was racy).
+      const lockIds = delegate
+        ? [...new Set([memberId, delegate.row.id])]
+        : [memberId];
+      const locked = await tx.find(VendorTeamMember, {
+        where: lockIds.map((id) => ({ id, vendorId })),
+        order: { id: 'ASC' },
         lock: { mode: 'pessimistic_write' },
       });
+      const m = locked.find((r) => r.id === memberId);
       if (!m) throw new NotFoundException('عضو الفريق غير موجود');
+      const lockedDelegate = delegate
+        ? (locked.find((r) => r.id === delegate.row.id) ?? null)
+        : null;
       const before = {
         role: m.role,
         permissions: [...(m.permissions ?? [])],
@@ -3211,9 +3274,7 @@ export class OpsService {
         // Re-read the delegate INSIDE the transaction: revocation /
         // deactivation / deny / expiry landing after the pre-check
         // must stop this write (immediate revocation, same token).
-        const fresh = await tx.findOne(VendorTeamMember, {
-          where: { id: delegate.row.id, vendorId },
-        });
+        const fresh = lockedDelegate;
         const freshDelegation = fresh
           ? normalizeEmergencyDelegation(fresh.emergencyDelegation)
           : null;
@@ -3226,6 +3287,7 @@ export class OpsService {
           !teamRowGrants(fresh, 'vendor_team.manage') ||
           emergencyDelegationState(fresh.emergencyDelegation) !== 'active' ||
           !freshDelegation ||
+          freshDelegation.grantedBy !== teamVendor.ownerId ||
           freshDelegation.id !== delegate.delegation.id
         ) {
           throw new ForbiddenException(
@@ -3278,7 +3340,7 @@ export class OpsService {
         }
         const grantError = delegatedSchedulingGrantError({
           actorPermissions: effectiveTeamPermissions(fresh),
-          actorScopes: fresh.resourceScopes ?? {},
+          actorScopes: effectiveResourceScopes(fresh),
           delegationResourceIds: freshDelegation.resourceIds,
           targetPermissions: resulting,
           targetScopes: newResourceScopes ?? m.resourceScopes ?? {},
@@ -3358,6 +3420,19 @@ export class OpsService {
           throw new BadRequestException((e as Error).message);
         }
       }
+      // Explicit owner permission write (no new delegation in the
+      // same call) clears a DEAD delegation record, so a standing
+      // re-grant of the scheduling codes is not shadowed by the
+      // legacy-plant guard in effectiveTeamPermissions.
+      if (
+        !delegate &&
+        dto.permissions !== undefined &&
+        delegationGrant === undefined &&
+        normalizeEmergencyDelegation(m.emergencyDelegation) &&
+        emergencyDelegationState(m.emergencyDelegation) !== 'active'
+      ) {
+        m.emergencyDelegation = null;
+      }
       // Delegation grant/revoke (owner only, checked above). Revoke
       // stamps the record instead of erasing it, so the audit trail
       // and the expiry-once check keep the delegation id.
@@ -3374,29 +3449,23 @@ export class OpsService {
             delegationAction = 'emergency_delegation.revoked';
           }
         } else {
-          // Granting also ensures the delegate actually holds the
-          // codes the authority needs, scoped to the named resources
-          // for scheduling — never wider than the delegation.
-          const perms = new Set(m.permissions ?? []);
-          perms.add('vendor_team.manage');
-          for (const code of DELEGATED_SCHEDULING_PERMISSIONS) perms.add(code);
-          m.permissions = validateTeamPermissions([...perms]);
-          const scopes = { ...(m.resourceScopes ?? {}) };
-          for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
-            const cur = scopes[code];
-            scopes[code] =
-              !cur || cur.includes('*')
-                ? [...delegationGrant.resourceIds]
-                : [
-                    ...new Set([
-                      ...cur.filter((id) =>
-                        delegationGrant.resourceIds.includes(id),
-                      ),
-                      ...delegationGrant.resourceIds,
-                    ]),
-                  ];
+          // Team-extra P1-1: grant only to an effectively ACTIVE
+          // member (status/window/grant-expiry as just applied) —
+          // planting authority on an inactive/expired row used to
+          // wake up on a later reactivation. And nothing is planted
+          // in permissions/resourceScopes any more: the record
+          // itself is the grant (effectiveTeamPermissions /
+          // effectiveResourceScopes), so expiry/revoke ends it
+          // exactly and a standing '*' scope is never narrowed.
+          if (
+            !teamMembershipActive(m) ||
+            teamRowDenies(m, 'vendor_team.manage') ||
+            teamRowDenies(m, null)
+          ) {
+            throw new BadRequestException(
+              'تفويض الطوارئ لعضو فريق نشط بس — فعّل العضو واتأكد إن مدة منحه سارية الأول',
+            );
           }
-          m.resourceScopes = scopes;
           m.emergencyDelegation = delegationGrant as unknown as Record<
             string,
             unknown
@@ -3549,6 +3618,33 @@ export class OpsService {
         status: row.status,
         permissionWindows: visibleTeamWindows(row),
       };
+      // Team-extra P1-2: employee-scope option toggles die with the
+      // membership — they used to survive removal and silently
+      // re-grant (incl. sensitive codes) on a later re-invite.
+      await tx.delete(OptionToggle, {
+        scope: 'employee',
+        vendorId,
+        userId: row.userId,
+      });
+      // Courier affiliation unlink in the SAME transaction (was a
+      // post-commit step a crash/race could skip or interleave).
+      if (row.role === 'courier') {
+        const courier = await tx.findOne(Courier, {
+          where: { userId: row.userId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (courier?.companyId) {
+          const company = await tx.findOne(DeliveryCompany, {
+            where: { id: courier.companyId },
+          });
+          if (company?.vendorId === vendorId) {
+            courier.companyId = null;
+            courier.company = null;
+            courier.affiliationSource = null;
+            await tx.save(courier);
+          }
+        }
+      }
       await tx.remove(row);
       await tx.save(
         tx.create(AuditLog, {
@@ -3573,24 +3669,6 @@ export class OpsService {
       this.realtime?.closeUser(m.userId, 'permissions-changed');
     } catch {
       /* */
-    }
-    // فكرة 2: إزالة مندوب شركة من فريق نشاطها تفك انتماءه كمان —
-    // يرجع حرًا، ما يفضلش تابعًا لشركة شالته من فريقها.
-    if (m.role === 'courier') {
-      const courier = await this.couriers.findOne({
-        where: { userId: m.userId },
-      });
-      if (courier?.companyId) {
-        const company = await this.ds
-          .getRepository(DeliveryCompany)
-          .findOne({ where: { id: courier.companyId } });
-        if (company?.vendorId === vendorId) {
-          courier.companyId = null;
-          courier.company = null;
-          courier.affiliationSource = null;
-          await this.couriers.save(courier);
-        }
-      }
     }
     // F32 (notifs-matrix): being removed from a vendor's team told the
     // member NOTHING — mirror of the add notification above.
@@ -3691,6 +3769,15 @@ export class OpsService {
     // Sensitive money codes default OFF (reserved Ahmed policy):
     // enabling needs the owner's explicit confirmation flag, so a
     // stray/default UI state can never switch one on.
+    // Team-extra P1-2: sensitive codes enable per-employee only —
+    // a whole-team (vendor-scope) enable would reach future
+    // joiners with no per-member confirmation. The read guard
+    // (teamOptionEnabled) also ignores such rows if any exist.
+    if (dto.enabled && !member && isTeamSensitivePermission(optionKey)) {
+      throw new BadRequestException(
+        `«${optionKey}» صلاحية حساسة — تفعيلها لكل موظف لوحده بتأكيد صريح، مش للفريق كله مرة واحدة`,
+      );
+    }
     if (
       dto.enabled &&
       isTeamSensitivePermission(optionKey) &&
@@ -5261,28 +5348,7 @@ export class OpsService {
         throw new BadRequestException(
           'الحملة الممولة لازم تكون لنشاط — اختر النشاط الأول',
         );
-      try {
-        await this.vendorOrAdmin(vendorId, user);
-      } catch (e) {
-        // Classifieds-extra P2-8: الحملة تقبل منح ads.create
-        // لفريق النشاط نفسه (كانت تقبل vendor_team/vendors فقط).
-        const cv = await this.vendors.findOne({ where: { id: vendorId } });
-        const teamRow = cv
-          ? await this.team.findOne({
-              where: { vendorId: cv.id, userId: user.id },
-            })
-          : null;
-        const may =
-          !!cv &&
-          ((await teamRowGrantsWithToggles(this.ds, teamRow, 'ads.create')) ||
-            (await scopedStaffMayAccessVendor(
-              this.ds,
-              user,
-              cv.id,
-              'ads.create',
-            )));
-        if (!may) throw e;
-      }
+      await this.vendorOrAdmin(vendorId, user, 'ads.create');
     }
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
     // التاجر الجديد لا يُنشأ قبل تأكيد دفع أول اشتراك — المالك
@@ -7431,6 +7497,13 @@ export class OpsService {
         throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
+      // Team-extra P2-5: the manager must be an ACTIVE employee —
+      // assigning under a suspended/terminated manager left a dead
+      // account shielded as a live manager in the hierarchy.
+      if (m.accountStatus !== 'active')
+        throw new BadRequestException(
+          'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
+        );
     }
     try {
       const e = await this.employees.save(
@@ -7641,6 +7714,13 @@ export class OpsService {
         throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
+      // Team-extra P2-5: the manager must be an ACTIVE employee —
+      // assigning under a suspended/terminated manager left a dead
+      // account shielded as a live manager in the hierarchy.
+      if (m.accountStatus !== 'active')
+        throw new BadRequestException(
+          'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
+        );
       if (dto.managerId === id)
         throw new BadRequestException('الموظف ماينفعش يكون مدير نفسه');
       // منع دورات التسلسل (A مدير B وB مدير A): فحص المدير بيمشي
@@ -7657,8 +7737,49 @@ export class OpsService {
       }
     }
     const prevAccountStatus = e.accountStatus;
-    Object.assign(e, dto);
-    const saved = await this.employees.save(e);
+    let saved: Employee;
+    if (dto.managerId !== undefined) {
+      // Team-extra P2-5: manager-chain validation + write under one
+      // advisory lock with all employee rows locked in id order —
+      // two concurrent edits (A under B, B under A) used to both
+      // pass the read-then-save cycle check.
+      saved = await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          'employee-manager-hierarchy',
+        ]);
+        const rows = await tx.find(Employee, {
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const meRow = byId.get(id);
+        if (!meRow) throw new NotFoundException('الموظف غير موجود');
+        if (dto.managerId) {
+          const mgr = byId.get(dto.managerId);
+          if (!mgr) throw new NotFoundException('سجل موظف المدير غير موجود');
+          if (mgr.accountStatus !== 'active')
+            throw new BadRequestException(
+              'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
+            );
+          let cursor: Employee | undefined = mgr;
+          const seen = new Set<string>();
+          while (cursor?.managerId && !seen.has(cursor.managerId)) {
+            if (cursor.managerId === id)
+              throw new BadRequestException(
+                'ماينفعش تعمل دورة في تسلسل المديرين',
+              );
+            seen.add(cursor.managerId);
+            cursor = byId.get(cursor.managerId);
+          }
+        }
+        Object.assign(meRow, dto);
+        return tx.save(meRow);
+      });
+      Object.assign(e, saved);
+    } else {
+      Object.assign(e, dto);
+      saved = await this.employees.save(e);
+    }
     // Hard rule (ChatGPT roles plan, Ahmed approved 2026-12-15):
     // suspending/terminating an employee revokes ALL his sessions at
     // once — like account suspension — not only his staff powers on
@@ -7856,6 +7977,26 @@ export class OpsService {
         throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
+      // Team-extra P2-5: the manager must be an ACTIVE employee —
+      // assigning under a suspended/terminated manager left a dead
+      // account shielded as a live manager in the hierarchy.
+      if (m.accountStatus !== 'active')
+        throw new BadRequestException(
+          'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
+        );
+    }
+    // Team-extra P2-4: an email held by ANOTHER account must not
+    // mint a second account with the same email (email login then
+    // resolves ambiguously). Clash = 409, never a silent link by
+    // email alone either (phone/userId is the identity here).
+    const email = dto.email?.trim().toLowerCase() || null;
+    if (email) {
+      const byEmail = await this.users.findOne({ where: { email } });
+      if (byEmail && byEmail.id !== target?.id) {
+        throw new ConflictException(
+          'البريد ده مسجّل على حساب تاني — استخدم حسابه الموجود أو بريدًا مختلفًا',
+        );
+      }
     }
     if (target) {
       // ربط حساب موجود: لا نفسه ولا المالك ولا مديره ولا الأعلى.
@@ -7919,25 +8060,46 @@ export class OpsService {
         throw e;
       }
     }
+    // Team-extra P2-4: creating a NEW login account (temp password
+    // returned to the caller, phone pre-verified by vouch) is the
+    // platform owner's alone — an employees.manage delegate could
+    // otherwise mint a verified account in an unregistered
+    // person's name/phone, log in as them, and block their own
+    // registration. Delegates link EXISTING accounts only.
+    await assertPlatformOwnerOnly(this.ds, user);
     const tempPassword = this.makeTempPassword();
-    const u = await this.users.save(
-      this.users.create({
-        phone,
-        email: dto.email?.trim().toLowerCase() || null,
-        passwordHash: await bcrypt.hash(tempPassword, 10),
-        fullName: dto.fullName,
-        role: 'customer',
-        mustChangePassword: true,
-        // R35 (S11-D-01): owner-created employee accounts are owner-vouched
-        // — the owner created them in person and hands over the temp
-        // password, so they count as activated (they must still change
-        // the temp password on first use; the guard enforces that).
-        // Role-audit fix round (F27): record the vouch as the activation
-        // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
-        phoneVerified: true,
-        activationMethod: 'manual',
-      }),
-    );
+    let u: User;
+    try {
+      u = await this.users.save(
+        this.users.create({
+          phone,
+          email,
+          passwordHash: await bcrypt.hash(tempPassword, 10),
+          fullName: dto.fullName,
+          role: 'customer',
+          mustChangePassword: true,
+          // R35 (S11-D-01): owner-created employee accounts are owner-vouched
+          // — the owner created them in person and hands over the temp
+          // password, so they count as activated (they must still change
+          // the temp password on first use; the guard enforces that).
+          // Role-audit fix round (F27): record the vouch as the activation
+          // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
+          phoneVerified: true,
+          activationMethod: 'manual',
+        }),
+      );
+    } catch (e) {
+      // Unique phone / lower(email) index race -> honest 409.
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
+        throw new ConflictException(
+          'رقم الموبايل أو البريد مسجّل على حساب موجود أصلًا',
+        );
+      }
+      throw e;
+    }
     const e = await this.employees.save(
       this.employees.create({
         userId: u.id,
@@ -7979,7 +8141,10 @@ export class OpsService {
    *  The DB-role owner check closes that chain; the tokenVersion bump
    *  kills every already-issued token for the account at once. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
-    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    // Team-extra P2-4: the temp password is RETURNED to the caller,
+    // so issuing one is credential issuance — platform owner only,
+    // never an employees.manage delegate (account takeover shape).
+    await assertPlatformOwnerOnly(this.ds, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
@@ -8036,7 +8201,9 @@ export class OpsService {
     // Security finish-line (2026-12-07): owner-only, like
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.
-    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    // Team-extra P2-4: enforce the platform-owner identity the
+    // comment always promised (was employees.manage delegate).
+    await assertPlatformOwnerOnly(this.ds, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');

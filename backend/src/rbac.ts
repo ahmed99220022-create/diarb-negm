@@ -70,7 +70,11 @@ import {
   type OptionToggleScope,
 } from './option-toggles';
 import { platformOwnerEmail } from './platform-owner';
-import { emergencyDelegationState } from './emergency-delegation';
+import {
+  emergencyDelegationState,
+  normalizeEmergencyDelegation,
+  DELEGATED_SCHEDULING_PERMISSIONS,
+} from './emergency-delegation';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1029,6 +1033,13 @@ export interface TeamRowLike {
    *  whatever status/windows say — honoured by
    *  effectiveTeamPermissions/teamRowGrants/teamMembershipActive. */
   expiresAt?: Date | string | null;
+  /** Emergency delegation record (<=72h): while ACTIVE it is the
+   *  grant itself for vendor_team.manage + the scheduling codes
+   *  (nothing is planted in `permissions`); once expired/revoked
+   *  those codes stop, even on legacy rows where an old grant
+   *  planted them in `permissions`. */
+  emergencyDelegation?: unknown;
+  resourceScopes?: Record<string, string[]> | null;
 }
 
 interface ParsedTeamPermissionWindow {
@@ -1163,6 +1174,27 @@ export function effectiveTeamPermissions(
         out.add(p);
     }
   }
+  // Team-extra P1-1/P1-4: the delegation record IS the grant.
+  // Active (<=72h, not revoked) => vendor_team.manage + the three
+  // scheduling codes are effective for its named resources (scope
+  // via effectiveResourceScopes), with nothing planted in the row.
+  // Expired/revoked/not-started => those codes are NOT effective
+  // from the stored list either (legacy grants planted them there
+  // and they used to survive expiry forever); an explicit timed
+  // allow window below is a separate owner grant and still counts,
+  // and the owner re-granting the codes explicitly clears the dead
+  // record (updateTeamMember), so standing grants stay possible.
+  const delegationState = emergencyDelegationState(
+    row.emergencyDelegation,
+    nowMs,
+  );
+  if (delegationState === 'active') {
+    out.add('vendor_team.manage');
+    for (const c of DELEGATED_SCHEDULING_PERMISSIONS) out.add(c);
+  } else if (delegationState !== 'none') {
+    out.delete('vendor_team.manage');
+    for (const c of DELEGATED_SCHEDULING_PERMISSIONS) out.delete(c);
+  }
   for (const w of windows) {
     if (w.code !== null && w.effect === 'allow' && windowActiveAt(w, nowMs))
       out.add(w.code);
@@ -1195,6 +1227,39 @@ export function teamRowGrants(
   )
     return true;
   return false;
+}
+
+/** Effective resource scopes: stored scopes, plus — while an
+ *  emergency delegation is ACTIVE — its named resources for the
+ *  scheduling codes (union with any standing owner scope; a
+ *  standing '*' stays '*'). Once the delegation ends the named
+ *  resources fall away with it; nothing was planted in the row. */
+export function effectiveResourceScopes(
+  row: TeamRowLike | null | undefined,
+  now?: Date | number,
+): Record<string, string[]> {
+  const stored =
+    row?.resourceScopes && typeof row.resourceScopes === 'object'
+      ? row.resourceScopes
+      : {};
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(stored)) {
+    if (Array.isArray(v)) out[k] = [...v];
+  }
+  if (!row) return out;
+  const d = normalizeEmergencyDelegation(row.emergencyDelegation);
+  if (!d || emergencyDelegationState(d, nowMsOf(now)) !== 'active') return out;
+  const storedPerms = Array.isArray(row.permissions) ? row.permissions : [];
+  for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
+    const cur = out[code];
+    if (cur?.includes('*')) continue;
+    if (cur === undefined && storedPerms.includes(code)) {
+      out[code] = ['*']; // standing grant, no scope entry = all
+      continue;
+    }
+    out[code] = [...new Set([...(cur ?? []), ...d.resourceIds])];
+  }
+  return out;
 }
 
 /** النوافذ السليمة غير المنتهية (شغّالة + مستقبلية) للعرض على
@@ -1517,7 +1582,7 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'badges.view': ['عرض شارات النشاط', 'النشاط', false],
   'tickets.view': ['عرض تذاكر الدعم', 'الدعم', false],
   'vendor_team.manage': [
-    'تفويض إدارة جدولة الطوارئ ضمن نطاق موارد مسمّاة (72 ساعة، المنح لصاحب النشاط بس)',
+    'مفتاح تفويض إدارة جدولة الطوارئ — لوحده ما يمنحش حاجة؛ التفويض المؤقت من صاحب النشاط (72 ساعة، موارد مسمّاة) هو اللي يفعّله وينتهي بانتهائه',
     'الفريق',
     true,
   ],
@@ -1908,6 +1973,13 @@ export async function teamOptionEnabled(
   const r = resolveOptionToggle(rows, teamRowGrants, now);
   if (r.vetoed) return false;
   if (teamRowGrants) return true;
+  // Team-extra P1-2: a vendor-scope (whole-team) enable never
+  // grants a SENSITIVE code — it would silently reach every future
+  // joiner (incl. an invite accepted with [] permissions) with no
+  // per-member confirmation. Sensitive enables are per-employee
+  // only; vendor scope still vetoes/disables and still enables
+  // non-sensitive whole-team options.
+  if (r.source === 'vendor' && isTeamSensitivePermission(perm)) return false;
   return r.enabled && (r.source === 'vendor' || r.source === 'employee');
 }
 /** ONE team-row decision incl. timed option toggles — the helper
@@ -1983,7 +2055,9 @@ export async function effectiveTeamPermissionsWithToggles(
     if (r.vetoed) continue;
     if (
       base.has(perm) ||
-      (r.enabled && (r.source === 'vendor' || r.source === 'employee'))
+      (r.enabled &&
+        (r.source === 'employee' ||
+          (r.source === 'vendor' && !isTeamSensitivePermission(perm))))
     ) {
       out.add(perm);
     }
@@ -2349,7 +2423,11 @@ export async function isManagerOf(
       .getRepository(Employee)
       .findOne({ where: { id: emp.managerId } });
     if (!mgr) break;
-    if (mgr.userId === targetUserId) return true;
+    // Team-extra P2-5: a suspended/terminated manager is not a
+    // manager any more — his account gets no hierarchy shield.
+    // The chain still continues past him to HIS manager.
+    if (mgr.accountStatus === 'active' && mgr.userId === targetUserId)
+      return true;
     emp = mgr;
   }
   return false;

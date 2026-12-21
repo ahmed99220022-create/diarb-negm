@@ -90,6 +90,7 @@ import {
   visibleTeamWindows,
   teamMembershipActive,
   effectiveTeamPermissionsWithToggles,
+  effectiveResourceScopes,
 } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import {
@@ -991,7 +992,7 @@ export class AuthService {
               ? ('active' as const)
               : ('inactive' as const),
             permissionWindows: visibleTeamWindows(r),
-            resourceScopes: r.resourceScopes ?? {},
+            resourceScopes: effectiveResourceScopes(r),
             emergencyDelegation:
               (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
             expiresAt: r.expiresAt ?? null,

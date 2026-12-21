@@ -170,6 +170,8 @@ FILES=(
   auth-extra-phone-claims.sql
   i18n-extra-columns.sql
   reviews-extra-20261221.sql
+  money-medium-receipt-photo-unfetchable.sql
+  team-extra-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

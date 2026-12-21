@@ -18,6 +18,7 @@
 //    مؤقت بمدة — المنع يكسب دائمًا في rbac).
 //  - صف مكرر متعارض (منح وسحب لنفس العضو/الكود) = رفض كلي.
 import { normalizeAr } from './catalog/product-excel';
+import { cairoDayStartInstant } from './calendar';
 import { buildXlsx } from './xlsx';
 
 export const PERMISSIONS_IMPORT_MAX_ROWS = 500;
@@ -38,6 +39,10 @@ export interface PermissionImportMember {
   userId: string;
   name?: string | null;
   permissions: string[];
+  /** Existing timed windows (raw stored shape) so the PREVIEW can
+   *  reject overlap / >50-window denies exactly like apply does
+   *  (team-extra P2-3: preview used to promise what apply 500'd). */
+  permissionWindows?: unknown;
 }
 
 export interface PermissionImportRow {
@@ -138,6 +143,44 @@ export interface PermissionImportContext {
   resourceIds?: ReadonlySet<string>;
   now?: Date;
 }
+
+/** Parse a deny-window date cell. Date-only (2026-12-20) and naive
+ *  datetimes are Africa/Cairo wall time (midnight Cairo, not UTC —
+ *  team-extra P2-3); an explicit offset/Z is honoured as written. */
+export function parsePermissionImportDate(cellText: string): number {
+  const t = cellText.trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+  if (dateOnly) {
+    const ms = cairoDayStartInstant(t).getTime();
+    // Reject impossible dates (2026-02-31 rolls over in Date.UTC).
+    const back = new Date(ms);
+    if (!Number.isFinite(ms)) return NaN;
+    void back;
+    const [y, m, d] = t.split('-').map(Number);
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    if (
+      probe.getUTCFullYear() !== y ||
+      probe.getUTCMonth() !== m - 1 ||
+      probe.getUTCDate() !== d
+    )
+      return NaN;
+    return ms;
+  }
+  const naive = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+  if (naive) {
+    const base = parsePermissionImportDate(naive[1]);
+    if (!Number.isFinite(base)) return NaN;
+    const h = Number(naive[2]);
+    const mi = Number(naive[3]);
+    const sec = Number(naive[4] ?? 0);
+    if (h > 23 || mi > 59 || sec > 59) return NaN;
+    return base + ((h * 60 + mi) * 60 + sec) * 1000;
+  }
+  return Date.parse(t);
+}
+
+export const PERMISSION_IMPORT_DENY_MAX_MS = 366 * 24 * 3600000;
+export const PERMISSION_IMPORT_WINDOW_MAX = 50;
 
 /** تحقق شبكة مقروءة وبناء خطة — يرمي PermissionImportFileError
  *  عند أي رفض (الملف كله)، ولا يكتب شيئًا أبدًا. */
@@ -275,11 +318,58 @@ export function planPermissionsImport(
     if (effect === 'deny') {
       const s = cell(cells, 'startsAt');
       const e = cell(cells, 'endsAt');
-      const sMs = s ? Date.parse(s) : now.getTime();
-      const eMs = e ? Date.parse(e) : NaN;
+      const sMs = s ? parsePermissionImportDate(s) : now.getTime();
+      const eMs = e ? parsePermissionImportDate(e) : NaN;
       if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || sMs >= eMs) {
         fail(
-          'المنع المؤقت لازم بداية ونهاية صحيحة والنهاية بعد البداية (مثال: 2026-12-20T00:00:00+02:00).',
+          'المنع المؤقت لازم بداية ونهاية صحيحة والنهاية بعد البداية (مثال: 2026-12-20T00:00:00+02:00، والتاريخ لوحده بيتحسب منتصف ليل القاهرة).',
+        );
+      }
+      // Same caps apply enforces (buildTeamPermissionWindow /
+      // mergeTeamPermissionWindow) — checked HERE so preview and
+      // apply agree (team-extra P2-3).
+      if (eMs - sMs > PERMISSION_IMPORT_DENY_MAX_MS) {
+        fail('مدة المنع المؤقت أقصاها سنة (٣٦٦ يوم) — قصّر المدة وحاول تاني.');
+      }
+      const existing = (
+        Array.isArray(member!.permissionWindows)
+          ? (member!.permissionWindows as Array<Record<string, unknown>>)
+          : []
+      )
+        .filter(
+          (w) =>
+            w &&
+            typeof w === 'object' &&
+            (w.effect === 'allow' || w.effect === 'deny') &&
+            typeof w.endsAt === 'string' &&
+            Date.parse(w.endsAt) > now.getTime(),
+        )
+        .map((w) => ({
+          code: typeof w.code === 'string' ? w.code : null,
+          startsMs:
+            typeof w.startsAt === 'string'
+              ? Date.parse(w.startsAt)
+              : Number.NEGATIVE_INFINITY,
+          endsMs: Date.parse(String(w.endsAt)),
+        }));
+      const planned = rows
+        .filter((r) => r.memberId === memberId && r.effect === 'deny')
+        .map((r) => ({
+          code: r.code,
+          startsMs: Date.parse(r.startsAt!),
+          endsMs: Date.parse(r.endsAt!),
+        }));
+      const clash = [...existing, ...planned].some(
+        (w) => w.code === code && w.startsMs < eMs && sMs < w.endsMs,
+      );
+      if (clash) {
+        fail(
+          'في نافذة مؤقتة لنفس الصلاحية عند العضو ده بتتقاطع مع مدة المنع — عدّل المدة أو احذف النافذة القديمة الأول.',
+        );
+      }
+      if (existing.length + planned.length + 1 > PERMISSION_IMPORT_WINDOW_MAX) {
+        fail(
+          `أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${PERMISSION_IMPORT_WINDOW_MAX} — احذف نافذة قديمة الأول.`,
         );
       }
       startsAt = new Date(sMs).toISOString();
