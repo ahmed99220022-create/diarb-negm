@@ -127,6 +127,15 @@ import {
   RECEIPT_CONFLICT_AR,
 } from '../receipt-atomicity';
 import {
+  joinMoneyTx,
+  withAdvisoryMoneyLock,
+  afterMoneyCommit,
+  auditMarkerExists,
+  auditRowsByDetail,
+  type AuditLike,
+  currentMoneyEm,
+} from '../money-locks';
+import {
   assertPaymentReferenceFree,
   claimPaymentReference,
   paymentMethodsCompatible,
@@ -1172,11 +1181,14 @@ export class PeopleService {
     key: string | null,
     fn: () => Promise<T>,
   ): Promise<T> {
-    if (!key || typeof this.ds?.transaction !== 'function') return fn();
-    return this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
-      return fn();
-    });
+    if (!key) return fn();
+    // Money-adversarial-4 P1-1: join the ambient money
+    // transaction when there is one (card webhook) — the lock
+    // then holds to the OUTER commit and the joined writes are
+    // atomic with the marker/session save. Standalone, this
+    // opens the one transaction for the door as before, and
+    // moneyTx inside joins it.
+    return withAdvisoryMoneyLock(this.ds, [key], () => fn());
   }
   /** Prio-money (2026-12-15) — atomic money tails. The vendor-money
    *  doors wrote ledger + subscription/vendor rows + audit (the
@@ -1191,8 +1203,10 @@ export class PeopleService {
   private async moneyTx<T>(
     fn: (em: EntityManager | null) => Promise<T>,
   ): Promise<T> {
-    if (typeof this.ds?.transaction !== 'function') return fn(null);
-    return this.ds.transaction(async (tx) => fn(tx));
+    // Joins the ambient money transaction (adv4 P1-1) instead of
+    // opening a sibling one whose commit could strand the
+    // caller's marker/session save.
+    return joinMoneyTx(this.ds, fn);
   }
   /** Repository bound to the money transaction when present. */
   private moneyRepo<E extends ObjectLiteral>(
@@ -1982,24 +1996,17 @@ export class PeopleService {
     const saved: CompanyPaymentWithNotify = await runReceiptSerialized(
       [`dcp-pay:${companyId}`],
       () =>
-        typeof this.ds?.transaction !== 'function'
-          ? this.recordDeliveryCompanyPaymentLocked(
-              companyId,
-              admin,
-              dto,
-              viaCardGateway,
-            )
-          : this.ds.transaction(async (tx) => {
-              await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-                `company-payment:${companyId}`,
-              ]);
-              return this.recordDeliveryCompanyPaymentLocked(
-                companyId,
-                admin,
-                dto,
-                viaCardGateway,
-              );
-            }),
+        // Adv4 P1-1: join the ambient money transaction (card
+        // settle) so ledger + audit + session save are atomic;
+        // standalone, open the one lock transaction as before.
+        withAdvisoryMoneyLock(this.ds, [`company-payment:${companyId}`], () =>
+          this.recordDeliveryCompanyPaymentLocked(
+            companyId,
+            admin,
+            dto,
+            viaCardGateway,
+          ),
+        ),
     );
     // Notify after commit — never hold the advisory lock across a
     // push send / pool reads (R4-D440 pattern).
@@ -2167,8 +2174,13 @@ export class PeopleService {
         );
       }
     }
-    const saved = await this.companyPayments.save(
-      this.companyPayments.create({
+    const companyPaymentsRepo = this.moneyRepo(
+      currentMoneyEm(),
+      DeliveryCompanyPayment,
+      this.companyPayments,
+    );
+    const saved = await companyPaymentsRepo.save(
+      companyPaymentsRepo.create({
         companyId,
         kind: dto.kind,
         amount,
@@ -2179,8 +2191,9 @@ export class PeopleService {
         source: 'live',
       }),
     );
-    await this.audit.save(
-      this.audit.create({
+    const auditRepo = this.moneyRepo(currentMoneyEm(), AuditLog, this.audit);
+    await auditRepo.save(
+      auditRepo.create({
         actorId: admin.id,
         actorName: await this.auditActorName(admin.id),
         action: 'delivery_company.payment_recorded',
@@ -10089,24 +10102,40 @@ export class PeopleService {
       },
     );
     if (priorRec && priorRec.details?.vendorId === s.vendorId) return s;
-    // Money-adversarial-3 P2-3: the idempotency key is optional
-    // in the DTO, so a double-submit WITHOUT one bought two
-    // windows. Without a key, an identical recording (same
-    // vendor+method) inside 10 minutes is treated as the same
-    // submit and replayed; a deliberate second window sends a
-    // fresh key (or waits). With a key, the key alone decides.
+    // Money-adversarial-3 P2-3 / adv4 P2-4: the idempotency key
+    // is optional in the DTO, so a double-submit WITHOUT one
+    // bought two windows. Without a key, an identical recording
+    // (same subscription + method + actor + receipt number)
+    // inside 10 minutes is indistinguishable from a double
+    // submit — but silently replaying it SWALLOWED a deliberate
+    // second window (arrears + renewal, cash in hand). It now
+    // refuses explicitly: a deliberate second window sends a
+    // fresh idempotency key or a receipt number. Targeted query
+    // by vendorId detail, never a full audit scan.
     if (!String(dto?.idempotencyKey ?? '').trim()) {
-      const recent = await this.audit
-        .find({ where: { action: 'subscription.paid' } })
-        .catch(() => [] as AuditLog[]);
+      const recent: AuditLike[] = await auditRowsByDetail(
+        this.audit as never,
+        'subscription.paid',
+        'vendorId',
+        s.vendorId,
+      ).catch(() => []);
+      const receiptNumber = String(dto?.receiptNumber ?? '').trim();
       const dup = recent.find(
         (a) =>
-          a.details?.vendorId === s.vendorId &&
-          a.details?.method === method &&
+          a.resourceId === s.id &&
+          a.actorId === admin.id &&
+          (a.details as { method?: string } | null)?.method === method &&
+          String(
+            (a.details as { receiptNumber?: string } | null)?.receiptNumber ??
+              '',
+          ).trim() === receiptNumber &&
           a.createdAt &&
           Date.now() - new Date(a.createdAt).getTime() < 10 * 60 * 1000,
       );
-      if (dup) return s;
+      if (dup)
+        throw new ConflictException(
+          'اتسجلت دفعة اشتراك لنفس النشاط بنفس الطريقة من دقائق — لو دي دفعة تانية مقصودة (متأخرات أو تجديد) ابعتها بمفتاح منع تكرار جديد أو برقم إيصال، عشان ما تتسجلش مرتين بالغلط ولا تضيع دفعة حقيقية',
+        );
     }
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -12389,18 +12418,28 @@ export class PeopleService {
     // ledger row was silently dropped by recordPayment).
     const applied = await this.moneyTx(async (em) => {
       const audit = this.moneyRepo(em, AuditLog, this.audit);
-      if (opts.marker) {
-        const prior = await audit.find({
-          where: { action: 'card_gateway.refund_applied' },
-        });
-        if (
-          prior.some(
-            (a) =>
-              (a.details as { marker?: string } | null)?.marker === opts.marker,
-          )
-        )
-          return false;
-      }
+      // Prior reversals of THIS receipt (targeted by receiptId
+      // detail; legacy markers without it fall back to the
+      // marker scan in auditRowsByDetail's fake path only).
+      const priorForReceipt: AuditLike[] = await auditRowsByDetail(
+        audit as never,
+        'card_gateway.refund_applied',
+        'receiptId',
+        r.id,
+      ).catch(() => []);
+      if (
+        opts.marker &&
+        (priorForReceipt.some(
+          (a) =>
+            ((a.details ?? {}) as { marker?: string }).marker === opts.marker,
+        ) ||
+          (await auditMarkerExists(
+            audit as never,
+            'card_gateway.refund_applied',
+            opts.marker,
+          ).catch(() => false)))
+      )
+        return false;
       await this.recordPayment(
         {
           vendorId: r.vendorId,
@@ -12439,16 +12478,48 @@ export class PeopleService {
           left = round2(left - take);
         }
       }
+      let shrinkDaysApplied = 0;
+      let shrinkWindowDays: number | null = null;
+      let shrinkOriginalEndsAt: string | null = null;
       if (r.kind === 'subscription' && r.subscriptionId) {
-        // Coverage follows the money: shrink endsAt by the
-        // refunded share of the paid window (full refund = the
-        // whole window), and a window that ends in the past is
-        // past_due, never free active coverage.
+        // Coverage follows the money — CUMULATIVELY (adv4 P2-3):
+        // target shrink = windowDays x (cumulative refunded /
+        // receipt amount); this reversal moves endsAt only by
+        // target minus what prior reversals already shrank. The
+        // old per-event share of a FULL window double-shrank
+        // (partial 30% = 9d, then full remainder = another 30d
+        // on a 30d window, eating a stacked renewal).
         const subs = this.moneyRepo(em, Subscription, this.subs);
         const sub = await subs.findOne({ where: { id: r.subscriptionId } });
         if (sub && sub.status !== 'cancelled') {
           const receiptAmount = Math.max(0.01, Number(r.amount ?? amount));
-          const share = opts.full ? 1 : Math.min(1, amount / receiptAmount);
+          const priorShrunk = priorForReceipt.reduce(
+            (sum: number, a) =>
+              sum +
+              Number(
+                ((a.details ?? {}) as { shrinkDays?: number }).shrinkDays ?? 0,
+              ),
+            0,
+          );
+          const priorRefunded = priorForReceipt.reduce(
+            (sum: number, a) =>
+              sum +
+              Number(((a.details ?? {}) as { amount?: number }).amount ?? 0),
+            0,
+          );
+          const cumulative =
+            opts.cumulativeMinor != null
+              ? opts.cumulativeMinor / 100
+              : priorRefunded + amount;
+          const priorWindow = priorForReceipt
+            .map(
+              (a) =>
+                (a.details ?? {}) as {
+                  windowDays?: number;
+                  originalEndsAt?: string;
+                },
+            )
+            .find((d) => d.windowDays);
           const payments = this.moneyRepo(
             em,
             SubscriptionPayment,
@@ -12463,29 +12534,44 @@ export class PeopleService {
                 Number(x.amount) > 0 &&
                 x.periodStart &&
                 x.periodEnd &&
-                dayStr(x.periodEnd) === dayStr(sub.endsAt),
+                (dayStr(x.periodEnd) === dayStr(sub.endsAt) ||
+                  (priorWindow?.originalEndsAt != null &&
+                    dayStr(x.periodEnd) === priorWindow.originalEndsAt)),
             )
             .sort(
               (a, b) => +new Date(b.paidAt ?? 0) - +new Date(a.paidAt ?? 0),
             )[0];
-          const windowDays = windowRow
-            ? Math.max(
-                1,
-                Math.round(
-                  (new Date(dayStr(windowRow.periodEnd)!).getTime() -
-                    new Date(dayStr(windowRow.periodStart)!).getTime()) /
-                    86400000,
-                ) + 1,
-              )
-            : 30;
-          const shrinkDays = Math.max(1, Math.round(windowDays * share));
-          sub.endsAt = addCalendarDays(
-            String(sub.endsAt).slice(0, 10),
-            -shrinkDays,
+          const windowDays =
+            priorWindow?.windowDays ??
+            (windowRow
+              ? Math.max(
+                  1,
+                  Math.round(
+                    (new Date(dayStr(windowRow.periodEnd)!).getTime() -
+                      new Date(dayStr(windowRow.periodStart)!).getTime()) /
+                      86400000,
+                  ) + 1,
+                )
+              : 30);
+          shrinkWindowDays = windowDays;
+          shrinkOriginalEndsAt =
+            priorWindow?.originalEndsAt ??
+            (windowRow ? dayStr(windowRow.periodEnd) : dayStr(sub.endsAt));
+          const share = opts.full ? 1 : Math.min(1, cumulative / receiptAmount);
+          const targetShrink = Math.min(
+            windowDays,
+            Math.round(windowDays * share),
           );
-          if (sub.endsAt < dayStr(new Date())! && sub.status === 'active')
-            sub.status = 'past_due';
-          await subs.save(sub);
+          shrinkDaysApplied = Math.max(0, targetShrink - priorShrunk);
+          if (shrinkDaysApplied > 0) {
+            sub.endsAt = addCalendarDays(
+              String(sub.endsAt).slice(0, 10),
+              -shrinkDaysApplied,
+            );
+            if (sub.endsAt < dayStr(new Date())! && sub.status === 'active')
+              sub.status = 'past_due';
+            await subs.save(sub);
+          }
         }
       }
       if (opts.marker)
@@ -12495,7 +12581,16 @@ export class PeopleService {
             action: 'card_gateway.refund_applied',
             resourceType: 'subscription_receipt',
             resourceId: r.id,
-            details: { marker: opts.marker, amount, kind: r.kind },
+            details: {
+              marker: opts.marker,
+              amount,
+              kind: r.kind,
+              receiptId: r.id,
+              sessionId: opts.marker.split(':')[1] ?? null,
+              shrinkDays: shrinkDaysApplied,
+              windowDays: shrinkWindowDays,
+              originalEndsAt: shrinkOriginalEndsAt,
+            },
           }),
         );
       return true;
@@ -12593,18 +12688,15 @@ export class PeopleService {
     // one transaction; crash-retry finds the marker, no double.
     await this.moneyTx(async (em) => {
       const audit = this.moneyRepo(em, AuditLog, this.audit);
-      if (opts.marker) {
-        const prior = await audit.find({
-          where: { action: 'card_gateway.refund_applied' },
-        });
-        if (
-          prior.some(
-            (a) =>
-              (a.details as { marker?: string } | null)?.marker === opts.marker,
-          )
-        )
-          return;
-      }
+      if (
+        opts.marker &&
+        (await auditMarkerExists(
+          audit as never,
+          'card_gateway.refund_applied',
+          opts.marker,
+        ).catch(() => false))
+      )
+        return;
       const payments = this.moneyRepo(
         em,
         DeliveryCompanyPayment,
@@ -12643,7 +12735,12 @@ export class PeopleService {
             action: 'card_gateway.refund_applied',
             resourceType: 'delivery_company',
             resourceId: companyId,
-            details: { marker: opts.marker, amount, kind },
+            details: {
+              marker: opts.marker,
+              amount,
+              kind,
+              sessionId: opts.marker.split(':')[1] ?? null,
+            },
           }),
         );
     });
@@ -14354,6 +14451,23 @@ export class PeopleService {
   /** R35 (S11-D-06) — owner notifications for subscription money
    *  events. Same notify/notifyAdmins pattern as commerce/ops. */
   private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+    tx?: TermsTx,
+  ) {
+    // Money-adversarial-4 P1-1: inside an ambient money
+    // transaction the bell/push must wait for commit — a rolled
+    // back refund/payment must not notify as if it landed.
+    if (!tx && currentMoneyEm())
+      return afterMoneyCommit(() =>
+        this.notifyNow(userId, type, titleAr, bodyAr, data),
+      );
+    return this.notifyNow(userId, type, titleAr, bodyAr, data, tx);
+  }
+  private async notifyNow(
     userId: string,
     type: string,
     titleAr: string,

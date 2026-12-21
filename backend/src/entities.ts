@@ -4038,7 +4038,7 @@ export class Banner {
 // server. A settlement is an owner record that a vendor's net dues for a
 // period were paid out: one open-or-paid row per vendor + period.
 // ---------------------------------------------------------------------------
-export type SettlementStatus = 'review' | 'paid';
+export type SettlementStatus = 'review' | 'paid' | 'debt' | 'debt_settled';
 /** كشف العمولة الشهري (أحمد 2026-12-09 — توضيح ثانٍ + مصفوفة الدفع):
  *  «العمولة بتكون آخر كل شهر» — في آخر كل شهر يُنشأ لكل تاجر عليه
  *  عمولة مستحقة كشفٌ بهذا الشهر والمبلغ المستحق لحظتها (الرصيد

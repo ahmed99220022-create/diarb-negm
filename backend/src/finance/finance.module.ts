@@ -96,6 +96,7 @@ import {
   EmployeeCommissionRate,
   VendorTeamMember,
   VendorTermsHistory,
+  OrderStatusHistory,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { orderCollectedAmount } from '../refund-rules';
@@ -139,6 +140,8 @@ import {
   isSoldOrderStatus,
   isDirectPaymentMethod,
   isCodPaymentMethod,
+  orderEverSold,
+  bookingEverSold,
   allocateProductAmounts,
 } from './finance-buckets';
 import { commissionOf } from '../money';
@@ -2189,6 +2192,23 @@ export class FinanceService {
             id,
           })),
         });
+        // Adv4 P2-6: status history decides whether a cancelled
+        // order was EVER sold (commission accrued) — reversing
+        // commission for a never-confirmed cancellation invents
+        // negative commission.
+        const historyByOrder = new Map<string, string[]>();
+        try {
+          const hist = await this.ds.getRepository(OrderStatusHistory).find({
+            where: missOrders.map((o) => ({ orderId: o.id })),
+          });
+          for (const h of hist) {
+            const arr = historyByOrder.get(h.orderId) ?? [];
+            arr.push(h.status);
+            historyByOrder.set(h.orderId, arr);
+          }
+        } catch {
+          /* legacy fake without the table — receipt fallback */
+        }
         const missUserById = new Map(missUsers.map((u) => [u.id, u]));
         for (const o of missOrders) {
           const entry = refunds.get(`o:${o.id}`)!;
@@ -2232,9 +2252,7 @@ export class FinanceService {
             accrues &&
             (!cod
               ? isDirectPaymentMethod(o.paymentMethod) &&
-                (isSoldOrderStatus(o.status) ||
-                  o.paymentStatus === 'refunded' ||
-                  o.status === 'cancelled')
+                orderEverSold(o, historyByOrder.get(o.id))
               : o.status === 'delivered')
               ? -commissionOf(collectedForReversal, rate)
               : 0;
@@ -2350,10 +2368,7 @@ export class FinanceService {
             bookingCollected > 0 &&
             bAccrues &&
             (!cod
-              ? isDirectPaymentMethod(b.paymentMethod) &&
-                (isSoldBookingStatus(b.status) ||
-                  b.paymentStatus === 'refunded' ||
-                  b.status === 'cancelled')
+              ? isDirectPaymentMethod(b.paymentMethod) && bookingEverSold(b)
               : b.status === 'completed')
               ? -commissionOf(bookingCollected, bRate)
               : 0;
@@ -2838,11 +2853,11 @@ export class FinanceService {
         ? 0
         : await this.accruedEmployeeCommission(
             narrowVendorOnly
-              ? vendorRows.filter((v) => narrow!.vendorNameIds!.has(v.id))
+              ? vendorRows.filter((v) => narrow.vendorNameIds!.has(v.id))
               : vendorRows,
             narrowVendorOnly
               ? orderList.filter(
-                  (o) => o.vendorId && narrow!.vendorNameIds!.has(o.vendorId),
+                  (o) => o.vendorId && narrow.vendorNameIds!.has(o.vendorId),
                 )
               : orderList,
             range,

@@ -659,3 +659,36 @@ export function allocateProductAmounts(
   }
   return allocated.map((p) => fromPiasters(p));
 }
+
+/** Money-adversarial-4 P2-6: was this order EVER sold (commission
+ *  actually accrued)? A cancelled/refunded order that never
+ *  reached a sold status accrued no commission, so a cross-period
+ *  reversal for it invents negative commission. Status history
+ *  is the truth when present; legacy rows without history fall
+ *  back to a confirmed receipt (confirmation is what moves an
+ *  order to confirmed). */
+export function orderEverSold(
+  o: {
+    status?: string | null;
+    receiptConfirmedAt?: Date | string | null;
+    receiptStatus?: string | null;
+  },
+  historyStatuses?: string[] | null,
+): boolean {
+  if (isSoldOrderStatus(o.status)) return true;
+  if (historyStatuses && historyStatuses.length)
+    return historyStatuses.some((st) => isSoldOrderStatus(st));
+  return !!o.receiptConfirmedAt || o.receiptStatus === 'confirmed';
+}
+
+/** Booking twin: confirmed/completed is sold; a cancelled booking
+ *  was sold only if its receipt was confirmed (deposit/balance
+ *  confirmed money), never on a pending receipt. */
+export function bookingEverSold(b: {
+  status?: string | null;
+  receiptConfirmedAt?: Date | string | null;
+  receiptStatus?: string | null;
+}): boolean {
+  if (isSoldBookingStatus(b.status)) return true;
+  return !!b.receiptConfirmedAt || b.receiptStatus === 'confirmed';
+}
