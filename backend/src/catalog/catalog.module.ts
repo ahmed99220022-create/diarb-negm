@@ -127,6 +127,7 @@ import {
   VendorTeamInvitation,
   OptionToggle,
   DeliveryCompany,
+  BookingWaitlist,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import {
@@ -8758,6 +8759,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (extras !== undefined) patch.extras = p.extras;
     if (expiryDate !== undefined) patch.expiryDate = p.expiryDate;
     let oldStock = Number(p.stock);
+    let lockedOldImageUrl = oldImageUrl;
+    let lockedOldAvailable = oldAvailable;
     const saved = await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(Product, {
         where: { id: p.id },
@@ -8765,17 +8768,76 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       });
       if (!locked) throw new NotFoundException('المنتج غير موجود');
       oldStock = Number(locked.stock);
+      lockedOldImageUrl = locked.imageUrl;
+      lockedOldAvailable = locked.isAvailable;
+      // ADV8 P2-5: the patch was built from a pre-lock snapshot and
+      // always carried name/description/price/image/quantityType/
+      // menu/batch — a concurrent edit to any of those was silently
+      // overwritten by this edit even though it never sent them.
+      // Only fields this edit actually sent (or derives from a sent
+      // field) are written, re-derived against the LOCKED row.
+      if (rest.nameAr === undefined) delete patch.nameAr;
+      if (rest.description === undefined) delete patch.description;
+      if (rest.price === undefined) delete patch.price;
+      if (rest.oldPrice === undefined) delete patch.oldPrice;
+      if (rest.imageUrl === undefined) delete patch.imageUrl;
+      else patch.imageAiGenerated = p.imageAiGenerated;
+      if (rest.quantityType === undefined && rest.kind === undefined)
+        delete patch.quantityType;
+      else
+        patch.quantityType = normalizeQuantityType(
+          rest.quantityType !== undefined
+            ? rest.quantityType
+            : locked.quantityType,
+          (rest.kind as Product['kind'] | undefined) ?? locked.kind,
+        );
+      if (rest.menuSection === undefined && rest.menuSectionEn === undefined) {
+        delete patch.menuSection;
+        delete patch.menuSectionEn;
+      }
+      if (rest.batchCode === undefined) delete patch.batchCode;
+      if (sizes !== undefined || sizePrices !== undefined) {
+        const baseSizes =
+          sizes !== undefined
+            ? (normalizeSizes(sizes) ?? [])
+            : Array.isArray(locked.sizes)
+              ? locked.sizes
+              : [];
+        const priced =
+          sizePrices !== undefined
+            ? (normalizeSizePrices(sizePrices) ?? [])
+            : Array.isArray(locked.sizePrices)
+              ? locked.sizePrices
+              : [];
+        const union = [
+          ...baseSizes,
+          ...priced.map((x) => x.size).filter((x) => !baseSizes.includes(x)),
+        ];
+        patch.sizes = union.length ? union : null;
+        patch.sizePrices = priced.length ? priced : null;
+      }
+      // Contract on the locked merged state, not the stale snapshot.
+      const lockedContractErr = productContractError({
+        nameAr: patch.nameAr ?? locked.nameAr,
+        price: patch.price ?? Number(locked.price),
+        oldPrice:
+          patch.oldPrice !== undefined ? patch.oldPrice : locked.oldPrice,
+        description: patch.description ?? locked.description,
+        imageUrl: patch.imageUrl ?? locked.imageUrl ?? '',
+      });
+      if (lockedContractErr)
+        throw new BadRequestException(lockedContractErr);
       Object.assign(locked, patch);
       return tx.save(locked);
     });
-    if (oldImageUrl && oldImageUrl !== saved.imageUrl)
-      await this.cleanupProductPhoto(oldImageUrl, [v.ownerId, ownerId]);
+    if (lockedOldImageUrl && lockedOldImageUrl !== saved.imageUrl)
+      await this.cleanupProductPhoto(lockedOldImageUrl, [v.ownerId, ownerId]);
     // F32 DISCOVERY — restock / sell-out hook: a 0 → >0 transition
     // notifies the product's «notify me» watchers (once per stockout
     // event); a >0 → 0 transition arms the next event. Best-effort:
     // a notification failure must never fail the product save itself.
     try {
-      await this.stockWatch.noteStockChange(saved.id, oldStock, oldAvailable);
+      await this.stockWatch.noteStockChange(saved.id, oldStock, lockedOldAvailable);
     } catch {
       /* best effort — the stock write already succeeded */
     }
@@ -8847,66 +8909,97 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (actor?.role !== 'admin')
         await this.people.assertFirstSubscriptionPaid(v.id);
     }
-    // Food-extra F-12: refuse deleting ordered/booked product.
-    const [itemRefs, bookingRefs] = await Promise.all([
-      this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
-      this.ds.getRepository(Booking).count({ where: { productId: id } }),
-    ]);
-    if (itemRefs > 0 || bookingRefs > 0) {
-      throw new ConflictException(
-        'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
-      );
-    }
-    // Services-extra P2-2: open quotes withdrawn with it.
-    try {
-      await this.ds.query(
-        `UPDATE service_request_quotes SET status = 'withdrawn'
-          WHERE "productId" = $1 AND status = 'open'`,
-        [p.id],
-      );
-    } catch {
-      /* best effort — submitQuote also self-heals orphan quotes */
-    }
-    // Coverage1 P2-6/P2-13: deleting a product purges its favorites
-    // and stock watchers (orphan rows used to linger forever);
-    // watchers get a closure notice first. Best-effort: the delete
-    // itself must not fail on the cleanup.
-    try {
-      const watchers = await this.ds
-        .getRepository(StockWatcher)
-        .find({ where: { productId: id }, take: 5000 });
-      for (const w of watchers) {
-        const _prep = prepareNotification(
-          w.userId,
-          'stock_watch_closed',
-          'منتج كنت بتراقبه اتشال',
-          `«${p.nameAr}» اتشال من المنصة، فمراقبة توفره اتقفلت.`,
-          { productId: id },
+    // ADV8 P2-4: count + delete in ONE transaction under the
+    // product row lock — order/service-booking creation locks the
+    // same row, so a concurrent create either commits first (and
+    // its reference is counted here) or waits and then 404s.
+    // General-waitlist rows on the product are cancelled + their
+    // owners notified, never orphaned.
+    const { watchers, waitlistRows } = await this.ds.transaction(
+      async (tx) => {
+        const locked = await tx.findOne(Product, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('المنتج غير موجود');
+        const [itemRefs, bookingRefs] = await Promise.all([
+          tx.getRepository(OrderItem).count({ where: { productId: id } }),
+          tx.getRepository(Booking).count({ where: { productId: id } }),
+        ]);
+        if (itemRefs > 0 || bookingRefs > 0) {
+          throw new ConflictException(
+            'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
+          );
+        }
+        await tx.query(
+          `UPDATE service_request_quotes SET status = 'withdrawn'
+            WHERE "productId" = $1 AND status = 'open'`,
+          [id],
         );
-        await this.notifications
-          .save(
-            this.notifications.create({
-              userId: w.userId,
-              type: 'stock_watch_closed',
-              titleAr: _prep.titleAr,
-              bodyAr: _prep.bodyAr,
-              titleEn: _prep.titleEn,
-              bodyEn: _prep.bodyEn,
-              data: _prep.data,
-            }),
-          )
-          .catch(() => undefined);
-      }
-      await this.ds.getRepository(StockWatcher).delete({ productId: id });
-      await this.ds
-        .getRepository(Favorite)
-        .delete({ targetType: 'product', targetId: id });
-    } catch {
-      /* best effort cleanup */
+        const waitRows = await tx.find(BookingWaitlist, {
+          where: { productId: id, status: In(['waiting', 'notified']) },
+        });
+        for (const w of waitRows)
+          await tx.update(
+            BookingWaitlist,
+            { id: w.id },
+            { status: 'cancelled' },
+          );
+        const watcherRows = await tx
+          .getRepository(StockWatcher)
+          .find({ where: { productId: id }, take: 5000 });
+        await tx.getRepository(StockWatcher).delete({ productId: id });
+        await tx
+          .getRepository(Favorite)
+          .delete({ targetType: 'product', targetId: id });
+        await tx.remove(locked);
+        return { watchers: watcherRows, waitlistRows: waitRows };
+      },
+    );
+    for (const w of watchers) {
+      const _prep = prepareNotification(
+        w.userId,
+        'stock_watch_closed',
+        'منتج كنت بتراقبه اتشال',
+        `«${p.nameAr}» اتشال من المنصة، فمراقبة توفره اتقفلت.`,
+        { productId: id },
+      );
+      await this.notifications
+        .save(
+          this.notifications.create({
+            userId: w.userId,
+            type: 'stock_watch_closed',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            titleEn: _prep.titleEn,
+            bodyEn: _prep.bodyEn,
+            data: _prep.data,
+          }),
+        )
+        .catch(() => undefined);
     }
-    await this.products.remove(p);
-    // R64 Path A (D19) + P2-7 — صورة المنتج تُحذف معه فقط لو مفيش
-    // سجل تاني بيستخدمها (نسخة منتج بتشارك نفس الرابط).
+    for (const w of waitlistRows) {
+      const _prep = prepareNotification(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `الخدمة «${p.nameAr}» اللي كنت منتظر موعدها اتشالت، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر خدمة أو موعدًا تاني.`,
+        { productId: id, vendorId: p.vendorId },
+      );
+      await this.notifications
+        .save(
+          this.notifications.create({
+            userId: w.userId,
+            type: 'booking',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            titleEn: _prep.titleEn,
+            bodyEn: _prep.bodyEn,
+            data: _prep.data,
+          }),
+        )
+        .catch(() => undefined);
+    }
     await this.cleanupProductPhoto(p.imageUrl, [v.ownerId, ownerId]);
     // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
     // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من

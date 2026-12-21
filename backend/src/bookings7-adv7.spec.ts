@@ -117,8 +117,9 @@ describe('ADV7 P2-1..P2-4 bookings (source contract)', () => {
     const seg = s.slice(i, i + 16000);
     expect(seg).toContain('bookingHorizonError(targetDate');
     expect(seg).toContain('برّه ساعة التجميع المعلنة');
-    expect(seg).toContain('offerSlotToWaitlist(r0, fDate, fStart');
-    expect(seg).toContain('offerFreedSlotToGeneralWaitlist({');
+    // ADV8 P1-2 superseded the double offer with one coordinated
+    // offer (emergency first, general only if no emergency offer).
+    expect(seg).toContain('offerFreedSlotCoordinated({');
   });
 });
 
