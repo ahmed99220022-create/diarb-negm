@@ -22,6 +22,7 @@
 // account number — he writes the first two names when transferring.
 import {
   AiImageBodyDto,
+  AiImageApproveBodyDto,
   ConfirmTextBodyDto,
   EmergencyClosureBodyDto,
   ImportOptionsBodyDto,
@@ -1994,6 +1995,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // unchanged) instead of the whole table on every boot.
     const pg = parsePagination(page, 500, 500);
     const rows = await this.cats.find({
+      // Non-full: active sections + the news row (its timed
+      // visibility is decided by the filter below, not isActive).
+      ...(full ? {} : { where: [{ isActive: true }, { slug: 'news' }] }),
       order: { sortOrder: 'ASC' },
       take: pg.take,
       skip: pg.skip,
@@ -9941,11 +9945,7 @@ export class VendorsController {
     @Param('id') id: string,
     @Param('variantId') variantId: string,
     @CurrentUser() u: AuthedUser,
-    @Body()
-    body?: {
-      confirmNoPeopleOrBrands?: unknown;
-      confirmMatchesProduct?: unknown;
-    },
+    @Body() body?: AiImageApproveBodyDto,
   ) {
     return this.svc.approveAiProductImage(
       id,

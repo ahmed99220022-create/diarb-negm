@@ -194,6 +194,16 @@ export class ProductIdsBodyDto {
   @IsOptional() @Allow() batchId?: unknown;
 }
 
+export class AiImageApproveBodyDto {
+  @IsOptional() @Allow() confirmNoPeopleOrBrands?: unknown;
+  @IsOptional() @Allow() confirmMatchesProduct?: unknown;
+}
+
+export class CleanupOrphansBodyDto {
+  @IsOptional() @Allow() force?: unknown;
+  @IsOptional() @Allow() confirm?: unknown;
+}
+
 // ---- commerce -------------------------------------------------------
 
 export class ReceiptSubmitBodyDto {

@@ -393,9 +393,11 @@ function jobsSvc(vendor: Row) {
         qb[m] = () => qb;
       qb.clone = () => qb;
       qb.getMany = () =>
-        Promise.resolve([
-          { id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' },
-        ]);
+        Promise.resolve(
+          vendor.status === 'approved'
+            ? [{ id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' }]
+            : [],
+        );
       return qb;
     },
   };
@@ -581,6 +583,6 @@ describe('source pins: remaining P2 bounds', () => {
     expect(ops).toContain('ad-reply:');
     expect(ops).toContain('NEW_CAR_VENDOR_REQUIRED');
     const commerce = read('commerce/commerce.module.ts');
-    expect(commerce).toContain('viewing:${v.id}:${newDate}');
+    expect(commerce).toContain('viewing:${v.id}:${dto.date}');
   });
 });

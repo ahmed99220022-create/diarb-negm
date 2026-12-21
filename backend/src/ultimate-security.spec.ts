@@ -268,6 +268,7 @@ describe('7) ad impression/click cap + atomic increment', () => {
       impressions: 0,
       clicks: 0,
       status: 'approved',
+      kind: 'listing',
       price: 0,
       startsAt: new Date(Date.now() - 86400000),
       endsAt: new Date(Date.now() + 86400000),
