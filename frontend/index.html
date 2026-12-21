@@ -11769,6 +11769,18 @@ function ownerRestoreCard(){
           : extReconcile === 'match'
             ? '<br />' + msT('جرد الملفات الخارجية مطابق لصفوف النسخة.','The external-media inventory matches the backup rows.')
             : '')
+      + (pv.externalMediaStorage
+          ? (pv.externalMediaStorage.status === 'match'
+              ? '<br />' + msT('فحص التخزين الفعلي: كل الملفات المرتبطة موجودة.','Actual storage check: every linked file is present.')
+              : pv.externalMediaStorage.status === 'mismatch'
+                ? '<br />' + msT('⚠ فحص التخزين الفعلي: ','⚠ Actual storage check: ')
+                  + (pv.externalMediaStorage.missing || []).length + msT(' ناقص، ',' missing, ')
+                  + (pv.externalMediaStorage.corrupt || []).length + msT(' تالف.',' corrupt.')
+                  + ((pv.externalMediaStorage.missing || []).length
+                      ? '<br /><span dir="ltr">' + (pv.externalMediaStorage.missing || []).slice(0, 10).map(esc).join('<br />') + '</span>'
+                      : '')
+                : '<br />' + msT('فحص التخزين الفعلي ما اتعملش — وجود الملفات غير مؤكد.','Actual storage was not checked — file presence is unconfirmed.'))
+          : '')
       + '<ul>'
       + '<li>' + msT('الملفات الخارجية نفسها مش مشمولة في النسخة الاحتياطية؛ روابطها بس اللي في قاعدة البيانات.','External files themselves are not included in the backup; only their links are in the database.') + '</li>'
       + '<li>' + msT('اللي اتمسح من التخزين بعد النسخة مش هيرجع، ورابطه هيفضل مكسور.','Anything deleted from storage after the backup will not return; its link stays broken.') + '</li>'

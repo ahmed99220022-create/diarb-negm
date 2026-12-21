@@ -28,6 +28,7 @@ import {
   ForbiddenException,
   HttpException,
   Injectable,
+  Optional,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
@@ -43,6 +44,11 @@ import {
   ExternalMediaCollector,
   type ExternalMediaInventory,
 } from './backup-math';
+import {
+  PHOTO_BUCKET,
+  PRIVATE_PHOTO_BUCKET,
+  UploadsService,
+} from '../uploads/uploads.module';
 import {
   decryptBackupBuffer,
   isEncryptedBackup,
@@ -179,9 +185,8 @@ export interface ExternalMediaPreview {
   dataUrlImages: number | null;
   /** مطابقة الجرد المُعلن مع إعادة حسابه من صفوف النسخة نفسها.
    *  unknown: لا جرد أصلًا؛ mismatch: الجرد لا يطابق الصفوف؛
-   *  match: متطابق. فحص وجود الملفات فعليًا في التخزين الخارجي
-   *  (reconcileMediaManifest) يفضل خطوة مشغّل — المعاينة لا تتصل
-   *  بالتخزين، فلا تدّعيه. */
+   *  match: متطابق. فحص الوجود الفعلي في التخزين منفصل في
+   *  storageReconcile (سرد قرائي) ويظهر في المعاينة باسمه. */
   reconcile: {
     status: 'match' | 'mismatch' | 'unknown';
     recomputedRefsDistinct: number;
@@ -347,9 +352,8 @@ export function reconcileExternalMediaReadOnly(
   }
   const actualByPath = new Map(actual.map((e) => [e.path, e]));
   const expectedSet = new Set(expected);
-  const missing = expected.filter((path) => !actualByPath.has(path));
-  const extra = actual
-    .map((e) => e.path)
+  const missing = expected.filter((path) => !actualByPath.has(path)).sort();
+  const extra = [...actualByPath.keys()]
     .filter((path) => !expectedSet.has(path))
     .sort();
   const corrupt: string[] = [];
@@ -357,6 +361,11 @@ export function reconcileExternalMediaReadOnly(
   for (const path of expected) {
     const entry = actualByPath.get(path);
     if (!entry) continue;
+    // An empty object is corrupt on its face, expectations or not.
+    if (entry.sizeBytes === 0) {
+      corrupt.push(path);
+      continue;
+    }
     const meta = expectedMeta[path];
     if (!meta || (meta.sizeBytes === undefined && !meta.sha256)) {
       unverified.push(path);
@@ -371,11 +380,11 @@ export function reconcileExternalMediaReadOnly(
   return {
     status: missing.length || corrupt.length ? 'mismatch' : 'match',
     expectedCount: expected.length,
-    actualCount: actual.length,
+    actualCount: actualByPath.size,
     missing,
     extra,
-    corrupt,
-    unverified,
+    corrupt: corrupt.sort(),
+    unverified: unverified.sort(),
   };
 }
 
@@ -471,6 +480,9 @@ export class OwnerRestoreService {
   constructor(
     @InjectDataSource() private ds: DataSource,
     private backups: BackupService,
+    // Optional so unit harnesses construct without storage; in the
+    // app BackupModule imports UploadsModule and this is bound.
+    @Optional() private uploads?: UploadsService,
   ) {}
 
   /** مالك المنصة بهويته وحده — نفس قاعدة سيرفرات التحكم. */
@@ -607,6 +619,79 @@ export class OwnerRestoreService {
     return map;
   }
 
+  /** Read-only reconcile against the ACTUAL storage listing:
+   *  names missing/extra/corrupt (empty) objects, deletes nothing.
+   *  Storage unreachable/unconfigured is `unknown` with a problem
+   *  line — never a silent match, and preview still renders.
+   *  Per-object size/sha expectations are not in the manifest, so
+   *  present non-empty objects stay `unverified`, honestly. */
+  async storageReconcile(doc: RestoreDoc): Promise<{
+    status: 'match' | 'mismatch' | 'unknown';
+    expectedCount: number;
+    actualCount: number;
+    missing: string[];
+    extra: string[];
+    corrupt: string[];
+    unverifiedCount: number;
+    truncated: boolean;
+    problems: string[];
+  }> {
+    const cap = (xs: string[]) => xs.slice(0, 100);
+    if (!this.uploads?.configured()) {
+      const rec = reconcileExternalMediaReadOnly(doc, []);
+      return {
+        status: 'unknown',
+        expectedCount: rec.expectedCount,
+        actualCount: 0,
+        missing: [],
+        extra: [],
+        corrupt: [],
+        unverifiedCount: rec.expectedCount,
+        truncated: false,
+        problems: ['external storage not configured — listing not checked'],
+      };
+    }
+    try {
+      const actual = (
+        await Promise.all([
+          this.uploads.listBucketObjectsReadOnly(PHOTO_BUCKET),
+          this.uploads.listBucketObjectsReadOnly(PRIVATE_PHOTO_BUCKET),
+        ])
+      ).flat();
+      const rec = reconcileExternalMediaReadOnly(doc, actual);
+      return {
+        status: rec.status,
+        expectedCount: rec.expectedCount,
+        actualCount: rec.actualCount,
+        missing: cap(rec.missing),
+        extra: cap(rec.extra),
+        corrupt: cap(rec.corrupt),
+        unverifiedCount: rec.unverified.length,
+        truncated:
+          rec.missing.length > 100 ||
+          rec.extra.length > 100 ||
+          rec.corrupt.length > 100,
+        problems:
+          rec.status === 'unknown'
+            ? ['external_media inventory missing from backup manifest']
+            : [],
+      };
+    } catch {
+      const rec = reconcileExternalMediaReadOnly(doc, []);
+      return {
+        status: 'unknown',
+        expectedCount: rec.expectedCount,
+        actualCount: 0,
+        missing: [],
+        extra: [],
+        corrupt: [],
+        unverifiedCount: rec.expectedCount,
+        truncated: false,
+        problems: ['external storage listing failed — not checked'],
+      };
+    }
+  }
+
   /** معاينة بلا أي كتابة: تحقق كامل + مقارنة الحالي بالنسخة. */
   async preview(
     user: AuthedUser,
@@ -631,6 +716,7 @@ export class OwnerRestoreService {
     }
     const backupRows = replace.reduce((n, t) => n + Number(t.row_count), 0);
     const externalMedia = restoreExternalMediaPreview(doc);
+    const externalMediaStorage = await this.storageReconcile(doc);
     // البيئة وقاعدة البيانات المستهدفة (حسن): المالك لازم يشوف
     // بنفسه الاستعادة هتغيّر أنهي قاعدة قبل ما يؤكد.
     const dbRows = await this.ds.query<Array<{ db: string }>>(
@@ -650,9 +736,12 @@ export class OwnerRestoreService {
       // عدد ملفات التخزين الخارجي المرتبطة — الواجهة تعرضه في
       // تحذير مستقل واضح (ملاحظات حسن البصرية)، مش مدفون في القائمة.
       // غياب الجرد = null (غير معروف) لا صفر، ومعاه حالة مطابقة
-      // الجرد لصفوف النسخة (reconcile) — فحص التخزين نفسه لا تدّعيه.
+      // الجرد لصفوف النسخة + سرد التخزين الفعلي قرائيًا تحت.
       externalMediaRefs: externalMedia.refsDistinct,
       externalMedia,
+      // Actual-storage reconcile (read-only listing): missing /
+      // extra / corrupt named, nothing deleted, unknown is honest.
+      externalMediaStorage,
       targetEnvironment: process.env.NODE_ENV ?? 'local',
       targetDatabase: dbRows[0]?.db ?? null,
       compatible: compat.length === 0 && !lockout,
@@ -668,6 +757,15 @@ export class OwnerRestoreService {
                 'جرد الملفات الخارجية في النسخة مش مطابق لصفوفها — اعتبر عدد الملفات المرتبطة غير مؤكد واتأكد من التخزين الخارجي قبل الاستعادة.',
               ]
             : []),
+        ...(externalMediaStorage.status === 'mismatch'
+          ? [
+              `فحص التخزين الخارجي: ${externalMediaStorage.missing.length} ملف مرتبط ناقص و${externalMediaStorage.corrupt.length} تالف (فارغ) — الصور/الإيصالات دي هتظهر مكسورة بعد الاستعادة.`,
+            ]
+          : externalMediaStorage.status === 'unknown'
+            ? [
+                'فحص التخزين الخارجي ما اتعملش (غير مهيأ أو السرد فشل) — وجود الصور والإيصالات المرتبطة غير مؤكد.',
+              ]
+            : []),
         'كل البيانات اللي اتعملت بعد تاريخ النسخة دي هتتمسح وترجع الحالة لوقت النسخة.',
         'قبل التنفيذ هتتعمل نسخة أمان فورية من الحالة الحالية للرجوع لو احتجت.',
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
@@ -681,6 +779,15 @@ export class OwnerRestoreService {
           : externalMedia.reconcile.status === 'mismatch'
             ? [
                 'The external-media inventory does not match the backup rows — treat the linked-file count as unconfirmed and verify external storage before restoring.',
+              ]
+            : []),
+        ...(externalMediaStorage.status === 'mismatch'
+          ? [
+              `External storage check: ${externalMediaStorage.missing.length} linked file(s) missing and ${externalMediaStorage.corrupt.length} corrupt (empty) — those photos/receipts will appear broken after restore.`,
+            ]
+          : externalMediaStorage.status === 'unknown'
+            ? [
+                'External storage was not checked (not configured or listing failed) — linked photos/receipts are unconfirmed.',
               ]
             : []),
         'All data created after this backup will be removed; the app returns to the backup moment.',

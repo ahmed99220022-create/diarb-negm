@@ -84,6 +84,10 @@ export class ActionExecutorService {
    *  refusal always stands; this counter + the structured error log
    *  are the visible trace that the audit trail has a hole. */
   refusalAuditFailures = 0;
+  /** Replay-audit writes that failed twice (see logReplay). The
+   *  replay itself has no execution effect, but a hole in the trail
+   *  is counted + logged, never silently swallowed. */
+  replayAuditFailures = 0;
   /** In-flight idempotent executions: a concurrent retry with the same
    *  key joins the first run instead of executing the handler twice. */
   private idempotentInFlight = new Map<
@@ -268,6 +272,45 @@ export class ActionExecutorService {
           actionId: def?.id ?? actionId ?? null,
           phase,
           reason: details.reason,
+        }),
+      ),
+    );
+  }
+
+  /** Replay audit with one retry; a double failure is counted and
+   *  logged (redacted) like a refusal-audit hole. The cached result
+   *  is still returned — replaying executes nothing — but the hole
+   *  is visible, never silent. */
+  private async logReplay(
+    actor: { id: string; fullName?: string | null },
+    def: ActionDef,
+    actorKind: string,
+    joinedInFlight: boolean,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.log(
+          { id: actor.id, name: actor.fullName },
+          def,
+          'replayed',
+          {
+            risk: def.risk,
+            actorKind,
+            ...(joinedInFlight ? { joinedInFlight: true } : { durable: true }),
+          },
+        );
+        return;
+      } catch {
+        /* retry once, then count + log below */
+      }
+    }
+    this.replayAuditFailures++;
+    console.error(
+      redactLogString(
+        JSON.stringify({
+          event: 'action_replay_audit_failed',
+          actionId: def.id,
+          joinedInFlight,
         }),
       ),
     );
@@ -591,11 +634,35 @@ export class ActionExecutorService {
           ? envelope.idempotencyKey
           : null;
       const idemKey = rawIdemKey ? `${user.id}:${def.id}:${rawIdemKey}` : null;
-      const idemFingerprint = previewHash(def.id, input, null);
+      // Fingerprint binds action + input + the exact preview the
+      // caller confirmed: same key with a different previewHash is a
+      // different operation and must conflict, never replay.
+      const idemFingerprint = previewHash(def.id, input, {
+        previewHash:
+          typeof envelope?.previewHash === 'string'
+            ? envelope.previewHash
+            : null,
+      });
       if (idemKey && !def.idempotent)
         throw new BadRequestException(
           'الفعل ده مش قابل لإعادة آمنة بمفتاح تكرار',
         );
+      // Count every authenticated attempt against the rate limit,
+      // and re-prove step-up + typed phrase BEFORE any idempotency
+      // join/replay: a cached result is never handed back to a
+      // session that could not execute the action right now.
+      this.rateLimit(def, user.id);
+      if (def.stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+      if (def.confirm.includes('typed-phrase')) {
+        const phrase =
+          typeof envelope?.confirmText === 'string'
+            ? envelope.confirmText.trim()
+            : '';
+        if (!def.confirmPhrases?.includes(phrase))
+          throw new BadRequestException(
+            `اكتب كلمة التأكيد «${def.confirmPhrases?.[0]}» بالظبط عشان نكمل`,
+          );
+      }
       if (idemKey && rawIdemKey) {
         // Same-process concurrent retry joins the first run.
         const inFlight = this.idempotentInFlight.get(idemKey);
@@ -604,14 +671,8 @@ export class ActionExecutorService {
             throw new ConflictException(
               'مفتاح التكرار مستخدم قبل كده بمدخلات مختلفة',
             );
-          this.rateLimit(def, user.id);
           const joined = await inFlight.promise;
-          await this.log(
-            { id: actor.id, name: actor.fullName },
-            def,
-            'replayed',
-            { risk: def.risk, actorKind, joinedInFlight: true },
-          ).catch(() => undefined);
+          await this.logReplay(actor, def, actorKind, true);
           return { actionId: def.id, risk: def.risk, result: joined };
         }
         // Local claim first (synchronous check-and-set above already
@@ -638,34 +699,12 @@ export class ActionExecutorService {
           this.idempotentInFlight.delete(idemKey);
           claimedKey = null;
           settleClaim.resolve?.(claim.result);
-          this.rateLimit(def, user.id);
-          await this.log(
-            { id: actor.id, name: actor.fullName },
-            def,
-            'replayed',
-            { risk: def.risk, actorKind, durable: true },
-          ).catch(() => undefined);
+          await this.logReplay(actor, def, actorKind, false);
           return { actionId: def.id, risk: def.risk, result: claim.result };
         }
         durableClaim = { key: rawIdemKey, fingerprint: idemFingerprint };
       }
 
-      // Count every authenticated attempt (including wrong-phrase and
-      // stale-preview refusals below) against the rate limit.
-      this.rateLimit(def, user.id);
-
-      if (def.stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
-
-      if (def.confirm.includes('typed-phrase')) {
-        const phrase =
-          typeof envelope?.confirmText === 'string'
-            ? envelope.confirmText.trim()
-            : '';
-        if (!def.confirmPhrases?.includes(phrase))
-          throw new BadRequestException(
-            `اكتب كلمة التأكيد «${def.confirmPhrases?.[0]}» بالظبط عشان نكمل`,
-          );
-      }
       // Critical section starts here: preview-hash check, started
       // audit, handler and executed audit are one serialised unit
       // for every mutating (non-read) action — see acquireMutatingLock.

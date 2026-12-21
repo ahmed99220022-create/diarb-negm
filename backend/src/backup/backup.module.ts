@@ -30,6 +30,7 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
+import { UploadsModule } from '../uploads/uploads.module';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -240,6 +241,7 @@ export class BackupController {
 }
 
 @Module({
+  imports: [UploadsModule],
   controllers: [BackupController],
   providers: [BackupService, BackupGuard, OwnerRestoreService],
   exports: [BackupService, OwnerRestoreService],
