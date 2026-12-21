@@ -81,37 +81,57 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     const fromMeta = directives(metaCsp());
     for (const [name, values] of fromHeaders) {
       if (name === 'frame-ancestors') continue;
+      if (name === 'connect-src') {
+        // ADV6-UI P2-1: source meta additionally carries the two
+        // loopback entries for the local gate/dev stack;
+        // stamp-version.sh strips them from the published file, so
+        // production meta == _headers exactly.
+        expect(fromMeta.get(name)).toEqual([
+          ...values,
+          'http://127.0.0.1:*',
+          'http://localhost:*',
+        ]);
+        continue;
+      }
       expect(fromMeta.get(name)).toEqual(values);
     }
   });
 
-  it('connect-src allows loopback http only, never general http (gate/dev backend)', () => {
+  it('connect-src is exact (ADV6-UI P2-1): API + pinned OCR, loopback source-only', () => {
     // The gate/dev environment serves the backend over plain http on
-    // loopback; without these two entries the meta CSP blocks it
-    // (Chromium Arabic 6/15 on the 5acd601e gate first run).
-    // Loopback-only: production (https) is unaffected and no general
-    // http:/ws:/* opening is introduced.
+    // loopback; without these two entries the source meta CSP blocks
+    // it (Chromium Arabic 6/15 on the 5acd601e gate first run).
+    // Production must not carry them: _headers never had them and
+    // stamp-version.sh strips them from the published meta (pinned
+    // in ui-adv6-fix-20261221.spec.ts). No https:/wss: wide opening:
+    // every fetch/XHR in the file goes to the API origin, same-origin
+    // version.json, or the pinned jsDelivr OCR packages.
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
     const headerPolicy = (headerLine as string)
       .split('Content-Security-Policy:')[1]
       .trim();
+    const exact = [
+      "'self'",
+      'https://diarb-negm-production.up.railway.app',
+      'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/',
+      'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/',
+    ];
+    expect(directives(headerPolicy).get('connect-src')).toEqual(exact);
+    expect(directives(metaCsp()).get('connect-src')).toEqual([
+      ...exact,
+      'http://127.0.0.1:*',
+      'http://localhost:*',
+    ]);
     for (const policy of [metaCsp(), headerPolicy]) {
-      const connect = directives(policy).get('connect-src') ?? [];
-      expect(connect).toContain("'self'");
-      expect(connect).toContain('https:');
-      expect(connect).toContain('wss:');
-      expect(connect).toContain('http://127.0.0.1:*');
-      expect(connect).toContain('http://localhost:*');
+      const d = directives(policy);
+      expect(d.get('frame-src')).toEqual(["'none'"]);
+      const connect = d.get('connect-src') ?? [];
+      expect(connect).not.toContain('https:');
+      expect(connect).not.toContain('wss:');
       expect(connect).not.toContain('http:');
-      expect(connect).not.toContain('ws:');
       expect(connect).not.toContain('*');
-      for (const src of connect) {
-        if (src.startsWith('http://')) {
-          expect(['http://127.0.0.1:*', 'http://localhost:*']).toContain(src);
-        }
-      }
     }
   });
 

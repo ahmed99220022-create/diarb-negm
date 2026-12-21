@@ -181,7 +181,7 @@ describe('frontend RTL/i18n invariants (F32)', () => {
   it('isolates LTR tokens: ltr()/isolateLtr() exist and sinks use them', () => {
     expect(html).toContain('function ltr(x)');
     expect(html).toContain('function isolateLtr(text)');
-    expect(html).toContain('esc(isolateLtr(msg))');
+    expect(html).toContain('isolateLtr(esc(msg))'); // ADV6 P2-5: esc strips bidi, isolation re-applied after
     expect(html).toContain('text: isolateLtr(text)');
     // The confirm-button order numbers and receipt numbers render via ltr().
     expect(html).toContain('ltr(bk.no');

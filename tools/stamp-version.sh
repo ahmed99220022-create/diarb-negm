@@ -85,12 +85,22 @@ TMP_STAMPED="$(mktemp)"
 TMP_FINAL="$(mktemp)"
 trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"' EXIT INT TERM
 sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$TMP_STAMPED"
+# ADV6-UI P2-1: the source meta CSP carries loopback connect-src
+# entries for the local gate/dev stack only. Strip them from the
+# published copy so production CSP never allows connecting to a
+# service on the visitor's own machine.
+sed -i 's| http://127\.0\.0\.1:\* http://localhost:\*||' "$TMP_STAMPED"
+# Placeholder survivors after stamping the assignment: the version
+# guard + the two dnApiHeaders guards (ADV5 P1-3) = 3 in code, plus
+# the R52 comment mention when unminified = 4. (ADV5 added the two
+# dnApiHeaders guards without updating this count, which would have
+# refused every publish; caught merging adv5 into adv6.)
 if [ "$MINIFY" != "0" ]; then
   node "$MAIN/tools/minify-frontend.mjs" "$TMP_STAMPED" "$TMP_FINAL"
-  EXPECT_PLACEHOLDER=1
+  EXPECT_PLACEHOLDER=3
 else
   cp "$TMP_STAMPED" "$TMP_FINAL"
-  EXPECT_PLACEHOLDER=2
+  EXPECT_PLACEHOLDER=4
   echo "minify: SKIPPED (DN_MINIFY=0) — publishing stamped file unminified"
 fi
 # تحقق صلب قبل الاستبدال (grep -o لأن الملف المصغّر سطوره قليلة وgrep -c
@@ -100,13 +110,14 @@ STAMPED_COUNT="$(grep -oE "DN_BUILD *= *['\"]$SHA['\"]" "$TMP_FINAL" | wc -l | t
 [ "$STAMPED_COUNT" = "1" ] || { echo "expected exactly 1 stamped DN_BUILD assignment, found $STAMPED_COUNT — refusing to publish" >&2; exit 1; }
 PLACEHOLDER_COUNT="$(grep -o '__DN_BUILD__' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$PLACEHOLDER_COUNT" = "$EXPECT_PLACEHOLDER" ] || { echo "expected $EXPECT_PLACEHOLDER __DN_BUILD__ placeholder(s) left (version guard), found $PLACEHOLDER_COUNT — refusing to publish" >&2; exit 1; }
-# Known localhost refs in the source (supplychain P2-6): the meta CSP
-# connect-src loopback entries (local dev) + the dev-origin guard in
-# code — 4 occurrences at 2026-12-21. Ratchet: more than that, or any
-# concrete localhost:<port> endpoint, refuses to publish. (The old
-# expect-0 check could never pass since the CSP loopback landed.)
+# Known localhost refs in the PUBLISHED file (supplychain P2-6 +
+# ADV6-UI P2-1): the meta CSP loopback entries are stripped above,
+# leaving only the dev-origin guard in code — 2 occurrences. Ratchet: more than that, any surviving CSP loopback
+# entry, or any concrete localhost:<port> endpoint refuses publish.
 LOCALHOST_COUNT="$(grep -o 'localhost' "$TMP_FINAL" | wc -l | tr -d ' ')"
-[ "$LOCALHOST_COUNT" -le 4 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 4: CSP + dev guard) — refusing to publish" >&2; exit 1; }
+[ "$LOCALHOST_COUNT" -le 2 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 2: dev guard) — refusing to publish" >&2; exit 1; }
+CSP_LOOPBACK_COUNT="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$CSP_LOOPBACK_COUNT" = "0" ] || { echo "CSP loopback connect-src survived stripping ($CSP_LOOPBACK_COUNT) — refusing to publish" >&2; exit 1; }
 LOCALHOST_ENDPOINTS="$(grep -oE 'https?://localhost:[0-9]+' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$LOCALHOST_ENDPOINTS" = "0" ] || { echo "found $LOCALHOST_ENDPOINTS localhost:<port> endpoints — refusing to publish" >&2; exit 1; }
 chmod 644 "$TMP_FINAL"
@@ -123,7 +134,13 @@ cp "$MAIN/frontend/offline.html" "$PAGES/offline.html"
 # older tabs then show a non-dismissible update prompt and block
 # mutations until reload. Unset = soft re-notifying prompt only.
 if [ -n "${DN_MIN_BUILD:-}" ]; then
-  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s"\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" > "$PAGES/version.json"
+  # ADV5-UI P2-1: minBuild must be this build or an ancestor of it —
+  # a future/foreign minBuild would force-loop every client (reload
+  # lands on $SHA, never on the misconfigured floor). Refuse publish.
+  if [ "$DN_MIN_BUILD" != "$SHA" ]; then
+    git -C "$MAIN" merge-base --is-ancestor "$DN_MIN_BUILD" HEAD 2>/dev/null || { echo "DN_MIN_BUILD=$DN_MIN_BUILD is not an ancestor of HEAD ($SHA) — refusing to publish a force-loop floor" >&2; exit 1; }
+  fi
+  printf '{\n  "build": "%s",\n  "builtAt": "%s",\n  "minBuild": "%s",\n  "allowedBuilds": ["%s", "%s"]\n}\n' "$SHA" "$BUILT_AT" "$DN_MIN_BUILD" "$DN_MIN_BUILD" "$SHA" > "$PAGES/version.json"
 else
   printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
 fi
@@ -146,7 +163,7 @@ cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html 
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $STAMPED_COUNT"
 echo "placeholder left in published index.html (guard only, expect $EXPECT_PLACEHOLDER): $PLACEHOLDER_COUNT"
-echo "localhost refs in published index.html: $LOCALHOST_COUNT (known max 4), endpoints: $LOCALHOST_ENDPOINTS"
+echo "localhost refs in published index.html: $LOCALHOST_COUNT (known max 2, dev guard only), CSP loopback: $CSP_LOOPBACK_COUNT, endpoints: $LOCALHOST_ENDPOINTS"
 echo "onrender refs in published index.html: $(grep -o 'onrender.com' "$PAGES/index.html" | wc -l | tr -d ' ')"
 echo "index.html size: $(wc -c < "$PAGES/index.html" | tr -d ' ') bytes raw, $(gzip -9 -c "$PAGES/index.html" | wc -c | tr -d ' ') bytes gzip -9"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
@@ -164,7 +181,7 @@ FULL_SHA="$(git -C "$MAIN" rev-parse HEAD)"
 {
   printf '{\n  "sourceCommit": "%s",\n  "build": "%s",\n  "builtAt": "%s",\n  "files": {\n' "$FULL_SHA" "$SHA" "$BUILT_AT"
   first=1
-  for f in index.html 404.html privacy.html sw.js manifest.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
+  for f in index.html 404.html privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
     [ -f "$PAGES/$f" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0

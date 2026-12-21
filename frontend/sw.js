@@ -90,6 +90,50 @@ self.addEventListener('activate', function (event) {
  * every other same-origin GET is network-only (installability
  * fetch handler, zero data caching). Cross-origin (API/fonts) is
  * never intercepted. */
+/* ADV5-UI P1-2: only the app document itself (scope root,
+   index.html, 404.html SPA fallback) may refresh or be served as
+   the offline shell. Sibling pages (privacy.html, offline.html)
+   are network-only with offline.html as their failure fallback —
+   visiting privacy must never poison the shell cache. */
+function dnIsShellPath(url) {
+  try {
+    var scope = new URL(self.registration.scope);
+    var u = new URL(url);
+    if (u.origin !== scope.origin) return false;
+    var rel = u.pathname.slice(scope.pathname.length);
+    if (u.pathname.indexOf(scope.pathname) !== 0) {
+      /* scope without trailing slash edge: exact scope path = root */
+      return u.pathname === scope.pathname.replace(/\/$/, '');
+    }
+    if (rel === '' || rel === 'index.html' || rel === '404.html') return true;
+    /* Extensionless SPA deep links (served by the 404 fallback)
+       are app routes; sibling FILES (privacy.html, offline.html,
+       anything with an extension) are not the shell. */
+    return rel.indexOf('.') === -1;
+  } catch {
+    return false;
+  }
+}
+function dnOfflineFallback() {
+  return caches
+    .match(new URL('offline.html', self.registration.scope).href)
+    .then(function (cached) {
+      if (cached) return cached;
+      return new Response(
+        '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+          '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+          '<title>ديرب نجم — مفيش اتصال</title></head>' +
+          '<body style="font-family:sans-serif;text-align:center;padding:48px 20px">' +
+          '<h1>مفيش اتصال بالإنترنت</h1>' +
+          '<p>افتح التطبيق مرة وانت متصل عشان يشتغل بعد كده من غير شبكة، وحاول تاني أول ما الاتصال يرجع.</p>' +
+          '</body></html>',
+        {
+          status: 503,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        },
+      );
+    });
+}
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
   try {
@@ -98,20 +142,15 @@ self.addEventListener('fetch', function (event) {
     return;
   }
   if (event.request.mode === 'navigate') {
+    var shellNav = dnIsShellPath(event.request.url);
     event.respondWith(
       fetch(event.request)
         .then(function (res) {
-          /* Refresh the shell from every successful navigation so
-             the offline copy tracks the latest deploy. Only HTML
-             inside our scope is stored, under the shell URL. */
+          /* Refresh the shell ONLY from a successful app-document
+             navigation — never from privacy/offline siblings. */
           try {
-            var scope = self.registration.scope;
             var ct = res.headers.get('content-type') || '';
-            if (
-              res.ok &&
-              ct.indexOf('text/html') !== -1 &&
-              event.request.url.indexOf(scope) === 0
-            ) {
+            if (shellNav && res.ok && ct.indexOf('text/html') !== -1) {
               var copy = res.clone();
               caches
                 .open(DN_SHELL_CACHE)
@@ -128,6 +167,7 @@ self.addEventListener('fetch', function (event) {
           return res;
         })
         .catch(function () {
+          if (!shellNav) return dnOfflineFallback();
           return caches
             .open(DN_SHELL_CACHE)
             .then(function (cache) {
@@ -135,29 +175,7 @@ self.addEventListener('fetch', function (event) {
             })
             .then(function (hit) {
               if (hit) return hit;
-              /* No shell yet: the precached offline.html, else an
-                 honest Arabic offline page instead of a browser
-                 error. */
-              return caches
-                .match(
-                  new URL('offline.html', self.registration.scope).href,
-                )
-                .then(function (cached) {
-                  if (cached) return cached;
-              return new Response(
-                '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
-                  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-                  '<title>ديرب نجم — مفيش اتصال</title></head>' +
-                  '<body style="font-family:sans-serif;text-align:center;padding:48px 20px">' +
-                  '<h1>مفيش اتصال بالإنترنت</h1>' +
-                  '<p>افتح التطبيق مرة وانت متصل عشان يشتغل بعد كده من غير شبكة، وحاول تاني أول ما الاتصال يرجع.</p>' +
-                  '</body></html>',
-                {
-                  status: 503,
-                  headers: { 'Content-Type': 'text/html; charset=utf-8' },
-                    },
-                  );
-                });
+              return dnOfflineFallback();
             });
         }),
     );
@@ -177,7 +195,8 @@ self.addEventListener('push', function (event) {
         if (parsed.url) data.url = String(parsed.url).slice(0, 500);
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
         if (parsed.renotify === false) data.renotify = false;
-        if (parsed.lang === 'en' || parsed.lang === 'ar') data.lang = parsed.lang;
+        if (parsed.lang === 'en' || parsed.lang === 'ar')
+          data.lang = parsed.lang;
         /* U-20: لغة الإشعار من الـpayload نفسه — مش عربي RTL دايمًا. */
         if (parsed.lang === 'en' || parsed.lang === 'ar')
           data.lang = parsed.lang;
