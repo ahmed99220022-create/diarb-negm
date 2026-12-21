@@ -173,6 +173,16 @@ export class VendorStatusBodyDto {
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
 }
 
+export class AiImageApproveBodyDto {
+  @IsOptional() @Allow() confirmNoPeopleOrBrands?: unknown;
+  @IsOptional() @Allow() confirmMatchesProduct?: unknown;
+}
+
+export class CleanupOrphansBodyDto {
+  @IsOptional() @Allow() force?: unknown;
+  @IsOptional() @IsString() @MaxLength(128) confirm?: string;
+}
+
 export class AiImageBodyDto {
   @IsOptional() @Allow() nameAr?: unknown;
   @IsOptional() @Allow() description?: unknown;
@@ -191,12 +201,9 @@ export class ImportOptionsBodyDto {
 
 export class ProductIdsBodyDto {
   @IsOptional() @Allow() productIds?: unknown;
+  // Semantic2 P2-2: import/undo sends {batchId} via fetch();
+  // undeclared, whitelist stripped it and undo lost its batch.
   @IsOptional() @Allow() batchId?: unknown;
-}
-
-export class AiImageApproveBodyDto {
-  @IsOptional() @Allow() confirmNoPeopleOrBrands?: unknown;
-  @IsOptional() @Allow() confirmMatchesProduct?: unknown;
 }
 
 export class TranslationRetryBodyDto {
@@ -210,11 +217,6 @@ export class TranslationEditBodyDto {
 
 export class FingerprintBodyDto {
   @IsOptional() @Allow() fingerprint?: unknown;
-}
-
-export class CleanupOrphansBodyDto {
-  @IsOptional() @Allow() force?: unknown;
-  @IsOptional() @Allow() confirm?: unknown;
 }
 
 // ---- commerce -------------------------------------------------------

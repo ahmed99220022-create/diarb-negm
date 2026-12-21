@@ -16642,19 +16642,27 @@ export class CommerceService {
     // معاملة + قفل المحفظة + منع عكس مكرر: عكسان متزامنان (إلغاء
     // مكرر من مسارين) كانا يرجّعان الرصيد مرتين.
     await this.lockWallet(tx, userId, vendorId);
-    const spends = await tx.find(WalletLedgerEntry, {
+    const allSpends = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'wallet_spend' },
       order: { createdAt: 'ASC' },
     });
-    if (!spends.length) return 0;
+    if (!allSpends.length) return 0;
     const already = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'spend_reversal' },
     });
-    // Money-adv7 P2-6: per-spend reversal plan (linked reversals
-    // retire exactly their spend; legacy unlinked retire earliest
-    // same-request spends) — a second spend after reprice is no
-    // longer stranded by an earlier reversal.
-    const toReverse = planWalletSpendReversals(spends, already);
+    // Stage4 union, stricter legacy rule (semantic2 P2-1 over
+    // money7 P2-6): a legacy reversal carries no link, so which
+    // spends it covered is UNKNOWN — reversing any remaining spend
+    // could double-credit. All-or-nothing: return 0. (Money7's
+    // earliest-same-request assumption is NOT applied at runtime;
+    // flagged for Hassan — a stranded second spend is recoverable
+    // manually, a double credit is not.) With only linked
+    // reversals, money7's per-spend planner reverses exactly the
+    // unreversed spends; the unique partial index on
+    // reversesEntryId makes a double reversal a DB error even if
+    // a future path skips the wallet lock.
+    if (already.some((r) => !r.reversesEntryId)) return 0;
+    const toReverse = planWalletSpendReversals(allSpends, already);
     if (!toReverse.length) return 0;
     // D-3: running balance from the RAW SQL sum (alarms if negative);
     // balanceAfter clamps only for the >= 0 CHECK.
@@ -16680,7 +16688,7 @@ export class CommerceService {
           bookingId: input.bookingId ?? undefined,
           requestNumber: r?.requestNumber ?? undefined,
           kind: 'spend_reversal',
-          // Money-adv7 P2-6: DB-unique link to the exact spend.
+          // DB-unique link to the exact spend (semantic2+money7).
           reversesEntryId: spend.id,
           amount: back,
           balanceAfter: this.balanceAfterOf(running),

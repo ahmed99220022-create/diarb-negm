@@ -52,7 +52,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(213); // +auth-extra phone_claims claimantId/holderId +support_tickets.disputeRefId +booking_waitlist user/vendor/resource/product (adv6)
+    expect(live.size).toBe(220); // +wallet_ledger.reversesEntryId +6 stage3 columns classified late (semantic2)
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -62,9 +62,9 @@ describe('fk-classification manifest', () => {
     const byClass = (c: string) =>
       manifest.columns.filter((r) => r.class === c).length;
     expect(byClass('A-existing-fk')).toBe(5);
-    expect(byClass('B-uuid-ready')).toBe(34); // +auth-extra phone_claims claimantId/holderId
+    expect(byClass('B-uuid-ready')).toBe(36); // +wallet_ledger.reversesEntryId +orders.couponId (semantic2)
     expect(byClass('D-non-fk')).toBe(24); // +support_tickets.disputeRefId polymorphic
-    expect(byClass('C-varchar-convert-first')).toBe(108); // +wallet_ledger.bookingId +points_ledger_entries.userId +booking_waitlist (4, adv6)
-    expect(byClass('E-actor')).toBe(42); // +content_translations.reviewedBy
+    expect(byClass('C-varchar-convert-first')).toBe(112); // +job_application_attempts (2) +vendor_recruiter_history vendor/employee (semantic2)
+    expect(byClass('E-actor')).toBe(43); // +vendor_recruiter_history.createdById (semantic2)
   });
 });

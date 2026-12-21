@@ -223,11 +223,11 @@ describe('coverage-db parity/docs (P1-6/P2-4/P2-5/P2-6/P2-7)', () => {
       _classes: Record<string, string>;
       _counts: Record<string, number>;
     };
-    expect(manifest._classes['B-uuid-ready']).toContain('(34)');
-    expect(manifest._classes['C-varchar-convert-first']).toContain('(108)');
+    expect(manifest._classes['B-uuid-ready']).toContain('(36)'); // +wallet_ledger.reversesEntryId +orders.couponId (semantic2)
+    expect(manifest._classes['C-varchar-convert-first']).toContain('(112)'); // +4 late-classified stage3 columns (semantic2)
     expect(manifest._classes['D-non-fk']).toContain('(24)');
     const orphan = read('validation', 'orphan-scan.sql');
-    expect(orphan).toContain('190 scanned in all');
+    expect(orphan).toContain('197 scanned in all'); // +7 semantic2 rows
     expect(readme.indexOf('emergency-delegation.sql')).toBeLessThan(
       readme.indexOf('gap-ops-d-delivery-snapshots.sql'),
     );

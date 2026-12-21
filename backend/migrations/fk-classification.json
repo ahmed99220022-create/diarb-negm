@@ -2,17 +2,17 @@
  "_about": "FK classification for every relationship column (*Id + *By actor columns) in src/entities.ts. Generated 2026-12-12 (ultimate-db-hardening) and guarded by src/fk-classification.spec.ts: a new relationship column must be classified here before it ships.",
  "_classes": {
   "A-existing-fk": "FK already created by TypeORM relation metadata (5).",
-  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (34).",
-  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (108).",
+  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (36).",
+  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (112).",
   "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app (23 have no parent table to orphan-scan; users.customRoleId is scanned) (24).",
-  "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (42)."
+  "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (43)."
  },
  "_counts": {
   "D-non-fk": 24,
-  "C-varchar-convert-first": 108,
+  "C-varchar-convert-first": 112,
   "A-existing-fk": 5,
-  "E-actor": 42,
-  "B-uuid-ready": 34
+  "E-actor": 43,
+  "B-uuid-ready": 36
  },
  "columns": [
   {
@@ -2106,6 +2106,16 @@
    "class": "C-varchar-convert-first"
   },
   {
+   "table": "wallet_ledger",
+   "column": "reversesEntryId",
+   "target": "wallet_ledger",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "RESTRICT",
+   "note": "semantic2 P2-1: spend_reversal -> exact wallet_spend entry; unique partial index UQ_wallet_ledger_reverses_entry; ledger rows are never deleted; FK_dbh_wallet_ledger_reversesEntryId in ultimate-db-hardening.sql (NOT VALID, column-guarded)",
+   "class": "B-uuid-ready"
+  },
+  {
    "table": "booking_waitlist",
    "column": "userId",
    "target": "users",
@@ -2144,6 +2154,66 @@
    "deletePolicy": "SET NULL",
    "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup; adv6: ghost waiting rows cancelled by reminder sweep + sec-backup-adv6 migration, table is normal app data in backups (replaced on restore, not preserved/cleared/excluded)",
    "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "job_application_attempts",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "semantic2: classified late (stage3 semantic P1-2 table); varchar holding uuid string; attempt ledger pruned after 48h",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "job_application_attempts",
+   "column": "jobId",
+   "target": "jobs",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "semantic2: classified late (stage3 semantic P1-2 table); varchar holding uuid string; attempt ledger pruned after 48h",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "orders",
+   "column": "couponId",
+   "target": "coupons",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "semantic2: classified late (money-adv5 snapshot); order history survives coupon deletion, snapshot amounts stay on the order",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "vendor_recruiter_history",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "semantic2 P1-1: classified with the table; entity varchar vs migration uuid — convert entity type after orphan cleanup; attribution history must survive",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_recruiter_history",
+   "column": "employeeId",
+   "target": "employees",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "semantic2 P1-1: classified with the table; entity varchar vs migration uuid; history row survives employee removal",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_recruiter_history",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "semantic2 P1-1: actor who recorded the attribution change; history must survive user deletion",
+   "class": "E-actor"
   }
  ]
 }

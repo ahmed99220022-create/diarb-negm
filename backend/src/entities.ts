@@ -4330,11 +4330,13 @@ export class PartialOffer {
 @Index('IDX_wallet_ledger_booking_reversal', ['bookingId', 'refundRequestId'], {
   where: `"kind" = 'spend_reversal' AND "bookingId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
 })
-// Money-adv7 P2-6: a spend_reversal links to the EXACT wallet_spend
-// it undoes, DB-unique — the same spend can never be reversed twice
-// even across processes/crashes, while a second legitimate spend
-// (reprice) gets its own reversal. Legacy reversals: NULL link.
-// Migration twin: migrations/money-adv7-20261221.sql.
+// Semantic2 P2-1 + Money-adv7 P2-6 (stage4 union): a
+// spend_reversal links to the EXACT wallet_spend it reverses and
+// that link is DB-unique, so one spend can never be reversed twice
+// even by a future path that forgets the wallet lock, while N
+// legitimate spends on one parent+request still get N reversals.
+// Legacy reversals: NULL link. Migration twins (58AO semantic2
+// uuid+kind CHECK first, 58AP money-adv7 idempotent after it).
 @Index('UQ_wallet_ledger_reverses_entry', ['reversesEntryId'], {
   unique: true,
   where: `"kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL`,
@@ -4362,12 +4364,11 @@ export class WalletLedgerEntry {
   /** Wallet-extra P2-4: booking a wallet_spend/reversal belongs to
    *  (orderId stays null for booking spends). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
-  /** Money-adv7 P2-6: spend_reversal -> the wallet_spend row id it
-   *  undoes (unique partial index above). NULL for other kinds and
-   *  legacy reversals. */
-  @Column({ type: 'varchar', nullable: true }) reversesEntryId?:
-    | string
-    | null;
+  /** Semantic2 P2-1 + Money-adv7 P2-6: on a spend_reversal, the
+   *  uuid of the exact wallet_spend entry it reverses (unique
+   *  partial index above). Null on every other kind and on legacy
+   *  reversals. uuid (semantic2) wins over money7 varchar. */
+  @Column({ type: 'uuid', nullable: true }) reversesEntryId?: string | null;
   @Column({ type: 'varchar' }) kind!:
     | 'refund_credit'
     | 'wallet_spend'

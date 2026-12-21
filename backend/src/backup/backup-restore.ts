@@ -106,10 +106,22 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
  *  from being reset by restoring an older backup. No FKs, so
  *  preserved rows cannot block the restore; rows naming users/
  *  jobs absent from the restored state are inert (cap counting
- *  only) and age out within 48h. */
+ *  only) and age out within 48h.
+ *  Semantic2 P1-1 (2026-12-21): vendor_recruiter_history and
+ *  scheduler_fencing_tokens (coverage-service) are the same
+ *  shape — a backup predating them must not be rejected, and
+ *  preserving CURRENT rows is also the correct semantics:
+ *  fencing tokens must stay monotonic (rewinding one could let
+ *  a stale leader write), and recruiter history keeps the
+ *  current attribution record. Neither table has FKs, so
+ *  preserved rows cannot block the restore; history rows naming
+ *  vendors absent from the restored state are inert. A backup
+ *  that DOES carry them replaces them like normal app data. */
 export const RESTORE_OPTIONAL_TABLES: readonly string[] = [
   'booking_waitlist',
   'job_application_attempts',
+  'vendor_recruiter_history',
+  'scheduler_fencing_tokens',
 ];
 export const RESTORE_CLEAR_TABLES: readonly string[] = [
   'auth_sessions',
@@ -363,6 +375,13 @@ export interface RestoreColumn {
   type: string;
   generated?: string | null;
   identity?: string | null;
+  /** Current-schema side only (semantic2 P1-2): whether a column
+   *  absent from an older backup can be filled safely on insert
+   *  (nullable, or a DB default/generated/identity fills it).
+   *  Backup manifests already carry nullable/default per column;
+   *  older callers that omit them keep the strict behaviour. */
+  nullable?: boolean;
+  default?: string | null;
 }
 export interface RestoreTable {
   name: string;
@@ -570,9 +589,9 @@ export function restoreExternalMediaPreview(
   };
 }
 
-/** توافق المخطط: جداول الاستبدال وأعمدتها (اسم+نوع) لازم تطابق
- *  الحالي بالظبط — نسخة من مخطط أقدم/أحدث تُرفض بدل ما تكسر الحي.
- *  جداول حالية خارج النسخة والمحفوظة = انحراف مخطط = رفض. */
+/** توافق المخطط: انظر restoreCompatibilityProblems — تطابق
+ *  صارم مع تسامح ضيق موثق للأعمدة المضافة ذات التعبئة الآمنة
+ *  (semantic2 P1-2)، ورفض صريح لأي انحراف آخر. */
 export interface ExternalMediaActualEntry {
   /** "bucket/path" exactly as the storage listing reports it. */
   path: string;
@@ -656,6 +675,65 @@ export function reconcileExternalMediaReadOnly(
   };
 }
 
+/** Semantic2 P1-2 (2026-12-21): safe column-signature tolerance.
+ *  The strict name:type signature made EVERY pre-publish backup
+ *  unrestorable after any migration that added a column — the
+ *  rollback safety net itself. Tolerance is narrow and explicit:
+ *   - a current column ABSENT from the backup is accepted only
+ *     when the database fills it deterministically on insert:
+ *     nullable (NULL), a DEFAULT expression, GENERATED, or
+ *     IDENTITY. The insert path names only backup columns, so
+ *     Postgres applies exactly that fill; preview warns which
+ *     columns will be filled (restoreToleratedColumns).
+ *   - a missing column that is NOT NULL with no default /
+ *     generated / identity REJECTS, naming table.column.
+ *   - a backup column unknown to the current schema REJECTS
+ *     (never silently dropped), and a type change on a shared
+ *     column REJECTS naming both types.
+ *   - column ORDER alone no longer rejects (inserts are by name).
+ *  Limits, honestly: a filled default is the migration's own
+ *  semantics (e.g. isDemo=false, lat/lng=NULL, idempotencyKey=
+ *  NULL) — data the old backup never had cannot be invented;
+ *  a non-null default that violates a current FK/unique/CHECK
+ *  still fails the execute transaction and rolls back fully
+ *  (preview pre-validates uniques/CHECKs and names the ones it
+ *  cannot evaluate because they reference a filled column). */
+export interface RestoreToleratedColumn {
+  table: string;
+  column: string;
+  fill: 'null' | 'default' | 'generated' | 'identity';
+}
+
+function toleratedFill(
+  c: RestoreColumn,
+): RestoreToleratedColumn['fill'] | null {
+  if (c.generated) return 'generated';
+  if (c.identity) return 'identity';
+  if (typeof c.default === 'string' && c.default.trim()) return 'default';
+  if (c.nullable === true) return 'null';
+  return null;
+}
+
+/** Current columns absent from the backup that will be filled by
+ *  NULL/default/generated/identity on restore (preview warning). */
+export function restoreToleratedColumns(
+  doc: RestoreDoc,
+  current: Map<string, RestoreColumn[]>,
+): RestoreToleratedColumn[] {
+  const out: RestoreToleratedColumn[] = [];
+  for (const t of restoreReplaceTables(doc)) {
+    const cur = current.get(t.name);
+    if (!cur) continue;
+    const bakNames = new Set(t.columns.map((c) => c.name));
+    for (const c of cur) {
+      if (bakNames.has(c.name)) continue;
+      const fill = toleratedFill(c);
+      if (fill) out.push({ table: t.name, column: c.name, fill });
+    }
+  }
+  return out;
+}
+
 export function restoreCompatibilityProblems(
   doc: RestoreDoc,
   current: Map<string, RestoreColumn[]>,
@@ -669,10 +747,29 @@ export function restoreCompatibilityProblems(
       problems.push(`table ${t.name} in backup but not in current schema`);
       continue;
     }
-    const curSig = cur.map((c) => `${c.name}:${c.type}`).join('|');
-    const bakSig = t.columns.map((c) => `${c.name}:${c.type}`).join('|');
-    if (curSig !== bakSig)
-      problems.push(`table ${t.name} columns differ from current schema`);
+    const curByName = new Map(cur.map((c) => [c.name, c]));
+    const bakNames = new Set<string>();
+    for (const bc of t.columns) {
+      bakNames.add(bc.name);
+      const cc = curByName.get(bc.name);
+      if (!cc) {
+        problems.push(
+          `table ${t.name} column ${bc.name} in backup but not in current schema — refusing to silently drop it`,
+        );
+      } else if (cc.type !== bc.type) {
+        problems.push(
+          `table ${t.name} column ${bc.name} type ${bc.type} in backup != ${cc.type} in current schema`,
+        );
+      }
+    }
+    for (const cc of cur) {
+      if (bakNames.has(cc.name)) continue;
+      if (!toleratedFill(cc)) {
+        problems.push(
+          `table ${t.name} column ${cc.name} (${cc.type}) is NOT NULL with no default in current schema but absent from backup — cannot fill it safely`,
+        );
+      }
+    }
   }
   for (const name of current.keys()) {
     if (
@@ -800,6 +897,93 @@ function expressionKeyValue(
   return s;
 }
 
+/** Semantic2 P1-2: column names the backup actually carries
+ *  per replace table (null when a manifest carries no column
+ *  list — legacy shape, keep the old evaluation). A unique/
+ *  CHECK referencing a column the backup predates cannot be
+ *  evaluated from backup rows: the filled value (NULL/default)
+ *  is only known at insert, so it is named unvalidated instead
+ *  of a false violation (e.g. IS NOT NULL on a filled column,
+ *  or a NULLS NOT DISTINCT key collapsing every row). */
+function backupColumnNames(doc: RestoreDoc): Map<string, Set<string> | null> {
+  const map = new Map<string, Set<string> | null>();
+  for (const t of restoreReplaceTables(doc)) {
+    map.set(
+      t.name,
+      t.columns?.length ? new Set(t.columns.map((c) => c.name)) : null,
+    );
+  }
+  return map;
+}
+
+const SQL_NON_COLUMN_WORDS = new Set([
+  'and',
+  'or',
+  'not',
+  'null',
+  'is',
+  'in',
+  'between',
+  'true',
+  'false',
+  'case',
+  'when',
+  'then',
+  'else',
+  'end',
+  'lower',
+  'btrim',
+  'trim',
+  'coalesce',
+  'length',
+  'char_length',
+  'abs',
+  'round',
+  'cast',
+  'text',
+  'varchar',
+  'numeric',
+  'integer',
+  'bigint',
+  'boolean',
+  'date',
+  'timestamp',
+  'timestamptz',
+  'uuid',
+  'jsonb',
+  'array',
+  'any',
+  'all',
+  'like',
+  'ilike',
+  'similar',
+  'escape',
+  'check',
+  'valid',
+  'current_timestamp',
+  'now',
+]);
+
+/** Identifiers in a SQL fragment that are not columns the backup
+ *  carries (empty when the backup column list is unknown). */
+function missingReferencedColumns(
+  fragment: string | null,
+  carried: Set<string> | null | undefined,
+): string[] {
+  if (!fragment || !carried) return [];
+  const words =
+    stripSqlNoise(fragment)
+      .replace(/'[^']*'/g, "''")
+      .match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  return [
+    ...new Set(
+      words.filter(
+        (w) => !SQL_NON_COLUMN_WORDS.has(w.toLowerCase()) && !carried.has(w),
+      ),
+    ),
+  ];
+}
+
 export function restoreUniqueConstraintProblems(
   doc: RestoreDoc,
   indexes: RestoreUniqueIndex[],
@@ -807,8 +991,19 @@ export function restoreUniqueConstraintProblems(
   const problems: string[] = [];
   const unvalidated: string[] = [];
   const replaceNames = new Set(restoreReplaceTables(doc).map((t) => t.name));
+  const carriedByTable = backupColumnNames(doc);
   for (const idx of indexes) {
     if (!replaceNames.has(idx.table)) continue;
+    const carried = carriedByTable.get(idx.table);
+    if (
+      carried &&
+      (idx.keyColumns.some((c) => c !== null && !carried.has(c)) ||
+        missingReferencedColumns(idx.expression, carried).length ||
+        missingReferencedColumns(idx.predicate, carried).length)
+    ) {
+      unvalidated.push(`${idx.table}.${idx.index}`);
+      continue;
+    }
     const rows = doc.tables[idx.table] ?? [];
     const seen = new Set<string>();
     let duplicates = 0;
@@ -970,8 +1165,17 @@ export function restoreCheckConstraintProblems(
   const problems: string[] = [];
   const unvalidated: string[] = [];
   const replaceNames = new Set(restoreReplaceTables(doc).map((t) => t.name));
+  const carriedByTable = backupColumnNames(doc);
   for (const c of constraints) {
     if (!replaceNames.has(c.table)) continue;
+    // Semantic2 P1-2: CHECK over a column the backup predates —
+    // filled at insert, not evaluable from backup rows.
+    if (
+      missingReferencedColumns(c.definition, carriedByTable.get(c.table)).length
+    ) {
+      unvalidated.push(`${c.table}.${c.constraint}`);
+      continue;
+    }
     // pg_get_constraintdef: "CHECK ((expr))" / "CHECK (expr) NOT VALID"
     let expr = c.definition.trim();
     expr = expr.replace(/^CHECK\s*/i, '').replace(/\s+NOT VALID$/i, '');
@@ -1070,6 +1274,10 @@ interface ColumnRow {
   table_name: string;
   name: string;
   type: string;
+  nullable: boolean;
+  default: string | null;
+  generated: string | null;
+  identity: string | null;
 }
 interface CountRow {
   n: string;
@@ -1300,12 +1508,23 @@ export class OwnerRestoreService {
   }
 
   private async currentSchema(): Promise<Map<string, RestoreColumn[]>> {
+    // Semantic2 P1-2: nullable/default/generated/identity ride
+    // along so compatibility can tell a safely-fillable added
+    // column from a NOT NULL column with no fill (reject).
     const rows = await this.ds.query<ColumnRow[]>(
       `SELECT c.relname AS table_name, a.attname AS name,
-              format_type(a.atttypid, a.atttypmod) AS type
+              format_type(a.atttypid, a.atttypmod) AS type,
+              NOT a.attnotnull AS nullable,
+              pg_get_expr(d.adbin, d.adrelid) AS "default",
+              CASE WHEN a.attgenerated = 's'
+                   THEN pg_get_expr(d.adbin, d.adrelid) END AS generated,
+              CASE a.attidentity WHEN 'a' THEN 'always'
+                   WHEN 'd' THEN 'by_default' END AS identity
          FROM pg_attribute a
          JOIN pg_class c ON c.oid = a.attrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
+         LEFT JOIN pg_attrdef d
+           ON d.adrelid = a.attrelid AND d.adnum = a.attnum
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND a.attnum > 0 AND NOT a.attisdropped
         ORDER BY c.relname, a.attnum`,
@@ -1313,7 +1532,14 @@ export class OwnerRestoreService {
     const map = new Map<string, RestoreColumn[]>();
     for (const r of rows) {
       const list = map.get(r.table_name) ?? [];
-      list.push({ name: r.name, type: r.type });
+      list.push({
+        name: r.name,
+        type: r.type,
+        nullable: r.nullable === true,
+        default: r.default ?? null,
+        generated: r.generated ?? null,
+        identity: r.identity ?? null,
+      });
       map.set(r.table_name, list);
     }
     return map;
@@ -1485,6 +1711,9 @@ export class OwnerRestoreService {
     const { row, doc } = await this.loadVerifiedDoc(id);
     const current = await this.currentSchema();
     const compat = restoreCompatibilityProblems(doc, current);
+    // Semantic2 P1-2: added columns this older backup predates
+    // and that will be filled by NULL/default on restore.
+    const toleratedColumns = restoreToleratedColumns(doc, current);
     // Adv5-backup P2-5: unique-index pre-validation in preview.
     const uniqueCheck = restoreUniqueConstraintProblems(
       doc,
@@ -1558,6 +1787,8 @@ export class OwnerRestoreService {
       checkConstraintsNotPrevalidated: checkCheck.unvalidated.length,
       checkConstraintsNotPrevalidatedNames: checkCheck.unvalidated,
       confirmPhrases: RESTORE_CONFIRM_PHRASES,
+      // Semantic2 P1-2: machine-readable fill list for the UI.
+      toleratedColumns,
       warningsAr: [
         ...(row.status === 'local-only'
           ? [
@@ -1598,6 +1829,23 @@ export class OwnerRestoreService {
         current.has('job_application_attempts')
           ? [
               'النسخة دي أقدم من جدول سجل محاولات التقديم على الوظائف (job_application_attempts) فمش موجود فيها — سجل المحاولات الحالي هيفضل زي ما هو ومش هيتمسح بالاستعادة دي، عشان حد التقديم اليومي ما يتصفرش.',
+            ]
+          : []),
+        ...(!replace.some((t) => t.name === 'vendor_recruiter_history') &&
+        current.has('vendor_recruiter_history')
+          ? [
+              'النسخة دي أقدم من جدول سجل مسؤولي التوظيف (vendor_recruiter_history) فمش موجود فيها — سجل التوظيف الحالي هيفضل زي ما هو ومش هيتمسح بالاستعادة دي.',
+            ]
+          : []),
+        ...(!replace.some((t) => t.name === 'scheduler_fencing_tokens') &&
+        current.has('scheduler_fencing_tokens')
+          ? [
+              'النسخة دي أقدم من جدول عدّادات قفل المجدول (scheduler_fencing_tokens) فمش موجود فيها — العدّادات الحالية هتفضل زي ما هي ومش هترجع لورا بالاستعادة دي، عشان قفل القيادة يفضل سليم.',
+            ]
+          : []),
+        ...(toleratedColumns.length
+          ? [
+              `النسخة دي أقدم من ${toleratedColumns.length} عمود اتضاف بعدها (${toleratedColumns.map((c) => `${c.table}.${c.column}`).join('، ')}) — الأعمدة دي هتتملى بقيمتها الافتراضية أو فاضية عند الاستعادة، وباقي البيانات هترجع زي ما في النسخة بالظبط.`,
             ]
           : []),
         'سجل التدقيق والنسخ الاحتياطية نفسها مش هتتمسح.',
@@ -1643,6 +1891,23 @@ export class OwnerRestoreService {
         current.has('job_application_attempts')
           ? [
               'This backup predates the job application attempt ledger, so it does not carry it — current job_application_attempts rows are preserved untouched by this restore, so the daily application cap is not reset.',
+            ]
+          : []),
+        ...(!replace.some((t) => t.name === 'vendor_recruiter_history') &&
+        current.has('vendor_recruiter_history')
+          ? [
+              'This backup predates the vendor recruiter history table, so it does not carry it — current vendor_recruiter_history rows are preserved untouched by this restore.',
+            ]
+          : []),
+        ...(!replace.some((t) => t.name === 'scheduler_fencing_tokens') &&
+        current.has('scheduler_fencing_tokens')
+          ? [
+              'This backup predates the scheduler fencing tokens table, so it does not carry it — current scheduler_fencing_tokens rows are preserved untouched by this restore, so fencing stays monotonic.',
+            ]
+          : []),
+        ...(toleratedColumns.length
+          ? [
+              `This backup predates ${toleratedColumns.length} column(s) added after it (${toleratedColumns.map((c) => `${c.table}.${c.column}`).join(', ')}) — those columns will be filled with their default or NULL on restore; every other value returns exactly as in the backup.`,
             ]
           : []),
         'The audit log and the backups themselves are never wiped.',
@@ -2081,6 +2346,8 @@ export class OwnerRestoreService {
     safety: BackupRow,
     safetyTables: Array<{
       name: string;
+      columns?: RestoreColumn[];
+      primary_key?: string[];
       row_count: number;
       content_sha256: string;
     }>,
@@ -2145,7 +2412,23 @@ export class OwnerRestoreService {
             500,
           );
         }
-        const live = await this.hashLiveTable(runner, t, checkpoint);
+        // Semantic2 P1-2: hash the live table over the SAFETY
+        // manifest's column set (current schema), not the older
+        // backup's — a tolerated added column would otherwise
+        // make every watermark check false-abort. Falls back to
+        // the backup columns only if a safety manifest somehow
+        // carries none (pre-columns manifest shape).
+        const live = await this.hashLiveTable(
+          runner,
+          expected.columns?.length
+            ? {
+                ...t,
+                columns: expected.columns,
+                primary_key: expected.primary_key ?? t.primary_key,
+              }
+            : t,
+          checkpoint,
+        );
         if (
           live.count !== Number(expected.row_count) ||
           live.sha256 !== expected.content_sha256

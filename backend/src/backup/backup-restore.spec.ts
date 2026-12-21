@@ -155,7 +155,7 @@ describe('owner restore pure guards', () => {
       { name: 'total', type: 'double precision' },
     ]);
     expect(restoreCompatibilityProblems(doc, drifted).join(' ')).toMatch(
-      /orders columns differ/,
+      /orders column total type numeric in backup != double precision/,
     );
 
     const extra = new Map(current);

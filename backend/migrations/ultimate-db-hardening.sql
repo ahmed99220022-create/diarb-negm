@@ -84,7 +84,16 @@ BEGIN
       ('card_gateway_checkout_sessions', 'userId', 'users', 'RESTRICT', 'FK_dbh_card_session_userId'),
       ('card_gateway_refunds', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_refund_session'),
       ('card_gateway_disputes', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_dispute_session'),
-      ('card_gateway_webhook_events', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'SET NULL', 'FK_dbh_card_webhook_session')
+      ('card_gateway_webhook_events', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'SET NULL', 'FK_dbh_card_webhook_session'),
+      -- Semantic2 P2-1 (2026-12-21): spend_reversal -> exact
+      -- wallet_spend entry (self-FK, RESTRICT: ledger history
+      -- never vanishes). Column-exists guard below skips
+      -- pre-semantic2 DBs; restore inserts with triggers
+      -- disabled, so PK-order inserts cannot trip it.
+      ('wallet_ledger', 'reversesEntryId', 'wallet_ledger', 'RESTRICT', 'FK_dbh_wallet_ledger_reversesEntryId'),
+      -- Semantic2: orders.couponId (money-adv5) classified late;
+      -- SET NULL so order history survives coupon deletion.
+      ('orders', 'couponId', 'coupons', 'SET NULL', 'FK_dbh_orders_couponId')
     ) AS v(tbl, col, target, on_delete, conname)
   LOOP
     IF to_regclass('public.' || fk.tbl) IS NOT NULL
@@ -122,6 +131,13 @@ BEGIN
       ('orders', 'deliveryFee', '"deliveryFee" >= 0', 'CK_dbh_orders_deliveryFee'),
       ('orders', 'total', '"total" >= 0', 'CK_dbh_orders_total'),
       ('orders', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_orders_walletCreditApplied'),
+      -- Semantic2: numeric columns added in stage3 without CHECK
+      -- coverage (db-constraints spec): coupon floor, address
+      -- coordinates, scheduler fencing token (monotonic, >= 0).
+      ('orders', 'couponMinSubtotal', '"couponMinSubtotal" >= 0', 'CK_dbh_orders_couponMinSubtotal'),
+      ('addresses', 'lat', '"lat" BETWEEN -90 AND 90', 'CK_dbh_addresses_lat'),
+      ('addresses', 'lng', '"lng" BETWEEN -180 AND 180', 'CK_dbh_addresses_lng'),
+      ('scheduler_fencing_tokens', 'token', '"token" >= 0', 'CK_dbh_scheduler_fencing_token'),
       -- Design216 ease (553ba92): server-computed split-payment
       -- snapshot + per-unit extras total; amounts due / extras can
       -- never be negative (legacy rows default 0). Columns added by

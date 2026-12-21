@@ -21,6 +21,7 @@
 // (bankAccountName) DOES reach the live customer with the bank name +
 // account number — he writes the first two names when transferring.
 import {
+  AiImageApproveBodyDto,
   AiImageBodyDto,
   AiImageApproveBodyDto,
   TranslationRetryBodyDto,
