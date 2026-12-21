@@ -84,7 +84,14 @@ describe('P2-B2b slotFull anchored + closed days + frontend consumption', () => 
     expect(commerce).toContain('ADV8 P2-B2b');
     expect(commerce).toContain('_slotAnchor % _slotMins');
     expect(commerce).toContain('_slotClosedAt(m) || _slotFullAt(m)');
-    expect(commerce).toContain('vendorSlotAvailable(_availVendor, date');
+    // The vendor-closure call is multi-line in source; pin the whole
+    // call (guard + every argument + `.ok`) across line breaks instead
+    // of one literal line. vendorSlotAvailable's own behaviour
+    // (closed day/hours/overnight) is proven behaviourally in
+    // open-now.spec.ts; this pins its wiring into _slotClosedAt.
+    expect(commerce).toMatch(
+      /_availVendor &&\s*!vendorSlotAvailable\(\s*_availVendor,\s*date,\s*hhmmOf\(m\),\s*hhmmOf\(m \+ _slotMins\),\s*\)\.ok/,
+    );
   });
   it('frontend consumes slotFull/priceBySlot/bookedSlotTimes', () => {
     expect(frontend).toContain('av.slotFull');

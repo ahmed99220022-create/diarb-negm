@@ -20753,8 +20753,7 @@ export class CommerceService {
       doctorSettings?.workingDays ??
       (r.workingDays?.length ? r.workingDays : null);
     const _slotNonWorkingDay =
-      _slotWorkingDays !== null &&
-      !_slotWorkingDays.includes(weekdayOf(date));
+      _slotWorkingDays !== null && !_slotWorkingDays.includes(weekdayOf(date));
     const _slotToday = date === cairoTodayStr();
     const _slotNowMin = cairoNowMinutes();
     const _slotClosedAt = (m: number): boolean => {
@@ -20768,11 +20767,8 @@ export class CommerceService {
         doctorSettings?.disabledSlots.includes(Math.floor(m / 60))
       )
         return true;
-      if (disabledSlotOverlaps(r.disabledSlots, m, m + _slotMins))
-        return true;
-      if (
-        absenceOverlapsBooking(r.absenceWindows, date, hhmmOf(m), _slotMins)
-      )
+      if (disabledSlotOverlaps(r.disabledSlots, m, m + _slotMins)) return true;
+      if (absenceOverlapsBooking(r.absenceWindows, date, hhmmOf(m), _slotMins))
         return true;
       if (_slotWh && !slotWithinWorkingHours(_slotWh, m, _slotMins))
         return true;
