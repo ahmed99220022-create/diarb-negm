@@ -2095,7 +2095,7 @@ export const HIGH_RISK_OWNER_ONLY =
   'الإجراء الحساس ده تنفيذُه لمالك المنصة بس — الصلاحية الممنوحة تحضير وقراءة بس، مش تنفيذ';
 
 /** Legacy high-risk EXECUTION (2026-12-21, Claude+Hassan closure):
- *  the 33 inventoried legacy high routes execute for the Platform
+ *  the 34 inventoried legacy high routes execute for the Platform
  *  Owner identity alone (DB admin + owner email, re-read per call).
  *  A granted permission, the wildcard '*', or another admin account
  *  may only prepare/read through the non-high routes. Enforced

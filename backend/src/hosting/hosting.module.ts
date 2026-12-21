@@ -114,8 +114,21 @@ export class HostingService {
   ) {}
 
   private async hasPerm(user: AuthedUser, perm: string): Promise<boolean> {
-    const { permissions } = await effectivePermissions(this.ds, user);
-    return permissions.includes('*') || permissions.includes(perm);
+    const eff = await effectivePermissions(this.ds, user);
+    // adv-extra-admin P2-2 (2026-12-21): hosting.view/pay أكواد
+    // منصة فقط (PLATFORM_ONLY_PERMISSIONS) ومسارات الاستضافة بلا
+    // @RequirePermissions فالحارس لا يفحص النطاق — موظف مقيّد
+    // بنطاق نشاط يحمل الكود كان يقرأ حالة الاستضافة والمراقبة.
+    // المقيّد مرفوض هنا (نفس قاعدة assertExplicitPrepare)، و'*'
+    // لا تُحترم إلا لمستوى أدمن/مالك المنصة.
+    if (eff.scopeVendorId) return false;
+    if (
+      eff.permissions.includes('*') &&
+      (eff.authorityLevel === 'admin' ||
+        eff.authorityLevel === 'platform-owner')
+    )
+      return true;
+    return eff.permissions.includes(perm);
   }
   /** المتابعة: hosting.view أو hosting.pay (الثانية تضم الأولى). */
   private async canView(user: AuthedUser): Promise<boolean> {

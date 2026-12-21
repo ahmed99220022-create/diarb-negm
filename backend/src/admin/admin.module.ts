@@ -22,6 +22,7 @@ import {
   ValidationPipe,
   Header,
   StreamableFile,
+  Optional,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import {
@@ -144,6 +145,8 @@ import {
   CardGatewayCheckoutSession,
 } from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
+import { MailModule } from '../mail/mail.module';
+import { MailerService } from '../mail/mailer.service';
 import {
   JwtAuthGuard,
   CurrentUser,
@@ -182,6 +185,7 @@ import {
   TEAM_GRANTABLE_PERMISSIONS,
   platformOptionVeto,
   platformOwnerEmail,
+  isPlatformOwnerRow,
 } from '../rbac';
 import { canReadAuditTrail } from '../audit-sensitive';
 import {
@@ -388,6 +392,22 @@ export function maskConfigSecrets(value: unknown): unknown {
   }
   return out;
 }
+/** adv-extra-admin P2-1 (2026-12-21): مفاتيح app_config اللي
+ *  قراءتها/كتابتها لمالك المنصة بهويته وحده — مركز التوسع محصور
+ *  بالمالك أصلًا لكن GET /admin/config كان يسرّب صفه كاملًا
+ *  (حسابات الخدمات الـ22 وروابط المزودين) لمفوَّض admin.config،
+ *  وكذلك بوابة البطاقة وطلبات الاستضافة ومفوَّض تصعيد العمولة.
+ *  الكتابة العامة عليها ممنوعة على غير المالك أيضًا (المالك نفسه
+ *  يكتبها من أسطحها المدققة؛ expansion/card محظورتان على الكل في
+ *  validateConfigValue). */
+export function isOwnerOnlyConfigKey(key: string): boolean {
+  return (
+    key === 'expansion_center_v1' ||
+    key === 'card_gateway' ||
+    key === 'commission_escalation_delegate' ||
+    key.startsWith('hosting.')
+  );
+}
 export class ConfigDto {
   @IsString() @MaxLength(128) key!: string;
   @IsObject() value!: unknown;
@@ -480,6 +500,10 @@ export class AdminService {
     // grant is exactly an approval, never a parallel re-implementation.
     private catalog: CatalogService,
     private realtime?: RealtimeService,
+    // adv-extra-admin P1-1: contact-change notice to old/new email.
+    // Optional so manual spec constructions keep working; Nest
+    // injects it via MailModule in AdminModule imports.
+    @Optional() private mailer?: MailerService,
   ) {}
 
   /** Fix round 15 follow-up (B15-2/B15-6) — these powers are the
@@ -1981,6 +2005,39 @@ export class AdminService {
         throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
+    // adv-extra-admin P1-1 (2026-12-21): تغيير بريد/هاتف حساب غير
+    // الذات يهزم إعادة ضبط كلمة المرور (high مالك فقط) — مفوَّض
+    // admin.users أو أدمن تاني كان يحوّل بريد تاجر لبريد يسيطر عليه
+    // ثم يستعيد كلمة المرور ويدخل بصفته. التغيير الفعلي لغير الذات
+    // تنفيذ مالك المنصة بهويته وحده؛ إعادة إرسال نفس القيمة (نموذج
+    // كامل) ليست تغييرًا فتبقى للمفوَّض مع الاسم/المدينة/النوع.
+    const oldEmail = u.email ?? null;
+    const oldPhone = u.phone ?? null;
+    let nextPhone: string | null | undefined;
+    if (dto.phone !== undefined) {
+      const phone = asText('phone', dto.phone);
+      if (phone && !/^01[0-9]{9}$/.test(phone))
+        throw new BadRequestException(
+          'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
+        );
+      nextPhone = phone || null;
+    }
+    let nextEmail: string | null | undefined;
+    if (dto.email !== undefined) {
+      // Product-rules audit 2026-12-15: one email = one account —
+      // canonicalise case/empty exactly like registration, else
+      // «A@x.com» bypasses the unique index beside «a@x.com».
+      const rawEmail = asText('email', dto.email);
+      const email = rawEmail ? rawEmail.toLowerCase() : null;
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+        throw new BadRequestException('اكتب بريد إلكتروني صحيح');
+      nextEmail = email;
+    }
+    const phoneChanged = nextPhone !== undefined && nextPhone !== oldPhone;
+    const emailChanged = nextEmail !== undefined && nextEmail !== oldEmail;
+    if ((phoneChanged || emailChanged) && u.id !== admin.id) {
+      await assertPlatformOwnerOnly(this.ds, admin);
+    }
     const changes: Record<string, unknown> = {};
     if (dto.fullName !== undefined) {
       const name = asText('fullName', dto.fullName);
@@ -1991,41 +2048,31 @@ export class AdminService {
         changes.fullName = name;
       }
     }
-    if (dto.phone !== undefined) {
-      const phone = asText('phone', dto.phone);
-      if (phone && !/^01[0-9]{9}$/.test(phone))
-        throw new BadRequestException(
-          'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
-        );
-      if (phone && phone !== u.phone) {
-        const clash = await this.users.findOne({ where: { phone } });
+    if (phoneChanged) {
+      if (nextPhone) {
+        const clash = await this.users.findOne({
+          where: { phone: nextPhone },
+        });
         if (clash && clash.id !== u.id)
           throw new ConflictException('رقم الموبايل ده مستخدم في حساب تاني');
-        u.phone = phone;
-        changes.phone = phone;
-      } else if (phone === null) {
-        u.phone = null;
-        changes.phone = null;
       }
+      u.phone = nextPhone ?? null;
+      // الرقم الجديد غير موثّق حتى يثبته صاحبه — العلم القديم كان
+      // يبقى فيُعامل الرقم المحوَّل كأنه موثّق.
+      u.phoneVerified = false;
+      changes.phone = nextPhone ?? null;
     }
-    if (dto.email !== undefined) {
-      // Product-rules audit 2026-12-15: one email = one account —
-      // canonicalise case/empty exactly like registration, else
-      // «A@x.com» bypasses the unique index beside «a@x.com».
-      const rawEmail = asText('email', dto.email);
-      const email = rawEmail ? rawEmail.toLowerCase() : null;
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-        throw new BadRequestException('اكتب بريد إلكتروني صحيح');
-      if (email && email !== u.email) {
-        const clash = await this.users.findOne({ where: { email } });
+    if (emailChanged) {
+      if (nextEmail) {
+        const clash = await this.users.findOne({
+          where: { email: nextEmail },
+        });
         if (clash && clash.id !== u.id)
           throw new ConflictException('البريد ده مستخدم في حساب تاني');
-        u.email = email;
-        changes.email = email;
-      } else if (email === null) {
-        u.email = null;
-        changes.email = null;
       }
+      u.email = nextEmail ?? null;
+      u.emailVerified = false;
+      changes.email = nextEmail ?? null;
     }
     if (dto.city !== undefined) {
       const city = asText('city', dto.city);
@@ -2049,6 +2096,63 @@ export class AdminService {
       }
     }
     const saved = await this.users.save(u);
+    const contactChanged = phoneChanged || emailChanged;
+    // جلسات الهدف تموت مع تغيير وسيلة الاتصال (غير الذات): أي جلسة
+    // قائمة على الحساب المحوَّل لا تبقى صالحة. تعديل الذات بعد
+    // step-up يبقي جلسة صاحب الحساب نفسه.
+    if (contactChanged && saved.id !== admin.id) {
+      await revokeAllUserSessions(this.ds, saved.id, 'admin-contact-change');
+      try {
+        this.realtime?.closeUser(saved.id, 'contact-changed');
+      } catch {
+        /* */
+      }
+    }
+    // إشعار وسيلة الاتصال القديمة والجديدة + جرس الحساب نفسه
+    // (best-effort: فشل البريد لا يلغي التغيير المحفوظ، ويُسجَّل في
+    // التدقيق). الهاتف لا قناة SMS له — الجرس هو إشعاره.
+    const notice: Record<string, boolean> = {};
+    if (contactChanged) {
+      const what = [
+        emailChanged ? 'البريد الإلكتروني' : null,
+        phoneChanged ? 'رقم الموبايل' : null,
+      ]
+        .filter(Boolean)
+        .join(' و');
+      const body =
+        `إدارة منصة ديرب نجم غيّرت ${what} المرتبط بحسابك. ` +
+        'لو التغيير ده مش بطلبك، كلّم إدارة المنصة فورًا — ' +
+        'جلسات حسابك القديمة اتقفلت وعلامة توثيق وسيلة الاتصال الجديدة اتصفّرت لحد ما توثّقها.';
+      const targets = new Set<string>();
+      if (oldEmail) targets.add(oldEmail);
+      if (emailChanged && nextEmail) targets.add(nextEmail);
+      if (!emailChanged && saved.email) targets.add(saved.email);
+      for (const to of targets) {
+        try {
+          await this.mailer?.sendNoticeEmail(
+            to,
+            'تنبيه: اتغيّرت وسيلة اتصال حسابك في منصة ديرب نجم',
+            body,
+            saved.fullName,
+          );
+          notice[to === oldEmail ? 'oldEmail' : 'newEmail'] = !!this.mailer;
+        } catch {
+          notice[to === oldEmail ? 'oldEmail' : 'newEmail'] = false;
+        }
+      }
+      try {
+        await this.notifyUser(
+          saved.id,
+          'account',
+          'اتغيّرت وسيلة اتصال حسابك',
+          body,
+          { actionKind: 'contact_changed', senderName: 'مالك المنصة' },
+        );
+        notice.bell = true;
+      } catch {
+        notice.bell = false;
+      }
+    }
     await this.audit.save(
       this.audit.create({
         actorId: admin.id,
@@ -2056,7 +2160,17 @@ export class AdminService {
         resourceType: 'user',
         resourceId: id,
         resourceName: saved.fullName,
-        details: changes,
+        details: contactChanged
+          ? {
+              ...changes,
+              contactChange: {
+                oldEmail,
+                oldPhone,
+                sessionsRevoked: saved.id !== admin.id,
+                notice,
+              },
+            }
+          : changes,
       }),
     );
     return {
@@ -4040,10 +4154,35 @@ export class AdminService {
     return { audience, count };
   }
 
-  async listConfig() {
+  async listConfig(admin?: AuthedUser) {
     const rows = await this.config.find();
-    // B04 ADM-026: secrets never displayed — mask secret-shaped fields.
-    return rows.map((r) => ({ ...r, value: maskConfigSecrets(r.value) }));
+    // adv-extra-admin P2-1: غير مالك المنصة (مفوَّض admin.config أو
+    // أدمن تاني) لا يرى صفوف المفاتيح المحصورة بالمالك أصلًا،
+    // وقائمة جمهور الولاء المحدد (audienceIds) تُقنَّع له.
+    const actor = admin?.id
+      ? await this.users.findOne({ where: { id: admin.id } })
+      : null;
+    const owner = isPlatformOwnerRow(actor);
+    return rows
+      .filter((r) => owner || !isOwnerOnlyConfigKey(r.key))
+      .map((r) => {
+        let value = maskConfigSecrets(r.value);
+        if (
+          !owner &&
+          r.key === 'loyalty' &&
+          value &&
+          typeof value === 'object' &&
+          !Array.isArray(value) &&
+          Array.isArray((value as Record<string, unknown>).audienceIds)
+        ) {
+          value = {
+            ...(value as Record<string, unknown>),
+            audienceIds: CONFIG_SECRET_MASK,
+          };
+        }
+        // B04 ADM-026: secrets never displayed — mask secret-shaped fields.
+        return { ...r, value };
+      });
   }
   async setConfig(dto: ConfigDto, admin: AuthedUser) {
     // Owner control (Ahmed 2026-12-15): app config is delegable —
@@ -4069,6 +4208,17 @@ export class AdminService {
       throw new ForbiddenException(
         'الخيارات المؤقتة بتتعدّل من قسم «الخيارات المؤقتة» بس',
       );
+    }
+    // adv-extra-admin P2-1: مفاتيح المالك وحدها لا تُكتب من الإعداد
+    // العام بيد مفوَّض/أدمن تاني (hosting.* وcommission delegate
+    // كانت قابلة للكتابة العامة رغم حصر أسطحها).
+    if (isOwnerOnlyConfigKey(dto.key)) {
+      const actor = await this.users.findOne({ where: { id: admin.id } });
+      if (!isPlatformOwnerRow(actor)) {
+        throw new ForbiddenException(
+          'الإعداد ده لمالك المنصة بس — بيتعدّل من قسمه المخصص',
+        );
+      }
     }
     const existing = await this.config.findOne({ where: { key: dto.key } });
     // B04 ADM-026: concurrent edit — stale editor gets 409 + current
@@ -4198,6 +4348,18 @@ export class AdminService {
     await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     this.assertToggleKeyAllowed(dto.optionKey?.trim(), dto.scope);
+    // adv-extra-admin P2-3 (2026-12-21): التفعيل على نطاق
+    // vendor/employee منح فعلي لصلاحية فريق (option-toggles.ts)،
+    // ومنح صلاحيات فريق نشاط لصاحب النشاط وحده — مفوَّض
+    // admin.config كان يمنح نفسه/متواطئًا أكوادًا حساسة على نشاط
+    // لا يملكه. التفعيل على النطاقين تنفيذ مالك المنصة وحده؛
+    // التعطيل (فيتو) والنطاق العام/المستخدم يبقيان للمفوَّض.
+    if (
+      dto.enabled === true &&
+      (dto.scope === 'vendor' || dto.scope === 'employee')
+    ) {
+      await assertPlatformOwnerOnly(this.ds, admin);
+    }
     try {
       return await setOptionToggle(this.ds, {
         optionKey: dto.optionKey,
@@ -7220,8 +7382,10 @@ export class AdminController {
   }
 
   // config
-  @RequirePermissions('admin.config') @Get('config') config() {
-    return this.svc.listConfig();
+  @RequirePermissions('admin.config') @Get('config') config(
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.listConfig(u);
   }
   @RequirePermissions('admin.config')
   @Post('config')
@@ -7408,6 +7572,7 @@ export class AdminController {
 @Module({
   imports: [
     PushModule,
+    MailModule,
     PeopleModule,
     CatalogModule,
     ResetModule,
