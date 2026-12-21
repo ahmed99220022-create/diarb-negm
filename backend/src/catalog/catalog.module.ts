@@ -264,10 +264,7 @@ import {
   resolveAiImageProvider,
 } from '../ai-image-cloudflare';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
-import {
-  VendorTeamInvitation,
-  AiProductImageVariant,
-} from '../entities';
+import { VendorTeamInvitation, AiProductImageVariant } from '../entities';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -3429,10 +3426,7 @@ export class CatalogService {
       // Finance audit #9 + بند 5: disabled methods' stored numbers
       // never leave in the raw paymentDetails object either — نفس
       // دالة enrichVendor الموحدة.
-      visible = filterPaymentDetailsToEnabled(
-        visible,
-        v.enabledPaymentMethods,
-      );
+      visible = filterPaymentDetailsToEnabled(visible, v.enabledPaymentMethods);
     }
     return {
       vendorId: v.id,
@@ -4745,7 +4739,12 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const state = await this.deleteVendorPreviewState(v);
     return {
-      vendor: { id: v.id, nameAr: v.nameAr, ownerId: v.ownerId, status: v.status },
+      vendor: {
+        id: v.id,
+        nameAr: v.nameAr,
+        ownerId: v.ownerId,
+        status: v.status,
+      },
       counts: state.counts,
       previewHash: issueLegacyPreviewToken(
         'legacy.vendor_delete',
@@ -4828,15 +4827,15 @@ export class CatalogService {
     // reset / user delete / registry mutation on another replica.
     // Re-verify the bound preview UNDER the lock, then fail-closed
     // pre-audit before any deletion.
-    const releasePlatformLock = await tryPlatformDestructiveLock(
-      this.ds,
-    ).catch(() => {
-      throw new ConflictException({
-        code: 'DELETE_LOCK_UNAVAILABLE',
-        message:
-          'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
-      });
-    });
+    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds).catch(
+      () => {
+        throw new ConflictException({
+          code: 'DELETE_LOCK_UNAVAILABLE',
+          message:
+            'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
+        });
+      },
+    );
     if (releasePlatformLock === null) {
       throw new ConflictException({
         code: 'DELETE_IN_PROGRESS',

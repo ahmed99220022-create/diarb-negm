@@ -130,6 +130,9 @@ FILES=(
   gap-ops-f-escalation-stamps.sql
   gap-ops-g-pending-escalation.sql
   rc-f1-settlement-recalc.sql
+  # Money-adv3 P2-6: orders.courierCashSettledAt column (no new
+  # table; orders RLS already enabled, deny-all sweep below).
+  money-adv3-courier-cash-settled.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql

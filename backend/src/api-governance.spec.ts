@@ -54,8 +54,10 @@ interface Route {
   bodyInline?: boolean;
 }
 
+// Adv3 merge: +2 reviewed routes (POST /admin/backups/restore-cancel,
+// POST orders/:id/courier-cash-settled) — 568 -> 570 routes.
 const SURFACE_SHA256 =
-  'd9afd608b908e83f040e7a9a65b6c638b7f3fc9be46622c86364ebd99f137c40';
+  '31e1bc40ba00c177611d8bf97818883bb4624a49654d001b1e495f1b06312938';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes
