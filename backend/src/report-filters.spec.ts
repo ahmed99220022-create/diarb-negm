@@ -4,6 +4,9 @@ import {
   financeRowMatches,
   hasNarrowReportFilters,
   resolveCategoryId,
+  assertScalarReportFilters,
+  courierByOrderId,
+  pickOrderDelivery,
 } from './report-filters';
 
 const data = {
@@ -371,5 +374,102 @@ describe('financeRowMatches (Slice B finance report/ledger filters)', () => {
         orderRow,
       ),
     ).toBe(false);
+  });
+});
+
+describe('adv-extra reports 2026-12-21', () => {
+  it('P2-3: repeated/bracket filter params throw INVALID_REPORT_FILTER_PARAM, not TypeError', () => {
+    const bad = { vendorId: ['a', 'b'] } as never;
+    expect(() => assertScalarReportFilters(bad)).toThrow(
+      'INVALID_REPORT_FILTER_PARAM:vendorId',
+    );
+    expect(() => resolveReportFilters(bad, data)).toThrow(
+      'INVALID_REPORT_FILTER_PARAM',
+    );
+    expect(() =>
+      hasNarrowReportFilters({ vendorName: { x: 1 } } as never),
+    ).toThrow('INVALID_REPORT_FILTER_PARAM:vendorName');
+    expect(() => parseClockTime(['10:00'] as never)).toThrow(
+      'INVALID_REPORT_FILTER_PARAM',
+    );
+    expect(() => resolveCategoryId(['food'] as never, data.categories)).toThrow(
+      'INVALID_REPORT_FILTER_PARAM',
+    );
+    // scalar + absent stay fine
+    expect(() =>
+      assertScalarReportFilters({ vendorId: 'v1', from: undefined }),
+    ).not.toThrow();
+  });
+
+  it('P1-2: group members attributed, cancelled never, deterministic pick', () => {
+    const deliveries = [
+      // group job: anchor o1, member o2 — same courier
+      {
+        id: 'd1',
+        orderId: 'o1',
+        groupOrderIds: ['o1', 'o2'],
+        courierId: 'c1',
+        status: 'delivered',
+        createdAt: '2026-12-21T09:00:00Z',
+      },
+      // reassignment on o3: cancelled A, delivered B (B listed FIRST
+      // so "last row wins" would wrongly pick A)
+      {
+        id: 'd3',
+        orderId: 'o3',
+        groupOrderIds: ['o3'],
+        courierId: 'cB',
+        status: 'delivered',
+        createdAt: '2026-12-21T11:00:00Z',
+      },
+      {
+        id: 'd2',
+        orderId: 'o3',
+        groupOrderIds: ['o3'],
+        courierId: 'cA',
+        status: 'cancelled',
+        createdAt: '2026-12-21T10:00:00Z',
+      },
+      // o4: pending newer vs delivered older — delivered wins
+      {
+        id: 'd5',
+        orderId: 'o4',
+        groupOrderIds: ['o4'],
+        courierId: 'cNew',
+        status: 'pending',
+        createdAt: '2026-12-21T12:00:00Z',
+      },
+      {
+        id: 'd4',
+        orderId: 'o4',
+        groupOrderIds: ['o4'],
+        courierId: 'cOld',
+        status: 'delivered',
+        createdAt: '2026-12-21T08:00:00Z',
+      },
+    ];
+    const byOrder = courierByOrderId(deliveries, [
+      'o1',
+      'o2',
+      'o3',
+      'o4',
+      'o5',
+    ]);
+    expect(byOrder.get('o1')).toBe('c1');
+    expect(byOrder.get('o2')).toBe('c1'); // non-anchor member kept
+    expect(byOrder.get('o3')).toBe('cB'); // not cancelled cA
+    expect(byOrder.get('o4')).toBe('cOld');
+    expect(byOrder.has('o5')).toBe(false);
+    expect(pickOrderDelivery(deliveries, 'o2')?.id).toBe('d1');
+    // order of rows must not change the answer
+    const reversed = courierByOrderId([...deliveries].reverse(), [
+      'o1',
+      'o2',
+      'o3',
+      'o4',
+    ]);
+    expect([...reversed.entries()].sort()).toEqual(
+      [...byOrder.entries()].filter(([k]) => k !== 'o5').sort(),
+    );
   });
 });

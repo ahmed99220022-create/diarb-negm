@@ -230,6 +230,7 @@ import {
   resolveReportFilters,
   reportFiltersEcho,
   resolveCategoryId,
+  assertScalarReportFilters,
 } from '../report-filters';
 import type {
   ReportFilterOpts,
@@ -5336,7 +5337,10 @@ export class AdminService {
         else {
           params.push(f.courierIds);
           const orderIdExpr = kind === 'order' ? 'o.id::text' : 'rr."orderId"';
-          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId" = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
+          // adv-extra P1-2: a cancelled delivery never attributes —
+          // reassignment (cancelled A, delivered B) is B's order,
+          // matching finance courierByOrderId.
+          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8.status <> 'cancelled' AND d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId" = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
         }
       }
       if (f.timeFrom) {
@@ -5395,7 +5399,7 @@ export class AdminService {
          LEFT JOIN products p ON p.id::text = b."productId"
          LEFT JOIN vendors pv ON pv.id = p."vendorId"
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
-           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $7::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nHeadBook}
          GROUP BY cat, rtype`,
@@ -5520,7 +5524,7 @@ export class AdminService {
           refunds: number;
         }[]
       >(
-        `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') AS cat,
+        `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(b."totalPrice") FILTER (WHERE b.status <> 'cancelled'), 0)::float AS revenue,
                 COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions,
@@ -5528,10 +5532,12 @@ export class AdminService {
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          ${bookingTermsJoinSql}
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
-           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookVend}
          GROUP BY vid, cat
          HAVING COUNT(*) FILTER (WHERE b.status <> 'cancelled') > 0
@@ -5564,9 +5570,11 @@ export class AdminService {
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
-           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookDay}
          GROUP BY d, rtype ORDER BY d`,
         pBookDay,
@@ -5653,8 +5661,10 @@ export class AdminService {
            FROM bookings b
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+           LEFT JOIN products p ON p.id::text = b."productId"
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
-             AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+             AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
              AND ($2::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR COALESCE(b."vendorId", r."vendorId") = ANY($4::text[])) AND NOT $5::boolean${nPaidBook}
@@ -5665,9 +5675,11 @@ export class AdminService {
            FROM bookings b
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+           LEFT JOIN products p ON p.id::text = b."productId"
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
-             AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+             AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
              AND ($2::date IS NULL OR (COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR COALESCE(b."vendorId", r."vendorId") = ANY($4::text[])) AND NOT $5::boolean${nPaidBookRest}
@@ -5700,6 +5712,16 @@ export class AdminService {
    *  builders need. The heavy tables (orders/bookings) are never loaded
    *  here — reportAggregates above aggregates them in SQL. */
   private async reportFilterContext(opts: ReportFilterOpts) {
+    // adv-extra P2-3: repeated/bracket filter param (?vendorId=a&
+    // vendorId=b) arrives as array/object — Arabic 400, never a
+    // TypeError 500 from .trim() deeper in.
+    try {
+      assertScalarReportFilters(opts);
+    } catch {
+      throw new BadRequestException(
+        'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+      );
+    }
     // Ultimate-business audit: invalid dates reached SQL ::date casts
     // (500); validate like finance.parseRange.
     if (
@@ -5746,6 +5768,14 @@ export class AdminService {
         categories: cats,
       });
     } catch (e) {
+      if (
+        e instanceof Error &&
+        e.message.startsWith('INVALID_REPORT_FILTER_PARAM')
+      ) {
+        throw new BadRequestException(
+          'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+        );
+      }
       if (e instanceof Error && e.message.startsWith('INVALID_CLOCK')) {
         throw new BadRequestException(
           'الوقت غير صحيح — اكتب وقتًا بصيغة HH:MM والبداية قبل النهاية أو تساويها',
@@ -5812,6 +5842,13 @@ export class AdminService {
    *  النطاق يُفرض هنا: فلتر نشاط آخر 403، وفلتر مالك آخر يطابق
    *  لا شيء، وبلا فلتر يصبح النطاق هو الفلتر. */
   private async scopedReportOpts(opts: ReportFilterOpts, caller?: AuthedUser) {
+    try {
+      assertScalarReportFilters(opts);
+    } catch {
+      throw new BadRequestException(
+        'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+      );
+    }
     // Never trust a client-supplied scope marker.
     opts = { ...opts, __scopeVendorId: undefined };
     if (!caller) return opts;
@@ -6489,11 +6526,21 @@ export class AdminService {
           })
         : Promise.resolve(null),
       vis.bookings
-        ? this.bookings.count({
-            where: scope
-              ? { vendorId: scope, status: Not('cancelled') }
-              : { status: Not('cancelled') },
-          })
+        ? scope
+          ? // adv-extra P2-6: reports resolve a booking's vendor as
+            // COALESCE(b.vendorId, r.vendorId) — a scoped employee's
+            // counter must see his resource bookings whose vendorId
+            // is null, not read 0 while the report reads 5.
+            this.ds
+              .query<{ n: number }[]>(
+                `SELECT COUNT(*)::int AS n FROM bookings b
+                 LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+                 WHERE b.status <> 'cancelled'
+                   AND COALESCE(b."vendorId", r."vendorId") = $1::text`,
+                [scope],
+              )
+              .then((rows) => rows[0]?.n ?? 0)
+          : this.bookings.count({ where: { status: Not('cancelled') } })
         : Promise.resolve(null),
     ]);
     return { users, orders, ordersCancelled, bookings };

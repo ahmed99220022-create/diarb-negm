@@ -150,6 +150,9 @@ import {
   financeRowMatches,
   hasNarrowReportFilters,
   reportFiltersEcho,
+  assertScalarReportFilters,
+  courierByOrderId,
+  pickOrderDelivery,
 } from '../report-filters';
 import type {
   ReportFilterOpts,
@@ -928,6 +931,14 @@ export class FinanceService {
     start: Date | null;
     end: Date | null;
   } {
+    // adv-extra P2-3: ?from=a&from=b arrives as an array — 400, not 500.
+    try {
+      assertScalarReportFilters(q);
+    } catch {
+      throw new BadRequestException(
+        'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+      );
+    }
     const from = q.from && isRealDateStr(q.from) ? q.from : null;
     const to = q.to && isRealDateStr(q.to) ? q.to : null;
     if ((q.from && !from) || (q.to && !to)) {
@@ -1118,6 +1129,11 @@ export class FinanceService {
       qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") <= :end', {
         end: range.end,
       });
+    // adv-extra P2-1: deterministic order + MAX originalTotal below —
+    // SQL refundJoinSql uses MAX("originalTotal"); TS kept the first
+    // non-null snapshot in unspecified DB order, so two partial
+    // refunds (orig 200 then 150) could price commission on 150.
+    qb.orderBy({ 'r."createdAt"': 'ASC', 'r.id': 'ASC' });
     const rows = await qb.getMany();
     const out = new Map<
       string,
@@ -1147,7 +1163,10 @@ export class FinanceService {
       const snap = r.originalTotal != null ? Number(r.originalTotal) : null;
       out.set(key, {
         amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
-        originalTotal: prev?.originalTotal != null ? prev.originalTotal : snap,
+        originalTotal:
+          prev?.originalTotal != null && snap != null
+            ? Math.max(prev.originalTotal, snap)
+            : (prev?.originalTotal ?? snap),
         at: prev && prev.at > at ? prev.at : at,
       });
     }
@@ -1422,13 +1441,35 @@ export class FinanceService {
           )
             .map((id) => orderById.get(id))
             .filter(Boolean) as Order[];
-          return financeRowMatches(narrow, {
-            vendorId: group[0]?.vendorId ?? null,
-            customerId: group[0]?.userId ?? null,
-            courierId: d.courierId ?? null,
-            companyId: null,
-            time: timeStr(d.deliveredAt),
-          });
+          // adv-extra P2-4: a group delivery belongs to EVERY member
+          // order — vendor/customer filters match if ANY member does
+          // (admin EXISTS semantics), not only group[0]. The fee is
+          // per-job (no per-order split stored), so a matching job
+          // keeps its whole fee, exactly like the admin aggregate.
+          // Time stays deliveredAt: this is the courier-work
+          // statement, earned at delivery (range is deliveredAt too).
+          const vendorOk =
+            !narrow.vendorNameIds ||
+            group.some(
+              (o) => o.vendorId && narrow.vendorNameIds!.has(o.vendorId),
+            );
+          const customerOk =
+            !narrow.customerIds ||
+            group.some((o) => narrow.customerIds!.includes(o.userId));
+          return (
+            vendorOk &&
+            customerOk &&
+            financeRowMatches(
+              { ...narrow, vendorNameIds: null, customerIds: null },
+              {
+                vendorId: null,
+                customerId: null,
+                courierId: d.courierId ?? null,
+                companyId: null,
+                time: timeStr(d.deliveredAt),
+              },
+            )
+          );
         })
       : deliveries;
     const users = courierRows.length
@@ -1731,7 +1772,14 @@ export class FinanceService {
   private async resolveFinanceFilters(
     opts: FinanceFilterOpts,
   ): Promise<ResolvedReportFilters | null> {
-    if (!hasNarrowReportFilters(opts)) return null;
+    try {
+      if (!hasNarrowReportFilters(opts)) return null;
+    } catch {
+      // adv-extra P2-3: repeated/bracket filter param = Arabic 400.
+      throw new BadRequestException(
+        'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+      );
+    }
     const [vendors, users, couriers, companies, categories] = await Promise.all(
       [
         this.vendors.find(),
@@ -1750,6 +1798,10 @@ export class FinanceService {
         categories,
       });
     } catch (e) {
+      if ((e as Error).message.startsWith('INVALID_REPORT_FILTER_PARAM'))
+        throw new BadRequestException(
+          'فلتر التقرير لازم يكون قيمة واحدة — شيل التكرار وحاول تاني',
+        );
       throw new BadRequestException(
         (e as Error).message === 'INVALID_CLOCK_RANGE'
           ? 'وقت البدء لازم يكون قبل وقت النهاية أو يساويه (HH:MM)'
@@ -2746,15 +2798,50 @@ export class FinanceService {
     // filters echo, never silently kept.
     const narrow = await this.resolveFinanceFilters(q);
     if (narrow) {
-      if (narrow.courierIds && orderList.length) {
-        const dRows = await this.deliveries.find({
-          where: orderList.map((o) => ({ orderId: o.id })),
-        });
+      if (narrow.courierIds && lines.some((l) => l.kind === 'order')) {
+        // adv-extra P1-2: attribution covers group members (anchor
+        // orderId alone dropped them), ignores cancelled deliveries
+        // (reassignment), and picks deterministically — same rule as
+        // admin SQL EXISTS (orderId OR groupOrderIds, non-cancelled).
+        // Deliveries load unfiltered and match in JS: groupOrderIds
+        // is jsonb, and receivables already loads deliveries this way.
+        const dRows = await this.deliveries.find();
+        const courierByOrder = courierByOrderId(
+          dRows,
+          orderList.map((o) => o.id),
+        );
         const courierByOrderNo = new Map<string, string>();
-        const noById = new Map(orderList.map((o) => [o.id, o.orderNumber]));
-        for (const d of dRows) {
-          const no = noById.get(d.orderId);
-          if (no && d.courierId) courierByOrderNo.set(no, d.courierId);
+        for (const o of orderList) {
+          const cid = courierByOrder.get(o.id);
+          if (cid) courierByOrderNo.set(o.orderNumber, cid);
+        }
+        // Cross-period refund lines name orders outside orderList —
+        // attribute them too, or they drop under a courier filter
+        // while admin keeps refundsOwed under the same filter.
+        const uncoveredNos = [
+          ...new Set(
+            lines
+              .filter(
+                (l) =>
+                  l.kind === 'order' &&
+                  !l.courierId &&
+                  !courierByOrderNo.has(l.no),
+              )
+              .map((l) => l.no),
+          ),
+        ];
+        if (uncoveredNos.length) {
+          const extraOrders = await this.orders.find({
+            where: uncoveredNos.map((orderNumber) => ({ orderNumber })),
+          });
+          const extraCourier = courierByOrderId(
+            dRows,
+            extraOrders.map((o) => o.id),
+          );
+          for (const o of extraOrders) {
+            const cid = extraCourier.get(o.id);
+            if (cid) courierByOrderNo.set(o.orderNumber, cid);
+          }
         }
         for (const l of lines) {
           if (l.kind === 'order' && !l.courierId) {
@@ -3595,6 +3682,12 @@ export class FinanceService {
     };
     const rows: Row[] = [];
     const push = (r: Row) => rows.push(r);
+    // adv-extra P1-2/P2-5: one deliveries load for courier
+    // attribution (receipts, refunds, COD) — group members included,
+    // cancelled excluded, deterministic pick (courierByOrderId).
+    let allDeliveries: Delivery[] | null = null;
+    const loadDeliveries = async (): Promise<Delivery[]> =>
+      (allDeliveries ??= await this.deliveries.find());
 
     // الإيصالات المؤكدة (مال دخل فعلًا — الإيصال المقدَّم وحده لا يدخل).
     const receiptWhere: Record<string, unknown>[] = [];
@@ -3634,14 +3727,25 @@ export class FinanceService {
         ? await this.users.find({ where: confirmerIds.map((id) => ({ id })) })
         : [];
       const confirmerById = new Map(confirmers.map((u) => [u.id, u]));
-      const receiptDeliveries = oIds.length
-        ? await this.deliveries.find({
-            where: oIds.map((id) => ({ orderId: id })),
+      const courierByOrder = courierByOrderId(
+        oIds.length ? await loadDeliveries() : [],
+        oIds,
+      );
+      // adv-extra P2-5: a booking receipt whose booking row carries
+      // no vendorId still belongs to its resource's vendor (same
+      // COALESCE(b.vendorId, r.vendorId) as the reports) — without
+      // it the row dropped under a vendor filter.
+      const receiptResIds = [
+        ...new Set(
+          bRows.map((b) => b.resourceId).filter((x): x is string => !!x),
+        ),
+      ];
+      const receiptRes = receiptResIds.length
+        ? await this.resources.find({
+            where: receiptResIds.map((id) => ({ id })),
           })
         : [];
-      const courierByOrder = new Map(
-        receiptDeliveries.map((d) => [d.orderId, d.courierId]),
-      );
+      const receiptResById = new Map(receiptRes.map((r) => [r.id, r]));
       for (const r of list) {
         const at = r.confirmedAt ?? r.createdAt;
         if (!inRange(at)) continue;
@@ -3650,7 +3754,14 @@ export class FinanceService {
         const ref = o?.orderNumber ?? b?.bookingNumber ?? null;
         push({
           id: r.id,
-          vendorId: o?.vendorId ?? b?.vendorId ?? r.vendorId ?? null,
+          vendorId:
+            o?.vendorId ??
+            b?.vendorId ??
+            (b?.resourceId
+              ? (receiptResById.get(b.resourceId)?.vendorId ?? null)
+              : null) ??
+            r.vendorId ??
+            null,
           date: dayStr(at) ?? '',
           time: timeStr(at),
           kind: 'receipt',
@@ -3762,6 +3873,13 @@ export class FinanceService {
         ? await this.users.find({ where: reviewerIds.map((id) => ({ id })) })
         : [];
       const reviewerById = new Map(reviewers.map((u) => [u.id, u]));
+      // adv-extra P2-5: refund rows carry their order's courier —
+      // they used to be courierId:null and vanished under a
+      // courier/company filter while admin kept refundsOwed.
+      const refundCourierByOrder = courierByOrderId(
+        await loadDeliveries(),
+        rfRows.map((r) => r.orderId).filter((x): x is string => !!x),
+      );
       for (const r of rfRows) {
         // نفس قاعدة approvedRefundMap: التصفية بقائمة الأنشطة إن وُجدت.
         if (scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
@@ -3784,7 +3902,9 @@ export class FinanceService {
             ? (reviewerById.get(r.reviewedBy)?.fullName ?? null)
             : null,
           customerId: r.userId ?? null,
-          courierId: null,
+          courierId: r.orderId
+            ? (refundCourierByOrder.get(r.orderId) ?? null)
+            : null,
           companyId: null,
         });
       }
@@ -3817,13 +3937,15 @@ export class FinanceService {
         where: codWhere as never,
         order: { updatedAt: 'DESC' },
       });
-      const dIds = codList.map((o) => o.id);
-      const dRows = dIds.length
-        ? await this.deliveries.find({
-            where: dIds.map((id) => ({ orderId: id })),
-          })
-        : [];
-      const dByOrder = new Map(dRows.map((d) => [d.orderId, d]));
+      const dRows = codList.length ? await loadDeliveries() : [];
+      // adv-extra P1-2: group members + non-cancelled + deterministic
+      // (a cancelled delivery's deliveredAt/courier never dates or
+      // attributes the COD collection).
+      const dByOrder = new Map(
+        codList
+          .map((o) => [o.id, pickOrderDelivery(dRows, o.id)] as const)
+          .filter(([, d]) => !!d),
+      );
       for (const o of codList) {
         const at = dByOrder.get(o.id)?.deliveredAt ?? o.updatedAt;
         if (!inRange(at)) continue;
