@@ -5550,11 +5550,27 @@ export class AdminService {
         'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
       );
     }
-    const cats = await this.categories.find();
+    // Capacity P1-4: lookup maps need id/name/slug only — full rows
+    // (vendor payment details, user password hashes) crossed the
+    // pooler on every report request.
+    const cats = await this.categories.find({
+      select: { id: true, nameAr: true, slug: true },
+    });
     const categoryId = this.resolveCategoryId(opts.category, cats);
     const categoryUnresolvable = !!opts.category?.trim() && !categoryId;
-    const vendors = await this.ds.getRepository(Vendor).find();
-    const users = await this.users.find();
+    const vendors = await this.ds.getRepository(Vendor).find({
+      select: {
+        id: true,
+        ownerId: true,
+        categoryId: true,
+        nameAr: true,
+        nameEn: true,
+        revenueModel: true,
+      },
+    });
+    const users = await this.users.find({
+      select: { id: true, fullName: true, gender: true },
+    });
     const venById = new Map(vendors.map((v) => [v.id, v]));
     const userById = new Map(users.map((u) => [u.id, u]));
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
@@ -5568,8 +5584,12 @@ export class AdminService {
     // DB loads OUTSIDE the parse-error catch (audit finding 3): a DB
     // failure must surface as 500, not a misleading 400 "invalid time".
     const [couriers, companies] = await Promise.all([
-      this.ds.getRepository(Courier).find(),
-      this.ds.getRepository(DeliveryCompany).find(),
+      this.ds.getRepository(Courier).find({
+        select: { id: true, userId: true, company: true, companyId: true },
+      }),
+      this.ds.getRepository(DeliveryCompany).find({
+        select: { id: true, name: true },
+      }),
     ]);
     let narrow: ResolvedReportFilters;
     try {

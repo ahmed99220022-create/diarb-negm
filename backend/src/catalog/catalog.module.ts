@@ -52,7 +52,7 @@ import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, Not } from 'typeorm';
+import { Repository, DataSource, In, Not, Like } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
 import {
   IsString,
@@ -2416,7 +2416,13 @@ export class CatalogService {
       // the same vendor could repeat or vanish between limit/offset
       // pages. (createdAt DESC, id DESC) is a total order on all paths.
       qb.orderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC');
+      // Capacity P1-3: JS-filter paths (openNow/nearest/date/
+      // favoritesFirst) scanned EVERY match in memory, guest-
+      // triggerable. Hard scan cap: newest 5,000 matches are
+      // filtered/sorted in JS (town-scale catalog is far below
+      // this; beyond it the page comes from the newest slice).
       if (dbPage) qb.limit(pg.take).offset(pg.skip);
+      else qb.limit(5000);
       out = await qb.getMany();
     } else if (dbPage) {
       const qb = this.vendors.createQueryBuilder('v');
@@ -2441,6 +2447,7 @@ export class CatalogService {
           ...(ownerId ? { ownerId } : {}),
         },
         order: { createdAt: 'DESC', id: 'DESC' },
+        take: 5000, // Capacity P1-3 JS-scan cap (see search branch)
       });
     }
     // بوابات الأقسام: بحث/قائمة العامة لا تُظهر أنشطة قسم معطّل
@@ -6005,8 +6012,9 @@ export class CatalogService {
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
         WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
     }
-    qb.orderBy('p.createdAt', 'DESC');
+    qb.orderBy('p.createdAt', 'DESC').addOrderBy('p.id', 'DESC');
     if (dbPage) qb.limit(pg.take).offset(pg.skip);
+    else qb.limit(5000); // Capacity P1-3 favoritesFirst JS-scan cap
     let rows = await qb.getMany();
     // بوابات الأقسام: منتجات قسم معطّل لا تظهر للعامة (بحث/قائمة).
     // (ULTIMATE-PERF: على مسار dbPage البوابة في SQL؛ هنا مسار
@@ -6395,7 +6403,19 @@ export class CatalogService {
       vendorsRenamed: 0,
       vendorsRedescribed: 0,
     };
-    for (const p of await this.products.find()) {
+    // Capacity P2-5: was a full products+vendors load (twice per
+    // boot). Only rows that can possibly change are fetched —
+    // name/description containing the trial wording or the invented
+    // rating marker — with just the columns the heal reads.
+    const trialLike = [
+      { nameAr: Like('%تجريب%') },
+      { description: Like('%تجريب%') },
+      { description: Like('%التقييم:%') },
+    ];
+    for (const p of await this.products.find({
+      where: trialLike,
+      select: { id: true, nameAr: true, description: true },
+    })) {
       let changed = false;
       const name = this.cleanTrialText(p.nameAr);
       if (typeof name === 'string' && name !== p.nameAr) {
@@ -6409,9 +6429,16 @@ export class CatalogService {
         out.productsRedescribed++;
         changed = true;
       }
-      if (changed) await this.products.save(p);
+      if (changed)
+        await this.products.update(p.id, {
+          nameAr: p.nameAr,
+          description: p.description,
+        });
     }
-    for (const v of await this.vendors.find()) {
+    for (const v of await this.vendors.find({
+      where: trialLike,
+      select: { id: true, nameAr: true, description: true },
+    })) {
       let changed = false;
       const name = this.cleanTrialText(v.nameAr);
       if (typeof name === 'string' && name !== v.nameAr) {
@@ -6425,7 +6452,11 @@ export class CatalogService {
         out.vendorsRedescribed++;
         changed = true;
       }
-      if (changed) await this.vendors.save(v);
+      if (changed)
+        await this.vendors.update(v.id, {
+          nameAr: v.nameAr,
+          description: v.description,
+        });
     }
     return out;
   }

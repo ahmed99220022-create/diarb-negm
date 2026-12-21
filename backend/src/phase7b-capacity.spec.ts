@@ -136,7 +136,7 @@ describe('Phase7-B: scheduler + SSE per-process bounds', () => {
     }
   });
 
-  it('SSE ceiling: default 5000/process, invalid=default, never unlimited, hard cap 50000', () => {
+  it('SSE ceiling: default 1000/process (capacity P2-8), invalid=default, never unlimited, hard cap 50000', () => {
     expect(resolveRealtimeSseMaxConnections({})).toBe(
       REALTIME_SSE_MAX_CONNECTIONS_DEFAULT,
     );

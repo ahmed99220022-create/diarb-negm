@@ -6207,13 +6207,20 @@ export class OpsService {
 
   // ---------------- UNIFIED «طلباتي وحجوزاتي» (§10) ----------------
   async myOrders(user: AuthedUser) {
+    // Capacity P1-5: unbounded history + one history query PER order
+    // (sequential N+1 on a 120s-polled path). Cap each kind at the
+    // newest 500 rows and batch-load all status history in chunked
+    // In(...) queries below.
+    const MY_ORDERS_CAP = 500;
     const orders = await this.orders.find({
       where: { userId: user.id },
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: MY_ORDERS_CAP,
     });
     const bookings = await this.bookings.find({
       where: { userId: user.id },
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: MY_ORDERS_CAP,
     });
     // Fix round 14 (B4 — note 26): viewing requests are the customer's
     // OWN requests — they belong in «طلباتي» (kind='viewing'), NOT
@@ -6221,7 +6228,8 @@ export class OpsService {
     // the support-ticket flow is untouched and separate.
     const viewings = await this.viewingRequests.find({
       where: { userId: user.id },
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: MY_ORDERS_CAP,
     });
     const vendorNames = new Map<string, string>();
     // Fix round 8 — service bookings have resourceId NULL: filter them
@@ -6306,12 +6314,25 @@ export class OpsService {
         u.role === 'admin' ? 'المالك' : (u.fullName ?? null),
       ]),
     );
+    const historyByOrder = new Map<
+      string,
+      Array<{ status: string; createdAt: Date; note?: string | null }>
+    >();
+    for (let i = 0; i < orders.length; i += 500) {
+      const chunk = orders.slice(i, i + 500).map((o) => o.id);
+      const rows = await this.history.find({
+        where: { orderId: In(chunk) },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+      for (const h of rows) {
+        const arr = historyByOrder.get(h.orderId) ?? [];
+        arr.push(h);
+        historyByOrder.set(h.orderId, arr);
+      }
+    }
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
-      const hist = await this.history.find({
-        where: { orderId: o.id },
-        order: { createdAt: 'ASC' },
-      });
+      const hist = historyByOrder.get(o.id) ?? [];
       const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       items.push({
         kind: 'order',

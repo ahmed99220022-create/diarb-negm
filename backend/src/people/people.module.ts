@@ -14515,63 +14515,63 @@ export class PeopleService {
    *  deleted ticket). A notification that opens an empty page is worse
    *  than no notification: it reads as a broken approval. Returns the
    *  counts so the owner panel can show what was cleaned. Only the
-   *  owner runs this (the bell's lazy sweep below calls the same code
-   *  for the owner's own list). */
+   *  owner runs this, via the explicit cleanup endpoint. */
   async cleanupOrphanNotifications(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
-    const all = await this.notifications.find();
-    const refsOf = (key: string): string[] => [
-      ...new Set(
-        all
-          .map((n) => n.data?.[key])
-          .filter((x): x is string => typeof x === 'string' && !!x),
-      ),
-    ];
-    const orphanBy = (key: string, live: Set<string>) =>
-      all.filter((n) => {
-        const ref = n.data?.[key];
-        return !!ref && !(typeof ref === 'string' && live.has(ref));
-      });
-    const vendorRefs = refsOf('vendorId');
-    const ticketRefs = refsOf('ticketId');
-    const liveVendors = vendorRefs.length
-      ? await this.vendors.findBy({ id: In(vendorRefs) })
-      : [];
-    const liveTickets = ticketRefs.length
-      ? await this.tickets.findBy({ id: In(ticketRefs) })
-      : [];
-    const liveV = new Set(liveVendors.map((v) => v.id));
-    const liveT = new Set(liveTickets.map((t) => t.id));
-    const orphanV = orphanBy('vendorId', liveV);
-    const orphanT = orphanBy('ticketId', liveT);
-    // R64 Path A (D21-B5) — نفس الكسح لإشعارات الطلبات والحجوزات:
-    // طلب/حجز حُذف (قبل R64 بلا تنظيف، أو بأي مسار) لا يبقى
-    // إشعاره يفتح صفحة فارغة.
-    const orderRefs = refsOf('orderId');
-    const bookingRefs = refsOf('bookingId');
-    const liveOrders = orderRefs.length
-      ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) })
-      : [];
-    const liveBookings = bookingRefs.length
-      ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) })
-      : [];
-    const liveO = new Set(liveOrders.map((o) => o.id));
-    const liveB = new Set(liveBookings.map((b) => b.id));
-    const orphanO = orphanBy('orderId', liveO);
-    const orphanB = orphanBy('bookingId', liveB);
-    const ids = [
-      ...new Set(
-        [...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id),
-      ),
-    ];
-    if (ids.length) await this.notifications.delete({ id: In(ids) });
-    return {
-      deleted: ids.length,
-      deletedVendors: orphanV.length,
-      deletedTickets: orphanT.length,
-      deletedOrders: orphanO.length,
-      deletedBookings: orphanB.length,
+    // Capacity P1-2: was `notifications.find()` (every user's rows
+    // over the pooler) + unbounded In(...) lists, and it ran on EVERY
+    // owner bell read. Now: SQL anti-join per ref kind, batched
+    // deletes (5,000/batch, max 20 batches/kind/call = bounded work;
+    // `truncated` says more remain for the next explicit call), and
+    // listNotifications no longer sweeps at all — this explicit
+    // owner endpoint (POST /notifications/cleanup-orphans) is the
+    // only trigger. Semantics preserved: a ref that is present,
+    // non-empty and matches no live row (incl. non-string refs,
+    // whose ->> text can never equal a uuid) is an orphan.
+    const kinds = [
+      ['vendorId', 'vendors', 'deletedVendors'],
+      ['ticketId', 'support_tickets', 'deletedTickets'],
+      ['orderId', 'orders', 'deletedOrders'],
+      ['bookingId', 'bookings', 'deletedBookings'],
+    ] as const;
+    const counts: Record<string, number> = {
+      deletedVendors: 0,
+      deletedTickets: 0,
+      deletedOrders: 0,
+      deletedBookings: 0,
     };
+    let truncated = false;
+    const BATCH = 5000;
+    const MAX_BATCHES = 20;
+    for (const [key, table, countKey] of kinds) {
+      for (let batch = 0; batch < MAX_BATCHES; batch++) {
+        const rows = (await this.ds.query(
+          `DELETE FROM notifications n
+            WHERE n.id IN (
+              SELECT n2.id FROM notifications n2
+               WHERE n2.data->>'${key}' IS NOT NULL
+                 AND n2.data->>'${key}' <> ''
+                 AND NOT EXISTS (
+                   SELECT 1 FROM ${table} t
+                    WHERE t.id::text = n2.data->>'${key}')
+               LIMIT ${BATCH})
+            RETURNING n.id`,
+        )) as unknown[];
+        const n = Array.isArray(rows) ? rows.length : 0;
+        counts[countKey] += n;
+        if (n < BATCH) break;
+        if (batch === MAX_BATCHES - 1) truncated = true;
+      }
+    }
+    // A notification orphaned on two refs counts once in `deleted`
+    // (it is deleted by the first kind that matches); per-kind counts
+    // are rows deleted while sweeping that kind.
+    const deleted =
+      counts.deletedVendors +
+      counts.deletedTickets +
+      counts.deletedOrders +
+      counts.deletedBookings;
+    return { deleted, ...counts, truncated };
   }
 
   async listNotifications(
@@ -14585,17 +14585,9 @@ export class PeopleService {
   ) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const isOwner = dbUser?.role === 'admin';
-    // Fix round 14, B6 (note 39) — the owner's bell never self-cleaned:
-    // stale join-approval notifications for deleted vendors stayed
-    // listed and opened empty pages. Sweep orphans before returning the
-    // list so the bell only ever shows resolvable notifications.
-    if (isOwner) {
-      try {
-        await this.cleanupOrphanNotifications(user);
-      } catch {
-        /* best effort — never block the bell */
-      }
-    }
+    // Capacity P1-2: the bell read no longer sweeps orphans (it was a
+    // full-table scan every 120s poll). Orphan cleanup is the
+    // explicit owner action POST /notifications/cleanup-orphans.
     // Fix round 18 (B-04) — pagination: `limit` (default 50, clamped
     // [1, 100]) and `before` (ISO-8601; rows with createdAt < before,
     // still DESC). The response stays a plain array; the frontend
@@ -15687,8 +15679,8 @@ export class NotificationsController {
     return this.svc.markAllRead(u.id);
   }
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
-   *  (the owner's bell also sweeps lazily on every list). Owner-only
-   *  inside the service; the controller guard is notifications.view. */
+   *  (capacity P1-2: the ONLY trigger; bell reads never sweep).
+   *  Owner-only inside the service; guard is notifications.view. */
   @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) {
     return this.svc.cleanupOrphanNotifications(u);
   }

@@ -316,6 +316,33 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   private intervalRunning = new Set<string>();
   private started = false;
   private currentRunSuspend = true;
+  /** Capacity P1-1: at boot every interval task + the daily job fired
+   *  at once and each held one pooled connection for its advisory
+   *  lock (11 holders > default pool max 10), starving user requests
+   *  into 5s checkout 503s. Bound concurrent lock holders per process
+   *  (FIFO queue; tasks still all run, just not all at once). Env
+   *  SCHEDULER_MAX_CONCURRENT_LOCKS clamps to 1..4, default 2 — the
+   *  pool budget in scale-config.ts reserves for this bound. */
+  private lockSlotsInUse = 0;
+  private lockSlotWaiters: Array<() => void> = [];
+  private async acquireLockSlot(): Promise<() => void> {
+    const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
+    const cap =
+      Number.isFinite(raw) && raw >= 1 ? Math.min(4, Math.floor(raw)) : 2;
+    if (this.lockSlotsInUse >= cap) {
+      await new Promise<void>((resolve) => this.lockSlotWaiters.push(resolve));
+    } else {
+      this.lockSlotsInUse++;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.lockSlotWaiters.shift();
+      if (next) next();
+      else this.lockSlotsInUse--;
+    };
+  }
   private lastRun: DailyJobReport | null = null;
 
   // The scheduler lives in its own file but PeopleService lives in
@@ -396,6 +423,19 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  markers included) and bare boots now fail closed, matching
    *  every other gate in prod-env.ts. */
   async withDistributedLock<T>(
+    name: string,
+    fn: () => Promise<T>,
+    opts: SchedulerTaskOptions = {},
+  ): Promise<DistributedLockResult<T>> {
+    const releaseSlot = await this.acquireLockSlot();
+    try {
+      return await this.withDistributedLockInner(name, fn, opts);
+    } finally {
+      releaseSlot();
+    }
+  }
+
+  private async withDistributedLockInner<T>(
     name: string,
     fn: () => Promise<T>,
     opts: SchedulerTaskOptions = {},

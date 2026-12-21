@@ -1149,15 +1149,46 @@ export class BackupService {
     cancel?: BackupCancel,
   ): Promise<void> {
     const pk = table.primary_key as string[];
-    const order = pk.length ? pk.map(quoteIdent).join(', ') : 'ctid';
-    for (let offset = 0; ; offset += BATCH_ROWS) {
+    // Capacity P2-2: keyset pagination instead of LIMIT/OFFSET —
+    // deep OFFSET re-scanned every prior row per batch (O(n^2) on
+    // large tables, twice: fingerprint + write passes). Single/
+    // composite PK: tuple comparison on the last row's key; no PK:
+    // ctid keyset (stable inside the REPEATABLE READ snapshot).
+    // Row order and batch contents are identical to the OFFSET walk.
+    let lastKey: unknown[] | null = null;
+    for (;;) {
       throwIfBackupCancelled(cancel);
-      const rows = await this.ds.query<Array<Record<string, unknown>>>(
-        `SELECT ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} ORDER BY ${order} LIMIT $1 OFFSET $2`,
-        [BATCH_ROWS, offset],
-        runner,
-      );
+      let rows: Array<Record<string, unknown>>;
+      if (!pk.length) {
+        rows = await this.ds.query<Array<Record<string, unknown>>>(
+          lastKey
+            ? `SELECT ctid::text AS __dn_ctid, ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} WHERE ctid > $2::tid ORDER BY ctid LIMIT $1`
+            : `SELECT ctid::text AS __dn_ctid, ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} ORDER BY ctid LIMIT $1`,
+          lastKey ? [BATCH_ROWS, lastKey[0]] : [BATCH_ROWS],
+          runner,
+        );
+      } else if (!lastKey) {
+        rows = await this.ds.query<Array<Record<string, unknown>>>(
+          `SELECT ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} ORDER BY ${pk.map(quoteIdent).join(', ')} LIMIT $1`,
+          [BATCH_ROWS],
+          runner,
+        );
+      } else {
+        const cols = pk.map(quoteIdent).join(', ');
+        const params = pk.map((_, i) => `$${i + 2}`).join(', ');
+        const where =
+          pk.length === 1 ? `${cols} > $2` : `(${cols}) > (${params})`;
+        rows = await this.ds.query<Array<Record<string, unknown>>>(
+          `SELECT ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} WHERE ${where} ORDER BY ${cols} LIMIT $1`,
+          [BATCH_ROWS, ...lastKey],
+          runner,
+        );
+      }
       if (!rows.length) break;
+      const last = rows[rows.length - 1];
+      lastKey = pk.length ? pk.map((c) => last[c]) : [last.__dn_ctid];
+      // The ctid helper column must never reach the backup payload.
+      if (!pk.length) for (const r of rows) delete r.__dn_ctid;
       await fn(rows);
       if (rows.length < BATCH_ROWS) break;
     }

@@ -136,6 +136,9 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Capacity extra: pg_trgm search + notification-ref indexes
+  # (CONCURRENTLY; no new table).
+  capacity-extra-indexes.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
