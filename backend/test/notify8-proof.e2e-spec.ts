@@ -55,10 +55,10 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
   const OLD_ENV = { ...process.env };
 
   const configRows = async (like: string) =>
-    ds.query(
+    ds.query<Array<{ key: string; value: Record<string, unknown> }>>(
       'SELECT key, value FROM app_config WHERE key LIKE $1 ORDER BY key',
       [like],
-    ) as Promise<Array<{ key: string; value: Record<string, unknown> }>>;
+    );
   const counterSum = async () => {
     const rows = await configRows('wa-rate:%');
     return rows.reduce((a, r) => a + Number(r.value?.n ?? 0), 0);
@@ -69,7 +69,7 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       ds.getRepository(AuditLog),
       ds.getRepository(User),
       ds,
-      sender as never,
+      sender,
     );
   const catalogSvc = () =>
     new CatalogService(
@@ -141,9 +141,9 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
 
   it('OFF channel: 25 sends = zero durable DB writes', async () => {
     const svc = waSvc(() => Promise.resolve({ ok: true, status: 200 }));
-    const before = (await ds.query(
+    const before = await ds.query<Array<{ c: number }>>(
       'SELECT count(*)::int AS c FROM app_config',
-    )) as Array<{ c: number }>;
+    );
     for (let i = 0; i < 25; i++) {
       const r = await svc.sendNotification(ownerId, 'عنوان', 'نص', {
         idempotencyKey: `off-${i}`,
@@ -157,9 +157,9 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       skipped: 0,
       available: true,
     });
-    const after = (await ds.query(
+    const after = await ds.query<Array<{ c: number }>>(
       'SELECT count(*)::int AS c FROM app_config',
-    )) as Array<{ c: number }>;
+    );
     expect(after[0].c).toBe(before[0].c);
     expect(await configRows('wa-metrics:%')).toEqual([]);
     expect(await configRows('wa-claim:%')).toEqual([]);
@@ -337,14 +337,14 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     );
     const remaining = await ds.getRepository(Product).find({
       where: [{ id: clean }, { id: edited }, { id: fav }, { id: ai }],
-    } as never);
-    expect(
-      (remaining as Array<{ id: string }>).map((r) => r.id).sort(),
-    ).toEqual([edited, fav, ai].sort());
-    const audits = (await ds.query(
+    });
+    expect(remaining.map((r) => r.id).sort()).toEqual([edited, fav, ai].sort());
+    const audits = await ds.query<
+      Array<{ action: string; details: Record<string, unknown> }>
+    >(
       `SELECT action, details FROM ${ds.getMetadata(AuditLog).tableName}
         WHERE action='product.import_undone'`,
-    )) as Array<{ action: string; details: Record<string, unknown> }>;
+    );
     expect(audits).toHaveLength(1);
     expect(audits[0].details.batchId).toBe(batchId);
     expect(audits[0].details.deletedCount).toBe(1);
@@ -452,10 +452,12 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     };
     expect(v.state).toBe('expired');
     expect(v.publishedUrl).toBeNull();
-    const audits = (await ds.query(
+    const audits = await ds.query<
+      Array<{ action: string; details: Record<string, unknown> }>
+    >(
       `SELECT action, details FROM ${ds.getMetadata(AuditLog).tableName}
         WHERE action='ai_image.revoked_governance_off'`,
-    )) as Array<{ action: string; details: Record<string, unknown> }>;
+    );
     expect(audits).toHaveLength(1);
     expect(audits[0].details.vendorId).toBe(vendorId);
   });

@@ -6419,7 +6419,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
               {
                 imageUrl: null,
                 imageAiGenerated: false,
-              } as unknown as Partial<Product>,
+              } as never,
             )
             .catch(() => undefined);
         }
@@ -6990,7 +6990,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         await this.products
           .update(
             { id: row.productId, vendorId, imageUrl: up.url },
-            { imageUrl: oldImageUrl, imageAiGenerated: oldImageAi },
+            { imageUrl: oldImageUrl, imageAiGenerated: oldImageAi } as never,
           )
           .catch(() => undefined);
       }
