@@ -101,6 +101,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
+import { isPlatformOwnerIdentity } from '../platform-owner';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import {
@@ -5513,7 +5514,11 @@ export class FinanceService {
     const admins = await this.users.find({
       where: { role: 'admin', status: 'active' },
     });
-    const ownerIds = admins.map((u) => u.id);
+    // Coverage1 P2-11: reminders go to the rule creator + the
+    // PLATFORM OWNER only — not every active admin.
+    const ownerIds = admins
+      .filter((u) => isPlatformOwnerIdentity(u))
+      .map((u) => u.id);
     const created: Array<
       ReturnType<FinanceService['recurringReminderAlertView']> & {
         push: {
@@ -5584,6 +5589,8 @@ export class FinanceService {
             type: 'recurring_reminder',
             titleAr: _prep.titleAr,
             bodyAr: _prep.bodyAr,
+            titleEn: _prep.titleEn,
+            bodyEn: _prep.bodyEn,
             data: _prep.data,
           }),
         );
@@ -5653,6 +5660,18 @@ export class FinanceService {
       createdCount: created.length,
       created,
     };
+  }
+
+  /** Coverage1 P2-11: daily scheduled check (registered in main.ts).
+   *  Actor = the platform-owner row when present (audit attribution);
+   *  the alert unique key dedupes, so daily cadence never spams. */
+  async checkRecurringRemindersScheduled() {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
+    const owner = admins.find((u) => isPlatformOwnerIdentity(u));
+    if (!owner) return { skipped: true, reason: 'no-platform-owner-row' };
+    return this.checkRecurringReminders({ id: owner.id } as AuthedUser);
   }
 
   // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،

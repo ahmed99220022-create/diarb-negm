@@ -42,6 +42,9 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
       else store.push(row);
       return Promise.resolve(row);
     }),
+    count: jest.fn(({ where }: { where?: Where } = {}): Promise<number> =>
+      Promise.resolve(store.filter((r) => match(r, where)).length),
+    ),
     delete: jest.fn((where: Where): Promise<{ affected: number }> => {
       const before = store.length;
       for (let i = store.length - 1; i >= 0; i--)
@@ -74,14 +77,14 @@ describe('FavoritesService (F32 discovery)', () => {
     favs = fakeRepo();
     vendors = fakeRepo([
       {
-        id: 'v-approved',
+        id: '11111111-1111-4111-8111-111111111111',
         nameAr: 'مطعم',
         categoryId: 'c1',
         status: 'approved',
         area: 'وسط البلد',
       },
       {
-        id: 'v-pending',
+        id: '22222222-2222-4222-8222-222222222222',
         nameAr: 'محل قيد المراجعة',
         categoryId: 'c1',
         status: 'pending',
@@ -90,56 +93,93 @@ describe('FavoritesService (F32 discovery)', () => {
     ]);
     products = fakeRepo([
       {
-        id: 'p-1',
+        id: '33333333-3333-4333-8333-333333333333',
         nameAr: 'كشري',
         price: 50,
         stock: 5,
         isAvailable: true,
-        vendorId: 'v-approved',
+        vendorId: '11111111-1111-4111-8111-111111111111',
       },
       {
-        id: 'p-pending',
+        id: '44444444-4444-4444-8444-444444444444',
         nameAr: 'منتج معلق',
         price: 10,
         stock: 1,
         isAvailable: true,
-        vendorId: 'v-pending',
+        vendorId: '22222222-2222-4222-8222-222222222222',
       },
     ]);
+    const cats = fakeRepo([{ id: 'c1', slug: 'restaurants', isActive: true }]);
     svc = new FavoritesService(
       favs as never,
       vendors as never,
       products as never,
+      cats as never,
     );
   });
 
   it('pin a vendor then listMine returns it; pin again is idempotent', async () => {
     const r1 = await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-approved' },
+      {
+        targetType: 'vendor',
+        targetId: '11111111-1111-4111-8111-111111111111',
+      },
       CALLER,
     );
     expect(r1.pinned).toBe(true);
     expect(r1.already).toBe(false);
     const r2 = await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-approved' },
+      {
+        targetType: 'vendor',
+        targetId: '11111111-1111-4111-8111-111111111111',
+      },
       CALLER,
     );
     expect(r2.already).toBe(true);
     expect(favs.store).toHaveLength(1);
     const mine = await svc.listMine('cust-1');
-    expect(mine.vendors.map((v) => v.id)).toEqual(['v-approved']);
+    expect(mine.vendors.map((v) => v.id)).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
     expect(mine.products).toEqual([]);
   });
 
   it('pin a product; unpin removes it; unpin again reports removed:false', async () => {
-    await svc.pin('cust-1', { targetType: 'product', targetId: 'p-1' }, CALLER);
-    expect(await svc.isFavorite('cust-1', 'product', 'p-1')).toBe(true);
-    const u1 = await svc.unpin('cust-1', 'product', 'p-1');
+    await svc.pin(
+      'cust-1',
+      {
+        targetType: 'product',
+        targetId: '33333333-3333-4333-8333-333333333333',
+      },
+      CALLER,
+    );
+    expect(
+      await svc.isFavorite(
+        'cust-1',
+        'product',
+        '33333333-3333-4333-8333-333333333333',
+      ),
+    ).toBe(true);
+    const u1 = await svc.unpin(
+      'cust-1',
+      'product',
+      '33333333-3333-4333-8333-333333333333',
+    );
     expect(u1.removed).toBe(true);
-    expect(await svc.isFavorite('cust-1', 'product', 'p-1')).toBe(false);
-    const u2 = await svc.unpin('cust-1', 'product', 'p-1');
+    expect(
+      await svc.isFavorite(
+        'cust-1',
+        'product',
+        '33333333-3333-4333-8333-333333333333',
+      ),
+    ).toBe(false);
+    const u2 = await svc.unpin(
+      'cust-1',
+      'product',
+      '33333333-3333-4333-8333-333333333333',
+    );
     expect(u2.removed).toBe(false);
   });
 
@@ -165,21 +205,33 @@ describe('FavoritesService (F32 discovery)', () => {
   it('a pending vendor CAN be pinned (surfaces once approved); its product cannot (404, same as getProduct)', async () => {
     const r = await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-pending' },
+      {
+        targetType: 'vendor',
+        targetId: '22222222-2222-4222-8222-222222222222',
+      },
       CALLER,
     );
     expect(r.pinned).toBe(true);
+    // Coverage1: pinned while pending, but hidden from listMine
+    // until the vendor is approved.
+    expect((await svc.listMine('cust-1', CALLER)).vendors).toEqual([]);
     await expect(
       svc.pin(
         'cust-1',
-        { targetType: 'product', targetId: 'p-pending' },
+        {
+          targetType: 'product',
+          targetId: '44444444-4444-4444-8444-444444444444',
+        },
         CALLER,
       ),
     ).rejects.toThrow('المنتج غير موجود');
     // ...unless the caller is the platform owner.
     const ok = await svc.pin(
       'admin-1',
-      { targetType: 'product', targetId: 'p-pending' },
+      {
+        targetType: 'product',
+        targetId: '44444444-4444-4444-8444-444444444444',
+      },
       ADMIN,
     );
     expect(ok.pinned).toBe(true);
@@ -188,30 +240,56 @@ describe('FavoritesService (F32 discovery)', () => {
   it('listMine skips targets deleted after pinning; favoriteIds splits by type', async () => {
     await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-approved' },
+      {
+        targetType: 'vendor',
+        targetId: '11111111-1111-4111-8111-111111111111',
+      },
       CALLER,
     );
-    await svc.pin('cust-1', { targetType: 'product', targetId: 'p-1' }, CALLER);
+    await svc.pin(
+      'cust-1',
+      {
+        targetType: 'product',
+        targetId: '33333333-3333-4333-8333-333333333333',
+      },
+      CALLER,
+    );
     // Delete the product row directly (vendor hard-delete path).
     products.store.splice(
-      products.store.findIndex((p) => p.id === 'p-1'),
+      products.store.findIndex(
+        (p) => p.id === '33333333-3333-4333-8333-333333333333',
+      ),
       1,
     );
     const mine = await svc.listMine('cust-1');
-    expect(mine.vendors.map((v) => v.id)).toEqual(['v-approved']);
+    expect(mine.vendors.map((v) => v.id)).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
     expect(mine.products).toEqual([]);
     const ids = await svc.favoriteIds('cust-1');
-    expect(ids).toEqual({ vendors: ['v-approved'], products: ['p-1'] });
+    expect(ids).toEqual({
+      vendors: ['11111111-1111-4111-8111-111111111111'],
+      products: ['33333333-3333-4333-8333-333333333333'],
+    });
   });
 
   it('favorites are per-customer: another user sees none', async () => {
     await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-approved' },
+      {
+        targetType: 'vendor',
+        targetId: '11111111-1111-4111-8111-111111111111',
+      },
       CALLER,
     );
     expect(await svc.listMine('cust-2')).toEqual({ vendors: [], products: [] });
-    expect(await svc.isFavorite('cust-2', 'vendor', 'v-approved')).toBe(false);
+    expect(
+      await svc.isFavorite(
+        'cust-2',
+        'vendor',
+        '11111111-1111-4111-8111-111111111111',
+      ),
+    ).toBe(false);
   });
 
   it('ultimate-db: concurrent pin losing the unique-index race (23505) is already:true, never 500', async () => {
@@ -220,14 +298,17 @@ describe('FavoritesService (F32 discovery)', () => {
     );
     const r = await svc.pin(
       'cust-1',
-      { targetType: 'vendor', targetId: 'v-approved' },
+      {
+        targetType: 'vendor',
+        targetId: '11111111-1111-4111-8111-111111111111',
+      },
       CALLER,
     );
     expect(r).toEqual({
       pinned: true,
       already: true,
       targetType: 'vendor',
-      targetId: 'v-approved',
+      targetId: '11111111-1111-4111-8111-111111111111',
     });
     // A non-unique DB error still surfaces.
     favs.save.mockRejectedValueOnce(
@@ -236,7 +317,10 @@ describe('FavoritesService (F32 discovery)', () => {
     await expect(
       svc.pin(
         'cust-1',
-        { targetType: 'vendor', targetId: 'v-approved' },
+        {
+          targetType: 'vendor',
+          targetId: '11111111-1111-4111-8111-111111111111',
+        },
         CALLER,
       ),
     ).rejects.toThrow('boom');

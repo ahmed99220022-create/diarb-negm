@@ -20,16 +20,37 @@ type Where = Record<string, unknown>;
 function fakeRepo<T extends { id: string }>(initial: T[] = []) {
   const store: T[] = [...initial];
   const match = (row: T, where: Where | undefined): boolean =>
-    Object.entries(where ?? {}).every(
-      ([k, v]) => (row as Record<string, unknown>)[k] === v,
-    );
+    Object.entries(where ?? {}).every(([k, v]) => {
+      const cur = (row as Record<string, unknown>)[k];
+      // TypeORM IsNull() operator (CAS claim) + Date equality.
+      if (
+        v &&
+        typeof v === 'object' &&
+        (v as { _type?: string })._type === 'isNull'
+      )
+        return cur === null || cur === undefined;
+      if (cur instanceof Date && v instanceof Date)
+        return cur.getTime() === v.getTime();
+      return cur === v;
+    });
   return {
     store,
     findOne: jest.fn(({ where }: { where?: Where }): Promise<T | null> =>
       Promise.resolve(store.find((r) => match(r, where)) ?? null),
     ),
-    find: jest.fn(({ where }: { where?: Where } = {}): Promise<T[]> =>
-      Promise.resolve(store.filter((r) => match(r, where))),
+    find: jest.fn(
+      ({
+        where,
+        take,
+        skip,
+      }: { where?: Where; take?: number; skip?: number } = {}): Promise<
+        T[]
+      > => {
+        const rows = store.filter((r) => match(r, where));
+        return Promise.resolve(
+          rows.slice(skip ?? 0, take ? (skip ?? 0) + take : undefined),
+        );
+      },
     ),
     create: jest.fn(
       (dto: Record<string, unknown>): T =>
@@ -45,6 +66,20 @@ function fakeRepo<T extends { id: string }>(initial: T[] = []) {
       else store.push(row);
       return Promise.resolve(row);
     }),
+    count: jest.fn(({ where }: { where?: Where } = {}): Promise<number> =>
+      Promise.resolve(store.filter((r) => match(r, where)).length),
+    ),
+    update: jest.fn(
+      (where: Where, patch: Where): Promise<{ affected: number }> => {
+        let n = 0;
+        for (const r of store)
+          if (match(r, where)) {
+            Object.assign(r as Record<string, unknown>, patch);
+            n++;
+          }
+        return Promise.resolve({ affected: n });
+      },
+    ),
     delete: jest.fn((where: Where): Promise<{ affected: number }> => {
       const before = store.length;
       for (let i = store.length - 1; i >= 0; i--)
@@ -74,7 +109,12 @@ type NotificationRow = {
   data: { productId: string };
   [key: string]: unknown;
 };
-type VendorRow = { id: string; nameAr: string; status: string };
+type VendorRow = {
+  id: string;
+  nameAr: string;
+  status: string;
+  categoryId: string;
+};
 type PushResult = {
   subscriptions: number;
   sent: number;
@@ -107,34 +147,44 @@ describe('StockWatchService (F32 discovery)', () => {
     watchers = fakeRepo<WatcherRow>();
     products = fakeRepo<ProductRow>([
       {
-        id: 'p-out',
+        id: '11111111-1111-4111-8111-111111111111',
         nameAr: 'دواء نافد',
         stock: 0,
         isAvailable: true,
-        vendorId: 'v-1',
+        vendorId: '44444444-4444-4444-8444-444444444444',
         lastStockoutAt: null,
       },
       {
-        id: 'p-in',
+        id: '22222222-2222-4222-8222-222222222222',
         nameAr: 'دواء متوفر',
         stock: 5,
         isAvailable: true,
-        vendorId: 'v-1',
+        vendorId: '44444444-4444-4444-8444-444444444444',
         lastStockoutAt: null,
       },
       {
-        id: 'p-hidden',
+        id: '33333333-3333-4333-8333-333333333333',
         nameAr: 'منتج معلق',
         stock: 0,
         isAvailable: true,
-        vendorId: 'v-pending',
+        vendorId: '55555555-5555-4555-8555-555555555555',
         lastStockoutAt: null,
       },
     ]);
     notifications = fakeRepo<NotificationRow>();
     vendors = fakeRepo<VendorRow>([
-      { id: 'v-1', nameAr: 'صيدلية النور', status: 'approved' },
-      { id: 'v-pending', nameAr: 'محل معلق', status: 'pending' },
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        nameAr: 'صيدلية النور',
+        status: 'approved',
+        categoryId: 'c1',
+      },
+      {
+        id: '55555555-5555-4555-8555-555555555555',
+        nameAr: 'محل معلق',
+        status: 'pending',
+        categoryId: 'c1',
+      },
     ]);
     push = {
       sendToUser: jest
@@ -154,6 +204,7 @@ describe('StockWatchService (F32 discovery)', () => {
       notifications as unknown as Repository<Notification>,
       vendors as unknown as Repository<Vendor>,
       push as unknown as PushService,
+      fakeRepo([{ id: 'c1', slug: 'pharmacy', isActive: true }]) as never,
     );
   });
 
@@ -161,105 +212,165 @@ describe('StockWatchService (F32 discovery)', () => {
     products.store.find((p) => p.id === id)!;
 
   it('watch an out-of-stock product; idempotent; sets the stockout marker when missing', async () => {
-    const r1 = await svc.watch('cust-1', 'p-out', CALLER);
+    const r1 = await svc.watch(
+      'cust-1',
+      '11111111-1111-4111-8111-111111111111',
+      CALLER,
+    );
     expect(r1.watching).toBe(true);
     expect(r1.already).toBe(false);
-    expect(prod('p-out').lastStockoutAt).toBeTruthy();
-    const r2 = await svc.watch('cust-1', 'p-out', CALLER);
+    expect(
+      prod('11111111-1111-4111-8111-111111111111').lastStockoutAt,
+    ).toBeTruthy();
+    const r2 = await svc.watch(
+      'cust-1',
+      '11111111-1111-4111-8111-111111111111',
+      CALLER,
+    );
     expect(r2.already).toBe(true);
     expect(watchers.store).toHaveLength(1);
-    expect(await svc.isWatching('cust-1', 'p-out')).toBe(true);
-    expect(await svc.watchingIds('cust-1')).toEqual(['p-out']);
+    expect(
+      await svc.isWatching('cust-1', '11111111-1111-4111-8111-111111111111'),
+    ).toBe(true);
+    expect(await svc.watchingIds('cust-1')).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
   });
 
   it('watch an in-stock product is a 400; unknown product / hidden product is a 404', async () => {
-    await expect(svc.watch('cust-1', 'p-in', CALLER)).rejects.toThrow(
-      'المنتج متوفر أصلًا',
-    );
+    await expect(
+      svc.watch('cust-1', '22222222-2222-4222-8222-222222222222', CALLER),
+    ).rejects.toThrow('المنتج متوفر أصلًا');
     await expect(svc.watch('cust-1', 'nope', CALLER)).rejects.toThrow(
       'المنتج غير موجود',
     );
-    await expect(svc.watch('cust-1', 'p-hidden', CALLER)).rejects.toThrow(
-      'المنتج غير موجود',
-    );
+    await expect(
+      svc.watch('cust-1', '33333333-3333-4333-8333-333333333333', CALLER),
+    ).rejects.toThrow('المنتج غير موجود');
     // The platform owner CAN watch a pending vendor's product.
     await expect(
-      svc.watch('admin-1', 'p-hidden', ADMIN),
+      svc.watch('admin-1', '33333333-3333-4333-8333-333333333333', ADMIN),
     ).resolves.toMatchObject({ watching: true });
   });
 
   it('unwatch is idempotent', async () => {
-    await svc.watch('cust-1', 'p-out', CALLER);
-    expect((await svc.unwatch('cust-1', 'p-out')).removed).toBe(true);
-    expect((await svc.unwatch('cust-1', 'p-out')).removed).toBe(false);
-    expect(await svc.isWatching('cust-1', 'p-out')).toBe(false);
+    await svc.watch('cust-1', '11111111-1111-4111-8111-111111111111', CALLER);
+    expect(
+      (await svc.unwatch('cust-1', '11111111-1111-4111-8111-111111111111'))
+        .removed,
+    ).toBe(true);
+    expect(
+      (await svc.unwatch('cust-1', '11111111-1111-4111-8111-111111111111'))
+        .removed,
+    ).toBe(false);
+    expect(
+      await svc.isWatching('cust-1', '11111111-1111-4111-8111-111111111111'),
+    ).toBe(false);
   });
 
   it('restock notifies once; a second restock without a new stockout notifies nobody', async () => {
-    await svc.watch('cust-1', 'p-out', CALLER);
-    await svc.watch('cust-2', 'p-out', CALLER);
-    prod('p-out').lastStockoutAt = T1;
-    prod('p-out').stock = 5;
-    const r1 = await svc.noteStockChange('p-out', 0, true);
+    await svc.watch('cust-1', '11111111-1111-4111-8111-111111111111', CALLER);
+    await svc.watch('cust-2', '11111111-1111-4111-8111-111111111111', CALLER);
+    prod('11111111-1111-4111-8111-111111111111').lastStockoutAt = T1;
+    prod('11111111-1111-4111-8111-111111111111').stock = 5;
+    const r1 = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      0,
+      true,
+    );
     expect(r1).toEqual({ restocked: true, notified: 2, stockedOut: false });
     expect(notifications.store).toHaveLength(2);
     expect(notifications.store[0].type).toBe('back_in_stock');
-    expect(notifications.store[0].data.productId).toBe('p-out');
+    expect(notifications.store[0].data.productId).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
     expect(push.sendToUser).toHaveBeenCalledTimes(2);
     expect(push.sendToUser.mock.calls[0][1].tag).toContain(
-      'back-in-stock-p-out-',
+      'back-in-stock-11111111-1111-4111-8111-111111111111-',
     );
     // Restock again (5 -> 10) with no new out-of-stock period: silence.
-    prod('p-out').stock = 10;
-    const r2 = await svc.noteStockChange('p-out', 5, true);
+    prod('11111111-1111-4111-8111-111111111111').stock = 10;
+    const r2 = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      5,
+      true,
+    );
     expect(r2.notified).toBe(0);
     expect(notifications.store).toHaveLength(2);
     expect(push.sendToUser).toHaveBeenCalledTimes(2);
   });
 
   it('a new sell-out re-arms the watchers: the next restock notifies again', async () => {
-    await svc.watch('cust-1', 'p-out', CALLER);
-    prod('p-out').lastStockoutAt = T1;
-    prod('p-out').stock = 5;
-    await svc.noteStockChange('p-out', 0, true);
+    await svc.watch('cust-1', '11111111-1111-4111-8111-111111111111', CALLER);
+    prod('11111111-1111-4111-8111-111111111111').lastStockoutAt = T1;
+    prod('11111111-1111-4111-8111-111111111111').stock = 5;
+    await svc.noteStockChange('11111111-1111-4111-8111-111111111111', 0, true);
     expect(notifications.store).toHaveLength(1);
     // Sell out again (5 -> 0): a NEW event.
-    prod('p-out').stock = 0;
-    const s = await svc.noteStockChange('p-out', 5, true);
+    prod('11111111-1111-4111-8111-111111111111').stock = 0;
+    const s = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      5,
+      true,
+    );
     expect(s.stockedOut).toBe(true);
-    prod('p-out').lastStockoutAt = T2;
+    prod('11111111-1111-4111-8111-111111111111').lastStockoutAt = T2;
     // Restock: notified again (T2 != T1).
-    prod('p-out').stock = 3;
-    const r = await svc.noteStockChange('p-out', 0, true);
+    prod('11111111-1111-4111-8111-111111111111').stock = 3;
+    const r = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      0,
+      true,
+    );
     expect(r.notified).toBe(1);
     expect(notifications.store).toHaveLength(2);
   });
 
   it('a push failure never breaks the restock: the in-app row still exists, no throw', async () => {
     push.sendToUser.mockRejectedValueOnce(new Error('push service down'));
-    await svc.watch('cust-1', 'p-out', CALLER);
-    prod('p-out').lastStockoutAt = T1;
-    prod('p-out').stock = 5;
-    const r = await svc.noteStockChange('p-out', 0, true);
+    await svc.watch('cust-1', '11111111-1111-4111-8111-111111111111', CALLER);
+    prod('11111111-1111-4111-8111-111111111111').lastStockoutAt = T1;
+    prod('11111111-1111-4111-8111-111111111111').stock = 5;
+    const r = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      0,
+      true,
+    );
     expect(r).toEqual({ restocked: true, notified: 1, stockedOut: false });
     expect(notifications.store).toHaveLength(1);
   });
 
   it('no transition, no work: in-stock stays in-stock, out-of-stock stays out', async () => {
-    const r1 = await svc.noteStockChange('p-in', 5, true); // 5 -> 5
+    const r1 = await svc.noteStockChange(
+      '22222222-2222-4222-8222-222222222222',
+      5,
+      true,
+    ); // 5 -> 5
     expect(r1).toEqual({ restocked: false, notified: 0, stockedOut: false });
-    const r2 = await svc.noteStockChange('p-out', 0, true); // 0 -> 0
+    const r2 = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      0,
+      true,
+    ); // 0 -> 0
     expect(r2).toEqual({ restocked: false, notified: 0, stockedOut: false });
     expect(notifications.store).toHaveLength(0);
   });
 
   it('isAvailable false counts as out of stock; flipping it back on is a restock', async () => {
-    prod('p-in').isAvailable = false;
-    const w = await svc.watch('cust-1', 'p-in', CALLER);
+    prod('22222222-2222-4222-8222-222222222222').isAvailable = false;
+    const w = await svc.watch(
+      'cust-1',
+      '22222222-2222-4222-8222-222222222222',
+      CALLER,
+    );
     expect(w.watching).toBe(true);
-    prod('p-in').lastStockoutAt = T1;
-    prod('p-in').isAvailable = true;
-    const r = await svc.noteStockChange('p-in', 5, false);
+    prod('22222222-2222-4222-8222-222222222222').lastStockoutAt = T1;
+    prod('22222222-2222-4222-8222-222222222222').isAvailable = true;
+    const r = await svc.noteStockChange(
+      '22222222-2222-4222-8222-222222222222',
+      5,
+      false,
+    );
     expect(r.notified).toBe(1);
   });
 
@@ -267,11 +378,21 @@ describe('StockWatchService (F32 discovery)', () => {
     watchers.save.mockRejectedValueOnce(
       Object.assign(new Error('duplicate key'), { code: '23505' }),
     );
-    const r = await svc.watch('cust-1', 'p-out', CALLER);
-    expect(r).toEqual({ watching: true, already: true, productId: 'p-out' });
+    const r = await svc.watch(
+      'cust-1',
+      '11111111-1111-4111-8111-111111111111',
+      CALLER,
+    );
+    expect(r).toEqual({
+      watching: true,
+      already: true,
+      productId: '11111111-1111-4111-8111-111111111111',
+    });
     watchers.save.mockRejectedValueOnce(
       Object.assign(new Error('boom'), { code: 'XX000' }),
     );
-    await expect(svc.watch('cust-1', 'p-out', CALLER)).rejects.toThrow('boom');
+    await expect(
+      svc.watch('cust-1', '11111111-1111-4111-8111-111111111111', CALLER),
+    ).rejects.toThrow('boom');
   });
 });

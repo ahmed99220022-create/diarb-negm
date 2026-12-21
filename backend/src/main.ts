@@ -30,6 +30,7 @@ import {
 } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
 import { RecurringService } from './recurring/recurring.service';
+import { FinanceService } from './finance/finance.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -615,7 +616,7 @@ async function bootstrap() {
       next: (err?: unknown) => void,
     ) => {
       if (isLargeJsonRoute(req.method, req.url))
-        return largeJson(req as never, res as never, next);
+        return largeJson(req, res as never, next);
       return next();
     },
   );
@@ -1471,6 +1472,12 @@ async function bootstrap() {
       const commerce = app.get(CommerceService);
       sched.registerDailyTask('expire-stale-bookings', () =>
         commerce.expireStaleAwaitingBookings(),
+      );
+      // Coverage1 P2-11: recurring-expense reminders were manual-only;
+      // the daily check rides the same timer (alert key dedupes).
+      const financeSvc = app.get(FinanceService);
+      sched.registerDailyTask('check-recurring-expense-reminders', () =>
+        financeSvc.checkRecurringRemindersScheduled(),
       );
       // R4-D422: نفس الإلغاء كمهمة فاصلة كل 15 دقيقة — مهلة الحجز
       // 24 ساعة مدة حقيقية لا يوم تقويمي، فالقلب الدائم والإشعار

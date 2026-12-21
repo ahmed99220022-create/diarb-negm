@@ -453,8 +453,8 @@ describe('P2-2/P2-8 orphan sweep is bounded SQL + throttled', () => {
     expect(first.skipped).toBe(false);
     expect(queries).toHaveLength(4); // retention off by default
     for (const q of queries) {
-      expect(q).toContain("jsonb_typeof(n.data->$1) = 'string'");
-      expect(q).toContain('LIMIT 500');
+      expect(q).toContain("jsonb_typeof(n2.data->$1) = 'string'");
+      expect(q).toContain('LIMIT 1000');
       expect(q).toContain('NOT EXISTS');
     }
     const second = await svc.cleanupOrphanNotifications({
@@ -545,18 +545,18 @@ describe('P2-6 stock-watch cooldown', () => {
   it('rapid out->in toggling does not re-notify within 10min', async () => {
     const t0 = new Date('2026-12-21T10:00:00Z');
     const product = {
-      id: 'p1',
+      id: '11111111-1111-4111-8111-111111111111',
       nameAr: 'دواء',
       stock: 5,
       isAvailable: true,
-      vendorId: 'v1',
+      vendorId: '22222222-2222-4222-8222-222222222222',
       quantityType: null,
       lastStockoutAt: new Date(t0.getTime() + 60_000),
     };
     const watcher = {
       id: 'w1',
       userId: 'u1',
-      productId: 'p1',
+      productId: '11111111-1111-4111-8111-111111111111',
       lastNotifiedStockoutAt: t0,
       createdAt: t0,
     };
@@ -568,16 +568,32 @@ describe('P2-6 stock-watch cooldown', () => {
       {
         find: () => Promise.resolve([watcher]),
         save: (x: unknown) => Promise.resolve(x),
+        update: () => Promise.resolve({ affected: 1 }),
       } as never,
       {
         findOne: () => Promise.resolve(product),
         save: (x: unknown) => Promise.resolve(x),
       } as never,
       notifications as never,
-      { findOne: () => Promise.resolve({ nameAr: 'صيدلية' }) } as never,
+      {
+        findOne: () =>
+          Promise.resolve({
+            nameAr: 'صيدلية',
+            status: 'approved',
+            categoryId: 'c1',
+          }),
+      } as never,
       { sendToUser: jest.fn(() => Promise.resolve()) } as never,
+      {
+        findOne: () =>
+          Promise.resolve({ id: 'c1', slug: 'pharmacy', isActive: true }),
+      } as never,
     );
-    const r = await svc.noteStockChange('p1', 0, true);
+    const r = await svc.noteStockChange(
+      '11111111-1111-4111-8111-111111111111',
+      0,
+      true,
+    );
     expect(r).toMatchObject({ restocked: true, notified: 0 });
     expect(notifications.save).not.toHaveBeenCalled();
   });

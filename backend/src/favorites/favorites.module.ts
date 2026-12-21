@@ -32,15 +32,26 @@ import {
   UseGuards,
   BadRequestException,
   NotFoundException,
+  ValidationPipe,
+  Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource, EntityManager } from 'typeorm';
 import { IsIn, IsString, MaxLength } from 'class-validator';
-import { Favorite, Vendor, Product, VendorStatus } from '../entities';
+import { Favorite, Vendor, Product, VendorStatus, Category } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { presentProductImage } from '../product-contract';
+import { isCategoryActive } from '../category-gates';
+
+/** Coverage1 P1-2: hard per-user ceiling (was unbounded — one account
+ *  could pin the whole catalogue and every list read paid for it). */
+export const MAX_FAVORITES_PER_USER = 500;
+/** R55 rule: a non-UUID target id is the honest 404, never a uuid
+ *  cast 500 in Postgres. */
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const FAVORITE_TARGET_TYPES = ['vendor', 'product'] as const;
 export type FavoriteTargetType = (typeof FAVORITE_TARGET_TYPES)[number];
@@ -56,14 +67,41 @@ export class FavoritesService {
     @InjectRepository(Favorite) private favs: Repository<Favorite>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
+    // Coverage1 P1-1: the disabled-category gate needs the category
+    // row. Optional only for direct unit construction; Nest always
+    // injects it (FavoritesModule registers Category below), and a
+    // missing repo fails CLOSED for non-privileged callers (see
+    // categoryActive) instead of silently reopening the leak.
+    @Optional()
+    @InjectRepository(Category)
+    private cats?: Repository<Category>,
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
-  /** The target must exist and be visible to this caller: a vendor
-   *  row (any status — a pending vendor can be pinned before approval
-   *  and surfaces once approved); a product only when its vendor is
-   *  approved, or the caller owns the vendor / is the platform owner
-   *  (the same visibility rule as getProduct — a pending vendor's
-   *  products stay hidden from other customers). */
+  private async categoryActive(categoryId: string | null | undefined) {
+    if (!categoryId) return false;
+    if (!this.cats) return false; // fail closed, never leak
+    const cat = await this.cats.findOne({ where: { id: categoryId } });
+    return isCategoryActive(cat);
+  }
+  private async activeCategoryIds(ids: string[]): Promise<Set<string>> {
+    const uniq = [...new Set(ids.filter(Boolean))];
+    if (!uniq.length || !this.cats) return new Set();
+    const cats = await this.cats.find({
+      where: uniq.map((id) => ({ id })),
+    });
+    return new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
+  }
+
+  /** The target must exist and be visible to this caller
+   *  (Coverage1 P1-1 — same gate as the catalogue):
+   *  - vendor: approved, or pending (pin-before-approval is the
+   *    documented F32 behaviour; it surfaces in listMine only once
+   *    approved), AND in an active category. Suspended/rejected or
+   *    disabled-category vendors are 404 like they do not exist.
+   *  - product: its vendor must exist (an orphan product never
+   *    passes), be approved, and sit in an active category.
+   *  The vendor owner / platform admin keep their panel visibility. */
   private async assertVisibleTarget(
     targetType: FavoriteTargetType,
     targetId: string,
@@ -72,15 +110,32 @@ export class FavoritesService {
     if (targetType === 'vendor') {
       const v = await this.vendors.findOne({ where: { id: targetId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
+      const privileged = v.ownerId === caller.id || caller.role === 'admin';
+      if (!privileged) {
+        if (v.status !== 'approved' && v.status !== 'pending')
+          throw new NotFoundException('النشاط غير موجود');
+        if (!(await this.categoryActive(v.categoryId)))
+          throw new NotFoundException('النشاط غير موجود');
+      }
       return { vendorId: v.id };
     }
     const p = await this.products.findOne({ where: { id: targetId } });
     if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    const privileged =
-      !!v && (v.ownerId === caller.id || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged)
-      throw new NotFoundException('المنتج غير موجود');
+    if (!v) throw new NotFoundException('المنتج غير موجود');
+    const privileged = v.ownerId === caller.id || caller.role === 'admin';
+    if (!privileged) {
+      if (v.status !== 'approved')
+        throw new NotFoundException('المنتج غير موجود');
+      if (!(await this.categoryActive(v.categoryId)))
+        throw new NotFoundException('المنتج غير موجود');
+      if (
+        p.categoryId &&
+        p.categoryId !== v.categoryId &&
+        !(await this.categoryActive(p.categoryId))
+      )
+        throw new NotFoundException('المنتج غير موجود');
+    }
     return { vendorId: p.vendorId };
   }
 
@@ -93,42 +148,59 @@ export class FavoritesService {
     if (!dto.targetId || typeof dto.targetId !== 'string') {
       throw new BadRequestException('حدّد الهدف الأول');
     }
-    await this.assertVisibleTarget(dto.targetType, dto.targetId, caller);
-    const existing = await this.favs.findOne({
-      where: { userId, targetType: dto.targetType, targetId: dto.targetId },
-    });
-    if (existing)
-      return {
-        pinned: true,
-        already: true,
-        targetType: dto.targetType,
-        targetId: dto.targetId,
-      };
-    try {
-      await this.favs.save(
-        this.favs.create({
-          userId,
-          targetType: dto.targetType,
-          targetId: dto.targetId,
-        }),
+    if (!UUID_RE.test(dto.targetId)) {
+      throw new NotFoundException(
+        dto.targetType === 'vendor' ? 'النشاط غير موجود' : 'المنتج غير موجود',
       );
-    } catch (e) {
-      // ultimate-db: سباق تثبيت متزامن — الفائز أنشأ الصف والفهرس
-      // الفريد صدّ الخاسر بـ23505. التثبيت idempotent بوعد الواجهة،
-      // فالخاسر already:true لا 500 (كان 2×500 من 40 طلبًا متزامنًا).
-      if ((e as { code?: string })?.code === '23505') {
-        return {
-          pinned: true,
-          already: true,
-          targetType: dto.targetType,
-          targetId: dto.targetId,
-        };
+    }
+    await this.assertVisibleTarget(dto.targetType, dto.targetId, caller);
+    const insert = async (
+      favs: Repository<Favorite>,
+    ): Promise<'inserted' | 'already'> => {
+      const existing = await favs.findOne({
+        where: { userId, targetType: dto.targetType, targetId: dto.targetId },
+      });
+      if (existing) return 'already';
+      // Coverage1 P1-2 cap, checked inside the per-user advisory
+      // lock below so concurrent pins cannot race past it.
+      if (typeof favs.count === 'function') {
+        const n = await favs.count({ where: { userId } });
+        if (n >= MAX_FAVORITES_PER_USER)
+          throw new BadRequestException(
+            `وصلت لأقصى عدد مفضلة (${MAX_FAVORITES_PER_USER}) — شيل حاجة الأول`,
+          );
       }
-      throw e;
+      try {
+        await favs.save(
+          favs.create({
+            userId,
+            targetType: dto.targetType,
+            targetId: dto.targetId,
+          }),
+        );
+      } catch (e) {
+        // ultimate-db: سباق تثبيت متزامن — الفائز أنشأ الصف والفهرس
+        // الفريد صدّ الخاسر بـ23505. التثبيت idempotent بوعد الواجهة،
+        // فالخاسر already:true لا 500 (كان 2×500 من 40 طلبًا متزامنًا).
+        if ((e as { code?: string })?.code === '23505') return 'already';
+        throw e;
+      }
+      return 'inserted';
+    };
+    let outcome: 'inserted' | 'already';
+    if (this.ds && typeof this.ds.transaction === 'function') {
+      outcome = await this.ds.transaction(async (mgr: EntityManager) => {
+        await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `favorites-pin:${userId}`,
+        ]);
+        return insert(mgr.getRepository(Favorite));
+      });
+    } else {
+      outcome = await insert(this.favs);
     }
     return {
       pinned: true,
-      already: false,
+      already: outcome === 'already',
       targetType: dto.targetType,
       targetId: dto.targetId,
     };
@@ -140,6 +212,9 @@ export class FavoritesService {
     if (!FAVORITE_TARGET_TYPES.includes(targetType as FavoriteTargetType)) {
       throw new BadRequestException('نوع الهدف لازم يكون نشاط أو منتج');
     }
+    // Non-UUID can match no row (and must not reach the uuid column).
+    if (!UUID_RE.test(targetId ?? ''))
+      return { removed: false, targetType, targetId };
     const res = await this.favs.delete({
       userId,
       targetType: targetType as FavoriteTargetType,
@@ -151,10 +226,11 @@ export class FavoritesService {
   /** The customer's «مفضلتي» list: pinned vendors + pinned products
    *  with the display fields the list needs. Targets deleted since
    *  pinning are skipped (never a dangling row). Newest pin first. */
-  async listMine(userId: string) {
+  async listMine(userId: string, caller?: AuthedUser) {
     const rows = await this.favs.find({
       where: { userId },
       order: { createdAt: 'DESC' },
+      take: MAX_FAVORITES_PER_USER,
     });
     const vendorIds = rows
       .filter((r) => r.targetType === 'vendor')
@@ -180,6 +256,19 @@ export class FavoritesService {
     const vendorById = new Map(
       [...vendors, ...productVendors].map((v) => [v.id, v]),
     );
+    // Coverage1 P1-1: a pin made before a suspension / category
+    // disable must not keep leaking the hidden row (status, area,
+    // price, stock). Public rule = approved vendor + active
+    // category; the vendor owner / admin keep panel visibility.
+    const activeCats = await this.activeCategoryIds(
+      [...vendorById.values()].map((v) => v.categoryId),
+    );
+    const vendorVisible = (v: Vendor | undefined): boolean => {
+      if (!v) return false;
+      if (caller && (caller.role === 'admin' || v.ownerId === caller.id))
+        return true;
+      return v.status === 'approved' && activeCats.has(v.categoryId);
+    };
     const productById = new Map(products.map((p) => [p.id, p]));
     const outVendors: Array<{
       id: string;
@@ -207,7 +296,7 @@ export class FavoritesService {
     for (const r of rows) {
       if (r.targetType === 'vendor') {
         const v = vendorById.get(r.targetId);
-        if (v)
+        if (v && vendorVisible(v))
           outVendors.push({
             id: v.id,
             nameAr: v.nameAr,
@@ -222,6 +311,7 @@ export class FavoritesService {
         const p = productById.get(r.targetId);
         if (!p) continue;
         const v = vendorById.get(p.vendorId);
+        if (!vendorVisible(v)) continue;
         outProducts.push({
           id: p.id,
           nameAr: p.nameAr,
@@ -249,6 +339,8 @@ export class FavoritesService {
     const rows = await this.favs.find({
       where: { userId },
       select: { targetType: true, targetId: true },
+      order: { createdAt: 'DESC' },
+      take: MAX_FAVORITES_PER_USER,
     });
     return {
       vendors: rows
@@ -265,6 +357,7 @@ export class FavoritesService {
     targetType: FavoriteTargetType,
     targetId: string,
   ): Promise<boolean> {
+    if (!UUID_RE.test(targetId ?? '')) return false;
     const row = await this.favs.findOne({
       where: { userId, targetType, targetId },
     });
@@ -278,7 +371,10 @@ export class FavoritesController {
 
   @UseGuards(JwtAuthGuard)
   @Post()
-  pin(@CurrentUser() u: AuthedUser, @Body() dto: PinFavoriteDto) {
+  pin(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PinFavoriteDto,
+  ) {
     return this.svc.pin(u.id, dto, u);
   }
 
@@ -295,12 +391,12 @@ export class FavoritesController {
   @UseGuards(JwtAuthGuard)
   @Get()
   listMine(@CurrentUser() u: AuthedUser) {
-    return this.svc.listMine(u.id);
+    return this.svc.listMine(u.id, u);
   }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Favorite, Vendor, Product])],
+  imports: [TypeOrmModule.forFeature([Favorite, Vendor, Product, Category])],
   controllers: [FavoritesController],
   providers: [FavoritesService],
   exports: [FavoritesService],

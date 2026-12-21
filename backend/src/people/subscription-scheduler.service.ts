@@ -559,6 +559,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     fn: DailyTask,
     opts: SchedulerTaskOptions = {},
   ) {
+    if (!name?.trim() || typeof fn !== 'function')
+      throw new Error('registerDailyTask: name and fn are required');
+    if (this.tasks.has(name)) {
+      // Coverage1 P2-19: duplicate registration used to silently
+      // replace the earlier task. Keep the first, log loudly.
+      console.error(
+        `[scheduler] duplicate daily task "${name}" ignored — first registration kept`,
+      );
+      return;
+    }
     this.tasks.set(name, {
       fn,
       timeoutMs: opts.timeoutMs,
@@ -580,6 +590,22 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     intervalMs: number,
     opts: SchedulerTaskOptions = {},
   ) {
+    if (!name?.trim() || typeof fn !== 'function')
+      throw new Error('registerIntervalTask: name and fn are required');
+    if (
+      !Number.isFinite(intervalMs) ||
+      intervalMs < 10 ||
+      intervalMs > 7 * 24 * 60 * 60 * 1000
+    )
+      throw new Error(
+        `registerIntervalTask "${name}": intervalMs must be 10..604800000, got ${intervalMs}`,
+      );
+    if (this.intervalTasks.has(name)) {
+      console.error(
+        `[scheduler] duplicate interval task "${name}" ignored — first registration kept`,
+      );
+      return;
+    }
     const exclusive = opts.exclusive !== false;
     this.intervalTasks.set(name, {
       fn,
@@ -771,7 +797,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     }
     const startedAt = new Date().toISOString();
     const today = dayStr(now)!;
-    const dayOfMonth = now.getDate();
+    // Coverage1 P2-19: derive from the Cairo day string, not the
+    // server-local calendar (they diverge around midnight/DST).
+    const dayOfMonth = Number(today.slice(8, 10));
     const dueSoonUntil = addCalendarDays(today, 7); // R4-D426: أيام تقويمية لا 7×86400000 عبر DST
     const report: DailyJobReport = {
       date: today,
