@@ -7031,17 +7031,18 @@ export class PeopleService {
    *  Shared by listSubscribers and duesSummary so the two surfaces
    *  can never disagree about who counts. */
   private subscriberRows(rows: SubscriptionSummary[]): SubscriberRow[] {
-    // R65 — commission-only vendors are skipped ENTIRELY here (no
-    // subscription row/dues/reminders/suspension): the status 'none'
-    // gate below already excludes them (buildSubscriptionSummary
-    // reports 'none' for a commission-only vendor), and this explicit
-    // model check keeps them out even if a legacy subscription row
-    // predates a model switch.
+    // Money review 2026-12-21 (high): a commission-only vendor with
+    // HISTORICAL subscription arrears (from before the model switch)
+    // must stay in dues — excluding the model entirely hid that debt
+    // from totalOwed, asymmetric with historical commission owed by
+    // a subscription-only vendor. buildSubscriptionSummary already
+    // reports status 'none' when a commission-only vendor owes
+    // nothing, so the status gate alone excludes the clean ones;
+    // commission-only months themselves accrue 0 via terms history.
     return rows.filter(
       (r) =>
         r.subscriptionId &&
         r.status !== 'none' &&
-        r.revenueModel !== 'commission' &&
         r.vendorStatus !== 'pending' &&
         r.vendorStatus !== 'rejected',
     );

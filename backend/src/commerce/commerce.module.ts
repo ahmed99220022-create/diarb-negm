@@ -8621,6 +8621,13 @@ export class CommerceService {
     }
     // R55: a non-UUID orderId must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
+    const preOrder = await this.orders.findOne({ where: { id: orderId } });
+    if (preOrder)
+      await this.assertDirectRefundNotSelf(
+        user,
+        preOrder.userId,
+        preOrder.vendorId,
+      );
     const APPROVED = [
       'approved',
       'cash_pending_admin',
@@ -14630,6 +14637,24 @@ export class CommerceService {
     await assertNotSelfDealing(this.ds, admin, r.userId);
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     await assertNotSelfDealing(this.ds, admin, v?.ownerId);
+  }
+  /** Direct refund twin of assertRefundNotSelf (money review
+   *  2026-12-21, high): refundOrder/refundBooking execute money
+   *  immediately, so a delegated refunds.execute holder must not
+   *  refund his own purchase or a purchase owed by his own
+   *  activity — same guard as approveRefund, before any mutation.
+   *  Platform owner exempt inside
+   *  assertNotSelfDealing (DB admin). */
+  private async assertDirectRefundNotSelf(
+    user: AuthedUser,
+    customerId: string,
+    vendorId: string | null | undefined,
+  ) {
+    await assertNotSelfDealing(this.ds, user, customerId);
+    if (vendorId) {
+      const v = await this.vendors.findOne({ where: { id: vendorId } });
+      await assertNotSelfDealing(this.ds, user, v?.ownerId);
+    }
   }
   async approveRefund(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -25087,6 +25112,12 @@ export class CommerceService {
     const preBooking = await this.bookings.findOne({
       where: { id: bookingId },
     });
+    if (preBooking)
+      await this.assertDirectRefundNotSelf(
+        user,
+        preBooking.userId,
+        await this.vendorIdForBooking(preBooking),
+      );
     if (
       preBooking &&
       (preBooking.paymentStatus === 'paid' ||

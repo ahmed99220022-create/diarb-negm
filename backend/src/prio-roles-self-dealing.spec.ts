@@ -16,6 +16,7 @@ import { CatalogService } from './catalog/catalog.module';
 import { PeopleService } from './people/people.module';
 import { OpsService } from './ops/ops.module';
 import { SettlementsService } from './settlements/settlements.module';
+import { CommerceService } from './commerce/commerce.module';
 import type { DataSource } from 'typeorm';
 
 const V = '11111111-1111-4111-8111-111111111111';
@@ -272,5 +273,59 @@ describe('self-dealing: patched-surface pins', () => {
     expect(count('settlements/settlements.module.ts')).toBeGreaterThanOrEqual(
       2,
     );
+  });
+});
+
+describe('self-dealing: direct refund (money review 2026-12-21)', () => {
+  type CommerceApi = {
+    ds: unknown;
+    orders: unknown;
+    bookings: unknown;
+    vendors: unknown;
+    vendorIdForBooking: () => Promise<string>;
+    refundOrder: (...args: unknown[]) => Promise<unknown>;
+    refundBooking: (...args: unknown[]) => Promise<unknown>;
+  };
+  function svc(customerId: string, vendorOwner: string) {
+    const s = Object.create(CommerceService.prototype) as CommerceApi;
+    const tx = jest.fn(() => Promise.reject(new Error('tx reached')));
+    s.ds = { ...(fakeDs() as object), transaction: tx };
+    s.orders = {
+      findOne: () =>
+        Promise.resolve({ id: V, userId: customerId, vendorId: V }),
+    };
+    s.bookings = {
+      findOne: () =>
+        Promise.resolve({
+          id: V,
+          userId: customerId,
+          vendorId: V,
+          paymentStatus: 'paid',
+          bookingNumber: 'BK-1',
+        }),
+    };
+    s.vendors = {
+      findOne: () => Promise.resolve({ id: V, ownerId: vendorOwner }),
+    };
+    s.vendorIdForBooking = () => Promise.resolve(V);
+    return { s, tx };
+  }
+  it('delegated refunds.execute holder cannot refund his OWN order', async () => {
+    const { s, tx } = svc(ME, OTHER);
+    await expect(s.refundOrder(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    expect(tx).not.toHaveBeenCalled();
+  });
+  it('... nor an order owed by his OWN activity', async () => {
+    const { s, tx } = svc(OTHER, ME);
+    await expect(s.refundOrder(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    expect(tx).not.toHaveBeenCalled();
+  });
+  it('... nor his OWN booking / own-activity booking', async () => {
+    const a = svc(ME, OTHER);
+    await expect(a.s.refundBooking(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    expect(a.tx).not.toHaveBeenCalled();
+    const b = svc(OTHER, ME);
+    await expect(b.s.refundBooking(V, me)).rejects.toThrow(/ماينفعش تقرّر/);
+    expect(b.tx).not.toHaveBeenCalled();
   });
 });
