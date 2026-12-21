@@ -138,11 +138,10 @@ const EXCLUDED: string[] = [
   //    extractor ('يا' is half of a dnPick pair whose EN side is supplied
   //    at render; the other is a truncated escape). Not standalone UI.
   'يا',
-  'احذف\\',
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it('partial = 0 and none = exactly the 67 documented exclusions', () => {
+  it('partial = 0 and none = exactly the 66 documented exclusions', () => {
     const src = html
       .replace(/data:image[^"']+/g, '')
       .replace(/var DICT = \{[\s\S]*?\n\};/, '');
@@ -171,8 +170,8 @@ describe('i18n coverage — no real UI string left untranslated', () => {
     // every exclusion is still present (a stale entry fails too, so
     // the list is pruned deliberately, never silently).
     expect(none.sort()).toEqual([...EXCLUDED].sort());
-    expect(EXCLUDED.length).toBe(67);
-    expect(new Set(EXCLUDED).size).toBe(67);
+    expect(EXCLUDED.length).toBe(66);
+    expect(new Set(EXCLUDED).size).toBe(66);
   }, 120000);
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {
