@@ -100,8 +100,8 @@ describe('P0 auth/legacy — handlers enforce it before any effect', () => {
   const reset = read('reset/reset.module.ts');
 
   it('deleteUser: owner-only first, no grantable assertOwner', () => {
-    const i = admin.indexOf('async deleteUser(id: string, admin: AuthedUser)');
-    const body = admin.slice(i, i + 600);
+    const i = admin.indexOf('async deleteUser(\n    id: string,');
+    const body = admin.slice(i, i + 900);
     expect(body).toContain('assertDestructiveOwnerOnly(this.ds, admin)');
     expect(body).not.toContain("assertOwner(admin, 'admin.users')");
     expect(body.indexOf('assertDestructiveOwnerOnly')).toBeLessThan(

@@ -135,6 +135,18 @@ async function req(
     body: parseApiBody(await res.json().catch(() => ({}))),
   };
 }
+// Legacy destructive-confirm contract: DELETE /admin/users/:id
+// requires {confirmText: 'احذف', previewHash} from the delete-preview
+// GET with the same token (wrong phrase -> 400, stale hash -> 409).
+async function deleteUserPreviewed(id: string, token?: string) {
+  const pv = await req('GET', `/admin/users/${id}/delete-preview`, token);
+  expect(pv.status).toBe(200);
+  expect(pv.body.previewHash).toBeTruthy();
+  return req('DELETE', `/admin/users/${id}`, token, {
+    confirmText: 'احذف',
+    previewHash: pv.body.previewHash,
+  });
+}
 describe('email uniqueness + return restores data + owner delete frees email', () => {
   const stamp = Date.now();
   const email = `rereg-${stamp}@example.test`;
@@ -214,11 +226,7 @@ describe('email uniqueness + return restores data + owner delete frees email', (
       password: ownerPw,
     });
     expect(owner.body.token).toBeTruthy();
-    const del = await req(
-      'DELETE',
-      `/admin/users/${firstId}`,
-      owner.body.token,
-    );
+    const del = await deleteUserPreviewed(firstId, owner.body.token);
     expect([200, 201]).toContain(del.status);
     expect(
       (

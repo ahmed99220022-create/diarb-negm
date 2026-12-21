@@ -77,6 +77,12 @@ import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { assertOwnerOrGranted, assertDestructiveOwnerOnly } from '../rbac';
 import {
+  LEGACY_DESTRUCTIVE_PHRASES,
+  assertLegacyPreviewHash,
+  assertLegacyTypedPhrase,
+  legacyPreviewHash,
+} from '../legacy-destructive-confirm';
+import {
   isSparedUserRow,
   RESET_SPARE,
   demoPhone,
@@ -437,6 +443,33 @@ export class ResetService {
    *  قاعدة البيانات admin، لا ادعاء الـ JWT ولا صلاحية دور مخصص. */
   private async assertOwner(admin: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, admin, granted);
+  }
+
+  /** Fingerprint state for the reset preview: exactly what the
+   *  owner saw (counts, spared, named candidates, standing rule).
+   *  keepIds are not in it — they are chosen from these previewed
+   *  candidates and computeResetPlan refuses any other id. */
+  private resetPreviewState(plan: ResetPlan) {
+    return {
+      deleted: plan.deleted,
+      sparedUserIds: plan.sparedUsers.map((u) => u.id).sort(),
+      sparedVendorIds: plan.sparedVendors.map((v) => v.id).sort(),
+      sparedOrders: [...plan.sparedOrders].sort(),
+      sparedBookings: [...plan.sparedBookings].sort(),
+      sparedMissing: [...plan.sparedMissing].sort(),
+      spareCandidateIds: plan.spareCandidates.map((c) => c.id).sort(),
+      standingAccountsRule: plan.standingAccountsRule,
+      standingAccountsCount: plan.standingAccountsCount,
+    };
+  }
+
+  /** Live existence of one storage object, for the bound preview.
+   *  Listing failure / unconfigured storage throws — preview and
+   *  execute both fail closed, never a silent "unknown". */
+  private async storageObjectExists(clean: string): Promise<boolean> {
+    const parent = clean.split('/').slice(0, -1).join('/');
+    const listed = await this.uploads.listObjects(parent || clean);
+    return listed.includes(clean);
   }
 
   private async audit(
@@ -1262,6 +1295,14 @@ export class ResetService {
     const plan = await this.computeResetPlan({ mode });
     return {
       mode,
+      // Bound preview: execute must echo this hash + typed phrase;
+      // drift between preview and execute rejects 409.
+      previewHash: legacyPreviewHash(
+        'legacy.admin.reset',
+        { mode },
+        this.resetPreviewState(plan),
+      ),
+      confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
       deleted: plan.deleted,
       spared: {
         users: plan.sparedUsers.map((u) => u.fullName),
@@ -1306,6 +1347,8 @@ export class ResetService {
       password: string;
       keepIds?: string[];
       requestId: string;
+      confirmText?: string;
+      previewHash?: string;
     },
   ) {
     // P0: destructive execution is the Platform Owner alone, checked
@@ -1318,6 +1361,11 @@ export class ResetService {
     const requestId = String(dto.requestId ?? '').trim();
     if (!requestId) throw new BadRequestException('معرّف الطلب إجباري');
     if (!dto.password) throw new BadRequestException('كلمة المرور إجبارية');
+    // Typed phrase re-proven BEFORE idempotent replay is returned —
+    // a stored result is never handed to a request that could not
+    // execute now. (previewHash is checked only on fresh execution
+    // below: after a wipe the live state has legitimately drifted.)
+    assertLegacyTypedPhrase(dto.confirmText);
     pruneResetResults();
     // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
     const replay = resetResults.get(requestId);
@@ -1418,7 +1466,21 @@ export class ResetService {
         // لا أن تعيد رفض 401 المخزن.
         throw e;
       }
-      const plan = await this.computeResetPlan({ mode, keepIds: dto.keepIds });
+      // Bound preview: recompute the previewed state (no keepIds —
+      // the selection is bounded to the previewed candidates and
+      // validated inside computeResetPlan) and refuse drift 409
+      // before the started record or any deletion.
+      const previewPlan = await this.computeResetPlan({ mode });
+      assertLegacyPreviewHash(
+        'legacy.admin.reset',
+        { mode },
+        this.resetPreviewState(previewPlan),
+        dto.previewHash,
+      );
+      const plan =
+        dto.keepIds === undefined
+          ? previewPlan
+          : await this.computeResetPlan({ mode, keepIds: dto.keepIds });
       // WGF2 (GAP-2) — سجل البدء قبل أي حذف: التزام مستقل ينجو
       // حتى من قتل العملية منتصف المسح؛ القارئ اللاحق يربطه بسجل
       // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
@@ -1802,18 +1864,50 @@ export class ResetService {
   }
 
   // ---------- حذف كائن تخزين واحد (D19) ----------
-  async deleteStorageObject(path: string, admin: AuthedUser) {
-    // P0: owner-only execution (granted admin.storage/'*' refused),
-    // fresh step-up proof, and a fail-closed pre-audit BEFORE the
-    // delete — if the started row cannot be written, nothing is
-    // removed. Still legacy: no typed phrase / bound preview yet,
-    // and not enabled through the Action Registry.
-    await assertDestructiveOwnerOnly(this.ds, admin);
-    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+  /** Bound preview (grantable preparation): does the object exist
+   *  right now, fingerprinted for the execute call. */
+  async previewStorageObject(path: string, admin: AuthedUser) {
+    await this.assertOwner(admin, 'admin.storage');
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
+    const exists = await this.storageObjectExists(clean);
+    return {
+      path: clean,
+      exists,
+      previewHash: legacyPreviewHash(
+        'legacy.admin.storage_delete',
+        { path: clean },
+        { exists },
+      ),
+      confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
+    };
+  }
+
+  async deleteStorageObject(
+    path: string,
+    admin: AuthedUser,
+    confirm?: { confirmText?: unknown; previewHash?: unknown },
+  ) {
+    // P0: owner-only execution (granted admin.storage/'*' refused),
+    // fresh step-up proof, typed phrase, fingerprint-bound preview
+    // (drift 409), and a fail-closed pre-audit BEFORE the delete —
+    // if the started row cannot be written, nothing is removed.
+    // Still legacy: not enabled through the Action Registry.
+    await assertDestructiveOwnerOnly(this.ds, admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    assertLegacyTypedPhrase(confirm?.confirmText);
+    const clean = (path ?? '').trim().replace(/^\/+/, '');
+    if (!clean || clean.includes('..')) {
+      throw new BadRequestException('مسار التخزين غير صحيح');
+    }
+    assertLegacyPreviewHash(
+      'legacy.admin.storage_delete',
+      { path: clean },
+      { exists: await this.storageObjectExists(clean) },
+      confirm?.previewHash,
+    );
     await this.audit(
       admin,
       'admin.storage_delete_started',

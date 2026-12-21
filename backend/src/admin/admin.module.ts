@@ -176,6 +176,12 @@ import {
   TEAM_GRANTABLE_PERMISSIONS,
   platformOptionVeto,
 } from '../rbac';
+import {
+  LEGACY_DESTRUCTIVE_PHRASES,
+  assertLegacyPreviewHash,
+  assertLegacyTypedPhrase,
+  legacyPreviewHash,
+} from '../legacy-destructive-confirm';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -418,6 +424,9 @@ export class ResetDto {
   @ArrayMaxSize(50000)
   keepIds?: string[];
   @IsString() @IsNotEmpty() @MaxLength(128) requestId!: string;
+  // Bound preview: typed phrase + fingerprint from reset-preview.
+  @IsString() @IsNotEmpty() @MaxLength(32) confirmText!: string;
+  @IsString() @IsNotEmpty() @MaxLength(128) previewHash!: string;
 }
 
 // Fix round 22 (W2) — server-side in-flight delete registry. The
@@ -2288,12 +2297,64 @@ export class AdminService {
    *  another assignee's work) but their createdById is NULLED (R35,
    *  S11-D-14 — the column is nullable since R35, so no creator id
    *  dangles at a deleted user). */
-  async deleteUser(id: string, admin: AuthedUser) {
+  /** Fingerprint state for the user-delete preview: who this is
+   *  plus the headline cascade counts the owner saw. */
+  private async deleteUserPreviewState(u: User) {
+    const [vendors, orders, bookings] = await Promise.all([
+      this.ds.getRepository(Vendor).count({ where: { ownerId: u.id } }),
+      this.orders.count({ where: { userId: u.id } }),
+      this.bookings.count({ where: { userId: u.id } }),
+    ]);
+    return {
+      userId: u.id,
+      fullName: u.fullName,
+      role: u.role,
+      status: u.status,
+      email: u.email ?? null,
+      phone: u.phone ?? null,
+      counts: { vendors, orders, bookings },
+    };
+  }
+
+  /** Bound preview (grantable preparation): identity + counts,
+   *  fingerprinted for the execute call. */
+  async deleteUserPreview(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin, 'admin.users');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
+    const state = await this.deleteUserPreviewState(u);
+    return {
+      user: {
+        id: u.id,
+        fullName: u.fullName,
+        role: u.role,
+        status: u.status,
+      },
+      counts: state.counts,
+      previewHash: legacyPreviewHash(
+        'legacy.admin.user_delete',
+        { userId: id },
+        state,
+      ),
+      confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
+    };
+  }
+
+  async deleteUser(
+    id: string,
+    admin: AuthedUser,
+    confirm?: { confirmText?: unknown; previewHash?: unknown },
+  ) {
     // P0: destructive execution is the Platform Owner alone — a
     // granted admin.users (or '*') prepares, never executes.
     await assertDestructiveOwnerOnly(this.ds, admin);
     // Tier-1 step-up (Phase2 track B): fresh password proof required.
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    // Typed phrase before any lookup/effect; the bound previewHash
+    // is recomputed below once the account is loaded and cleared
+    // the protection checks — drift rejects 409, nothing deleted.
+    assertLegacyTypedPhrase(confirm?.confirmText);
 
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
@@ -2309,6 +2370,12 @@ export class AdminService {
       throw new ForbiddenException('ممنوع تمسح حساب مديرك — حماية التسلسل');
     }
     await assertCanActOnUser(this.ds, admin, u.id);
+    assertLegacyPreviewHash(
+      'legacy.admin.user_delete',
+      { userId: id },
+      await this.deleteUserPreviewState(u),
+      confirm?.previewHash,
+    );
     const fullName = u.fullName;
     const role = u.role;
     const email = u.email;
@@ -6821,12 +6888,23 @@ export class AdminController {
   activateUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.activateUser(id, u);
   }
+  /** Bound preview for the user hard-delete (preparation only). */
+  @RequirePermissions('admin.users')
+  @Get('users/:id/delete-preview')
+  deleteUserPreview(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteUserPreview(id, u);
+  }
   /** F6 — owner-only hard delete of a user account (403 for non-owners;
-   *  403 for the owner account itself or the signed-in account). */
+   *  403 for the owner account itself or the signed-in account).
+   *  Body: {confirmText, previewHash} from delete-preview. */
   @RequirePermissions('admin.users')
   @Delete('users/:id')
-  deleteUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.deleteUser(id, u);
+  deleteUser(
+    @Param('id') id: string,
+    @Body() body: { confirmText?: unknown; previewHash?: unknown },
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.deleteUser(id, u, body ?? {});
   }
   /** R64 (D1-8) — owner-only delete of a delivery company by name:
    *  every courier carrying that company becomes freelance («حر»).
@@ -6872,10 +6950,20 @@ export class AdminController {
    *  مفصولة بفواصل (مصفوفة تُحوَّل إلى «a,b,c») لا بشرطات — يُعاد
    *  وصلها هنا (مسارات الدلو مولّدة بصيغة uuid فلا فاصلة فيها
    *  أصلًا). */
+  /** Bound preview for the storage-object delete (preparation). */
+  @RequirePermissions('admin.storage')
+  @Get('storage-preview')
+  previewStorageObject(
+    @Query('path') path: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.resetSvc.previewStorageObject(path ?? '', u);
+  }
   @RequirePermissions('admin.storage')
   @Delete('storage/*path')
   deleteStorageObject(
     @Param('path') path: unknown,
+    @Body() body: { confirmText?: unknown; previewHash?: unknown },
     @CurrentUser() u: AuthedUser,
   ) {
     const raw = Array.isArray(path)
@@ -6883,7 +6971,7 @@ export class AdminController {
       : typeof path === 'string'
         ? path.split(',').join('/')
         : '';
-    return this.resetSvc.deleteStorageObject(raw, u);
+    return this.resetSvc.deleteStorageObject(raw, u, body ?? {});
   }
   /** حذف مهمة شركة (D21-B7، D1 #9 — مالك فقط). */
   @RequirePermissions('company_tasks.delete')

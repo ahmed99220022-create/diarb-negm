@@ -949,10 +949,10 @@ describe('admin route classification gate', () => {
       ADMIN_ROUTE_CLASSIFICATION.map((c) => [`${c.method} ${c.path}`, c]),
     );
     expect(byKey.get('POST /admin/reset')?.justification).toContain(
-      'not fingerprint-bound',
+      'fingerprint-bound reset-preview',
     );
     // P0 (2026-12-21): execution owner-only in the backend, storage
-    // step-up + fail-closed pre-audit; phrase/bound preview still gap.
+    // step-up + fail-closed pre-audit, typed phrase + bound preview.
     expect(byKey.get('DELETE /admin/storage/*path')?.justification).toContain(
       'fail-closed pre-audit before deletion',
     );
