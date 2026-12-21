@@ -5390,6 +5390,8 @@ export class BookingWaitlist {
   @Column({ type: 'date' }) date!: string;
   @Column({ type: 'varchar', length: 255 }) startTime!: string;
   @Column({ type: 'int', default: 60 }) durationMinutes!: number;
+  // ADV8 P2-X1: party size for a table wait (null for other types).
+  @Column({ type: 'int', nullable: true }) guests?: number | null;
   @Column({ type: 'varchar', length: 255, default: 'waiting' }) status!:
     'waiting' | 'notified' | 'cancelled' | 'expired';
   @Column({ type: 'timestamptz', nullable: true }) notifiedAt?: Date | null;

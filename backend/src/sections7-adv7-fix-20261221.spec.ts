@@ -424,8 +424,9 @@ describe('P2-S1/S2/S3 service requests', () => {
   });
   it('broadcast load is capped in the query', () => {
     expect(svcReq).toContain('ADV7 P2-S2');
-    expect(svcReq).toContain('take: 500');
-    expect(svcReq).toContain('take: 2000');
+    // ADV8 P2-S2b: caps ride the rotating query builder now.
+    expect(svcReq).toContain('.take(500)');
+    expect(svcReq).toContain('.take(2000)');
   });
   it('quote note clears to null; no-change patch refused', async () => {
     const s = Object.create(

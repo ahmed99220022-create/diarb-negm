@@ -305,7 +305,14 @@ export function proposeSequentialMoves(args: {
     for (let dayOff = 0; dayOff <= horizon && !found; dayOff++) {
       const date = shiftDate(b.date, dayOff);
       if (args.daysOff?.includes(date)) continue;
-      if (args.workingDays && !args.workingDays.includes(weekday(date)))
+      // ADV8 P2-B3b: a legacy stored [] means «every day» (same
+      // semantics as doctorSettingsOf / salon checks), never
+      // «no day is valid» — it used to null every proposal.
+      if (
+        args.workingDays &&
+        args.workingDays.length &&
+        !args.workingDays.includes(weekday(date))
+      )
         continue;
       for (
         let t = minutes(args.workingFrom);
