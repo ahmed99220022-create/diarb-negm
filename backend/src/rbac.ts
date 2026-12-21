@@ -110,7 +110,7 @@ export async function findScopeRow<T>(
     // not satisfy TypeORM's ObjectLiteral index signature; the
     // entity target itself is always a real entity class.
     const repo = ds.getRepository(entity as EntityTarget<ObjectLiteral>);
-    return (await repo.findOne({ where, select } as never)) as T | null;
+    return (await repo.findOne({ where, select })) as T | null;
   } catch (e) {
     if (isProvenMissingTableError(e)) return null;
     throw new ForbiddenException(SCOPE_RESOLUTION_DENIED);
@@ -130,16 +130,10 @@ export async function findScopeRow<T>(
  *     (custom role / team row), scoped exactly as granted.
  *   - 'none': no platform authority beyond earned capacities. */
 export type PlatformAuthorityLevel =
-  | 'platform-owner'
-  | 'admin'
-  | 'delegated'
-  | 'none';
+  'platform-owner' | 'admin' | 'delegated' | 'none';
 
 export function platformAuthorityLevel(
-  dbUser:
-    | { role?: string | null; email?: string | null }
-    | null
-    | undefined,
+  dbUser: { role?: string | null; email?: string | null } | null | undefined,
   delegated = false,
 ): PlatformAuthorityLevel {
   if (dbUser?.role === 'admin') {
@@ -156,10 +150,7 @@ export function platformAuthorityLevel(
  *  by every owner-only execution check so "admin" alone can never
  *  drift back into meaning "owner". */
 export function isPlatformOwnerRow(
-  dbUser:
-    | { role?: string | null; email?: string | null }
-    | null
-    | undefined,
+  dbUser: { role?: string | null; email?: string | null } | null | undefined,
 ): boolean {
   return platformAuthorityLevel(dbUser) === 'platform-owner';
 }
@@ -2265,11 +2256,10 @@ export async function assertOwnerOrGrantedForVendor(
     if (vendorId) {
       // DB error here denies (findScopeRow) — it must not read as
       // "no team row" and fall through to a weaker check.
-      const team = await findScopeRow<VendorTeamMember>(
-        ds,
-        VendorTeamMember,
-        { userId: user.id, vendorId },
-      );
+      const team = await findScopeRow<VendorTeamMember>(ds, VendorTeamMember, {
+        userId: user.id,
+        vendorId,
+      });
       if (team && teamMembershipActive(team)) {
         for (const perm of grantedPermissions) {
           if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) continue;
@@ -2710,12 +2700,7 @@ export class PermissionsGuard implements CanActivate {
         e: EntityTarget<ScopeTargetRow>,
         select: FindOptionsSelect<ScopeTargetRow>,
       ): Promise<ScopeTargetRow | null> =>
-        findScopeRow<ScopeTargetRow>(
-          this.ds,
-          e,
-          { id },
-          select as Record<string, boolean>,
-        );
+        findScopeRow<ScopeTargetRow>(this.ds, e, { id }, select);
       const vendor = await find(Vendor, { id: true, ownerId: true });
       if (vendor) {
         vendorId = vendor.id ?? id;
@@ -3054,12 +3039,7 @@ export class PermissionsGuard implements CanActivate {
         select: FindOptionsSelect<ScopeTargetRow>,
         rowId: string = id,
       ): Promise<ScopeTargetRow | null> =>
-        findScopeRow<ScopeTargetRow>(
-          this.ds,
-          e,
-          { id: rowId },
-          select as Record<string, boolean>,
-        );
+        findScopeRow<ScopeTargetRow>(this.ds, e, { id: rowId }, select);
       try {
         const order = await find(Order, { vendorId: true });
         if (order) {

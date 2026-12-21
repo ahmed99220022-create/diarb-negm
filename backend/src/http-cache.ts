@@ -557,7 +557,9 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         ? existingCc
         : cacheable && rule
           ? publicCc(rule.maxAgeSec)
-          : status >= 400 || !isGetLike || path.toLowerCase().startsWith('/auth/')
+          : status >= 400 ||
+              !isGetLike ||
+              path.toLowerCase().startsWith('/auth/')
             ? 'no-store'
             : 'private, no-cache';
 

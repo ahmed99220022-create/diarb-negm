@@ -212,9 +212,9 @@ describe('R56 NEW-3 logout revocation', () => {
     );
     const { svc } = makeService(users, nonces);
     const uid = '11111111-1111-4111-8111-111111111111';
-    await expect(
-      svc.logoutPending(uid, 'nonce-value-123456'),
-    ).rejects.toThrow('connection reset');
+    await expect(svc.logoutPending(uid, 'nonce-value-123456')).rejects.toThrow(
+      'connection reset',
+    );
     // The legacy slot (tokenVersion bump = all devices) never ran.
     expect(users.createQueryBuilder).not.toHaveBeenCalled();
   });

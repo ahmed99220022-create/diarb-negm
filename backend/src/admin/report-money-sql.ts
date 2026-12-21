@@ -85,8 +85,7 @@ export function orderPctTs(
   if (accruesSnapshot !== null && accruesSnapshot !== undefined)
     return num(snapshot);
   if (snapshot !== null && snapshot !== undefined) return num(snapshot);
-  if (th?.kind)
-    return histAccruesTs(th) ? num(th.commissionPercent) : 0;
+  if (th?.kind) return histAccruesTs(th) ? num(th.commissionPercent) : 0;
   return commissionPctTs(v, globalPct);
 }
 export function bookingPctTs(
@@ -100,8 +99,7 @@ export function bookingPctTs(
   if (accruesSnapshot !== null && accruesSnapshot !== undefined)
     return num(snapshot);
   if (snapshot !== null && snapshot !== undefined) return num(snapshot);
-  if (th?.kind)
-    return histAccruesTs(th) ? num(th.commissionPercent) : 0;
+  if (th?.kind) return histAccruesTs(th) ? num(th.commissionPercent) : 0;
   if (!v.exists) return 0;
   return commissionPctTs(v, globalPct);
 }
@@ -137,10 +135,7 @@ export function collectedOrderTotalTs(o: CollectedOrderInput): number {
     ) {
       base =
         o.status === 'delivered'
-          ? Math.max(
-              o.total,
-              num(o.amountDueNow) + num(o.balanceDue),
-            )
+          ? Math.max(o.total, num(o.amountDueNow) + num(o.balanceDue))
           : num(o.amountDueNow);
     } else if (
       o.status !== 'delivered' &&
@@ -211,7 +206,13 @@ export function orderCommissionTs(
     return 0;
   return commissionOf(
     collectedOrderTotalTs(o),
-    orderPctTs(o.commissionRateSnapshot, v, globalPct, o.terms, o.commissionAccruesSnapshot),
+    orderPctTs(
+      o.commissionRateSnapshot,
+      v,
+      globalPct,
+      o.terms,
+      o.commissionAccruesSnapshot,
+    ),
   );
 }
 
@@ -258,6 +259,12 @@ export function bookingCommissionTs(
         : 0;
   return commissionOf(
     Math.max(0, round2(paidBase - num(b.refundAmt))),
-    bookingPctTs(b.commissionRateSnapshot, v, globalPct, b.terms, b.commissionAccruesSnapshot),
+    bookingPctTs(
+      b.commissionRateSnapshot,
+      v,
+      globalPct,
+      b.terms,
+      b.commissionAccruesSnapshot,
+    ),
   );
 }

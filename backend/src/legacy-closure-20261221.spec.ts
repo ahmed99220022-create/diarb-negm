@@ -18,10 +18,7 @@ import {
 import { of } from 'rxjs';
 import type { AuthedUser } from './common';
 import { AuditLog, Employee, RoleEntity, User } from './entities';
-import {
-  DEFAULT_PLATFORM_OWNER_EMAIL,
-  assertExplicitPrepare,
-} from './rbac';
+import { DEFAULT_PLATFORM_OWNER_EMAIL, assertExplicitPrepare } from './rbac';
 import { ADMIN_ROUTE_CLASSIFICATION } from './action-registry/admin-route-classification';
 import {
   LEGACY_OWNER_ONLY_ROUTES,
@@ -73,7 +70,10 @@ function permDs(
         if (entity === Employee)
           return Promise.resolve({ accountStatus: 'active', managerId: null });
         if (entity === RoleEntity)
-          return Promise.resolve({ name: 'staff-probe', permissions: rolePerms });
+          return Promise.resolve({
+            name: 'staff-probe',
+            permissions: rolePerms,
+          });
         return Promise.resolve(null);
       },
       find: () => Promise.resolve([]),
@@ -122,8 +122,9 @@ describe('legacy high inventory — owner-only execution interceptor', () => {
       'DELETE /admin/backups/:id',
     ]) {
       const [method, p] = key.split(' ');
-      expect(legacyOwnerOnlyRouteFor(method, p.replace(':id', VENDOR_ID)))
-        .toBeDefined();
+      expect(
+        legacyOwnerOnlyRouteFor(method, p.replace(':id', VENDOR_ID)),
+      ).toBeDefined();
     }
     // read/medium preparation routes are NOT intercepted
     for (const [method, p] of [
@@ -147,8 +148,7 @@ describe('legacy high inventory — owner-only execution interceptor', () => {
     const audits: Array<Record<string, unknown>> = [];
     const ds = {
       getRepository: (entity: unknown) => ({
-        findOne: () =>
-          Promise.resolve(entity === User ? actor : null),
+        findOne: () => Promise.resolve(entity === User ? actor : null),
         create: (x: Record<string, unknown>) => x,
         save: (x: Record<string, unknown>) => {
           if (entity === AuditLog) audits.push(x);
@@ -164,7 +164,7 @@ describe('legacy high inventory — owner-only execution interceptor', () => {
           path: '/admin/backups',
           url: '/admin/backups',
           ip: '127.0.0.1',
-          user: authed(String(actor?.id ?? 'ghost')),
+          user: authed(typeof actor?.id === 'string' ? actor.id : 'ghost'),
         }),
       }),
     };
@@ -268,8 +268,7 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
     const ds = {
       ...permDs(ownerRow, []),
       getRepository: (entity: unknown) => ({
-        findOne: () =>
-          Promise.resolve(entity === User ? ownerRow : null),
+        findOne: () => Promise.resolve(entity === User ? ownerRow : null),
         find: () => Promise.resolve([]),
         count: () => Promise.resolve(counts.products ?? 2),
         create: (x: unknown) => x,
@@ -297,7 +296,7 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
           return Promise.resolve(x);
         },
       },
-    }) as unknown as CatalogService & {
+    }) as unknown as Omit<CatalogService, 'deleteVendorCascade'> & {
       deleteVendorCascade: jest.Mock;
     };
     svc.deleteVendorCascade = jest.fn(() => Promise.resolve());
@@ -306,7 +305,10 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
 
   it('preview returns counts + actor-bound token + phrases', async () => {
     const { svc } = makeSvc();
-    const pv = await svc.deleteVendorPreview(VENDOR_ID, authed(OWNER_ID, 'admin'));
+    const pv = await svc.deleteVendorPreview(
+      VENDOR_ID,
+      authed(OWNER_ID, 'admin'),
+    );
     expect(pv.counts.products).toBe(2);
     expect(pv.previewHash).toMatch(/^\d+\.[0-9a-f]{64}$/);
     expect(pv.confirmPhrases).toContain('احذف');
@@ -314,7 +316,10 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
 
   it('wrong phrase 400; missing/drifted/other-actor token 409; cascade untouched', async () => {
     const { svc } = makeSvc();
-    const pv = await svc.deleteVendorPreview(VENDOR_ID, authed(OWNER_ID, 'admin'));
+    const pv = await svc.deleteVendorPreview(
+      VENDOR_ID,
+      authed(OWNER_ID, 'admin'),
+    );
     await expect(
       svc.deleteVendor(VENDOR_ID, authed(OWNER_ID, 'admin'), {
         confirmText: 'حذف',
@@ -333,20 +338,23 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
         previewHash: pv.previewHash,
       }),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(svc.deleteVendorCascade).not.toHaveBeenCalled();
-    expect(drifted.deleteVendorCascade).not.toHaveBeenCalled();
+    expect(svc.deleteVendorCascade.mock.calls).toHaveLength(0);
+    expect(drifted.deleteVendorCascade.mock.calls).toHaveLength(0);
   });
 
   it('matching phrase + token: pre-audit then cascade', async () => {
     const { svc, audits } = makeSvc();
-    const pv = await svc.deleteVendorPreview(VENDOR_ID, authed(OWNER_ID, 'admin'));
+    const pv = await svc.deleteVendorPreview(
+      VENDOR_ID,
+      authed(OWNER_ID, 'admin'),
+    );
     const res = await svc.deleteVendor(VENDOR_ID, authed(OWNER_ID, 'admin'), {
       confirmText: 'DELETE',
       previewHash: pv.previewHash,
     });
     expect(res.deleted).toBe(true);
     expect(audits).toContain('vendor.delete_started');
-    expect(svc.deleteVendorCascade).toHaveBeenCalledTimes(1);
+    expect(svc.deleteVendorCascade.mock.calls).toHaveLength(1);
   });
 
   it('frontend sends phrase + previewHash from delete-preview (both handlers)', () => {
@@ -354,7 +362,9 @@ describe('DELETE /vendors/:id — phrase + bound preview', () => {
       path.join(__dirname, '..', '..', 'frontend', 'index.html'),
       'utf-8',
     );
-    expect(html.split("'/delete-preview'").length - 1).toBeGreaterThanOrEqual(2);
+    expect(html.split("'/delete-preview'").length - 1).toBeGreaterThanOrEqual(
+      2,
+    );
     expect(
       html.split("apiDelete('/vendors/' + id, {body: {confirmText:").length - 1,
     ).toBe(2);
@@ -462,8 +472,7 @@ describe('reset — keepIds binding + replay', () => {
               },
             },
           ]);
-        if (sql.includes('auth_sessions'))
-          return Promise.resolve([sessionRow]);
+        if (sql.includes('auth_sessions')) return Promise.resolve([sessionRow]);
         return Promise.resolve([]);
       },
     };
@@ -528,29 +537,63 @@ describe('reset — keepIds binding + replay', () => {
       sparedOrders: [],
       sparedBookings: [],
       sparedMissing: [],
-      spareCandidates: [{ id: 'order:1', kind: 'order', label: 'x', checkedByDefault: true }],
+      spareCandidates: [
+        { id: 'order:1', kind: 'order', label: 'x', checkedByDefault: true },
+      ],
       standingAccountsRule: 'kept',
       standingAccountsCount: 0,
     };
     // every deleted*Ids family the state builder reads
     for (const k of [
-      'deletedUserIds','deletedVendorIds','deletedProductIds','deletedOrderIds',
-      'deletedOrderItemIds','deletedOrderHistoryIds','deletedBookingIds',
-      'deletedDeliveryIds','deletedNotificationIds','deletedReceiptIds',
-      'deletedPaymentConfirmationIds','deletedRefundIds','deletedReviewIds',
-      'deletedTaskIds','deletedPushIds','deletedSubReceiptIds',
-      'deletedSubscriptionIds','deletedSubPaymentIds','deletedPlanHistoryIds',
-      'deletedReportIds','deletedAddressIds','deletedJobIds',
-      'deletedApplicationIds','deletedSeekerIds','deletedServiceRequestIds',
-      'deletedQuoteIds','deletedTicketIds','deletedTicketReplyIds',
-      'deletedTicketNoteIds','deletedViewingRequestIds','deletedViewingHourIds',
-      'deletedHallPricingIds','deletedTeamMemberIds','deletedVerificationIds',
-      'deletedVerificationDocIds','deletedViolationIds','deletedEmployeeIds',
-      'deletedEmployeeActivityIds','deletedOtpIds','deletedAdIds',
-      'deletedAdPaymentIds','deletedSettlementIds','deletedNewsIds',
-      'deletedBannerIds','deletedCourierIds','deletedResourceIds',
+      'deletedUserIds',
+      'deletedVendorIds',
+      'deletedProductIds',
+      'deletedOrderIds',
+      'deletedOrderItemIds',
+      'deletedOrderHistoryIds',
+      'deletedBookingIds',
+      'deletedDeliveryIds',
+      'deletedNotificationIds',
+      'deletedReceiptIds',
+      'deletedPaymentConfirmationIds',
+      'deletedRefundIds',
+      'deletedReviewIds',
+      'deletedTaskIds',
+      'deletedPushIds',
+      'deletedSubReceiptIds',
+      'deletedSubscriptionIds',
+      'deletedSubPaymentIds',
+      'deletedPlanHistoryIds',
+      'deletedReportIds',
+      'deletedAddressIds',
+      'deletedJobIds',
+      'deletedApplicationIds',
+      'deletedSeekerIds',
+      'deletedServiceRequestIds',
+      'deletedQuoteIds',
+      'deletedTicketIds',
+      'deletedTicketReplyIds',
+      'deletedTicketNoteIds',
+      'deletedViewingRequestIds',
+      'deletedViewingHourIds',
+      'deletedHallPricingIds',
+      'deletedTeamMemberIds',
+      'deletedVerificationIds',
+      'deletedVerificationDocIds',
+      'deletedViolationIds',
+      'deletedEmployeeIds',
+      'deletedEmployeeActivityIds',
+      'deletedOtpIds',
+      'deletedAdIds',
+      'deletedAdPaymentIds',
+      'deletedSettlementIds',
+      'deletedNewsIds',
+      'deletedBannerIds',
+      'deletedCourierIds',
+      'deletedResourceIds',
       'deletedWalletIds',
-    ]) (plan as Record<string, unknown>)[k] = [];
+    ])
+      (plan as Record<string, unknown>)[k] = [];
     (plan as Record<string, unknown>).deletedUserIds = ['u-9'];
     const svc = Object.assign(Object.create(ResetService.prototype), {
       ds: permDs(ownerRow, []),
@@ -588,9 +631,13 @@ describe('delegate-prepare registry', () => {
       previewState: () => Promise.resolve({ v: 1 }),
       execute: () => Promise.resolve({ done: true }),
     });
-    const pv = await executor.preview(authed('delegate-1'), 'provider.activate', {
-      input: { serviceId: 'database' },
-    });
+    const pv = await executor.preview(
+      authed('delegate-1'),
+      'provider.activate',
+      {
+        input: { serviceId: 'database' },
+      },
+    );
     expect(pv.canExecute).toBe(false);
     expect(seenCtx).toMatchObject({
       actorKind: 'preparer',
@@ -604,16 +651,19 @@ describe('delegate-prepare registry', () => {
         previewHash: pv.previewHash,
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(
-      auditRows.some((r) => String(r.action).endsWith('.refused')),
-    ).toBe(true);
+    expect(auditRows.some((r) => String(r.action).endsWith('.refused'))).toBe(
+      true,
+    );
   });
 
   it('expansion preview: explicit admin.config preparer passes, wildcard fails', async () => {
     const make = (actor: Record<string, unknown>, perms: string[]) =>
       new ExpansionCenterService(
         { findOne: () => Promise.resolve(null) } as never,
-        { create: (x: unknown) => x, save: (x: unknown) => Promise.resolve(x) } as never,
+        {
+          create: (x: unknown) => x,
+          save: (x: unknown) => Promise.resolve(x),
+        } as never,
         { findOne: () => Promise.resolve(actor) } as never,
         permDs(actor, perms) as never,
       );
@@ -679,14 +729,15 @@ describe('delegate-prepare registry', () => {
 });
 
 describe('executor executed-audit failure', () => {
-  function makeExecutor(auditSave: (row: { action: string }) => Promise<unknown>) {
+  function makeExecutor(
+    auditSave: (row: { action: string }) => Promise<unknown>,
+  ) {
     const auditRows: Array<{ action: string }> = [];
     const settleSql: string[] = [];
     const ds = {
       ...permDs(ownerRow, []),
       query: (sql: string) => {
-        if (sql.includes('auth_sessions'))
-          return Promise.resolve([sessionRow]);
+        if (sql.includes('auth_sessions')) return Promise.resolve([sessionRow]);
         if (sql.includes('INSERT INTO action_idempotency_records'))
           return Promise.resolve([{ status: 'in_progress' }]);
         if (sql.includes('action_idempotency_records')) {
@@ -725,10 +776,14 @@ describe('executor executed-audit failure', () => {
         return Promise.resolve({ saved: true });
       },
     });
-    const res = await executor.execute(authed(OWNER_ID, 'admin'), 'provider.draft.save', {
-      input: { serviceId: 'database' },
-      confirmText: undefined,
-    });
+    const res = await executor.execute(
+      authed(OWNER_ID, 'admin'),
+      'provider.draft.save',
+      {
+        input: { serviceId: 'database' },
+        confirmText: undefined,
+      },
+    );
     expect(res.result).toEqual({ saved: true });
     expect(runs).toBe(1);
     expect(executor.executedAuditFailures).toBe(1);
@@ -769,14 +824,20 @@ describe('executor executed-audit failure', () => {
     executor.registerHandler('probe.idempotent', {
       execute: () => Promise.resolve({ done: true }),
     });
-    const res = await executor.execute(authed(OWNER_ID, 'admin'), 'probe.idempotent', {
-      input: {},
-      idempotencyKey: 'key-1',
-    });
+    const res = await executor.execute(
+      authed(OWNER_ID, 'admin'),
+      'probe.idempotent',
+      {
+        input: {},
+        idempotencyKey: 'key-1',
+      },
+    );
     expect(res.result).toEqual({ done: true });
     expect(executor.executedAuditFailures).toBe(1);
     // completed UPDATE, never the release DELETE
-    expect(settleSql.some((s) => s.includes("status = 'completed'"))).toBe(true);
+    expect(settleSql.some((s) => s.includes("status = 'completed'"))).toBe(
+      true,
+    );
     expect(settleSql.some((s) => s.includes('DELETE FROM'))).toBe(false);
   });
 

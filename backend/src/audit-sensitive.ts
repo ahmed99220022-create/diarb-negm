@@ -70,10 +70,7 @@ function scrubBareSecrets(value: unknown, key = ''): unknown {
  *  not a credential, and auth audit rows correlate by it. Restore
  *  *Id keys whose original value is exactly a UUID; everything else
  *  the redactor masked stays masked. */
-function restoreUuidIdentifiers(
-  original: unknown,
-  redacted: unknown,
-): unknown {
+function restoreUuidIdentifiers(original: unknown, redacted: unknown): unknown {
   if (Array.isArray(original) && Array.isArray(redacted)) {
     return redacted.map((v, i) => restoreUuidIdentifiers(original[i], v));
   }

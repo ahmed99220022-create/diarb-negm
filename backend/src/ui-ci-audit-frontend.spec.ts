@@ -13,6 +13,7 @@
 //    rate-limit ceilings and no Cairo-day guard. CI pins below are
 //    structural (job blocks, wiring, no failure-swallowing), not
 //    bare text mentions.
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
@@ -130,21 +131,45 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
     return lines.slice(start, end).join('\n');
   }
-  const noSwallow = (b: string) => {
+  const noSwallow = (b: string, allowed: string[] = []) => {
     // ADV3: every known failure-swallowing shape, not just three:
     // continue-on-error, `|| true/echo/:/exit 0`, `; exit 0`, a
     // bare `exit 0`, step/job `if: false`, CircleCI `when: on_fail`
     // as the gate step, `set +e`, and any other `|| <command>`
     // fallback except the two fail-closed shapes used here
     // (`|| { ...; exit 1; }` and the psql-install `|| (sudo ...)`).
-    expect(b).not.toContain('continue-on-error');
-    expect(b).not.toMatch(/\|\|\s*(true|:|echo\b|exit\s+0)/);
-    expect(b).not.toMatch(/;\s*exit\s+0\b/);
-    expect(b).not.toMatch(/^\s*exit\s+0\s*$/m);
-    expect(b).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
-    expect(b).not.toContain('when: on_fail');
-    expect(b).not.toMatch(/\bset\s+\+e\b/);
-    for (const m of b.matchAll(/\|\|\s*(\S)/g)) {
+    // ADV4 P2-2: applied to EVERY gate job (e2e + summary included)
+    // and the shared CircleCI commands. The only exceptions are
+    // exact literal snippets passed in `allowed` (the documented
+    // partial-shard skip, the postgres-up success exit, the
+    // log-excerpt `|| true` grep counts, ensure-tools' missing
+    // flag) — each must be present verbatim, so editing one breaks
+    // this pin instead of silently widening the exception. Any
+    // YAML `if:` other than always() (e.g. an expression that is
+    // never true) and any CircleCI `when:` other than always /
+    // the run-python-full parameter also fail here.
+    let s = b;
+    for (const snippet of allowed) {
+      expect(s).toContain(snippet);
+      s = s.split(snippet).join('');
+    }
+    expect(s).not.toContain('continue-on-error');
+    expect(s).not.toMatch(/\|\|\s*(true|:|echo\b|exit\s+0)/);
+    expect(s).not.toMatch(/;\s*exit\s+0\b/);
+    expect(s).not.toMatch(/^\s*exit\s+0\s*$/m);
+    expect(s).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
+    for (const m of s.matchAll(/^\s*if:\s*(.+)$/gm)) {
+      expect(m[1].trim()).toBe('always()');
+    }
+    expect(s).not.toContain('when: on_fail');
+    for (const m of s.matchAll(/^\s*when:\s*(.+)$/gm)) {
+      expect(['always', '<< pipeline.parameters.run-python-full >>']).toContain(
+        m[1].trim(),
+      );
+    }
+    expect(s).not.toContain('branches-ignore');
+    expect(s).not.toMatch(/\bset\s+\+e\b/);
+    for (const m of s.matchAll(/\|\|\s*(\S)/g)) {
       expect(['{', '(']).toContain(m[1]);
     }
   };
@@ -157,20 +182,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // ADV3: the exact command line, not a bare text mention.
     expect(ccLint).toMatch(/^\s*npm run lint\s*$/m);
     noSwallow(ccLint);
-    noSwallow(block(gh, 'unit', 2).split('Summary')[0]);
-    noSwallow(block(gh, 'frontend', 2));
-    noSwallow(block(cc, 'unit', 2).split('log excerpt')[0]);
-    noSwallow(block(cc, 'frontend', 2));
     // The lint job is actually scheduled: heavy-suites lists it with
     // the gate branch filter, not just defined.
     const heavy = block(cc, 'heavy-suites', 2);
     expect(heavy).toContain('- lint:');
     expect(heavy).toContain('/^ci-verify-.*/');
-    // Inline index.html JS is eslint-linted via the lint script.
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(root, 'backend', 'package.json'), 'utf-8'),
-    ) as { scripts: { lint: string } };
-    expect(pkg.scripts.lint).toContain('tools/lint-frontend-inline.mjs');
     expect(
       fs.existsSync(path.join(root, 'tools', 'lint-frontend-inline.mjs')),
     ).toBe(true);
@@ -181,13 +197,167 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     ).toBe(true);
   });
 
+  it('ADV4 P2-1: lint script, eslint config and jest config are pinned verbatim', () => {
+    // The 249-error tree must be fixed in the files, never by
+    // weakening the checker: the lint script (every eslint leg +
+    // the inline tool with NO --baseline=/html argument), the
+    // eslint configs (rules + ignores, by sha256), the jest unit
+    // config and the e2e jest config are all pinned exactly.
+    // Any weakening — dropping a leg, adding ignores, turning off
+    // prettier, narrowing testRegex/rootDir, ignoring suites in
+    // the test scripts — breaks this test and needs a reviewed
+    // pin update in the same commit.
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(root, 'backend', 'package.json'), 'utf-8'),
+    ) as {
+      scripts: Record<string, string>;
+      jest: Record<string, unknown>;
+    };
+    expect(pkg.scripts.lint).toBe(
+      'eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs && cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" && node tools/lint-frontend-inline.mjs',
+    );
+    expect(pkg.scripts['lint:fix']).toBe(
+      'eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs --fix && cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" --fix',
+    );
+    expect(pkg.scripts.test).toBe(
+      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest',
+    );
+    expect(pkg.scripts['test:e2e']).toBe(
+      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --config ./test/jest-e2e.json',
+    );
+    expect(pkg.jest).toEqual({
+      moduleFileExtensions: ['js', 'json', 'ts'],
+      rootDir: 'src',
+      testRegex: '.*\\.spec\\.ts$',
+      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      collectCoverageFrom: ['**/*.(t|j)s'],
+      coverageDirectory: '../coverage',
+      testEnvironment: 'node',
+      moduleNameMapper: { '^(\\.{1,2}/.*)\\.js$': '$1' },
+    });
+    const e2eJest = JSON.parse(
+      fs.readFileSync(
+        path.join(root, 'backend', 'test', 'jest-e2e.json'),
+        'utf-8',
+      ),
+    ) as Record<string, unknown>;
+    expect(e2eJest).toEqual({
+      moduleFileExtensions: ['js', 'json', 'ts'],
+      rootDir: '.',
+      testEnvironment: 'node',
+      testRegex: '.e2e-spec.ts$',
+      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      testTimeout: 60000,
+    });
+    const sha = (p: string) =>
+      crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    expect(sha(path.join(root, 'eslint.config.mjs'))).toBe(
+      '76e4bdcda59b7ee9a4ba782eba87ae7dccbd41db8e30905eb0a9abfab629f97f',
+    );
+    expect(sha(path.join(root, 'backend', 'eslint.config.mjs'))).toBe(
+      '128130c37865dc02a33d6095836a9d9f36d17f7ffb93a06a4a81b35e17c8a6ce',
+    );
+    // Mandatory content as a second, readable layer over the hash.
+    const eslintCfg = fs.readFileSync(
+      path.join(root, 'eslint.config.mjs'),
+      'utf-8',
+    );
+    expect(eslintCfg).toContain(
+      "ignores: ['backend/dist/**', 'backend/node_modules/**']",
+    );
+    expect(eslintCfg).toContain('...tseslint.configs.recommendedTypeChecked');
+    expect(eslintCfg).toContain(
+      "'prettier/prettier': ['error', { endOfLine: 'auto' }]",
+    );
+    expect(eslintCfg).not.toMatch(/'(off|warn)'[^\n]*prettier/);
+    // Prettier's own config is part of the checker too.
+    for (const p of [
+      path.join(root, '.prettierrc'),
+      path.join(root, 'backend', '.prettierrc'),
+    ]) {
+      expect(JSON.parse(fs.readFileSync(p, 'utf-8'))).toEqual({
+        singleQuote: true,
+        trailingComma: 'all',
+      });
+    }
+  });
+
+  it('ADV4 P2-2: noSwallow covers every gate job and shared command', () => {
+    // GitHub: lint/unit/frontend/e2e/summary/python-full, whole
+    // blocks (summary steps included).
+    noSwallow(block(gh, 'unit', 2));
+    noSwallow(block(gh, 'frontend', 2));
+    noSwallow(block(gh, 'e2e', 2), [
+      [
+        '          if [ -n "${ONLY_SUITE:-}" ] && [ "${{ matrix.shard }}" != "0" ]; then',
+        '            echo "PARTIAL: skipping shard ${{ matrix.shard }} (partial mode, shard 0 only)"',
+        '            exit 0',
+        '          fi',
+      ].join('\n'),
+    ]);
+    noSwallow(block(gh, 'summary', 2));
+    noSwallow(block(gh, 'python-full', 2), [
+      "grep -c '^PASS ' /tmp/python-full.log | sed 's/^/PASS lines: /' || true",
+      "grep -c '^FAIL ' /tmp/python-full.log | sed 's/^/FAIL lines: /' || true",
+      'tail -n 5 /tmp/python-full.log || true',
+    ]);
+    // CircleCI: every job plus the shared commands they run.
+    noSwallow(block(cc, 'unit', 2));
+    noSwallow(block(cc, 'frontend', 2));
+    noSwallow(block(cc, 'e2e', 2), [
+      [
+        '            if [ -n "$ONLY_SUITE" ] && [ "<< parameters.shard >>" != "0" ]; then',
+        '              echo "skipping shard << parameters.shard >> (single-suite mode: $ONLY_SUITE)"',
+        '              exit 0',
+        '            fi',
+      ].join('\n'),
+    ]);
+    noSwallow(block(cc, 'python-full', 2), [
+      'echo "PASS lines: $(grep -c \'^PASS \' /tmp/python-full.log || true)"',
+      'echo "FAIL lines: $(grep -c \'^FAIL \' /tmp/python-full.log || true)"',
+      'tail -n 5 /tmp/python-full.log || true',
+    ]);
+    noSwallow(block(cc, 'ensure-tools', 2), ['|| missing=1']);
+    noSwallow(block(cc, 'require-shared-harness', 2));
+    noSwallow(block(cc, 'install-backend', 2));
+    noSwallow(block(cc, 'generate-vapid', 2));
+    noSwallow(block(cc, 'wait-postgres', 2), [
+      [
+        "              if psql -h 127.0.0.1 -p 5432 -U diarbnegm -d postgres -tAc 'select 1' >/dev/null 2>&1; then",
+        '                echo "postgres up"',
+        '                exit 0',
+        '              fi',
+      ].join('\n'),
+    ]);
+    noSwallow(block(cc, 'wait-translation-postgres', 2), [
+      [
+        "              if psql -h 127.0.0.1 -p 55432 -U diarbnegm -d postgres -tAc 'select 1' >/dev/null 2>&1; then",
+        '                echo "translation postgres up"',
+        '                exit 0',
+        '              fi',
+      ].join('\n'),
+    ]);
+    // The only `|| true` in either file are the three pinned
+    // log-excerpt grep counts above; a new one anywhere fails.
+    expect(gh.match(/\|\| true/g)).toHaveLength(3);
+    expect(cc.match(/\|\| true/g)).toHaveLength(3);
+    expect(gh).not.toContain('continue-on-error');
+    expect(cc).not.toContain('continue-on-error');
+  });
+
+  it('ADV4 P2-4: any skipped/todo unit test fails both unit jobs', () => {
+    for (const unit of [block(gh, 'unit', 2), block(cc, 'unit', 2)]) {
+      expect(unit).toContain("grep -E '^Tests:.*(skipped|todo)' /tmp/unit.log");
+      expect(unit).toContain('ANY skipped test fails the unit job');
+    }
+  });
+
   it('GitHub Actions runs Python FULL by default (not opt-in, not conditional)', () => {
     const py = block(gh, 'python-full', 2);
     expect(py).not.toMatch(/^ {4}if:/m); // job-level condition only; step-level if: always() is fine
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
-    noSwallow(py.split('Summary')[0]);
     expect(gh).not.toContain('inputs.run_python_full');
   });
 
@@ -195,7 +365,6 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     const param = block(cc, 'run-python-full', 2);
     expect(param).toContain('default: true');
     const py = block(cc, 'python-full', 2);
-    noSwallow(py.split('log excerpt')[0]);
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -248,20 +417,38 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     );
   });
 
-  it('ADV3: triggers cannot be narrowed away silently', () => {
-    // GitHub: exact push branches + manual dispatch, no path
-    // filters that could skip the gate on a gate branch.
+  it('ADV3+ADV4: triggers cannot be narrowed away silently', () => {
+    // GitHub: exact push branches + manual dispatch, no path/tag/
+    // ignore filters that could skip the gate on a gate branch,
+    // and no conditional (job or step) other than always().
     expect(gh).toContain("branches: [ci-github-actions, 'ci-verify-*']");
     expect(gh).toContain('workflow_dispatch:');
     expect(gh).not.toMatch(/^\s*paths(-ignore)?:/m);
+    expect(gh).not.toMatch(/^\s*branches-ignore:/m);
+    expect(gh).not.toMatch(/^\s*tags(-ignore)?:/m);
     expect(gh).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
+    for (const m of gh.matchAll(/^\s*if:\s*(.+)$/gm)) {
+      expect(m[1].trim()).toBe('always()');
+    }
+    // Exactly one job-level if: in the whole workflow (summary's).
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(1);
+    expect(block(gh, 'summary', 2)).toContain('    if: always()');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.
     const workflows = cc.slice(cc.indexOf('\nworkflows:'));
     expect(workflows.match(/- main/g)).toHaveLength(5);
     expect(workflows.match(/- \/\^ci-verify-\.\*\//g)).toHaveLength(5);
+    expect(workflows.match(/^\s*filters:/gm)).toHaveLength(5);
+    expect(workflows.match(/^\s*branches:/gm)).toHaveLength(5);
+    expect(workflows.match(/^\s*only:/gm)).toHaveLength(5);
     expect(workflows).not.toContain('ignore:');
+    expect(cc).not.toContain('ignore:');
     expect(cc).not.toContain('when: on_fail');
+    for (const m of cc.matchAll(/^\s*when:\s*(.+)$/gm)) {
+      expect(['always', '<< pipeline.parameters.run-python-full >>']).toContain(
+        m[1].trim(),
+      );
+    }
   });
 });

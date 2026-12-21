@@ -2838,11 +2838,11 @@ export class FinanceService {
         ? 0
         : await this.accruedEmployeeCommission(
             narrowVendorOnly
-              ? vendorRows.filter((v) => narrow!.vendorNameIds!.has(v.id))
+              ? vendorRows.filter((v) => narrow.vendorNameIds!.has(v.id))
               : vendorRows,
             narrowVendorOnly
               ? orderList.filter(
-                  (o) => o.vendorId && narrow!.vendorNameIds!.has(o.vendorId),
+                  (o) => o.vendorId && narrow.vendorNameIds!.has(o.vendorId),
                 )
               : orderList,
             range,

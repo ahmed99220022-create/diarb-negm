@@ -42,7 +42,7 @@ async function req(
   try {
     body = JSON.parse(text) as Body;
   } catch {
-    body = { raw: text } as Body;
+    body = { raw: text };
   }
   return { status: res.status, body };
 }
@@ -182,7 +182,11 @@ describe('legacy closure — delegate prepares, never executes', () => {
       ],
       ['POST', '/admin/broadcast', { title: 'x', body: 'y' }],
       ['POST', '/admin/seed-demo', {}],
-      ['POST', `/admin/users/${delegateId}/assign-role`, { customRoleId: null }],
+      [
+        'POST',
+        `/admin/users/${delegateId}/assign-role`,
+        { customRoleId: null },
+      ],
       ['DELETE', `/admin/company-tasks/${SOME_UUID}`],
       ['DELETE', `/admin/user-reports/${SOME_UUID}`],
       ['POST', '/admin/config', { key: 'probe', value: 1 }],
@@ -223,14 +227,22 @@ describe('legacy closure — delegate prepares, never executes', () => {
     // No vendor fixture is created here (nothing is deleted); a
     // missing vendor 404s for both, proving the route is mounted
     // and preparation-gated rather than execution-gated.
-    const d = await req('GET', `/vendors/${SOME_UUID}/delete-preview`, delegate);
+    const d = await req(
+      'GET',
+      `/vendors/${SOME_UUID}/delete-preview`,
+      delegate,
+    );
     expect(d.status).toBe(404);
     const o = await req('GET', `/vendors/${SOME_UUID}/delete-preview`, owner);
     expect(o.status).toBe(404);
   });
 
   it('owner previews still work (positive control, deletes nothing)', async () => {
-    const pv = await req('GET', '/admin/reset-preview?mode=demo&keepIds=', owner);
+    const pv = await req(
+      'GET',
+      '/admin/reset-preview?mode=demo&keepIds=',
+      owner,
+    );
     expect(pv.status).toBe(200);
     expect(String(pv.body.previewHash)).toMatch(/^\d+\.[0-9a-f]{64}$/);
     const reg = await req(

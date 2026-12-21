@@ -181,9 +181,7 @@ describe('offsite retention config (owner-adjustable, OFF default)', () => {
     const bad = parseBackupAutomationConfig({
       BACKUP_OFFSITE_RETENTION_KEEP: '9999',
     });
-    expect(bad.errors).toContain(
-      'out-of-range-backup_offsite_retention_keep',
-    );
+    expect(bad.errors).toContain('out-of-range-backup_offsite_retention_keep');
     expect(bad.offsite.retentionKeep).toBe(14);
   });
 });
