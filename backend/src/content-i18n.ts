@@ -1617,7 +1617,15 @@ export function bilingualPair(
       primaryIn === enIn &&
       (!/\s/.test(primaryIn) ||
         /^[A-Z][A-Za-z0-9+.-]*(\s+[A-Z][A-Za-z0-9+.-]*)*$/.test(primaryIn));
-    if (brandLike) return { ar: primaryIn, en: enIn };
+    // Stage5 union (depths brandLike x notify7 legacy twin): a
+    // Title-Case identical twin with a REAL dictionary translation
+    // ('Grilled Chicken' -> 'فراخ مشوية') is content, not a brand —
+    // brand preservation only when generation yields nothing or
+    // the literal itself (unknown proper name).
+    if (brandLike && pLang === 'en') {
+      const arGen = arabicVersionOf(primaryIn);
+      if (!arGen || arGen === primaryIn) return { ar: primaryIn, en: enIn };
+    } else if (brandLike) return { ar: primaryIn, en: enIn };
     if (pLang === 'en' && eLang === 'en')
       return { ar: arabicVersionOf(primaryIn), en: enIn };
     if (pLang === 'ar' && eLang === 'ar')
