@@ -514,3 +514,36 @@ describe('refund rules — helpers', () => {
     expect(refused!.ruleAr).not.toContain('يرفضه النشاط');
   });
 });
+
+describe('vendor-caused cancel = full refund (P0-4)', () => {
+  it('salon cancels bridal booking same morning: full paid back', () => {
+    const r = computeBookingRefund({
+      paidAmount: 500,
+      resourceType: 'salon',
+      appointmentAt: new Date(Date.now() + 2 * 3600000),
+      vendorCaused: true,
+    });
+    expect(r.amount).toBe(500);
+    expect(r.rule).toBe('vendor_cancel_full');
+  });
+  it('customer cancel inside 24h still follows the bands (0)', () => {
+    const r = computeBookingRefund({
+      paidAmount: 500,
+      resourceType: 'salon',
+      appointmentAt: new Date(Date.now() + 2 * 3600000),
+    });
+    expect(r.amount).toBe(0);
+  });
+  it('salon deposit bands from its written policy (P2-4)', () => {
+    const r = computeBookingRefund({
+      paidAmount: 500,
+      resourceType: 'salon',
+      appointmentAt: new Date(Date.now() + 4 * 86400000),
+      hallDeposit: { depositPaid: 200, balancePaid: 300 },
+      depositAmount: 200,
+      depositBands: { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 },
+    });
+    // deposit 50% (100) + balance full (>24h) 300
+    expect(r.amount).toBe(400);
+  });
+});

@@ -615,6 +615,15 @@ export class ProductDto {
    *  comma-separated string (the merchant panel's text field) —
    *  normalised server-side (trimmed, de-duplicated, blanks dropped).
    *  Null/empty = the product has no sizes. */
+  /** صالونات/مواعيد (2026-12-21): مدة الخدمة بالدقائق (15–480
+   *  بخطوات 15) وعربون خاص بها — للخدمات بس عمليًا. */
+  @IsOptional() @IsInt() @Min(15) @Max(480) serviceDurationMinutes?:
+    number | null;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  depositAmount?: number | null;
   @IsOptional() sizes?: string[] | string | null;
 }
 /** R4-D460: real all-optional DTO for PATCH /products/:id (was
@@ -659,6 +668,15 @@ export class UpdateProductDto {
   @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
+  /** صالونات/مواعيد (2026-12-21): مدة الخدمة بالدقائق (15–480
+   *  بخطوات 15) وعربون خاص بها — للخدمات بس عمليًا. */
+  @IsOptional() @IsInt() @Min(15) @Max(480) serviceDurationMinutes?:
+    number | null;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  depositAmount?: number | null;
   @IsOptional() sizes?: string[] | string | null;
 }
 
@@ -5084,6 +5102,23 @@ export class CatalogService {
    *  استيراد Excel والعمودين. تُستدعى في الإنشاء والتعديل (مسار
    *  التعديل بلا ValidationPipe فالفحص هنا هو الضمان). */
   private assertProductTextLengths(dto: Partial<ProductDto>) {
+    // مدة خدمة صالون/موعد: 15–480 بخطوات 15 (null يمسح للافتراضي 60).
+    const dur = (dto as ProductDto).serviceDurationMinutes;
+    if (
+      dur !== undefined &&
+      dur !== null &&
+      (!Number.isInteger(dur) || dur < 15 || dur > 480 || dur % 15 !== 0)
+    )
+      throw new BadRequestException(
+        'مدة الخدمة لازم تكون من 15 لـ480 دقيقة وبخطوات 15 دقيقة',
+      );
+    const dep = (dto as ProductDto).depositAmount;
+    if (
+      dep !== undefined &&
+      dep !== null &&
+      (!(dep >= 0) || !Number.isFinite(dep))
+    )
+      throw new BadRequestException('عربون الخدمة لا يمكن أن يكون سالبًا');
     if (
       typeof dto.nameAr === 'string' &&
       dto.nameAr.trim().length > PRODUCT_NAME_MAX
@@ -6092,6 +6127,8 @@ export class CatalogService {
       'isAvailable',
       'kind',
       'sizes',
+      'serviceDurationMinutes',
+      'depositAmount',
     ]);
     this.assertProductTextLengths(dto);
     // R4-D462 (train 19): service ceiling too (direct callers bypass DTO).

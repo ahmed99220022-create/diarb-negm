@@ -569,6 +569,14 @@ export class ReviewsService {
         });
       }
     }
+    // لا تقييم النفس (P1-6): صاحب النشاط لا يقيّم نشاطه حتى لو
+    // عنده معاملة مكتملة قديمة معه.
+    if (vendor.ownerId === userId) {
+      throw new ForbiddenException({
+        code: 'SELF_REVIEW',
+        message: 'ماينفعش تقيّم نشاطك بنفسك',
+      });
+    }
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',

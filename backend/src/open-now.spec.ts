@@ -151,17 +151,17 @@ describe('open-now: validateVendorClosedInput', () => {
     expect(validateVendorClosedInput({})).toEqual({});
   });
 
-  it('بيرفض ساعات بصيغة غلط أو بدء بعد الإغلاق أو مساوي ليه', () => {
+  it('بيرفض ساعات بصيغة غلط أو بدء مساوي للإغلاق؛ العابر منتصف الليل مسموح (صالون ليلي)', () => {
     expect(() =>
       validateVendorClosedInput({
         workingHours: { from: '9:00', to: '22:00' },
       }),
     ).toThrow();
-    expect(() =>
+    expect(
       validateVendorClosedInput({
-        workingHours: { from: '22:00', to: '09:00' },
-      }),
-    ).toThrow();
+        workingHours: { from: '16:00', to: '01:00' },
+      }).workingHours,
+    ).toEqual({ from: '16:00', to: '01:00' });
     expect(() =>
       validateVendorClosedInput({
         workingHours: { from: '09:00', to: '09:00' },
@@ -305,5 +305,29 @@ describe('open-now: vendorSlotAvailable', () => {
   it('تاريخ/وقت بصيغة غلط بيترفض', () => {
     expect(vendorSlotAvailable({}, '10/12/2026', '10:00').ok).toBe(false);
     expect(vendorSlotAvailable({}, '2026-12-08', '10').ok).toBe(false);
+  });
+});
+
+describe('open-now: overnight salon hours (P1-9)', () => {
+  const v = { workingHours: { from: '16:00', to: '01:00' } };
+  it('23:30-00:30 and 00:30-01:00 inside; 02:00 and 15:00 outside', () => {
+    expect(vendorSlotAvailable(v, '2026-12-08', '23:30', '00:30').ok).toBe(
+      true,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-09', '00:30', '01:00').ok).toBe(
+      true,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-09', '02:00', '03:00').ok).toBe(
+      false,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-08', '15:00', '16:00').ok).toBe(
+      false,
+    );
+  });
+  it('wrapped end does not leak past a 23:59 close', () => {
+    const day = { workingHours: { from: '09:00', to: '23:59' } };
+    expect(vendorSlotAvailable(day, '2026-12-08', '23:30', '00:30').ok).toBe(
+      false,
+    );
   });
 });

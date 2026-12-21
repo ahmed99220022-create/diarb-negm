@@ -203,6 +203,23 @@ export function vendorClosedStatus(
     };
   };
 
+  // دوام عابر منتصف الليل (16:00–01:00): بعد منتصف الليل وقبل
+  // الإغلاق المحل مفتوح لو أمس كان يوم عمل ومش إجازة (P1-9).
+  if (
+    wh &&
+    openMin !== null &&
+    closeMin !== null &&
+    closeMin <= openMin &&
+    minutes < closeMin
+  ) {
+    const yesterday = addDays(date, -1);
+    const yWeekday = new Date(`${yesterday}T12:00:00Z`).getUTCDay();
+    if (
+      !isOnVacation(v, yesterday) &&
+      (!v.workingDays?.length || v.workingDays.includes(yWeekday))
+    )
+      return open;
+  }
   // 1 — إجازة (نطاق شامل الطرفين).
   if (isOnVacation(v, date)) {
     const reason = v.closedReason?.trim() ? ` (${v.closedReason.trim()})` : '';
@@ -295,9 +312,9 @@ export function validateVendorClosedInput(b: {
         throw new Error('ساعات العمل يجب أن تكون {from: "HH:MM", to: "HH:MM"}');
       const from = typeof wh.from === 'string' ? wh.from.trim() : '';
       const to = typeof wh.to === 'string' ? wh.to.trim() : '';
-      if (!HHMM_RE.test(from) || !HHMM_RE.test(to) || !(from < to)) {
+      if (!HHMM_RE.test(from) || !HHMM_RE.test(to) || from === to) {
         throw new Error(
-          'ساعات العمل يجب أن تكون بصيغة HH:MM وأن تكون ساعة البدء قبل ساعة الإغلاق',
+          'ساعات العمل يجب أن تكون بصيغة HH:MM وساعة البدء مختلفة عن الإغلاق (إغلاق بعد منتصف الليل مسموح، مثال 16:00–01:00)',
         );
       }
       out.workingHours = { from, to };
@@ -420,15 +437,31 @@ export function vendorSlotAvailable(
     return { ok: false, reasonAr: 'وقت البداية غير صحيح — لازم HH:MM' };
   const end =
     endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
-  const day = vendorClosedOnDate(v, dateStr);
-  if (day.closed) return { ok: false, reasonAr: day.reasonAr };
   const wh = v.workingHours ?? null;
+  const sMin = hhmmToMinutes(startTime);
+  // مدة غير ملفوفة: نهاية <= بداية تعني عبور منتصف الليل (23:30–00:30
+  // مدتها 60 لا «نهاية أصغر») — المقارنة الرقمية القديمة كانت تسرّبها
+  // على دوام ينتهي 23:59 (P1-9).
+  let eMin = hhmmToMinutes(end);
+  if (eMin <= sMin) eMin += 1440;
+  const duration = eMin - sMin;
+  // دوام عابر منتصف الليل (16:00–01:00): موعد بعد منتصف الليل يخص
+  // يوم عمل الأمس، فيُفحص إغلاق الأمس لا اليوم.
+  const overnight = !!wh && hhmmToMinutes(wh.to) <= hhmmToMinutes(wh.from);
+  const earlyMorning = overnight && sMin < hhmmToMinutes(wh.to);
+  const day = vendorClosedOnDate(
+    v,
+    earlyMorning ? shiftDateStrOpenNow(dateStr, -1) : dateStr,
+  );
+  if (day.closed) return { ok: false, reasonAr: day.reasonAr };
   if (wh) {
     const fromMin = hhmmToMinutes(wh.from);
-    const toMin = hhmmToMinutes(wh.to);
-    const sMin = hhmmToMinutes(startTime);
-    const eMin = hhmmToMinutes(end);
-    if (sMin < fromMin || eMin > toMin) {
+    let toMin = hhmmToMinutes(wh.to);
+    if (toMin <= fromMin) toMin += 1440;
+    const inside = [sMin, sMin + 1440].some(
+      (s) => s >= fromMin && s + duration <= toMin,
+    );
+    if (!inside) {
       return {
         ok: false,
         reasonAr: `خارج مواعيد عمل المحل (${wh.from}–${wh.to})`,
@@ -441,6 +474,12 @@ export function vendorSlotAvailable(
 /** نهاية HH:MM زائد دقائق (لفّة بعد منتصف الليل مسموحة هنا لأن
  *  المقارنة فوق رقمية على نفس اليوم — موعد يعبر منتصف الليل بيترفض
  *  أصلًا في مسارات الحجز قبل الوصول هنا). */
+function shiftDateStrOpenNow(dateStr: string, days: number): string {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days))
+    .toISOString()
+    .slice(0, 10);
+}
 function addMinutes(t: string, mins: number): string {
   const total = hhmmToMinutes(t) + mins;
   const hh = Math.floor(total / 60) % 24;

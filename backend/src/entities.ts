@@ -1133,6 +1133,15 @@ export class Product {
    *  set ONLY by the seed / explicit product writes — never guessed
    *  from the name at runtime. */
   @Column({ type: 'varchar', default: 'product' }) kind!: 'service' | 'product';
+  /** صالونات/مواعيد (2026-12-21): مدة الخدمة الحقيقية بالدقائق
+   *  (قص 30، باقة عروسة 180) — يحددها التاجر، والعميل لا يصغّرها
+   *  عند الحجز. null = 60 دقيقة (السلوك القديم). */
+  @Column({ type: 'int', nullable: true }) serviceDurationMinutes?:
+    number | null;
+  /** عربون خاص بهذه الخدمة (P2-4): يتقدم على عربون التاجر العام
+   *  في التقسيم. null = عربون التاجر. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  depositAmount?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1708,6 +1717,11 @@ export class Booking {
   @Column() startTime!: string; // "HH:MM"
   @Column() endTime!: string;
   @Column({ default: 1 }) hoursCount!: number;
+  /** مدة الحجز الفعلية بالدقائق (لقطة: صالون/خدمة قد تكون 30 أو
+   *  180؛ null لصفوف قديمة = hoursCount×60 أو slot الطبيب). */
+  @Column({ type: 'int', nullable: true }) durationMinutes?: number | null;
+  /** تذكير قبل الموعد (P2-1): ختم الإرسال مرة واحدة (CAS). */
+  @Column({ type: 'timestamptz', nullable: true }) reminderSentAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   depositPaid!: number;
@@ -4919,6 +4933,28 @@ export class ContentTranslation {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** قائمة انتظار عامة (P2-2، 2026-12-21): موعد ممتلئ (صالون/خدمة/
+ *  مورد) يقبل انتظارًا، وعند تحرّر موعد مطابق يُشعَر أول منتظر.
+ *  لا حجز/مال هنا — إشعار فقط، والأسبق يحجز أولًا. */
+@Entity('booking_waitlist')
+@Index(['vendorId', 'date', 'status'])
+@Index(['userId', 'status'])
+export class BookingWaitlist {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) productId?: string | null;
+  @Column({ type: 'date' }) date!: string;
+  @Column() startTime!: string;
+  @Column({ type: 'int', default: 60 }) durationMinutes!: number;
+  @Column({ type: 'varchar', default: 'waiting' }) status!:
+    'waiting' | 'notified' | 'cancelled' | 'expired';
+  @Column({ type: 'timestamptz', nullable: true }) notifiedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User,
   OtpCode,
@@ -5014,4 +5050,5 @@ export const ALL_ENTITIES = [
   CardGatewayRefund,
   CardGatewayDispute,
   ContentTranslation,
+  BookingWaitlist,
 ];

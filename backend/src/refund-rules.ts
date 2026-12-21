@@ -66,7 +66,8 @@ export type RefundRuleKey =
   | 'partial_items_unavailable'
   | 'not_paid'
   | 'admin_direct'
-  | 'emergency_vendor_full';
+  | 'emergency_vendor_full'
+  | 'vendor_cancel_full';
 
 export interface RefundComputation {
   /** Refundable amount in EGP (2 decimals). 0 = no money moves. */
@@ -115,6 +116,8 @@ export const REFUND_RULE_LABELS: Record<RefundRuleKey, string> = {
   not_paid: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
   admin_direct: 'استرداد مباشر معتمد من الإدارة',
   emergency_vendor_full: 'استرداد كامل — ظرف طارئ عند مقدم الخدمة',
+  vendor_cancel_full:
+    'ألغى النشاط الحجز — استرداد كامل للمدفوع مهما قرب الموعد',
 };
 
 /** The published refund policy (what GET /refunds/policy returns and
@@ -272,6 +275,11 @@ export interface ComputeBookingRefundInput {
    *  rule for the whole amount, as before. */
   depositAmount?: number;
   depositBands?: { fullBeforeHours: number; halfBeforeHours: number };
+  /** إلغاء من التاجر/فريقه/المالك (P0-4، 2026-12-21): العميل لم
+   *  يخطئ فلا تسري نطاقات الوقت — استرداد كامل للمدفوع المؤكد
+   *  مهما قرب الموعد (صالون يلغي حجز عروسة صباح يومها لا يحتفظ
+   *  بالمبلغ). إلغاء العميل نفسه يفضل على النطاقات. */
+  vendorCaused?: boolean;
 }
 
 /** R35 (S12/T-D3, D-08) — the owner-editable refund bands. Stored in
@@ -331,6 +339,15 @@ export function computeBookingRefund(
   const paid = Math.max(0, round2(input.paidAmount));
   const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
+  if (input.vendorCaused && paid > 0) {
+    return {
+      amount: paid,
+      rule: 'vendor_cancel_full',
+      ruleLabelAr: REFUND_RULE_LABELS.vendor_cancel_full,
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: hours,
+    };
+  }
   if (input.resourceType === 'field' || input.resourceType === 'outings') {
     // أماكن الألعاب (2026-12-09): نفس نطاقات الملعب 48/24 — القواعد
     // بمفاتيح/تسميات خاصة بها (outings_*) عشان تظهر في التقارير.
@@ -365,7 +382,7 @@ export function computeBookingRefund(
     };
   }
   if (
-    input.resourceType === 'hall' &&
+    (input.resourceType === 'hall' || input.resourceType === 'salon') &&
     (input.hallDeposit || (input.depositAmount ?? 0) > 0)
   ) {
     // R35-HALLS + R35-Booking (D-18): deposit portion on the hall's
