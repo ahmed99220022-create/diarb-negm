@@ -745,17 +745,16 @@ async function effectivePermissionsInner(
       perms.add(p);
     }
   if (customRoleId) {
-    let r = await ds
-      .getRepository(RoleEntity)
-      .findOne({ where: { id: customRoleId } });
-    if (!r) {
-      // Fix round 15 (R-10) — defensive: a legacy row could carry a
-      // role NAME instead of a UUID (the pre-fix assign path stored
-      // whatever the caller sent). Resolve by name before giving up.
-      r = await ds
-        .getRepository(RoleEntity)
-        .findOne({ where: { name: customRoleId } });
-    }
+    // Adv5 P2-1: a legacy row may carry the role NAME instead of a
+    // UUID; looking that up by id reaches Postgres as a uuid cast
+    // and 500s. Resolve by id only for a real UUID, else by name.
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        customRoleId,
+      );
+    const r = await ds.getRepository(RoleEntity).findOne({
+      where: isUuid ? { id: customRoleId } : { name: customRoleId },
+    });
     // Team L (staff provenance): a customRoleId resolving to a BASE
     // role row (admin/customer/vendor/courier) is not a staff grant —
     // the seeded admin row carries '*', so assigning it as a custom
@@ -2206,7 +2205,13 @@ export async function assertExplicitPrepare(
   if (!db) throw new ForbiddenException('لازم تسجل دخولك الأول');
   if (isPlatformOwnerRow(db)) return 'owner';
   const eff = await effectivePermissions(ds, user, db);
-  if (!eff.scopeVendorId && eff.permissions.includes(permission))
+  // Adv5 P2-9: a second admin's '*' is not exempt from the platform
+  // kill-switch in service paths either.
+  if (
+    !eff.scopeVendorId &&
+    eff.permissions.includes(permission) &&
+    !(await platformOptionVeto(ds, user.id, [permission]))
+  )
     return 'preparer';
   throw new ForbiddenException(
     'تحضير الإجراء ده محتاج صلاحية صريحة بالاسم — التنفيذ لمالك المنصة بس',
@@ -2253,6 +2258,20 @@ export async function assertNotSelfDealing(
   );
 }
 
+/** Adv5 P2-9: at least one alternative code is not vetoed by the
+ *  platform kill-switch (global/user). The list is any-of, so each
+ *  code is checked on its own. */
+async function anyCodeNotVetoed(
+  ds: DataSource | EntityManager,
+  userId: string,
+  perms: string[],
+): Promise<boolean> {
+  for (const perm of perms) {
+    if (!(await platformOptionVeto(ds, userId, [perm]))) return true;
+  }
+  return false;
+}
+
 export async function assertOwnerOrGranted(
   ds: DataSource | EntityManager,
   user: AuthedUser,
@@ -2263,15 +2282,22 @@ export async function assertOwnerOrGranted(
   if (level === 'platform-owner') return;
   // Admin level: the wildcard covers a NAMED delegable operation
   // only. No named code = owner-only operation = denied here.
-  if (level === 'admin' && grantedPermissions.length) return;
+  // Adv5 P2-9: a second admin is still bound by the platform
+  // kill-switch in service paths (the guard already binds him).
+  if (
+    level === 'admin' &&
+    grantedPermissions.length &&
+    (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
+  )
+    return;
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
     // '*' is never a delegated grant (custom roles strip it); only
     // the admin/owner levels above may ride it.
     if (
       eff.permissions.includes('*') &&
-      (eff.authorityLevel === 'admin' ||
-        eff.authorityLevel === 'platform-owner')
+      eff.authorityLevel === 'admin' &&
+      (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
     )
       return;
     // Phase1A.3: a scoped merchant employee's platform-only codes
@@ -2303,13 +2329,18 @@ export async function assertOwnerOrGrantedForVendor(
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   const level = platformAuthorityLevel(db);
   if (level === 'platform-owner') return;
-  if (level === 'admin' && grantedPermissions.length) return;
+  if (
+    level === 'admin' &&
+    grantedPermissions.length &&
+    (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
+  )
+    return;
   if (grantedPermissions.length) {
     const eff = await effectivePermissions(ds, user);
     if (
       eff.permissions.includes('*') &&
-      (eff.authorityLevel === 'admin' ||
-        eff.authorityLevel === 'platform-owner')
+      eff.authorityLevel === 'admin' &&
+      (await anyCodeNotVetoed(ds, user.id, grantedPermissions))
     )
       return;
     const granted = grantedPermissions.some((p) => eff.permissions.includes(p));

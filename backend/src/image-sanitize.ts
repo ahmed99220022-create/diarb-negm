@@ -151,9 +151,25 @@ function sanitizeJpeg(buf: Buffer): Buffer | null {
     if (len < 2 || p + 2 + len > buf.length) return null;
     const seg = buf.subarray(p, p + 2 + len);
     const isApp = marker >= 0xe0 && marker <= 0xef;
-    const keepApp = marker === 0xe0 || marker === 0xee; // JFIF / Adobe
     if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) sawSof = true;
-    if (!(isApp && !keepApp) && marker !== 0xfe) out.push(seg);
+    if (marker === 0xe0) {
+      // Adv5 P2-4: JFIF APP0 can embed a thumbnail (a second image
+      // that may show what the main frame cropped out). Rebuild the
+      // fixed 16-byte JFIF header with zero thumbnail size; JFXX /
+      // unknown APP0 is dropped entirely.
+      const id = buf.toString('ascii', p + 4, Math.min(p + 9, buf.length));
+      if (id === 'JFIF\0' && len >= 16) {
+        const head = Buffer.from(buf.subarray(p, p + 2 + 16));
+        head.writeUInt16BE(16, 2); // segment length incl. length field
+        head[16] = 0; // thumbnail width
+        head[17] = 0; // thumbnail height
+        out.push(head);
+      }
+    } else if (marker === 0xee) {
+      out.push(seg); // Adobe APP14 (colour transform, no metadata)
+    } else if (!isApp && marker !== 0xfe) {
+      out.push(seg);
+    }
     p += 2 + len;
     if (marker === 0xda) {
       // SOS: entropy-coded data until the next real marker.
@@ -228,12 +244,16 @@ function sanitizeWebp(buf: Buffer): Buffer | null {
     const len = buf.readUInt32LE(p + 4);
     const end = p + 8 + len + (len % 2);
     if (end > total) return null;
-    if (kind === 'VP8 ' || kind === 'VP8L' || kind === 'ANMF') sawImage = true;
-    if (kind !== 'EXIF' && kind !== 'XMP ') {
+    // Adv5 P2-4: animated WebP rejected outright (frame totals are
+    // not bounded by the VP8X canvas); only structural/image chunks
+    // survive — ICCP/EXIF/XMP and any unknown chunk are dropped.
+    if (kind === 'ANIM' || kind === 'ANMF') return null;
+    if (kind === 'VP8 ' || kind === 'VP8L') sawImage = true;
+    if (['VP8X', 'VP8 ', 'VP8L', 'ALPH'].includes(kind)) {
       const chunk = Buffer.from(buf.subarray(p, end));
       if (kind === 'VP8X' && len >= 1) {
-        // Clear EXIF (0x08) + XMP (0x04) feature flags.
-        chunk[8] &= ~(0x08 | 0x04);
+        // Clear ICC (0x20) + EXIF (0x08) + XMP (0x04) + anim (0x02).
+        chunk[8] &= ~(0x20 | 0x08 | 0x04 | 0x02);
       }
       out.push(chunk);
     }

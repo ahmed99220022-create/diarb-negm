@@ -32,6 +32,12 @@ export const REFRESH_REUSE_LEEWAY_MS = 15_000;
 /** Step-up freshness for sensitive actions. */
 export const STEP_UP_FRESH_MS = 15 * 60 * 1000;
 export const REFRESH_COOKIE_NAME = 'dn_refresh';
+/** Adv5 P2-10d: __Host- prefix (Secure + Path=/ + no Domain) — a
+ *  subdomain cannot plant a __Host- cookie for the parent host, so
+ *  cookie-tossing a forged refresh token is impossible. Used
+ *  whenever the cookie is Secure; local non-Secure dev keeps the
+ *  legacy name (browsers reject __Host- without Secure). */
+export const REFRESH_COOKIE_HOST_NAME = '__Host-dn_refresh';
 
 /** Idle (inactivity) lifetime — OPT-IN ONLY, same pattern as the
  *  absolute cap below. Ahmed/ChatGPT decision (2026-12-14): no
@@ -378,7 +384,8 @@ export function refreshCookieOptions(
     partitioned: sameSite === 'none',
     // Only ever sent to /auth/* (refresh, logout) — never attached to
     // ordinary API calls, which use the Bearer access token.
-    path: '/auth',
+    // __Host- requires Path=/; legacy local cookie stays /auth.
+    path: secure ? '/' : '/auth',
     maxAge: Math.max(0, Math.min(maxAgeMs, REFRESH_COOKIE_MAX_AGE_MS)),
   };
 }
@@ -389,7 +396,7 @@ export function serializeRefreshCookie(
 ): string {
   const o = refreshCookieOptions(env, maxAgeMs);
   const parts = [
-    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    `${o.secure ? REFRESH_COOKIE_HOST_NAME : REFRESH_COOKIE_NAME}=${encodeURIComponent(value)}`,
     `Path=${o.path}`,
     `Max-Age=${Math.floor(o.maxAge / 1000)}`,
     'HttpOnly',
@@ -401,25 +408,52 @@ export function serializeRefreshCookie(
 }
 export function clearRefreshCookie(
   env: NodeJS.ProcessEnv = process.env,
-): string {
-  return serializeRefreshCookie('', env, 0);
+): string[] {
+  // Clear BOTH the __Host- cookie and any legacy dn_refresh at
+  // Path=/auth from an older build (or planted by a subdomain).
+  const legacy = `${REFRESH_COOKIE_NAME}=; Path=/auth; Max-Age=0; HttpOnly; SameSite=Lax`;
+  const cur = serializeRefreshCookie('', env, 0);
+  return cur.startsWith(REFRESH_COOKIE_NAME + '=') ? [cur] : [cur, legacy];
+}
+/** Set-Cookie values delivering a fresh refresh token: the new
+ *  cookie plus clearing any legacy-name cookie so a planted/old
+ *  value can never shadow it. */
+export function refreshCookieHeaders(
+  value: string,
+  env: NodeJS.ProcessEnv = process.env,
+  maxAgeMs?: number,
+): string[] {
+  const cur = serializeRefreshCookie(value, env, maxAgeMs);
+  if (cur.startsWith(REFRESH_COOKIE_NAME + '=')) return [cur];
+  return [
+    cur,
+    `${REFRESH_COOKIE_NAME}=; Path=/auth; Max-Age=0; HttpOnly; SameSite=Lax`,
+  ];
 }
 export function readRefreshCookie(
   cookieHeader: string | undefined | null,
 ): string | null {
   if (!cookieHeader) return null;
+  // Adv5 P2-10d: prefer the __Host- cookie (unplantable by a
+  // subdomain); fall back to the legacy name for pre-upgrade
+  // sessions / local dev. Within a name, first occurrence wins.
+  let legacy: string | null = null;
   for (const part of String(cookieHeader).split(';')) {
     const i = part.indexOf('=');
     if (i < 0) continue;
-    if (part.slice(0, i).trim() === REFRESH_COOKIE_NAME) {
-      try {
-        return decodeURIComponent(part.slice(i + 1).trim()) || null;
-      } catch {
-        return null;
-      }
+    const name = part.slice(0, i).trim();
+    if (name !== REFRESH_COOKIE_HOST_NAME && name !== REFRESH_COOKIE_NAME)
+      continue;
+    let val: string | null = null;
+    try {
+      val = decodeURIComponent(part.slice(i + 1).trim()) || null;
+    } catch {
+      val = null;
     }
+    if (name === REFRESH_COOKIE_HOST_NAME) return val;
+    if (legacy === null) legacy = val;
   }
-  return null;
+  return legacy;
 }
 
 /** Step-up gate: sensitive actions need a password proof within

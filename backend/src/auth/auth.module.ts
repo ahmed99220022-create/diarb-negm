@@ -133,7 +133,7 @@ import {
   ipHash,
   deviceLabel,
   isMobileClient,
-  serializeRefreshCookie,
+  refreshCookieHeaders,
   clearRefreshCookie,
   readRefreshCookie,
   stepUpSatisfied,
@@ -151,7 +151,7 @@ interface AuthReq {
   ip?: string;
 }
 interface AuthRes {
-  setHeader?: (name: string, value: string) => void;
+  setHeader?: (name: string, value: string | string[]) => void;
 }
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -160,6 +160,15 @@ interface AuthRes {
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Adv5 P2-1: a legacy customRoleId may hold the role NAME, not a UUID.
+ *  Looking it up by id then reaches Postgres as a uuid cast and 500s
+ *  every login/refresh of that user. Resolve by id only for a real
+ *  UUID, otherwise by name (same rule as admin resolveRole). */
+export function customRoleWhere(customRoleId: string) {
+  return UUID_RE.test(customRoleId)
+    ? { id: customRoleId }
+    : { name: customRoleId };
+}
 
 /** Proven pre-migration DB shape ONLY (Hassan batch 1): the
  *  logout_nonces table / logoutNonceHash column does not exist yet
@@ -943,9 +952,9 @@ export class AuthService {
       !isGrantExpired(user.customRoleExpiresAt) &&
       !(emp && emp.accountStatus !== 'active')
     ) {
-      const roleRow =
-        (await this.roles.findOne({ where: { id: user.customRoleId } })) ??
-        (await this.roles.findOne({ where: { name: user.customRoleId } }));
+      const roleRow = await this.roles.findOne({
+        where: customRoleWhere(user.customRoleId),
+      });
       if (roleRow && !isBaseRoleName(roleRow.name)) {
         const scopeVendor = await this.vendors.findOne({
           where: { id: user.scopeVendorId },
@@ -1148,10 +1157,33 @@ export class AuthService {
     return typeof ctx === 'string' ? { ip: ctx } : ctx;
   }
 
+  /** Adv5 P2-3: per-user in-process mutex for session minting, so
+   *  parallel sign-ins cannot both read 19 live sessions and both
+   *  mint past the 20 cap. Entries delete themselves. */
+  private sessionCreateLocks = new Map<string, Promise<void>>();
+
   /** Mint a registry session + first refresh token (hash-only at
    *  rest). Returns the plaintext refresh token ONCE for delivery
    *  (cookie on web, secure storage on mobile). */
   private async createSession(u: User, ctx: RequestContext) {
+    const prev = this.sessionCreateLocks.get(u.id) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => gate);
+    this.sessionCreateLocks.set(u.id, chained);
+    await prev;
+    try {
+      return await this.createSessionLocked(u, ctx);
+    } finally {
+      release();
+      if (this.sessionCreateLocks.get(u.id) === chained)
+        this.sessionCreateLocks.delete(u.id);
+    }
+  }
+
+  private async createSessionLocked(u: User, ctx: RequestContext) {
     const now = new Date();
     const expiresAt =
       sessionExpiry(u.role, now.getTime(), now.getTime()) ??
@@ -1168,81 +1200,116 @@ export class AuthService {
         client,
       };
     }
-    const prior = await this.sessions
-      .find({
-        where: { userId: u.id, revokedAt: IsNull() },
-        select: {
-          id: true,
-          fingerprintHash: true,
-          ipHash: true,
-          lastUsedAt: true,
-          createdAt: true,
-        },
-      })
-      .catch(() => [] as AuthSession[]);
-    // Auth-extra P2-3: cap live sessions per user (was unbounded —
-    // every sign-in added a row and createSession read them all).
-    // Oldest-idle sessions beyond the cap are revoked (LRU), never
-    // the one being created; the user is notified.
-    const MAX_LIVE_SESSIONS = 20;
-    if (prior.length >= MAX_LIVE_SESSIONS) {
-      const idleMs = (x: AuthSession) =>
-        new Date(x.lastUsedAt ?? x.createdAt ?? 0).getTime();
-      const evict = [...prior]
-        .sort((a, b) => idleMs(a) - idleMs(b))
-        .slice(0, prior.length - MAX_LIVE_SESSIONS + 1);
-      for (const old of evict) {
-        await this.sessions
-          .update(
-            { id: old.id, revokedAt: IsNull() },
-            { revokedAt: now, revokeReason: 'session-cap' },
-          )
-          .catch(() => undefined);
-        await this.stampLogoutNonces(u.id, old.id);
-        this.closeRealtimeSession(u.id, old.id, 'session-cap');
+    const mint = async (
+      sessionsRepo: Repository<AuthSession>,
+      refreshRepo: Repository<AuthRefreshToken>,
+    ) => {
+      const prior = await sessionsRepo
+        .find({
+          where: { userId: u.id, revokedAt: IsNull() },
+          select: {
+            id: true,
+            fingerprintHash: true,
+            ipHash: true,
+            lastUsedAt: true,
+            createdAt: true,
+          },
+        })
+        .catch(() => [] as AuthSession[]);
+      // Auth-extra P2-3: cap live sessions per user; oldest-idle
+      // beyond the cap are revoked (LRU), never the one created.
+      const MAX_LIVE_SESSIONS = 20;
+      const evicted: string[] = [];
+      if (prior.length >= MAX_LIVE_SESSIONS) {
+        const idleMs = (x: AuthSession) =>
+          new Date(x.lastUsedAt ?? x.createdAt ?? 0).getTime();
+        const evict = [...prior]
+          .sort((a, b) => idleMs(a) - idleMs(b))
+          .slice(0, prior.length - MAX_LIVE_SESSIONS + 1);
+        for (const old of evict) {
+          const upd = await sessionsRepo
+            .update(
+              { id: old.id, revokedAt: IsNull() },
+              { revokedAt: now, revokeReason: 'session-cap' },
+            )
+            .catch(() => ({ affected: 0 }));
+          if ((upd.affected ?? 0) === 1) evicted.push(old.id);
+        }
       }
+      const sess = await sessionsRepo.save(
+        sessionsRepo.create({
+          userId: u.id,
+          familyId: crypto.randomUUID(),
+          client,
+          deviceLabel: deviceLabel(ctx),
+          fingerprintHash: fingerprint,
+          ipHash: ipHash(ctx.ip),
+          authTimeAt: now,
+          stepUpRequired: false,
+          riskReason: null,
+          expiresAt,
+          lastUsedAt: now,
+          revokedAt: null,
+          revokeReason: null,
+          tokenVersion: u.tokenVersion ?? 0,
+        }),
+      );
+      const refreshToken = mintRefreshToken(sess.id);
+      await refreshRepo.save(
+        refreshRepo.create({
+          sessionId: sess.id,
+          familyId: sess.familyId,
+          userId: u.id,
+          tokenHash: hashRefreshToken(refreshToken),
+          generation: 0,
+          expiresAt,
+          usedAt: null,
+          replacedById: null,
+        }),
+      );
+      return { prior, evicted, sess, refreshToken };
+    };
+    // Adv5 P2-3: with a real DB, cap check + evict + session +
+    // refresh commit in ONE transaction under a per-user advisory
+    // lock (cross-replica), so the cap cannot be raced and a failed
+    // refresh insert cannot orphan a session. Fake repos (unit
+    // specs) keep the repository path under the in-process mutex.
+    const mgr = this.realManager() as unknown as {
+      transaction: (
+        fn: (tx: {
+          query: (sql: string, p?: unknown[]) => Promise<unknown>;
+          getRepository: (e: unknown) => unknown;
+        }) => Promise<void>,
+      ) => Promise<void>;
+    } | null;
+    let out: Awaited<ReturnType<typeof mint>>;
+    if (mgr) {
+      let captured: Awaited<ReturnType<typeof mint>> | null = null;
+      await mgr.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `dn-session-create:${u.id}`,
+        ]);
+        captured = await mint(
+          tx.getRepository(AuthSession) as Repository<AuthSession>,
+          tx.getRepository(AuthRefreshToken) as Repository<AuthRefreshToken>,
+        );
+      });
+      out = captured!;
+    } else {
+      out = await mint(this.sessions, this.refreshTokens);
+    }
+    const { prior, evicted, sess, refreshToken } = out;
+    for (const id of evicted) {
+      await this.stampLogoutNonces(u.id, id);
+      this.closeRealtimeSession(u.id, id, 'session-cap');
+    }
+    if (evicted.length) {
       await this.notifySecurity(
         u.id,
         'تم إغلاق جلسات قديمة',
         'وصل حسابك للحد الأقصى للجلسات المفتوحة، فأغلقنا أقدم جلسة. لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.',
       );
     }
-    const sess = await this.sessions.save(
-      this.sessions.create({
-        userId: u.id,
-        familyId: crypto.randomUUID(),
-        client,
-        deviceLabel: deviceLabel(ctx),
-        fingerprintHash: fingerprint,
-        ipHash: ipHash(ctx.ip),
-        authTimeAt: now,
-        stepUpRequired: false,
-        riskReason: null,
-        expiresAt,
-        lastUsedAt: now,
-        revokedAt: null,
-        revokeReason: null,
-        // Fix D: mint-time tokenVersion (see AuthSession.tokenVersion).
-        tokenVersion: u.tokenVersion ?? 0,
-      }),
-    );
-    const refreshToken = mintRefreshToken(sess.id);
-    await this.refreshTokens.save(
-      this.refreshTokens.create({
-        sessionId: sess.id,
-        familyId: sess.familyId,
-        userId: u.id,
-        tokenHash: hashRefreshToken(refreshToken),
-        generation: 0,
-        expiresAt,
-        usedAt: null,
-        replacedById: null,
-      }),
-    );
-    // Auth-extra P2-9: a known fingerprint from a NEW network bucket
-    // is also a risk signal (same-platform attacker previously passed
-    // silently). ipHash is a /24 bucket, so carrier churn inside a
-    // block does not notify.
     const curIpHash = ipHash(ctx.ip);
     const newDevice =
       prior.length > 0 && !prior.some((x) => x.fingerprintHash === fingerprint);
@@ -1500,7 +1567,15 @@ export class AuthService {
         .map((r) => this.sessionView(r, currentSid)),
     };
   }
-  async revokeOwnSession(userId: string, sessionId: string) {
+  async revokeOwnSession(
+    userId: string,
+    sessionId: string,
+    currentSid?: string | null,
+  ) {
+    // Adv5 P2-5: revoking ANOTHER device is a tier-1 action like
+    // revoke-all; revoking your own current session is just logout.
+    if (!currentSid || sessionId !== currentSid)
+      await this.assertStepUp(userId, currentSid ?? null);
     if (!UUID_RE.test(sessionId) || !this.sessions)
       throw new NotFoundException('الجلسة غير موجودة');
     const r = await this.sessions.findOne({ where: { id: sessionId, userId } });
@@ -1987,9 +2062,9 @@ export class AuthService {
       let customRoleName: string | null = null;
       if (u.customRoleId) {
         // نفس التسامح في rbac: قد يحمل الصف اسم الدور لا UUID.
-        const r =
-          (await this.roles.findOne({ where: { id: u.customRoleId } })) ??
-          (await this.roles.findOne({ where: { name: u.customRoleId } }));
+        const r = await this.roles.findOne({
+          where: customRoleWhere(u.customRoleId),
+        });
         customRoleName = r?.name ?? null;
       }
       await this.audit.save(
@@ -2260,10 +2335,38 @@ export class AuthService {
     if (
       owner.phoneVerified ||
       owner.role !== 'customer' ||
-      (await this.hasActiveEmployee(owner.id))
+      (await this.hasActiveEmployee(owner.id)) ||
+      // Adv5 P1-3: active activity-team member, activity owner (any
+      // approval state) or courier with a record (even suspended)
+      // is vouched by that relation — never soft/unproven.
+      (await this.hasPlatformRelation(owner.id))
     )
       return { owner, kind: 'proven' };
     return { owner, kind: owner.emailVerified ? 'soft' : 'unproven' };
+  }
+
+  /** Adv5 P1-3: does this user hold a platform relation that vouches
+   *  for his number — active activity-team membership, ownership of
+   *  any activity, or a courier record in any state? Fails CLOSED
+   *  (treated as vouched) if a lookup errors, so a transient failure
+   *  can never detach a real trader's number. */
+  private async hasPlatformRelation(userId: string): Promise<boolean> {
+    try {
+      const team = this.teamMembers
+        ? await this.teamMembers.find({ where: { userId } })
+        : [];
+      if ((team ?? []).some((m) => teamMembershipActive(m))) return true;
+      const vendor = this.vendors
+        ? await this.vendors.findOne({ where: { ownerId: userId } })
+        : null;
+      if (vendor) return true;
+      const courier = this.couriers
+        ? await this.couriers.findOne({ where: { userId } })
+        : null;
+      return !!courier;
+    } catch {
+      return true;
+    }
   }
 
   /** Detach ONLY a fully unproven holder (conditional update, so a
@@ -2397,6 +2500,10 @@ export class AuthService {
 
   /** Holder objects: the claim dies immediately, number stays. */
   async objectPhoneClaim(holderId: string, claimId?: string | null) {
+    // Adv5 P2-10a: a non-UUID claimId must never reach Postgres as a
+    // uuid cast (500) — same answer as "no open claim".
+    if (claimId && !UUID_RE.test(claimId))
+      throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
     if (!this.phoneClaims)
       throw new BadRequestException('لا يوجد طلب نقل رقم مفتوح');
     const claim = await this.phoneClaims.findOne({
@@ -2437,27 +2544,14 @@ export class AuthService {
     if (!claim) return null;
     if (new Date(claim.objectionDeadline).getTime() > Date.now())
       return this.phoneClaimView(claim);
-    const { owner, kind } = await this.phoneHolder(claim.phone, claimantId);
-    if (kind === 'proven') {
-      await this.phoneClaims.update(
-        { id: claim.id, status: 'pending' },
-        { status: 'cancelled', resolvedAt: new Date() },
-      );
-      return { ...this.phoneClaimView(claim), status: 'cancelled' };
-    }
-    if (owner) {
-      const detached = await this.users.update(
-        { id: owner.id, phone: claim.phone },
-        { phone: null },
-      );
-      if ((detached.affected ?? 0) !== 1) return this.phoneClaimView(claim);
-    }
+    // Adv5 P1-1: validate the CLAIMANT first, before any write. The
+    // old order detached the holder, then discovered a missing /
+    // suspended / already-numbered claimant — the holder lost his
+    // number with no notice and it became free for anyone.
     const claimant = await this.users.findOne({
       where: { id: claimantId },
     });
     if (!claimant) return this.phoneClaimView(claim);
-    // A suspended/banned claimant does not gain the number while
-    // suspended; the claim stays pending (deferred, not cancelled).
     if (
       effectiveAccountStatus(claimant.status, claimant.statusExpiresAt) !==
       'active'
@@ -2470,17 +2564,80 @@ export class AuthService {
       );
       return { ...this.phoneClaimView(claim), status: 'cancelled' };
     }
-    if (claimant.phone !== claim.phone) {
-      const bound = await this.users.update(
-        { id: claimantId },
-        { phone: claim.phone },
+    const { owner, kind } = await this.phoneHolder(claim.phone, claimantId);
+    if (kind === 'proven') {
+      await this.phoneClaims.update(
+        { id: claim.id, status: 'pending' },
+        { status: 'cancelled', resolvedAt: new Date() },
       );
-      if ((bound.affected ?? 0) !== 1) return this.phoneClaimView(claim);
+      return { ...this.phoneClaimView(claim), status: 'cancelled' };
     }
-    await this.phoneClaims.update(
+    // Claim the transition FIRST (pending -> approved, affected
+    // checked): an objection racing finalisation now has exactly one
+    // winner, and the loser never touches either account.
+    const claimed = await this.phoneClaims.update(
       { id: claim.id, status: 'pending' },
       { status: 'approved', resolvedAt: new Date() },
     );
+    if ((claimed.affected ?? 0) !== 1) return this.phoneClaimView(claim);
+    const phoneClaims = this.phoneClaims;
+    const rollback = async (detachedOwner: boolean) => {
+      await phoneClaims
+        .update(
+          { id: claim.id, status: 'approved' },
+          { status: 'pending', resolvedAt: null },
+        )
+        .catch(() => undefined);
+      if (detachedOwner && owner) {
+        // Re-bind the holder only while the number is still free.
+        const free = await this.users
+          .findOne({ where: { phone: claim.phone } })
+          .catch(() => null);
+        if (!free)
+          await this.users
+            .update(
+              { id: owner.id, phone: null as never },
+              { phone: claim.phone },
+            )
+            .catch(() => undefined);
+      }
+    };
+    let detachedOwner = false;
+    if (owner) {
+      const detached = await this.users.update(
+        { id: owner.id, phone: claim.phone },
+        { phone: null },
+      );
+      if ((detached.affected ?? 0) !== 1) {
+        await rollback(false);
+        return this.phoneClaimView(claim);
+      }
+      detachedOwner = true;
+    }
+    if (claimant.phone !== claim.phone) {
+      const bound = await this.users.update(
+        { id: claimantId, phone: null as never },
+        { phone: claim.phone },
+      );
+      if ((bound.affected ?? 0) !== 1) {
+        // Claimant gained another number meanwhile: put everything
+        // back and cancel rather than overwrite his number.
+        const now = await this.users
+          .findOne({ where: { id: claimantId } })
+          .catch(() => null);
+        await rollback(detachedOwner);
+        if (now?.phone && now.phone !== claim.phone) {
+          await this.phoneClaims
+            .update(
+              { id: claim.id, status: 'pending' },
+              { status: 'cancelled', resolvedAt: new Date() },
+            )
+            .catch(() => undefined);
+          return { ...this.phoneClaimView(claim), status: 'cancelled' };
+        }
+        return this.phoneClaimView(claim);
+      }
+    }
     if (owner) {
       await this.notifySecurity(
         owner.id,
@@ -2711,7 +2868,10 @@ export class AuthService {
         !existing.phoneVerified &&
         !existing.emailVerified &&
         existing.role === 'customer' &&
-        !(await this.hasActiveEmployee(existing.id))
+        !(await this.hasActiveEmployee(existing.id)) &&
+        // Adv5 P1-3: team member / activity owner / courier record
+        // vouches — his account is never re-registrable by a stranger.
+        !(await this.hasPlatformRelation(existing.id))
       ) {
         const pending = await this.pendingOf({
           password: dto.password,
@@ -2809,9 +2969,12 @@ export class AuthService {
     // until the account is activated (phone code, or an email
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
+    // Adv5 P2-7: one activation gate on both paths — either verified
+    // channel, an active employee record, or admin passes.
     if (
       !u.phoneVerified &&
       !u.emailVerified &&
+      u.role !== 'admin' &&
       !(await this.hasActiveEmployee(u.id))
     ) {
       await this.releaseLoginAttempts(keys);
@@ -3014,7 +3177,7 @@ export class AuthService {
       // this process across the send.
       if (typeof claimed === 'function')
         afterRelease = claimed as () => Promise<T>;
-      else claimedResult = claimed as T;
+      else claimedResult = claimed;
     } catch (e) {
       claimFailed = true;
       claimError = e;
@@ -3091,15 +3254,29 @@ export class AuthService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    // Adv5 P2-6: recency escalates exactly like the DB resend
+    // cooldown (1m, then 5m once 2 codes/hour, 15m once 4) so a
+    // ghost inbox and a real account throttle identically.
+    const hourCount = await this.limiter
+      .count(`inbox-hour:${key}`, 60 * 60 * 1000)
+      .catch(() => 1);
+    const recencyMs =
+      hourCount >= 4
+        ? 15 * 60 * 1000
+        : hourCount >= 2
+          ? 5 * 60 * 1000
+          : AuthService.RESEND_COOLDOWN_MS;
     const recent = await this.limiter.claimOnce(
       `inbox-recent:${key}`,
-      AuthService.RESEND_COOLDOWN_MS,
+      recencyMs,
     );
     if (!recent) {
       await this.limiter.release(`inbox-hour:${key}`);
       await this.limiter.release(`inbox-day:${key}`);
       throw new HttpException(
-        'انتظر دقيقة قبل طلب كود جديد',
+        recencyMs > AuthService.RESEND_COOLDOWN_MS
+          ? 'طلبت أكواد كتير — انتظر شوية قبل طلب كود جديد'
+          : 'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -3131,11 +3308,14 @@ export class AuthService {
       pendingPhone: string;
       pendingGender: string | null;
     },
+    opts?: { skipInboxCap?: boolean },
   ) {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
       await this.assertResendCooldown(email, purpose);
       await this.assertOtpIssueBudget({ email, purpose });
-      await this.assertInboxFloodCap(email);
+      // Adv5 P2-6: resend/forgot reserve the inbox cap BEFORE the
+      // enumeration pad, identically for real and ghost addresses.
+      if (!opts?.skipInboxCap) await this.assertInboxFloodCap(email);
       const code = this.makeCode();
       // R51: save the new code row FIRST, then send. The old code
       // invalidated every prior code BEFORE sending — so a failed or
@@ -3242,10 +3422,12 @@ export class AuthService {
       // ride the fresh code as pending and bind only when the code is
       // verified together with that same password (verifyEmail). The
       // supplied phone must still not belong to a PROVEN holder.
-      if (
-        !(await this.detachUnprovenPhone(phone, existing.id)) &&
-        !(await this.phoneSoftHeld(phone, existing.id))
-      ) {
+      // Adv5 P1-3: an unverified registrant detaches NOBODY. A soft
+      // or unproven holder keeps the number until this registrant
+      // verifies his email (applyPendingCredential then detaches an
+      // unproven holder / opens a claim against a soft one). Only a
+      // proven holder blocks.
+      if ((await this.phoneHolder(phone, existing.id)).kind === 'proven') {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       await this.notifyPhoneClaimAttempt(phone);
@@ -3276,11 +3458,15 @@ export class AuthService {
     // and at email verification a PhoneClaim with a 7-day objection
     // period opens (holder notified) — verifying an email never
     // detaches an email-verified holder by itself.
-    const softHeld = !(await this.detachUnprovenPhone(phone));
-    if (softHeld && !(await this.phoneSoftHeld(phone))) {
+    // Adv5 P1-3: same rule for a fresh registration — soft AND
+    // unproven holders keep the number until the registrant proves
+    // his inbox; the number rides the code as pending either way.
+    const heldKind = (await this.phoneHolder(phone)).kind;
+    if (heldKind === 'proven') {
       throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
     }
-    if (softHeld) await this.notifyPhoneClaimAttempt(phone);
+    const softHeld = heldKind === 'soft' || heldKind === 'unproven';
+    if (heldKind === 'soft') await this.notifyPhoneClaimAttempt(phone);
     const u = this.users.create({
       phone: softHeld ? null : phone,
       email,
@@ -3382,19 +3568,30 @@ export class AuthService {
     // بيتنفذ على الكل بنفس الشكل (429 موحّد) فما يبقاش هو الفارق.
     const em = email.trim().toLowerCase();
     const u = await this.users.findOne({ where: { email: em } });
+    // Adv5 P2-6: the observable 429 decision is made BEFORE the pad,
+    // with the same inbox-keyed budget for real/ghost/verified.
+    await this.assertInboxFloodCap(em);
     const work = (async () => {
       if (u && !u.emailVerified) {
         try {
-          await this.issueEmailCode(u.email!, 'activation', u.fullName);
-        } catch (e) {
-          if ((e as { status?: number })?.status === 429) throw e;
-          console.error(
-            '[auth] resend send failed (generic response kept):',
-            redactLogString((e as Error).message),
+          await this.issueEmailCode(
+            u.email!,
+            'activation',
+            u.fullName,
+            undefined,
+            {
+              skipInboxCap: true,
+            },
           );
+        } catch (e) {
+          // Any residual DB-budget 429 is swallowed into the generic
+          // response — the visible throttle already fired pre-pad.
+          if ((e as { status?: number })?.status !== 429)
+            console.error(
+              '[auth] resend send failed (generic response kept):',
+              redactLogString((e as Error).message),
+            );
         }
-      } else {
-        await this.assertInboxFloodCap(em);
       }
       return { email: em, purpose: 'activation', sent: true };
     })();
@@ -3413,13 +3610,40 @@ export class AuthService {
   async forgotPassword(email: string) {
     const em = email.trim().toLowerCase();
     const u = await this.users.findOne({ where: { email: em } });
+    // Adv5 P2-6: reset-day cap (5/day) reserved for EVERY address
+    // before the pad — previously only a real active account hit
+    // the DB daily cap, so the 6th request distinguished it.
+    const resetKey = `reset-day:${this.canonicalInbox(em)}`;
+    const resetOk = await this.limiter.reserve(
+      resetKey,
+      5,
+      24 * 60 * 60 * 1000,
+    );
+    if (!resetOk) {
+      throw new HttpException(
+        'طلبت أكواد كتير النهاردة — حاول مرة أخرى بكرة، أو تواصل مع الإدارة لو محتاج مساعدة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    try {
+      await this.assertInboxFloodCap(em);
+    } catch (e) {
+      await this.limiter.release(resetKey).catch(() => undefined);
+      throw e;
+    }
     const work = (async () => {
       if (
         u &&
         effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active'
       ) {
         try {
-          await this.issueEmailCode(u.email!, 'password_reset', u.fullName);
+          await this.issueEmailCode(
+            u.email!,
+            'password_reset',
+            u.fullName,
+            undefined,
+            { skipInboxCap: true },
+          );
           // Auth-extra P1-2: repeated reset requests notify the
           // account holder in-app (once, at the 3rd code today).
           if (typeof this.otps.count === 'function') {
@@ -3443,13 +3667,13 @@ export class AuthService {
             }
           }
         } catch (e) {
-          // Cooldown/budget 429s are identifier-keyed and identical
-          // for unregistered emails via the flood cap; rethrow rate
-          // limits, swallow transport failures.
-          if ((e as { status?: number })?.status === 429) throw e;
+          // Adv5 P2-6: residual 429s and transport failures both
+          // swallow into the generic response; the visible throttle
+          // already fired pre-pad for every address alike. A failed
+          // send is not the user's reset budget.
+          if ((e as { status?: number })?.status !== 429)
+            await this.limiter.release(resetKey).catch(() => undefined);
         }
-      } else {
-        await this.assertInboxFloodCap(em);
       }
       return { email: em, purpose: 'password_reset', sent: true };
     })();
@@ -3665,7 +3889,14 @@ export class AuthService {
     // (see hasActiveEmployee) — an employee created with an email
     // never went through email activation either. Everyone else keeps
     // the gate exactly as before.
-    if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
+    // Adv5 P2-7: same gate as the phone path (phone-verified-only and
+    // admin accounts are not locked out of the email path).
+    if (
+      !u.emailVerified &&
+      !u.phoneVerified &&
+      u.role !== 'admin' &&
+      !(await this.hasActiveEmployee(u.id))
+    ) {
       await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException(
         'الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني',
@@ -3805,7 +4036,7 @@ export class AuthService {
             { usedAt: now, expiresAt: now },
           ); // burned: expiry kills leeway too
         refreshToken = mintRefreshToken(sid);
-        await this.refreshTokens.save(
+        const freshRow = await this.refreshTokens.save(
           this.refreshTokens.create({
             sessionId: sid,
             familyId: sess.familyId,
@@ -3820,8 +4051,10 @@ export class AuthService {
             replacedById: null,
           }),
         );
-        await this.sessions.update(
-          { id: sid },
+        // Adv5 P2-4: never resurrect a session revoked meanwhile —
+        // the update is conditional on it still being live.
+        const sessUpd = await this.sessions.update(
+          { id: sid, revokedAt: IsNull() },
           {
             authTimeAt: now,
             stepUpRequired: false,
@@ -3832,6 +4065,27 @@ export class AuthService {
             tokenVersion: u.tokenVersion ?? 0,
           },
         );
+        if ((sessUpd.affected ?? 0) !== 1) {
+          await this.refreshTokens
+            .update({ id: freshRow.id }, { usedAt: now, expiresAt: now })
+            .catch(() => undefined);
+          refreshToken = undefined;
+          sessionId = null;
+        } else {
+          // Adv5 P2-4: second burn sweep — a refresh racing the
+          // password change may have minted a grace token after the
+          // first sweep; burn every live token except the fresh one.
+          const raced = await this.refreshTokens.find({
+            where: { sessionId: sid, usedAt: IsNull() },
+          });
+          for (const t of raced) {
+            if (t.id === freshRow.id) continue;
+            await this.refreshTokens.update(
+              { id: t.id },
+              { usedAt: now, expiresAt: now },
+            );
+          }
+        }
       } else {
         // No live session, or a configured cap already passed:
         // password proof is present, so mint a fresh session below
@@ -4674,7 +4928,7 @@ export class AuthController {
         : undefined;
       res?.setHeader?.(
         'Set-Cookie',
-        serializeRefreshCookie(refreshToken, process.env, maxAgeMs),
+        refreshCookieHeaders(refreshToken, process.env, maxAgeMs),
       );
     } catch {
       /* header already sent — body token still stripped */
@@ -4843,7 +5097,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Delete('sessions/:id')
   revokeSession(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
-    return this.svc.revokeOwnSession(u.id, id);
+    return this.svc.revokeOwnSession(u.id, id, u.sid ?? null);
   }
 
   @UseGuards(JwtAuthGuard)

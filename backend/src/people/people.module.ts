@@ -17,12 +17,15 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   ValidationPipe,
   Optional,
   Inject,
   Res,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { sharedLimiter } from '../scale/shared-limiter';
 import {
   prepareNotification,
   paymentMethodAr,
@@ -2713,9 +2716,11 @@ export class PeopleService {
    *  بالرقم نفسه، وصيغتا +20/0020 نفس الرقم). والاسم يكفي
    *  تشابهه مع المسجّل ≥70٪ بعد تطبيع عربي (team-candidate-match).
    *  الاتنين إجباري معًا، ولا قايمة عملاء أبدًا. */
+  private candidateLimiter = sharedLimiter();
   private async resolveTeamCandidate(
     name?: string,
     phone?: string,
+    actorId?: string,
   ): Promise<User | null> {
     if (!name?.trim() || !phone?.trim()) {
       throw new BadRequestException(
@@ -2723,6 +2728,29 @@ export class PeopleService {
       );
     }
     const wantedPhone = this.normalizePhoneExact(phone);
+    // Adv5 P2-8: name+phone lookup is an identity oracle (try names
+    // against a known number until 70% matches). Rate-limit per
+    // activity owner and per owner+number.
+    if (actorId) {
+      const hour = 60 * 60 * 1000;
+      const okActor = await this.candidateLimiter.reserve(
+        `team-candidate:${actorId}`,
+        60,
+        hour,
+      );
+      const okPair =
+        okActor &&
+        (await this.candidateLimiter.reserve(
+          `team-candidate:${actorId}:${wantedPhone}`,
+          10,
+          hour,
+        ));
+      if (!okActor || !okPair)
+        throw new HttpException(
+          'بحثت كتير عن مرشحين — حاول مرة أخرى بعد ساعة',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+    }
     const byPhone = await this.users.findOne({ where: { phone: wantedPhone } });
     const target =
       byPhone && teamNameMatches(name, byPhone.fullName) ? byPhone : null;
@@ -2775,9 +2803,19 @@ export class PeopleService {
   ) {
     // البحث خطوة في منح الصلاحيات (إضافة موظف) — لصاحب النشاط بس.
     await this.vendorGrantOwnerOnly(vendorId, user);
-    const target = await this.resolveTeamCandidate(name, phone);
+    const target = await this.resolveTeamCandidate(name, phone, user.id);
+    // Adv5 P2-8: confirm with a masked name only (first name + first
+    // letter of the second), never the full registered name.
+    const masked = target
+      ? (() => {
+          const parts = target.fullName.trim().split(/\s+/);
+          return parts.length > 1
+            ? `${parts[0]} ${parts[1].slice(0, 1)}…`
+            : parts[0];
+        })()
+      : null;
     return target
-      ? { found: true, name: target.fullName }
+      ? { found: true, name: masked }
       : { found: false, name: null };
   }
   private invitationView(
@@ -2937,7 +2975,11 @@ export class PeopleService {
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
     // معرفة UUID العميل ما تعفيش من إثبات الاسم+الرقم.
-    const target = await this.resolveTeamCandidate(dto.name, dto.phone);
+    const target = await this.resolveTeamCandidate(
+      dto.name,
+      dto.phone,
+      user.id,
+    );
     if (!target) {
       throw new NotFoundException(
         'مفيش حساب مسجّل برقم الموبايل ده واسم قريب منه — اتأكد من الرقم (لازم يطابق ١٠٠٪) والاسم، والموظف/المندوب يسجّل كعميل الأول',
@@ -3315,6 +3357,9 @@ export class PeopleService {
             'النشاط مش معتمَد دلوقتي — قبول الدعوة بعد اعتماد النشاط',
           );
         }
+        // Adv5 P2-10b: freeze rechecked on the LOCKED vendor row —
+        // the pre-transaction check raced a freeze landing meanwhile.
+        assertActivityNotFrozen(lockedVendor);
       }
       const me = await tx.findOne(User, { where: { id: user.id } });
       if (!accept) {
@@ -3416,6 +3461,13 @@ export class PeopleService {
       // صف قائم ظهرت عليه مدة مؤقتة بعد إرسال الدعوة: القبول ما
       // يمسحاش بصمت — الدعوة تفضل معلّقة وصاحب النشاط ينهي المدة
       // أو يعدّل العضو الأول (§5).
+      // Adv5 P2-10b: never overwrite an ACTIVE membership's
+      // role/permissions by accepting a stale invitation over it.
+      if (teamRow && teamMembershipActive(teamRow)) {
+        throw new ConflictException(
+          'أنت عضو نشط في فريق النشاط ده أصلًا — صاحب النشاط يعدّل عضويتك الحالية بدل دعوة جديدة',
+        );
+      }
       if (teamRow && visibleTeamWindows(teamRow).length) {
         throw new ConflictException(
           'عليك مدة مؤقتة شغالة أو جاية عند النشاط ده — صاحب النشاط ينهيها أو يعدّل عضويتك الأول وبعدين تقبل الدعوة، عشان ما تتمسحش من غير ما حد ياخد باله',

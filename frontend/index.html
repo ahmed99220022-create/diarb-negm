@@ -1985,6 +1985,15 @@ function dnClearLocalSessionDrafts(){
   try{ AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0}; }catch(e){ void e; }
   try{ if(typeof ASST_VOICE !== 'undefined' && ASST_VOICE){ ASST_VOICE.speak = false; ASST_VOICE.note = ''; if(typeof asstStopVoice === 'function') asstStopVoice(); } }catch(e){ void e; }
   try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
+  /* Adv5 P1-1/P2-5: CV/application/seeker caches and upload state
+     must not survive logout or account switch on a shared device. */
+  try{ W8_CV_DATA = {}; }catch(e){ void e; }
+  try{ W8_VENDOR_APPS = null; W8_VENDOR_APPS_AT = 0; }catch(e){ void e; }
+  try{ W8_MY_APPS = null; W8_MY_APPS_AT = 0; }catch(e){ void e; }
+  try{ W8_SEEKERS = null; W8_SEEKERS_AT = 0; }catch(e){ void e; }
+  try{ IMG_TMP = {}; IMG_CTX = {}; }catch(e){ void e; }
+  try{ window.__prodImportFileObj = null; }catch(e){ void e; }
+  try{ window.__apCvData = null; window.__apCvName = ''; }catch(e){ void e; }
 }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
    الشبكة (err.isNetwork) أو خطأً برسالة الخادم عند رد غير ناجح (err.status). */
@@ -13117,7 +13126,7 @@ function waEnable(){
       } else {
         toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
       }
-      try{ render(); }catch(e){}
+      try{ render(); }catch(e){ void e; }
     }).catch(function(){
       window.__waBusy = false;
       toast('ماقدرناش نتفعيل واتساب — حاول تاني.', true);
@@ -14080,8 +14089,40 @@ function setMonthsActive(bizId, months){
    كان يرسل رابطًا وهميًا ويقول «اتبعت للمراجعة» ولا ملف عند الإدارة.
    لحد ما يتوفر رفع خاص (دلو خاص + رابط موقّع + تحقق نوع/حجم خادميًا)
    لا نطلب مستندًا ولا ندّعي إرساله؛ طلب الشارة نفسه لا ينكسر. */
-function submitVendorDoc(){
-  toast('رفع مستندات التوثيق غير متاح دلوقتي، ومش مطلوب منك تبعت أي مستند. هنعلن هنا أول ما تتوفر طريقة رفع آمنة.', true);
+function submitVendorDoc(bizId){
+  /* Adv5 P2-6: private document upload exists server-side
+     (kind=document -> private bucket, signed links only, server
+     validates the reference). Honest errors, no false success. */
+  var typeEl = document.getElementById('vdoc-type-'+bizId);
+  var fileEl = document.getElementById('vdoc-file-'+bizId);
+  var docType = typeEl ? typeEl.value : 'other';
+  var file = fileEl && fileEl.files && fileEl.files[0];
+  if(!file){ toast('اختر صورة المستند الأول (JPEG أو PNG أو WebP).', true); return; }
+  if(file.size > 5*1024*1024){ toast('صورة المستند كبيرة أوي — أقصاها 5 ميجا.', true); return; }
+  if(typeof uploadPhotoFile !== 'function'){ toast('ماقدرناش نرفع المستند دلوقتي — حاول مرة أخرى.', true); return; }
+  uploadPhotoFile(file, 'document').then(function(url){
+    return apiPost('/badges/vendors/' + encodeURIComponent(bizId) + '/documents', {docType: docType, fileUrl: url});
+  }).then(function(){
+    toast('اتبعت المستند للإدارة للمراجعة — هيظهر هنا «قيد المراجعة».');
+    if(typeof w4SyncBadge === 'function') return w4SyncBadge(bizId).then(function(){ try{ render(); }catch(e){ void e; } });
+    try{ render(); }catch(e){}
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نبعت المستند — حاول مرة أخرى.'), true); });
+}
+window.dnSweepMyPhotos = dnSweepMyPhotos;
+function dnSweepMyPhotos(){
+  apiPost('/uploads/photo/sweep-orphans', {}).then(function(r){
+    toast('تنظيف الصور: اتفحص '+(r.scanned||0)+' واتحذف '+(r.deleted||0)+' غير مستخدمة وفضل '+(r.kept||0)+'.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش ننضّف الصور — التنظيف مرة واحدة في الساعة.'), true); });
+}
+window.dnDeleteMyPhoto = dnDeleteMyPhoto;
+function dnDeleteMyPhoto(bizId){
+  var el = document.getElementById('vdoc-del-'+bizId);
+  var url = el ? el.value.trim() : '';
+  if(!url){ toast('الصق رابط الصورة اللي عاوز تحذفها من رفعك الأول.', true); return; }
+  apiDelete('/uploads/photo', {body: {url: url}, timeoutMs: 60000, retries: 0}).then(function(){
+    toast('اتحذفت الصورة من رفعك.');
+    if(el) el.value = '';
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نحذف الصورة — ممكن تكون مرتبطة بسجل.'), true); });
 }
 /* الإدارة تراجع مستندًا: اعتماد أو رفض مع سبب إلزامي عند الرفض */
 function reviewVendorDoc(bizId, docId, approve){
@@ -14137,10 +14178,19 @@ function vendorTrustBoxHTML(b){
     + '<div class="kv"><span>شارتك الحالية</span><b>'+esc(def.label)+'</b></div>'
     + '<div class="kv"><span>الهاتف موثَّق</span><b>'+(t.criteria.phoneVerified ? 'نعم ✓' : 'لا — اطلب من الإدارة توثيقه بعد التحقق')+'</b></div>'
     + '<div class="kv"><span>بيانات النشاط مكتملة</span><b>'+(trustDocsComplete(b) ? 'نعم ✓' : 'لا — أكمل الوصف وساعات العمل وطريقة دفع على طول واحدة على الأقل')+'</b></div>'
-    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — رفع المستندات غير متاح دلوقتي'))+'</b></div>'
+    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — ابعت مستندك من تحت للمراجعة'))+'</b></div>'
     + '<div class="kv"><span>شكاوى مفتوحة على نشاطك</span><b>'+trustOpenComplaints(b.id)+'</b></div>'
     + '<div class="kv"><span>مدة النشاط</span><b>'+(t.criteria.monthsActive||0)+' شهر</b></div>'
-    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span><b>رفع مستندات التوثيق غير متاح دلوقتي</b> — مش مطلوب منك تبعت أي مستند (بطاقة أو سجل تجاري) من هنا، ومفيش حاجة هتتبعت للإدارة من الصفحة دي. أول ما تتوفر طريقة رفع آمنة هنعلن عنها هنا.</span></div>';
+    + '<div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+    + '<label class="small muted">نوع المستند <select id="vdoc-type-'+esc(b.id)+'">' + Object.keys(DOC_TYPE_AR).map(function(k){ return '<option value="'+k+'">'+esc(DOC_TYPE_AR[k])+'</option>'; }).join('') + '</select></label>'
+    + '<input id="vdoc-file-'+esc(b.id)+'" type="file" accept="image/jpeg,image/png,image/webp" aria-label="صورة مستند التوثيق" />'
+    + '<button class="btn btn-green btn-sm" onclick="submitVendorDoc(\''+escJs(b.id)+'\')">إرسال المستند للمراجعة</button>'
+    + '<span class="small muted">صورة JPEG/PNG/WebP حتى 5 ميجا — بتترفع في مخزن خاص وروابطها موقّعة، مش عامة.</span></div>'
+    + '<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+    + '<button class="btn btn-ghost btn-sm" onclick="dnSweepMyPhotos()">تنظيف الصور غير المستخدمة</button>'
+    + '<input id="vdoc-del-'+esc(b.id)+'" placeholder="رابط صورة من رفعك لحذفها" style="flex:1;min-width:180px" />'
+    + '<button class="btn btn-danger btn-sm" onclick="dnDeleteMyPhoto(\''+escJs(b.id)+'\')">حذف الصورة</button>'
+    + '<span class="small muted">التنظيف مرة في الساعة وبيحذف اليتامى الأقدم من يوم بس؛ المرتبطة بسجل ما بتتحذفش.</span></div>';
   if(t.docs.length){
     h += '<div class="sec-head" style="margin-top:12px"><h2>مستنداتي</h2><span class="line"></span></div>'
       + t.docs.map(function(d){ return '<div class="kv"><span>'+esc(d.name)+' — '+esc(d.time)+'</span><b>'+(({pending:'قيد المراجعة', approved:'معتمَد ✓', rejected:'مرفوض'})[d.status] || '—')+(d.reason ? ' — '+esc(d.reason) : '')+'</b></div>'; }).join('');
@@ -31654,6 +31704,7 @@ var W8_VENDOR_APPS = null; var W8_VENDOR_APPS_AT = 0;
    into rendered HTML (too long); the employer opens them via w8OpenCv. */
 var W8_CV_DATA = {};
 function w8OpenCv(id){
+  if(typeof getToken!=='function' || !getToken()){ try{ W8_CV_DATA = {}; }catch(e){ void e; } toast('سجّل دخولك الأول لفتح السيرة الذاتية.', true); return; }
   var data = W8_CV_DATA[id];
   if(!data){
     apiGet('/jobs/applications/' + encodeURIComponent(id) + '/cv').then(function(r){
@@ -43117,10 +43168,8 @@ function w4BadgeCriteria(bizId){
   return {verified: verified, trusted: trusted, premium_partner: premium};
 }
 submitVendorDoc = function(){
-  /* R4-D427: see the local submitVendorDoc — no fake fileUrl, no false
-     success. Nothing is posted until a private, validated document
-     upload exists server-side. */
-  toast('رفع مستندات التوثيق غير متاح دلوقتي، ومش مطلوب منك تبعت أي مستند. هنعلن هنا أول ما تتوفر طريقة رفع آمنة.', true);
+  /* Adv5 P2-6: private validated document upload exists now. */
+  if(__w4orig_submitVendorDoc) return __w4orig_submitVendorDoc(arguments[0]);
 };
 adminTrust = function(){
   /* F22 (role-audit): بيانات التوثيق كانت «لم تُحمَّل بعد» للجميع لأن

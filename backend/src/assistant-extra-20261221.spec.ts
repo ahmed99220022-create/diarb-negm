@@ -164,7 +164,7 @@ describe('assistant extra 2026-12-21', () => {
     expect(assistantMay(byId['backup.restore'], 'preview')).toBe(false);
     expect(assistantMay(byId['provider.activate'], 'execute')).toBe(false);
     expect(assistantMay(byId['provider.activate'], 'preview')).toBe(true);
-    expect(assistantMay(byId['provider.status'], 'execute')).toBe(true);
+    expect(assistantMay(byId['provider.status'], 'execute')).toBe(false); // adv5: owner-only
     const exec = read('action-registry', 'action-executor.service.ts');
     expect(exec).toContain('assistantMay(def, mode)');
   });

@@ -139,6 +139,7 @@ function makeAuth(users: Row[] = [], otps: Row[] = []) {
     logoutNonces as never,
     undefined,
     undefined,
+    undefined,
     phoneClaims as never,
   );
   return {
@@ -262,7 +263,7 @@ describe('P1-1 phone claim: email proof never detaches an email-verified holder'
     expect(res.phone ?? null).toBeNull();
   });
 
-  it('fully unproven squatter is still detached, now with notification', async () => {
+  it('fully unproven squatter detached only AFTER registrant verifies email (adv5)', async () => {
     const squatter = baseUser({
       id: 'squatter',
       email: 'sq@example.test',
@@ -275,6 +276,13 @@ describe('P1-1 phone claim: email proof never detaches an email-verified holder'
       password: 'RealPass2026!x',
       phone: PHONE,
     });
+    // Adv5 P1-3: an unverified registrant detaches nobody yet.
+    expect(squatter.phone).toBe(PHONE);
+    await w.svc.verifyEmail(
+      'real@example.test',
+      w.sent[w.sent.length - 1].code,
+      'RealPass2026!x',
+    );
     expect(squatter.phone ?? null).toBeNull();
     expect(w.notifications.rows.some((n) => n.userId === 'squatter')).toBe(
       true,
@@ -296,9 +304,10 @@ describe('P1-2 OTP daily caps', () => {
       createdAt: new Date(Date.now() - (2 + i) * 3600 * 1000),
     }));
     const w = makeAuth([u], rows);
-    await expect(w.svc.forgotPassword('owner@example.test')).rejects.toThrow(
-      /أكواد كتير النهاردة/,
-    );
+    // Adv5 P2-6: DB daily cap no longer observable (ghost would not
+    // hit it) — generic response, but no code is sent past the cap.
+    const r = await w.svc.forgotPassword('owner@example.test');
+    expect(r.sent).toBe(true);
     expect(w.sent).toHaveLength(0);
   });
 
@@ -315,9 +324,9 @@ describe('P1-2 OTP daily caps', () => {
       createdAt: new Date(Date.now() - (2 + i) * 3600 * 1000),
     }));
     const w = makeAuth([u], rows);
-    await expect(w.svc.resendEmailCode('owner@example.test')).rejects.toThrow(
-      /أكواد كتير النهاردة/,
-    );
+    const r = await w.svc.resendEmailCode('owner@example.test');
+    expect(r.sent).toBe(true);
+    expect(w.sent).toHaveLength(0);
   });
 
   it('inbox daily cap counts plus/dot aliases together', async () => {

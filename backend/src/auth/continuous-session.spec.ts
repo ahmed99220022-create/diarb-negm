@@ -364,7 +364,7 @@ describe('continuous sessions — 14 acceptance tests', () => {
     // Revoking the other device from the registry works.
     const other = list.sessions.find((s) => !s.current);
     if (!other) throw new Error('other session missing');
-    await w.svc.revokeOwnSession(w.user.id, other.id);
+    await w.svc.revokeOwnSession(w.user.id, other.id, a.sessionId); // adv5 step-up: fresh login session
     const after = await w.svc.listSessions(w.user.id, a.sessionId);
     expect(after.sessions).toHaveLength(1);
   });
@@ -397,7 +397,7 @@ describe('continuous sessions — 14 acceptance tests', () => {
     );
   });
 
-  it('13. cookie contract: HttpOnly/Secure/SameSite=None/Partitioned/Path=/auth; web body has no refresh, mobile does; CSRF gate', async () => {
+  it('13. cookie contract: __Host- HttpOnly/Secure/SameSite=None/Partitioned/Path=/; web body has no refresh, mobile does; CSRF gate', async () => {
     const cookie = serializeRefreshCookie('dnr.x.y', {
       NODE_ENV: 'production',
     });
@@ -406,7 +406,8 @@ describe('continuous sessions — 14 acceptance tests', () => {
       'Secure',
       'SameSite=None',
       'Partitioned',
-      'Path=/auth',
+      'Path=/',
+      '__Host-dn_refresh=',
     ]) {
       expect(cookie).toContain(part);
     }
@@ -437,7 +438,7 @@ describe('continuous sessions — 14 acceptance tests', () => {
     const payload = await w.login();
     const delivered = ctrl.deliver({ ...payload }, webReq, res);
     expect(delivered.refreshToken).toBeUndefined();
-    expect(headers['Set-Cookie']).toContain('dn_refresh=');
+    expect(String(headers['Set-Cookie'])).toContain('dn_refresh='); // test env = legacy name; prod __Host- above
     // Phase2 track B: header flip on a WEB session must not leak the
     // refresh token into the body; only a mobile SESSION gets body delivery.
     const mobileReq = { headers: { 'x-dn-client': 'mobile' }, ip: '1.2.3.4' };
