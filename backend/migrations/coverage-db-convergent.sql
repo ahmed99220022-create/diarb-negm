@@ -65,7 +65,7 @@ BEGIN
       ('payment_receipts', 'status', '"status" IS NULL OR "status" IN (''pending'',''confirmed'',''rejected'')', 'CK_cov_payment_receipts_status'),
       ('refund_requests', 'status', '"status" IS NULL OR "status" IN (''pending'',''approved'',''rejected'',''cash_pending_admin'',''settled_cash'',''settled_wallet'',''disputed'',''settled_customer'')', 'CK_cov_refund_requests_status'),
       ('viewing_requests', 'status', '"status" IS NULL OR "status" IN (''pending'',''confirmed'',''cancelled'',''rejected'')', 'CK_cov_viewing_requests_status'),
-      ('service_requests', 'status', '"status" IS NULL OR "status" IN (''open'',''accepted'',''assigned'',''confirmed'',''done'',''cancelled'',''expired'')', 'CK_cov_service_requests_status'),
+      ('service_requests', 'status', '"status" IS NULL OR "status" IN (''open'',''accepted'',''assigned'',''confirmed'',''done'',''cancelled'',''expired'')', 'CK_cov_service_requests_status'), -- adv8 P1-1: sections7 lazy expiry
       ('service_request_quotes', 'status', '"status" IS NULL OR "status" IN (''open'',''chosen'',''withdrawn'')', 'CK_cov_service_request_quotes_status'),
       ('partial_offers', 'status', '"status" IS NULL OR "status" IN (''pending'',''accepted'',''rejected'',''void'')', 'CK_cov_partial_offers_status'),
       ('commission_statements', 'status', '"status" IS NULL OR "status" IN (''pending'',''partial'',''paid'')', 'CK_cov_commission_statements_status'),

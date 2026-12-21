@@ -145,6 +145,9 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  # db8-residual P2-1 (57A): early REVOKE right after creation
+  # (57 is applied/immutable; its REVOKE otherwise waited for 58V).
+  ai-product-image-variants-revoke-20261222.sql
   notification-en-columns.sql
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql
@@ -228,11 +231,12 @@ FILES=(
   # Money-adv7 (2026-12-21): same column/index, idempotent no-op
   # after semantic2 (kept chained; varchar ADD is IF NOT EXISTS).
   money-adv7-20261221.sql
-  # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
-  # payment reminder stamp; before RLS sweep/default-privileges.
+  # Bookings7 (58AQ, adv8 merge): bookings.extraProductIds +
+  # paymentReminderSentAt; RLS re-asserted in-file.
   bookings-adv7-columns.sql
-  # Reliability7 (58AR, 2026-12-21): owner-alert dedupe unique
-  # index; notifications RLS re-asserted in-file; before sweep.
+  # Reliability7 (58AR, adv8 merge): notifications dedupe partial
+  # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
+  # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
   reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql

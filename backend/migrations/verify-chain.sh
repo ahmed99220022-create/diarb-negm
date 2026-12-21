@@ -42,6 +42,8 @@ PGPORT="${PGPORT:-5473}"
 PGUSER="${PGUSER:-diarbnegm}"
 export PGHOST PGPORT PGUSER
 PSQL="psql -v ON_ERROR_STOP=1 -q"
+# adv8: scratch logs under TMPDIR (shared /tmp fills up)
+VTMP="${TMPDIR:-/tmp}"
 FAIL=0
 say() { echo "--- $*"; }
 ok() { echo "PASS: $*"; }
@@ -58,7 +60,7 @@ mkdb() { # $1 = db name
 }
 
 run_file() { # $1 = db, $2 = file ; returns psql exit code, quiet
-  psql -d "$1" -v ON_ERROR_STOP=1 -q -f "$DIR/$2" >/tmp/mig-verify-last.log 2>&1
+  psql -d "$1" -v ON_ERROR_STOP=1 -q -f "$DIR/$2" >$VTMP/mig-verify-last.log 2>&1
   return $?
 }
 
@@ -121,6 +123,9 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  # db8-residual P2-1 (57A): early REVOKE right after creation
+  # (57 is applied/immutable; its REVOKE otherwise waited for 58V).
+  ai-product-image-variants-revoke-20261222.sql
   notification-en-columns.sql
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql
@@ -175,10 +180,12 @@ FILES=(
   # Money-adv7 (2026-12-21): same column/index, idempotent no-op
   # after semantic2 (kept chained; varchar ADD is IF NOT EXISTS).
   money-adv7-20261221.sql
-  # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
-  # payment reminder stamp; before RLS sweep/default-privileges.
+  # Bookings7 (58AQ, adv8 merge): bookings.extraProductIds +
+  # paymentReminderSentAt; RLS re-asserted in-file.
   bookings-adv7-columns.sql
-  # Reliability7 (58AR): dedupe index mirror (stage5 union).
+  # Reliability7 (58AR, adv8 merge): notifications dedupe partial
+  # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
+  # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
   reliability7-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
@@ -220,17 +227,17 @@ mkdb mig_verify_empty
 psql -d mig_verify_empty -v ON_ERROR_STOP=1 -q -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON SEQUENCES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON FUNCTIONS TO PUBLIC;" || bad "D-4 default-grant setup"
 for round in 1 2; do
   for f in "${FILES[@]}"; do
-    if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
+    if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see $VTMP/mig-verify-last.log)"; tail -5 $VTMP/mig-verify-last.log; fi
   done
 done
 # run-all.sh on the empty DB records every FILES entry (chain +
 # convergent-only = EXPECTED_ROWS), then on the second run skips
 # only the chain files (EXPECTED_SKIPS = rows - convergent-only).
-if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
+if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > $VTMP/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat $VTMP/mig-verify-runall.log; fi
 check "schema_migrations rows after run-all" "$EXPECTED_ROWS" "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
-if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" "$EXPECTED_SKIPS" "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
-else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
+if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > $VTMP/mig-verify-runall2.log 2>&1; then
+  check "run-all.sh second run skips" "$EXPECTED_SKIPS" "$(grep -c '^SKIP' $VTMP/mig-verify-runall2.log)"
+else bad "run-all.sh second run"; cat $VTMP/mig-verify-runall2.log; fi
 # Deny-all sweep (rls-deny-all-tables.sql, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"
 # D-4 future-table proof (rls-default-privileges.sql, last chain file): objects created AFTER the chain
@@ -306,7 +313,7 @@ SQL
 psql -d mig_verify_fixture -q -c "UPDATE payment_receipts SET status='rejected' WHERE \"receiptNumberNorm\"='WRONG';"
 BEFORE="$(psql -d mig_verify_fixture -t -A -c 'SELECT count(*) FROM payment_receipts;')"
 for f in "${FILES[@]}"; do
-  if run_file mig_verify_fixture "$f"; then ok "fixture: $f"; else bad "fixture: $f"; tail -8 /tmp/mig-verify-last.log; fi
+  if run_file mig_verify_fixture "$f"; then ok "fixture: $f"; else bad "fixture: $f"; tail -8 $VTMP/mig-verify-last.log; fi
 done
 check "payment_receipts row count unchanged by chain" "$BEFORE" "$(psql -d mig_verify_fixture -t -A -c 'SELECT count(*) FROM payment_receipts;')"
 # Backfill values vs normalizeReceiptRef expectations.
@@ -374,11 +381,11 @@ if run_file mig_verify_dup s4-receipt-antifraud.sql; then
   bad "dup pair: S4 file SUCCEEDED (expected index-build failure)"
 else
   ok "dup pair: S4 file failed loudly as required (exit $?)"
-  grep -i "duplicate key\|already exists" /tmp/mig-verify-last.log | head -2
+  grep -i "duplicate key\|already exists" $VTMP/mig-verify-last.log | head -2
 fi
 # Resolve by hand (reject the later row, as the runbook requires), re-run -> OK.
 psql -d mig_verify_dup -q -c "UPDATE payment_receipts SET status='rejected' WHERE \"receiptNumber\"='999 888';"
-if run_file mig_verify_dup s4-receipt-antifraud.sql; then ok "dup pair resolved: S4 file succeeds"; else bad "dup pair resolved: S4 still fails"; tail -5 /tmp/mig-verify-last.log; fi
+if run_file mig_verify_dup s4-receipt-antifraud.sql; then ok "dup pair resolved: S4 file succeeds"; else bad "dup pair resolved: S4 still fails"; tail -5 $VTMP/mig-verify-last.log; fi
 check "dup DB: norm backfilled on both rows (expect 2)" 2 "$(psql -d mig_verify_dup -t -A -c "SELECT count(*) FROM payment_receipts WHERE \"receiptNumberNorm\"='999888';")"
 
 # ---------------------------------------------------------------- test 4: static checks
@@ -388,6 +395,17 @@ say "TEST 4 — static: no duplicate index names; entity/SQL name match"
 # is not a duplicate creation.
 DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) | grep -ho 'IDX_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')" # fresh-schema-convergence.sql re-declares entity indexes IF NOT EXISTS by design
 check "duplicate index names across chain (expect empty)" "" "$DUPES"
+# adv8 P2-4: IDX_-only matching let duplicate UQ_ indexes and
+# duplicate constraint names through (semantic2 x money-adv7
+# UQ_wallet_ledger_reverses_entry, CHK_ai_image_variant_state).
+# Same rule for UQ_ creations and ADD CONSTRAINT names across
+# chain files (fresh-schema + convergent-only excluded as above;
+# convergent files re-assert by design and are not in this list).
+CHAIN_SQL="$(sed -n '/^FILES=(/,/^)/p' "$DIR/run-all.sh" | grep -oE '[A-Za-z0-9_.-]+\.sql' | grep -v fresh-schema-convergence | sed "s|^|$DIR/|")"
+UQ_DUPES="$(grep -h 'CREATE .*INDEX.*UQ_' $CHAIN_SQL | grep -ho 'UQ_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')"
+check "duplicate UQ_ index names across chain (expect empty)" "" "$UQ_DUPES"
+CON_DUPES="$(grep -h 'ADD CONSTRAINT' $CHAIN_SQL | grep -hoE 'ADD CONSTRAINT "?[A-Za-z0-9_]+' | sed -E 's/ADD CONSTRAINT "?//' | sort | uniq -d | tr '\n' ' ')"
+check "duplicate ADD CONSTRAINT names across chain (expect empty)" "" "$CON_DUPES"
 if grep -q "IDX_coupons_code_unique" "$DIR/../src/entities.ts" && grep -q "IDX_coupons_vendorId" "$DIR/../src/entities.ts"; then ok "Coupon entity carries IDX_coupons_code_unique + IDX_coupons_vendorId"; else bad "Coupon entity missing SQL-matching index name(s)"; fi
 
 # Static gate check: the irreversible drop must not be in the chain.
@@ -420,8 +438,8 @@ INSERT INTO app_config (key, value) VALUES
   ('unrelated_key','1'::jsonb);
 SQL
 ESTATE_URL="postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_estate"
-if "$DIR/run-all.sh" "$ESTATE_URL" > /tmp/mig-verify-estate.log 2>&1; then ok "run-all.sh on estate fixture"; else bad "run-all.sh on estate fixture"; cat /tmp/mig-verify-estate.log; fi
-check "gated line printed (expect 1)" 1 "$(grep -c '^GATED remove-estate-listing-fee.sql NOT applied' /tmp/mig-verify-estate.log)"
+if "$DIR/run-all.sh" "$ESTATE_URL" > $VTMP/mig-verify-estate.log 2>&1; then ok "run-all.sh on estate fixture"; else bad "run-all.sh on estate fixture"; cat $VTMP/mig-verify-estate.log; fi
+check "gated line printed (expect 1)" 1 "$(grep -c '^GATED remove-estate-listing-fee.sql NOT applied' $VTMP/mig-verify-estate.log)"
 check "6 fee columns SURVIVE default chain" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
 check "fee data intact (sum listingFee)" "150.00" "$(psql -d mig_verify_estate -t -A -c 'SELECT sum("listingFee") FROM ad_campaigns;')"
 check "both config keys SURVIVE" 2 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM app_config WHERE key IN ('estate_listing_fee','owner_payee_details');")"
@@ -433,18 +451,18 @@ check "archive tables RLS enabled (expect 3)" 3 "$(psql -d mig_verify_estate -t 
 check "archive tables PUBLIC privileges revoked (expect 0)" 0 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.role_table_grants WHERE table_name IN ('ad_campaigns_estate_fee_archive','app_config_archive','estate_fee_archive_manifest') AND grantee='PUBLIC';")"
 check "registry has archive step, NOT gated drop" "1|0" "$(psql -d mig_verify_estate -t -A -c "SELECT (SELECT count(*) FROM schema_migrations WHERE name='archive-estate-listing-fee.sql')||'|'||(SELECT count(*) FROM schema_migrations WHERE name='remove-estate-listing-fee.sql');")"
 # Re-run: idempotent, archive unchanged, still nothing dropped.
-"$DIR/run-all.sh" "$ESTATE_URL" >/tmp/mig-verify-estate2.log 2>&1 || bad "estate re-run run-all.sh"
+"$DIR/run-all.sh" "$ESTATE_URL" >$VTMP/mig-verify-estate2.log 2>&1 || bad "estate re-run run-all.sh"
 check "archive rows unchanged after re-run" 2 "$(psql -d mig_verify_estate -t -A -c 'SELECT count(*) FROM ad_campaigns_estate_fee_archive;')"
 check "columns still present after re-run" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
 # Checksum precheck: clean now, must STOP after tampering.
-if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/tmp/mig-verify-precheck.log 2>&1; then ok "checksum-precheck clean after chain"; else bad "checksum-precheck clean after chain"; cat /tmp/mig-verify-precheck.log; fi
+if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >$VTMP/mig-verify-precheck.log 2>&1; then ok "checksum-precheck clean after chain"; else bad "checksum-precheck clean after chain"; cat $VTMP/mig-verify-precheck.log; fi
 psql -d mig_verify_estate -q -c "UPDATE schema_migrations SET checksum='tampered' WHERE name='cars-subtypes.sql';"
-if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/tmp/mig-verify-precheck2.log 2>&1; then bad "checksum-precheck accepted tampered checksum"; else ok "checksum-precheck STOPs on tampered checksum"; fi
+if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >$VTMP/mig-verify-precheck2.log 2>&1; then bad "checksum-precheck accepted tampered checksum"; else ok "checksum-precheck STOPs on tampered checksum"; fi
 psql -d mig_verify_estate -q -c "UPDATE schema_migrations SET checksum=NULL WHERE name='cars-subtypes.sql';"
 if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/dev/null 2>&1; then bad "checksum-precheck accepted no-checksum row"; else ok "checksum-precheck STOPs on APPLIED-NO-CHECKSUM row"; fi
 # Gated wrapper: refuses without approval; dry-run executes nothing.
-if "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >/tmp/mig-verify-gated.log 2>&1; then bad "gated drop ran WITHOUT approval"; else ok "gated drop refused without approval (exit $?)"; fi
-if ESTATE_DROP_DRY_RUN=1 "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >/tmp/mig-verify-gated2.log 2>&1; then ok "gated drop dry-run (archive coverage verified)"; else bad "gated drop dry-run"; cat /tmp/mig-verify-gated2.log; fi
+if "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >$VTMP/mig-verify-gated.log 2>&1; then bad "gated drop ran WITHOUT approval"; else ok "gated drop refused without approval (exit $?)"; fi
+if ESTATE_DROP_DRY_RUN=1 "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >$VTMP/mig-verify-gated2.log 2>&1; then ok "gated drop dry-run (archive coverage verified)"; else bad "gated drop dry-run"; cat $VTMP/mig-verify-gated2.log; fi
 check "columns intact after gated refusal+dry-run" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
 
 dropdb --if-exists mig_verify_empty >/dev/null 2>&1

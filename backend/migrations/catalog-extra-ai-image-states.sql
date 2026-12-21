@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS public.ai_product_image_variants (
   "updatedAt" timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.ai_product_image_variants ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ai_product_image_variants FROM PUBLIC;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON public.ai_product_image_variants FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON public.ai_product_image_variants FROM authenticated';
+  END IF;
+END $$;
 ALTER TABLE public.ai_product_image_variants
   DROP CONSTRAINT IF EXISTS "CHK_ai_image_variant_state";
 ALTER TABLE public.ai_product_image_variants

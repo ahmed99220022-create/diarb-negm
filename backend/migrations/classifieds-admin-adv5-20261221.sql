@@ -68,6 +68,15 @@ BEGIN
   CREATE INDEX IF NOT EXISTS "IDX_job_application_attempts_user_job_created"
     ON public.job_application_attempts ("userId", "jobId", "createdAt");
   ALTER TABLE public.job_application_attempts ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON public.job_application_attempts FROM PUBLIC;
+  DO $adv8revoke$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+      EXECUTE 'REVOKE ALL ON public.job_application_attempts FROM anon';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+      EXECUTE 'REVOKE ALL ON public.job_application_attempts FROM authenticated';
+    END IF;
+  END $adv8revoke$;
 
   -- Ad review note long text.
   IF to_regclass('public.ad_campaigns') IS NOT NULL THEN
