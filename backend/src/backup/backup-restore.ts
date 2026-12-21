@@ -2233,8 +2233,7 @@ export class OwnerRestoreService {
       uniqueIndexes:
         preloaded.uniqueIndexes ?? (await this.currentUniqueIndexes()),
       checkConstraints:
-        preloaded.checkConstraints ??
-        (await this.currentCheckConstraints()),
+        preloaded.checkConstraints ?? (await this.currentCheckConstraints()),
       rlsPosture: await this.currentRlsPosture(),
       classification: {
         preserve: RESTORE_PRESERVE_TABLES,
@@ -2374,7 +2373,7 @@ export class OwnerRestoreService {
     // owner row, named in the preview warnings below.
     const ownerMustChangePassword = restoreOwnerMustChangePassword(
       doc,
-      actor.role === 'preparer' ? null : (actor.id as string),
+      actor.role === 'preparer' ? null : actor.id,
       platformOwnerEmail(),
     );
     // Adv8-backup P2-2: fingerprint covers FK/unique/CHECK/RLS/

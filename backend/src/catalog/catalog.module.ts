@@ -23,7 +23,6 @@
 import {
   AiImageApproveBodyDto,
   AiImageBodyDto,
-  AiImageApproveBodyDto,
   TranslationRetryBodyDto,
   TranslationEditBodyDto,
   ConfirmTextBodyDto,

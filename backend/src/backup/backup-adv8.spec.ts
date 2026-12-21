@@ -22,10 +22,7 @@ import {
   type RestoreDoc,
   type RestoreFingerprintExtras,
 } from './backup-restore';
-import {
-  EXCLUDED_TABLES,
-  offsiteDeleteDecision,
-} from './backup.service';
+import { EXCLUDED_TABLES, offsiteDeleteDecision } from './backup.service';
 import {
   backupAutomationStatus,
   parseBackupAutomationConfig,
@@ -144,8 +141,7 @@ describe('adv8 P2-2 preview fingerprint covers constraints/RLS/classification', 
       excluded: EXCLUDED_TABLES,
     },
   };
-  const fp = (e: RestoreFingerprintExtras) =>
-    restoreSchemaFingerprint(cols, e);
+  const fp = (e: RestoreFingerprintExtras) => restoreSchemaFingerprint(cols, e);
 
   it('is deterministic and order-insensitive', () => {
     expect(fp(base)).toBe(fp({ ...base }));
@@ -206,10 +202,7 @@ describe('adv8 P2-2 preview fingerprint covers constraints/RLS/classification', 
     expect(
       fp({
         ...base,
-        rlsPosture: [
-          ...base.rlsPosture!,
-          'users|grant=PUBLIC:SELECT',
-        ],
+        rlsPosture: [...base.rlsPosture!, 'users|grant=PUBLIC:SELECT'],
       }),
     ).not.toBe(fp(base));
     expect(
@@ -235,7 +228,11 @@ describe('adv8 P2-2 preview fingerprint covers constraints/RLS/classification', 
 describe('adv8 P1-2/P2-1 B2 deletion safe by default', () => {
   const on = { offsiteEnabled: true, configErrors: 0, deleteEnabled: true };
   it('automatic paths never delete offsite, even when enabled', () => {
-    for (const reason of ['retention', 'retention-tiered', 'quota-emergency-prune']) {
+    for (const reason of [
+      'retention',
+      'retention-tiered',
+      'quota-emergency-prune',
+    ]) {
       expect(offsiteDeleteDecision(reason, on)).toEqual({
         allowed: false,
         status: 'offsite-delete-skipped-automatic-pending-approval',
@@ -251,17 +248,16 @@ describe('adv8 P1-2/P2-1 B2 deletion safe by default', () => {
     });
     expect(offsiteDeleteDecision('manual', on).allowed).toBe(true);
     expect(
-      offsiteDeleteDecision('manual', { ...on, offsiteEnabled: false })
-        .status,
+      offsiteDeleteDecision('manual', { ...on, offsiteEnabled: false }).status,
     ).toBe('offsite-disabled');
     expect(
       offsiteDeleteDecision('manual', { ...on, configErrors: 1 }).status,
     ).toBe('offsite-config-invalid');
   });
   it('config defaults deleteEnabled=false and status names approval state', () => {
-    const cfg = parseBackupAutomationConfig({} as NodeJS.ProcessEnv);
+    const cfg = parseBackupAutomationConfig({});
     expect(cfg.offsite.deleteEnabled).toBe(false);
-    const status = backupAutomationStatus({} as NodeJS.ProcessEnv);
+    const status = backupAutomationStatus({});
     expect(status.offsiteDeleteEnabled).toBe(false);
     expect(status.offsiteDeleteApproval).toBe(
       'pending-hassan-ahmed-approval-default-off',
@@ -354,11 +350,7 @@ describe('adv8 P2-3 legacy RLS: per-table in-file gate + early sweep', () => {
     const readme = read(path.join(BACKEND, 'migrations', 'README.md'));
     expect(readme).toContain('rls-legacy-early-sweep-20261222.sql');
     const sweepSql = read(
-      path.join(
-        BACKEND,
-        'migrations',
-        'rls-legacy-early-sweep-20261222.sql',
-      ),
+      path.join(BACKEND, 'migrations', 'rls-legacy-early-sweep-20261222.sql'),
     );
     expect(sweepSql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(sweepSql).toContain('pg_tables');

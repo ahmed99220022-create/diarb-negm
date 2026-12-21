@@ -67,7 +67,9 @@ describe('adv7 P1-1 owner lockout checks status + password hash', () => {
     role: 'admin',
     email: 'ahmed99220022@gmail.com',
     status: 'active',
-    passwordHash: '$2b$hash',
+    // Well-formed synthetic bcrypt shape ($2b$10$ + 53 chars) —
+    // the adv8 P2-5 gate refuses anything else fail-closed.
+    passwordHash: `$2b$10$${'A'.repeat(53)}`,
   };
   const doc = (patch: Record<string, unknown>) =>
     docWith([
