@@ -81,6 +81,8 @@ import {
   Product,
   User,
   Notification,
+  Favorite,
+  StockWatcher,
   AuditLog,
   Subscription,
   SubscriptionPlan,
@@ -7797,6 +7799,43 @@ export class CatalogService {
       );
     } catch {
       /* best effort — submitQuote also self-heals orphan quotes */
+    }
+    // Coverage1 P2-6/P2-13: deleting a product purges its favorites
+    // and stock watchers (orphan rows used to linger forever);
+    // watchers get a closure notice first. Best-effort: the delete
+    // itself must not fail on the cleanup.
+    try {
+      const watchers = await this.ds
+        .getRepository(StockWatcher)
+        .find({ where: { productId: id }, take: 5000 });
+      for (const w of watchers) {
+        const _prep = prepareNotification(
+          w.userId,
+          'stock_watch_closed',
+          'منتج كنت بتراقبه اتشال',
+          `«${p.nameAr}» اتشال من المنصة، فمراقبة توفره اتقفلت.`,
+          { productId: id },
+        );
+        await this.notifications
+          .save(
+            this.notifications.create({
+              userId: w.userId,
+              type: 'stock_watch_closed',
+              titleAr: _prep.titleAr,
+              bodyAr: _prep.bodyAr,
+              titleEn: _prep.titleEn,
+              bodyEn: _prep.bodyEn,
+              data: _prep.data,
+            }),
+          )
+          .catch(() => undefined);
+      }
+      await this.ds.getRepository(StockWatcher).delete({ productId: id });
+      await this.ds
+        .getRepository(Favorite)
+        .delete({ targetType: 'product', targetId: id });
+    } catch {
+      /* best effort cleanup */
     }
     await this.products.remove(p);
     // R64 Path A (D19) + P2-7 — صورة المنتج تُحذف معه فقط لو مفيش

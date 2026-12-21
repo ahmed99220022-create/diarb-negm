@@ -4352,6 +4352,13 @@ export class WalletLedgerEntry {
 // read for guests, and owner-only writes.
 // ---------------------------------------------------------------------------
 @Entity('banners')
+// Coverage1 P2-2: double-submit idempotency — one banner per key
+// (NULL keys, i.e. legacy/direct API creates, never collide).
+// Migration: coverage1-banners-recurring.sql (same index name).
+@Index('IDX_banners_idempotency_key', ['idempotencyKey'], {
+  unique: true,
+  where: '"idempotencyKey" IS NOT NULL',
+})
 export class Banner {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() title!: string;
@@ -4364,6 +4371,17 @@ export class Banner {
   @Column({ default: '#11603f' }) color!: string;
   @Column({ default: true }) active!: boolean;
   @Column({ default: 0 }) sortOrder!: number;
+  /** Coverage1 P2-4: campaign window + optional https link. NULL
+   *  start/end = always on (legacy rows); the public list filters
+   *  to the live window so an ended campaign stops showing without
+   *  a manual delete. Migration: coverage1-banners-recurring.sql. */
+  @Column({ type: 'timestamptz', nullable: true })
+  startsAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) endsAt?: Date | null;
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  linkUrl?: string | null;
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  idempotencyKey?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -4553,6 +4571,13 @@ export class ExpenseCategory {
 @Index('IDX_recurring_orders_nextRunAt', ['nextRunAt'])
 // FK-support index (fk-support-indexes.sql, chain 47).
 @Index('IDX_dbh_recurring_orders_address', ['addressId'])
+// Coverage1 P2-7: create idempotency — one subscription per
+// (user, key); NULL keys never collide. Migration:
+// coverage1-banners-recurring.sql (same index name).
+@Index('IDX_recurring_orders_user_idempotency', ['userId', 'idempotencyKey'], {
+  unique: true,
+  where: '"idempotencyKey" IS NOT NULL',
+})
 export class RecurringOrder {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -4580,6 +4605,8 @@ export class RecurringOrder {
   /** موعد التجهيز الجاي (يُحسب عند الإنشاء ويتقدم أسبوعًا بعد كل توليد). */
   @Column({ type: 'timestamptz' }) nextRunAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) lastDraftAt?: Date | null;
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  idempotencyKey?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

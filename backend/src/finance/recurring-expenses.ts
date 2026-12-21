@@ -139,7 +139,11 @@ export function buildReminders(
 }
 
 export type GenerationAction =
-  'generate' | 'already_generated' | 'not_due_yet' | 'inactive';
+  | 'generate'
+  | 'already_generated'
+  | 'not_due_yet'
+  | 'inactive'
+  | 'future_month';
 
 export interface GenerationPlanItem {
   rule: RecurringRuleLike;
@@ -161,8 +165,12 @@ export function planGeneration(
   generatedRuleIds: ReadonlySet<string>,
 ): GenerationPlanItem[] {
   const isCurrent = monthOf(today) === month;
+  // Coverage1 P2-11: defense in depth — a future month never
+  // generates, even if a caller forgets its own guard.
+  const isFuture = month > monthOf(today);
   return rules.map((rule) => {
     const dueDate = dueDateForMonth(month, rule.dayOfMonth);
+    if (isFuture) return { rule, dueDate, action: 'future_month' as const };
     if (!rule.isActive) return { rule, dueDate, action: 'inactive' as const };
     if (generatedRuleIds.has(rule.id))
       return { rule, dueDate, action: 'already_generated' as const };

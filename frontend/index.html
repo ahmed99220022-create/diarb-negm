@@ -3487,7 +3487,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
      banners in the shell state are demo content and must not show on
      the home page. An empty server list means no banners, not the seed. */
   st.banners = (srvBanners || []).map(function(b){
-    return {id: b.id, uuid: b.id, title: b.titleAr || b.title, titleAr: b.titleAr || b.title, titleEn: b.titleEn || '', text: b.textAr || b.text, textAr: b.textAr || b.text, textEn: b.textEn || '', color: b.color || '#4b3ca3', active: b.active !== false};
+    return {id: b.id, uuid: b.id, title: b.titleAr || b.title, titleAr: b.titleAr || b.title, titleEn: b.titleEn || '', text: b.textAr || b.text, textAr: b.textAr || b.text, textEn: b.textEn || '', color: b.color || '#4b3ca3', active: b.active !== false, sortOrder: b.sortOrder || 0, startsAt: b.startsAt || null, endsAt: b.endsAt || null, linkUrl: b.linkUrl || null, updatedAt: b.updatedAt || null};
   });
   st.businesses = (srvVendors || []).map(function(v){
     var biz = {
@@ -8652,7 +8652,10 @@ function recBasketsTabHTML(){
   return h;
 }
 /* أنشئ اشتراكًا أسبوعيًا من السلة الحالية (التاجر المختار في النموذج). */
+var __recBusy = false;
+var __recIdemKey = null;
 function recCreateFromCart(){
+  if(__recBusy) return;
   var name = (el('rec-name') && el('rec-name').value || '').trim();
   var vendorId = el('rec-vendor') && el('rec-vendor').value;
   var day = el('rec-day') && Number(el('rec-day').value);
@@ -8665,17 +8668,21 @@ function recCreateFromCart(){
   recCartGroups().forEach(function(g){ if(g.bizId === vendorId) group = g; });
   if(!group || !group.items.length){ toast('اختار محلًا من السلة الحالية الأول.', true); return; }
   if(dtype === 'delivery' && !addr){ toast('التوصيل محتاج عنوان — اختار عنوان من عناوينك.', true); return; }
+  if(!__recIdemKey) __recIdemKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('rec-' + Date.now() + '-' + Math.random().toString(36).slice(2));
   var body = {
+    idempotencyKey: __recIdemKey,
     name: name, vendorId: vendorId,
     items: group.items.map(function(it){ return {productId: it.productId, quantity: it.quantity, size: it.size || undefined}; }),
     dayOfWeek: day, timeOfDay: time,
     addressId: dtype === 'delivery' ? addr : undefined,
     deliveryType: dtype, paymentMethod: pay || undefined,
   };
+  __recBusy = true;
   dnCreatePost('/recurring-orders', body).then(function(){
+    __recIdemKey = null;
     toast('تم حفظ طلبك الأسبوعي — هيتجهز لوحده كل ' + REC_DAYS[day] + ' الساعة ' + time + '، وتأكده بنفسك قبل ما يتنفذ.');
     REC_SUBS = null; recLoadAll();
-  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نحفظ الطلب الأسبوعي', true); });
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نحفظ الطلب الأسبوعي', true); }).then(function(){ __recBusy = false; });
 }
 /* أكّد مسودة صراحة — الموافقة الوحيدة التي تنشئ طلبًا (لا خصم قبلها). */
 function recConfirmDraft(draftId){
@@ -17620,6 +17627,10 @@ function adminBanners(){
     + '<div class="field"><label for="bn-title">عنوان البنر *</label><input id="bn-title" aria-required="true" placeholder="مثال: خصومات نهاية الأسبوع" /></div>'
     + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#4b3ca3">بنفسجي ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" aria-required="true" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…"></textarea></div>'
+    + '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="bn-sort">ترتيب الظهور (الأصغر الأول)</label><input id="bn-sort" type="number" min="0" step="1" value="0" /></div>'
+    + '<div class="field"><label for="bn-link">رابط عند الضغط (https فقط، اختياري)</label><input id="bn-link" placeholder="https://…" /></div>'
+    + '<div class="field"><label for="bn-starts">يبدأ الظهور من (اختياري)</label><input id="bn-starts" type="datetime-local" /></div>'
+    + '<div class="field"><label for="bn-ends">يختفي بعد (اختياري)</label><input id="bn-ends" type="datetime-local" /></div></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="addBanner()">'+icon('plus')+' إضافة البنر</button></div></section>'
     + '<div class="grid" style="gap:10px">';
   /* F19 (role-audit): لا تعرض «لا توجد بنرات» كاذبة أثناء أول مزامنة —
@@ -17627,11 +17638,16 @@ function adminBanners(){
      مزامنة مكتملة فعلًا. */
   if(!S.banners.length && window.__w35BannersLoading) h += '<div class="empty">جاري تحميل البنرات من المنصة…</div>';
   else if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
+  if(S.banners.length >= 500) h += '<div class="notice notice-gold" style="margin-bottom:10px">' + icon('info') + '<span>القائمة وصلت لحد العرض (500 بنر) — ممكن يكون في بنرات أقدم مش ظاهرة هنا.</span></div>';
   if(window.__w35BannersFallback) h += '<div class="notice notice-gold" style="margin-bottom:10px">' + icon('info') + '<span>ماقدرناش نقراءة القائمة الكاملة من المنصة — تُعرض هنا البنرات الظاهرة للجمهور بس (المخفية لا تظهر). <button class="btn btn-ghost btn-sm" onclick="try{ window.__w35BannersSynced=false; window.__w35BannersFallback=false; }catch(e){} render()">إعادة المحاولة</button></span></div>';
   S.banners.forEach(function(bn){
     h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+safeColor(bn.color)+'"></span>'
-      + '<div class="grow"><div class="field"><label for="bnt-'+bn.id+'">العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.title)+'" /></div>'
-      + '<div class="field" style="margin-top:8px"><label for="bnx-'+bn.id+'">النص</label><textarea id="bnx-'+bn.id+'" rows="2">'+esc(bn.text)+'</textarea></div></div>'
+      + '<div class="grow"><div class="field"><label for="bnt-'+bn.id+'">العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.titleAr || bn.title)+'" /></div>'
+      + '<div class="field" style="margin-top:8px"><label for="bnx-'+bn.id+'">النص</label><textarea id="bnx-'+bn.id+'" rows="2">'+esc(bn.textAr || bn.text)+'</textarea></div>'
+      + '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="bns-'+bn.id+'">الترتيب</label><input id="bns-'+bn.id+'" type="number" min="0" step="1" value="'+esc(bn.sortOrder || 0)+'" /></div>'
+      + '<div class="field"><label for="bnl-'+bn.id+'">الرابط (https)</label><input id="bnl-'+bn.id+'" value="'+esc(bn.linkUrl || '')+'" /></div>'
+      + '<div class="field"><label for="bnst-'+bn.id+'">يبدأ من</label><input id="bnst-'+bn.id+'" type="datetime-local" value="'+esc(bn.startsAt ? String(bn.startsAt).slice(0,16) : '')+'" /></div>'
+      + '<div class="field"><label for="bnen-'+bn.id+'">يختفي بعد</label><input id="bnen-'+bn.id+'" type="datetime-local" value="'+esc(bn.endsAt ? String(bn.endsAt).slice(0,16) : '')+'" /></div></div></div>'
       + '<div class="row-actions"><span class="pill '+(bn.active?'pill-paid':'pill-off')+'">'+(bn.active?'يظهر للمستخدمين':'مخفي')+'</span>'
       + '<button class="btn btn-green btn-sm" onclick="saveBanner(\''+escJs(bn.id)+'\')">حفظ التعديل</button>'
       + '<button class="btn btn-soft btn-sm" onclick="toggleBanner(\''+escJs(bn.id)+'\')">'+(bn.active?'إخفاء':'إظهار')+'</button>'
@@ -17645,7 +17661,20 @@ function adminBanners(){
    below writes to the server first and re-reads the list; the local
    list is only the server's mirror. */
 function w35BannerFromServer(b){
-  return {id: b.id, uuid: b.id, title: b.title, text: b.text, color: b.color || '#4b3ca3', active: b.active !== false};
+  return {id: b.id, uuid: b.id, title: b.titleAr || b.title, titleAr: b.titleAr || b.title, titleEn: b.titleEn || '', text: b.textAr || b.text, textAr: b.textAr || b.text, textEn: b.textEn || '', color: b.color || '#4b3ca3', active: b.active !== false, sortOrder: b.sortOrder || 0, startsAt: b.startsAt || null, endsAt: b.endsAt || null, linkUrl: b.linkUrl || null, updatedAt: b.updatedAt || null};
+}
+var __bnBusy = false;
+var __bnIdemKey = null;
+function bnIdemKey(){
+  if(!__bnIdemKey) __bnIdemKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('bn-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+  return __bnIdemKey;
+}
+function bnDtVal(id){
+  var elx = document.getElementById(id);
+  var v = elx && elx.value ? elx.value : '';
+  if(!v) return null;
+  var d = new Date(v);
+  return isNaN(d.getTime()) ? null : d.toISOString();
 }
 function w35RefreshBanners(admin){
   var url = (admin && typeof getToken === 'function' && getToken()) ? '/banners/admin' : '/banners';
@@ -17685,18 +17714,24 @@ function w35RefreshBanners(admin){
   });
 }
 function addBanner(){
-  if(guardPerm('cats','w','إضافة بنرات الصفحة الرئيسية')) return;
+  if(guardCode('ads.manage','إضافة بنرات الصفحة الرئيسية')) return;
+  if(__bnBusy) return;
   var title = document.getElementById('bn-title').value.trim();
   var text = document.getElementById('bn-text').value.trim();
   var color = document.getElementById('bn-color').value;
   if(!title || !text){ toast('أدخل عنوان البنر ونصه.', true); return; }
+  var sortOrder = Math.max(0, Math.floor(Number((document.getElementById('bn-sort')||{}).value) || 0));
+  var linkUrl = ((document.getElementById('bn-link')||{}).value || '').trim() || null;
+  if(linkUrl && !(typeof safeUrl === 'function' && safeUrl(linkUrl))){ toast('رابط البنر لازم يبدأ بـ https://', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    apiPost('/banners', {title: title, text: text, color: color}).then(function(){
+    __bnBusy = true;
+    apiPost('/banners', {title: title, text: text, color: color, sortOrder: sortOrder, linkUrl: linkUrl, startsAt: bnDtVal('bn-starts'), endsAt: bnDtVal('bn-ends'), idempotencyKey: bnIdemKey()}).then(function(){
+      __bnIdemKey = null;
       return w35RefreshBanners(true);
     }).then(function(){
       addLog('أضاف المالك بنرًا جديدًا للصفحة الرئيسية: «'+title+'».');
       toast('اتضاف البنر «'+title+'» — يظهر الآن في الصفحة الرئيسية للمستخدم.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نإضافة البنر — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نإضافة البنر — حاول مرة أخرى.'), true); }).then(function(){ __bnBusy = false; });
     return;
   }
   S.banners.unshift({id:'bn'+Date.now(), title:title, text:text, color:color, active:true});
@@ -17705,18 +17740,23 @@ function addBanner(){
   toast('اتضاف البنر «'+title+'» — يظهر الآن في الصفحة الرئيسية للمستخدم.');
 }
 function saveBanner(id){
-  if(guardPerm('cats','w','تعديل بنرات الصفحة الرئيسية')) return;
+  if(guardCode('ads.manage','تعديل بنرات الصفحة الرئيسية')) return;
+  if(__bnBusy) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
   if(!bn) return;
   var title = document.getElementById('bnt-'+id).value.trim() || bn.title;
   var text = document.getElementById('bnx-'+id).value.trim() || bn.text;
   if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
-    apiPatch('/banners/' + id, {title: title, text: text}).then(function(){
+    var sortOrder = Math.max(0, Math.floor(Number((document.getElementById('bns-'+id)||{}).value) || 0));
+    var linkUrl = ((document.getElementById('bnl-'+id)||{}).value || '').trim() || null;
+    if(linkUrl && !(typeof safeUrl === 'function' && safeUrl(linkUrl))){ toast('رابط البنر لازم يبدأ بـ https://', true); return; }
+    __bnBusy = true;
+    apiPatch('/banners/' + id, {title: title, text: text, sortOrder: sortOrder, linkUrl: linkUrl, startsAt: bnDtVal('bnst-'+id), endsAt: bnDtVal('bnen-'+id), expectedUpdatedAt: bn.updatedAt || undefined}).then(function(){
       return w35RefreshBanners(true);
     }).then(function(){
       addLog('عدّل المالك البنر «'+title+'».');
       toast('تم حفظ تعديل البنر — انعكس في الصفحة الرئيسية.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نحفظ تعديل البنر — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نحفظ تعديل البنر — حاول مرة أخرى.'), true); }).then(function(){ __bnBusy = false; });
     return;
   }
   bn.title = title;
@@ -17726,17 +17766,19 @@ function saveBanner(id){
   toast('تم حفظ تعديل البنر — انعكس في الصفحة الرئيسية.');
 }
 function toggleBanner(id){
-  if(guardPerm('cats','w','إظهار/إخفاء بنرات الصفحة الرئيسية')) return;
+  if(guardCode('ads.manage','إظهار/إخفاء بنرات الصفحة الرئيسية')) return;
+  if(__bnBusy) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
   if(!bn) return;
   var next = !bn.active;
   if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
-    apiPatch('/banners/' + id, {active: next}).then(function(){
+    __bnBusy = true;
+    apiPatch('/banners/' + id, {active: next, expectedUpdatedAt: bn.updatedAt || undefined}).then(function(){
       return w35RefreshBanners(true);
     }).then(function(){
       addLog((next?'أظهر':'أخفى')+' المالك البنر «'+bn.title+'».');
       toast(next ? 'يظهر البنر الآن للمستخدمين.' : 'أُخفي البنر عن المستخدمين.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نغيّر حالة البنر — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نغيّر حالة البنر — حاول مرة أخرى.'), true); }).then(function(){ __bnBusy = false; });
     return;
   }
   bn.active = next;
@@ -17745,15 +17787,17 @@ function toggleBanner(id){
   toast(bn.active ? 'يظهر البنر الآن للمستخدمين.' : 'أُخفي البنر عن المستخدمين.');
 }
 function deleteBanner(id){
-  if(guardPerm('cats','d','مسح بنرات الصفحة الرئيسية')) return;
+  if(guardCode('ads.manage','مسح بنرات الصفحة الرئيسية')) return;
+  if(__bnBusy) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
   if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
+    __bnBusy = true;
     apiDelete('/banners/' + id).then(function(){
       return w35RefreshBanners(true);
     }).then(function(){
       addLog('مسح المالك البنر «'+(bn?bn.title:id)+'».');
       toast('حُذف البنر نهائي.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نمسح البنر — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نمسح البنر — حاول مرة أخرى.'), true); }).then(function(){ __bnBusy = false; });
     return;
   }
   S.banners = S.banners.filter(function(x){ return x.id!==id; });
@@ -25852,20 +25896,56 @@ function renderFavoritesTab(){
 }
 /* Refill the local favorite / stock-watch mirrors from the server
    (signed-in only; silent — a failure leaves the session arrays). */
+var __favUuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function favMirrorUid(){
+  return (S.account && S.account.customerId) || S.currentCustomerId || '';
+}
 function refreshMyFavorites(){
   if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  var uid = favMirrorUid();
+  /* Coverage1 P2-6: a mirror from a DIFFERENT account is dropped
+     before fetching; guest pins (no owner) merge into the account. */
+  var guestVendors = [], guestProducts = [];
+  if(S.favOwnerId && S.favOwnerId !== uid){
+    S.favVendors = []; S.favProducts = []; S.stockWatch = [];
+  } else if(!S.favOwnerId){
+    guestVendors = (S.favVendors||[]).filter(function(id){ return __favUuidRe.test(id); });
+    guestProducts = (S.favProducts||[]).filter(function(id){ return __favUuidRe.test(id); });
+  }
   return apiGet('/favorites').then(function(r){
-    S.favVendors = (r.vendors||[]).map(function(v){ return v.id; });
-    S.favProducts = (r.products||[]).map(function(p){ return p.id; });
-    saveState();
-  }).catch(function(){});
+    var serverV = (r.vendors||[]).map(function(v){ return v.id; });
+    var serverP = (r.products||[]).map(function(p){ return p.id; });
+    var merges = [];
+    guestVendors.forEach(function(id){
+      if(serverV.indexOf(id) < 0) merges.push(apiPost('/favorites', {targetType:'vendor', targetId:id}).then(function(){ serverV.push(id); }).catch(function(){}));
+    });
+    guestProducts.forEach(function(id){
+      if(serverP.indexOf(id) < 0) merges.push(apiPost('/favorites', {targetType:'product', targetId:id}).then(function(){ serverP.push(id); }).catch(function(){}));
+    });
+    return Promise.all(merges).then(function(){
+      S.favVendors = serverV;
+      S.favProducts = serverP;
+      S.favOwnerId = uid;
+      saveState();
+    });
+  }).catch(function(){
+    if(S.favOwnerId && S.favOwnerId !== uid){
+      S.favVendors = []; S.favProducts = []; S.stockWatch = [];
+      saveState();
+    }
+  });
 }
 function refreshMyStockWatch(){
   if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  var uid = favMirrorUid();
+  if(S.favOwnerId && S.favOwnerId !== uid) S.stockWatch = [];
   return apiGet('/stock-watch/mine').then(function(r){
     S.stockWatch = (r.productIds||[]).slice();
+    S.favOwnerId = uid;
     saveState();
-  }).catch(function(){});
+  }).catch(function(){
+    if(S.favOwnerId && S.favOwnerId !== uid){ S.stockWatch = []; saveState(); }
+  });
 }
 /* ---- F32 DISCOVERY: back-in-stock «notify me» (bell toggle) ----
    Shown on an out-of-stock product card. Requires sign-in (the
@@ -29011,11 +29091,14 @@ function renderHome(){
     h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>حسابك '+(blockedCu.status==='banned'?'محظور':'موقوف مؤقت')+' من إدارة المنصة</b> — لا تطلب أو الحجز حتى رفع الإجراء. السبب المسجل: '+(esc(blockedCu.reason)||'—')+'. تواصل مع دعم المنصة للمراجعة.</span></div>';
   }
   h += (typeof inProgressCardHTML==='function' ? inProgressCardHTML() : '');
-  var activeBanners = S.banners.filter(function(x){ return x.active; });
+  var activeBanners = S.banners.filter(function(x){ return x.active; }).slice().sort(function(a,b){ return (a.sortOrder||0)-(b.sortOrder||0); });
   if(activeBanners.length){
     h += '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
     activeBanners.forEach(function(bn){
-      h += '<div class="card" style="padding:16px 18px;border-inline-start:5px solid '+safeColor(bn.color)+'"><b style="font-size:1.08rem;color:'+safeColor(bn.color)+'">'+esc(bn.title)+'</b> <span class="demo-badge">بنر تديره الإدارة</span><p style="margin:5px 0 0;color:var(--ink-2)">'+esc(bn.text)+'</p></div>';
+      var bnLink = (typeof safeHref === 'function') ? safeHref(bn.linkUrl) : '';
+      h += '<div class="card" style="padding:16px 18px;border-inline-start:5px solid '+safeColor(bn.color)+'"><b style="font-size:1.08rem;color:'+safeColor(bn.color)+'">'+dnContentSpan(bn.titleAr || bn.title, bn.titleEn)+'</b> <span class="demo-badge">بنر تديره الإدارة</span><p style="margin:5px 0 0;color:var(--ink-2)">'+dnContentSpan(bn.textAr || bn.text, bn.textEn)+'</p>'
+        + (bnLink ? '<p style="margin:8px 0 0"><a class="btn btn-soft btn-sm" href="'+bnLink+'" target="_blank" rel="noopener noreferrer">'+dnContentSpan('افتح الرابط','Open link')+'</a></p>' : '')
+        + '</div>';
     });
     h += '</div>';
   }
@@ -30005,6 +30088,7 @@ function empLogout(){
   try{ localStorage.removeItem(DN_CART_KEY); }catch(e){}
   S.wallet = {real:0, promo:0, points:0, txns:[]};
   S.addresses = [];
+  S.favVendors = []; S.favProducts = []; S.stockWatch = []; S.favOwnerId = null;
   try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
   /* R56 (NEW-3): إبطال التوكن على الخادم أيضًا قبل مسحه محلي — خروج
      الموظف يستخدم نفس التوكن، فلو بقي صالحًا على الخادم لظل يعمل بعد الخروج. */
@@ -30106,6 +30190,7 @@ function doLogout(){
   S.wallet = {real:0, promo:0, points:0, txns:[]};
   S.addresses = [];
   try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}
+  S.favVendors = []; S.favProducts = []; S.stockWatch = []; S.favOwnerId = null;
   S.complaints = []; S.joinRequests = []; S.logs = [];
   S.adCampaigns = []; S.adCampaignsAdmin = []; S.reports = []; S.internalTasks = [];
   S.svcBookings = []; S.rxOrders = []; S.payments = []; S.refunds = []; S.tracking = [];

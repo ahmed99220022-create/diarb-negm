@@ -22,6 +22,7 @@ import {
   Address,
   Notification,
   User,
+  Category,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -70,11 +71,13 @@ export class RecurringController {
   getOne(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.getOne(u, id);
   }
-  /** ألغِ اشتراكًا دوريًا (يوقف المسودات الجاية فورًا). */
-  @Patch(':id/cancel') cancel(
-    @CurrentUser() u: AuthedUser,
-    @Param('id') id: string,
-  ) {
+  /** ألغِ اشتراكًا دوريًا (يوقف المسودات الجاية فورًا).
+   *  Coverage1 P2-9: same permission gate as its siblings — a
+   *  revoked orders.create must not keep cancelling. */
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('orders.create')
+  @Patch(':id/cancel')
+  cancel(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.cancel(u, id);
   }
   /** أكّد مسودة صراحة — الموافقة الوحيدة التي تنشئ طلبًا. */
@@ -109,6 +112,7 @@ export class RecurringController {
       Address,
       Notification,
       User,
+      Category,
     ]),
     CommerceModule,
     PushModule,

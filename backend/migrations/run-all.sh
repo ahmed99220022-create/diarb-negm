@@ -209,6 +209,9 @@ FILES=(
   money-adv6-20261221.sql
   # Coverage-card P2-12: per-provider uniques + FKs (no new table).
   card-coverage-fix-20261221.sql
+  # Coverage1 (2026-12-21): banner window/link/idempotency +
+  # recurring idempotency columns/indexes; RLS re-asserted in-file.
+  coverage1-banners-recurring.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

@@ -43,6 +43,7 @@ function stubRepo(extra: Record<string, unknown> = {}) {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
+    take: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue([]),
   };
   return {
@@ -99,6 +100,12 @@ function makeService(overrides: Record<string, unknown> = {}) {
     }),
     quoteDeliveryFees: jest.fn().mockResolvedValue({ totalFee: 20 }),
   };
+  const cats = stubRepo();
+  cats.findOne.mockResolvedValue({
+    id: 'c1',
+    slug: 'supermarkets',
+    isActive: true,
+  });
   const svc = new RecurringService(
     subs as never,
     drafts as never,
@@ -108,6 +115,9 @@ function makeService(overrides: Record<string, unknown> = {}) {
     notifications as never,
     users as never,
     commerce as never,
+    undefined,
+    undefined,
+    cats as never,
   );
   return {
     svc,
@@ -124,7 +134,15 @@ function makeService(overrides: Record<string, unknown> = {}) {
 }
 
 function approvedVendor() {
-  return { id: VENDOR_ID, nameAr: 'سوبر ماركت الخير', status: 'approved' };
+  return {
+    id: VENDOR_ID,
+    nameAr: 'سوبر ماركت الخير',
+    status: 'approved',
+    categoryId: 'c1',
+    categorySlug: 'supermarkets',
+    paymentDetails: {},
+    enabledPaymentMethods: null,
+  };
 }
 function availableProduct(price = 50) {
   return {
@@ -248,6 +266,8 @@ describe('RecurringService — التوليد (sweep): مسودة + إشعار �
     if (!created) throw new Error('pending draft was not saved');
     expect(Number(created.subtotal)).toBe(100);
     expect(Number(created.deliveryFee)).toBe(20);
+    // Coverage1 P1-5: total includes the delivery fee.
+    expect(Number((created as { total?: number }).total)).toBe(120);
     expect(created.items[0].nameSnapshot).toBe('عيش بلدي');
     const expiresInH =
       (new Date(created.expiresAt).getTime() - now.getTime()) / 3600000;
@@ -348,7 +368,7 @@ describe('RecurringService — التأكيد والإلغاء', () => {
       ],
       subtotal: 100,
       deliveryFee: 20,
-      total: 100,
+      total: 120,
       status: 'pending',
       scheduledFor: new Date(),
       expiresAt: new Date(Date.now() + 3600000),
@@ -428,7 +448,11 @@ describe('RecurringService — التأكيد والإلغاء', () => {
   });
   it('تأكيد ثانٍ لنفس المسودة مرفوض — طلب واحد فقط لكل مسودة', async () => {
     const ctx = makeService();
-    const d = { ...pendingDraft(), status: 'confirmed' };
+    const d = {
+      ...pendingDraft(),
+      status: 'confirmed',
+      confirmedOrderId: 'order-1',
+    };
     ctx.drafts.findOne.mockResolvedValue(d);
     await expect(
       ctx.svc.confirmDraft(CUSTOMER, DRAFT_ID, {
@@ -437,7 +461,7 @@ describe('RecurringService — التأكيد والإلغاء', () => {
     ).rejects.toThrow('مؤكدة بالفعل');
     expect(ctx.commerce.createOrder).not.toHaveBeenCalled();
   });
-  it('مسودة عميل آخر لا تؤكد (403) ولا تنشئ طلبًا', async () => {
+  it('مسودة عميل آخر لا تؤكد (404 بلا كشف وجود) ولا تنشئ طلبًا', async () => {
     const ctx = makeService();
     ctx.drafts.findOne.mockResolvedValue({
       ...pendingDraft(),
@@ -447,7 +471,7 @@ describe('RecurringService — التأكيد والإلغاء', () => {
       ctx.svc.confirmDraft(CUSTOMER, DRAFT_ID, {
         paymentMethod: 'cash_on_delivery',
       }),
-    ).rejects.toThrow('المسودة دي مش بتاعتك');
+    ).rejects.toThrow('المسودة غير موجودة');
     expect(ctx.commerce.createOrder).not.toHaveBeenCalled();
   });
   it('الإلغاء يلغي الاشتراك والمسودات المعلقة معًا', async () => {

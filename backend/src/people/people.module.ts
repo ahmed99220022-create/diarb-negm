@@ -60,6 +60,7 @@ import {
   IsIn,
   ArrayMaxSize,
   MaxLength,
+  IsObject,
 } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
@@ -97,7 +98,9 @@ import {
   RoleEntity,
   Employee,
   OptionToggle,
+  paymentMethodValueValid,
 } from '../entities';
+import { platformOwnerEmail } from '../platform-owner';
 import {
   ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
   assertActivityNotFrozen,
@@ -168,6 +171,9 @@ import {
   isProtectedUser,
   PROTECTED_ACCOUNT_MESSAGE,
   escapeLikePattern,
+  isEgyptianMobile,
+  normalizeEgyptianPhone,
+  realPhone,
 } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
@@ -175,6 +181,7 @@ import { employeeTemplatePermissions } from '../role-permissions';
 import {
   PermissionsGuard,
   RequirePermissions,
+  isPlatformOwnerRow,
   validateTeamPermissions,
   assertOwnerOrGranted,
   assertOwnerOrGrantedForVendor,
@@ -641,7 +648,11 @@ export class DeliveryCompanyCreateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
-  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
  *  (model/amounts) through the same call — a terms change closes the
@@ -660,7 +671,11 @@ export class DeliveryCompanyUpdateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
-  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 /** Owner records a payment received from a delivery company (same four
@@ -713,7 +728,7 @@ export class CourierLocationDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100000) accuracy?: number;
 }
 export class PlanDto {
-  @IsString() @MaxLength(255) nameAr!: string;
+  @IsString() @IsNotEmpty() @MaxLength(255) nameAr!: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, {
@@ -722,12 +737,12 @@ export class PlanDto {
   })
   @Max(99999999.99)
   priceMonthly!: number;
-  @IsOptional() features?: Record<string, unknown>;
+  @IsOptional() @IsObject() features?: Record<string, unknown>;
 }
 /** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>).
  *  R4-D462 (train 19): same caps as create (silent-clean-merge trap). */
 export class UpdatePlanDto {
-  @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) nameAr?: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   @IsOptional()
   @IsNumber(
@@ -746,7 +761,7 @@ export class UpdatePlanDto {
   })
   @Max(99999999.99)
   priceMonthly?: number;
-  @IsOptional() features?: Record<string, unknown>;
+  @IsOptional() @IsObject() features?: Record<string, unknown>;
 }
 
 /** R35 (D-1) — the FOUR real subscription-payment methods, both
@@ -804,6 +819,9 @@ export class OwnerPaymentDetailsDto {
     etisalat?: string;
     orange?: string;
   };
+  /** Coverage1 P2-18: wiping ALL owner payment details needs this
+   *  explicit confirmation — an empty PATCH used to clear silently. */
+  @IsOptional() @IsBoolean() confirmClear?: boolean;
 }
 
 /** Fix round 6, I8 — preloaded inputs for buildSubscriptionSummary:
@@ -1067,10 +1085,52 @@ export class PeopleService {
   }
 
   // ---- addresses ----
+  /** Coverage1 P2-14 bounds. */
+  static readonly MAX_ADDRESSES_PER_USER = 30;
+  private cleanAddressFields(dto: { street?: string; phone?: string }): {
+    street?: string;
+    phone?: string;
+  } {
+    const out: { street?: string; phone?: string } = {};
+    if (dto.street !== undefined) {
+      const street = typeof dto.street === 'string' ? dto.street.trim() : '';
+      if (!street)
+        throw new BadRequestException(
+          'شارع العنوان إجباري وماينفعش يكون مسافات',
+        );
+      out.street = street;
+    }
+    if (dto.phone !== undefined) {
+      const phone = realPhone(dto.phone);
+      if (!phone || !isEgyptianMobile(phone))
+        throw new BadRequestException(
+          'رقم موبايل التوصيل لازم يكون رقمًا مصريًا صحيحًا (01 + 9 أرقام)',
+        );
+      out.phone = normalizeEgyptianPhone(phone);
+    }
+    return out;
+  }
+  /** Serialize one user's address writes (default-flag races:
+   *  two concurrent first-creates both became default). */
+  private async withAddressLock<T>(
+    userId: string,
+    fn: (addresses: Repository<Address>) => Promise<T>,
+  ): Promise<T> {
+    if (this.ds && typeof this.ds.transaction === 'function') {
+      return this.ds.transaction(async (mgr) => {
+        await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `addresses:${userId}`,
+        ]);
+        return fn(mgr.getRepository(Address));
+      });
+    }
+    return fn(this.addresses);
+  }
   async listAddresses(userId: string) {
     return this.addresses.find({
       where: { userId },
       order: { isDefault: 'DESC', createdAt: 'DESC' },
+      take: 100,
     });
   }
   /** ADV5-GEO P1-4/P1-5: an address pin is a pair inside the
@@ -1091,41 +1151,53 @@ export class PeopleService {
     }
   }
   async createAddress(userId: string, dto: AddressDto) {
-    const count = await this.addresses.count({ where: { userId } });
-    // R35 (D-56/D10): the FIRST address is always the default — an
-    // explicit isDefault:false on it used to leave the customer with
-    // no default at all. A later address is default only when asked.
-    const isDefault = count === 0 ? true : !!dto.isDefault;
-    if (isDefault) {
-      await this.addresses.update(
-        { userId, isDefault: true },
-        { isDefault: false },
-      );
-    }
-    // R35 (D-56/D8): city/governorate default from the owner's city
-    // settings when the client sends none (see configuredCityName).
+    const clean = this.cleanAddressFields({
+      street: dto.street,
+      phone: dto.phone,
+    });
+    // City/place resolution reads stay outside the write lock.
     const city = dto.city?.trim()
       ? dto.city.trim()
       : await this.configuredCityName();
     const governorate = dto.governorate?.trim()
       ? dto.governorate.trim()
       : await this.configuredGovernorate();
-    // Fix round 2 (D6): the chosen zone/place is resolved against the
-    // live fee table and stored — it is what the checkout prices from.
     const place = await this.resolveAddressPlace(dto.placeName, dto.zoneId);
     await this.assertAddressPlaceMatchesArea(dto.area, place, dto.street);
     this.assertAddressPin(dto.lat, dto.lng);
-    return this.addresses.save(
-      this.addresses.create({
-        ...dto,
-        userId,
-        city,
-        governorate,
-        isDefault,
-        zoneId: place.zoneId,
-        placeName: place.placeName,
-      }),
-    );
+    return this.withAddressLock(userId, async (addresses) => {
+      const count = await addresses.count({ where: { userId } });
+      if (count >= PeopleService.MAX_ADDRESSES_PER_USER)
+        throw new BadRequestException(
+          `وصلت لأقصى عدد عناوين (${PeopleService.MAX_ADDRESSES_PER_USER}) — امسح عنوان قديم الأول`,
+        );
+      // R35 (D-56/D10): the FIRST address is always the default — an
+      // explicit isDefault:false on it used to leave the customer with
+      // no default at all. A later address is default only when asked.
+      const isDefault = count === 0 ? true : !!dto.isDefault;
+      if (isDefault) {
+        await addresses.update(
+          { userId, isDefault: true },
+          { isDefault: false },
+        );
+      }
+      const { street: _s, phone: _p, ...rest } = dto;
+      void _s;
+      void _p;
+      return addresses.save(
+        addresses.create({
+          ...rest,
+          street: clean.street!,
+          phone: clean.phone!,
+          userId,
+          city,
+          governorate,
+          isDefault,
+          zoneId: place.zoneId,
+          placeName: place.placeName,
+        }),
+      );
+    });
   }
   /** R35 (D-56/D9+D10) — only the whitelisted address fields are ever
    *  assigned (userId/id/timestamps can no longer be smuggled in even
@@ -1134,7 +1206,17 @@ export class PeopleService {
   async updateAddress(userId: string, id: string, dto: UpdateAddressDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('العنوان غير موجود');
-    const a = await this.addresses.findOne({ where: { id, userId } });
+    return this.withAddressLock(userId, (addresses) =>
+      this.updateAddressLocked(addresses, userId, id, dto),
+    );
+  }
+  private async updateAddressLocked(
+    addresses: Repository<Address>,
+    userId: string,
+    id: string,
+    dto: UpdateAddressDto,
+  ) {
+    const a = await addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('العنوان غير موجود');
     const patch: UpdateAddressDto = {};
     (
@@ -1178,8 +1260,14 @@ export class PeopleService {
       delete (patch as Record<string, unknown>).zoneId;
       delete (patch as Record<string, unknown>).placeName;
     }
+    const cleanPatch = this.cleanAddressFields({
+      street: patch.street,
+      phone: patch.phone,
+    });
+    if (cleanPatch.street !== undefined) patch.street = cleanPatch.street;
+    if (cleanPatch.phone !== undefined) patch.phone = cleanPatch.phone;
     if (patch.isDefault === false && a.isDefault) {
-      const defaults = await this.addresses.count({
+      const defaults = await addresses.count({
         where: { userId, isDefault: true },
       });
       if (defaults <= 1)
@@ -1188,10 +1276,7 @@ export class PeopleService {
         );
     }
     if (patch.isDefault) {
-      await this.addresses.update(
-        { userId, isDefault: true },
-        { isDefault: false },
-      );
+      await addresses.update({ userId, isDefault: true }, { isDefault: false });
     }
     if (dto.lat !== undefined || dto.lng !== undefined) {
       this.assertAddressPin(
@@ -1216,7 +1301,7 @@ export class PeopleService {
         a.street,
       );
     }
-    return this.addresses.save(a);
+    return addresses.save(a);
   }
   async deleteAddress(user: AuthedUser, id: string) {
     // Fix round 10 — the owner (platform owner, DB role admin) may
@@ -1226,30 +1311,36 @@ export class PeopleService {
     // button was dead for him. Strangers still get a 404 (no leak).
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('العنوان غير موجود');
-    const a = await this.addresses.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('العنوان غير موجود');
-    if (a.userId !== user.id) {
+    const probe = await this.addresses.findOne({ where: { id } });
+    if (!probe) throw new NotFoundException('العنوان غير موجود');
+    if (probe.userId !== user.id) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!dbUser || dbUser.role !== 'admin')
         throw new NotFoundException('العنوان غير موجود');
     }
-    await this.addresses.remove(a);
-    // R35 (D-56/D10): deleting the default promotes the OLDEST
-    // remaining address of the same owner, so exactly one default
-    // always survives (promotion is by the address owner's id, not
-    // the caller's — the owner may delete someone else's address).
-    if (a.isDefault) {
-      const next = await this.addresses.find({
-        where: { userId: a.userId },
-        order: { createdAt: 'ASC' },
-        take: 1,
-      });
-      if (next.length && !next[0].isDefault) {
-        next[0].isDefault = true;
-        await this.addresses.save(next[0]);
+    // Coverage1 P2-14: delete+promote under the owner's address lock
+    // so a concurrent create/update cannot leave zero/two defaults.
+    return this.withAddressLock(probe.userId, async (addresses) => {
+      const a = await addresses.findOne({ where: { id } });
+      if (!a) throw new NotFoundException('العنوان غير موجود');
+      await addresses.remove(a);
+      // R35 (D-56/D10): deleting the default promotes the OLDEST
+      // remaining address of the same owner, so exactly one default
+      // always survives (promotion is by the address owner's id, not
+      // the caller's — the owner may delete someone else's address).
+      if (a.isDefault) {
+        const next = await addresses.find({
+          where: { userId: a.userId },
+          order: { createdAt: 'ASC' },
+          take: 1,
+        });
+        if (next.length && !next[0].isDefault) {
+          next[0].isDefault = true;
+          await addresses.save(next[0]);
+        }
       }
-    }
-    return { deleted: true };
+      return { deleted: true };
+    });
   }
 
   // ---- couriers ----
@@ -1811,8 +1902,10 @@ export class PeopleService {
     return out;
   }
   /** المالك يسجّل شركة توصيل جديدة (الاسم فريد؛ النموذج إجباري).
-   *  يُفتح صف شروط أول (validFrom = الآن). مناديب قدامى يحملون
-   *  الاسم نفسه كنص حر يُربطون تلقائيًا بالشركة الجديدة. */
+   *  يُفتح صف شروط أول (validFrom = الآن). Coverage1 P1-6: مناديب
+   *  يحملون الاسم نفسه كنص حر لا يُربطون تلقائيًا أبدًا — النص الحر
+   *  ادّعاء ذاتي، والربط صريح فقط (اختيار companyId/تعيين مالك/
+   *  إضافة شركة). يُعاد عددهم unlinkedNameMatches للعلم فقط. */
   async createDeliveryCompany(
     admin: AuthedUser,
     dto: DeliveryCompanyCreateDto,
@@ -1833,61 +1926,87 @@ export class PeopleService {
     assertMoneyCap(amount, 'الاشتراك الشهري'); // R4-D462
     if (!Number.isFinite(rate) || rate < 0 || rate > 100)
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
-    const all = await this.companies.find();
-    if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
-      throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
-    }
-    const saved = await this.companies.save(
-      this.companies.create({
-        name,
-        phone: dto.phone?.trim() || null,
-        email: dto.email?.trim() || null,
-        address: dto.address?.trim() || null,
-        revenueModel: dto.revenueModel,
-        subscriptionAmountMonthly: amount,
-        commissionPercent: rate,
-        isActive: true,
-      }),
-    );
-    await this.companyRateHistory.save(
-      this.companyRateHistory.create({
-        companyId: saved.id,
-        revenueModel: dto.revenueModel,
-        subscriptionAmountMonthly: amount,
-        commissionPercent: rate,
-        validFrom: new Date(),
-        validTo: null,
-      }),
-    );
-    // ربط المناديب القدامى: من يحمل الاسم نفسه كنص حر يُربط بالشركة.
-    const couriers = await this.couriers.find();
-    const mine = couriers.filter(
-      (c) =>
-        !c.companyId &&
-        (c.company ?? '').trim().toLowerCase() === name.toLowerCase(),
-    );
-    for (const c of mine) {
-      c.companyId = saved.id;
-      c.company = name;
-      await this.couriers.save(c);
-    }
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: await this.auditActorName(admin.id),
-        action: 'delivery_company.created',
-        resourceType: 'delivery_company',
-        resourceId: saved.id,
-        resourceName: name,
-        details: {
+    if (Math.abs(rate * 100 - Math.round(rate * 100)) > 1e-9)
+      throw new BadRequestException('نسبة العمولة بحد أقصى رقمين عشريين');
+    const actorName = await this.auditActorName(admin.id);
+    const run = async (mgr: EntityManager | null) => {
+      const companies = mgr
+        ? mgr.getRepository(DeliveryCompany)
+        : this.companies;
+      const history = mgr
+        ? mgr.getRepository(DeliveryCompanyRateHistory)
+        : this.companyRateHistory;
+      const audit = mgr ? mgr.getRepository(AuditLog) : this.audit;
+      const couriers = mgr ? mgr.getRepository(Courier) : this.couriers;
+      if (mgr)
+        await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `delivery-company-name:${name.toLowerCase()}`,
+        ]);
+      const all = await companies.find();
+      if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase()))
+        throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
+      const saved = await companies.save(
+        companies.create({
+          name,
+          phone: dto.phone?.trim() || null,
+          email: dto.email?.trim() || null,
+          address: dto.address?.trim() || null,
           revenueModel: dto.revenueModel,
           subscriptionAmountMonthly: amount,
           commissionPercent: rate,
-          linkedCouriers: mine.length,
-        },
-      }),
-    );
-    return { ...this.companyView(saved), linkedCouriers: mine.length };
+          isActive: true,
+        }),
+      );
+      await history.save(
+        history.create({
+          companyId: saved.id,
+          revenueModel: dto.revenueModel,
+          subscriptionAmountMonthly: amount,
+          commissionPercent: rate,
+          validFrom: new Date(),
+          validTo: null,
+        }),
+      );
+      // P1-6: count name matches, never link them.
+      const allCouriers = await couriers.find({
+        where: { companyId: IsNull() },
+        select: { id: true, company: true },
+      });
+      const unlinkedNameMatches = allCouriers.filter(
+        (c) => (c.company ?? '').trim().toLowerCase() === name.toLowerCase(),
+      ).length;
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          actorName,
+          action: 'delivery_company.created',
+          resourceType: 'delivery_company',
+          resourceId: saved.id,
+          resourceName: name,
+          details: {
+            revenueModel: dto.revenueModel,
+            subscriptionAmountMonthly: amount,
+            commissionPercent: rate,
+            linkedCouriers: 0,
+            unlinkedNameMatches,
+          },
+        }),
+      );
+      return {
+        ...this.companyView(saved),
+        linkedCouriers: 0,
+        unlinkedNameMatches,
+      };
+    };
+    try {
+      return this.ds && typeof this.ds.transaction === 'function'
+        ? await this.ds.transaction((mgr) => run(mgr))
+        : await run(null);
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505')
+        throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
+      throw e;
+    }
   }
   /** المالك يعدّل شركة: بيانات التواصل في أي وقت؛ تغيير الشروط
    *  (نموذج/مبالغ) يغلق صف الشروط المفتوح ويفتح صفًا جديدًا —
@@ -1922,11 +2041,8 @@ export class PeopleService {
         throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
       }
       if (name !== c.name) {
-        const mine = await this.couriers.find({ where: { companyId: id } });
-        for (const cur of mine) {
-          cur.company = name;
-          await this.couriers.save(cur);
-        }
+        // Only couriers linked by companyId get the display-name sync.
+        await this.couriers.update({ companyId: id }, { company: name });
         c.name = name;
       }
     }
@@ -1957,6 +2073,8 @@ export class PeopleService {
     assertMoneyCap(newAmount, 'الاشتراك الشهري'); // R4-D462
     if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100)
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    if (Math.abs(newRate * 100 - Math.round(newRate * 100)) > 1e-9)
+      throw new BadRequestException('نسبة العمولة بحد أقصى رقمين عشريين');
     // R1-D302 — عقد فوترة الشركة المرتبطة بنشاط نقل معتمد: مساران
     // منفصلان بلا ازدواج. (1) شروط النشاط كما اتفق عند الاعتماد:
     // اشتراك النشاط (وعمولته إن وجدت تستحق على معاملات مستحقة
@@ -2060,43 +2178,52 @@ export class PeopleService {
         );
       }
     }
-    const allCouriers = await this.couriers.find();
-    const mine = allCouriers.filter(
-      (cur) =>
-        cur.companyId === id ||
-        (cur.company ?? '').trim().toLowerCase() ===
-          c.name.trim().toLowerCase(),
-    );
-    for (const cur of mine) {
-      cur.companyId = null;
-      cur.company = null;
-      cur.affiliationSource = null;
-      await this.couriers.save(cur);
-    }
-    // فكرة 2: صفوف فريق «موظف توصيل» عند نشاط الشركة تتشال معها —
-    // المندوب بقى حر، فما يفضلش ظاهر كموظف عند نشاط ما عادش شركته.
-    if (c.vendorId && mine.length) {
-      await this.team.delete({
-        vendorId: c.vendorId,
-        userId: In(mine.map((x) => x.userId)),
-        role: 'courier',
-      });
-    }
-    await this.companyRateHistory.delete({ companyId: id });
-    // Finance audit #24: payment ledger rows survive company
-    // deletion (money history must not vanish with the company).
-    await this.companies.remove(c);
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: await this.auditActorName(admin.id),
-        action: 'delivery_company.deleted',
-        resourceType: 'delivery_company',
-        resourceId: id,
-        resourceName: c.name,
-        details: { company: c.name, count: mine.length },
-      }),
-    );
+    // Coverage1 P1-6: only couriers LINKED by companyId are
+    // unlinked. A courier who merely typed this name as free text
+    // keeps his own declaration — name equality is not affiliation.
+    const mine = await this.couriers.find({ where: { companyId: id } });
+    const actorName = await this.auditActorName(admin.id);
+    const run = async (mgr: EntityManager | null) => {
+      const couriers = mgr ? mgr.getRepository(Courier) : this.couriers;
+      const team = mgr ? mgr.getRepository(VendorTeamMember) : this.team;
+      const history = mgr
+        ? mgr.getRepository(DeliveryCompanyRateHistory)
+        : this.companyRateHistory;
+      const companies = mgr
+        ? mgr.getRepository(DeliveryCompany)
+        : this.companies;
+      const audit = mgr ? mgr.getRepository(AuditLog) : this.audit;
+      if (mine.length)
+        await couriers.update(
+          { companyId: id },
+          { companyId: null, company: null, affiliationSource: null },
+        );
+      if (c.vendorId && mine.length) {
+        await team.delete({
+          vendorId: c.vendorId,
+          userId: In(mine.map((x) => x.userId)),
+          role: 'courier',
+        });
+      }
+      await history.delete({ companyId: id });
+      // Finance audit #24: payment ledger rows survive company
+      // deletion (money history must not vanish with the company).
+      await companies.remove(c);
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          actorName,
+          action: 'delivery_company.deleted',
+          resourceType: 'delivery_company',
+          resourceId: id,
+          resourceName: c.name,
+          details: { company: c.name, count: mine.length },
+        }),
+      );
+    };
+    if (this.ds && typeof this.ds.transaction === 'function')
+      await this.ds.transaction((mgr) => run(mgr));
+    else await run(null);
     return { deleted: true, company: c.name, count: mine.length };
   }
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
@@ -2611,19 +2738,20 @@ export class PeopleService {
           }),
         );
       }
-      // ربط المناديب القدامى بالاسم (نفس قاعدة إنشاء المالك).
-      const couriers = await this.couriers.find();
-      for (const c of couriers) {
-        if (
-          !c.companyId &&
+      // Coverage1 P1-6: NO courier linking by free-text name here
+      // either — count matches for the audit trail only; linking is
+      // explicit (courier picks the registered company, owner
+      // assignment, or the company adds the courier).
+      const nameMatches = (
+        await this.couriers.find({
+          where: { companyId: IsNull() },
+          select: { id: true, company: true },
+        })
+      ).filter(
+        (c) =>
           (c.company ?? '').trim().toLowerCase() ===
-            row.name.trim().toLowerCase()
-        ) {
-          c.companyId = row.id;
-          c.company = row.name;
-          await this.couriers.save(c);
-        }
-      }
+          row!.name.trim().toLowerCase(),
+      ).length;
       await this.audit.save(
         this.audit.create({
           actorId: vendor.ownerId,
@@ -2631,7 +2759,7 @@ export class PeopleService {
           resourceType: 'delivery_company',
           resourceId: row.id,
           resourceName: row.name,
-          details: { vendorId: vendor.id },
+          details: { vendorId: vendor.id, unlinkedNameMatches: nameMatches },
         }),
       );
     } else if (
@@ -2650,11 +2778,10 @@ export class PeopleService {
       row.ownerUserId = vendor.ownerId;
       if (!nameTaken && row.name !== vendor.nameAr) {
         row.name = vendor.nameAr;
-        const mine = await this.couriers.find({ where: { companyId: row.id } });
-        for (const cur of mine) {
-          cur.company = row.name;
-          await this.couriers.save(cur);
-        }
+        await this.couriers.update(
+          { companyId: row.id },
+          { company: row.name },
+        );
       }
       row = await this.companies.save(row);
     }
@@ -4159,10 +4286,14 @@ export class PeopleService {
       to,
     );
   }
-  listCouriers(status?: string) {
+  listCouriers(status?: string, limit = 200, offset = 0) {
+    const take = Math.min(500, Math.max(1, Math.floor(limit) || 200));
+    const skip = Math.max(0, Math.floor(offset) || 0);
     return this.couriers.find({
       where: status ? { status: status as Courier['status'] } : {},
       order: { createdAt: 'DESC' },
+      take,
+      skip,
     });
   }
   /** Admin list enriched with the courier's account name/phone (couriers
@@ -4170,24 +4301,71 @@ export class PeopleService {
    *  Availability here is the EFFECTIVE value (see effectiveAvailability)
    *  — the same single truth the vendor's free-courier list uses — and
    *  live location (lat/lng/lastLocationAt) is included when known. */
-  async listCouriersEnriched(status?: string) {
-    const list = await this.listCouriers(status);
+  async listCouriersEnriched(
+    status?: string,
+    opts: { limit?: string; offset?: string } = {},
+  ) {
+    return (await this.listCouriersEnrichedPage(status, opts)).rows;
+  }
+  /** Coverage1 P2-15: bounded page (default 200, max 500), users
+   *  loaded only for the page with needed fields, licenseNo stripped
+   *  from the list surface, location freshness flagged. */
+  async listCouriersEnrichedPage(
+    status?: string,
+    opts: { limit?: string; offset?: string } = {},
+  ) {
+    const rawLimit = Number(opts.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(500, Math.floor(rawLimit))
+        : 200;
+    const rawOffset = Number(opts.offset);
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const [list, total] = await this.couriers.findAndCount({
+      where: status ? { status: status as Courier['status'] } : {},
+      order: { createdAt: 'DESC' },
+      take: limit,
+      skip: offset,
+    });
     const eff = await this.effectiveAvailability(list);
     const users = list.length
-      ? await this.users.find({ where: list.map((c) => ({ id: c.userId })) })
+      ? await this.users.find({
+          where: list.map((c) => ({ id: c.userId })),
+          select: { id: true, fullName: true, email: true, phone: true },
+        })
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => {
       byId[u.id] = u;
     });
-    return list.map((c) => ({
-      ...this.courierView(c),
-      availability: eff.get(c.id)?.availability ?? c.availability,
-      hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
-      name: byId[c.userId]?.fullName ?? '',
-      email: byId[c.userId]?.email ?? null,
-      phone: byId[c.userId]?.phone ?? null,
-    }));
+    const now = Date.now();
+    const rows = list.map((c) => {
+      const { licenseNo: _license, ...view } = this.courierView(c) as Record<
+        string,
+        unknown
+      >;
+      void _license;
+      const at = c.lastLocationAt ? new Date(c.lastLocationAt).getTime() : null;
+      return {
+        ...view,
+        availability: eff.get(c.id)?.availability ?? c.availability,
+        hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
+        name: byId[c.userId]?.fullName ?? '',
+        email: byId[c.userId]?.email ?? null,
+        phone: byId[c.userId]?.phone ?? null,
+        locationAgeSeconds:
+          at === null ? null : Math.max(0, Math.round((now - at) / 1000)),
+        locationStale: at === null || now - at > 10 * 60 * 1000,
+      };
+    });
+    return {
+      rows,
+      total,
+      limit,
+      offset,
+      truncated: offset + rows.length < total,
+    };
   }
   async setCourierStatus(
     id: string,
@@ -4577,10 +4755,16 @@ export class PeopleService {
     availability: 'available' | 'busy',
     adminId: string,
   ) {
+    // Coverage1 P2-16: service-level guard too (not controller-only).
+    await this.assertOwner({ id: adminId } as AuthedUser, 'couriers.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
+    if (availability === 'available' && c.status !== 'approved')
+      throw new BadRequestException(
+        'المندوب لسه مش معتمد — ماينفعش يبقى «متاح» قبل الاعتماد',
+      );
     if (availability === 'available') {
       const eff = await this.effectiveAvailability([c]);
       if (eff.get(c.id)?.hasActiveDelivery) {
@@ -4650,7 +4834,7 @@ export class PeopleService {
         'الموقع الحي بيتبعت وانت متاح أو في مهمة توصيل بس — فعّل حالتك «متاح» الأول',
       );
     }
-    if (accuracy != null && accuracy > 1000) {
+    if (accuracy != null && accuracy > 500) {
       throw new BadRequestException(
         'دقة الموقع ضعيفة جدًا — فعّل GPS وانتظر إشارة أدق وحاول تاني',
       );
@@ -4661,6 +4845,16 @@ export class PeopleService {
     if (!isWithinServiceArea(lat, lng)) {
       throw new BadRequestException(
         'الموقع خارج نطاق خدمة المدينة — تأكد من GPS وحاول تاني',
+      );
+    }
+    // Coverage1 P2-16: the FIRST fix has no predecessor to check a
+    // jump against, so it must at least carry a tight accuracy.
+    if (
+      !c.lastLocationAt &&
+      (accuracy == null || !Number.isFinite(accuracy) || accuracy > 100)
+    ) {
+      throw new BadRequestException(
+        'أول موقع لازم يكون بدقة GPS عالية (100 متر أو أقل) — فعّل GPS وانتظر إشارة أدق',
       );
     }
     const nowMs = Date.now();
@@ -4811,14 +5005,21 @@ export class PeopleService {
         lng: null,
         lastLocationAt: null,
         hasLocation: false,
+        locationAgeSeconds: null,
+        locationStale: true,
       };
     const has = c.lat != null && c.lng != null;
+    const at = c.lastLocationAt ? new Date(c.lastLocationAt).getTime() : null;
+    const ageSeconds =
+      at === null ? null : Math.max(0, Math.round((Date.now() - at) / 1000));
     return {
       courierId: c.id,
       lat: has ? Number(c.lat) : null,
       lng: has ? Number(c.lng) : null,
       lastLocationAt: c.lastLocationAt ?? null,
       hasLocation: has,
+      locationAgeSeconds: ageSeconds,
+      locationStale: !has || ageSeconds === null || ageSeconds > 600,
     };
   }
 
@@ -4958,11 +5159,25 @@ export class PeopleService {
     tiers: { category: string; size?: string; amount: number }[],
     admin: AuthedUser,
   ) {
+    // Coverage1 P1-7: owner/delegated guard (same code as createPlan)
+    // — step-up alone let any fresh-session admin rewrite all tiers.
+    await this.assertOwner(admin, 'subscriptions.manage');
+    if (!Array.isArray(tiers) || tiers.length === 0)
+      throw new BadRequestException(
+        'قائمة الشرائح فاضية — ماينفعش تمسح كل الشرائح بطلب فاضي',
+      );
+    if (tiers.length > 200)
+      throw new BadRequestException('عدد الشرائح أكبر من الحد المسموح (200)');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Fail closed: a category-read failure must not accept unknown
+    // slugs (the old .catch(() => []) disabled the slug check).
     const cats: Category[] = await this.vendors.manager
       .getRepository(Category)
-      .find()
-      .catch(() => [] as Category[]);
+      .find();
+    if (!cats.length)
+      throw new BadRequestException(
+        'تعذر قراءة الأقسام — الشرائح ما اتحفظتش، حاول تاني',
+      );
     const knownSlugs = new Set(cats.map((c) => c.slug));
     const clean: { category: string; size: string; amount: number }[] = [];
     const seen = new Set<string>();
@@ -4976,11 +5191,17 @@ export class PeopleService {
       if (!category || !Number.isFinite(amount) || amount < 0) {
         throw new BadRequestException('كل شريحة محتاجة قسم ومبلغ صفر أو أكتر');
       }
-      if (knownSlugs.size && !knownSlugs.has(category)) {
+      if (!knownSlugs.has(category)) {
         throw new BadRequestException(`قسم غير معروف: ${category}`);
       }
+      assertMoneyCap(amount, 'شريحة الاشتراك');
+      if (Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-9)
+        throw new BadRequestException('مبلغ الشريحة بحد أقصى رقمين عشريين');
       const key = category + '|' + size;
-      if (seen.has(key)) continue;
+      if (seen.has(key))
+        throw new BadRequestException(
+          `شريحة مكررة للقسم ${category} (${size}) — اكتب كل شريحة مرة واحدة`,
+        );
       seen.add(key);
       clean.push({ category, size, amount });
     }
@@ -5701,6 +5922,16 @@ export class PeopleService {
   // R35 (D-65) — plan creation is a money setter (a plan price re-prices
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
+    if (!dto?.nameAr?.trim())
+      throw new BadRequestException('اسم الباقة إجباري');
+    this.assertPlanFeatures(dto.features);
+    if (
+      typeof dto.priceMonthly !== 'number' ||
+      !Number.isFinite(dto.priceMonthly) ||
+      Math.abs(dto.priceMonthly * 100 - Math.round(dto.priceMonthly * 100)) >
+        1e-9
+    )
+      throw new BadRequestException('سعر الباقة بحد أقصى رقمين عشريين');
     assertMoneyCap(dto.priceMonthly, 'الاشتراك الشهري'); // R4-D462
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
@@ -5759,6 +5990,13 @@ export class PeopleService {
    *  the new price opens a row from now, so arrears accrued before the
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
+  private assertPlanFeatures(features: unknown): void {
+    if (features === undefined || features === null) return;
+    if (typeof features !== 'object' || Array.isArray(features))
+      throw new BadRequestException('خصائص الباقة لازم تكون كائنًا');
+    if (JSON.stringify(features).length > 10000)
+      throw new BadRequestException('خصائص الباقة أكبر من الحد المسموح');
+  }
   async updatePlan(id: string, rawDto: UpdatePlanDto, admin: AuthedUser) {
     // Subs-wallet adv5 P2-8/P2-9: plan lock serialises against
     // create/delete/update of the same plan.
@@ -5804,6 +6042,9 @@ export class PeopleService {
           'السعر الشهري لازم يكون بالقرش (خانتين عشريتين كحد أقصى)',
         );
     }
+    if (dto.nameAr !== undefined && !dto.nameAr.trim())
+      throw new BadRequestException('اسم الباقة إجباري');
+    this.assertPlanFeatures(dto.features);
     // Finish-line DATA — renaming a package onto a live name is the
     // same duplicate the createPlan guard blocks (see
     // assertPlanNameFree); the plan itself is excluded from the check.
@@ -8055,29 +8296,31 @@ export class PeopleService {
       // R65 — the same sums broken down per revenue model.
       byModel: this.byModelBreakdown(rows),
     };
-    // Global-scale pagination cap: ?limit=&offset= pages the ROWS
-    // (max 500/page); totals/owners above always cover the full
-    // filtered set so the footer never disagrees with the data.
-    // No limit param = today's full list, unchanged.
+    // Coverage1 P2-15: default page 500 (was the full list when no
+    // limit was sent); totals/owners still cover the full filtered
+    // set so the footer never disagrees with the data.
     const rawLimit = Number(opts.limit);
     const pageLimit =
       Number.isFinite(rawLimit) && rawLimit > 0
         ? Math.min(500, Math.floor(rawLimit))
-        : null;
+        : 500;
     const rawOffset = Number(opts.offset);
     const pageOffset =
       Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
-    const pageRows = pageLimit
-      ? rows.slice(pageOffset, pageOffset + pageLimit)
-      : rows;
+    const pageRows = rows.slice(pageOffset, pageOffset + pageLimit);
     return {
       subscribers: pageRows,
       totals,
-      owners,
+      owners: owners.slice(0, 500),
       from: opts.from ?? null,
       to: opts.to ?? null,
       q: opts.q ?? null,
-      page: { limit: pageLimit, offset: pageOffset, totalRows: rows.length },
+      page: {
+        limit: pageLimit,
+        offset: pageOffset,
+        totalRows: rows.length,
+        truncated: pageOffset + pageRows.length < rows.length,
+      },
     };
   }
   /** Revenue-followup-1 W2 (D3) — owner-only ledger of the
@@ -8611,6 +8854,7 @@ export class PeopleService {
     // hashes) on every call.
     const vendors = await this.vendors.find({
       order: { createdAt: 'DESC' },
+      take: 500,
       select: {
         id: true,
         ownerId: true,
@@ -8626,6 +8870,7 @@ export class PeopleService {
     });
     const couriers = await this.couriers.find({
       order: { createdAt: 'DESC' },
+      take: 500,
       select: {
         id: true,
         userId: true,
@@ -8641,21 +8886,21 @@ export class PeopleService {
     const summaries = await this.subscriptionSummariesFor(
       vendors.map((v) => v.id),
     );
-    const _jrUserIds = [
+    const neededUserIds = [
       ...new Set([
         ...vendors.map((v) => v.ownerId),
         ...couriers.map((c) => c.userId),
       ]),
     ].filter(Boolean);
-    const users = _jrUserIds.length
+    const users = neededUserIds.length
       ? await this.users.find({
-          where: _jrUserIds.map((id) => ({ id })),
+          where: neededUserIds.map((id) => ({ id })),
           select: {
             id: true,
             fullName: true,
-            gender: true,
-            phone: true,
             email: true,
+            phone: true,
+            gender: true,
           },
         })
       : [];
@@ -8738,14 +8983,18 @@ export class PeopleService {
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
+    const [pendingVendorCount, pendingCourierCount, vendorTotal, courierTotal] =
+      await Promise.all([
+        this.vendors.count({ where: { status: 'pending' } }),
+        this.couriers.count({ where: { status: 'pending_approval' } }),
+        this.vendors.count(),
+        this.couriers.count(),
+      ]);
     return {
       requests: out,
-      pendingVendorCount: out.filter(
-        (r) => r.kind === 'vendor' && r.status === 'pending',
-      ).length,
-      pendingCourierCount: out.filter(
-        (r) => r.kind === 'courier' && r.status === 'pending_approval',
-      ).length,
+      pendingVendorCount,
+      pendingCourierCount,
+      truncated: vendorTotal > vendors.length || courierTotal > couriers.length,
     };
   }
   /** True when the paid months contain a gap in the middle (a missed
@@ -12732,8 +12981,11 @@ export class PeopleService {
     let ok =
       permissions.includes('*') || permissions.includes('subscriptions.manage');
     if (!ok) {
-      const own = await this.vendors.findOne({ where: { ownerId: user.id } });
-      ok = !!own;
+      // Coverage1 P2-18: a REJECTED vendor no longer reads the
+      // owner's bank/wallet details; pending (must pay to activate)
+      // and approved/suspended (dues) still can.
+      const own = await this.vendors.find({ where: { ownerId: user.id } });
+      ok = own.some((v) => v.status !== 'rejected');
     }
     if (!ok) {
       const rows = await this.team.find({ where: { userId: user.id } });
@@ -12800,13 +13052,24 @@ export class PeopleService {
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
       const n = clean(dto?.wallets?.[k]);
-      if (n) wallets[k] = n;
+      if (n) {
+        const canon = normalizeEgyptianPhone(n);
+        if (!paymentMethodValueValid('vodafone_cash', canon))
+          throw new BadRequestException(
+            'رقم المحفظة لازم يكون موبايل مصري صحيح (01 + 9 أرقام)',
+          );
+        wallets[k] = canon;
+      }
     }
     const value: Record<string, unknown> = {};
     const bankAccount = clean(dto?.bankAccount);
     const bankName = clean(dto?.bankName);
     const bankAccountName = clean(dto?.bankAccountName);
     const instapay = clean(dto?.instapay);
+    if (bankAccount && !paymentMethodValueValid('bank_transfer', bankAccount))
+      throw new BadRequestException('رقم الحساب البنكي غير صحيح الشكل');
+    if (instapay && !paymentMethodValueValid('instapay', instapay))
+      throw new BadRequestException('معرّف إنستاباي غير صحيح الشكل');
     if (bankAccount) value.bankAccount = bankAccount;
     if (bankName) value.bankName = bankName;
     if (bankAccountName) value.bankAccountName = bankAccountName;
@@ -12821,6 +13084,20 @@ export class PeopleService {
     const oldV = {
       ...((recordOf(existing?.value) ?? {}) as OwnerPaymentDetailsValue),
     };
+    // Coverage1 P2-18: clearing ALL details needs explicit confirm.
+    const wasConfigured = !!(
+      scalarString(oldV.bankAccount).trim() ||
+      scalarString(oldV.instapay).trim() ||
+      Object.keys(oldV.wallets ?? {}).length
+    );
+    if (
+      Object.keys(value).length === 0 &&
+      wasConfigured &&
+      dto?.confirmClear !== true
+    )
+      throw new BadRequestException(
+        'الطلب ده هيمسح كل بيانات دفع المالك — أكّد المسح صراحة (confirmClear) لو ده قصدك',
+      );
     if (existing) {
       existing.value = value;
       await this.appConfig.save(existing);
@@ -16176,7 +16453,11 @@ export class PeopleService {
    *  P2-2) and listNotifications never sweeps (capacity P1-2). */
   private lastOrphanSweepAt = 0;
   async cleanupOrphanNotifications(admin: AuthedUser, force = false) {
-    await this.assertOwner(admin, 'admin.users');
+    // Coverage1 P1-8: destructive bulk delete = platform owner only
+    // (no granted codes — a delegate with admin.users could wipe
+    // everyone's bell evidence), audited below, and never touches
+    // the platform owner's own rows or money-evidence types.
+    await this.assertOwner(admin);
     const zero = {
       deleted: 0,
       deletedVendors: 0,
@@ -16209,23 +16490,30 @@ export class PeopleService {
       deletedBookings: 0,
     };
     let truncated = false;
-    const BATCH = 5000;
-    const MAX_BATCHES = 20;
+    const BATCH = 1000;
+    const MAX_BATCHES = 5;
+    const ownerEmail = platformOwnerEmail();
+    const evidenceGuard = `AND n2.type !~* '(payment|receipt|refund|commission|subscription|wallet|settlement)'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM users ou
+                    WHERE ou.id = n2."userId" AND ou.role = 'admin'
+                      AND lower(ou.email) = lower($2))`;
     for (const [key, table, countKey] of kinds) {
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
-        const rows = (await this.ds.query(
+        const rows = await this.ds.query<unknown[]>(
           `DELETE FROM notifications n
             WHERE n.id IN (
               SELECT n2.id FROM notifications n2
                WHERE jsonb_typeof(n2.data->$1) = 'string'
                  AND n2.data->>$1 <> ''
+                 ${evidenceGuard}
                  AND NOT EXISTS (
                    SELECT 1 FROM ${table} t
                     WHERE t.id::text = n2.data->>$1)
                LIMIT ${BATCH})
             RETURNING n.id`,
-          [key],
-        )) as unknown[];
+          [key, ownerEmail],
+        );
         const n = Array.isArray(rows) ? rows.length : 0;
         counts[countKey] += n;
         if (n < BATCH) break;
@@ -16248,15 +16536,16 @@ export class PeopleService {
     ] as Array<[number, boolean]>) {
       if (!days) continue;
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
-        const rows = (await this.ds.query(
-          `DELETE FROM notifications WHERE id IN (
-             SELECT id FROM notifications
-              WHERE "isRead" = $1
-                AND "createdAt" < now() - ($2::int * interval '1 day')
+        const rows = await this.ds.query<unknown[]>(
+          `DELETE FROM notifications n WHERE n.id IN (
+             SELECT n2.id FROM notifications n2
+              WHERE n2."isRead" = $1
+                AND n2."createdAt" < now() - ($2::int * interval '1 day')
+                ${evidenceGuard}
               LIMIT ${BATCH}
-           ) RETURNING id`,
-          [isRead, days],
-        )) as unknown[];
+           ) RETURNING n.id`,
+          [isRead, days, ownerEmail],
+        );
         const n = Array.isArray(rows) ? rows.length : 0;
         deletedRetention += n;
         if (n < BATCH) break;
@@ -16271,7 +16560,34 @@ export class PeopleService {
       counts.deletedOrders +
       counts.deletedBookings +
       deletedRetention;
-    return { deleted, ...counts, deletedRetention, skipped: false, truncated };
+    let auditFailed = false;
+    try {
+      if (this.audit?.save)
+        await this.audit.save(
+          this.audit.create({
+            actorId: admin.id,
+            action: 'notifications.orphans_cleaned',
+            resourceType: 'notification',
+            details: {
+              deleted,
+              ...counts,
+              deletedRetention,
+              truncated,
+              force,
+            },
+          }),
+        );
+    } catch {
+      auditFailed = true;
+    }
+    return {
+      deleted,
+      ...counts,
+      deletedRetention,
+      skipped: false,
+      truncated,
+      auditFailed,
+    };
   }
 
   async listNotifications(
@@ -16284,7 +16600,9 @@ export class PeopleService {
     } = {},
   ) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    const isOwner = dbUser?.role === 'admin';
+    // Coverage1 P2-19: full actionKinds only for the platform owner
+    // identity, not every admin.
+    const isOwner = isPlatformOwnerRow(dbUser);
     // Capacity P1-2: the bell read no longer sweeps orphans (it was a
     // full-table scan every 120s poll). Orphan cleanup is the
     // explicit owner action POST /notifications/cleanup-orphans.
@@ -16308,6 +16626,14 @@ export class PeopleService {
       if (Number.isNaN(d.getTime()))
         throw new BadRequestException('وقت «قبل» لازم يكون بصيغة ISO-8601');
       before = d;
+    }
+    if (q.beforeId !== undefined && q.beforeId !== '') {
+      if (!UUID_RE.test(q.beforeId))
+        throw new BadRequestException('معرّف مؤشر الصفحة (beforeId) غير صحيح');
+      if (!before)
+        throw new BadRequestException(
+          'beforeId لازم ييجي مع before (مؤشر صفحة كامل)',
+        );
     }
     const term = (q.qtext ?? '').trim();
     const qb = this.notifications
@@ -16383,10 +16709,13 @@ export class PeopleService {
   async markRead(userId: string, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإشعار غير موجود');
+    // Coverage1 P2-19: conditional UPDATE — a row deleted between
+    // read and save must not be resurrected by save().
+    const r = await this.notifications.update({ id, userId }, { isRead: true });
+    if (!r.affected) throw new NotFoundException('الإشعار غير موجود');
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('الإشعار غير موجود');
-    n.isRead = true;
-    return this.notifications.save(n);
+    return n;
   }
   /** R35 (S11-D-09) — the bell's "mark all as read" button called POST
    *  /notifications/read-all, which did not exist (404). It does now. */
@@ -16403,9 +16732,8 @@ export class PeopleService {
   async deleteNotification(userId: string, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإشعار غير موجود');
-    const n = await this.notifications.findOne({ where: { id, userId } });
-    if (!n) throw new NotFoundException('الإشعار غير موجود');
-    await this.notifications.remove(n);
+    const r = await this.notifications.delete({ id, userId });
+    if (!r.affected) throw new NotFoundException('الإشعار غير موجود');
     return { deleted: true };
   }
   /** R45 (owner-options G6-1) — clear the caller's whole list. */
@@ -16524,8 +16852,20 @@ export class CouriersController {
   @UseGuards(PermissionsGuard)
   @RequirePermissions('couriers.manage')
   @Get()
-  list(@Query('status') status?: string) {
-    return this.svc.listCouriersEnriched(status);
+  async list(
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Res({ passthrough: true })
+    res?: { setHeader: (k: string, v: string) => void },
+  ) {
+    const page = await this.svc.listCouriersEnrichedPage(status, {
+      limit,
+      offset,
+    });
+    res?.setHeader('X-Total-Count', String(page.total));
+    res?.setHeader('X-Truncated', page.truncated ? '1' : '0');
+    return page.rows;
   }
   @UseGuards(PermissionsGuard)
   @RequirePermissions('couriers.approve')
@@ -17407,8 +17747,14 @@ export class NotificationsController {
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
    *  (the owner's bell also sweeps lazily on every list). Owner-only
    *  inside the service; the controller guard is notifications.view. */
-  @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) {
-    return this.svc.cleanupOrphanNotifications(u, true);
+  @Post('cleanup-orphans') cleanup(
+    @CurrentUser() u: AuthedUser,
+    @Body() body?: { force?: boolean; confirm?: string },
+  ) {
+    // Coverage1 P1-8: force (skip the hourly throttle) needs an
+    // explicit confirmation token; a bare POST is throttled.
+    const force = body?.force === true && body?.confirm === 'cleanup-orphans';
+    return this.svc.cleanupOrphanNotifications(u, force);
   }
   @Post(':id/read') read(
     @Param('id') id: string,
