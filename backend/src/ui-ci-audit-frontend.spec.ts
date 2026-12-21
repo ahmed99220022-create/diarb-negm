@@ -339,7 +339,12 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // GitHub: lint/unit/frontend/e2e/summary/python-full, whole
     // blocks (summary steps included).
     noSwallow(block(gh, 'unit', 2));
-    noSwallow(block(gh, 'frontend', 2));
+    // CHROME_BIN fallback chain is not a swallow: the next line
+    // `test -n "$CHROME_BIN"` fails the job if no browser exists.
+    // (Line pre-existed at 0bd398d7; allowlist entry was missing.)
+    noSwallow(block(gh, 'frontend', 2), [
+      'export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser)"',
+    ]);
     noSwallow(block(gh, 'e2e', 2), [
       [
         '          if [ -n "${ONLY_SUITE:-}" ] && [ "$SHARD" != "0" ]; then',
@@ -394,10 +399,18 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // log-excerpt grep counts above; a new one anywhere fails.
     expect(gh.match(/\|\| true/g)).toHaveLength(3);
     expect(cc.match(/\|\| true/g)).toHaveLength(3);
-    // Exactly one pinned report-only step (dev-inclusive npm audit;
-    // the production-deps audit above it is the hard gate).
-    expect(gh.match(/continue-on-error/g)).toHaveLength(1);
-    expect(gh).toContain('npm audit — all deps incl. dev (report only)');
+    // Exactly four pinned report-only steps (stage4: pin was 1,
+    // already stale at 0bd398d7 with 4 in file). Each is named and
+    // sits beside its hard gate (prod audit high+, Trivy fixable
+    // HIGH/CRITICAL on both images); a fifth anywhere fails.
+    expect(gh.match(/continue-on-error/g)).toHaveLength(4);
+    for (const name of [
+      'npm audit — production deps moderate+ (report only)',
+      'npm audit — all deps incl. dev (report only)',
+      'Trivy MEDIUM + unfixed report (non-blocking)',
+      'Trivy filesystem scan (vuln+secret+misconfig, report only)',
+    ])
+      expect(gh).toContain(name);
     expect(cc).not.toContain('continue-on-error');
   });
 
