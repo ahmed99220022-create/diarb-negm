@@ -58,10 +58,10 @@ by the owner in GitHub settings:
 ## Report-only checks ledger (adv8 P1-4)
 
 These checks report but do not fail CI. Each has an owner and a
-review-by date; at that date it is either flipped to a hard gate
+REVIEW-BY date; at that date it is either flipped to a hard gate
 or renewed here with a reason — never silently permanent.
 
-| Check | Why report-only | Owner | Review by |
+| Check | Why report-only | Owner | REVIEW-BY |
 |---|---|---|---|
 | npm audit prod moderate+ | current moderate set untriaged | platform owner | 2027-01-22 |
 | npm audit all deps (dev incl.) high+ | known dev-only advisories | platform owner | 2027-01-22 |
@@ -86,6 +86,14 @@ or renewed here with a reason — never silently permanent.
   credits): PRs including Dependabot get GitHub CI only before
   merge, and CircleCI Python FULL is a separate workflow, so a
   green CircleCI summary alone is never a full-gate claim.
+- apt pins: `supplychain-check.sh` enforces a version pin (or a
+  major-versioned package name such as `postgresql-16`) for every
+  apt install in workflows, CircleCI, Dockerfiles and tracked
+  shell scripts. The one documented exception is CircleCI
+  ensure-tools' `python3`/`curl`/`tzdata` on the digest-pinned
+  executor image — exact apt pins rot as the archive rotates, so
+  those three stay unpinned by decision; any new unpinned package
+  anywhere fails the check.
 - GitHub Pages does not serve `frontend/_headers`; the CSP there
   only applies on the Cloudflare mirror. Google Fonts CSS is
   dynamic (no SRI possible) unless self-hosted.
