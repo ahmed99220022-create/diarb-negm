@@ -171,7 +171,9 @@ import {
   platformOptionVeto,
   teamMembershipActive,
   assertPlatformOwnerOnly,
+  platformAuthorityLevel,
 } from '../rbac';
+import type { PlatformAuthorityLevel } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
   assertLegacyPreviewToken,
@@ -6195,6 +6197,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       return true; // تعذّر قراءة التجميد = مقفول (fail-closed)
     }
   }
+  /** Adv8 api-matrix P2-2 — the boolean the controller passes is
+   *  only a JWT-role hint (role==='admin'); authority is re-read
+   *  from the DB row, never trusted from the token. Policy (rbac
+   *  AUTHORITY POLICY): a second admin's '*' covers a NAMED
+   *  delegable product code on any activity — CreateProductGuard
+   *  has already applied the owner's global/user veto to that
+   *  code for him — so the ownership bypass below is documented
+   *  intent, not an ungranted reach. What a second admin does
+   *  NOT bypass is activity state: suspended / frozen / not-yet-
+   *  approved (spend) gates bind him exactly like the vendor;
+   *  only the Platform Owner identity (admin + owner email) is
+   *  exempt. Fail-closed: no readable DB row = no admin level,
+   *  the caller falls back to owner/team checks. */
+  private async productActorAuthority(
+    userId: string,
+    isAdminHint: boolean,
+  ): Promise<PlatformAuthorityLevel> {
+    if (!isAdminHint) return 'none';
+    try {
+      const db = await this.users?.findOne({ where: { id: userId } });
+      return platformAuthorityLevel(db);
+    } catch {
+      return 'none';
+    }
+  }
   private async assertAiImageVendor(
     vendorId: string,
     userId: string,
@@ -6206,7 +6233,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== userId && !isAdmin) {
+    const level = await this.productActorAuthority(userId, isAdmin);
+    const mayActOnAnyVendor =
+      level === 'platform-owner' || level === 'admin';
+    const ownerExempt = level === 'platform-owner';
+    if (v.ownerId !== userId && !mayActOnAnyVendor) {
       const perms = Array.isArray(perm) ? perm : [perm];
       let allowed = false;
       for (const one of perms) {
@@ -6217,15 +6248,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
       if (!allowed) throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    if (!isAdmin && v.status === 'suspended') {
+    if (!ownerExempt && v.status === 'suspended') {
       throw new BadRequestException(
         'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
       );
     }
-    if (!isAdmin && isActivityFrozen(v))
+    if (!ownerExempt && isActivityFrozen(v))
       throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // نشاط لسه غير معتمد لا يستهلك حصة توليد (P2-6).
-    if (forSpend && !isAdmin && v.status !== 'approved') {
+    if (forSpend && !ownerExempt && v.status !== 'approved') {
       throw new BadRequestException(
         'توليد الصور متاح بعد اعتماد النشاط — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
       );
@@ -6382,7 +6413,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const { config } = resolveAiImageProvider(process.env, fetch);
     const frozen = await this.aiImageFrozen();
     const enabled =
-      config.enabled && !frozen && (isAdmin || v.status === 'approved');
+      config.enabled &&
+      !frozen &&
+      ((await this.productActorAuthority(userId, isAdmin)) ===
+        'platform-owner' ||
+        v.status === 'approved');
     await this.aiImageExpireStale(vendorId);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({
@@ -7148,13 +7183,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     isAdmin = false,
     field?: unknown,
   ) {
-    await this.assertTranslationNotFrozen();
+    // Adv8 api-matrix P2-3: authorisation BEFORE the freeze check
+    // (same order as edit) — an unauthorised caller must not learn
+    // the owner's translation-freeze state from the error.
     const p = await this.translationProduct(
       vendorId,
       productId,
       userId,
       isAdmin,
     );
+    await this.assertTranslationNotFrozen();
     const before = this.translationSnapshot(p);
     const regen = (side: string) => {
       if (side === 'nameEn')
@@ -8037,9 +8075,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Adv8 P2-2: same DB-re-read authority as assertAiImageVendor
+    // (named-code admin documented; a forged/stale hint grants 0).
+    const level = await this.productActorAuthority(ownerId, isAdmin);
     if (
       v.ownerId !== ownerId &&
-      !isAdmin &&
+      level !== 'platform-owner' &&
+      level !== 'admin' &&
       !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
     )
       throw new ForbiddenException('النشاط ده مش بتاعك');
@@ -9629,10 +9671,20 @@ export class CategoriesController {
  * employee with only update/delete was blocked, and a veto on
  * update/delete did not stop the vendor owner. Routes declare their
  * operation with @RequireProductPerm; default stays products.create
- * (create/copy/import/template/AI status+generate). */
+ * (create/copy/import/template).
+ * Adv8 api-matrix P2-1: a route whose SERVICE accepts create OR
+ * update (translation-status, AI status/preview/generate/cancel)
+ * declares BOTH codes — any-of, exactly the service's intent, no
+ * wider. Each code is judged on its own: a code counts only if it
+ * is granted AND not vetoed (global/user kill-switch, team deny);
+ * the operation is closed only when every named code is vetoed
+ * or ungranted (same OR-list rule as platformVetoBlocksAll). An
+ * update-only employee is no longer 403'd at the guard for an
+ * operation the service would allow, and a create-only employee
+ * gains nothing on update-only routes (retry/edit/approve). */
 export const PRODUCT_PERM_KEY = 'productOperationPerm';
-export const RequireProductPerm = (perm: string) =>
-  SetMetadata(PRODUCT_PERM_KEY, perm);
+export const RequireProductPerm = (...perms: string[]) =>
+  SetMetadata(PRODUCT_PERM_KEY, perms);
 @Injectable()
 export class CreateProductGuard implements CanActivate {
   constructor(
@@ -9641,9 +9693,23 @@ export class CreateProductGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const perm =
-      this.reflector.get<string>(PRODUCT_PERM_KEY, ctx.getHandler()) ??
-      'products.create';
+    const declared = this.reflector.get<string[] | string>(
+      PRODUCT_PERM_KEY,
+      ctx.getHandler(),
+    );
+    const perms = [
+      ...new Set(
+        (Array.isArray(declared)
+          ? declared
+          : declared
+            ? [declared]
+            : ['products.create']
+        ).filter((x) => typeof x === 'string' && x),
+      ),
+    ];
+    // A declared-but-empty operation fails closed, never defaults.
+    if (!perms.length)
+      throw new ForbiddenException('ماعندكش صلاحية تنفيذ العملية دي');
     const req = ctx
       .switchToHttp()
       .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
@@ -9653,18 +9719,32 @@ export class CreateProductGuard implements CanActivate {
       this.ds,
       user,
     );
-    // Timed option toggles: a global/user disable vetoes THIS
-    // operation's permission here too (this custom guard bypasses
-    // PermissionsGuard). Coverage-API P1-1: only the Platform
-    // Owner identity is exempt — a second admin's '*' is vetoed
-    // exactly as on a RequirePermissions route.
-    if (
-      authorityLevel !== 'platform-owner' &&
-      (await platformOptionVeto(this.ds, user.id, [perm]))
-    ) {
-      throw new ForbiddenException(`الخيار ده معطّل حاليًا (${perm})`);
+    // Timed option toggles: a global/user disable vetoes a code
+    // here too (this custom guard bypasses PermissionsGuard).
+    // Coverage-API P1-1: only the Platform Owner identity is
+    // exempt — a second admin's '*' is vetoed exactly as on a
+    // RequirePermissions route. Adv8 P2-1 any-of: a vetoed code
+    // simply does not count; the route closes only when EVERY
+    // named code is vetoed.
+    const candidates: string[] = [];
+    for (const perm of perms) {
+      if (
+        authorityLevel !== 'platform-owner' &&
+        (await platformOptionVeto(this.ds, user.id, [perm]))
+      )
+        continue;
+      candidates.push(perm);
     }
-    if (permissions.includes('*') || permissions.includes(perm)) return true;
+    if (!candidates.length) {
+      throw new ForbiddenException(
+        `الخيار ده معطّل حاليًا (${perms.join(' أو ')})`,
+      );
+    }
+    if (
+      permissions.includes('*') ||
+      candidates.some((perm) => permissions.includes(perm))
+    )
+      return true;
     const vendorId = req.params?.id;
     if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds
@@ -9672,7 +9752,7 @@ export class CreateProductGuard implements CanActivate {
         .findOne({ where: { id: vendorId } });
       // Onboarding exception (create only): pending vendor's owner.
       if (
-        perm === 'products.create' &&
+        candidates.includes('products.create') &&
         v &&
         v.ownerId === user.id &&
         v.status === 'pending'
@@ -9680,28 +9760,35 @@ export class CreateProductGuard implements CanActivate {
         return true;
       // The vendor's own owner holds every product operation on his
       // activity (the service re-checks ownership + frozen/suspended).
-      if (perm !== 'products.create' && v && v.ownerId === user.id) return true;
-      // موظف فريق بصلاحية العملية دي عند النشاط ده.
+      if (
+        candidates.some((perm) => perm !== 'products.create') &&
+        v &&
+        v.ownerId === user.id
+      )
+        return true;
+      // موظف فريق بصلاحية العملية دي عند النشاط ده — أي كود من
+      // المعلنة يكفي بشرط منحه وعدم منعه/تعطيله (P2-1 any-of).
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
-      if (
-        row &&
-        teamMembershipActive(row) &&
-        !teamRowDenies(row, perm) &&
-        !teamRowDenies(row, null) &&
-        (await teamOptionEnabled(
-          this.ds,
-          vendorId,
-          user.id,
-          perm,
-          teamRowGrants(row, perm),
-        ))
-      )
-        return true;
+      if (row && teamMembershipActive(row) && !teamRowDenies(row, null)) {
+        for (const perm of candidates) {
+          if (
+            !teamRowDenies(row, perm) &&
+            (await teamOptionEnabled(
+              this.ds,
+              vendorId,
+              user.id,
+              perm,
+              teamRowGrants(row, perm),
+            ))
+          )
+            return true;
+        }
+      }
     }
     throw new ForbiddenException(
-      `ماعندكش صلاحية تنفيذ العملية دي على المنتجات (الصلاحية المطلوبة: ${perm})`,
+      `ماعندكش صلاحية تنفيذ العملية دي على المنتجات (الصلاحية المطلوبة: ${perms.join(' أو ')})`,
     );
   }
 }
@@ -10029,11 +10116,13 @@ export class VendorsController {
    *  نفس حارس إنشاء المنتج، والخدمة تعيد فحص الملكية والصلاحية.
    *  البوابة مقفولة افتراضيًا فالحالة disabled بلا شبكة. */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/ai-image/status')
   aiImageStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.aiImageStatus(id, u.id, u.role === 'admin');
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/ai-image/:variantId/preview')
   aiImagePreview(
     @Param('id') id: string,
@@ -10043,6 +10132,7 @@ export class VendorsController {
     return this.svc.aiImagePreview(id, variantId, u.id, u.role === 'admin');
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Post(':id/products/ai-image/generate')
   generateAiImage(
     @Param('id') id: string,
@@ -10075,6 +10165,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/translation-status')
   translationStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.translationStatus(id, u.id, u.role === 'admin');
@@ -10114,6 +10205,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Post(':id/products/ai-image/:variantId/cancel')
   cancelAiImage(
     @Param('id') id: string,
@@ -10350,6 +10442,7 @@ export class VendorsController {
   }
   /** آخر دفعة استيراد مسجلة (زر التراجع بعد تحديث الصفحة). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create')
   @Get(':id/products/import/latest')
   latestImport(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.latestImportBatch(id, u.id, u.role === 'admin');
