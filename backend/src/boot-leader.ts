@@ -97,6 +97,26 @@ const defaultFactory: BootLockClientFactory = (config) => {
 
 const noopRelease = (): Promise<void> => Promise.resolve();
 
+/** Hassan batch-2: in production-like envs a lock-infra failure
+ *  must NOT silently run ~25 boot mutations ungated on every
+ *  replica. Fail the boot (platform restarts/alerts) instead;
+ *  local dev keeps the historical fail-open convergence, and an
+ *  explicit BOOT_LEADER_GATE=off remains the operator's choice. */
+export function assertBootLeaderGateForBoot(
+  gate: { reason: string },
+  productionLike: boolean,
+): void {
+  if (!productionLike) return;
+  if (
+    gate.reason === 'lock-error' ||
+    gate.reason === 'transaction-pooler-no-dedicated-lock'
+  ) {
+    throw new Error(
+      `[boot-leader] lock unavailable (${gate.reason}) in production — refusing ungated boot mutations`,
+    );
+  }
+}
+
 /** Only an explicit off-ish value disables the gate. */
 export function bootLeaderGateEnabled(
   env: Record<string, string | undefined> = process.env,
