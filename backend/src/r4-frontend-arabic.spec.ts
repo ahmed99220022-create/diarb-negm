@@ -429,27 +429,35 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       'emergency_delegation.granted',
       'emergency_delegation.revoked',
       // action-registry template ${def.audit.action}.${outcome}:
-      // 5 defs x started/executed/refused/replayed (2026-12-20)
+      // 5 defs x started/executed/refused/replayed/failed/preview (failed+preview seeded 2026-12-21)
       'action.provider.status.started',
       'action.provider.status.executed',
       'action.provider.status.refused',
       'action.provider.status.replayed',
+      'action.provider.status.failed',
       'action.provider.draft.save.started',
       'action.provider.draft.save.executed',
       'action.provider.draft.save.refused',
       'action.provider.draft.save.replayed',
+      'action.provider.draft.save.failed',
       'action.provider.rollback.started',
       'action.provider.rollback.executed',
       'action.provider.rollback.refused',
       'action.provider.rollback.replayed',
+      'action.provider.rollback.failed',
+      'action.provider.rollback.preview',
       'action.provider.activate.started',
       'action.provider.activate.executed',
       'action.provider.activate.refused',
       'action.provider.activate.replayed',
+      'action.provider.activate.failed',
+      'action.provider.activate.preview',
       'action.backup.restore.started',
       'action.backup.restore.executed',
       'action.backup.restore.refused',
       'action.backup.restore.replayed',
+      'action.backup.restore.failed',
+      'action.backup.restore.preview',
     ]);
     const templates = new Set<string>();
     const concats = new Set<string>();
@@ -559,7 +567,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(316); // +1 admin.storage_delete_started +1 admin.user_delete_started (pre-audits 2026-12-21, labelled) // +26 action-registry def/outcome codes action-registry outcome codes 2026-12-20 // +3 auth audit 2026-12-20 (user.logout/user.refresh_reuse_detected/user.password_changed, labelled) // +1 backup.restore_execute (audit binding 2026-12-20, labelled) // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
+    expect(codes.size).toBe(326); // +1 legacy.high_risk_refused +1 vendor.delete_started +8 registry failed/preview outcomes (2026-12-21 legacy closure, labelled) // +1 admin.storage_delete_started +1 admin.user_delete_started (pre-audits 2026-12-21, labelled) // +26 action-registry def/outcome codes action-registry outcome codes 2026-12-20 // +3 auth audit 2026-12-20 (user.logout/user.refresh_reuse_detected/user.password_changed, labelled) // +1 backup.restore_execute (audit binding 2026-12-20, labelled) // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل',
     );

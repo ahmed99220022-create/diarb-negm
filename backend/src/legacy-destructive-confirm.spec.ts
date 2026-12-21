@@ -146,7 +146,21 @@ describe('legacy destructive confirm — storage service (negative)', () => {
     const removed: string[] = [];
     const audits: string[] = [];
     svc.uploads = {
-      listObjects: () => Promise.resolve(exists ? ['receipt/u1/a.jpg'] : []),
+      listObjectsDetailed: () =>
+        Promise.resolve(
+          exists
+            ? [
+                {
+                  bucket: 'photos',
+                  path: 'receipt/u1/a.jpg',
+                  sizeBytes: 123,
+                  etag: 'etag-1',
+                  mimetype: 'image/jpeg',
+                  lastModified: '2026-12-21T00:00:00Z',
+                },
+              ]
+            : [],
+        ),
       removeObject: (p: string) => {
         removed.push(p);
         return Promise.resolve({ deleted: true, path: p });
@@ -251,8 +265,8 @@ describe('legacy destructive confirm — wiring order pins', () => {
       'assertDestructiveOwnerOnly(this.ds, admin)',
       'assertLegacyTypedPhrase(dto.confirmText)',
       'resetResults.get(requestId)',
-      'verifyPasswordForReset(',
-      'assertLegacyPreviewHash(',
+      'verifyResetPassword(admin, dto.password',
+      'assertLegacyPreviewToken(',
       "'admin.reset_started'",
     ].map((s) => body.indexOf(s));
     expect(order.every((n) => n >= 0)).toBe(true);
@@ -261,12 +275,12 @@ describe('legacy destructive confirm — wiring order pins', () => {
 
   it('storage: owner → step-up → phrase → hash → pre-audit → delete', () => {
     const i = reset.indexOf('async deleteStorageObject(');
-    const body = reset.slice(i, i + 2200);
+    const body = reset.slice(i, i + 3200);
     const order = [
       'assertDestructiveOwnerOnly(this.ds, admin)',
       'assertStepUpFor(this.ds, admin.id',
       'assertLegacyTypedPhrase(confirm?.confirmText)',
-      'assertLegacyPreviewHash(',
+      'assertLegacyPreviewToken(',
       "'admin.storage_delete_started'",
       'this.uploads.removeObject(clean)',
     ].map((s) => body.indexOf(s));
@@ -276,17 +290,17 @@ describe('legacy destructive confirm — wiring order pins', () => {
 
   it('previews are grantable preparation and return hash + phrases', () => {
     for (const [src, fn, perm] of [
-      [reset, 'async preview(', "assertOwner(admin, 'admin.reset')"],
+      [reset, 'async preview(', "assertExplicitPrepare(this.ds, admin, 'admin.reset')"],
       [
         reset,
         'async previewStorageObject(',
-        "assertOwner(admin, 'admin.storage')",
+        "assertExplicitPrepare(this.ds, admin, 'admin.storage')",
       ],
-      [admin, 'async deleteUserPreview(', "assertOwner(admin, 'admin.users')"],
+      [admin, 'async deleteUserPreview(', "assertExplicitPrepare(this.ds, admin, 'admin.users')"],
     ] as const) {
       const i = src.indexOf(fn);
       expect(i).toBeGreaterThan(-1);
-      const body = src.slice(i, i + 1400);
+      const body = src.slice(i, i + 1800);
       expect(body).toContain(perm);
       expect(body).toContain('previewHash');
       expect(body).toContain('confirmPhrases');

@@ -46,11 +46,11 @@ interface Route {
 describe('api-governance: route inventory', () => {
   const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (567 routes: 565 +2 bound-preview preparation GETs for legacy destructive user/storage delete, 2026-12-21)', () => {
-    expect(inv.summary.total).toBe(567);
+  it('pins the total surface (568 routes: 565 +3 bound-preview preparation GETs for legacy destructive user/storage/vendor delete, 2026-12-21)', () => {
+    expect(inv.summary.total).toBe(568);
     expect(inv.summary.byMethod).toEqual({
       POST: 231,
-      GET: 221, // +2 bound-preview GETs (delete-preview, storage-preview)
+      GET: 222, // +3 bound-preview GETs (user/vendor delete-preview, storage-preview)
       PATCH: 57,
       DELETE: 55,
       PUT: 3,
@@ -67,11 +67,11 @@ describe('api-governance: route inventory', () => {
     // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
     // escalate + ops escalate-pending), all permission-gated.
     expect(inv.summary.byAuth).toEqual({
-      required: 510, // +2 bound-preview GETs, permission-gated (admin.users/admin.storage)
+      required: 511, // +3 bound-preview GETs, permission-gated (admin.users/admin.storage/vendors.manage)
       public: 42,
       optional: 15,
     });
-    expect(inv.summary.withPermissions).toBe(372); // +2 bound-preview GETs, −1 DELETE /vendors/:id grantable permission removed (owner-only destructive, 2026-12-21)
+    expect(inv.summary.withPermissions).toBe(373); // +3 bound-preview GETs, −1 DELETE /vendors/:id grantable permission removed (owner-only destructive, 2026-12-21)
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -177,7 +177,7 @@ describe('api-governance: route inventory', () => {
       (n, p) => n + Object.keys(p).length,
       0,
     );
-    expect(ops).toBe(567);
+    expect(ops).toBe(568);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

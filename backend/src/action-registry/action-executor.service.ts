@@ -37,6 +37,7 @@ export interface ActionHandler {
   preview?: (
     user: AuthedUser,
     input: Record<string, unknown>,
+    ctx?: { actorKind: string; preparePermission?: string },
   ) => Promise<{ data: unknown; state: unknown }>;
   /** Cheap live-state fingerprint source for stale-preview checks. */
   previewState?: (
@@ -88,6 +89,11 @@ export class ActionExecutorService {
    *  replay itself has no execution effect, but a hole in the trail
    *  is counted + logged, never silently swallowed. */
   replayAuditFailures = 0;
+  /** Executed-audit writes that failed twice AFTER the handler's
+   *  effect landed. The result still stands (the started row is the
+   *  trail; refusing/releasing would invite a duplicate execution),
+   *  but the hole is counted + logged, never silent. */
+  executedAuditFailures = 0;
   /** In-flight idempotent executions: a concurrent retry with the same
    *  key joins the first run instead of executing the handler twice. */
   private idempotentInFlight = new Map<
@@ -224,6 +230,7 @@ export class ActionExecutorService {
     input: unknown,
     err: unknown,
     actionId?: string,
+    outcome: 'refused' | 'failed' = 'refused',
   ): Promise<void> {
     const details = {
       phase,
@@ -244,7 +251,7 @@ export class ActionExecutorService {
           await this.log(
             { id: user?.id, name: db?.fullName },
             def,
-            'refused',
+            outcome,
             details,
           );
         } else {
@@ -547,7 +554,11 @@ export class ActionExecutorService {
           HttpStatus.INTERNAL_SERVER_ERROR,
         );
       this.rateLimit(def, user.id);
-      const { data, state } = await handler.preview(user, input);
+      const { data, state } = await handler.preview(user, input, {
+        actorKind,
+        preparePermission:
+          actorKind === 'preparer' ? def.preparePermission : undefined,
+      });
       const hash = previewHash(def.id, input, state);
       await this.log({ id: actor.id, name: actor.fullName }, def, 'preview', {
         risk: def.risk,
@@ -605,6 +616,12 @@ export class ActionExecutorService {
       resolve: ((v: unknown) => void) | null;
       reject: ((e: unknown) => void) | null;
     } = { resolve: null, reject: null };
+    // Once the handler returns, its effect HAS landed: nothing after
+    // this point may be recorded as a refusal or release the
+    // idempotency claim for a duplicate re-execution.
+    let handlerDone = false;
+    let handlerStarted = false;
+    let handlerResult: unknown = null;
     try {
       // Strict envelope: a client-supplied risk/actor/stepUp field is
       // an attempt to renegotiate the server-side definition — refuse.
@@ -744,18 +761,52 @@ export class ActionExecutorService {
         });
       }
 
+      handlerStarted = true;
       const result = redactForAudit(
         await handler.execute(user, input, meta),
         def.audit.redact,
       );
+      handlerDone = true;
+      handlerResult = result;
 
-      await this.log({ id: actor.id, name: actor.fullName }, def, 'executed', {
-        risk: def.risk,
-        actorKind,
-        input: redactForAudit(input, def.audit.redact),
-        durationMs: Date.now() - started,
-        ip: meta.ip ?? null,
-      });
+      // Executed audit with one retry. A double failure must NOT
+      // turn a landed effect into a 'refused' row + released claim
+      // (the old catch did exactly that, inviting re-execution):
+      // count + log the hole, settle the claim as completed below,
+      // and return the real result. The pre-handler 'started' row
+      // (medium+) remains the durable trail of the attempt.
+      let executedLogged = false;
+      for (let attempt = 0; attempt < 2 && !executedLogged; attempt++) {
+        try {
+          await this.log(
+            { id: actor.id, name: actor.fullName },
+            def,
+            'executed',
+            {
+              risk: def.risk,
+              actorKind,
+              input: redactForAudit(input, def.audit.redact),
+              durationMs: Date.now() - started,
+              ip: meta.ip ?? null,
+            },
+          );
+          executedLogged = true;
+        } catch {
+          /* retry once, then count + log below */
+        }
+      }
+      if (!executedLogged) {
+        this.executedAuditFailures++;
+        console.error(
+          redactLogString(
+            JSON.stringify({
+              event: 'action_executed_audit_failed',
+              actionId: def.id,
+              actorKind,
+            }),
+          ),
+        );
+      }
       if (durableClaim)
         await this.settleIdempotency(
           user.id,
@@ -775,6 +826,25 @@ export class ActionExecutorService {
     } catch (err) {
       await releaseMutating?.().catch(() => undefined);
       releaseMutating = null;
+      if (handlerDone) {
+        // Defensive: an error after the handler landed (settle /
+        // lock release) is not a refusal and must never release the
+        // claim — complete it with the real result and return it.
+        if (durableClaim)
+          await this.settleIdempotency(
+            user.id,
+            def,
+            durableClaim.key,
+            durableClaim.fingerprint,
+            handlerResult,
+            false,
+          );
+        if (claimedKey) {
+          this.idempotentInFlight.delete(claimedKey);
+          settleClaim.resolve?.(handlerResult);
+        }
+        return { actionId: def.id, risk: def.risk, result: handlerResult };
+      }
       if (claimedKey) {
         this.idempotentInFlight.delete(claimedKey);
         settleClaim.reject?.(err);
@@ -788,7 +858,17 @@ export class ActionExecutorService {
           null,
           true,
         );
-      await this.logRefusal(user, def, 'execute', envelope?.input, err);
+      // A handler that ran and threw is a failure, not a refusal:
+      // the audit trail must not claim nothing was attempted.
+      await this.logRefusal(
+        user,
+        def,
+        'execute',
+        envelope?.input,
+        err,
+        undefined,
+        handlerStarted ? 'failed' : 'refused',
+      );
       throw err instanceof HttpException
         ? err
         : err instanceof Error && err.message.startsWith('مدخلات الفعل')

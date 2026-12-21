@@ -121,14 +121,15 @@ describe('DELETE /vendors/:id — classification + wiring pins', () => {
     expect(c?.permission).toBeNull();
     expect(c?.justification).toContain('true owner-only in the backend');
     expect(c?.justification).toContain('does not enable it');
-    // remaining gaps stay declared, not silently claimed closed
+    // phrase + bound preview now closed and declared
     expect(c?.justification).toContain('typed phrase');
     expect(c?.justification).toContain('previewHash');
+    expect(c?.justification).toContain('vendor.delete_started');
   });
 
   it('service: owner-only first, no grantable vendor assert in deleteVendor', () => {
     const i = catalog.indexOf('async deleteVendor(');
-    const body = catalog.slice(i, i + 1200);
+    const body = catalog.slice(i, i + 1800);
     expect(body).toContain('assertDestructiveOwnerOnly(this.ds, admin)');
     expect(body).not.toContain('assertOwnerOrGrantedForVendor');
     expect(body.indexOf('assertDestructiveOwnerOnly')).toBeLessThan(
@@ -137,13 +138,13 @@ describe('DELETE /vendors/:id — classification + wiring pins', () => {
   });
 
   it('controller: no grantable vendors.manage decorator on DELETE :id', () => {
-    const call = catalog.indexOf('return this.svc.deleteVendor(id, u);');
+    const call = catalog.indexOf('return this.svc.deleteVendor(id, u, body ?? {});');
     expect(call).toBeGreaterThan(-1);
     const i = catalog.lastIndexOf("@Delete(':id')", call);
     expect(i).toBeGreaterThan(-1);
     const before = catalog.slice(Math.max(0, i - 700), i);
     expect(before).not.toContain("@RequirePermissions('vendors.manage')");
-    expect(catalog.slice(i, i + 200)).toContain('this.svc.deleteVendor');
+    expect(catalog.slice(i, i + 320)).toContain('this.svc.deleteVendor');
   });
 
   it('frontend: both delete-vendor handlers are owner-only, not grantable', () => {

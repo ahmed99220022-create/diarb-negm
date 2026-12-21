@@ -37,6 +37,7 @@ import { gunzipSync } from 'zlib';
 import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
+import { assertExplicitPrepare } from '../rbac';
 import { BackupActor, BackupRow, BackupService } from './backup.service';
 import {
   canonicalRow,
@@ -557,6 +558,26 @@ export class OwnerRestoreService {
     return { id: db.id, label: db.fullName ?? 'owner', role: 'owner' };
   }
 
+  /** Owner, or explicit-grant preparer (preview only). */
+  private async assertOwnerOrPreparer(
+    user: AuthedUser,
+    preparePermission: string,
+  ): Promise<BackupActor> {
+    const kind = await assertExplicitPrepare(
+      this.ds,
+      user,
+      preparePermission,
+    ).catch(async (e) => {
+      await this.backups.auditAccessDenied(
+        { id: user?.id ?? null, label: 'user' },
+        'backup.restore.preview',
+      );
+      throw e;
+    });
+    if (kind === 'owner') return this.assertOwner(user);
+    return { id: user.id, label: 'preparer', role: 'preparer' };
+  }
+
   private async loadVerifiedDoc(
     id: string,
   ): Promise<{ row: BackupRow; doc: RestoreDoc }> {
@@ -739,8 +760,14 @@ export class OwnerRestoreService {
   async preview(
     user: AuthedUser,
     id: string,
+    preparePermission?: string,
   ): Promise<Record<string, unknown>> {
-    const actor = await this.assertOwner(user);
+    // Delegate-prepare (2026-12-21): explicit admin.backup holder
+    // may preview (read-only); execute stays owner-only. The grant
+    // is re-verified here, wildcard/other-admin never prepares.
+    const actor = preparePermission
+      ? await this.assertOwnerOrPreparer(user, preparePermission)
+      : await this.assertOwner(user);
     const { row, doc } = await this.loadVerifiedDoc(id);
     const current = await this.currentSchema();
     const compat = restoreCompatibilityProblems(doc, current);
@@ -833,8 +860,13 @@ export class OwnerRestoreService {
   async previewState(
     user: AuthedUser,
     id: string,
+    preparePermission?: string,
   ): Promise<Record<string, unknown>> {
-    await this.assertOwner(user);
+    if (preparePermission) {
+      await this.assertOwnerOrPreparer(user, preparePermission);
+    } else {
+      await this.assertOwner(user);
+    }
     const row = await this.backups.getRow(id).catch(() => null);
     return {
       backupId: id,

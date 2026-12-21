@@ -90,6 +90,14 @@ import {
   RefundRequest,
   Employee,
   VendorTeamMember,
+  AdCampaign,
+  Review,
+  Settlement,
+  SubscriptionPayment,
+  SubscriptionPaymentReceipt,
+  VendorVerification,
+  VerificationDocument,
+  VendorViolation,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT,
   DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
@@ -125,6 +133,7 @@ import {
   assertOwnerOrGranted,
   assertOwnerOrGrantedForVendor,
   assertDestructiveOwnerOnly,
+  assertExplicitPrepare,
   scopedStaffMayAccessVendor,
   isManagerOf,
   assertNotSelfDealing,
@@ -134,6 +143,13 @@ import {
   platformOptionVeto,
   teamMembershipActive,
 } from '../rbac';
+import {
+  LEGACY_DESTRUCTIVE_PHRASES,
+  assertLegacyPreviewToken,
+  assertLegacyTypedPhrase,
+  issueLegacyPreviewToken,
+} from '../legacy-destructive-confirm';
+import { tryPlatformDestructiveLock } from '../single-flight';
 import {
   activationPowersOn,
   normalizePendingTerms,
@@ -4621,6 +4637,95 @@ export class CatalogService {
     };
   }
 
+  /** Fingerprint state for the vendor-delete preview: identity plus
+   *  every cascade family the hard delete destroys, so any material
+   *  change after the preview invalidates the approval. */
+  private async deleteVendorPreviewState(v: Vendor) {
+    const count = (
+      entity: Parameters<DataSource['getRepository']>[0],
+      where: Record<string, unknown>,
+    ) => this.ds.getRepository(entity).count({ where: where as never });
+    const [
+      products,
+      resources,
+      orders,
+      bookings,
+      subscriptions,
+      subscriptionPayments,
+      subscriptionReceipts,
+      reviews,
+      adCampaigns,
+      teamMembers,
+      verifications,
+      verificationDocuments,
+      violations,
+      settlementsInReview,
+      refunds,
+    ] = await Promise.all([
+      count(Product, { vendorId: v.id }),
+      count(BookableResource, { vendorId: v.id }),
+      count(Order, { vendorId: v.id }),
+      count(Booking, { vendorId: v.id }),
+      count(Subscription, { vendorId: v.id }),
+      count(SubscriptionPayment, { vendorId: v.id }),
+      count(SubscriptionPaymentReceipt, { vendorId: v.id }),
+      count(Review, { vendorId: v.id }),
+      count(AdCampaign, { vendorId: v.id }),
+      count(VendorTeamMember, { vendorId: v.id }),
+      count(VendorVerification, { vendorId: v.id }),
+      count(VerificationDocument, { vendorId: v.id }),
+      count(VendorViolation, { vendorId: v.id }),
+      count(Settlement, { vendorId: v.id, status: 'review' }),
+      count(RefundRequest, { vendorId: v.id }),
+    ]);
+    return {
+      vendorId: v.id,
+      nameAr: v.nameAr,
+      ownerId: v.ownerId,
+      status: v.status,
+      categoryId: v.categoryId,
+      counts: {
+        products,
+        resources,
+        orders,
+        bookings,
+        subscriptions,
+        subscriptionPayments,
+        subscriptionReceipts,
+        reviews,
+        adCampaigns,
+        teamMembers,
+        verifications,
+        verificationDocuments,
+        violations,
+        settlementsInReview,
+        refunds,
+      },
+    };
+  }
+
+  /** Bound preview (explicit vendors.manage preparation, or the
+   *  owner): identity + cascade counts, fingerprinted with an
+   *  actor-bound expiring token for the execute call. */
+  async deleteVendorPreview(id: string, admin: AuthedUser) {
+    await assertExplicitPrepare(this.ds, admin, 'vendors.manage');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const state = await this.deleteVendorPreviewState(v);
+    return {
+      vendor: { id: v.id, nameAr: v.nameAr, ownerId: v.ownerId, status: v.status },
+      counts: state.counts,
+      previewHash: issueLegacyPreviewToken(
+        'legacy.vendor_delete',
+        { vendorId: id },
+        state,
+        admin.id,
+      ),
+      confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
+    };
+  }
+
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
    *  delete ANYTHING, even a confirmed booking or purchase). Removes the
    *  vendor and everything that belongs to it — products, bookable
@@ -4631,7 +4736,11 @@ export class CatalogService {
    *  if the user was promoted to role 'vendor' by this business alone,
    *  the role falls back to 'customer'. Audit-logged + the owner
    *  notified. One transaction: nothing is half-deleted. */
-  async deleteVendor(id: string, admin: AuthedUser) {
+  async deleteVendor(
+    id: string,
+    admin: AuthedUser,
+    confirm?: { confirmText?: unknown; previewHash?: unknown },
+  ) {
     // P0 (Hassan/Claude review, 2026-12-21) — hard-deleting a
     // business is a destructive legacy execution: Platform Owner
     // alone (DB admin + owner email, re-read every call), checked
@@ -4641,10 +4750,20 @@ export class CatalogService {
     // destructive, enabled:false in admin-route-classification.
     await assertDestructiveOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Typed phrase + actor-bound expiring previewHash (2026-12-21,
+    // same contract as the user hard-delete): no blind execution.
+    assertLegacyTypedPhrase(confirm?.confirmText);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    assertLegacyPreviewToken(
+      'legacy.vendor_delete',
+      { vendorId: id },
+      await this.deleteVendorPreviewState(v),
+      admin.id,
+      confirm?.previewHash,
+    );
     // حماية التسلسل (2026-12-10): موظف ما يمسحش نشاط مديره.
     if (await isManagerOf(this.ds, admin.id, v.ownerId)) {
       throw new ForbiddenException(
@@ -4674,6 +4793,63 @@ export class CatalogService {
     if (ownerUser && isNamedProtectedIdentity(ownerUser)) {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     }
+    // Platform destructive lock: a vendor delete must not race a
+    // reset / user delete / registry mutation on another replica.
+    // Re-verify the bound preview UNDER the lock, then fail-closed
+    // pre-audit before any deletion.
+    const releasePlatformLock = await tryPlatformDestructiveLock(
+      this.ds,
+    ).catch(() => {
+      throw new ConflictException({
+        code: 'DELETE_LOCK_UNAVAILABLE',
+        message:
+          'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
+      });
+    });
+    if (releasePlatformLock === null) {
+      throw new ConflictException({
+        code: 'DELETE_IN_PROGRESS',
+        message:
+          'في عملية مسح أو إعادة ضبط شغالة دلوقتي — استنى لما تخلص قبل ما تمسح النشاط',
+      });
+    }
+    try {
+      const fresh = await this.vendors.findOne({ where: { id } });
+      if (!fresh) throw new NotFoundException('النشاط غير موجود');
+      const previewState = await this.deleteVendorPreviewState(fresh);
+      assertLegacyPreviewToken(
+        'legacy.vendor_delete',
+        { vendorId: id },
+        previewState,
+        admin.id,
+        confirm?.previewHash,
+      );
+      const actorRow = await this.users.findOne({ where: { id: admin.id } });
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          actorName: actorRow?.fullName ?? null,
+          action: 'vendor.delete_started',
+          resourceType: 'vendor',
+          resourceId: id,
+          resourceName: nameAr,
+          details: { nameAr, ownerId, counts: previewState.counts },
+        }),
+      );
+      await this.deleteVendorCascade(id, v, nameAr, ownerId);
+    } finally {
+      await releasePlatformLock?.();
+    }
+    return { deleted: true, vendorId: id, nameAr };
+  }
+
+  /** The cascade itself, under the platform lock (see deleteVendor). */
+  private async deleteVendorCascade(
+    id: string,
+    v: Vendor,
+    nameAr: string,
+    ownerId: string,
+  ) {
     await this.ds.transaction(async (tx) => {
       // Fix round 26 (W3) — live-order guard, the same rule as the
       // account-delete guard in AdminService.deleteUser (also first
@@ -4837,7 +5013,6 @@ export class CatalogService {
       `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`,
       { vendorName: nameAr, senderName: 'مالك المنصة' },
     );
-    return { deleted: true, vendorId: id, nameAr };
   }
 
   // products
@@ -6992,10 +7167,22 @@ export class VendorsController {
    *  permission decorator: execution is assertDestructiveOwnerOnly
    *  in the service (Platform Owner alone), so vendors.manage can
    *  never be read as delete authority. */
+  /** Bound-preview preparation: explicit vendors.manage (or owner);
+   *  preparation only — execution below stays owner-only. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.manage')
+  @Get(':id/delete-preview')
+  deletePreview(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteVendorPreview(id, u);
+  }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Delete(':id')
-  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.deleteVendor(id, u);
+  remove(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() body?: { confirmText?: unknown; previewHash?: unknown },
+  ) {
+    return this.svc.deleteVendor(id, u, body ?? {});
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products')

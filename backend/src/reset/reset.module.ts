@@ -75,12 +75,16 @@ import {
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { assertOwnerOrGranted, assertDestructiveOwnerOnly } from '../rbac';
+import {
+  assertOwnerOrGranted,
+  assertDestructiveOwnerOnly,
+  assertExplicitPrepare,
+} from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
-  assertLegacyPreviewHash,
+  assertLegacyPreviewToken,
   assertLegacyTypedPhrase,
-  legacyPreviewHash,
+  issueLegacyPreviewToken,
 } from '../legacy-destructive-confirm';
 import {
   isSparedUserRow,
@@ -132,10 +136,31 @@ export interface SpareCandidate {
  *  تعيد التنفيذ لا أن تعيد الرفض المخزن. أخطاء التحقق (400)
  *  و403 لا تُحفظ لأنها ليست تنفيذًا. تُمسح الإدخالات الأقدم من
  *  24 ساعة عند كل إعادة تعيين جديدة. */
+interface ResetReplayBinding {
+  actorId: string;
+  mode: ResetMode;
+  keepIds: string[] | null;
+}
 const resetResults = new Map<
   string,
-  { status: HttpStatus; body: Record<string, unknown>; storedAt: number }
+  {
+    status: HttpStatus;
+    body: Record<string, unknown>;
+    storedAt: number;
+    binding: ResetReplayBinding;
+  }
 >();
+/** Normalised keepIds for hash/replay binding: sorted, deduped;
+ *  undefined (legacy default selection) stays null — a different
+ *  selection than an explicit empty list, and bound differently. */
+export function normalizeKeepIds(
+  keepIds: string[] | undefined,
+): string[] | null {
+  if (keepIds === undefined) return null;
+  if (!Array.isArray(keepIds) || keepIds.some((k) => typeof k !== 'string'))
+    throw new BadRequestException('قائمة العناصر المستبقاة شكلها مش مظبوط');
+  return [...new Set(keepIds.map((k) => k.trim()).filter(Boolean))].sort();
+}
 const RESET_RESULT_TTL_MS = 24 * 60 * 60 * 1000;
 function pruneResetResults() {
   const now = Date.now();
@@ -146,8 +171,14 @@ function storeResetResult(
   requestId: string,
   status: HttpStatus,
   body: Record<string, unknown>,
+  binding: ResetReplayBinding,
 ) {
-  resetResults.set(requestId, { status, body, storedAt: Date.now() });
+  resetResults.set(requestId, {
+    status,
+    body,
+    storedAt: Date.now(),
+    binding,
+  });
 }
 
 /** WGF2 — failure-injection harness (TEST ONLY, env-gated, never
@@ -450,8 +481,61 @@ export class ResetService {
    *  keepIds are not in it — they are chosen from these previewed
    *  candidates and computeResetPlan refuses any other id. */
   private resetPreviewState(plan: ResetPlan) {
+    // IDs, not only counters (2026-12-21): every deleted-id family
+    // the plan carries is fingerprinted, so swapping one row for
+    // another at the same count still invalidates the preview.
+    const ids = (xs: string[]) => [...xs].sort();
     return {
       deleted: plan.deleted,
+      deletedIds: {
+        users: ids(plan.deletedUserIds),
+        vendors: ids(plan.deletedVendorIds),
+        products: ids(plan.deletedProductIds),
+        orders: ids(plan.deletedOrderIds),
+        orderItems: ids(plan.deletedOrderItemIds),
+        orderStatusHistory: ids(plan.deletedOrderHistoryIds),
+        bookings: ids(plan.deletedBookingIds),
+        deliveries: ids(plan.deletedDeliveryIds),
+        notifications: ids(plan.deletedNotificationIds),
+        paymentReceipts: ids(plan.deletedReceiptIds),
+        paymentConfirmations: ids(plan.deletedPaymentConfirmationIds),
+        refunds: ids(plan.deletedRefundIds),
+        reviews: ids(plan.deletedReviewIds),
+        companyTasks: ids(plan.deletedTaskIds),
+        pushSubscriptions: ids(plan.deletedPushIds),
+        subscriptionPaymentReceipts: ids(plan.deletedSubReceiptIds),
+        subscriptions: ids(plan.deletedSubscriptionIds),
+        subscriptionPayments: ids(plan.deletedSubPaymentIds),
+        planPriceHistory: ids(plan.deletedPlanHistoryIds),
+        userReports: ids(plan.deletedReportIds),
+        addresses: ids(plan.deletedAddressIds),
+        jobs: ids(plan.deletedJobIds),
+        jobApplications: ids(plan.deletedApplicationIds),
+        seekerProfiles: ids(plan.deletedSeekerIds),
+        serviceRequests: ids(plan.deletedServiceRequestIds),
+        serviceRequestQuotes: ids(plan.deletedQuoteIds),
+        tickets: ids(plan.deletedTicketIds),
+        ticketReplies: ids(plan.deletedTicketReplyIds),
+        ticketInternalNotes: ids(plan.deletedTicketNoteIds),
+        viewingRequests: ids(plan.deletedViewingRequestIds),
+        viewingHours: ids(plan.deletedViewingHourIds),
+        hallPricing: ids(plan.deletedHallPricingIds),
+        teamMembers: ids(plan.deletedTeamMemberIds),
+        verifications: ids(plan.deletedVerificationIds),
+        verificationDocuments: ids(plan.deletedVerificationDocIds),
+        violations: ids(plan.deletedViolationIds),
+        employees: ids(plan.deletedEmployeeIds),
+        employeeActivity: ids(plan.deletedEmployeeActivityIds),
+        otpCodes: ids(plan.deletedOtpIds),
+        ads: ids(plan.deletedAdIds),
+        adPayments: ids(plan.deletedAdPaymentIds),
+        settlements: ids(plan.deletedSettlementIds),
+        newsItems: ids(plan.deletedNewsIds),
+        banners: ids(plan.deletedBannerIds),
+        couriers: ids(plan.deletedCourierIds),
+        resources: ids(plan.deletedResourceIds),
+        walletLedger: ids(plan.deletedWalletIds),
+      },
       sparedUserIds: plan.sparedUsers.map((u) => u.id).sort(),
       sparedVendorIds: plan.sparedVendors.map((v) => v.id).sort(),
       sparedOrders: [...plan.sparedOrders].sort(),
@@ -463,13 +547,27 @@ export class ResetService {
     };
   }
 
-  /** Live existence of one storage object, for the bound preview.
-   *  Listing failure / unconfigured storage throws — preview and
-   *  execute both fail closed, never a silent "unknown". */
-  private async storageObjectExists(clean: string): Promise<boolean> {
+  /** Live state of one storage object, for the bound preview:
+   *  every bucket copy with size/etag/mimetype/lastModified where
+   *  the listing provides them — richer than {exists}, so replacing
+   *  the object at the same path invalidates the preview. Listing
+   *  failure / unconfigured storage throws — preview and execute
+   *  both fail closed, never a silent "unknown". */
+  private async storageObjectState(clean: string) {
     const parent = clean.split('/').slice(0, -1).join('/');
-    const listed = await this.uploads.listObjects(parent || clean);
-    return listed.includes(clean);
+    const listed = await this.uploads.listObjectsDetailed(parent || clean);
+    const entries = listed
+      .filter((e) => e.path === clean)
+      .map((e) => ({
+        bucket: e.bucket,
+        path: e.path,
+        sizeBytes: e.sizeBytes,
+        etag: e.etag ?? null,
+        mimetype: e.mimetype ?? null,
+        lastModified: e.lastModified ?? null,
+      }))
+      .sort((a, b) => a.bucket.localeCompare(b.bucket));
+    return { exists: entries.length > 0, entries };
   }
 
   private async audit(
@@ -1288,19 +1386,32 @@ export class ResetService {
   /** عدّ للوضع المختار + قائمة المرشحين المسمين للشاشة (مع
    *  التحديد الافتراضي حسب الوضع) + قاعدة الحسابات القائمة في
    *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
-  async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
-    await this.assertOwner(admin, 'admin.reset');
+  async preview(
+    admin: AuthedUser,
+    mode: ResetMode = 'demo',
+    keepIds?: string[],
+  ) {
+    // Preparation is an explicit admin.reset grant (or the owner);
+    // wildcard / another admin never prepares (2026-12-21).
+    await assertExplicitPrepare(this.ds, admin, 'admin.reset');
     if (mode !== 'demo' && mode !== 'factory')
       throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
-    const plan = await this.computeResetPlan({ mode });
+    const boundKeepIds = normalizeKeepIds(keepIds);
+    const plan = await this.computeResetPlan({
+      mode,
+      ...(boundKeepIds === null ? {} : { keepIds: boundKeepIds }),
+    });
     return {
       mode,
-      // Bound preview: execute must echo this hash + typed phrase;
-      // drift between preview and execute rejects 409.
-      previewHash: legacyPreviewHash(
+      keepIds: boundKeepIds,
+      // Actor-bound expiring token over mode + keepIds + ID-level
+      // plan state: execute must echo it + the typed phrase; drift,
+      // another actor, or expiry rejects 409.
+      previewHash: issueLegacyPreviewToken(
         'legacy.admin.reset',
-        { mode },
+        { mode, keepIds: boundKeepIds },
         this.resetPreviewState(plan),
+        admin.id,
       ),
       confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
       deleted: plan.deleted,
@@ -1340,6 +1451,72 @@ export class ResetService {
    *  في التدقيق (started/deleted بلا completion) وقابلة للاسترداد
    *  الآمن عبر POST /admin/seed-demo الذي يتقارب إلى خط الأساس
    *  نفسه مهما أُعيد تشغيله. */
+  /** Password re-proof shared by fresh execution and replay: a
+   *  stored result is never returned to a request that cannot
+   *  re-prove the owner password now (2026-12-21). */
+  private async verifyResetPassword(
+    admin: AuthedUser,
+    password: string,
+    requestId: string,
+    mode: ResetMode,
+  ): Promise<void> {
+    try {
+      await this.auth.verifyPasswordForReset(
+        admin.id,
+        password,
+        admin.sid ?? null,
+      );
+    } catch (e) {
+      const reason =
+        e instanceof HttpException &&
+        e.getStatus() === Number(HttpStatus.TOO_MANY_REQUESTS)
+          ? 'locked-out'
+          : 'invalid-password';
+      await this.audit(
+        admin,
+        'admin.reset_password_failed',
+        'platform',
+        null,
+        null,
+        { requestId, mode, reason },
+      );
+      throw e;
+    }
+  }
+
+  /** Replay is bound to actor + mode + keepIds: the same requestId
+   *  with a different binding is a conflict, never the stored
+   *  result (and never a fresh wipe under a recycled key). */
+  private async assertResetReplayBinding(
+    admin: AuthedUser,
+    requestId: string,
+    binding: ResetReplayBinding,
+    stored: ResetReplayBinding,
+  ): Promise<void> {
+    const same =
+      stored.actorId === binding.actorId &&
+      stored.mode === binding.mode &&
+      JSON.stringify(stored.keepIds) === JSON.stringify(binding.keepIds);
+    if (same) return;
+    await this.audit(
+      admin,
+      'legacy.high_risk_refused',
+      'legacy_route',
+      'POST /admin/reset',
+      null,
+      {
+        risk: 'destructive',
+        reason: 'reset_replay_binding_mismatch',
+        requestId,
+      },
+    ).catch(() => undefined);
+    throw new ConflictException({
+      code: 'RESET_REPLAY_BINDING_MISMATCH',
+      message:
+        'معرّف الطلب ده مستخدم قبل كده بوضع أو عناصر مستبقاة مختلفة — اعمل معاينة جديدة بمعرّف جديد',
+    });
+  }
+
   async reset(
     admin: AuthedUser,
     dto: {
@@ -1366,10 +1543,24 @@ export class ResetService {
     // execute now. (previewHash is checked only on fresh execution
     // below: after a wipe the live state has legitimately drifted.)
     assertLegacyTypedPhrase(dto.confirmText);
+    const boundKeepIds = normalizeKeepIds(dto.keepIds);
+    const binding: ResetReplayBinding = {
+      actorId: admin.id,
+      mode,
+      keepIds: boundKeepIds,
+    };
     pruneResetResults();
-    // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
+    // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ —
+    // مربوطة بالفاعل والوضع وkeepIds، وبعد إعادة إثبات كلمة السر.
     const replay = resetResults.get(requestId);
     if (replay) {
+      await this.assertResetReplayBinding(
+        admin,
+        requestId,
+        binding,
+        replay.binding,
+      );
+      await this.verifyResetPassword(admin, dto.password, requestId, mode);
       if (replay.status === HttpStatus.OK)
         return { ...replay.body, idempotentReplay: true };
       throw new HttpException(
@@ -1379,25 +1570,59 @@ export class ResetService {
     }
     // Phase6 Team C: resetResults is per-process — a replay landing
     // on another replica (or after a restart) re-executed the wipe.
-    // The completion audit row carries the result body, so consult
-    // it before executing. Best-effort read: a lookup failure must
-    // not block a legitimate first reset (the advisory lock below
-    // still serialises execution).
+    // The completion audit row carries the result body + binding, so
+    // consult it before executing. Best-effort read: a lookup
+    // failure must not block a legitimate first reset (the advisory
+    // lock below still serialises execution). A FOUND row with a
+    // mismatched binding refuses even if the read of its body
+    // shape is unexpected — never fall through to a fresh wipe
+    // under a recycled key.
+    let priorRow:
+      | {
+          actorId: string | null;
+          details: {
+            resultBody?: unknown;
+            mode?: unknown;
+            keepIds?: unknown;
+          } | null;
+        }
+      | undefined;
     try {
       const rows = await this.ds.query<
-        Array<{ details: { resultBody?: unknown } | null }>
+        Array<{
+          actorId: string | null;
+          details: {
+            resultBody?: unknown;
+            mode?: unknown;
+            keepIds?: unknown;
+          } | null;
+        }>
       >(
-        `SELECT details FROM audit_logs
+        `SELECT "actorId", details FROM audit_logs
           WHERE action = 'admin.reset' AND details->>'requestId' = $1
           ORDER BY "createdAt" DESC LIMIT 1`,
         [requestId],
       );
-      const prior = Array.isArray(rows) ? rows[0]?.details?.resultBody : null;
-      if (prior && typeof prior === 'object') {
-        return { ...prior, idempotentReplay: true };
-      }
+      priorRow = Array.isArray(rows) ? rows[0] : undefined;
     } catch {
       /* fall through to locked execution */
+    }
+    if (priorRow) {
+      const storedKeepIds =
+        priorRow.details?.keepIds === null ||
+        priorRow.details?.keepIds === undefined
+          ? null
+          : normalizeKeepIds(priorRow.details.keepIds as string[]);
+      await this.assertResetReplayBinding(admin, requestId, binding, {
+        actorId: priorRow.actorId ?? '',
+        mode: (priorRow.details?.mode as ResetMode) ?? mode,
+        keepIds: storedKeepIds,
+      });
+      const prior = priorRow.details?.resultBody;
+      if (prior && typeof prior === 'object') {
+        await this.verifyResetPassword(admin, dto.password, requestId, mode);
+        return { ...prior, idempotentReplay: true };
+      }
     }
     // تشغيل واحد: إعادة ثانية أو حذف مستخدم جارٍ يرفض 409.
     if (resetFlight.running) {
@@ -1438,49 +1663,24 @@ export class ResetService {
       });
     }
     try {
-      // D27 — بوابة كلمة المرور قبل لمس أي بيانات: نفس مسار
-      // الدخول (bcrypt + عداد القفل المشترك). القيمة لا تُسجَّل
-      // ولا تظهر في أي رد أو صف تدقيق.
-      try {
-        await this.auth.verifyPasswordForReset(
-          admin.id,
-          dto.password,
-          admin.sid ?? null,
-        );
-      } catch (e) {
-        const reason =
-          e instanceof HttpException &&
-          e.getStatus() === Number(HttpStatus.TOO_MANY_REQUESTS)
-            ? 'locked-out'
-            : 'invalid-password';
-        await this.audit(
-          admin,
-          'admin.reset_password_failed',
-          'platform',
-          null,
-          null,
-          { requestId, mode, reason },
-        );
-        // تعديل الدمج (D29): الرفض لا يُحفظ — إعادة المحاولة بنفس
-        // المفتاح (وكلمة سر صحيحة هذه المرة) يجب أن تعيد التحقق
-        // لا أن تعيد رفض 401 المخزن.
-        throw e;
-      }
-      // Bound preview: recompute the previewed state (no keepIds —
-      // the selection is bounded to the previewed candidates and
-      // validated inside computeResetPlan) and refuse drift 409
-      // before the started record or any deletion.
-      const previewPlan = await this.computeResetPlan({ mode });
-      assertLegacyPreviewHash(
+      // D27 — بوابة كلمة المرور قبل لمس أي بيانات (نفس مسار
+      // إعادة الإثبات في الـreplay).
+      await this.verifyResetPassword(admin, dto.password, requestId, mode);
+      // Bound preview: keepIds are INSIDE the actor-bound expiring
+      // token and the plan is computed WITH them, so the executed
+      // selection is exactly the previewed one; drift / another
+      // actor / expiry refuses 409 before any deletion.
+      const plan = await this.computeResetPlan({
+        mode,
+        ...(boundKeepIds === null ? {} : { keepIds: boundKeepIds }),
+      });
+      assertLegacyPreviewToken(
         'legacy.admin.reset',
-        { mode },
-        this.resetPreviewState(previewPlan),
+        { mode, keepIds: boundKeepIds },
+        this.resetPreviewState(plan),
+        admin.id,
         dto.previewHash,
       );
-      const plan =
-        dto.keepIds === undefined
-          ? previewPlan
-          : await this.computeResetPlan({ mode, keepIds: dto.keepIds });
       // WGF2 (GAP-2) — سجل البدء قبل أي حذف: التزام مستقل ينجو
       // حتى من قتل العملية منتصف المسح؛ القارئ اللاحق يربطه بسجل
       // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
@@ -1490,7 +1690,7 @@ export class ResetService {
         mode,
         deleted: plan.deleted,
         sparedMissing: plan.sparedMissing,
-        keepIds: dto.keepIds ?? null,
+        keepIds: boundKeepIds,
       });
       // D19 + WGF2 (GAP-3) — مسارات الدلو تُجمع قبل الحذف (الصفوف
       // لا تزال موجودة)، لكن حذف الكائنات نفسه يأتي بعد تثبيت
@@ -1613,10 +1813,11 @@ export class ResetService {
         storageFailedPaths: storageReport.failed.map((f) => f.path),
         seeded: seeded != null,
         seedError,
+        keepIds: boundKeepIds,
         // Phase6 Team C: exact result for cross-instance replay.
         resultBody: body,
       });
-      storeResetResult(requestId, HttpStatus.OK, body);
+      storeResetResult(requestId, HttpStatus.OK, body, binding);
       return body;
     } finally {
       resetFlight.running = false;
@@ -1864,22 +2065,26 @@ export class ResetService {
   }
 
   // ---------- حذف كائن تخزين واحد (D19) ----------
-  /** Bound preview (grantable preparation): does the object exist
-   *  right now, fingerprinted for the execute call. */
+  /** Bound preview (explicit admin.storage preparation, or the
+   *  owner): the object's live state — bucket copies with
+   *  size/etag/mimetype/lastModified where available — fingerprinted
+   *  in an actor-bound expiring token for the execute call. */
   async previewStorageObject(path: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.storage');
+    await assertExplicitPrepare(this.ds, admin, 'admin.storage');
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
-    const exists = await this.storageObjectExists(clean);
+    const state = await this.storageObjectState(clean);
     return {
       path: clean,
-      exists,
-      previewHash: legacyPreviewHash(
+      exists: state.exists,
+      entries: state.entries,
+      previewHash: issueLegacyPreviewToken(
         'legacy.admin.storage_delete',
         { path: clean },
-        { exists },
+        state,
+        admin.id,
       ),
       confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
     };
@@ -1891,9 +2096,10 @@ export class ResetService {
     confirm?: { confirmText?: unknown; previewHash?: unknown },
   ) {
     // P0: owner-only execution (granted admin.storage/'*' refused),
-    // fresh step-up proof, typed phrase, fingerprint-bound preview
-    // (drift 409), and a fail-closed pre-audit BEFORE the delete —
-    // if the started row cannot be written, nothing is removed.
+    // fresh step-up proof, typed phrase, actor-bound expiring
+    // preview token re-verified UNDER the platform destructive lock
+    // (no race with reset/user/vendor delete or a registry
+    // mutation), and a fail-closed pre-audit BEFORE the delete.
     // Still legacy: not enabled through the Action Registry.
     await assertDestructiveOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
@@ -1902,30 +2108,52 @@ export class ResetService {
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
-    assertLegacyPreviewHash(
-      'legacy.admin.storage_delete',
-      { path: clean },
-      { exists: await this.storageObjectExists(clean) },
-      confirm?.previewHash,
-    );
-    await this.audit(
-      admin,
-      'admin.storage_delete_started',
-      'storage_object',
-      null,
-      clean,
-      { path: clean },
-    );
-    await this.uploads.removeObject(clean);
-    await this.audit(
-      admin,
-      'admin.storage_deleted',
-      'storage_object',
-      null,
-      clean,
-      { path: clean },
-    );
-    return { deleted: true, path: clean };
+    const releasePlatformLock = await tryPlatformDestructiveLock(
+      this.ds,
+    ).catch(() => {
+      throw new ConflictException({
+        code: 'DELETE_LOCK_UNAVAILABLE',
+        message:
+          'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
+      });
+    });
+    if (releasePlatformLock === null) {
+      throw new ConflictException({
+        code: 'DELETE_IN_PROGRESS',
+        message:
+          'في عملية مسح أو إعادة ضبط شغالة دلوقتي — استنى لما تخلص قبل ما تمسح الملف',
+      });
+    }
+    try {
+      const state = await this.storageObjectState(clean);
+      assertLegacyPreviewToken(
+        'legacy.admin.storage_delete',
+        { path: clean },
+        state,
+        admin.id,
+        confirm?.previewHash,
+      );
+      await this.audit(
+        admin,
+        'admin.storage_delete_started',
+        'storage_object',
+        null,
+        clean,
+        { path: clean, entries: state.entries },
+      );
+      await this.uploads.removeObject(clean);
+      await this.audit(
+        admin,
+        'admin.storage_deleted',
+        'storage_object',
+        null,
+        clean,
+        { path: clean },
+      );
+      return { deleted: true, path: clean };
+    } finally {
+      await releasePlatformLock?.();
+    }
   }
 
   // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------

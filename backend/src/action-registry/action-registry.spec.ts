@@ -903,8 +903,10 @@ describe('admin route classification gate', () => {
       r.path.startsWith('/admin') ||
       r.permissions.some((p) => p.startsWith('admin.')) ||
       // Destructive legacy route outside /admin/*, inventoried
-      // explicitly so it cannot escape classification by path.
-      (r.method === 'DELETE' && r.path === '/vendors/:id'),
+      // explicitly so it cannot escape classification by path,
+      // plus its bound-preview preparation read.
+      (r.method === 'DELETE' && r.path === '/vendors/:id') ||
+      (r.method === 'GET' && r.path === '/vendors/:id/delete-preview'),
   );
 
   it('every admin route is classified; no stale or duplicate entries', () => {

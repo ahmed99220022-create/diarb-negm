@@ -37,6 +37,7 @@ import type { AuthedUser } from '../common';
 import {
   PermissionsGuard,
   RequirePermissions,
+  assertExplicitPrepare,
   platformOwnerEmail,
 } from '../rbac';
 
@@ -1228,11 +1229,21 @@ export class ExpansionCenterService {
     user: AuthedUser,
     serviceId: string,
     kind: 'activate' | 'rollback',
+    preparePermission?: string,
   ): Promise<{
     data: Record<string, unknown>;
     state: Record<string, unknown>;
   }> {
-    await this.assertOwner(user);
+    // Delegate-prepare (2026-12-21): a registry preparer holding the
+    // explicit preparePermission may PREVIEW; execution stays
+    // owner-only in activate/rollback. Without a prepare grant this
+    // is the owner alone, exactly as before. The grant is
+    // re-verified here — never trusted from the caller.
+    if (preparePermission) {
+      await assertExplicitPrepare(this.ds, user, preparePermission);
+    } else {
+      await this.assertOwner(user);
+    }
     const def = this.def(serviceId);
     const store = await this.readStore();
     const state = store.services[def.id] ?? {};
