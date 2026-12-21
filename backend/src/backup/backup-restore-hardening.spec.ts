@@ -469,9 +469,7 @@ describe('6: chain verification runs and records explicit state', () => {
         if (sql.includes('audit_chain_anchor')) {
           if (sql.includes('INSERT')) writes.push({ sql, params });
           return Promise.resolve(
-            sql.includes('to_regclass')
-              ? [{ reg: 'audit_chain_anchor' }]
-              : [],
+            sql.includes('to_regclass') ? [{ reg: 'audit_chain_anchor' }] : [],
           );
         }
         if (

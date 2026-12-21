@@ -15,8 +15,10 @@
 // حدود موثقة: الملف كله في الذاكرة؛ الاستعادة كلها معاملة واحدة
 // (ultimate-db) — أي فشل أو اختلاف بصمة يتراجع بكل شيء فتبقى
 // القاعدة فارغة وقابلة لإعادة المحاولة، لا جداول جزئية؛ جدول بلا PK بصمته
-// بترتيب ctid؛ matviews/aggregates/قيود domains/سياسات restrictive
-// غير ملتقطة أصلًا (لا شيء منها في التطبيق حاليًا).
+// بترتيب ctid؛ matviews/aggregates/قيود domains غير ملتقطة أصلًا
+// (لا شيء منها في التطبيق حاليًا). سياسات RLS تُستعاد بنوعها
+// permissive/restrictive كما في البيان (adv4 P2-5)؛ بيان قديم بلا
+// نوع يُستعاد permissive بتحذير صريح وعدّ، لا بصمت.
 // المنح (grants) لا تُعاد عمياءً: تُراجَع يدويًا بفحص RLS في الدليل،
 // ولا يُمنح PUBLIC/anon شيئًا من هنا.
 // جداول تخزين النسخ (platform_backups/platform_backup_chunks)
@@ -301,6 +303,13 @@ function missingPolicyRoles(doc, existingRoles) {
   return [...missing].sort();
 }
 function isDenyOnlyPolicy(pol) {
+  // Adv4 P2-5: skipping is safe ONLY for a PERMISSIVE deny-only
+  // policy (RLS deny-by-default covers it). A RESTRICTIVE
+  // deny-only policy narrows other permissive policies —
+  // skipping it WIDENS access. Legacy manifests without the
+  // permissive field are unknown, hence not safe to skip.
+  if (!pol || String(pol.permissive || '').toUpperCase() !== 'PERMISSIVE')
+    return false;
   const norm = (v) =>
     String(v || '')
       .trim()
@@ -388,6 +397,18 @@ function manifestProblems(doc) {
     }
     if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
       problems.push(`table ${t.name}: content_sha256 missing/malformed`);
+    }
+    for (const pol of (t.rls && t.rls.policies) || []) {
+      if (
+        pol.permissive !== undefined &&
+        !['PERMISSIVE', 'RESTRICTIVE'].includes(
+          String(pol.permissive).toUpperCase(),
+        )
+      ) {
+        problems.push(
+          `table ${t.name} policy ${pol.name}: permissive must be PERMISSIVE/RESTRICTIVE`,
+        );
+      }
     }
   }
   for (const name of Object.keys(rowsByTable)) {
@@ -547,6 +568,32 @@ async function main() {
       );
       process.exit(1);
     }
+    // Adv4 P2-5: policy roles are cluster-global — CREATE ROLE
+    // inside the restore transaction does NOT roll back with it.
+    // Create missing ones BEFORE BEGIN, explicitly: they are
+    // NOLOGIN with no privileges, persist even if the restore
+    // later rolls back, and are reused on retry. Anything
+    // uncreatable is recorded for the policy phase below
+    // (deny-only permissive skip, everything else fails).
+    const existingRoles = (
+      await client.query('SELECT rolname FROM pg_roles')
+    ).rows.map((r) => r.rolname);
+    const uncreatableRoles = new Set();
+    for (const role of missingPolicyRoles(doc, existingRoles)) {
+      try {
+        await client.query(
+          `CREATE ROLE ${quoteIdent(role)} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`,
+        );
+        console.log(
+          `policy role created on target: ${role} (NOLOGIN, cluster-global — persists even if the restore rolls back)`,
+        );
+      } catch (e) {
+        uncreatableRoles.add(role);
+        console.warn(
+          `policy role ${role} missing and uncreatable: ${e.message}`,
+        );
+      }
+    }
     // ultimate-db: كل الاستعادة (DDL + صفوف + قيود + تحقق) معاملة
     // واحدة. قبلها كان فشل منتصف الطريق يترك جداول جزئية ترفض أي
     // إعادة تشغيل حتى تنظيف يدوي (مُثبت: ملف ملوّث ترك 79 جدولًا).
@@ -690,33 +737,10 @@ async function main() {
         );
       }
     }
-    // Adv3 P1-2: policy roles (Supabase anon/authenticated) may
-    // not exist on a plain Postgres target (Aiven/self-hosted).
-    // Create missing ones NOLOGIN when permitted; record the rest
-    // so deny-only policies can be skipped safely and anything
-    // else fails explicitly — never widen a policy to PUBLIC.
-    const existingRoles = (
-      await client.query('SELECT rolname FROM pg_roles')
-    ).rows.map((r) => r.rolname);
-    const uncreatableRoles = new Set();
-    for (const role of missingPolicyRoles(doc, existingRoles)) {
-      try {
-        await client.query('SAVEPOINT restore_role');
-        await client.query(
-          `CREATE ROLE ${quoteIdent(role)} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`,
-        );
-        await client.query('RELEASE SAVEPOINT restore_role');
-        console.log(`policy role created on target: ${role} (NOLOGIN)`);
-      } catch (e) {
-        await client.query('ROLLBACK TO SAVEPOINT restore_role');
-        await client.query('RELEASE SAVEPOINT restore_role');
-        uncreatableRoles.add(role);
-        console.warn(
-          `policy role ${role} missing and uncreatable: ${e.message}`,
-        );
-      }
-    }
+    // Policy roles were created before BEGIN (adv4 P2-5, above);
+    // uncreatableRoles drives deny-only-skip vs explicit failure.
     const rlsForcedOn = [];
+    let legacyPermissiveAssumed = 0;
     for (const t of doc.manifest.tables) {
       for (const con of t.constraints || []) {
         if (con.kind !== 'fk' && con.kind !== 'exclusion') continue;
@@ -738,13 +762,16 @@ async function main() {
         `ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`,
       );
       if (!(t.rls && t.rls.enabled)) rlsForcedOn.push(t.name);
-      if (t.rls && t.rls.enabled) {
-        if (t.rls.force) {
+      // Adv4 P2-5: policies are restored even when the manifest
+      // had RLS disabled on the table — forcing RLS on without
+      // its policies silently turned it deny-all for non-owners.
+      {
+        if (t.rls && t.rls.force) {
           await client.query(
             `ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`,
           );
         }
-        for (const p of t.rls.policies || []) {
+        for (const p of (t.rls && t.rls.policies) || []) {
           const polRoles = parsePgTextArray(p.roles, 'policy roles');
           const uncreatable = polRoles.filter((r) => uncreatableRoles.has(r));
           if (uncreatable.length) {
@@ -765,7 +792,21 @@ async function main() {
           if (!['ALL', 'SELECT', 'INSERT', 'UPDATE', 'DELETE'].includes(cmd)) {
             throw new Error(`manifest policy ${p.name}: invalid cmd ${p.cmd}`);
           }
-          let sql = `CREATE POLICY ${quoteIdent(p.name)} ON public.${quoteIdent(t.name)} FOR ${cmd}`;
+          // Adv4 P2-5: restore the policy KIND. Legacy manifests
+          // (pre-capture) have no permissive field: assume
+          // PERMISSIVE (the old behaviour) but count + warn
+          // explicitly below — never silently.
+          let kind = String(p.permissive || '').toUpperCase();
+          if (!kind) {
+            kind = 'PERMISSIVE';
+            legacyPermissiveAssumed++;
+          }
+          if (!['PERMISSIVE', 'RESTRICTIVE'].includes(kind)) {
+            throw new Error(
+              `manifest policy ${p.name}: invalid permissive ${p.permissive}`,
+            );
+          }
+          let sql = `CREATE POLICY ${quoteIdent(p.name)} ON public.${quoteIdent(t.name)} AS ${kind} FOR ${cmd}`;
           if (roles) sql += ` TO ${roles}`;
           if (p.qual) sql += ` USING (${p.qual})`;
           if (p.with_check) sql += ` WITH CHECK (${p.with_check})`;
@@ -936,7 +977,12 @@ async function main() {
     console.log(`tables=${rls.rows[0].total} rls_on=${rls.rows[0].rls_on}`);
     if (rlsForcedOn.length) {
       console.log(
-        `RLS forced on ${rlsForcedOn.length} table(s) whose manifest had it disabled: ${rlsForcedOn.join(', ')}`,
+        `RLS forced on ${rlsForcedOn.length} table(s) whose manifest had it disabled (their manifest policies were restored): ${rlsForcedOn.join(', ')}`,
+      );
+    }
+    if (legacyPermissiveAssumed) {
+      console.warn(
+        `تحذير صريح: ${legacyPermissiveAssumed} سياسة من بيان قديم بلا نوع permissive/restrictive — استُعيدت PERMISSIVE كما كانت قبل الالتقاط؛ لو كان أي منها restrictive أصلًا فالوصول أوسع من الأصل، راجعها يدويًا.`,
       );
     }
     if (rls.rows[0].rls_on !== rls.rows[0].total) {

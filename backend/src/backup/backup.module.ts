@@ -30,8 +30,8 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 import { OwnerRestoreService } from './backup-restore';
-import { requestRestoreCancel } from './restore-write-gate';
 import { normalizePathForRateLimit } from '../rate-limit-window';
+import { requestRestoreCancelState } from './restore-write-gate';
 import { UploadsModule } from '../uploads/uploads.module';
 
 const UUID_RE =
@@ -262,12 +262,20 @@ export class BackupController {
      step-up + typed phrase + preview fingerprint + safety backup +
      independent audit, enforced by the registry executor). */
   /** Owner cancel of an in-flight restore (adv3 P1-3): exempt
-   *  from the restore write gate, honoured at the next pre-wipe
-   *  checkpoint. Owner-only via BackupGuard ('full' action). */
+   *  from the restore write gate, honoured at the next checkpoint
+   *  (safety build / watermark / insert-verify batches, by
+   *  abort/rollback). Adv4 P1-3: after COMMIT starts the answer
+   *  is honestly too-late, never a fake accepted cancel.
+   *  Owner-only via BackupGuard ('full' action). */
   @Post('restore-cancel')
   async restoreCancel(@CurrentUser() user: AuthedUser) {
     await this.stepUp(user);
-    return { cancelRequested: requestRestoreCancel() };
+    const cancelState = requestRestoreCancelState();
+    return {
+      cancelRequested: cancelState === 'cancel-requested',
+      cancelState,
+      tooLate: cancelState === 'too-late-point-of-no-return',
+    };
   }
 
   @Delete(':id')

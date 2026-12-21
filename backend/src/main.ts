@@ -1365,7 +1365,9 @@ async function bootstrap() {
     console.log(
       '[audit-chain-verify] scheduled after listen (degraded until complete)',
     );
-    void runAuditChainVerification(app.get(DataSource))
+    void runAuditChainVerification(app.get(DataSource), new Date(), {
+      forceFull: true,
+    })
       .then((chainVerify) =>
         console.log(
           '[audit-chain-verify]',

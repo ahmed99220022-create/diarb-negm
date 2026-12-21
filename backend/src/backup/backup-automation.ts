@@ -592,8 +592,24 @@ export interface BackupAlertResult {
  *  24h on success, retries at most every 15m on failure. Owner
  *  in-app notify already dedupes in the DB and always runs. */
 const webhookDedupe = new Map<string, { at: number; ok: boolean }>();
+/** Adv4 P2-6: in-flight sends — two concurrent dispatches of
+ *  the same alert used to both POST before either recorded its
+ *  result. The second now dedupes against the in-flight one. */
+const webhookInFlight = new Set<string>();
 export function clearBackupAlertDedupeForTests(): void {
   webhookDedupe.clear();
+  webhookInFlight.clear();
+}
+/** Adv4 P2-6: prune expired dedupe entries on every dispatch —
+ *  the map used to grow with daily/per-backup keys for the
+ *  whole process lifetime. Entries older than the 24h success
+ *  window can never dedupe again. (Per-replica dedupe remains:
+ *  owner in-app notify dedupes in DB; the webhook may repeat
+ *  once per replica per window — documented, bounded.) */
+function pruneWebhookDedupe(nowMs: number): void {
+  for (const [k, v] of webhookDedupe) {
+    if (nowMs - v.at >= 24 * 3600_000) webhookDedupe.delete(k);
+  }
 }
 
 /** Dispatch one alert. Owner in-app notify is the always-on sink
@@ -623,10 +639,15 @@ export async function dispatchBackupAlert(
   }
   const dedupeId = `${event.type}:${event.dedupeKey}`;
   const nowMs = sinks.nowMs ?? Date.now();
+  pruneWebhookDedupe(nowMs);
   const prior = webhookDedupe.get(dedupeId);
   if (prior && nowMs - prior.at < (prior.ok ? 24 * 3600_000 : 15 * 60_000)) {
     return { ownerNotified, webhook: 'deduped' };
   }
+  if (webhookInFlight.has(dedupeId)) {
+    return { ownerNotified, webhook: 'deduped' };
+  }
+  webhookInFlight.add(dedupeId);
   const payload = JSON.stringify({
     type: event.type,
     dedupeKey: event.dedupeKey,
@@ -682,6 +703,8 @@ export async function dispatchBackupAlert(
   } catch {
     webhookDedupe.set(dedupeId, { at: nowMs, ok: false });
     return { ownerNotified, webhook: 'failed' };
+  } finally {
+    webhookInFlight.delete(dedupeId);
   }
 }
 

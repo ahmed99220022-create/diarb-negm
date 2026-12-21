@@ -277,6 +277,17 @@ export async function fetchPinnedPublicUrl(
      *  callers unchanged. */
     method?: string;
     body?: string | Buffer;
+    /** Operator-configured endpoints only (offsite B2, alert
+     *  webhook — adv4 P2-7): the URL comes from env config, not
+     *  a user, so a non-default port is the operator's choice.
+     *  DNS pinning/public-answer rules still apply in full. */
+    allowNonDefaultPort?: boolean;
+    /** Adv4 P2-10: streaming request body (offsite backup PUT).
+     *  Chunks are written as they arrive — the whole body is
+     *  never buffered. contentLength is required with it (the
+     *  caller verified size/sha256 before streaming). */
+    bodyStream?: AsyncIterable<Buffer>;
+    contentLength?: number;
   },
 ): Promise<PinnedFetchResult> {
   let url: URL;
@@ -292,7 +303,11 @@ export async function fetchPinnedPublicUrl(
     throw new SsrfBlockedError('URL credentials');
   const defaultPort = url.protocol === 'https:' ? 443 : 80;
   const port = url.port ? Number(url.port) : defaultPort;
-  if (!opts.allowLoopback && port !== defaultPort) {
+  if (
+    !opts.allowLoopback &&
+    !opts.allowNonDefaultPort &&
+    port !== defaultPort
+  ) {
     throw new SsrfBlockedError('non-default port');
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -326,7 +341,9 @@ export async function fetchPinnedPublicUrl(
           Accept: '*/*',
           ...(opts.body != null
             ? { 'Content-Length': String(Buffer.byteLength(opts.body)) }
-            : {}),
+            : opts.bodyStream != null && opts.contentLength != null
+              ? { 'Content-Length': String(opts.contentLength) }
+              : {}),
           ...(opts.headers ?? {}),
         },
       } as http.RequestOptions,
@@ -357,7 +374,25 @@ export async function fetchPinnedPublicUrl(
       req.destroy(new Error('fetch timeout')),
     );
     req.on('error', reject);
-    req.end(opts.body);
+    const bodyStream = opts.bodyStream;
+    if (bodyStream != null) {
+      // Stream with backpressure; a source error destroys the
+      // request (the caller rolls back the partial object).
+      void (async () => {
+        try {
+          for await (const chunk of bodyStream) {
+            if (!req.write(chunk)) {
+              await new Promise<void>((r) => req.once('drain', r));
+            }
+          }
+          req.end();
+        } catch (e) {
+          req.destroy(e instanceof Error ? e : new Error('body stream failed'));
+        }
+      })();
+    } else {
+      req.end(opts.body);
+    }
   });
 }
 

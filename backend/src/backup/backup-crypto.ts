@@ -161,9 +161,7 @@ export function decryptBackupBufferWithKeys(
   keys: BackupKeySet,
   opts: { context?: string } = {},
 ): Buffer {
-  const candidates = [keys.current, keys.old].filter(
-    (k): k is Buffer => !!k,
-  );
+  const candidates = [keys.current, keys.old].filter((k): k is Buffer => !!k);
   if (!candidates.length) {
     throw new Error(
       'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',

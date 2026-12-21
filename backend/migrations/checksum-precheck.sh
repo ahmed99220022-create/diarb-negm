@@ -66,6 +66,10 @@ else
   echo "   and a schema-drift run are how you tell. run-all.sh will apply the full chain.)"
 fi
 
+# Convergent files (adv4 P1-4): a checksum change there is
+# approved per file in run-all.sh — print the exact token.
+CONVERGENT_NAMES=" $(sed -n '/^CONVERGENT=(/,/^)/p' "$DIR/run-all.sh" | grep -oE '[A-Za-z0-9_.-]+\.sql' | tr '\n' ' ')"
+
 check_file() { # $1 = display name, $2 = path on disk
   local name="$1" path="$2" sum recorded
   sum="$(sha256sum "$path" | cut -d' ' -f1)"
@@ -86,7 +90,14 @@ check_file() { # $1 = display name, $2 = path on disk
   elif [ "$recorded" = "$sum" ]; then
     echo "APPLIED-OK           $name"
   else
-    echo "MISMATCH             $name  recorded=$recorded file=$sum  (STOP: applied migration edited)"
+    case "$CONVERGENT_NAMES" in
+      *" $name "*)
+        echo "MISMATCH-CONVERGENT  $name  recorded=$recorded file=$sum  (STOP: review this file's diff; if approved, run-all.sh needs ALLOW_CONVERGENT_CHECKSUM_CHANGE=\"$name:$sum\" — per file, never a blanket =1)"
+        ;;
+      *)
+        echo "MISMATCH             $name  recorded=$recorded file=$sum  (STOP: applied migration edited)"
+        ;;
+    esac
     FAIL=1
   fi
 }

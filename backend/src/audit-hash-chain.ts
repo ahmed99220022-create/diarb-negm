@@ -491,6 +491,49 @@ export async function enforceAuditHashChain(
     const runner = ds.createQueryRunner();
     try {
       await runner.connect();
+      // Adv4 P2-3: build the partial-chain predicate index
+      // CONCURRENTLY, outside the boot transaction, BEFORE the
+      // enforce SQL. The old in-transaction CREATE INDEX blocked
+      // audit writers for the whole first build and a >120s
+      // build crash-looped every restart before listen. Now
+      // writers keep flowing during the build; an invalid index
+      // left by a failed concurrent build is dropped and
+      // rebuilt; the in-SQL CREATE INDEX IF NOT EXISTS below
+      // then no-ops. Bounded at 10m inactivity-free statement
+      // time on this dedicated session only.
+      const idx = (await runner.query(
+        `SELECT i.indisvalid AS valid FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND c.relname = 'idx_audit_log_partial_chain'`,
+      )) as Array<{ valid?: unknown }>;
+      if (!idx.length || idx[0].valid !== true) {
+        await runner.query(`SET statement_timeout = '600s'`);
+        try {
+          if (idx.length) {
+            await runner.query(
+              'DROP INDEX CONCURRENTLY IF EXISTS public.idx_audit_log_partial_chain',
+            );
+          }
+          await runner.query(
+            `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_log_partial_chain
+               ON public.audit_log ((1))
+               WHERE ("seq" IS NULL
+                      AND ("prevHash" IS NOT NULL OR "entryHash" IS NOT NULL))
+                  OR ("seq" IS NOT NULL
+                      AND ("seq" <= 0
+                           OR "prevHash" IS NULL
+                           OR "entryHash" IS NULL
+                           OR "prevHash" !~ '^[0-9a-f]{64}$'
+                           OR "entryHash" !~ '^[0-9a-f]{64}$'))`,
+          );
+        } finally {
+          await runner
+            .query(`SET statement_timeout = '0'`)
+            .catch(() => undefined);
+        }
+      }
       await runner.query('BEGIN');
       await runner.query(`SET LOCAL lock_timeout = '10s'`);
       await runner.query(`SET LOCAL statement_timeout = '120s'`);
@@ -592,7 +635,13 @@ export interface AuditChainVerifyOptions {
   batchSize?: number;
 }
 
-export interface AuditChainVerificationRun extends AuditChainVerification {
+export interface AuditChainVerificationRun extends Omit<
+  AuditChainVerification,
+  'status'
+> {
+  /** 'unknown' only for a skipped run whose stored verdict is
+   *  missing/stale (adv4 P2-4) — never dressed as 'verified'. */
+  status: AuditChainVerification['status'] | 'unknown';
   /** 'full' recomputed from genesis; 'incremental' from the stored
    *  anchor (full re-verification runs on its own cadence). */
   mode: 'full' | 'incremental';
@@ -801,6 +850,7 @@ export const AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export async function runAuditChainVerification(
   ds: DataSource,
   now = new Date(),
+  opts: { forceFull?: boolean } = {},
 ): Promise<AuditChainVerificationRun> {
   // Adv3 P2-2: ONE verifier at a time across boot-async, the 6h
   // scheduler task, replicas and scheduler zombies — a session
@@ -818,15 +868,21 @@ export async function runAuditChainVerification(
       locked = rows?.[0]?.locked === true;
       if (!locked) {
         const st = await auditChainVerificationStatus(ds, now);
+        // Adv4 P2-4: a skipped run over a stale/unknown stored
+        // verdict must not read 'verified'.
+        const trustworthy = !st.stale && st.status !== 'unknown';
         return {
-          ok: st.status === 'verified',
-          chainOk: st.status !== 'broken',
+          ok: trustworthy && st.status === 'verified',
+          chainOk: trustworthy && st.status !== 'broken',
           coverage:
             st.status === 'incomplete-legacy'
               ? 'incomplete-legacy'
               : 'complete',
-          status:
-            st.status === 'broken' || st.status === 'incomplete-legacy'
+          status: !trustworthy
+            ? st.status === 'broken'
+              ? 'broken'
+              : 'unknown'
+            : st.status === 'broken' || st.status === 'incomplete-legacy'
               ? st.status
               : 'verified',
           chainedRows: 0,
@@ -841,24 +897,40 @@ export async function runAuditChainVerification(
           skipped: true,
         };
       }
-      return await runAuditChainVerificationLocked(ds, now);
+      return await runAuditChainVerificationLocked(ds, now, opts.forceFull);
     } finally {
       if (locked) {
-        await runner
-          .query('SELECT pg_advisory_unlock(hashtext($1))', [
-            'dn-audit-chain-verify',
-          ])
-          .catch(() => undefined);
+        // Adv4 P2-4: failed unlock -> destroy the session, never
+        // return it to the pool still holding the verifier lock.
+        let unlocked = false;
+        try {
+          const rows = (await runner.query(
+            'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
+            ['dn-audit-chain-verify'],
+          )) as Array<{ unlocked?: unknown }>;
+          unlocked = rows?.[0]?.unlocked === true;
+        } catch {
+          unlocked = false;
+        }
+        if (!unlocked) {
+          console.error(
+            '[audit-chain] verifier unlock failed — terminating lock session',
+          );
+          await runner
+            .query('SELECT pg_terminate_backend(pg_backend_pid())')
+            .catch(() => undefined);
+        }
       }
       await runner.release().catch(() => undefined);
     }
   }
-  return runAuditChainVerificationLocked(ds, now);
+  return runAuditChainVerificationLocked(ds, now, opts.forceFull);
 }
 
 async function runAuditChainVerificationLocked(
   ds: DataSource,
   now: Date,
+  forceFull = false,
 ): Promise<AuditChainVerificationRun> {
   const head = await ds.query<
     Array<{
@@ -881,7 +953,12 @@ async function runAuditChainVerificationLocked(
   const h = head[0];
   const fullAt = h?.verify_full_at ? new Date(h.verify_full_at).getTime() : 0;
   const anchorSeq = Number(h?.verify_last_seq ?? 0);
+  // Adv4 P2-3: boot runs forceFull (async after listen) so a
+  // broken MIDDLE link — invisible to the boot fast-path and to
+  // incremental checks anchored past it — is caught at every
+  // deploy/restart, not only at the weekly full recompute.
   const incremental =
+    !forceFull &&
     !!h &&
     anchorSeq > 0 &&
     /^[0-9a-f]{64}$/.test(h.verify_last_hash ?? '') &&

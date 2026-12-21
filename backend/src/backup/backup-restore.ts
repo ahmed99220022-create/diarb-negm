@@ -59,6 +59,8 @@ import {
   assertRestoreGateWithinDeadline,
   beginRestoreWriteGate,
   endRestoreWriteGate,
+  markRestorePointOfNoReturn,
+  restoreCancelRequested,
   restoreGateRemainingMs,
 } from './restore-write-gate';
 
@@ -1247,11 +1249,48 @@ export class OwnerRestoreService {
         // نسخة الأمان أولًا — فشلها يوقف الاستعادة قبل أي مسح.
         // kind=safety, offsite deferred until after the restore,
         // quota-emergency prune, no manual rate limit (adv3).
+        // Adv4 P1-3: the build is capped to 60% of the gate time
+        // REMAINING (the rest is reserved for the transaction)
+        // and owner cancel interrupts it — the freeze can no
+        // longer run to BACKUP_MAX_MINUTES (120m) under a 45m
+        // gate, twice over on a watermark retry.
+        const remainingBeforeSafety = restoreGateRemainingMs();
+        if (remainingBeforeSafety !== null && remainingBeforeSafety < 120_000) {
+          throw new HttpException(
+            'الاستعادة عدّت مهلة بوابة الكتابة فاتوقفت قبل أي مسح — البيانات زي ما هي، حاول في وقت هادي',
+            503,
+          );
+        }
         let safety: BackupRow;
         try {
-          safety = await this.backups.createSafetyBackup(actor, ip, ua, row.id);
+          safety = await this.backups.createSafetyBackup(
+            actor,
+            ip,
+            ua,
+            row.id,
+            {
+              deadlineMs:
+                remainingBeforeSafety === null
+                  ? null
+                  : Date.now() + Math.floor(remainingBeforeSafety * 0.6),
+              shouldAbort: () => restoreCancelRequested(),
+            },
+          );
           safetyIdsForDeferredExport.push(safety.id);
-        } catch {
+        } catch (e) {
+          const code = (e as { code?: string })?.code;
+          if (code === 'restore-cancelled-by-owner') {
+            throw new HttpException(
+              'الاستعادة اتلغت بطلبك أثناء نسخة الأمان — البيانات زي ما هي',
+              503,
+            );
+          }
+          if (code === 'restore-gate-deadline-exceeded') {
+            throw new HttpException(
+              'نسخة الأمان عدّت حصتها من مهلة بوابة الكتابة فاتوقفت الاستعادة قبل أي مسح — البيانات زي ما هي، حاول في وقت هادي أو زوّد RESTORE_GATE_MAX_MINUTES',
+              503,
+            );
+          }
           // لا رسالة خام في الرد أو التدقيق — ممكن تحمل داخليات.
           throw new HttpException(
             'نسخة الأمان قبل الاستعادة فشلت فالاستعادة ما بدأتش',
@@ -1299,6 +1338,20 @@ export class OwnerRestoreService {
           };
         } catch (e) {
           const code = (e as { code?: string })?.code;
+          // Adv4 P1-3: deadline/cancel inside the transaction
+          // rolled everything back — explicit 503, live intact.
+          if (code === 'restore-cancelled-by-owner') {
+            throw new HttpException(
+              'الاستعادة اتلغت بطلبك واتراجع بكل شيء — البيانات زي ما هي',
+              503,
+            );
+          }
+          if (code === 'restore-gate-deadline-exceeded') {
+            throw new HttpException(
+              'الاستعادة عدّت مهلة بوابة الكتابة فاتراجع بكل شيء قبل التثبيت — البيانات زي ما هي، حاول في وقت هادي أو زوّد RESTORE_GATE_MAX_MINUTES',
+              503,
+            );
+          }
           if (code === 'restore-watermark-abort' && attempt < 2) {
             console.error(
               '[restore] watermark abort (write bypassed the gate) — retrying once with a fresh safety backup, gate still held',
@@ -1326,6 +1379,7 @@ export class OwnerRestoreService {
   private async hashLiveTable(
     runner: QueryRunner,
     t: RestoreTable,
+    checkpoint?: () => Promise<void>,
   ): Promise<{ count: number; sha256: string }> {
     const textTypes = new Set([
       'date',
@@ -1348,6 +1402,8 @@ export class OwnerRestoreService {
     const hash = createHash('sha256');
     let count = 0;
     for (let offset = 0; ; offset += 1000) {
+      // Adv4 P1-3: deadline/cancel between hash batches too.
+      if (checkpoint) await checkpoint();
       const part = (await runner.query(
         `SELECT ${selectList} FROM public.${quoteIdent(t.name)}
           ORDER BY ${order} LIMIT 1000 OFFSET $1`,
@@ -1386,21 +1442,30 @@ export class OwnerRestoreService {
       if (!lock[0]?.ok) {
         throw new ConflictException('فيه استعادة شغالة دلوقتي على الخادم');
       }
-      // Short lock wait: HTTP writers are gated (503), so a long
-      // queue here means internal/other-replica writers — abort
-      // clearly instead of freezing reads behind the lock queue.
-      await runner.query(`SET LOCAL lock_timeout = '10s'`);
-      // Finite statement timeout bounded by the gate deadline
-      // (adv3 P1-3): a hung statement rolls the whole restore
-      // back instead of freezing reads behind ACCESS EXCLUSIVE.
-      const remaining = restoreGateRemainingMs();
-      const stmtMs =
-        remaining === null
-          ? 30 * 60_000
-          : Math.max(60_000, Math.min(remaining, 60 * 60_000));
-      await runner.query(
-        `SET LOCAL statement_timeout = '${Math.floor(stmtMs)}ms'`,
-      );
+      // Adv4 P1-3: the WHOLE transaction is bounded by the gate
+      // deadline, not each statement separately. checkpoint()
+      // re-checks deadline/cancel (abort = rollback, live
+      // intact) and resets statement_timeout to the time
+      // REMAINING — no 60s floor that let every statement claim
+      // a fresh minute past the deadline. Called before the
+      // lock, between watermark tables/hash batches, before
+      // TRUNCATE, between insert batches, sequences and verify
+      // tables, and once more before COMMIT.
+      const checkpoint = async (): Promise<void> => {
+        assertRestoreGateWithinDeadline();
+        const remaining = restoreGateRemainingMs();
+        const stmtMs =
+          remaining === null ? 30 * 60_000 : Math.max(1, remaining);
+        await runner.query(
+          `SET LOCAL statement_timeout = '${Math.floor(stmtMs)}ms'`,
+        );
+        await runner.query(
+          `SET LOCAL lock_timeout = '${Math.floor(
+            Math.min(10_000, stmtMs),
+          )}ms'`,
+        );
+      };
+      await checkpoint();
       const lockTables = [
         ...replace.map((t) => t.name),
         ...RESTORE_CLEAR_TABLES,
@@ -1416,6 +1481,7 @@ export class OwnerRestoreService {
       // writes during the safety backup are never silently lost.
       const safetyByName = new Map(safetyTables.map((t) => [t.name, t]));
       for (const t of replace) {
+        await checkpoint();
         if (RESTORE_WATERMARK_EXCLUDED_TABLES.includes(t.name)) continue;
         const expected = safetyByName.get(t.name);
         if (!expected) {
@@ -1424,7 +1490,7 @@ export class OwnerRestoreService {
             500,
           );
         }
-        const live = await this.hashLiveTable(runner, t);
+        const live = await this.hashLiveTable(runner, t, checkpoint);
         if (
           live.count !== Number(expected.row_count) ||
           live.sha256 !== expected.content_sha256
@@ -1436,6 +1502,7 @@ export class OwnerRestoreService {
           throw abort;
         }
       }
+      await checkpoint();
       for (const t of replace) {
         await runner.query(
           `ALTER TABLE public.${quoteIdent(t.name)} DISABLE TRIGGER ALL`,
@@ -1460,6 +1527,7 @@ export class OwnerRestoreService {
         const hasIdentity = insertCols.some((c) => c.identity);
         const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
         for (let i = 0; i < rows.length; i += 200) {
+          await checkpoint();
           const batch = rows.slice(i, i + 200);
           const values: string[] = [];
           const params: unknown[] = [];
@@ -1479,6 +1547,7 @@ export class OwnerRestoreService {
         rowsRestored += rows.length;
       }
       for (const seq of doc.manifest.sequences ?? []) {
+        await checkpoint();
         const lastValue = seq.last_value;
         if (lastValue === null || lastValue === undefined) continue;
         const name = typeof seq.name === 'string' ? seq.name : '';
@@ -1502,7 +1571,8 @@ export class OwnerRestoreService {
       }
       // تحقق داخل المعاملة: عدّ وبصمة كل جدول مقابل البيان.
       for (const t of replace) {
-        const live = await this.hashLiveTable(runner, t);
+        await checkpoint();
+        const live = await this.hashLiveTable(runner, t, checkpoint);
         if (
           live.count !== Number(t.row_count) ||
           live.sha256 !== t.content_sha256
@@ -1535,6 +1605,11 @@ export class OwnerRestoreService {
           }),
         ],
       );
+      // Last honourable-cancel point: after this checkpoint the
+      // COMMIT is the point of no return and cancel answers
+      // too-late honestly (adv4 P1-3).
+      await checkpoint();
+      markRestorePointOfNoReturn();
       await runner.query('COMMIT');
       return { tablesRestored: replace.length, rowsRestored };
     } catch (e) {

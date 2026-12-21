@@ -6,11 +6,9 @@
 // re-implemented here.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { runInNewContext } from 'vm';
 
-const html = readFileSync(
-  join(__dirname, '../../frontend/index.html'),
-  'utf8',
-);
+const html = readFileSync(join(__dirname, '../../frontend/index.html'), 'utf8');
 
 function extractFn(name: string): string {
   const start = html.indexOf(`function ${name}(`);
@@ -89,7 +87,7 @@ describe('fixF frontend pins', () => {
   it('UI perms match backend exact/* (no prefix.* acceptance)', () => {
     expect(html).not.toMatch(/indexOf\([^)]*\.\*'\)/);
     expect(html).not.toContain("c.indexOf('products.') === 0");
-    expect(html).toContain("r.permissions.indexOf(code) > -1");
+    expect(html).toContain('r.permissions.indexOf(code) > -1');
   });
 
   it('prompt() follows UI language like confirm() (step-up)', () => {
@@ -110,9 +108,9 @@ describe('fixF frontend pins', () => {
 });
 
 describe('dnRestoreReconcileBlock (hard gate)', () => {
-  const fn = new Function(
-    `${extractFn('dnRestoreReconcileBlock')}; return dnRestoreReconcileBlock;`,
-  )() as (pv: unknown) => string | null;
+  const fn = runInNewContext(
+    `${extractFn('dnRestoreReconcileBlock')}; dnRestoreReconcileBlock;`,
+  ) as (pv: unknown) => string | null;
   const ok = {
     externalMedia: { reconcile: { status: 'match' } },
     externalMediaStorage: { status: 'match', unverifiedCount: 3 },
@@ -132,12 +130,12 @@ describe('dnRestoreReconcileBlock (hard gate)', () => {
     );
   });
   it('storage mismatch/unknown/missing blocks', () => {
-    expect(
-      fn({ ...ok, externalMediaStorage: { status: 'mismatch' } }),
-    ).toBe('storage-mismatch');
-    expect(
-      fn({ ...ok, externalMediaStorage: { status: 'unknown' } }),
-    ).toBe('storage-unknown');
+    expect(fn({ ...ok, externalMediaStorage: { status: 'mismatch' } })).toBe(
+      'storage-mismatch',
+    );
+    expect(fn({ ...ok, externalMediaStorage: { status: 'unknown' } })).toBe(
+      'storage-unknown',
+    );
     expect(fn({ externalMedia: ok.externalMedia })).toBe('storage-unknown');
     expect(fn(null)).toBe('no-preview');
   });
@@ -149,9 +147,9 @@ describe('dnRestoreReconcileBlock (hard gate)', () => {
 });
 
 describe('dnDeletePreviewCountsLine (bound counts shown)', () => {
-  const fn = new Function(
-    `${extractFn('dnDeletePreviewCountsLine')}; return dnDeletePreviewCountsLine;`,
-  )() as (p: unknown) => string;
+  const fn = runInNewContext(
+    `${extractFn('dnDeletePreviewCountsLine')}; dnDeletePreviewCountsLine;`,
+  ) as (p: unknown) => string;
   it('renders every bound count incl. zeros', () => {
     const out = fn({
       counts: { vendors: 2, orders: 5, bookings: 0, refunds: 1 },

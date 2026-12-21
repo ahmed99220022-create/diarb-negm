@@ -32,6 +32,22 @@
 #
 # Release workflow (synchronize-off): run this BEFORE deploying code
 # that needs the new schema, then gate on tools/schema-drift.js.
+#
+# Convergent checksum changes (adv4 P1-4) are approved PER FILE:
+#   ALLOW_CONVERGENT_CHECKSUM_CHANGE="audit-hash-chain.sql:<new-sha256>"
+# (comma-separated name:sha256 pairs; checksum-precheck.sh prints
+# the exact token for each changed convergent file). The old bare
+# ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 blanket approval is REFUSED —
+# it silently approved every changed convergent file in the run.
+# Deploy order for a changed convergent file: run-all.sh with the
+# per-file token BEFORE deploying the new code (boot enforcement
+# applies the same SQL without a checksum gate, so migrations
+# first keeps the registry truthful), then deploy.
+#
+# The session advisory lock below requires a SESSION-mode/direct
+# connection (adv4 P2-9): a transaction-mode pooler (Supabase
+# port 6543 / pgbouncer=true) is refused explicitly — the lock
+# would not survive between statements there.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 DB_URL="${1:-${DATABASE_URL:-}}"
@@ -48,10 +64,16 @@ q() { psql "$DB_URL" -v ON_ERROR_STOP=1 -q -t -A -c "$1"; }
 # re-run may not converge from — except files using CREATE/REINDEX
 # INDEX CONCURRENTLY, which cannot run inside a transaction block
 # (their partial-failure mode is the invalid-index repair below).
-# Files with their own BEGIN/COMMIT: psql warns and their COMMIT
-# ends the wrapper transaction early — no worse than before.
+# Files with their own BEGIN/COMMIT (adv4 P2-9): the wrapper -1
+# transaction is ended early by their COMMIT and the rest runs
+# autocommit while looking wrapped — worse than honest. Such a
+# file runs WITHOUT -1 (its own transaction governs the section
+# it wraps; the rest is autocommit exactly as pre-adv3).
 run_file() {
   if grep -qiE 'create( unique)? index concurrently|reindex( index)? concurrently' "$1"; then
+    psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$1"
+  elif grep -qiE '^[[:space:]]*(BEGIN|COMMIT)[[:space:]]*;' "$1"; then
+    echo "NOTE $(basename "$1") manages its own BEGIN/COMMIT — running without wrapper transaction"
     psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$1"
   else
     psql "$DB_URL" -v ON_ERROR_STOP=1 -1 -f "$1"
@@ -133,6 +155,11 @@ FILES=(
   # Money-adv3 P2-6: orders.courierCashSettledAt column (no new
   # table; orders RLS already enabled, deny-all sweep below).
   money-adv3-courier-cash-settled.sql
+  # Money-medium item 11 (adv4 P1-1): receiptPhotoUnfetchable
+  # columns on both receipt tables (entities already read them;
+  # synchronize-off deploys need this file in the chain, it was
+  # an orphan that stopped run-all at the guard below).
+  money-medium-receipt-photo-unfetchable.sql
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
@@ -156,6 +183,16 @@ CONVERGENT=(
   platform-backup.sql
 )
 
+# Adv4 P2-9: refuse a transaction-mode pooler URL — the session
+# advisory lock below is meaningless there (the server session
+# returns to the pool between statements). Session-mode pooler
+# (Supabase port 5432) or a direct connection only.
+case "$DB_URL" in
+  *":6543/"*|*":6543?"*|*"pgbouncer=true"*)
+    echo "FAILED DB_URL looks like a transaction-mode pooler (port 6543 / pgbouncer=true) — the migration session lock cannot hold there. Use the session-mode/direct connection string for run-all.sh" >&2
+    exit 1 ;;
+esac
+
 # Adv3 P2-7: one run-all at a time. A holder session keeps a
 # session advisory lock for the whole run (FIFO keeps its stdin
 # open); a second concurrent runner fails explicitly instead of
@@ -174,16 +211,33 @@ cleanup_lock() {
 }
 trap cleanup_lock EXIT
 echo "SELECT pg_try_advisory_lock(hashtext('dn-run-all-migrations'));" >&9
+# Adv4 P2-9: wait up to 60s for the lock answer (a slow/cold DB
+# used to false-refuse at 10s), and distinguish a dead lock
+# session from a held lock.
 _lock_wait=0
-while [ ! -s "$LOCK_OUT" ] && [ "$_lock_wait" -lt 100 ]; do
+while [ ! -s "$LOCK_OUT" ] && [ "$_lock_wait" -lt 600 ]; do
+  if ! kill -0 "$LOCK_PID" 2>/dev/null; then break; fi
   sleep 0.1
   _lock_wait=$((_lock_wait + 1))
 done
+if grep -qx 'f' "$LOCK_OUT"; then
+  echo "FAILED another run-all.sh holds the migration lock — refusing to race migrations" >&2
+  exit 1
+fi
 if ! grep -qx 't' "$LOCK_OUT"; then
-  echo "FAILED another run-all.sh holds the migration lock (or the lock session failed: $(cat "$LOCK_DIR/lock.err" 2>/dev/null)) — refusing to race migrations" >&2
+  echo "FAILED migration lock session gave no answer in 60s or died ($(cat "$LOCK_DIR/lock.err" 2>/dev/null)) — refusing to race migrations" >&2
   exit 1
 fi
 echo "migration lock acquired (dn-run-all-migrations)"
+# Adv4 P2-9: the holder session must stay alive for the WHOLE
+# run — if it dies (pooler idle-kill, network drop) the lock is
+# gone and continuing would race another runner silently.
+assert_lock_alive() {
+  if ! kill -0 "$LOCK_PID" 2>/dev/null; then
+    echo "FAILED migration lock holder session died mid-run — lock lost, stopping before racing another runner; re-run run-all.sh (applied files skip by checksum)" >&2
+    exit 1
+  fi
+}
 
 # Orphan guard (gap audit 2026-12-15): a migration file on disk that
 # is in neither FILES nor CONVERGENT would silently never reach a
@@ -236,6 +290,7 @@ repair_invalid_indexes() {
 repair_invalid_indexes || exit 1
 
 for f in "${FILES[@]}"; do
+  assert_lock_alive
   sum="$(checksum "$DIR/$f")"
   recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$f';")"
   if [ -n "$recorded" ]; then
@@ -261,19 +316,24 @@ for f in "${FILES[@]}"; do
 done
 
 for f in "${CONVERGENT[@]}"; do
+  assert_lock_alive
   sum="$(checksum "$DIR/$f")"
-  # Adv3 P2-7: convergent files re-run every time, but a CHANGED
-  # convergent file must be a reviewed decision, not a silent
-  # re-apply: checksum mismatch fails unless the operator sets
-  # ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 for this run after review.
+  # Adv3 P2-7 + adv4 P1-4: convergent files re-run every time,
+  # but a CHANGED convergent file must be a reviewed decision,
+  # approved PER FILE by name + exact new checksum:
+  #   ALLOW_CONVERGENT_CHECKSUM_CHANGE="$f:$sum"
+  # (comma-separated for several files; checksum-precheck.sh
+  # prints the token). A bare =1 blanket approval is refused: it
+  # approved every changed convergent file in the run at once.
   recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$f';")"
   if [ -n "$recorded" ] && [ "$recorded" != "$sum" ]; then
-    if [ "${ALLOW_CONVERGENT_CHECKSUM_CHANGE:-}" = "1" ]; then
-      echo "CONVERGE $f — checksum changed, applying under ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 (reviewed operator decision)"
-    else
-      echo "FAILED $f — convergent file changed since last apply (checksum mismatch). Review the diff, then re-run with ALLOW_CONVERGENT_CHECKSUM_CHANGE=1 for this run only." >&2
-      exit 1
-    fi
+    case ",${ALLOW_CONVERGENT_CHECKSUM_CHANGE:-}," in
+      *",$f:$sum,"*)
+        echo "CONVERGE $f — checksum changed, applying under per-file approval ALLOW_CONVERGENT_CHECKSUM_CHANGE=$f:$sum (reviewed operator decision)" ;;
+      *)
+        echo "FAILED $f — convergent file changed since last apply (recorded=$recorded file=$sum). Review the diff of THIS file, then re-run with ALLOW_CONVERGENT_CHECKSUM_CHANGE=\"$f:$sum\" (add comma-separated name:sha256 pairs for any other changed convergent file — each is approved separately; a bare =1 is refused)." >&2
+        exit 1 ;;
+    esac
   fi
   echo "CONVERGE $f"
   run_file "$DIR/$f" || { echo "FAILED $f — fix the cause and re-run run-all.sh" >&2; exit 1; }

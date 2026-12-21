@@ -314,6 +314,14 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  interval must never overlap itself (duplicate notifications /
    *  double work); the tick is skipped and the next one retries. */
   private intervalRunning = new Set<string>();
+  /** Adv4 P2-8: interval exclusive tasks that timed out and
+   *  have not settled — escalated to the owner hourly while
+   *  they hold their lock/guard, instead of one alert then
+   *  silent death. */
+  private intervalZombies = new Map<
+    string,
+    { since: number; lastEscalation: number }
+  >();
   private started = false;
   private currentRunSuspend = true;
   private lastRun: DailyJobReport | null = null;
@@ -557,6 +565,21 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         console.error(
           `[interval-task ${name}] previous run still in flight — tick skipped`,
         );
+        // Adv4 P2-8: a never-settling exclusive zombie holds
+        // its lock forever; escalate hourly (deduped per hour
+        // bucket) so it is never silently dead after one alert.
+        const zombie = this.intervalZombies.get(name);
+        if (zombie && Date.now() - zombie.lastEscalation >= 3600_000) {
+          zombie.lastEscalation = Date.now();
+          const hours = Math.max(
+            1,
+            Math.round((Date.now() - zombie.since) / 3600_000),
+          );
+          void this.notifyOwnersFailure(
+            `interval-${name}-zombie-${new Date().toISOString().slice(0, 13)}`,
+            `مهمة دورية معلّقة من ${hours} ساعة ولسه ما خلصتش — قفلها محجوز ومش هتشتغل تاني لحد ما تخلص أو الخادم يتعاد تشغيله. راجع سجلات الخادم.`,
+          );
+        }
         return;
       }
       this.intervalRunning.add(name);
@@ -569,6 +592,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
             holdUntilSettled: exclusive,
             onTimeout: () => {
+              if (exclusive) {
+                this.intervalZombies.set(name, {
+                  since: Date.now(),
+                  lastEscalation: Date.now(),
+                });
+              }
               void this.notifyOwnersFailure(
                 `interval-${name}-${dayStr(new Date())}`,
                 'مهمة دورية علّقت وعدّت حد الوقت المسموح — القفل محجوز لحد ما تخلص فعليًا عشان ما تشتغلش مرتين، راجع سجلات الخادم.',
@@ -598,6 +627,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         })
         .finally(() => {
           this.intervalRunning.delete(name);
+          this.intervalZombies.delete(name);
         });
     };
     runOnce();
@@ -1030,18 +1060,44 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         continue;
       }
       try {
-        const result = await runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
-          onTimeout: (work) => {
-            if (!exclusive) return;
-            this.zombieDailyTasks.set(name, work);
-            void work
-              .catch(() => undefined)
-              .finally(() => {
-                if (this.zombieDailyTasks.get(name) === work)
-                  this.zombieDailyTasks.delete(name);
-              });
+        // Adv4 P2-8: an exclusive daily task runs under its OWN
+        // distributed lock, held until the task actually
+        // settles — not just the daily-job lock, which releases
+        // at timeout. A zombie therefore blocks the same task
+        // on EVERY replica (lock-held skip), not only in this
+        // process. The report still records the timeout
+        // promptly; the locked work continues in background.
+        const lockedWork: Promise<unknown> = exclusive
+          ? this.withDistributedLock(`daily-task:${name}`, fn, {
+              exclusive: true,
+            }).then(({ acquired, result, reason }) => {
+              if (!acquired) {
+                const err = new Error(
+                  `daily task ${name} skipped: ${reason ?? 'lock-held'} (zombie or another replica holds it)`,
+                );
+                (err as { code?: string }).code = 'daily-task-lock-held';
+                throw err;
+              }
+              return result;
+            })
+          : fn();
+        const result = await runWithSchedulerTaskTimeout(
+          name,
+          () => lockedWork,
+          timeoutMs,
+          {
+            onTimeout: (work) => {
+              if (!exclusive) return;
+              this.zombieDailyTasks.set(name, work);
+              void work
+                .catch(() => undefined)
+                .finally(() => {
+                  if (this.zombieDailyTasks.get(name) === work)
+                    this.zombieDailyTasks.delete(name);
+                });
+            },
           },
-        });
+        );
         report.tasks[name] = { ok: true, result: result ?? null };
       } catch (e: unknown) {
         console.error(

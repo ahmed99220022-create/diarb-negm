@@ -11772,8 +11772,10 @@ function ownerRestoreCancel(){
   // honoured at the next pre-wipe checkpoint (never mid-wipe).
   apiPost('/admin/backups/restore-cancel', {}, {timeoutMs: 30000, retries: 0}).then(function(res){
     toast(res && res.cancelRequested
-      ? msT('طلب الإلغاء وصل — الاستعادة هتقف قبل أي مسح','Cancel requested — the restore will stop before any wipe')
-      : msT('مفيش استعادة شغالة دلوقتي','No restore is running now'));
+      ? msT('طلب الإلغاء وصل — الاستعادة هتقف وتتراجع قبل ما تكمل','Cancel requested — the restore will stop and roll back')
+      : res && res.tooLate
+        ? msT('فات وقت الإلغاء — الاستعادة بتتثبت دلوقتي ومش هينفع تتلغي','Too late to cancel — the restore is committing now')
+        : msT('مفيش استعادة شغالة دلوقتي','No restore is running now'));
   }).catch(function(e){
     toast((e && e.message) || msT('طلب الإلغاء فشل','Cancel request failed'), true);
   });
@@ -46155,22 +46157,6 @@ function dnDeletePreviewCountsLine(preview){
   });
   return '<br /><span class="small">أعداد المعاينة المربوطة بالتأكيد: ' + parts.join('، ') + '.</span>';
 }
-function w64UserCountsLine(d){
-  var a = (d && d.activity) || {};
-  var parts = [];
-  var nOrders = Number((a.orders && a.orders.count) || 0) || 0;
-  var nBookings = Number((a.bookings && a.bookings.count) || 0) || 0;
-  var nTickets = Number((a.tickets && a.tickets.count) || 0) || 0;
-  var nAds = Number((a.ads && a.ads.count) || 0) || 0;
-  var nVendors = (d && Array.isArray(d.vendors)) ? d.vendors.length : 0;
-  if(nOrders > 0) parts.push(w64ArCount(nOrders, 'طلب واحد', 'طلبان', 'طلبات', 'طلبًا'));
-  if(nBookings > 0) parts.push(w64ArCount(nBookings, 'حجز واحد', 'حجزان', 'حجوزات', 'حجزًا'));
-  if(nTickets > 0) parts.push(w64ArCount(nTickets, 'تذكرة واحدة', 'تذكرتان', 'تذاكر', 'تذكرة'));
-  if(nAds > 0) parts.push(w64ArCount(nAds, 'إعلان واحد', 'إعلانان', 'إعلانات', 'إعلانًا'));
-  if(nVendors > 0) parts.push(w64ArCount(nVendors, 'نشاط واحد', 'نشاطان', 'أنشطة', 'نشاطًا'));
-  if(!parts.length) return '';
-  return 'هيتمسح معه: ' + parts.join('، ') + '.';
-}
 /* R64: مسح اشتراك نشاط — سجل الفوترة بس، النشاط نفسه يبقى. الزر في
    تبويب «إدارة الاشتراكات» (adminSubs) عند وجود serverSub. */
 function w6AskDeleteSubscription(subId){
@@ -49887,8 +49873,8 @@ w7AskDeleteUser = function(userId){
     });
   }});
   };
-  /* R64 (F2): اجلب تفاصيل المستخدم الأول وبعدين افتح الحوار — الأعداد من
-     نشاطه على الخادم (w64UserCountsLine)، والفشل يفتح الحوار بلا أعداد. */
+  /* R64 (F2): اجلب معاينة المسح المربوطة بالبصمة الأول وبعدين افتح الحوار —
+     الأعداد من المعاينة نفسها (dnDeletePreviewCountsLine)، والفشل يفتح الحوار بلا أعداد. */
   if(typeof apiGet === 'function' && typeof getToken === 'function' && getToken()){
     /* معاينة مربوطة أولًا: بلا previewHash لا يُفتح حوار المسح أصلًا. */
     apiGet('/admin/users/' + userId + '/delete-preview').then(function(preview){

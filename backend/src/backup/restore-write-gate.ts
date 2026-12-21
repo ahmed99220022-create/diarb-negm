@@ -21,12 +21,24 @@
 // for an unbounded B2/retention duration. The safety backup's
 // offsite export is deferred until after the restore, so B2 is
 // outside the gate window entirely.
+//
+// Adv4 P1-3: the deadline actually bounds the freeze. The safety
+// build is capped to a share of the remaining gate time and is
+// interrupted by owner cancel; inside the restore transaction
+// every statement gets statement_timeout = time REMAINING (no
+// 60s floor) and deadline/cancel are re-checked between tables
+// and insert batches — aborting rolls the whole transaction
+// back, so cancel stays honourable even after TRUNCATE. The
+// only point of no return is COMMIT itself: cancel after that
+// is answered honestly as too-late, never cancelRequested:true
+// for a restore that will commit anyway.
 import { parseRestoreGateMaxMinutes } from './backup-math';
 import { normalizePathForRateLimit } from '../rate-limit-window';
 
 let activeSince: number | null = null;
 let deadlineMs: number | null = null;
 let cancelRequested = false;
+let pointOfNoReturn = false;
 
 export function beginRestoreWriteGate(nowMs = Date.now()): void {
   activeSince = nowMs;
@@ -34,21 +46,40 @@ export function beginRestoreWriteGate(nowMs = Date.now()): void {
     nowMs +
     parseRestoreGateMaxMinutes(process.env.RESTORE_GATE_MAX_MINUTES) * 60_000;
   cancelRequested = false;
+  pointOfNoReturn = false;
 }
 export function endRestoreWriteGate(): void {
   activeSince = null;
   deadlineMs = null;
   cancelRequested = false;
+  pointOfNoReturn = false;
 }
 export function restoreWriteGateActive(): boolean {
   return activeSince !== null;
 }
 /** Owner cancel (POST /admin/backups/restore-cancel, exempt from
- *  the gate): honoured at the next pre-wipe checkpoint. */
-export function requestRestoreCancel(): boolean {
-  if (activeSince === null) return false;
+ *  the gate): honoured at the next checkpoint — safety build,
+ *  watermark, insert/verify batches — by aborting/rolling back.
+ *  After COMMIT starts it is too late and says so (adv4 P1-3). */
+export type RestoreCancelState =
+  'not-active' | 'cancel-requested' | 'too-late-point-of-no-return';
+export function requestRestoreCancelState(): RestoreCancelState {
+  if (activeSince === null) return 'not-active';
+  if (pointOfNoReturn) return 'too-late-point-of-no-return';
   cancelRequested = true;
-  return true;
+  return 'cancel-requested';
+}
+export function requestRestoreCancel(): boolean {
+  return requestRestoreCancelState() === 'cancel-requested';
+}
+/** Called immediately before COMMIT of the restore transaction:
+ *  from here a cancel cannot be honoured and must not be
+ *  reported as accepted. */
+export function markRestorePointOfNoReturn(): void {
+  pointOfNoReturn = true;
+}
+export function restorePointOfNoReturnReached(): boolean {
+  return pointOfNoReturn;
 }
 export function restoreCancelRequested(): boolean {
   return cancelRequested;
@@ -59,8 +90,13 @@ export function restoreGateDeadlineExceeded(nowMs = Date.now()): boolean {
 export function restoreGateRemainingMs(nowMs = Date.now()): number | null {
   return deadlineMs === null ? null : Math.max(0, deadlineMs - nowMs);
 }
-/** Pre-wipe checkpoint: throws a coded error the restore maps to
- *  an explicit abort (gate released by the caller's finally). */
+export function restoreGateDeadlineMs(): number | null {
+  return deadlineMs;
+}
+/** Deadline/cancel checkpoint: throws a coded error the restore
+ *  maps to an explicit abort/rollback (gate released by the
+ *  caller's finally). Checked before the safety build, before
+ *  the wipe, and between tables/batches inside the transaction. */
 export function assertRestoreGateWithinDeadline(nowMs = Date.now()): void {
   if (cancelRequested) {
     const e = new Error('restore-cancelled-by-owner');

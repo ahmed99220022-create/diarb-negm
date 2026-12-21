@@ -125,14 +125,19 @@ backup with its `key_id` ages out of retention (with 7/4/3 tiers:
   explicit failure to the caller, but the valid local copy is KEPT
   as status `local-only` (adv3 P1-4): downloadable and restorable
   by explicit owner action, clearly labelled «محلية فقط — بلا نسخة
-  خارجية», alerted, and the nightly tick retries only the upload
-  (15-min gap, max 3 attempts) instead of rebuilding. Not required:
+  خارجية», alerted, and the upload is retried (15-min gap; after
+  12 attempts daily — never stranded, adv4 P2-2) instead of
+  rebuilding. A deferred safety copy also lands `local-only`
+  until its required upload verifies (adv4 P1-5), and the
+  15-minute watchdog sweeps re-uploads for every local-only
+  kind (nightly/manual/safety). Not required:
   local copy stays ready, failure audited + alerted.
 - Restore preview approval is one-time (actor+action+input bound,
   10-minute TTL); writes during the safety backup abort the
   restore before any wipe (watermark hash check under lock).
-- Audit hash chain is verified at boot and every 6 h (incremental,
-  full weekly); verdict recorded on `audit_chain_head.verify_*`
+- Audit hash chain is verified FULL at boot (async after listen,
+  adv4 P2-3) and every 6 h (incremental, full weekly); verdict
+  recorded on `audit_chain_head.verify_*`
   and exposed as `auditChain` in the admin backup list. Legacy
   rows report `incomplete-legacy`, never verified.
 
@@ -257,3 +262,34 @@ restore/RTO proof, failure-alert delivery proof, and key rotation
   the date here. This remains an external owner action — code
   cannot set it with the bucket-restricted key, and no lifecycle
   rule is claimed active until the owner confirms it.
+
+## Adversarial audit 4 fixes (2026-12-21)
+
+- **Restore gate deadline bounds the freeze (P1-3)**: the safety
+  build is capped to 60% of the remaining gate time and owner
+  cancel interrupts it; inside the restore transaction
+  `statement_timeout` is reset to the time REMAINING (no floor)
+  and deadline/cancel are checked between tables and insert/
+  verify batches — aborting rolls back, so cancel is honourable
+  until COMMIT, after which `restore-cancel` answers honestly
+  `tooLate:true` instead of a fake accepted cancel.
+- **Safety copy never fake-ready (P1-5)**: with required offsite,
+  the deferred safety backup is `local-only` until its upload
+  verifies; the watchdog re-upload sweep covers every kind, so
+  process death between restore and upload no longer strands it.
+- **Convergent checksum approval is per file (P1-4)**:
+  `ALLOW_CONVERGENT_CHECKSUM_CHANGE="audit-hash-chain.sql:<sha256>"`
+  (comma-separated pairs; `checksum-precheck.sh` prints the exact
+  token). Bare `=1` blanket approval is refused. Deploy order:
+  run-all with the per-file token BEFORE deploying new code.
+- **Watchdog signals (P2-1)**: config-invalid and
+  production-disabled backup switches alert the owner (deduped
+  daily) instead of silence.
+- **Transport pinning (P2-7)**: offsite S3 and the alert webhook
+  resolve once, require public answers, and connect to the
+  pinned IP (Host/SNI preserved); the backup object streams
+  from chunks (P2-10) — never assembled whole in memory.
+- **run-all lock (P2-9)**: transaction-pooler URLs (port 6543 /
+  `pgbouncer=true`) are refused, the lock answer waits up to
+  60s, holder death mid-run stops the chain, and files with
+  their own BEGIN/COMMIT run without the wrapper transaction.
