@@ -63,10 +63,18 @@ else
   echo "note: TSV total = passed+failed (executed); Jest skipped counts stay in each shard's e2e-summary txt raw Tests: line." >> "$out"
 fi
 
-if [ -n "$E2E_RESULT" ] && [ "$E2E_RESULT" != "success" ]; then
-  echo "e2e jobs result: $E2E_RESULT (not success) — summary fails" >> "$out"
-  status=1
-fi
+# ADV2: every gate job counts, not only e2e. A green summary must
+# never coexist with a red lint/unit/frontend/Python FULL job.
+for pair in "e2e:$E2E_RESULT" "lint:${LINT_RESULT:-}" "unit:${UNIT_RESULT:-}" \
+            "frontend:${FRONTEND_RESULT:-}" "python-full:${PYTHON_FULL_RESULT:-}"; do
+  job="${pair%%:*}"; result="${pair#*:}"
+  if [ -n "$result" ] && [ "$result" != "success" ]; then
+    echo "$job job result: $result (not success) — summary fails" >> "$out"
+    status=1
+  elif [ -n "$result" ]; then
+    echo "$job job result: success" >> "$out"
+  fi
+done
 
 cat "$out"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

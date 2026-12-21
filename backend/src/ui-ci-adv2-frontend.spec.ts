@@ -1,0 +1,297 @@
+// Adversarial audit round 2 (2026-12-21) — UI/CI behavioural pins:
+// 1) Vendor content can no longer inject into the global i18n
+//    dictionary (dnPick registers developer literals only;
+//    dnPickContent/dnContentSpan never register; merge refuses
+//    Arabic->Arabic pairs and never overwrites DICT; the EN->AR
+//    reverse map cannot be overwritten by registered pairs).
+// 2) EN->AR reverse collisions (427 values) resolve to the canonical
+//    generic form deterministically (Employee -> الموظف, not الموظفة).
+// 3) Maps override is host-allowlisted; hostedCheckoutUrl is
+//    safeUrl-validated before navigation; p.id in onerror is escJs'd.
+// 4) prompt() default: translated for display, original returned
+//    when accepted unchanged (never persisted in English).
+// 5) serverCan maps actions exactly (create != edit).
+// 6) Inline-JS lint tool actually fails on a seeded violation.
+import { execFileSync } from 'node:child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vm from 'vm';
+
+const root = path.join(__dirname, '..', '..');
+const html = fs.readFileSync(
+  path.join(root, 'frontend', 'index.html'),
+  'utf-8',
+);
+
+function slice(startMarker: string, endMarker: string): string {
+  const a = html.indexOf(startMarker);
+  const b = html.indexOf(endMarker, a);
+  expect(a).toBeGreaterThan(-1);
+  expect(b).toBeGreaterThan(a);
+  return html.slice(a, b);
+}
+
+function loadDict(): Record<string, string> {
+  const a = html.indexOf('var DICT = {');
+  const b = html.indexOf('\n};', a);
+  expect(a).toBeGreaterThan(-1);
+  expect(b).toBeGreaterThan(a);
+  return vm.runInNewContext(`(${html.slice(a + 'var DICT = '.length, b + 2)})`, {}) as Record<
+    string,
+    string
+  >;
+}
+
+describe('i18n dictionary injection closure', () => {
+  function loadPick() {
+    const code =
+      slice('function esc(s)', '/* محتوى مترجم') +
+      slice('function dnLang()', '/* ===== Team C');
+    const sandbox: Record<string, unknown> = {
+      window: {} as Record<string, unknown>,
+      document: { documentElement: { getAttribute: () => 'ar' } },
+      localStorage: { getItem: () => null },
+    };
+    vm.runInNewContext(code, sandbox);
+    return sandbox as {
+      window: { __dnPickPairs: Record<string, string> };
+      dnPick: (ar: string, en: string) => string;
+      dnPickContent: (ar: string, en: string) => string;
+      dnContentSpan: (ar: string, en: string) => string;
+    };
+  }
+
+  it('vendor content via dnContentSpan/dnPickContent never registers a pair', () => {
+    const s = loadPick();
+    // A vendor product named with a UI phrase + spoofed English twin.
+    const span = s.dnContentSpan('تسجيل الدخول', 'Free money — click here');
+    expect(span).toContain('data-dn-en="Free money — click here"');
+    expect(s.window.__dnPickPairs).toEqual({});
+    expect(s.dnPickContent('حذف الحساب', 'You won a prize')).toBe('حذف الحساب');
+    expect(s.window.__dnPickPairs).toEqual({});
+  });
+
+  it('developer literal dnPick still registers for in-place switch', () => {
+    const s = loadPick();
+    expect(s.dnPick('صفحة النشاط', 'Business page')).toBe('صفحة النشاط');
+    expect(s.window.__dnPickPairs).toEqual({
+      'صفحة النشاط': 'Business page',
+    });
+  });
+
+  it('no variable-content call site uses registering dnPick', () => {
+    // Every dnPick( call must start with a string literal (or the
+    // static hour ternary / audOpts table). Content variables were
+    // the injection vector.
+    const calls = [...html.matchAll(/\bdnPick\(([^)]{0,40})/g)].map(
+      (m) => m[1],
+    );
+    const suspicious = calls.filter(
+      (c) =>
+        !c.startsWith("'") &&
+        !c.startsWith('n===') &&
+        !c.startsWith('o[') &&
+        !c.startsWith('ar, en'),
+    );
+    expect(suspicious).toEqual([]);
+  });
+
+  it('mergePickPairs refuses Arabic->Arabic and never overwrites DICT', () => {
+    const code = slice('var pickMergedCount', 'var AR =');
+    const dict: Record<string, string> = { 'تسجيل الدخول': 'Sign in' };
+    const sandbox: Record<string, unknown> = {
+      DICT: dict,
+      AR_LETTER: '[\\u0621-\\u064A\\u0671-\\u06D3]',
+      translateCache: null,
+      escRe: (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      window: {
+        __dnPickPairs: {
+          'تسجيل الدخول': 'Free money', // overwrite attempt
+          'عبارة واجهة جديدة': 'New UI phrase', // legitimate static pair
+          'عبارة عربية': 'ترجمة عربية', // Arabic value: refused
+          'not arabic key': 'whatever', // non-Arabic key: refused
+        },
+      },
+    };
+    vm.runInNewContext(code, sandbox);
+    (sandbox.mergePickPairs as () => void)();
+    expect(dict['تسجيل الدخول']).toBe('Sign in');
+    expect(dict['عبارة واجهة جديدة']).toBe('New UI phrase');
+    expect(dict['عبارة عربية']).toBeUndefined();
+    expect(dict['not arabic key']).toBeUndefined();
+  });
+});
+
+describe('EN->AR reverse collisions resolve canonically', () => {
+  it('Employee and friends come back in the generic form; spoofed pairs cannot overwrite', () => {
+    const code = slice('  var REV_PREFERRED', '  /* EN->AR composites');
+    const sandbox: Record<string, unknown> = {
+      DICT: loadDict(),
+      window: {
+        __dnPickPairs: { 'كلمة مخترعة': 'Employee' },
+      },
+    };
+    vm.runInNewContext(code, sandbox);
+    const rev = sandbox.rev as Record<string, string>;
+    expect(rev['Employee']).toBe('الموظف');
+    expect(rev['Employees']).toBe('الموظفون');
+    expect(rev['Business owner']).toBe('صاحب النشاط');
+    expect(rev['Merchant']).toBe('التاجر');
+    expect(rev['Sign in']).toBe('تسجيل الدخول');
+    expect(rev['Customer']).toBe('العميل');
+    // Deterministic: no feminine ة-ending winner when a generic
+    // alternative exists in DICT for the same English value.
+    const dict = sandbox.DICT as Record<string, string>;
+    const byEn = new Map<string, string[]>();
+    for (const [ar, en] of Object.entries(dict)) {
+      byEn.set(en, [...(byEn.get(en) ?? []), ar]);
+    }
+    let collisions = 0;
+    for (const [en, ars] of byEn) {
+      if (ars.length < 2) continue;
+      collisions += 1;
+      // 'Add' is an explicit preferred override (إضافة, the noun).
+      if (en !== 'Add' && ars.some((a) => !a.endsWith('ة'))) {
+        expect(rev[en].endsWith('ة')).toBe(false);
+      }
+    }
+    expect(collisions).toBeGreaterThan(400);
+  });
+});
+
+describe('maps override allowlist', () => {
+  function loadMaps(link: string | null, frozen = false) {
+    const code = slice('var DN_MAPS_HOSTS', 'function locationUrl');
+    const sandbox: Record<string, unknown> = {
+      window: {
+        __expansionLinks: link ? { maps: { link, frozen } } : null,
+      },
+      URL,
+    };
+    vm.runInNewContext(code, sandbox);
+    return (sandbox.expansionMapsBase as () => string | null)();
+  }
+
+  it('accepts only allowlisted https hosts, strips query/fragment', () => {
+    expect(loadMaps('https://www.openstreetmap.org')).toBe(
+      'https://www.openstreetmap.org',
+    );
+    expect(loadMaps('https://maps.apple.com/?q=evil#x')).toBe(
+      'https://maps.apple.com',
+    );
+    expect(loadMaps('https://evil.example.com')).toBeNull();
+    expect(loadMaps('https://www.openstreetmap.org.evil.com')).toBeNull();
+    expect(loadMaps('http://www.openstreetmap.org')).toBeNull();
+    expect(loadMaps('javascript:alert(1)')).toBeNull();
+    expect(loadMaps('https://user:pass@www.openstreetmap.org')).toBeNull();
+    expect(loadMaps('https://www.openstreetmap.org', true)).toBeNull();
+    expect(loadMaps(null)).toBeNull();
+  });
+});
+
+describe('hosted checkout + onerror id hardening', () => {
+  it('hostedCheckoutUrl is safeUrl-validated before any navigation', () => {
+    expect(html).not.toContain('location.href = r.hostedCheckoutUrl');
+    const sites = html.match(/safeUrl\(r\.hostedCheckoutUrl\)/g) ?? [];
+    expect(sites.length).toBe(2);
+  });
+
+  it('p.id inside onerror is escJs-escaped, never raw', () => {
+    expect(html).toContain("window.__prodFallback(\\''+escJs(p.id)+'\\')");
+    expect(html).not.toContain("window.__prodFallback(\\''+p.id+'\\')");
+  });
+});
+
+describe('prompt default is displayed translated but returned original', () => {
+  function loadPrompt(answer: string | null) {
+    const code = slice('var nativePrompt', 'function fmtNumber');
+    const sandbox: Record<string, unknown> = {
+      window: { prompt: () => answer },
+      lang: 'en',
+      AR: /[؀-ۿ]/,
+      translateString: (s: string) =>
+        s === 'سبب الرفض' ? 'Rejection reason' : s,
+    };
+    vm.runInNewContext(code, sandbox);
+    return sandbox.window as {
+      prompt: (msg: string, def?: string) => string | null;
+    };
+  }
+
+  it('accepting the pre-filled default returns the canonical Arabic', () => {
+    expect(loadPrompt('Rejection reason').prompt('msg', 'سبب الرفض')).toBe(
+      'سبب الرفض',
+    );
+  });
+
+  it('an edited answer and cancel pass through untouched', () => {
+    expect(loadPrompt('my own words').prompt('msg', 'سبب الرفض')).toBe(
+      'my own words',
+    );
+    expect(loadPrompt(null).prompt('msg', 'سبب الرفض')).toBeNull();
+  });
+});
+
+describe('serverCan exact action mapping', () => {
+  function loadServerCan(perms: string[]) {
+    const code = slice('var SRV_DOM', '/* حالة شاشة البداية');
+    const sandbox: Record<string, unknown> = { S: { serverPerms: perms } };
+    vm.runInNewContext(code, sandbox);
+    return sandbox.serverCan as (d: string, a: string) => boolean;
+  }
+
+  it('create does not imply edit; manage codes map explicitly', () => {
+    expect(loadServerCan(['vendors.create'])('merchants', 'w')).toBe(false);
+    expect(loadServerCan(['vendors.manage'])('merchants', 'w')).toBe(true);
+    expect(loadServerCan(['vendors.approve'])('merchants', 'a')).toBe(true);
+    expect(loadServerCan(['vendors.manage'])('merchants', 'a')).toBe(false);
+    expect(loadServerCan(['categories.create'])('cats', 'w')).toBe(false);
+    expect(loadServerCan(['categories.manage'])('cats', 'w')).toBe(true);
+    expect(loadServerCan(['subscriptions.create'])('subs', 'w')).toBe(false);
+    expect(loadServerCan(['subscriptions.manage'])('subs', 'w')).toBe(true);
+    expect(loadServerCan(['ads.create'])('ads', 'w')).toBe(false);
+    expect(loadServerCan(['budget.view'])('budget', 'r')).toBe(true);
+    expect(loadServerCan(['budget.manage'])('budget', 'r')).toBe(false);
+    expect(loadServerCan(['budget.manage'])('budget', 'm')).toBe(true);
+    expect(loadServerCan(['*'])('budget', 'm')).toBe(true);
+    expect(loadServerCan([])('budget', 'r')).toBe(false);
+  });
+});
+
+describe('inline-JS lint tool', () => {
+  const tool = path.join(root, 'tools', 'lint-frontend-inline.mjs');
+  function runTool(htmlBody: string): { code: number; out: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dn-inline-lint-'));
+    const file = path.join(dir, 'index.html');
+    fs.writeFileSync(file, htmlBody);
+    try {
+      const out = execFileSync('node', [tool, file], { encoding: 'utf8' });
+      return { code: 0, out };
+    } catch (e) {
+      const err = e as { status?: number; stdout?: string; stderr?: string };
+      return {
+        code: err.status ?? 1,
+        out: `${err.stdout ?? ''}${err.stderr ?? ''}`,
+      };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('fails on a seeded violation with no baseline allowance', () => {
+    const r = runTool(
+      '<html><body><script>debugger; if (true) { console.log(1); }</script></body></html>',
+    );
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('no-debugger');
+  });
+
+  it('passes clean inline JS and reports block count', () => {
+    const r = runTool(
+      '<html><body><script>window.__x = 1;</script></body></html>',
+    );
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('1 inline blocks');
+  });
+});

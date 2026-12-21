@@ -4,9 +4,18 @@
 // (a) moving a controller during modularization cannot silently drop,
 // duplicate or re-auth a route, and (b) a NEW public/optional-auth route
 // fails CI until a human adds it to the allowlist below on purpose.
-// Counts are exact pins: an intentional route change updates them in the
-// same commit, with the inventory diff as the review artifact.
+// ADV2 (2026-12-21): hand-maintained counts (total/byMethod/byAuth/
+// withPermissions/body coverage) were brittle and weaker than they
+// looked — a route could change auth/permissions while every count
+// stayed put. Counts are now DERIVED from the route list and cross-
+// checked against the tool summary (the tool cannot lie about its
+// own output), and the surface itself is pinned by ONE sha256 over
+// every route signature (method, path, controller, handler, auth,
+// guards, permissions, body shape): any route change at all fails
+// until a human reviews the inventory diff and updates the hash in
+// the same commit. The public/optional allowlists below stay exact.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,42 +45,88 @@ interface Inventory {
 interface Route {
   method: string;
   path: string;
-  auth: string;
+  controller: string;
   handler: string;
+  guards: string[];
+  auth: string;
   permissions: string[];
   bodyDto?: string;
   bodyInline?: boolean;
 }
 
+const SURFACE_SHA256 =
+  'd9afd608b908e83f040e7a9a65b6c638b7f3fc9be46622c86364ebd99f137c40';
+
+function surfaceHash(routes: Route[]): string {
+  const sig = routes
+    .map((r) =>
+      [
+        r.method,
+        r.path,
+        r.controller,
+        r.handler,
+        r.auth,
+        (r.guards ?? []).join(','),
+        (r.permissions ?? []).join(','),
+        r.bodyDto ?? '',
+        r.bodyInline ? 'inline' : '',
+      ].join(' '),
+    )
+    .sort()
+    .join('\n');
+  return createHash('sha256').update(sig).digest('hex');
+}
+
+function countBy<T extends string>(
+  routes: Route[],
+  key: (r: Route) => T,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of routes) out[key(r)] = (out[key(r)] ?? 0) + 1;
+  return out;
+}
+
 describe('api-governance: route inventory', () => {
   const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (568 routes: 565 +3 bound-preview preparation GETs for legacy destructive user/storage/vendor delete, 2026-12-21)', () => {
-    expect(inv.summary.total).toBe(568);
-    expect(inv.summary.byMethod).toEqual({
-      POST: 231,
-      GET: 222, // +3 bound-preview GETs (user/vendor delete-preview, storage-preview)
-      PATCH: 57,
-      DELETE: 55,
-      PUT: 3,
-    });
-    expect(inv.summary.controllers).toBe(68);
+  it('route surface matches the reviewed signature hash; summary counts are derived, not hand-pinned', () => {
+    const actual = surfaceHash(inv.routes);
+    if (actual !== SURFACE_SHA256) {
+      throw new Error(
+        `route surface changed: expected sha256 ${SURFACE_SHA256}, got ${actual}. ` +
+          'Review `node backend/tools/route-inventory.mjs` diff, then update SURFACE_SHA256 in the same commit.',
+      );
+    }
+    expect(inv.summary.total).toBe(inv.routes.length);
+    expect(inv.summary.byMethod).toEqual(countBy(inv.routes, (r) => r.method));
+    expect(inv.summary.controllers).toBe(
+      new Set(inv.routes.map((r) => r.controller)).size,
+    );
     expect(inv.summary.duplicates).toEqual([]);
     expect(inv.routes.every((r) => r.handler !== '(unknown)')).toBe(true);
+    // No duplicate method+path pair can hide inside the hash either.
+    const pairs = inv.routes.map((r) => `${r.method} ${r.path}`);
+    expect(new Set(pairs).size).toBe(pairs.length);
   });
 
-  it('auth classification: no permissions-only or custom-guard surprises', () => {
-    // +16 required routes above; GET /categories public->optional
-    // (guest 18-sections: OptionalJwtGuard still admits anonymous,
-    // personalizes when a token is present — not a lockout).
-    // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
-    // escalate + ops escalate-pending), all permission-gated.
-    expect(inv.summary.byAuth).toEqual({
-      required: 511, // +3 bound-preview GETs, permission-gated (admin.users/admin.storage/vendors.manage)
-      public: 42,
-      optional: 15,
-    });
-    expect(inv.summary.withPermissions).toBe(373); // +3 bound-preview GETs, −1 DELETE /vendors/:id grantable permission removed (owner-only destructive, 2026-12-21)
+  it('auth classification: derived counts + every required route is guard-backed', () => {
+    expect(inv.summary.byAuth).toEqual(countBy(inv.routes, (r) => r.auth));
+    expect(inv.summary.withPermissions).toBe(
+      inv.routes.filter((r) => (r.permissions ?? []).length > 0).length,
+    );
+    // Stronger than a count: a route classified required must carry
+    // JwtAuthGuard, and a permission-gated route must carry
+    // PermissionsGuard — a re-auth regression fails even at the
+    // same totals (and the surface hash above catches it too).
+    for (const r of inv.routes) {
+      if (r.auth === 'required') {
+        expect(r.guards).toContain('JwtAuthGuard');
+      }
+      if ((r.permissions ?? []).length > 0) {
+        expect(r.guards).toContain('PermissionsGuard');
+        expect(r.auth).toBe('required');
+      }
+    }
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -159,11 +214,13 @@ describe('api-governance: route inventory', () => {
     );
   });
 
-  it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
-    // 137 since audit-api-edge: WhatsApp webhook POST declares
-    // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(158); // −3 expansion/restore DTO routes +1 action execute envelope (net of phase-1 migration)
-    expect(inv.summary.withInlineBody).toBe(63); // +owner restore execute inline body; +2 bound-preview GETs counted inline by the inventory
+  it('body-validation coverage is derived from the route list', () => {
+    expect(inv.summary.withBodyDto).toBe(
+      inv.routes.filter((r) => r.bodyDto).length,
+    );
+    expect(inv.summary.withInlineBody).toBe(
+      inv.routes.filter((r) => r.bodyInline).length,
+    );
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
@@ -177,7 +234,7 @@ describe('api-governance: route inventory', () => {
       (n, p) => n + Object.keys(p).length,
       0,
     );
-    expect(ops).toBe(568);
+    expect(ops).toBe(inv.routes.length);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

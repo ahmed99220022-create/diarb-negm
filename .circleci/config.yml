@@ -25,12 +25,13 @@
 # fresh dedicated DB per translation suite on that sidecar and passes
 # A2_DB_URL + TRANSLATION_*_TEST_DB_URL to the jest process only).
 # Default pipeline = 7 parallel
-# jobs: lint + unit + frontend + e2e shards 0-3. Python FULL is an 8th
-# job in its own workflow, only when explicitly requested (see
-# parameters): it is heavy and CircleCI credits are metered, so on
-# CircleCI it is a separate opt-in job — GitHub Actions runs the same
-# Python FULL by default on every gate push, so gate numbers for it
-# come from GitHub CI unless a CircleCI run was explicitly triggered.
+# jobs: lint + unit + frontend + e2e shards 0-3, plus Python FULL as
+# an 8th job in its own workflow, ON BY DEFAULT since adv2
+# 2026-12-21 (it was opt-in, so CircleCI gate numbers silently
+# excluded it). Branch filters below stay narrow (main + ci-verify-*)
+# which bounds the metered-credit cost; set run-python-full=false on
+# a manual trigger only to save credits on a non-gate run, and never
+# cite such a run as a full gate.
 # Lint is a default job on both systems and fails the pipeline on any
 # eslint error (adversarial audit 2026-12-21: CI had no lint).
 
@@ -39,13 +40,12 @@ version: 2.1
 parameters:
   run-python-full:
     type: boolean
-    default: false
+    default: true
     description: >-
-      Also run Python FULL (backend/test-e2e.py) on CircleCI. Off by
-      default here only because CircleCI credits are metered and the
-      suite is heavy; GitHub Actions runs it by default on every gate
-      push. Set true when triggering the pipeline manually (CircleCI
-      UI/API) to get a CircleCI Python FULL result. The job raises the
+      Run Python FULL (backend/test-e2e.py) on CircleCI. ON by
+      default (adv2 2026-12-21): a gate run that skips it is not a
+      full gate. Set false only on a manual non-gate trigger to save
+      metered credits. The job raises the
       global rate-limit caps to their hard ceilings (test stack only):
       the suite bursts past the production 1200/min/IP default from one
       IP, which used to surface as a 429 cascade around R14 and was
@@ -234,7 +234,9 @@ jobs:
           paths:
             - ~/.npm
       - run:
-          name: Lint (eslint, backend + root tools/frontend/sw.js)
+          # npm run lint also eslint-lints the inline <script> blocks
+          # of frontend/index.html (tools/lint-frontend-inline.mjs).
+          name: Lint (eslint, backend + root tools/frontend/sw.js + inline index.html JS)
           command: |
             cd backend
             npm run lint
@@ -259,10 +261,11 @@ jobs:
               npx jest --maxWorkers=1 --workerIdleMemoryLimit=512MB 2>&1 | tee /tmp/unit.log
           no_output_timeout: 60m
       - run:
-          name: Unit summary
+          name: Unit log excerpt (job result is the verdict)
           when: always
           command: |
-            grep -E '^(Test Suites|Tests):' /tmp/unit.log || echo "no jest summary found"
+            echo "Log excerpt only — the Unit job result is the verdict."
+            grep -E '^(Test Suites|Tests):' /tmp/unit.log || { echo "ERROR: no jest summary in unit log — summary integrity failure"; exit 1; }
       - store_artifacts:
           path: /tmp/unit.log
           destination: unit-log
@@ -275,7 +278,9 @@ jobs:
       - require-shared-harness
       - ensure-tools
       - run:
-          name: Inline script blocks syntax (frontend/index.html)
+          # Syntax only here; eslint over the same inline blocks runs
+          # in the lint job. Do not read this job alone as linted.
+          name: Inline script blocks syntax (frontend/index.html; eslint in lint job)
           command: python3 .github/ci/check-frontend-blocks.py frontend/index.html
       - run:
           name: Service worker syntax
@@ -362,11 +367,13 @@ jobs:
             python3 test-e2e.py 2>&1 | tee /tmp/python-full.log
           no_output_timeout: 120m
       - run:
-          name: Python FULL summary
+          name: Python FULL log excerpt (job result is the verdict)
           when: always
           command: |
+            echo "Log excerpt only — the Python FULL job result is the verdict; PASS/FAIL below are log-line counts, not the suite total."
             echo "PASS lines: $(grep -c '^PASS ' /tmp/python-full.log || true)"
             echo "FAIL lines: $(grep -c '^FAIL ' /tmp/python-full.log || true)"
+            grep -E '^[0-9]+/[0-9]+ checks passed$' /tmp/python-full.log || { echo "ERROR: no final checks-passed line in Python FULL log — summary integrity failure"; exit 1; }
             tail -n 5 /tmp/python-full.log || true
       - store_artifacts:
           path: /tmp/python-full.log
@@ -407,11 +414,10 @@ workflows:
                 - main
                 - /^ci-verify-.*/
 
-  # Separate workflow, only on explicit manual trigger with
-  # run-python-full=true (CircleCI UI "Trigger Pipeline" or API).
-  # A plain CircleCI push never runs Python FULL (metered credits);
-  # GitHub Actions runs it by default — cite which system a Python
-  # FULL number came from.
+  # Separate workflow, ON BY DEFAULT (run-python-full defaults true);
+  # only an explicit manual run-python-full=false skips it, and such
+  # a run is not a full gate. Cite which system a Python FULL number
+  # came from.
   python-full:
     when: << pipeline.parameters.run-python-full >>
     jobs:

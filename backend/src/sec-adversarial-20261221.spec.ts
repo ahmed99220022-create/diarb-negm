@@ -489,6 +489,14 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
         return Promise.resolve({ restored: true });
       },
     });
+    // Read-risk owner-only action for the positive control (adv2):
+    // the owner CAN execute, everyone else still cannot.
+    executor.registerHandler('provider.status', {
+      execute: () => {
+        handlerCalls.push('provider.status');
+        return Promise.resolve({ ok: true });
+      },
+    });
 
     // Real OpsService methods; only the vendor lookup is stubbed
     // (vendor A belongs to someone else), so the activity-owner
@@ -559,6 +567,41 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
 
   it('plain customer cannot execute (403, handler untouched)', async () => {
     const res = await executeAs(CUSTOMER_ID);
+    expect(res.status).toBe(403);
+    expect(handlerCalls).toEqual([]);
+  });
+
+  // ADV2 positive/negative controls the first round lacked: owner
+  // execute succeeds, unauthenticated and scoped actors refuse.
+  const executeStatusAs = (userId?: string) => {
+    const r = request(app.getHttpServer()).post(
+      '/admin/actions/provider.status/execute',
+    );
+    if (userId) r.set('x-test-user', userId);
+    return r.send({ input: {}, idempotencyKey: `adv2-${userId ?? 'anon'}` });
+  };
+
+  it('owner CAN execute a read action (positive control, handler runs once)', async () => {
+    const res = await executeStatusAs(OWNER_ID);
+    expect(res.status).toBe(200);
+    expect(handlerCalls).toEqual(['provider.status']);
+    handlerCalls.length = 0;
+  });
+
+  it('unauthenticated cannot execute (guard refuses, handler untouched)', async () => {
+    const res = await executeStatusAs(undefined);
+    expect(res.status).toBe(403); // fake guard; real JwtAuthGuard is 401 (e2e)
+    expect(handlerCalls).toEqual([]);
+  });
+
+  it('scoped employee cannot execute (403, handler untouched)', async () => {
+    const res = await executeStatusAs(SCOPED_ID);
+    expect(res.status).toBe(403);
+    expect(handlerCalls).toEqual([]);
+  });
+
+  it('delegate cannot execute even a read action (403, handler untouched)', async () => {
+    const res = await executeStatusAs(DELEGATE_ID);
     expect(res.status).toBe(403);
     expect(handlerCalls).toEqual([]);
   });
