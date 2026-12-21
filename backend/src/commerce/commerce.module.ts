@@ -335,6 +335,7 @@ import {
   GLOBAL_COMMISSION_RATE_KEY,
   isOrderCategorySlug,
   isNoPaymentCategorySlug,
+  isNoProductPublishCategorySlug,
   bookingCommissionEligible,
   commissionSnapshotFor,
   isNoPaymentCarsVendor,
@@ -6038,6 +6039,26 @@ export class CommerceService {
           if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
           if (!p.isAvailable)
             throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
+          // R35 fix (S1-D3) + adv5-sections P2-5 — size is binding:
+          // a product WITH sizes requires one of them; a product
+          // WITHOUT sizes rejects a stray size instead of storing
+          // an ambiguous label on the order line.
+          const itemSizeCheck = typeof it.size === 'string' ? it.size.trim() : '';
+          const productSizes = Array.isArray(
+            (p as Product & { sizes?: string[] }).sizes,
+          )
+            ? (p as Product & { sizes?: string[] }).sizes!
+            : [];
+          if (productSizes.length && !itemSizeCheck) {
+            throw new BadRequestException(
+              `اختار مقاس/حجم «${p.nameAr}» الأول (${productSizes.join('، ')})`,
+            );
+          }
+          if (itemSizeCheck && !productSizes.includes(itemSize)) {
+            throw new BadRequestException(
+              `المقاس ${itemSizeCheck} غير متوفر في «${p.nameAr}»`,
+            );
+          }
           // Food-extra F-14: fractional only for kilo/liter; expired
           // grocery stock never sells.
           if (!quantityValidForUnit(it.quantity, p.unit)) {
@@ -8816,6 +8837,21 @@ export class CommerceService {
           !oldLine0 || it.quantity > Number(oldLine0.quantity);
         if (isNewOrIncreased && !p.isAvailable) {
           throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
+        }
+        const sizeCheck = (it.size ?? '').trim();
+        const sizes = Array.isArray((p as Product & { sizes?: string[] }).sizes)
+          ? (p as Product & { sizes?: string[] }).sizes!
+          : [];
+        // adv5-sections P2-5: same binding size rule on edit.
+        if (sizes.length && !sizeCheck) {
+          throw new BadRequestException(
+            `اختار مقاس/حجم «${p.nameAr}» الأول (${sizes.join('، ')})`,
+          );
+        }
+        if (sizeCheck && !sizes.includes(sizeCheck)) {
+          throw new BadRequestException(
+            `المقاس ${sizeCheck} غير متوفر في «${p.nameAr}»`,
+          );
         }
         if (!quantityValidForUnit(it.quantity, p.unit)) {
           throw new BadRequestException(
@@ -19457,6 +19493,26 @@ export class CommerceService {
       throw new BadRequestException(
         'المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
       );
+    }
+    // adv5-sections P1-3: a resource carried into government/news
+    // by a transfer is not editable/re-activatable there (no
+    // bookable resources in directory sections) — deactivating it
+    // (isActive=false alone) stays allowed for cleanup.
+    {
+      const vendorCat = v.categoryId
+        ? await this.categories.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (isNoProductPublishCategorySlug(vendorCat?.slug)) {
+        const keys = Object.keys(dto).filter(
+          (k) => (dto as Record<string, unknown>)[k] !== undefined,
+        );
+        const deactivateOnly =
+          keys.length === 1 && keys[0] === 'isActive' && !dto.isActive;
+        if (!deactivateOnly)
+          throw new BadRequestException(
+            'قسم النشاط ده دليل وقراءة بس ومفيهوش موارد قابلة للحجز — المورد ده مايتعدّلش هنا، عطّله أو احذفه',
+          );
+      }
     }
     // R4-D461: negative money on update too, Arabic 400 (deposit was
     // unchecked even here). Delta (coordinator decision, review §6.1):
