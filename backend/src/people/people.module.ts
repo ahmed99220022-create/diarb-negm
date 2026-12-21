@@ -892,6 +892,74 @@ export type SubscriptionContext = {
   globalCommissionPercent: number;
 };
 
+export interface ByModelRow {
+  vendorId: string;
+  revenueModel?: string | null;
+  amountMonthly?: number | string | null;
+  totalPaidLifetime?: number | string | null;
+  paidThisMonth?: number | string | null;
+  owedAmount?: number | string | null;
+  commissionOwed?: number | string | null;
+  commissionPaid?: number | string | null;
+}
+export function byModelBreakdownRows(
+  rows: ByModelRow[],
+  extraCommissionRows: ByModelRow[] = [],
+) {
+  const blank = () => ({
+    vendorCount: 0,
+    totalMonthly: 0,
+    totalPaidLifetime: 0,
+    totalPaidThisMonth: 0,
+    totalOwed: 0,
+    totalCommissionOwed: 0,
+    totalCommissionPaid: 0,
+  });
+  const out: Record<string, ReturnType<typeof blank>> = {
+    subscription: blank(),
+    commission: blank(),
+    both: blank(),
+  };
+  for (const r of rows) {
+    const m: string = r.revenueModel ?? 'subscription';
+    const b = out[m] ?? (out[m] = blank());
+    b.vendorCount += 1;
+    b.totalMonthly = round2(b.totalMonthly + Number(r.amountMonthly ?? 0));
+    b.totalPaidLifetime = round2(
+      b.totalPaidLifetime + Number(r.totalPaidLifetime ?? 0),
+    );
+    b.totalPaidThisMonth = round2(
+      b.totalPaidThisMonth + Number(r.paidThisMonth ?? 0),
+    );
+    b.totalOwed = round2(b.totalOwed + Number(r.owedAmount ?? 0));
+    b.totalCommissionOwed = round2(
+      b.totalCommissionOwed + Number(r.commissionOwed ?? 0),
+    );
+    b.totalCommissionPaid = round2(
+      b.totalCommissionPaid + Number(r.commissionPaid ?? 0),
+    );
+  }
+  const inRows = new Set(rows.map((r) => r.vendorId));
+  for (const r of extraCommissionRows) {
+    if (inRows.has(r.vendorId)) continue;
+    const m: string = r.revenueModel ?? 'subscription';
+    const b = out[m] ?? (out[m] = blank());
+    b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
+    b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+  }
+  // Money-adv7 P2-3: piastre-exact buckets (float sums drifted).
+  for (const b of Object.values(out)) {
+    b.totalMonthly = round2(b.totalMonthly);
+    b.totalPaidLifetime = round2(b.totalPaidLifetime);
+    b.totalPaidThisMonth = round2(b.totalPaidThisMonth);
+    b.totalOwed = round2(b.totalOwed);
+    b.totalCommissionOwed = round2(b.totalCommissionOwed);
+    b.totalCommissionPaid = round2(b.totalCommissionPaid);
+  }
+  return out;
+}
+
+
 @Injectable()
 export class PeopleService {
   constructor(
@@ -7239,13 +7307,44 @@ export class PeopleService {
                 originalTotal: true,
               },
             }),
-      () =>
-        opts?.commission === false
-          ? Promise.resolve([] as WalletLedgerEntry[])
-          : repo(WalletLedgerEntry, () => this.walletLedger).find({
-              where: vendorIds.map((id) => ({ vendorId: id })),
-              select: { refundRequestId: true, amount: true },
-            }),
+      // Money-adv8 P1-5: SQL aggregation — one summed row per
+      // refund request instead of every wallet-ledger entry of
+      // the chunk crossing the wire (downstream reads only
+      // refundRequestId + amount, grouped again in JS). Falls
+      // back to the entity find when no query runner exists
+      // (unit fakes). Chunk bound (100 vendors, see
+      // subscriptionSummariesBatch) caps peak history; the
+      // commission math itself stays JS orderMoney/bookingMoney
+      // — a SQL replica diverged before (snapshot rates), so
+      // capacity proof remains a load-test item, not a rewrite.
+      async () => {
+        if (opts?.commission === false)
+          return [] as WalletLedgerEntry[];
+        const r = repo(WalletLedgerEntry, () => this.walletLedger);
+        const mgr = (r as { manager?: { query?: unknown } }).manager;
+        if (mgr && typeof mgr.query === 'function') {
+          const rows = await (
+            mgr.query as (
+              q: string,
+              params: unknown[],
+            ) => Promise<
+              Array<{ refundRequestId: string; amount: string }>
+            >
+          )(
+            `SELECT "refundRequestId", SUM(amount) AS amount
+               FROM wallet_ledger
+              WHERE "vendorId" = ANY($1)
+                AND "refundRequestId" IS NOT NULL
+              GROUP BY "refundRequestId"`,
+            [vendorIds],
+          );
+          return rows as unknown as WalletLedgerEntry[];
+        }
+        return r.find({
+          where: vendorIds.map((id) => ({ vendorId: id })),
+          select: { refundRequestId: true, amount: true },
+        });
+      },
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       // Price history likewise scoped to referenced plans below.
@@ -8300,70 +8399,21 @@ export class PeopleService {
         r.vendorStatus !== 'rejected',
     );
   }
-  /** R65 — per-model breakdown shared by listSubscribers totals and
-   *  duesSummary. Union (stage4 merge): depths P1-2 callers pass
-   *  subscriber rows PLUS commission-only debtors in `rows` (counted,
-   *  so the commission bucket is real money owed, never a structural
-   *  zero hiding debt); money7 P2-4 additionally passes every other
-   *  eligible vendor as `extraCommissionRows` so commission owed/paid
-   *  of vendors outside `rows` (e.g. paid-only) also joins the bucket
-   *  and buckets sum to totalCommissionOwed. The extra loop dedupes
-   *  by vendorId against `rows`, so no vendor is counted twice. */
+  /** R65 + money-adv8 P1-4 — THE per-model breakdown semantics,
+   *  identical at both call sites (listSubscribers + duesSummary):
+   *  `rows` = subscriber rows PLUS commission-only debtors (counted
+   *  in vendorCount/monthly/owed, so the commission bucket is real
+   *  money owed, never a structural zero hiding debt);
+   *  `extraCommissionRows` = every eligible vendor, commission
+   *  owed/paid only, deduped by vendorId against `rows` so no
+   *  vendor is ever counted twice. Callers set
+   *  totalCommissionOwed = Σ bucket totalCommissionOwed, so the
+   *  invariant holds in both responses by construction. */
   private byModelBreakdown(
     rows: SubscriptionSummary[],
     extraCommissionRows: SubscriptionSummary[] = [],
   ) {
-    const blank = () => ({
-      vendorCount: 0,
-      totalMonthly: 0,
-      totalPaidLifetime: 0,
-      totalPaidThisMonth: 0,
-      totalOwed: 0,
-      totalCommissionOwed: 0,
-      totalCommissionPaid: 0,
-    });
-    const out: Record<string, ReturnType<typeof blank>> = {
-      subscription: blank(),
-      commission: blank(),
-      both: blank(),
-    };
-    for (const r of rows) {
-      const m: string = r.revenueModel ?? 'subscription';
-      const b = out[m] ?? (out[m] = blank());
-      b.vendorCount += 1;
-      b.totalMonthly = round2(b.totalMonthly + Number(r.amountMonthly ?? 0));
-      b.totalPaidLifetime = round2(
-        b.totalPaidLifetime + Number(r.totalPaidLifetime ?? 0),
-      );
-      b.totalPaidThisMonth = round2(
-        b.totalPaidThisMonth + Number(r.paidThisMonth ?? 0),
-      );
-      b.totalOwed = round2(b.totalOwed + Number(r.owedAmount ?? 0));
-      b.totalCommissionOwed = round2(
-        b.totalCommissionOwed + Number(r.commissionOwed ?? 0),
-      );
-      b.totalCommissionPaid = round2(
-        b.totalCommissionPaid + Number(r.commissionPaid ?? 0),
-      );
-    }
-    const inRows = new Set(rows.map((r) => r.vendorId));
-    for (const r of extraCommissionRows) {
-      if (inRows.has(r.vendorId)) continue;
-      const m: string = r.revenueModel ?? 'subscription';
-      const b = out[m] ?? (out[m] = blank());
-      b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
-      b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
-    }
-    // Money-adv7 P2-3: piastre-exact buckets (float sums drifted).
-    for (const b of Object.values(out)) {
-      b.totalMonthly = round2(b.totalMonthly);
-      b.totalPaidLifetime = round2(b.totalPaidLifetime);
-      b.totalPaidThisMonth = round2(b.totalPaidThisMonth);
-      b.totalOwed = round2(b.totalOwed);
-      b.totalCommissionOwed = round2(b.totalCommissionOwed);
-      b.totalCommissionPaid = round2(b.totalCommissionPaid);
-    }
-    return out;
+    return byModelBreakdownRows(rows, extraCommissionRows);
   }
   /** Depths people P1-2: approved vendors who owe COMMISSION but
    *  are not subscriber rows (commission-only, clean subscription
@@ -8434,32 +8484,27 @@ export class PeopleService {
       opts.to && !isNaN(Date.parse(opts.to))
         ? String(opts.to).slice(0, 10)
         : null;
-    if (fromDate || toDate) {
-      rows = rows.filter((r) => {
+    // Money-adv8 P1-4: ONE row predicate for rows, commission
+    // debtors and extra commission rows — a filtered response's
+    // byModel/totalCommissionOwed cover the same scope as its rows.
+    const rowInScope = (r: SubscriptionSummary): boolean => {
+      if (fromDate || toDate) {
         if (!r.startsAt) return false;
-        const s = String(r.startsAt).slice(0, 10);
-        if (fromDate && s < fromDate) return false;
-        if (toDate && s > toDate) return false;
-        return true;
-      });
-    }
-    const filtered: SubscriberRow[] = [];
-    for (const row of rows) {
+        const d = String(r.startsAt).slice(0, 10);
+        if (fromDate && d < fromDate) return false;
+        if (toDate && d > toDate) return false;
+      }
       if (q) {
-        const hay = [
-          row.businessName,
-          row.ownerName,
-          row.ownerEmail,
-          row.categoryName,
-        ]
+        const hay = [r.businessName, r.ownerName, r.ownerEmail, r.categoryName]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) continue;
+        if (!hay.includes(q)) return false;
       }
-      filtered.push(row);
-    }
-    rows = filtered;
+      return true;
+    };
+    rows = rows.filter(rowInScope);
+    const scopedAllRows = allRows.filter(rowInScope);
     // R35 (B-D10, D-08): the list counts DISTINCT owners; the
     // activity (vendor-row) count rides alongside, and each owner
     // gets a combined dues subtotal (owners[]).
@@ -8515,18 +8560,33 @@ export class PeopleService {
         rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
       ),
       totalOwed: round2(rows.reduce((a, r) => a + r.owedAmount, 0)),
-      // R35 (settings C-D1) — accrued commission still owed, summed
-      // over the same rows (subscription owed is totalOwed above;
-      // this is the separate commission line).
-      totalCommissionOwed: round2(
-        rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
-      ),
-      // R65 + depths P1-2: per-model sums include commission-only
-      // debtors so the commission bucket is not a structural zero.
-      byModel: this.byModelBreakdown([
-        ...rows,
-        ...this.commissionDebtors(allRows, rows),
-      ]),
+      // Money-adv8 P1-4: ONE byModel semantics on both surfaces
+      // (list + dues): subscriber rows + commission-only debtors
+      // counted in their bucket, every other eligible vendor's
+      // commission added via the deduped extra loop — and
+      // totalCommissionOwed IS the bucket sum, so the invariant
+      // Σ byModel.totalCommissionOwed === totalCommissionOwed
+      // holds in this response by construction (it did not: the
+      // total read rows only while buckets included debtors).
+      ...(() => {
+        const byModel = this.byModelBreakdown(
+          [...rows, ...this.commissionDebtors(scopedAllRows, rows)],
+          scopedAllRows.filter(
+            (r) =>
+              r.vendorStatus !== 'pending' &&
+              r.vendorStatus !== 'rejected',
+          ),
+        );
+        return {
+          byModel,
+          totalCommissionOwed: round2(
+            Object.values(byModel).reduce(
+              (a, b) => a + b.totalCommissionOwed,
+              0,
+            ),
+          ),
+        };
+      })(),
     };
     // Coverage1 P2-15: default page 500 (was the full list when no
     // limit was sent); totals/owners still cover the full filtered
@@ -8721,7 +8781,7 @@ export class PeopleService {
         // subscription debt (a separate line, never mixed into it).
         commissionOwed: r.commissionOwed ?? 0,
       }));
-    return {
+    const duesOut = {
       totalOwed: round2(rows.reduce((a, r) => a + Number(r.owedAmount), 0)),
       // R35 (settings C-D1) — platform-wide accrued commission still
       // owed (Σ per-vendor commissionOwed). P2 vertical slice
@@ -8730,14 +8790,8 @@ export class PeopleService {
       // was invisible here (subscriberRows excludes him by design for
       // subscription money, but his commission debt is real platform
       // money and the dashboard alert reads this total).
-      totalCommissionOwed: round2(
-        allRows
-          .filter(
-            (r) =>
-              r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
-          )
-          .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
-      ),
+      // Money-adv8 P1-4: filled from byModel below (one semantics).
+      totalCommissionOwed: 0,
       overdueCount: overdue.length,
       // Batch gaps: phase split of the same overdue rows.
       pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace')
@@ -8788,9 +8842,9 @@ export class PeopleService {
             )
             .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
         ) <= 0,
-      // Union: depths counts commission debtors in rows; money7 P2-4
-      // adds commission of every other eligible vendor via the
-      // deduped extra loop — buckets sum to totalCommissionOwed.
+      // Money-adv8 P1-4: same call shape as listSubscribers;
+      // totalCommissionOwed is then overwritten with the bucket
+      // sum so Σ buckets === total in this response too.
       byModel: this.byModelBreakdown(
         [...rows, ...commDebtors],
         allRows.filter(
@@ -8799,6 +8853,13 @@ export class PeopleService {
         ),
       ),
     };
+    duesOut.totalCommissionOwed = round2(
+      Object.values(duesOut.byModel).reduce(
+        (a, b) => a + b.totalCommissionOwed,
+        0,
+      ),
+    );
+    return duesOut;
   }
   /** Batched summaries for vendor objects (business management):
    *  vendorId -> the same ledger-derived fields listSubscribers

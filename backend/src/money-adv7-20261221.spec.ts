@@ -248,8 +248,8 @@ describe('money-adv7 P2-5 settlements bounded + scoped in SQL', () => {
 describe('money-adv7 P2-6 wallet reversal per-spend link', () => {
   it('second spend reverses after first already reversed', () => {
     const spends = [
-      { id: 's1', refundRequestId: 'r1' },
-      { id: 's2', refundRequestId: 'r1' },
+      { id: 's1', refundRequestId: 'r1', amount: -50 },
+      { id: 's2', refundRequestId: 'r1', amount: -50 },
     ];
     expect(
       planWalletSpendReversals(spends, [
@@ -258,7 +258,7 @@ describe('money-adv7 P2-6 wallet reversal per-spend link', () => {
     ).toEqual(['s2']);
     // legacy unlinked reversal retires earliest same-request spend
     expect(
-      planWalletSpendReversals(spends, [{ refundRequestId: 'r1' }]).map(
+      planWalletSpendReversals(spends, [{ refundRequestId: 'r1', amount: 50 }]).map(
         (x) => x.id,
       ),
     ).toEqual(['s2']);

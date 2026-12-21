@@ -218,6 +218,62 @@ export function cardDepositSettleExcess(input: {
   if (!(dep > 0)) return paid > 0.005;
   return paid + input.amount > dep + 0.005;
 }
+/** Money-adv8 P1-2: booking card-checkout stage plan (pure).
+ *  A deposit session that settled LESS than the deposit remainder
+ *  (price/vendor-deposit change, partial cover) left the booking
+ *  partially_paid, and checkout then treated ANY reopen as the
+ *  full balance stage — refused outright when balanceMethod was
+ *  not 'online', so the deposit remainder was orphaned with no
+ *  card path. An incomplete deposit is its own stage again:
+ *  due = deposit remainder only, whatever paymentStatus says.
+ *  Only a COMPLETE deposit moves reopening to the balance stage. */
+export function cardBookingCheckoutPlan(b: {
+  totalPrice?: number | string | null;
+  paidAmount?: number | string | null;
+  paymentStatus?: string | null;
+  paymentMode?: string | null;
+  vendorDepositAmount?: number | string | null;
+  depositPaid?: number | string | null;
+}): { stage: 'deposit' | 'balance' | 'full'; dueEgp: number } {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const remaining = r2(
+    Math.max(0, Number(b.totalPrice ?? 0) - Number(b.paidAmount ?? 0)),
+  );
+  const depositRemaining =
+    b.paymentMode === 'online_full' || b.paymentMode === 'cash_full'
+      ? 0
+      : r2(
+          Math.max(
+            0,
+            Number(b.vendorDepositAmount ?? 0) -
+              Number(b.depositPaid ?? 0),
+          ),
+        );
+  if (depositRemaining > 0.005 && depositRemaining < remaining - 0.005)
+    return { stage: 'deposit', dueEgp: depositRemaining };
+  if (b.paymentStatus === 'partially_paid')
+    return { stage: 'balance', dueEgp: remaining };
+  return { stage: 'full', dueEgp: remaining };
+}
+/** Money-adv8 P2-6: receiptAmount on the order/booking snapshot is
+ *  the cumulative confirmed receipt money, never just the last
+ *  card leg — a balance settle overwriting the deposit leg made
+ *  every report reading receiptAmount understate collections. */
+export function cardSettleReceiptAmount(input: {
+  previousReceiptAmount?: number | string | null;
+  previousReceiptStatus?: string | null;
+  amount: number;
+  capTotal?: number | string | null;
+}): number {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const prev =
+    input.previousReceiptStatus === 'confirmed'
+      ? Math.max(0, Number(input.previousReceiptAmount ?? 0))
+      : 0;
+  const sum = r2(prev + input.amount);
+  const cap = Number(input.capTotal ?? 0);
+  return cap > 0 ? Math.min(sum, r2(Math.max(cap, input.amount))) : sum;
+}
 /** Current amount due on an order at settle time — same formula
  *  resolveDue used at checkout creation, recomputed on the live
  *  row so a reprice between page-open and webhook cannot settle
@@ -1574,46 +1630,21 @@ export class CardGatewayService {
         : null;
       if (!v?.enabledPaymentMethods?.includes('card_gateway'))
         bad('النشاط ده مش بيوفّر الدفع بالبطاقة');
-      const remaining = Math.max(
-        0,
-        Number(b.totalPrice) - Number(b.paidAmount || 0),
-      );
-      const balanceStage = b.paymentStatus === 'partially_paid';
-      if (!balanceStage && b.paymentMethod !== 'card_gateway')
-        bad('طريقة دفع الحجز مش بطاقة');
-      if (balanceStage && b.balanceMethod !== 'online')
+      // Money-adv8 P1-2: stage from the plan — an incomplete
+      // deposit reopens as a deposit session for its remainder
+      // (collectible by card, the booking's payment method), not
+      // as the full balance and not refused for a cash balance.
+      const plan = cardBookingCheckoutPlan(b);
+      if (plan.stage === 'balance' && b.balanceMethod !== 'online')
         bad('باقي الحجز ده كاش عند الحضور');
-      // Money-adv5 P1-3: deposit DUE is net of what already
-      // covered the deposit (partial wallet spend) — charging
-      // the full vendor deposit on top over-collected.
-      // Money-adv7 P1-5: vendorDepositAmount is now stamped even
-      // for online_full salon bookings (refund-band snapshot) —
-      // that stamp must NOT turn a full-payment booking into a
-      // deposit-stage card charge.
-      const deposit =
-        b.paymentMode === 'online_full' || b.paymentMode === 'cash_full'
-          ? 0
-          : Math.min(
-              remaining,
-              Math.max(
-                0,
-                Number(b.vendorDepositAmount || 0) -
-                  Number(b.depositPaid || 0),
-              ),
-            );
-      const dueEgp =
-        !balanceStage && deposit > 0 && deposit < remaining
-          ? deposit
-          : remaining;
+      if (plan.stage !== 'balance' && b.paymentMethod !== 'card_gateway')
+        bad('طريقة دفع الحجز مش بطاقة');
+      if (!(plan.dueEgp > 0.005)) bad('الحجز ده مش مستني دفع');
       return {
-        amountMinor: this.minor(dueEgp),
+        amountMinor: this.minor(plan.dueEgp),
         meta: {
           vendorId: b.vendorId ?? '',
-          stage: balanceStage
-            ? 'balance'
-            : dueEgp < remaining
-              ? 'deposit'
-              : 'full',
+          stage: plan.stage,
         },
       };
     }
@@ -1864,8 +1895,13 @@ export class CardGatewayService {
           if (o.status === 'awaiting_payment_confirmation')
             o.status = 'confirmed';
         }
+        o.receiptAmount = cardSettleReceiptAmount({
+          previousReceiptAmount: o.receiptAmount,
+          previousReceiptStatus: o.receiptStatus,
+          amount,
+          capTotal: o.total,
+        });
         o.receiptMethod = 'card_gateway';
-        o.receiptAmount = amount;
         o.receiptStatus = 'confirmed';
         o.receiptConfirmedAt = now;
         // Money-adversarial-3 P2-4: balance settle must not move
@@ -1957,8 +1993,18 @@ export class CardGatewayService {
             : 'partially_paid';
         if (b.status === 'awaiting_payment_confirmation')
           b.status = 'confirmed';
+        // Money-adv8 P1-2: a deposit settle below the deposit
+        // remainder leaves depositPaid incomplete on purpose —
+        // cardBookingCheckoutPlan reopens a deposit session for
+        // exactly the remainder; balanceMethod (the post-deposit
+        // balance terms) is NOT rewritten here.
+        b.receiptAmount = cardSettleReceiptAmount({
+          previousReceiptAmount: b.receiptAmount,
+          previousReceiptStatus: b.receiptStatus,
+          amount,
+          capTotal: b.totalPrice,
+        });
         b.receiptMethod = 'card_gateway';
-        b.receiptAmount = amount;
         b.receiptStatus = 'confirmed';
         b.receiptConfirmedAt = now;
         if (!b.paidAt) b.paidAt = now;

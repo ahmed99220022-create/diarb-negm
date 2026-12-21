@@ -16456,7 +16456,21 @@ function w35SettlementFromServer(s){
   return {id: s.id, no: 'STL-' + String(s.id).slice(0,8).toUpperCase(), biz: s.vendorId, period: s.period, periodStart: s.periodStart || null, periodEnd: s.periodEnd || null, sales: Number(s.sales)||0, refundsAmt: Number(s.refundsAmt)||0, commissionAmt: (s.commissionAmt==null?null:Number(s.commissionAmt)), net: Number(s.net)||0, status: s.status, by: w35SettlementName(s.createdBy), created: fmt(s.createdAt), paidDate: s.paidDate ? fmt(s.paidDate) : '', paidBy: s.paidBy ? w35SettlementName(s.paidBy) : ''};
 }
 function w35RefreshSettlements(){
-  return apiGet('/settlements').then(function(rows){
+  /* Money-adv8 P2-1: GET /settlements is bounded (500/page) — page
+     through ALL of it, or settledBiz totals + the duplicate check
+     silently read only the newest 500. Hard page ceiling with an
+     explicit truncation flag, never a silent cut. */
+  var PAGE = 500, MAX_PAGES = 40, all = [];
+  function next(offset){
+    return apiGet('/settlements?limit=' + PAGE + '&offset=' + offset).then(function(rows){
+      rows = rows || [];
+      all = all.concat(rows);
+      if(rows.length === PAGE && offset / PAGE + 1 < MAX_PAGES) return next(offset + PAGE);
+      try{ window.__w35SettlementsTruncated = rows.length === PAGE; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      return all;
+    });
+  }
+  return next(0).then(function(rows){
     S.settlements = (rows || []).map(w35SettlementFromServer);
     try{ window.__w35SettlementsSynced = true; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     saveState(); render();

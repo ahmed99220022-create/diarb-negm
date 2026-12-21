@@ -16,6 +16,27 @@ converge with `src/entities.ts`: same columns, same index names.
 > synchronize is off. Indexes that must survive synchronize are
 > declared with explicit names in `src/entities.ts`.
 
+## ⚠️ Binding launch order — wallet reversal column (money-adv8 P1-3)
+
+The backend writes `wallet_ledger."reversesEntryId"` on **every**
+wallet-spend reversal, and `UQ_wallet_ledger_reverses_entry` is the
+DB-level double-reversal bar. With `DB_SYNCHRONIZE=false` both exist
+only after `semantic2-wallet-reversal-link-20261221.sql` +
+`money-adv7-20261221.sql` run. **Publishing the backend before the
+migration breaks every reversal** (cancel / package rollback /
+expiry — money trapped). Binding order for any release carrying
+this code:
+
+1. Run the migration chain (`run-all.sh`) on production first.
+2. Verify the column + index exist.
+3. Only then publish the backend.
+4. Smoke one wallet reversal on the migrated environment.
+
+`src/wallet-reversal-schema-guard.ts` enforces this at boot:
+production-like environments **fail to boot** while the column/index
+are missing, so a skipped migration is a visible crash-loop, never
+silently broken refunds.
+
 ## Canonical order
 
 Run in this order, with `psql -v ON_ERROR_STOP=1` (see `run-all.sh`).
