@@ -2289,10 +2289,15 @@ export class PeopleService {
     }
     if (
       (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) ||
-      (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))
+      (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) ||
+      // Depths people P2-4: impossible dates (2026-02-31) are a
+      // 400, never a silent lexicographic filter (same rule as
+      // listSubscribers).
+      (from && !isRealDateStr(from)) ||
+      (to && !isRealDateStr(to))
     ) {
       throw new BadRequestException(
-        'تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD',
+        'تاريخ البدء والنهاية لازم يكونا تاريخين حقيقيين بصيغة YYYY-MM-DD',
       );
     }
     if (from && to && from > to)
@@ -4232,66 +4237,105 @@ export class PeopleService {
       throw new BadRequestException(
         'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
       );
-    const deliveries = (
-      await this.deliveries.find({
-        where: { courierId: courier.id, status: 'delivered' },
-      })
-    ).filter((d) => !!d.deliveredAt);
-    const orderIds = [
-      ...new Set(
-        deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]),
-      ),
-    ];
-    const orders = orderIds.length
-      ? await this.ds
-          .getRepository(Order)
-          .find({ where: orderIds.map((id) => ({ id })) })
-      : [];
-    const orderById = new Map(orders.map((o) => [o.id, o]));
-    const vendorIds = [
-      ...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x)),
-    ];
-    const vendors = vendorIds.length
-      ? await this.vendors.find({
-          where: vendorIds.map((id: string) => ({ id })),
-        })
-      : [];
-    const vendorNameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
+    // Depths people P1-1: chunked — deliveries/orders/vendors are
+    // loaded 1000 at a time and folded into the statement, so peak
+    // memory is one chunk, never the courier's whole history.
+    // Totals/rows are identical to the single-pass computation
+    // (computeCourierStatement per chunk, sums merged with round2).
     const owner = await this.users.findOne({ where: { id: courier.userId } });
-    const statement = computeCourierStatement(
-      deliveries.map((d) => {
-        const anchor = orderById.get(d.orderId);
-        // مهمة مجموعة: نقدية COD بحوزته هي مجموع طلبات المجموعة اللي
-        // لسه pending_cod (مال كل تاجر فيها)، والأجر أجر المهمة الواحدة.
-        const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
-          .map((id) => orderById.get(id))
-          .filter((o): o is Order => !!o);
-        const cashHeldTotal = group.reduce(
-          (sum, o) => sum + courierCashHeldForOrder(o),
-          0,
-        );
-        return {
-          deliveryId: d.id,
-          orderId: d.orderId,
-          orderNumber: anchor?.orderNumber ?? null,
-          vendorId: anchor?.vendorId ?? null,
-          vendorName: anchor?.vendorId
-            ? (vendorNameById.get(anchor.vendorId) ?? null)
-            : null,
-          // P2-5: نفس رجوع الأجرة القديمة الصفر لأجرة الطلب.
-          fee: effectiveDeliveryFee(
-            d.fee,
-            anchor?.cashOnDeliveryFee,
-            anchor?.deliveryFee,
-          ),
-          deliveredAt: d.deliveredAt!,
-          orderPaymentStatus:
-            cashHeldTotal > 0 ? 'pending_cod' : (anchor?.paymentStatus ?? null),
-          orderTotal: cashHeldTotal,
-        };
-      }),
-      { from, to },
-    );
+    const allRows: ReturnType<typeof computeCourierStatement>['rows'] = [];
+    let feesEarned = 0;
+    let cashHeldOwed = 0;
+    const CHUNK = 1000;
+    for (let skip = 0; ; skip += CHUNK) {
+      const deliveries = (
+        await this.deliveries.find({
+          where: { courierId: courier.id, status: 'delivered' },
+          order: { deliveredAt: 'ASC', id: 'ASC' },
+          take: CHUNK,
+          skip,
+        })
+      ).filter((d) => !!d.deliveredAt);
+      if (!deliveries.length) break;
+      const orderIds = [
+        ...new Set(
+          deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]),
+        ),
+      ];
+      const orders = orderIds.length
+        ? await this.ds
+            .getRepository(Order)
+            .find({ where: orderIds.map((id) => ({ id })) })
+        : [];
+      const orderById = new Map(orders.map((o) => [o.id, o]));
+      const vendorIds = [
+        ...new Set(
+          orders.map((o) => o.vendorId).filter((x): x is string => !!x),
+        ),
+      ];
+      const vendors = vendorIds.length
+        ? await this.vendors.find({
+            where: vendorIds.map((id: string) => ({ id })),
+            select: { id: true, nameAr: true },
+          })
+        : [];
+      const vendorNameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
+      const part = computeCourierStatement(
+        deliveries.map((d) => {
+          const anchor = orderById.get(d.orderId);
+          const group = (
+            d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]
+          )
+            .map((id) => orderById.get(id))
+            .filter((o): o is Order => !!o);
+          const cashHeldTotal = group.reduce(
+            (sum, o) => sum + courierCashHeldForOrder(o),
+            0,
+          );
+          return {
+            deliveryId: d.id,
+            orderId: d.orderId,
+            orderNumber: anchor?.orderNumber ?? null,
+            vendorId: anchor?.vendorId ?? null,
+            vendorName: anchor?.vendorId
+              ? (vendorNameById.get(anchor.vendorId) ?? null)
+              : null,
+            // Depths P2-4: full group attribution beside the summed
+            // cashHeld — every order/vendor in the group is named.
+            groupOrderNumbers: group.map((o) => o.orderNumber ?? null),
+            groupVendorNames: group.map((o) =>
+              o.vendorId ? (vendorNameById.get(o.vendorId) ?? null) : null,
+            ),
+            fee: effectiveDeliveryFee(
+              d.fee,
+              anchor?.cashOnDeliveryFee,
+              anchor?.deliveryFee,
+            ),
+            deliveredAt: d.deliveredAt!,
+            orderPaymentStatus:
+              cashHeldTotal > 0
+                ? 'pending_cod'
+                : (anchor?.paymentStatus ?? null),
+            orderTotal: cashHeldTotal,
+          };
+        }),
+        { from, to },
+      );
+      allRows.push(...part.rows);
+      feesEarned = round2(feesEarned + part.totals.feesEarned);
+      cashHeldOwed = round2(cashHeldOwed + part.totals.cashHeldOwed);
+      if (deliveries.length < CHUNK) break;
+    }
+    allRows.sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));
+    const statement = {
+      rows: allRows,
+      totals: {
+        deliveredCount: allRows.length,
+        feesEarned,
+        cashHeldOwed,
+        netPosition: round2(feesEarned - cashHeldOwed),
+      },
+    };
     const view = this.courierView(courier);
     return {
       courier: {
@@ -6993,8 +7037,21 @@ export class PeopleService {
     from: Date | null,
     to: Date | null,
   ) {
-    const ctx = await this.loadSubscriptionContext(vendors);
-    return vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to));
+    // Depths people P1-1: chunked — loadSubscriptionContext pulls
+    // each vendor's full order/booking/payment/refund/wallet
+    // history for the commission math, so peak memory must be one
+    // chunk's history, never every vendor's at once (duesSummary /
+    // listSubscribers pass ALL vendors). Summary rows themselves
+    // are small; the history behind them is discarded per chunk.
+    const CHUNK = 100;
+    const out: SubscriptionSummary[] = [];
+    for (let i = 0; i < vendors.length; i += CHUNK) {
+      const slice = vendors.slice(i, i + CHUNK);
+      const ctx = await this.loadSubscriptionContext(slice);
+      for (const v of slice)
+        out.push(this.buildSubscriptionSummary(v, ctx, from, to));
+    }
+    return out;
   }
   /** BLOCKER-PERF: same batch, but also returns the loaded context so
    *  the catalog list can enrich rows from it (owners / subscriptions /
@@ -7007,11 +7064,36 @@ export class PeopleService {
     to: Date | null,
     opts?: { commission?: boolean },
   ) {
-    const ctx = await this.loadSubscriptionContext(vendors, undefined, opts);
-    return {
-      rows: vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to)),
-      ctx,
-    };
+    // Depths people P1-1: same chunking; contexts merged (maps are
+    // keyed by vendor/plan id, chunks are disjoint).
+    const CHUNK = 100;
+    const rows: SubscriptionSummary[] = [];
+    let merged: SubscriptionContext | null = null;
+    for (let i = 0; i < vendors.length; i += CHUNK) {
+      const slice = vendors.slice(i, i + CHUNK);
+      const ctx = await this.loadSubscriptionContext(slice, undefined, opts);
+      for (const v of slice)
+        rows.push(this.buildSubscriptionSummary(v, ctx, from, to));
+      if (!merged) merged = ctx;
+      else {
+        for (const k of [
+          'owners',
+          'catNames',
+          'catSlugs',
+          'subsByVendor',
+          'plansById',
+          'paymentsByVendor',
+          'pendingRefundsByVendor',
+          'priceHistoryByPlan',
+          'commissionAccruedByVendor',
+          'commissionAccruedByVendorMonth',
+          'termsHistoryByVendor',
+        ] as const) {
+          for (const [key, val] of ctx[k]) merged[k].set(key, val as never);
+        }
+      }
+    }
+    return { rows, ctx: merged as SubscriptionContext };
   }
   private async loadSubscriptionContext(
     vendors: Vendor[],
@@ -7731,13 +7813,13 @@ export class PeopleService {
     };
     const rangeSub = subPayments.filter(inRange);
     const rangeComm = commPayments.filter(inRange);
-    const totalPaidLifetime = subPayments.reduce(
-      (a, p) => a + Number(p.amount),
-      0,
+    // Depths people P2-1: money sums are round2 — no float tails
+    // (0.30000000004) in financial reports.
+    const totalPaidLifetime = round2(
+      subPayments.reduce((a, p) => a + Number(p.amount), 0),
     );
-    const totalCommissionLifetime = commPayments.reduce(
-      (a, p) => a + Number(p.amount),
-      0,
+    const totalCommissionLifetime = round2(
+      commPayments.reduce((a, p) => a + Number(p.amount), 0),
     );
     // Fix round 5, H1 — real money received THIS month (ledger rows
     // whose paidAt falls in the current calendar month). The dashboard
@@ -7938,13 +8020,16 @@ export class PeopleService {
       commissionAccruedByMonth: Object.fromEntries(
         ctx.commissionAccruedByVendorMonth?.get(v.id) ?? [],
       ),
-      paidThisMonth: subPayments
-        .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
-        .reduce((a, p) => a + Number(p.amount), 0),
-      totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
-      totalCommissionInRange: rangeComm.reduce(
-        (a, p) => a + Number(p.amount),
-        0,
+      paidThisMonth: round2(
+        subPayments
+          .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
+          .reduce((a, p) => a + Number(p.amount), 0),
+      ),
+      totalPaidInRange: round2(
+        rangeSub.reduce((a, p) => a + Number(p.amount), 0),
+      ),
+      totalCommissionInRange: round2(
+        rangeComm.reduce((a, p) => a + Number(p.amount), 0),
       ),
       // متأخرات تاريخية مجمّدة الأسعار (شهور التجربة/العمولة-فقط
       // برّه أصلًا) — لا تتصفّر بتبديل النموذج الحالي.
@@ -7985,7 +8070,18 @@ export class PeopleService {
       pendingRefundDeductions: ctx.pendingRefundsByVendor.get(v.id)?.total ?? 0,
       pendingRefundDeductionCount:
         ctx.pendingRefundsByVendor.get(v.id)?.count ?? 0,
-      paymentsInRange: rangeSub.map((p) => ({
+      // Depths people P2-5: payment arrays are capped at the latest
+      // 100 rows (counts + truncated flags say when more exist);
+      // lifetime/range TOTALS above always cover the full ledger.
+      paymentsInRangeCount: rangeSub.length,
+      paymentsInRangeTruncated: rangeSub.length > 100,
+      commissionInRangeCount: rangeComm.length,
+      commissionInRangeTruncated: rangeComm.length > 100,
+      // Depths people P2-5: ONE copy only — `payments` is the
+      // in-range subscription payments (frontend contract); the
+      // duplicate paymentsInRange array is gone (count/truncated
+      // above still describe the full range).
+      payments: rangeSub.slice(-100).map((p) => ({
         id: p.id,
         kind: p.kind,
         amount: Number(p.amount),
@@ -7994,17 +8090,7 @@ export class PeopleService {
         periodStart: p.periodStart,
         periodEnd: p.periodEnd,
       })),
-      // Contract alias: `payments` = the in-range subscription payments.
-      payments: rangeSub.map((p) => ({
-        id: p.id,
-        kind: p.kind,
-        amount: Number(p.amount),
-        method: p.method,
-        paidAt: p.paidAt,
-        periodStart: p.periodStart,
-        periodEnd: p.periodEnd,
-      })),
-      commissionInRange: rangeComm.map((p) => ({
+      commissionInRange: rangeComm.slice(-100).map((p) => ({
         id: p.id,
         kind: p.kind,
         amount: Number(p.amount),
@@ -8198,13 +8284,9 @@ export class PeopleService {
     );
   }
   /** R65 — per-model breakdown shared by listSubscribers totals and
-   *  duesSummary: per-model vendor counts + subscription sums +
-   *  commission sums, over the SAME rows the surface lists, so the
-   *  breakdown can never disagree with the rows above it.
-   *  Commission-only vendors never reach this (subscriberRows skips
-   *  them entirely), so their `commission` bucket stays zero here —
-   *  their owed commission lives in the revenue report's byModel and
-   *  in GET /subscriptions/vendor/:vendorId/commission. */
+   *  duesSummary. Depths people P1-2: callers pass subscriber rows
+   *  PLUS commission-only debtors, so the commission bucket is real
+   *  money owed, never a structural zero hiding debt. */
   private byModelBreakdown(rows: SubscriptionSummary[]) {
     const blank = () => ({
       vendorCount: 0,
@@ -8224,14 +8306,39 @@ export class PeopleService {
       const m: string = r.revenueModel ?? 'subscription';
       const b = out[m] ?? (out[m] = blank());
       b.vendorCount += 1;
-      b.totalMonthly += Number(r.amountMonthly ?? 0);
-      b.totalPaidLifetime += Number(r.totalPaidLifetime ?? 0);
-      b.totalPaidThisMonth += Number(r.paidThisMonth ?? 0);
-      b.totalOwed += Number(r.owedAmount ?? 0);
-      b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
-      b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+      b.totalMonthly = round2(b.totalMonthly + Number(r.amountMonthly ?? 0));
+      b.totalPaidLifetime = round2(
+        b.totalPaidLifetime + Number(r.totalPaidLifetime ?? 0),
+      );
+      b.totalPaidThisMonth = round2(
+        b.totalPaidThisMonth + Number(r.paidThisMonth ?? 0),
+      );
+      b.totalOwed = round2(b.totalOwed + Number(r.owedAmount ?? 0));
+      b.totalCommissionOwed = round2(
+        b.totalCommissionOwed + Number(r.commissionOwed ?? 0),
+      );
+      b.totalCommissionPaid = round2(
+        b.totalCommissionPaid + Number(r.commissionPaid ?? 0),
+      );
     }
     return out;
+  }
+  /** Depths people P1-2: approved vendors who owe COMMISSION but
+   *  are not subscriber rows (commission-only, clean subscription
+   *  standing). Their debt must surface in overdue/allSettled and
+   *  byModel — «الكل مسوّى» beside a commission debt is a lie. */
+  private commissionDebtors(
+    allRows: SubscriptionSummary[],
+    subscriberRows: SubscriptionSummary[],
+  ): SubscriptionSummary[] {
+    const inRows = new Set(subscriberRows.map((r) => r.vendorId));
+    return allRows.filter(
+      (r) =>
+        !inRows.has(r.vendorId) &&
+        r.vendorStatus !== 'pending' &&
+        r.vendorStatus !== 'rejected' &&
+        Number(r.commissionOwed ?? 0) > 0,
+    );
   }
   async listSubscribers(opts: {
     from?: string;
@@ -8330,15 +8437,15 @@ export class PeopleService {
         ownerName: mine[0]?.ownerName ?? null,
         ownerEmail: mine[0]?.ownerEmail ?? null,
         activities: mine.length,
-        totalMonthly: mine.reduce(
-          (a, r) => a + Number(r.amountMonthly ?? 0),
-          0,
+        totalMonthly: round2(
+          mine.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
         ),
-        totalPaidLifetime: mine.reduce(
-          (a, r) => a + Number(r.totalPaidLifetime ?? 0),
-          0,
+        totalPaidLifetime: round2(
+          mine.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
         ),
-        owedAmount: mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+        owedAmount: round2(
+          mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+        ),
       };
     });
     const totals = {
@@ -8349,27 +8456,34 @@ export class PeopleService {
       // R35 (B-D8): totalMonthly sums the DISPLAYED rows — the old
       // active/grace-only filter made the footer disagree with the
       // sum of the rows shown above it.
-      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-      totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
-      totalCommissionInRange: rows.reduce(
-        (a, r) => a + r.totalCommissionInRange,
-        0,
+      totalMonthly: round2(
+        rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
       ),
-      totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
-      totalPaidThisMonth: rows.reduce(
-        (a, r) => a + Number(r.paidThisMonth ?? 0),
-        0,
+      totalPaidInRange: round2(
+        rows.reduce((a, r) => a + r.totalPaidInRange, 0),
       ),
-      totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
+      totalCommissionInRange: round2(
+        rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
+      ),
+      totalPaidLifetime: round2(
+        rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
+      ),
+      totalPaidThisMonth: round2(
+        rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
+      ),
+      totalOwed: round2(rows.reduce((a, r) => a + r.owedAmount, 0)),
       // R35 (settings C-D1) — accrued commission still owed, summed
       // over the same rows (subscription owed is totalOwed above;
       // this is the separate commission line).
-      totalCommissionOwed: rows.reduce(
-        (a, r) => a + Number(r.commissionOwed ?? 0),
-        0,
+      totalCommissionOwed: round2(
+        rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
       ),
-      // R65 — the same sums broken down per revenue model.
-      byModel: this.byModelBreakdown(rows),
+      // R65 + depths P1-2: per-model sums include commission-only
+      // debtors so the commission bucket is not a structural zero.
+      byModel: this.byModelBreakdown([
+        ...rows,
+        ...this.commissionDebtors(allRows, rows),
+      ]),
     };
     // Coverage1 P2-15: default page 500 (was the full list when no
     // limit was sent); totals/owners still cover the full filtered
@@ -8521,12 +8635,20 @@ export class PeopleService {
     // revenue card must render `subscriptionRevenueThisMonth` (0)
     // with the label "paid this month" — it must never render the
     // owed total as revenue "from vendors in paid standing".
-    const totalPaidThisMonth = rows.reduce(
-      (a, r) => a + Number(r.paidThisMonth ?? 0),
-      0,
+    const totalPaidThisMonth = round2(
+      rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
     );
-    const overdue = rows
-      .filter((r) => Number(r.owedAmount) > 0 || r.status === 'suspended')
+    // Depths people P1-2: commission-only debtors join overdue —
+    // allSettled below can no longer read «الكل مسوّى» while a
+    // commission debt stands beside it.
+    const commDebtors = this.commissionDebtors(allRows, rows);
+    const overdue = [...rows, ...commDebtors]
+      .filter(
+        (r) =>
+          Number(r.owedAmount) > 0 ||
+          r.status === 'suspended' ||
+          Number(r.commissionOwed ?? 0) > 0,
+      )
       .map((r) => ({
         vendorId: r.vendorId,
         businessName: r.businessName,
@@ -8557,7 +8679,7 @@ export class PeopleService {
         commissionOwed: r.commissionOwed ?? 0,
       }));
     return {
-      totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
+      totalOwed: round2(rows.reduce((a, r) => a + Number(r.owedAmount), 0)),
       // R35 (settings C-D1) — platform-wide accrued commission still
       // owed (Σ per-vendor commissionOwed). P2 vertical slice
       // (2026-12-17): summed over ALL approved activities, not just
@@ -8577,23 +8699,28 @@ export class PeopleService {
       // Batch gaps: phase split of the same overdue rows.
       pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace')
         .length,
-      pendingGraceOwed: overdue
-        .filter((r) => r.phase === 'pending_grace')
-        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      pendingGraceOwed: round2(
+        overdue
+          .filter((r) => r.phase === 'pending_grace')
+          .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      ),
       dueNowCount: overdue.filter(
         (r) => r.phase === 'due' || r.phase === 'suspended',
       ).length,
-      dueNowOwed: overdue
-        .filter((r) => r.phase === 'due' || r.phase === 'suspended')
-        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      dueNowOwed: round2(
+        overdue
+          .filter((r) => r.phase === 'due' || r.phase === 'suspended')
+          .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      ),
       overdue,
       noSubscriptionCount,
       // R35 (B-D8): totalMonthly sums the included rows — the same
       // rows the subscribers footer sums — not an active/grace subset.
-      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-      totalPaidLifetime: rows.reduce(
-        (a, r) => a + Number(r.totalPaidLifetime ?? 0),
-        0,
+      totalMonthly: round2(
+        rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
+      ),
+      totalPaidLifetime: round2(
+        rows.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
       ),
       totalPaidThisMonth,
       subscriptionRevenueThisMonth: totalPaidThisMonth,
@@ -8606,9 +8733,22 @@ export class PeopleService {
       totalPaidInPeriod: totalPaidThisMonth,
       count: rows.length,
       ownerCount: new Set(rows.map((r) => r.ownerId).filter(Boolean)).size,
-      allSettled: overdue.length === 0,
-      // R65 — the same sums broken down per revenue model.
-      byModel: this.byModelBreakdown(rows),
+      // Depths P1-2: settled means NO subscription debt AND NO
+      // commission debt (overdue now includes commission debtors;
+      // the explicit total check keeps the invariant even if the
+      // overdue mapping changes).
+      allSettled:
+        overdue.length === 0 &&
+        round2(
+          allRows
+            .filter(
+              (r) =>
+                r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
+            )
+            .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+        ) <= 0,
+      // R65 + depths P1-2: byModel includes commission debtors.
+      byModel: this.byModelBreakdown([...rows, ...commDebtors]),
     };
   }
   /** Batched summaries for vendor objects (business management):
@@ -8892,8 +9032,17 @@ export class PeopleService {
       })
       // غير التأجير عمولته صفر بنيويًا — التفصيلة لما كوّن الإجمالي.
       .filter((r) => r.commission !== 0);
+    // Depths people P2-3: zero-commission order rows are noise
+    // (bookings were already filtered) — detail = what formed the
+    // total. detailTotal is computed over the FULL filtered set;
+    // the returned arrays are capped at the latest 1000 with
+    // explicit counts/truncated (P1-1 bound on response size).
+    const orderDetail = orderRows.filter((r) => r.commission !== 0);
     const detailTotal = round2(
-      [...orderRows, ...bookingRows].reduce((sum, r) => sum + r.commission, 0),
+      [...orderDetail, ...bookingRows].reduce(
+        (sum, r) => sum + r.commission,
+        0,
+      ),
     );
     return {
       vendorId: v.id,
@@ -8905,8 +9054,11 @@ export class PeopleService {
       accrued: row.commissionAccrued,
       paid: row.commissionPaid,
       owed: row.commissionOwed,
-      orders: orderRows,
-      bookings: bookingRows,
+      orders: orderDetail.slice(-1000),
+      bookings: bookingRows.slice(-1000),
+      ordersCount: orderDetail.length,
+      bookingsCount: bookingRows.length,
+      truncated: orderDetail.length > 1000 || bookingRows.length > 1000,
       detailTotal,
     };
   }
@@ -9096,12 +9248,28 @@ export class PeopleService {
     // sweep rides on (throttled; best-effort, never blocks the read).
     this.kickDueSubscriptionSweep();
     const until = addCalendarDays(dayStr(new Date())!, days); // R4-D426: أيام تقويمية عبر DST
-    const rows = await this.subs
+    // Depths people P2-2: «due within N days» needs a lower bound —
+    // subscriptions expired years ago are overdue debt (duesSummary),
+    // not «due soon». Window: [today-30d grace tail, today+days],
+    // capped at 500 rows, one row per vendor (latest endsAt).
+    const fromDay = addCalendarDays(dayStr(new Date())!, -30);
+    const rawRows = await this.subs
       .createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
+      .andWhere('s.endsAt >= :fromDay', { fromDay })
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
       .orderBy('s.endsAt', 'ASC')
+      .take(500)
       .getMany();
+    const byVendor = new Map<string, (typeof rawRows)[number]>();
+    for (const r of rawRows) {
+      const prev = byVendor.get(r.vendorId);
+      if (!prev || String(r.endsAt) > String(prev.endsAt))
+        byVendor.set(r.vendorId, r);
+    }
+    const rows = [...byVendor.values()].sort((a, b) =>
+      String(a.endsAt).localeCompare(String(b.endsAt)),
+    );
     if (!rows.length) return rows;
     const vendorIds = [...new Set(rows.map((s) => s.vendorId))];
     const planIds = [...new Set(rows.map((s) => s.planId))];
@@ -9118,6 +9286,16 @@ export class PeopleService {
       ? await this.users.find({ where: ownerIds.map((id) => ({ id })) })
       : [];
     const ownerById = new Map(owners.map((u) => [u.id, u]));
+    // Depths people P2-2: amount from the vendor's current terms
+    // snapshot (ledger source), not the plan's current price.
+    const termsRows = await this.vendorTermsHistory
+      .find({ where: vendorIds.map((vendorId) => ({ vendorId })) })
+      .catch(() => [] as VendorTermsHistory[]);
+    const termsAmountByVendor = new Map<string, number>();
+    for (const t of termsRows) {
+      if (t.kind !== 'terms' || t.validTo) continue;
+      termsAmountByVendor.set(t.vendorId, Number(t.amountMonthly));
+    }
     const _dueCats = await this.vendors.manager
       .getRepository(Category)
       .find()
@@ -9138,7 +9316,12 @@ export class PeopleService {
         ),
         ownerEmail: owner?.email ?? null,
         planName: plan?.nameAr ?? null,
-        amountMonthly: plan ? Number(plan.priceMonthly) : null,
+        // Depths people P2-2: the subscription row's own snapshot
+        // amount (what the ledger summary charges), not the plan's
+        // current price — a plan price edit must not rewrite dues.
+        amountMonthly:
+          termsAmountByVendor.get(s.vendorId) ??
+          (plan ? Number(plan.priceMonthly) : null),
       };
     });
   }
@@ -14058,7 +14241,9 @@ export class PeopleService {
   async ownerWallet(user: AuthedUser) {
     await this.assertOwner(user, 'subscriptions.manage');
     const pending = await this.listPendingSubscriptionReceipts();
-    const pendingTotal = pending.reduce((a, r) => a + Number(r.amount ?? 0), 0);
+    const pendingTotal = round2(
+      pending.reduce((a, r) => a + Number(r.amount ?? 0), 0),
+    );
     // Capacity-debt (capacity-adv5 P1-2): collected totals are one
     // SQL aggregate instead of loading EVERY payment row into JS.
     // Month bounds are the same local-calendar month monthOf()
@@ -14096,10 +14281,10 @@ export class PeopleService {
       pendingTotal,
       pendingCount: pending.length,
       collected: {
-        subscriptionLifetime: Number(agg?.subLife ?? 0),
-        commissionLifetime: Number(agg?.commLife ?? 0),
-        subscriptionThisMonth: Number(agg?.subMonth ?? 0),
-        commissionThisMonth: Number(agg?.commMonth ?? 0),
+        subscriptionLifetime: round2(Number(agg?.subLife ?? 0)),
+        commissionLifetime: round2(Number(agg?.commLife ?? 0)),
+        subscriptionThisMonth: round2(Number(agg?.subMonth ?? 0)),
+        commissionThisMonth: round2(Number(agg?.commMonth ?? 0)),
       },
     };
   }

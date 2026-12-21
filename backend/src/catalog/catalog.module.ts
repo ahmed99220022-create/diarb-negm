@@ -212,6 +212,14 @@ import {
   slimProductForList,
 } from '../pagination';
 import {
+  pickFields,
+  VENDOR_PUBLIC_FIELDS,
+  VENDOR_FULL_FIELDS,
+  VENDOR_LIVE_CUSTOMER_FIELDS,
+  PRODUCT_PUBLIC_FIELDS,
+  PRODUCT_VENDOR_FIELDS,
+} from '../presenter-allowlist';
+import {
   vendorLocationComplete,
   vendorDirectionsUrl,
   isWithinServiceArea,
@@ -914,48 +922,16 @@ export function publicVendor(
   phoneVisible = false,
   cardGatewayActive = false,
 ) {
-  // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
-  // with it — strip it explicitly: it is subscription money, full-read
-  // only (enrichVendor adds it back when `full` is true). Same for
-  // `enabledPaymentMethods` (R63): the public shape carries the
-  // EFFECTIVE method names only (`paymentMethods`); the raw explicit
-  // list rides on the full read only. Same for `wrongfulRejectStrikes`
-  // (final merge): an internal trust signal — only the vendor himself
-  // and the platform owner ever see it.
-  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
-  // `phone` لا يظهر للضيف أبدًا — null + phoneVisible: false؛ أي
-  // مسجَّل (requester موجود) يشوف الرقم زي قبل كده.
-  // تدقيق أمني 2026-12-12 — حقول داخلية كانت بتتسرب مع الـspread
-  // لأي قارئ (ضيف/عميل): سبب التجميد ومين جمّد ووقته، الشروط
-  // المعلقة بمبالغها، وقت الموافقة على الشروط، الموظف الجالب
-  // (عمولته)، وعلم أول نشر القديم. دي شؤون مالك/تاجر بس.
-  const {
-    commissionPercent: _cp,
-    enabledPaymentMethods: _epm,
-    wrongfulRejectStrikes: _wrs,
-    phone: _ph,
-    frozenAt: _fa,
-    frozenById: _fb,
-    freezeReason: _fr,
-    pendingTerms: _pt,
-    termsAgreedAt: _ta,
-    recruitedByEmployeeId: _rb,
-    firstListingAllowed: _fl,
-    ...rest
-  } = v as Vendor & Record<string, unknown>;
-  void _cp;
-  void _epm;
-  void _wrs;
-  void _ph;
-  void _fa;
-  void _fb;
-  void _fr;
-  void _pt;
-  void _ta;
-  void _rb;
-  void _fl;
+  // Depths P1-3: explicit public allowlist, never spread-with-deletions.
+  // ownerId / activationState / trial* / pendingEscalatedAt /
+  // manuallySuspended / activityFrozen / depositAmount / paymentMode /
+  // commissionPercent / revenueModel and any future column are absent
+  // for guest and browsing customer. Phone: signed-in only (Ahmed
+  // 2026-12-09 «أرقام للمسجلين بس»).
   return {
-    ...rest,
+    ...pickFields(v, VENDOR_PUBLIC_FIELDS),
+    id: v.id,
+    nameAr: v.nameAr,
     phone: phoneVisible ? v.phone : null,
     phoneVisible,
     paymentDetails: {},
@@ -1185,13 +1161,19 @@ async function enrichVendor(
   // never the wallet/InstaPay names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full
-    ? { ...v }
-    : publicVendor(
-        v,
-        visibility?.phoneVisible === true,
-        visibility?.cardGatewayActive === true,
-      );
+  // Depths P1-3: three explicit shapes. Private (vendor himself /
+  // platform owner) = full allowlist; live customer = public +
+  // payment numbers only; everyone else = public allowlist.
+  const priv = full && namesVisible;
+  const base = priv
+    ? pickFields(v, VENDOR_FULL_FIELDS)
+    : full
+      ? pickFields(v, VENDOR_LIVE_CUSTOMER_FIELDS)
+      : publicVendor(
+          v,
+          visibility?.phoneVisible === true,
+          visibility?.cardGatewayActive === true,
+        );
   // Dynamic keys (paymentMethods / phoneVisible) and private-field
   // deletions ride on a Record view of the same object.
   const baseRec = base as unknown as Record<string, unknown>;
@@ -1264,6 +1246,9 @@ async function enrichVendor(
   ]);
   return {
     ...base,
+    id: v.id,
+    nameAr: v.nameAr,
+    ...(priv ? { ownerId: v.ownerId } : {}),
     // Fix round 8 (ratings honesty): the seed writes ratingAvg 4.x with
     // ratingCount 0 — a self-contradiction (an average of no reviews).
     // With zero reviews the average is null, never an invented 4.x.
@@ -1300,9 +1285,18 @@ async function enrichVendor(
         v.status,
         normalizePendingTerms(v.pendingTerms),
       ),
-    activationState: v.activationState ?? 'active',
-    trialEndsAt: v.trialEndsAt ? String(v.trialEndsAt).slice(0, 10) : null,
-    trialDays: v.trialDays ?? null,
+    // Depths P1-3: trial/activation are the vendor's affairs with
+    // the platform — private readers only. `active` above is the
+    // public boolean the storefront needs.
+    ...(priv
+      ? {
+          activationState: v.activationState ?? 'active',
+          trialEndsAt: v.trialEndsAt
+            ? String(v.trialEndsAt).slice(0, 10)
+            : null,
+          trialDays: v.trialDays ?? null,
+        }
+      : {}),
     pendingTerms:
       full && moneyVisible ? normalizePendingTerms(v.pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
@@ -1317,21 +1311,23 @@ async function enrichVendor(
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
-    manuallySuspended: v.manuallySuspended ?? false,
-    // تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): علم حالة زي
-    // manuallySuspended — الواجهة تعرض شارة «مجمّد» وزر التجميد/الفك.
-    activityFrozen: !!v.activityFrozen,
+    ...(priv
+      ? {
+          manuallySuspended: v.manuallySuspended ?? false,
+          activityFrozen: !!v.activityFrozen,
+        }
+      : {}),
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
     // fallback needs it to tell an approved 0% from "never set". A
     // boolean flag, not money, so it rides on every read.
-    commissionExplicit: !!v.commissionExplicit,
+    ...(priv ? { commissionExplicit: !!v.commissionExplicit } : {}),
     // R65 — the per-vendor revenue model ('subscription' | 'commission'
     // | 'both'). A model flag, not money, so it rides on every read
     // like commissionExplicit above — the frontend needs it to show
     // the right terms and to know which money accrues. Legacy rows
     // read 'subscription' (the column default).
-    revenueModel: v.revenueModel ?? 'subscription',
+    ...(priv ? { revenueModel: v.revenueModel ?? 'subscription' } : {}),
     // R35 — money fields only on a full read (see above).
     // S4b (N5) — the money half is private: only the vendor himself
     // and the platform owner see it; a live customer sees the payment
@@ -1361,14 +1357,18 @@ async function enrichVendor(
     // null ("unknown"), NEVER the raw subscription-row status: the old
     // fallback (`sub?.status`, e.g. 'active') is what the frontend
     // read as «مدفوع» for vendors that never paid.
-    subscriptionStatus: summary ? (summary.status ?? null) : null,
-    subscriptionRowStatus: sub?.status ?? null,
-    subscriptionEndsAt: sub?.endsAt ?? null,
-    subscriptionPlanName: plan?.nameAr ?? null,
+    ...(priv
+      ? {
+          subscriptionStatus: summary ? (summary.status ?? null) : null,
+          subscriptionRowStatus: sub?.status ?? null,
+          subscriptionEndsAt: sub?.endsAt ?? null,
+          subscriptionPlanName: plan?.nameAr ?? null,
+        }
+      : {}),
     // G1 — ledger-derived standing etc. (only when a summary was loaded).
     // R35 — the money half of the summary (totals / owed) is full-read
     // only; the standing words stay public.
-    ...(summary
+    ...(summary && priv
       ? {
           subscriptionStanding: summary.status ?? null,
           subscriptionStartsAt: summary.startsAt ?? null,
@@ -2820,6 +2820,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         area: scalarQueryParam(opts.area, 'المنطقة'),
         category: scalarQueryParam(opts.category, 'القسم'),
       };
+    }
     const pgErr = paginationQueryError(opts);
     if (pgErr) throw new BadRequestException(pgErr);
     // Dynamic-API P2-11: ?category=outings alias of categoryId,
@@ -8110,8 +8111,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  بلا حذف ولا إيقاف ولا تعديل للصف؛ صاحب الصورة يحتفظ بها. */
   private async presentProductRows<T extends Product>(
     rows: T[],
-  ): Promise<Array<T & { imageIsDefault: boolean }>> {
-    if (!rows.length) return rows as Array<T & { imageIsDefault: boolean }>;
+    privileged = false,
+  ): Promise<Array<{ id: string } & Record<string, unknown> & { imageIsDefault: boolean }>> {
+    if (!rows.length) return [];
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
     const cats = await this.cats.find({
       select: { id: true, slug: true, nameAr: true },
@@ -8130,7 +8132,24 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const ds = bilingualPair(p.description, p.descriptionEn);
       const ms = bilingualPair(p.menuSection ?? '', p.menuSectionEn);
       return slimProductForList({
-        ...p,
+        // Depths P2-4: explicit allowlist. Public rows carry no
+        // batchCode/stock/expiryDate/lastStockoutAt/sortOrder; the
+        // storefront quantity cap reads stockAvailable (capped, so
+        // exact inventory is not published). Privileged (vendor
+        // panel / owner) rows carry the inventory fields.
+        ...pickFields(
+          p,
+          privileged ? PRODUCT_VENDOR_FIELDS : PRODUCT_PUBLIC_FIELDS,
+        ),
+        id: p.id,
+        ...(privileged
+          ? {}
+          : {
+              stockAvailable:
+                p.stock == null
+                  ? null
+                  : Math.min(Math.max(Number(p.stock), 0), 999),
+            }),
         nameAr: nm.ar || p.nameAr,
         nameEn: p.nameEn?.trim()
           ? p.nameEn
@@ -8258,7 +8277,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       take: pg.take,
       skip: pg.skip,
     });
-    return this.attachProductFlags(await this.presentProductRows(rows), caller);
+    return this.attachProductFlags(
+      await this.presentProductRows(rows, privileged),
+      caller,
+    );
   }
   /** Public product catalog (optional vendor filter) — the app boots its
    *  product lists from here instead of one request per vendor.
@@ -8353,7 +8375,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     qb.limit(pg.take).offset(pg.skip);
     const rows = await qb.getMany();
-    return this.attachProductFlags(await this.presentProductRows(rows), caller);
+    return this.attachProductFlags(
+      await this.presentProductRows(rows, ownVendor || isAdmin),
+      caller,
+    );
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -8393,7 +8418,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(
-      await this.presentProductRows([p]),
+      await this.presentProductRows(
+        [p],
+        privileged || caller?.role === 'admin',
+      ),
       caller,
     );
     return flagged;

@@ -398,7 +398,9 @@ export const REALTIME_CLASS_QUOTA_FRACTIONS: Record<
   vendor: 0.25,
   courier: 0.1,
   owner: 0.05,
-  other: 1, // unclassified/internal streams: global ceiling only
+  // Depths realtime P2-3: 'other' gets a real bulkhead too —
+  // at 1.0 it could fill the whole ceiling and defeat the rest.
+  other: 0.05,
 };
 
 interface StreamEntry {
@@ -414,6 +416,9 @@ interface StreamEntry {
    *  internal/test streams, where the queue bound alone applies. */
   sink: { writableLength?: number } | null;
   queuedSinceMs: number | null;
+  /** Depths P2-1: hold flushing until the subscriber attaches, so
+   *  replayed signals queued first cannot be overtaken/lost. */
+  holdFlush: boolean;
   slowClosed: boolean;
   flushTimer: ReturnType<typeof setTimeout> | null;
   closedFlag: boolean;
@@ -476,6 +481,10 @@ export class RealtimeService {
   // replica; cross-replica still needs Redis bus (documented).
   private replaySeq = new Map<string, number>();
   private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
+  // Depths realtime P2-6: bus publish failures are counted/logged
+  // (throttled), never silently swallowed.
+  private busPublishFailures = 0;
+  private lastBusFailLogAt = 0;
 
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
     this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
@@ -495,6 +504,7 @@ export class RealtimeService {
     peakConnections: number;
     slowConsumerClosedTotal: number;
     droppedTotal: number;
+    busPublishFailures: number;
     queuedEvents: number;
     maxBufferedBytes: number;
   } {
@@ -512,6 +522,7 @@ export class RealtimeService {
       peakConnections: this.peakConnections,
       slowConsumerClosedTotal: this.slowConsumerClosedTotal,
       droppedTotal: this.droppedTotal,
+      busPublishFailures: this.busPublishFailures,
       queuedEvents,
       maxBufferedBytes: this.maxBufferedBytes,
     };
@@ -564,6 +575,8 @@ export class RealtimeService {
       .subscribe((e) => {
         if (e.kind === REALTIME_REVOKE_KIND) {
           const reason = typeof e.tag === 'string' && e.tag ? e.tag : 'revoked';
+          // Depths P1-2: revocation clears the replay ring here too.
+          this.replayRing.delete(e.userId);
           this.closeLocal(e.userId, reason);
           this.closeImpersonationBy(e.userId, reason);
           return;
@@ -571,18 +584,26 @@ export class RealtimeService {
         if (e.kind === INVALIDATE_KIND) return; // cache coherence, not a user signal
         if (e.kind === REALTIME_REVOKE_SESSION_KIND) {
           if (typeof e.tag === 'string' && e.tag) {
+            this.replayRing.delete(e.userId);
             this.closeLocal(e.userId, 'revoked', { sids: new Set([e.tag]) });
             this.closeImpersonationBy(e.userId, 'revoked', e.tag);
           }
           return;
         }
-        this.deliverLocal(e.userId, {
+        // Depths P1-1(b): a bus signal enters THIS replica's replay
+        // ring with a local seq, so a reconnect landing here can
+        // replay it. Seq spaces are per-replica (documented limit);
+        // stream() detects a foreign/stale Last-Event-ID and sends
+        // a resync signal instead of silently replaying nothing.
+        const event = {
           kind: e.kind,
           tag: e.tag ?? null,
           at: e.at,
-        });
+        } as RealtimeEvent;
+        const seq = this.recordReplay(e.userId, event);
+        this.deliverLocal(e.userId, event, seq);
       })
-      .catch(() => undefined);
+      .catch(() => this.noteBusPublishFailure());
   }
 
   /** Test / future-auth seam: replace the DB validity checker. */
@@ -873,9 +894,11 @@ export class RealtimeService {
       entry.queue.size >= REALTIME_SSE_QUEUE_MAX_EVENTS
     ) {
       this.droppedTotal += 1; // overflow drop: signal is a hint, polling covers it
-    } else {
-      entry.queue.set(key, msg); // coalesce duplicates by kind|tag
+      // Depths P2-2: a dropped signal is NOT delivered — delivery
+      // counts must not claim it.
+      return false;
     }
+    entry.queue.set(key, msg); // coalesce duplicates by kind|tag
     this.flushEntry(entry);
     // Accepted unless shed as a slow consumer; a subscriber that
     // unsubscribes inside its own delivery callback still counts.
@@ -883,7 +906,7 @@ export class RealtimeService {
   }
 
   private flushEntry(entry: StreamEntry): void {
-    if (entry.closedFlag) return;
+    if (entry.closedFlag || entry.holdFlush) return;
     const buffered = entry.sink?.writableLength ?? 0;
     if (buffered > this.maxBufferedBytes) {
       this.closeSlowConsumer(entry);
@@ -950,24 +973,58 @@ export class RealtimeService {
     return n;
   }
 
-  emit(userId: string, event: RealtimeEvent): number {
-    // Coverage-seed E2: signal-only channel carries no record ids —
-    // strip id suffixes from tags (order-<uuid> -> order).
-    const cleanTag = event.tag
-      ? String(event.tag).replace(/[-:][0-9a-f]{8}-[0-9a-f-]{27,}.*$/i, '').replace(/[-:]\d{4,}.*$/, '').slice(0, 64)
-      : null;
-    event = { ...event, tag: cleanTag };
-    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
-    const seq = (this.replaySeq.get(userId) ?? 0) + 1;
+  /** Depths realtime P1-1: record one signal in the user's replay
+   *  ring and return its seq. True LRU: writing moves the user to
+   *  the newest end, eviction drops the least-recently-active ring
+   *  — and NEVER resets that user's seq counter (a reset made new
+   *  seqs smaller than the client's Last-Event-ID, silently
+   *  blocking replay forever). Seq counters are bounded separately
+   *  at a far higher cap; a counter evicted there re-seeds from
+   *  epoch seconds, still ahead of any pre-eviction Last-Event-ID. */
+  private recordReplay(userId: string, event: RealtimeEvent): number {
+    const prev = this.replaySeq.get(userId);
+    const seq =
+      prev === undefined
+        ? Math.max(1, Math.floor(Date.now() / 1000))
+        : prev + 1;
+    this.replaySeq.delete(userId);
     this.replaySeq.set(userId, seq);
+    if (this.replaySeq.size > 50000) {
+      const first = this.replaySeq.keys().next().value as string;
+      if (first !== userId) this.replaySeq.delete(first);
+    }
     const ring = this.replayRing.get(userId) ?? [];
     ring.push({ seq, event });
     while (ring.length > 128) ring.shift();
+    this.replayRing.delete(userId); // LRU touch
     this.replayRing.set(userId, ring);
     if (this.replayRing.size > 5000) {
       const first = this.replayRing.keys().next().value as string;
-      this.replayRing.delete(first); this.replaySeq.delete(first);
+      if (first !== userId) this.replayRing.delete(first);
+      // replaySeq for `first` deliberately retained (see above).
     }
+    return seq;
+  }
+
+  emit(userId: string, event: RealtimeEvent): number {
+    // Coverage-seed E2: signal-only channel carries no record ids —
+    // strip id suffixes from tags (order-<uuid> -> order).
+    // Depths P2-6: kind/tag are sanitised to a safe alphabet — a
+    // future free-text tag (name/phone) cannot ride the signal.
+    const cleanKind = /^[a-z0-9_.-]{1,64}$/.test(String(event.kind ?? ''))
+      ? String(event.kind)
+      : 'signal';
+    const cleanTag = event.tag
+      ? String(event.tag)
+          .replace(/[-:][0-9a-f]{8}-[0-9a-f-]{27,}.*$/i, '')
+          .replace(/[-:]\d{4,}.*$/, '')
+          .replace(/\d{7,}/g, '')
+          .replace(/[^A-Za-z0-9_.-]/g, '')
+          .slice(0, 64) || null
+      : null;
+    event = { ...event, kind: cleanKind, tag: cleanTag };
+    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    const seq = this.recordReplay(userId, event);
     const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be
     // connected to another replica. Origin echo is dropped in the
@@ -980,9 +1037,20 @@ export class RealtimeService {
           tag: event.tag ?? null,
           at: event.at,
         })
-        .catch(() => undefined);
+        .catch(() => this.noteBusPublishFailure());
     }
     return n;
+  }
+
+  private noteBusPublishFailure(): void {
+    this.busPublishFailures += 1;
+    const now = Date.now();
+    if (now - this.lastBusFailLogAt < 60_000) return;
+    this.lastBusFailLogAt = now;
+    this.logger.warn(
+      `[sse-bus] publish failures=${this.busPublishFailures} — ` +
+        'this replica may not be reaching other replicas',
+    );
   }
 
   private closeLocal(
@@ -1066,6 +1134,10 @@ export class RealtimeService {
   }
 
   closeUser(userId: string, reason = 'revoked'): number {
+    // Depths P1-2: revocation clears replay — pre-revocation
+    // signals must not replay to a later session. Seq counter is
+    // retained so new signals stay ahead of old Last-Event-IDs.
+    this.replayRing.delete(userId);
     const closed =
       this.closeLocal(userId, reason) +
       this.closeImpersonationBy(userId, reason);
@@ -1077,7 +1149,7 @@ export class RealtimeService {
           tag: reason,
           at: Date.now(),
         })
-        .catch(() => undefined);
+        .catch(() => this.noteBusPublishFailure());
     }
     return closed;
   }
@@ -1088,6 +1160,7 @@ export class RealtimeService {
    *  to other replicas over the bus (tag = sid). Idempotent. */
   closeSession(userId: string, sid: string, reason = 'revoked'): number {
     if (!sid) return 0;
+    this.replayRing.delete(userId); // depths P1-2, see closeUser
     const closed =
       this.closeLocal(userId, reason, { sids: new Set([sid]) }) +
       this.closeImpersonationBy(userId, reason, sid);
@@ -1099,7 +1172,7 @@ export class RealtimeService {
           tag: sid,
           at: Date.now(),
         })
-        .catch(() => undefined);
+        .catch(() => this.noteBusPublishFailure());
     }
     return closed;
   }
@@ -1134,11 +1207,20 @@ export class RealtimeService {
         this.maxConnections * REALTIME_CLASS_QUOTA_FRACTIONS[admissionClass],
       ),
     );
+    // Depths P2-3: replacing own oldest tab is net-zero globally,
+    // but if the new stream's class differs from the evicted one,
+    // the new class quota still applies.
+    const oldestClass = replacingOwn
+      ? set!.values().next().value?.admissionClass
+      : undefined;
     if (
       this.draining ||
       (!replacingOwn &&
         (this.activeConnections >= this.maxConnections ||
-          (this.classConnections.get(admissionClass) ?? 0) >= classQuota))
+          (this.classConnections.get(admissionClass) ?? 0) >= classQuota)) ||
+      (replacingOwn &&
+        oldestClass !== admissionClass &&
+        (this.classConnections.get(admissionClass) ?? 0) >= classQuota)
     ) {
       this.noteShed();
       throw new RealtimeCapacityError(realtimeSseRetryAfterSeconds());
@@ -1175,6 +1257,7 @@ export class RealtimeService {
       queue: new Map(),
       sink: opts.sink ?? null,
       queuedSinceMs: null,
+      holdFlush: true,
       slowClosed: false,
       flushTimer: null,
       closedFlag: false,
@@ -1230,20 +1313,49 @@ export class RealtimeService {
     // Heartbeat goes through the same bounded queue (coalesced as
     // 'ping') so a stalled socket cannot accumulate pings either;
     // the flush timer/grace close bounds it like any signal.
-    // Replay missed signals (E3) before live heartbeat starts.
-    if (opts.lastEventId) {
-      const missed = (this.replayRing.get(userId) ?? []).filter((i) => i.seq > (opts.lastEventId ?? 0));
-      // Defer until the caller subscribes (Subject has no replay).
-      const t = setTimeout(() => {
-        for (const item of missed)
-          this.enqueue(entry, `replay|${item.seq}`, { type: 'dn', data: item.event, id: String(item.seq) } as MessageEvent);
-      }, 0);
-      (t as { unref?: () => void }).unref?.();
+    // Depths P2-5: initial ping immediately (queued first), so a
+    // proxy with a short idle timeout sees bytes before 25s.
+    this.enqueue(entry, 'ping', { type: 'ping', data: { at: Date.now() } });
+    // Replay missed signals (E3). Depths P1-1/P1-2/P2-1:
+    // - impersonation streams never replay pre-impersonation signals;
+    // - a Last-Event-ID ahead of this replica's seq (foreign
+    //   replica / previous account) or a gap in the ring sends an
+    //   explicit resync signal instead of silently replaying
+    //   nothing — the client refetches, «لحظي» never dies quietly;
+    // - replay is queued synchronously behind holdFlush, so live
+    //   signals arriving before subscribe queue AFTER it (order
+    //   preserved), and the timeout flush delivers in order.
+    if (opts.lastEventId && !opts.impBy) {
+      const ring = this.replayRing.get(userId) ?? [];
+      const curSeq = this.replaySeq.get(userId) ?? 0;
+      const missed = ring.filter((i) => i.seq > (opts.lastEventId ?? 0));
+      const gap =
+        opts.lastEventId > curSeq ||
+        (missed.length > 0 && missed[0].seq > opts.lastEventId + 1) ||
+        (missed.length === 0 && curSeq > opts.lastEventId);
+      if (gap) {
+        this.enqueue(entry, 'resync', {
+          type: 'dn',
+          data: { kind: 'resync', tag: null, at: Date.now() },
+          id: String(curSeq),
+        } as MessageEvent);
+      }
+      for (const item of missed)
+        this.enqueue(entry, `replay|${item.seq}`, {
+          type: 'dn',
+          data: item.event,
+          id: String(item.seq),
+        } as MessageEvent);
     }
+    const flushT = setTimeout(() => {
+      entry.holdFlush = false;
+      this.flushEntry(entry);
+    }, 0);
+    (flushT as { unref?: () => void }).unref?.();
     const heartbeatSub = interval(25000).subscribe(() => {
       this.enqueue(entry, 'ping', { type: 'ping', data: { at: Date.now() } });
     });
-    return subj.asObservable().pipe(
+    const inner = subj.asObservable().pipe(
       takeUntil(done),
       finalize(() => {
         heartbeatSub.unsubscribe();
@@ -1258,6 +1370,14 @@ export class RealtimeService {
         this.syncSweepTimer();
       }),
     );
+    // Depths P2-1: flush held replay/ping the moment a subscriber
+    // attaches (synchronous delivery preserved for live signals).
+    return new Observable<MessageEvent>((subscriber) => {
+      const sub = inner.subscribe(subscriber);
+      entry.holdFlush = false;
+      this.flushEntry(entry);
+      return () => sub.unsubscribe();
+    });
   }
 
   /** Graceful drain (deploy): stop admitting, close every socket

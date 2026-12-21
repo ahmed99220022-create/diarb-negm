@@ -156,7 +156,13 @@ export class UpdateCouponDto {
 }
 
 // شكل الكوبون كما يُرسل للواجهة (بلا حقول داخلية).
-function presentCoupon(c: Coupon) {
+// Depths P2-6: scope is explicit and fail-closed. 'public' (default)
+// is only for active platform coupons (vendorId null) — a vendor /
+// inactive coupon presented publicly has its code redacted, so a
+// future public caller cannot publish private codes by accident.
+// 'admin' callers (owner list, create/update responses) opt in.
+function presentCoupon(c: Coupon, scope: 'public' | 'admin' = 'public') {
+  const publicSafe = scope === 'admin' || (!c.vendorId && c.active);
   // R3 EN residue: legacy coupons without descriptionEn are filled
   // on read so the EN offers screen never shows raw Arabic.
   c = fillContentI18nOnRead(
@@ -164,7 +170,7 @@ function presentCoupon(c: Coupon) {
   ) as unknown as Coupon;
   return {
     id: c.id,
-    code: c.code,
+    code: publicSafe ? c.code : null,
     type: c.type,
     value: Number(c.value),
     description: c.description ?? null,
@@ -172,8 +178,8 @@ function presentCoupon(c: Coupon) {
     descriptionEn: c.descriptionEn ?? null,
     active: c.active,
     vendorId: c.vendorId ?? null,
-    maxUses: c.maxUses ?? null,
-    maxUsesPerUser: c.maxUsesPerUser ?? null,
+    maxUses: scope === 'admin' ? (c.maxUses ?? null) : null,
+    maxUsesPerUser: scope === 'admin' ? (c.maxUsesPerUser ?? null) : null,
     minSubtotal: c.minSubtotal == null ? null : Number(c.minSubtotal),
     firstOrderOnly: !!c.firstOrderOnly,
     expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
@@ -325,7 +331,7 @@ export class CouponsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return rows.map(presentCoupon);
+    return rows.map((c) => presentCoupon(c, 'public'));
   }
 
   /** Owner admin list: everything, including inactive/expired. */
@@ -348,7 +354,7 @@ export class CouponsService {
       take: pg.take,
       skip: pg.skip,
     });
-    return rows.map(presentCoupon);
+    return rows.map((c) => presentCoupon(c, 'admin'));
   }
   /** Own-activity delegation (coupons.manage): the platform owner and
    *  an unscoped platform delegate act on any coupon (incl. the
@@ -597,7 +603,7 @@ export class CouponsService {
         }
         return row;
       });
-      return presentCoupon(saved);
+      return presentCoupon(saved, 'admin');
     } catch (e) {
       if (
         e instanceof QueryFailedError &&
@@ -694,7 +700,7 @@ export class CouponsService {
         }
         return row;
       });
-      return presentCoupon(saved);
+      return presentCoupon(saved, 'admin');
     } catch (e) {
       if (
         e instanceof QueryFailedError &&

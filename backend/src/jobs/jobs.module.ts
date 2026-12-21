@@ -425,8 +425,10 @@ function presentSeeker(s: SeekerProfile, phoneVisible = false) {
     phone: phoneVisible ? (s.phone ?? null) : null,
     phoneVisible,
     area: s.area ?? null,
-    notes: s.notes ?? null,
-    note: s.notes ?? null,
+    // Depths P2-5: free-text notes may carry a phone/address — same
+    // signed-in-only rule as the phone itself («أرقام للمسجلين بس»).
+    notes: phoneVisible ? (s.notes ?? null) : null,
+    note: phoneVisible ? (s.notes ?? null) : null,
     expiresAt: s.expiresAt ?? null,
     createdAt: s.createdAt,
   };
@@ -1714,7 +1716,8 @@ export class JobsService {
     return list.map((a) => ({
       id: a.id,
       jobId: a.jobId,
-      userId: a.userId,
+      // Depths P2-5: applicant account id is not needed by employer
+      // or applicant surfaces — phone is the contact channel.
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
       name: a.name,

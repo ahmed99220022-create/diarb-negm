@@ -248,8 +248,27 @@ export function presentToggle<T extends OptionToggleRow>(
   row: T,
   now: Date = new Date(),
 ): T & { effectiveEnabled: boolean | null; expired: boolean } {
+  // Depths P2-3: explicit field list — a future internal column on
+  // the toggle row does not ride to panels by spread.
+  const src = row as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const f of [
+    'id',
+    'optionKey',
+    'scope',
+    'scopeId',
+    'vendorId',
+    'userId',
+    'enabled',
+    'revertTo',
+    'expiresAt',
+    'createdAt',
+    'updatedAt',
+  ]) {
+    if (f in src) out[f] = src[f];
+  }
   return {
-    ...row,
+    ...(out as T),
     effectiveEnabled: effectiveToggleValue(row, now),
     expired: isToggleExpired(row, now),
   };

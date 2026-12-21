@@ -26,6 +26,10 @@ export interface CourierStatementDeliveryInput {
   orderPaymentStatus: string | null;
   /** مال التاجر في الطلب (Order.total، بلا أجر التوصيل). */
   orderTotal: number;
+  /** Depths people P2-4: group attribution — every order/vendor in
+   *  the group whose cash is summed into this row, not just anchor. */
+  groupOrderNumbers?: (string | null)[];
+  groupVendorNames?: (string | null)[];
 }
 
 export interface CourierStatementRow {
@@ -38,6 +42,8 @@ export interface CourierStatementRow {
   /** نقدية COD بحوزة المندوب عن الصف ده (0 لو اتسوّت/مدفوعة أونلاين). */
   cashHeld: number;
   deliveredAt: string;
+  groupOrderNumbers: (string | null)[];
+  groupVendorNames: (string | null)[];
 }
 
 export interface CourierStatement {
@@ -140,6 +146,8 @@ export function computeCourierStatement(
       fee: round2(d.fee),
       cashHeld: courierCashHeld(d),
       deliveredAt: at.toISOString(),
+      groupOrderNumbers: d.groupOrderNumbers ?? [d.orderNumber ?? null],
+      groupVendorNames: d.groupVendorNames ?? [d.vendorName ?? null],
     });
   }
   rows.sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));

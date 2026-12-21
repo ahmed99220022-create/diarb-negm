@@ -86,6 +86,7 @@ import {
   isRealDateStr,
 } from '../input-limits';
 import { parsePagination } from '../pagination';
+import { pickFields } from '../presenter-allowlist';
 import {
   RoleEntity,
   User,
@@ -605,7 +606,19 @@ export class AdminService {
    *  14/14) never equals the tick count (4/8/4/3). */
   private presentRole(r: RoleEntity) {
     return {
-      ...r,
+      // Depths P2-3: explicit allowlist, no entity spread.
+      ...pickFields(r, [
+        'id',
+        'name',
+        'nameEn',
+        'nameAr',
+        'permissions',
+        'description',
+        'descriptionEn',
+        'descriptionAr',
+        'createdAt',
+        'updatedAt',
+      ]),
       permissionsMap: rolePermissionsToMap(r.permissions ?? []),
       matrixTickCount: roleMatrixTickCount(r.permissions ?? []),
     };
