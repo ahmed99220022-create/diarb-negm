@@ -288,7 +288,31 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
           sql.includes('action_idempotency_records') &&
           sql.includes('relrowsecurity')
         )
-          return Promise.resolve([{ rls: true, pk: true, idx: true }]);
+          return Promise.resolve([
+            {
+              rls: true,
+              pk_cols: ['actor_id', 'action_id', 'idempotency_key'],
+              idx: true,
+              status_check: true,
+            },
+          ]);
+        if (
+          sql.includes('action_idempotency_records') &&
+          sql.includes('pg_attribute')
+        )
+          return Promise.resolve(
+            [
+              ['actor_id', 'text', true],
+              ['action_id', 'text', true],
+              ['idempotency_key', 'text', true],
+              ['fingerprint', 'character(64)', true],
+              ['status', 'text', true],
+              ['result', 'jsonb', false],
+              ['created_at', 'timestamp with time zone', true],
+              ['updated_at', 'timestamp with time zone', true],
+              ['expires_at', 'timestamp with time zone', true],
+            ].map(([name, type, notnull]) => ({ name, type, notnull })),
+          );
         return Promise.resolve([]);
       },
     } as unknown as DataSource;

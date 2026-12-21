@@ -89,6 +89,67 @@ ALTER TABLE public.audit_chain_head
 ALTER TABLE public.audit_chain_head
   ADD COLUMN IF NOT EXISTS verify_full_at timestamptz;
 
+-- Verification anchor (adversarial audit 2, 2026-12-21): the head
+-- row alone was the only truncation evidence, and the verifier
+-- trusted its own head snapshot — rewinding head + tail together
+-- (or the verify_* fields on the same row) made a shortened chain
+-- verify clean. Every successful verification now appends an
+-- insert-only anchor row here; verification refuses a head/tail
+-- behind the newest anchor or a row at the anchor seq whose hash
+-- differs. Anchors are also inside every backup (table is backed
+-- up, preserved on restore), so an offsite copy carries external
+-- evidence of how long the chain once was.
+CREATE TABLE IF NOT EXISTS public.audit_chain_anchor (
+  seq bigint PRIMARY KEY,
+  last_hash varchar(64) NOT NULL,
+  verified_at timestamptz NOT NULL DEFAULT now(),
+  mode text NOT NULL DEFAULT 'full'
+);
+ALTER TABLE public.audit_chain_anchor ENABLE ROW LEVEL SECURITY;
+CREATE OR REPLACE FUNCTION public.audit_chain_anchor_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $fn$
+DECLARE
+  v_max_seq bigint;
+  v_row_hash text;
+BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    RAISE EXCEPTION 'audit_chain_anchor is append-only: TRUNCATE forbidden';
+  END IF;
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    RAISE EXCEPTION 'audit_chain_anchor is append-only: % forbidden', TG_OP;
+  END IF;
+  SELECT max(seq) INTO v_max_seq FROM public.audit_chain_anchor;
+  IF v_max_seq IS NOT NULL AND NEW.seq < v_max_seq THEN
+    RAISE EXCEPTION 'audit_chain_anchor: anchor rewind forbidden';
+  END IF;
+  IF NEW.seq = 0 THEN
+    IF NEW.last_hash <> repeat('0', 64) THEN
+      RAISE EXCEPTION 'audit_chain_anchor: genesis anchor must carry the genesis hash';
+    END IF;
+    RETURN NEW;
+  END IF;
+  SELECT "entryHash" INTO v_row_hash
+    FROM public.audit_log WHERE "seq" = NEW.seq;
+  IF NOT FOUND OR v_row_hash IS DISTINCT FROM NEW.last_hash THEN
+    RAISE EXCEPTION
+      'audit_chain_anchor: anchor must match the real audit row at its seq';
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+DROP TRIGGER IF EXISTS trg_audit_chain_anchor_guard
+  ON public.audit_chain_anchor;
+CREATE TRIGGER trg_audit_chain_anchor_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON public.audit_chain_anchor
+  FOR EACH ROW EXECUTE FUNCTION public.audit_chain_anchor_guard();
+DROP TRIGGER IF EXISTS trg_audit_chain_anchor_no_truncate
+  ON public.audit_chain_anchor;
+CREATE TRIGGER trg_audit_chain_anchor_no_truncate
+  BEFORE TRUNCATE ON public.audit_chain_anchor
+  FOR EACH STATEMENT EXECUTE FUNCTION public.audit_chain_anchor_guard();
+
 -- Genesis/head protection (Hassan closure): the head row is the
 -- chain anchor. Deleting/truncating it would re-seed genesis on
 -- next insert; rewinding or forging it would fork the chain.
@@ -135,6 +196,15 @@ BEGIN
   END IF;
   IF NEW.id <> OLD.id THEN
     RAISE EXCEPTION 'audit_chain_head: only monotonic advance allowed';
+  END IF;
+  -- Verification state may never rewind either: lowering
+  -- verify_last_seq (or swapping its hash) would erase the
+  -- truncation evidence the verifier recorded.
+  IF COALESCE(NEW.verify_last_seq, 0) < COALESCE(OLD.verify_last_seq, 0)
+     OR (COALESCE(NEW.verify_last_seq, 0) = COALESCE(OLD.verify_last_seq, 0)
+         AND NEW.verify_last_hash IS DISTINCT FROM OLD.verify_last_hash
+         AND OLD.verify_last_hash IS NOT NULL) THEN
+    RAISE EXCEPTION 'audit_chain_head: verification anchor rewind forbidden';
   END IF;
   IF NEW.last_seq = OLD.last_seq AND NEW.last_hash = OLD.last_hash THEN
     -- Verification-metadata-only update (verify_* columns); the
@@ -360,6 +430,7 @@ CREATE TRIGGER trg_audit_log_hash_chain_advance
 -- Supabase-shaped DBs.
 REVOKE ALL ON TABLE public.audit_log FROM PUBLIC;
 REVOKE ALL ON TABLE public.audit_chain_head FROM PUBLIC;
+REVOKE ALL ON TABLE public.audit_chain_anchor FROM PUBLIC;
 REVOKE ALL ON SEQUENCE public.audit_log_seq FROM PUBLIC;
 DO $$
 DECLARE r text;
@@ -368,6 +439,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
       EXECUTE format('REVOKE ALL ON TABLE public.audit_log FROM %I', r);
       EXECUTE format('REVOKE ALL ON TABLE public.audit_chain_head FROM %I', r);
+      EXECUTE format('REVOKE ALL ON TABLE public.audit_chain_anchor FROM %I', r);
       EXECUTE format('REVOKE ALL ON SEQUENCE public.audit_log_seq FROM %I', r);
     END IF;
   END LOOP;
@@ -390,11 +462,14 @@ export async function enforceAuditHashChain(
     'trg_audit_log_hash_chain_advance',
     'trg_audit_chain_head_guard',
     'trg_audit_chain_head_no_truncate',
+    'trg_audit_chain_anchor_guard',
+    'trg_audit_chain_anchor_no_truncate',
   ];
   const rows = await ds.query<Array<{ tgname: string }>>(
     `SELECT tgname FROM pg_trigger
       WHERE tgrelid IN ('public.audit_log'::regclass,
-                        'public.audit_chain_head'::regclass)
+                        'public.audit_chain_head'::regclass,
+                        'public.audit_chain_anchor'::regclass)
         AND NOT tgisinternal
         AND tgname = ANY($1)
       ORDER BY tgname`,
@@ -571,20 +646,34 @@ export async function verifyAuditChain(
     if (rows.length < batchSize) break;
     afterSeq = lastSeq;
   }
-  // Head-vs-tail: deleting the newest rows (or rewinding/resetting
-  // the head) leaves an internally-consistent shorter chain; only
-  // comparing the anchor head catches that truncation.
-  const head =
-    opts.toSeq !== undefined
-      ? [{ last_hash: opts.toHash ?? '', last_seq: String(opts.toSeq) }]
-      : await ds.query<Array<{ last_hash: string; last_seq: string }>>(
-          `SELECT last_hash, last_seq::text AS last_seq
-             FROM public.audit_chain_head WHERE id = 1`,
-        );
+  // Head-vs-tail, re-read AFTER the walk (adversarial audit 2):
+  // trusting the pre-walk snapshot (toSeq/toHash) let a rewound
+  // head + truncated tail verify as a clean shorter chain. The
+  // live head must still exist, must not be BEHIND the verified
+  // tail, and when it equals the tail its hash must match. A head
+  // AHEAD of the tail is concurrent appends (fine — the walk
+  // proved the prefix); the row at the verified tail was already
+  // hash-checked during the walk.
+  if (
+    opts.toSeq !== undefined &&
+    (lastSeq !== opts.toSeq || prev !== (opts.toHash ?? ''))
+  ) {
+    return chainResult(
+      false,
+      chainedRows,
+      legacyRows,
+      lastSeq || null,
+      'chain tail does not match the verification snapshot: truncation or head tamper',
+    );
+  }
+  const head = await ds.query<Array<{ last_hash: string; last_seq: string }>>(
+    `SELECT last_hash, last_seq::text AS last_seq
+       FROM public.audit_chain_head WHERE id = 1`,
+  );
   if (
     head.length !== 1 ||
-    head[0].last_hash !== prev ||
-    Number(head[0].last_seq) !== lastSeq
+    Number(head[0].last_seq) < lastSeq ||
+    (Number(head[0].last_seq) === lastSeq && head[0].last_hash !== prev)
   ) {
     return chainResult(
       false,
@@ -593,6 +682,59 @@ export async function verifyAuditChain(
       lastSeq || null,
       'chain head does not match tail: truncation or head tamper',
     );
+  }
+  // Anchor check: the newest insert-only verification anchor is
+  // independent truncation evidence. A tail/head behind it, or a
+  // different hash at its seq, is a rewind — even if head and tail
+  // agree with each other. A missing anchor table (pre-enforce DB)
+  // is reported, never silently trusted.
+  const anchorTable = await ds.query<Array<{ reg: string | null }>>(
+    `SELECT to_regclass('public.audit_chain_anchor')::text AS reg`,
+  );
+  if (!anchorTable[0]?.reg) {
+    return chainResult(
+      false,
+      chainedRows,
+      legacyRows,
+      lastSeq || null,
+      'audit chain anchor table missing: truncation cannot be ruled out',
+    );
+  }
+  const anchors = await ds.query<
+    Array<{ seq: string; last_hash: string }>
+  >(
+    `SELECT seq::text AS seq, last_hash
+       FROM public.audit_chain_anchor ORDER BY seq DESC LIMIT 1`,
+  );
+  if (anchors.length) {
+    const anchorSeq = Number(anchors[0].seq);
+    if (anchorSeq > lastSeq || Number(head[0].last_seq) < anchorSeq) {
+      return chainResult(
+        false,
+        chainedRows,
+        legacyRows,
+        anchorSeq,
+        'chain rewound behind the last verification anchor: truncation',
+      );
+    }
+    if (anchorSeq > 0) {
+      const atAnchor = await ds.query<Array<{ entryHash: string }>>(
+        `SELECT "entryHash" FROM public.audit_log WHERE "seq" = $1`,
+        [anchorSeq],
+      );
+      if (
+        !atAnchor.length ||
+        atAnchor[0].entryHash !== anchors[0].last_hash
+      ) {
+        return chainResult(
+          false,
+          chainedRows,
+          legacyRows,
+          anchorSeq,
+          'audit row at the verification anchor seq does not match the anchor hash',
+        );
+      }
+    }
   }
   const result = chainResult(true, chainedRows, legacyRows, null, null);
   return result;
@@ -661,6 +803,16 @@ export async function runAuditChainVerification(
   const lastHash = result.chainOk
     ? snapshotHash
     : (h?.verify_last_hash ?? AUDIT_GENESIS_HASH);
+  if (result.chainOk) {
+    // Append the insert-only anchor for this verified tail
+    // (idempotent on re-verifying the same tail).
+    await ds.query(
+      `INSERT INTO public.audit_chain_anchor (seq, last_hash, verified_at, mode)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (seq) DO NOTHING`,
+      [lastSeq, lastHash, now.toISOString(), incremental ? 'incremental' : 'full'],
+    );
+  }
   await ds.query(
     `UPDATE public.audit_chain_head
         SET verify_status = $1, verify_checked_at = $2,
@@ -718,10 +870,19 @@ export async function runAuditChainVerification(
   };
 }
 
+/** Verification is due every 6 h (scheduler) + at boot; older
+ *  than two missed cycles the recorded verdict is STALE and must
+ *  be surfaced as such, never presented as current assurance. */
+export const AUDIT_CHAIN_VERIFY_STALE_MS = 12 * 60 * 60 * 1000;
+
 /** Explicit verification state for owner surfaces; 'unknown' when
- *  never verified or unreadable — never a fake 'verified'. */
+ *  never verified or unreadable — never a fake 'verified'. A
+ *  verdict older than AUDIT_CHAIN_VERIFY_STALE_MS carries
+ *  stale=true + ageSeconds so the owner surface can alert on age,
+ *  not only on 'broken'. */
 export async function auditChainVerificationStatus(
   ds: DataSource,
+  now = new Date(),
 ): Promise<Record<string, unknown>> {
   try {
     const rows = await ds.query<
@@ -732,31 +893,50 @@ export async function auditChainVerificationStatus(
         verify_legacy_rows: string | null;
         verify_last_seq: string | null;
         verify_full_at: Date | string | null;
+        anchor_seq: string | null;
       }>
     >(
-      `SELECT verify_status, verify_checked_at,
-              verify_broken_at_seq::text AS verify_broken_at_seq,
-              verify_legacy_rows::text AS verify_legacy_rows,
-              verify_last_seq::text AS verify_last_seq, verify_full_at
-         FROM public.audit_chain_head WHERE id = 1`,
+      `SELECT h.verify_status, h.verify_checked_at,
+              h.verify_broken_at_seq::text AS verify_broken_at_seq,
+              h.verify_legacy_rows::text AS verify_legacy_rows,
+              h.verify_last_seq::text AS verify_last_seq, h.verify_full_at,
+              (SELECT max(seq)::text FROM public.audit_chain_anchor)
+                AS anchor_seq
+         FROM public.audit_chain_head h WHERE h.id = 1`,
     );
     const r = rows[0];
-    if (!r?.verify_status) return { status: 'unknown', checkedAt: null };
+    if (!r?.verify_status)
+      return { status: 'unknown', checkedAt: null, stale: true, ageSeconds: null };
+    const checkedAtMs = r.verify_checked_at
+      ? new Date(r.verify_checked_at).getTime()
+      : NaN;
+    const ageSeconds = Number.isFinite(checkedAtMs)
+      ? Math.max(0, Math.floor((now.getTime() - checkedAtMs) / 1000))
+      : null;
     return {
       status: r.verify_status,
-      checkedAt: r.verify_checked_at
-        ? new Date(r.verify_checked_at).toISOString()
+      checkedAt: Number.isFinite(checkedAtMs)
+        ? new Date(checkedAtMs).toISOString()
         : null,
+      stale:
+        ageSeconds === null ||
+        ageSeconds * 1000 > AUDIT_CHAIN_VERIFY_STALE_MS,
+      ageSeconds,
       brokenAtSeq: r.verify_broken_at_seq
         ? Number(r.verify_broken_at_seq)
         : null,
       legacyRows: Number(r.verify_legacy_rows ?? 0),
       lastVerifiedSeq: Number(r.verify_last_seq ?? 0),
+      anchorSeq: r.anchor_seq ? Number(r.anchor_seq) : null,
       fullVerifiedAt: r.verify_full_at
         ? new Date(r.verify_full_at).toISOString()
         : null,
+      fullStale:
+        !r.verify_full_at ||
+        now.getTime() - new Date(r.verify_full_at).getTime() >
+          AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS + AUDIT_CHAIN_VERIFY_STALE_MS,
     };
   } catch {
-    return { status: 'unknown', checkedAt: null };
+    return { status: 'unknown', checkedAt: null, stale: true, ageSeconds: null };
   }
 }

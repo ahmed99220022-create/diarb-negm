@@ -18,6 +18,7 @@ import {
   nightlyDecision,
 } from './backup-math';
 import type { NightlyDecision, NightlyState } from './backup-math';
+import { BACKUP_BOOL_ENV_VARS, envBoolCollect } from '../env-bool';
 
 export interface BackupAutomationConfig {
   /** PLATFORM_BACKUP_ENABLED — master switch, default OFF. */
@@ -55,6 +56,8 @@ export interface BackupAutomationConfig {
     /** BACKUP_ENCRYPTION_KEY or _KEY_FILE name present (presence only). */
     keyConfigured: boolean;
     bothKeyVarsSet: boolean;
+    /** BACKUP_ENCRYPTION_KEY_OLD/_OLD_FILE present (decrypt-only). */
+    oldKeyConfigured: boolean;
   };
   /** Fail-closed config error CODES only — never env values. */
   errors: string[];
@@ -68,8 +71,14 @@ const OFFSITE_REQUIRED_VARS = [
   'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
 ] as const;
 
-function boolEnv(env: NodeJS.ProcessEnv, name: string): boolean {
-  return (env[name] ?? '').trim() === 'true';
+function boolEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  errors: string[],
+): boolean {
+  // Same normalization as the boot gate (TRUE/true): an invalid
+  // value is a collected config error, never a silent false.
+  return envBoolCollect(env, name, errors);
 }
 function present(env: NodeJS.ProcessEnv, name: string): boolean {
   return (env[name] ?? '').trim().length > 0;
@@ -152,9 +161,19 @@ export function parseBackupAutomationConfig(
     errors,
   );
 
-  const encryptionRequired = boolEnv(env, 'BACKUP_ENCRYPTION_REQUIRED');
-  const offsiteEnabled = boolEnv(env, 'BACKUP_OFFSITE_ENABLED');
-  const offsiteRequired = boolEnv(env, 'BACKUP_OFFSITE_REQUIRED');
+  // Validate switches this parser does not itself consume
+  // (nightly kill switch, force-path-style) so a typo there is a
+  // config error here too, not silent runtime divergence.
+  for (const name of BACKUP_BOOL_ENV_VARS) {
+    if (
+      name === 'PLATFORM_BACKUP_NIGHTLY_DISABLED' ||
+      name === 'BACKUP_OFFSITE_FORCE_PATH_STYLE'
+    )
+      boolEnv(env, name, errors);
+  }
+  const encryptionRequired = boolEnv(env, 'BACKUP_ENCRYPTION_REQUIRED', errors);
+  const offsiteEnabled = boolEnv(env, 'BACKUP_OFFSITE_ENABLED', errors);
+  const offsiteRequired = boolEnv(env, 'BACKUP_OFFSITE_REQUIRED', errors);
   const offsiteConfigured = OFFSITE_REQUIRED_VARS.every((n) => present(env, n));
   if (offsiteRequired && !offsiteEnabled)
     errors.push('offsite-required-but-not-enabled');
@@ -165,7 +184,7 @@ export function parseBackupAutomationConfig(
   if (offsiteEnabled && !encryptionRequired)
     errors.push('offsite-requires-encryption-required');
 
-  const webhookEnabled = boolEnv(env, 'BACKUP_ALERT_WEBHOOK_ENABLED');
+  const webhookEnabled = boolEnv(env, 'BACKUP_ALERT_WEBHOOK_ENABLED', errors);
   let webhookConfigured = false;
   if (present(env, 'BACKUP_ALERT_WEBHOOK_URL')) {
     try {
@@ -185,6 +204,16 @@ export function parseBackupAutomationConfig(
     present(env, 'BACKUP_ENCRYPTION_KEY') &&
     present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
   if (bothKeyVarsSet) errors.push('both-backup-key-vars-set');
+  const oldKeyConfigured =
+    present(env, 'BACKUP_ENCRYPTION_KEY_OLD') ||
+    present(env, 'BACKUP_ENCRYPTION_KEY_OLD_FILE');
+  if (
+    present(env, 'BACKUP_ENCRYPTION_KEY_OLD') &&
+    present(env, 'BACKUP_ENCRYPTION_KEY_OLD_FILE')
+  )
+    errors.push('both-backup-old-key-vars-set');
+  if (oldKeyConfigured && !keyConfigured)
+    errors.push('old-backup-key-without-current-key');
   if (encryptionRequired && !keyConfigured)
     errors.push('encryption-required-but-no-key-configured');
 
@@ -206,10 +235,10 @@ export function parseBackupAutomationConfig(
   if (prefix !== prefixRaw) errors.push('invalid-backup-offsite-prefix');
 
   return {
-    enabled: boolEnv(env, 'PLATFORM_BACKUP_ENABLED'),
+    enabled: boolEnv(env, 'PLATFORM_BACKUP_ENABLED', errors),
     schedule: { hourCairo, alertHourCairo },
     retention: {
-      tiersEnabled: boolEnv(env, 'BACKUP_RETENTION_TIERS_ENABLED'),
+      tiersEnabled: boolEnv(env, 'BACKUP_RETENTION_TIERS_ENABLED', errors),
       dailyKeep,
       weeklyKeep,
       monthlyKeep,
@@ -220,11 +249,11 @@ export function parseBackupAutomationConfig(
       required: offsiteRequired,
       configured: offsiteConfigured,
       prefix,
-      retentionEnabled: boolEnv(env, 'BACKUP_OFFSITE_RETENTION_ENABLED'),
+      retentionEnabled: boolEnv(env, 'BACKUP_OFFSITE_RETENTION_ENABLED', errors),
       retentionKeep: offsiteRetentionKeep,
     },
     alerts: { webhookEnabled, webhookConfigured },
-    keyCustody: { keyConfigured, bothKeyVarsSet },
+    keyCustody: { keyConfigured, bothKeyVarsSet, oldKeyConfigured },
     errors,
   };
 }
@@ -245,6 +274,13 @@ export function backupAutomationStatus(env: NodeJS.ProcessEnv = process.env) {
     },
     encryptionRequired: c.encryptionRequired,
     keyConfigured: c.keyCustody.keyConfigured,
+    oldKeyConfigured: c.keyCustody.oldKeyConfigured,
+    // Provider-side B2 bucket lifecycle (old versions / incomplete
+    // multipart) is NOT managed by this app: the bucket-restricted
+    // key must not hold bucket-admin rights. Explicit state, owner
+    // decision pending — see docs/backup-automation.md. App-side
+    // offsite retention above is separate and OFF by default.
+    offsiteBucketLifecycle: 'unmanaged-owner-decision-pending',
     offsiteEnabled: c.offsite.enabled,
     offsiteRequired: c.offsite.required,
     offsiteConfigured: c.offsite.configured,

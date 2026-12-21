@@ -37,6 +37,7 @@ describe('backup automation config — defaults OFF, legacy behaviour', () => {
     expect(c.keyCustody).toEqual({
       keyConfigured: false,
       bothKeyVarsSet: false,
+      oldKeyConfigured: false,
     });
     expect(c.errors).toEqual([]);
   });

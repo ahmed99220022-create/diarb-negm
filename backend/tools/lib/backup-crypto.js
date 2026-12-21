@@ -128,7 +128,84 @@ function loadBackupKeyFromEnv(env = process.env, { required = false } = {}) {
 }
 
 function encryptionRequiredFromEnv(env = process.env) {
-  return env.BACKUP_ENCRYPTION_REQUIRED === 'true';
+  // Same normalization as the app (env-bool.ts): TRUE/true only,
+  // anything else is an explicit error, never a silent false.
+  const v = (env.BACKUP_ENCRYPTION_REQUIRED ?? '').trim().toLowerCase();
+  if (v === '') return false;
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  throw new Error(
+    "backup-env-invalid:BACKUP_ENCRYPTION_REQUIRED must be exactly 'true' or 'false' (case-insensitive) when set",
+  );
+}
+
+function loadKeyPair(env, inlineName, fileName, required) {
+  const inline = env[inlineName];
+  const file = env[fileName];
+  if (inline && file)
+    throw new Error(
+      `backup-encryption-key-invalid: set only one of ${inlineName} / ${fileName}`,
+    );
+  if (!inline && !file) {
+    if (required)
+      throw new Error(
+        `backup-encryption-key-missing: set ${inlineName} or ${fileName} (key custody is separate from the backup files)`,
+      );
+    return null;
+  }
+  if (inline) return parseBackupKey(inline);
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    throw new Error(
+      `backup-encryption-key-missing: ${fileName} does not exist or is unreadable`,
+    );
+  }
+  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+    throw new Error(
+      'backup-encryption-key-invalid: key file permissions must be 0600 (not group/world-readable)',
+    );
+  return parseBackupKey(fs.readFileSync(file, 'utf8'));
+}
+
+/** Current key (encrypt + decrypt) plus decrypt-only OLD key for
+ *  pre-rotation backups. OLD must differ and needs a current. */
+function loadBackupKeysFromEnv(env = process.env, { required = false } = {}) {
+  const current = loadBackupKeyFromEnv(env, { required });
+  const old = loadKeyPair(
+    env,
+    'BACKUP_ENCRYPTION_KEY_OLD',
+    'BACKUP_ENCRYPTION_KEY_OLD_FILE',
+    false,
+  );
+  if (old && !current)
+    throw new Error(
+      'backup-encryption-key-invalid: BACKUP_ENCRYPTION_KEY_OLD is decrypt-only and requires a current BACKUP_ENCRYPTION_KEY',
+    );
+  if (old && current && old.equals(current))
+    throw new Error(
+      'backup-encryption-key-invalid: BACKUP_ENCRYPTION_KEY_OLD must differ from BACKUP_ENCRYPTION_KEY',
+    );
+  return { current, old };
+}
+
+function decryptBackupBufferWithKeys(buf, keys, opts = {}) {
+  const candidates = [keys.current, keys.old].filter(Boolean);
+  if (!candidates.length)
+    throw new Error(
+      'backup-encryption-key-missing: set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE (key custody is separate from the backup files)',
+    );
+  let lastError = null;
+  for (const key of candidates) {
+    try {
+      return decryptBackupBuffer(buf, key, opts);
+    } catch (e) {
+      lastError = e;
+      if (!/wrong key/.test(lastError.message)) throw lastError;
+    }
+  }
+  throw lastError;
 }
 
 function isEncryptedBackup(buf) {
@@ -286,6 +363,8 @@ module.exports = {
   ENVELOPE_VERSION,
   parseBackupKey,
   loadBackupKeyFromEnv,
+  loadBackupKeysFromEnv,
+  decryptBackupBufferWithKeys,
   encryptionRequiredFromEnv,
   keyFingerprint,
   isEncryptedBackup,

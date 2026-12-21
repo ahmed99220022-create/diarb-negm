@@ -21,6 +21,12 @@ describe('Hassan-2: verifyAuditChain separates integrity from coverage', () => {
       query: (sql: string) => {
         if (sql.includes('"seq" IS NULL'))
           return Promise.resolve([{ n: String(legacy) }]);
+        if (sql.includes('audit_chain_anchor'))
+          return Promise.resolve(
+            sql.includes('to_regclass')
+              ? [{ reg: 'audit_chain_anchor' }]
+              : [],
+          );
         if (sql.includes('audit_chain_head'))
           return Promise.resolve(
             head ?? [{ last_hash: AUDIT_GENESIS_HASH, last_seq: '0' }],

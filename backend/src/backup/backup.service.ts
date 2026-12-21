@@ -48,10 +48,11 @@ import {
 } from './backup-math';
 import type { BackupCancel } from './backup-math';
 import {
-  loadBackupKeyFromEnv,
+  loadBackupKeysFromEnv,
   encryptionRequiredFromEnv,
   keyFingerprint,
 } from './backup-crypto';
+import { envBool } from '../env-bool';
 import { buildRlsDenyPostureSql } from '../rls';
 import {
   backupAutomationStatus,
@@ -265,6 +266,11 @@ const ENV_VAR_NAMES_EXPECTED = [
   'BACKUP_ENCRYPTION_REQUIRED',
   'BACKUP_ENCRYPTION_KEY',
   'BACKUP_ENCRYPTION_KEY_FILE',
+  'BACKUP_ENCRYPTION_KEY_OLD',
+  'BACKUP_ENCRYPTION_KEY_OLD_FILE',
+  'PLATFORM_BACKUP_NIGHTLY_DISABLED',
+  'BACKUP_OFFSITE_RETENTION_ENABLED',
+  'BACKUP_OFFSITE_RETENTION_KEEP',
   // Backup automation foundations (backup-automation.ts) — names
   // only, every switch OFF by default; see docs/backup-automation.md.
   'BACKUP_NIGHTLY_HOUR_CAIRO',
@@ -297,7 +303,9 @@ export class BackupService {
   constructor(@InjectDataSource() private ds: DataSource) {}
 
   enabled(): boolean {
-    return process.env.PLATFORM_BACKUP_ENABLED === 'true';
+    // Same normalization as the boot gate: TRUE enables, a typo
+    // throws naming the variable instead of silently disabling.
+    return envBool(process.env, 'PLATFORM_BACKUP_ENABLED');
   }
   private assertEnabled(): void {
     if (!this.enabled()) {
@@ -522,14 +530,30 @@ export class BackupService {
         );
       }
     }
-    // صفوف failed أقدم من 30 يومًا تُنظَّف (التدقيق باقٍ).
+    // Orphan chunks on failed rows (adversarial audit 2): a failed
+    // backup is never downloadable/restorable, so its chunks are
+    // dead bytes against the DB quota — delete them for EVERY
+    // failed row, not only reaped ones. Then failed rows older
+    // than 30 days are cleaned (audit rows remain).
     await this.ds
-      .query(
-        `DELETE FROM platform_backups
-        WHERE status = 'failed' AND "createdAt" < now() - ($1 || ' days')::interval`,
-        [String(FAILED_KEEP_DAYS)],
-      )
-      .catch(() => undefined);
+      .transaction(async (em) => {
+        await em.query(
+          `DELETE FROM platform_backup_chunks
+            WHERE "backupId" IN (SELECT id FROM platform_backups
+                                  WHERE status = 'failed')`,
+        );
+        await em.query(
+          `DELETE FROM platform_backups
+          WHERE status = 'failed' AND "createdAt" < now() - ($1 || ' days')::interval`,
+          [String(FAILED_KEEP_DAYS)],
+        );
+      })
+      .catch((e) => {
+        console.error(
+          '[backup] failed-row chunk cleanup failed:',
+          redactLogString((e as Error).message),
+        );
+      });
     return reaped;
   }
 
@@ -576,16 +600,21 @@ export class BackupService {
     // (local/dev only; production must set BACKUP_ENCRYPTION_REQUIRED).
     let encryptionKey: Buffer | null;
     try {
-      encryptionKey = loadBackupKeyFromEnv(process.env, {
+      // Validate the decrypt-only OLD key too: an invalid OLD must
+      // fail loud now, not at restore time. Encryption always uses
+      // the current key only.
+      encryptionKey = loadBackupKeysFromEnv(process.env, {
         required: encryptionRequiredFromEnv(process.env),
-      });
+      }).current;
     } catch (e) {
       const reason = (e as Error).message.split(':')[0];
       await this.audit(actor, 'backup.failed', null, { kind, reason }, ip, ua);
       throw new HttpException(
-        reason === 'backup-encryption-key-invalid'
-          ? 'صيغة مفتاح تشفير النسخ غلط — النسخة اتوقفت بدل ما تطلع من غير تشفير. المفتاح لازم يكون 44 حرف base64 بينتهي بـ = أو 64 حرف hex (كلمة السر العادية مرفوضة)؛ ولّده بـ openssl rand -base64 32 واحفظه عندك قبل ما تلصقه في Railway'
-          : 'مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير',
+        reason === 'backup-env-invalid'
+          ? 'قيمة متغير تشغيل النسخ غلط — لازم تكون true أو false بالظبط (راجع BACKUP_ENCRYPTION_REQUIRED في Railway) والنسخة اتوقفت بدل ما تطلع من غير حماية'
+          : reason === 'backup-encryption-key-invalid'
+            ? 'صيغة مفتاح تشفير النسخ غلط — النسخة اتوقفت بدل ما تطلع من غير تشفير. المفتاح لازم يكون 44 حرف base64 بينتهي بـ = أو 64 حرف hex (كلمة السر العادية مرفوضة)؛ ولّده بـ openssl rand -base64 32 واحفظه عندك قبل ما تلصقه في Railway'
+            : 'مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير',
         500,
       );
     }
@@ -689,6 +718,7 @@ export class BackupService {
         .catch(() => undefined);
     }, 20_000);
     const maxMs = Number(process.env.BACKUP_MAX_MINUTES ?? 30) * 60_000;
+    let offsiteRequiredFailed = false;
     try {
       // D-BK2: المهلة تضبط علم الإلغاء وتنتظر استقرار البناء
       // (تحرّر الـrunner/اللقطة) قبل وسم failed وحذف القطع تحت.
@@ -760,15 +790,26 @@ export class BackupService {
       // gets an error instead of silent success. Not required:
       // local copy stays ready, failure audited + alerted inside.
       if (offsiteRequiredFailure(offsite)) {
-        await this.ds
-          .query(
+        offsiteRequiredFailed = true;
+        // Mark failed AND delete chunks in one transaction: leaving
+        // the chunks orphaned on a failed row burned DB quota and
+        // the generic catch below re-audited a second failure.
+        await this.ds.transaction(async (em) => {
+          const upd = await em.query<IdRow[]>(
             `UPDATE platform_backups
                 SET status = 'failed', "finishedAt" = now(),
                     error = $2
-              WHERE id = $1 AND status = 'ready'`,
+              WHERE id = $1 AND status = 'ready'
+              RETURNING id`,
             [id, 'الرفع الخارجي الإلزامي فشل — النسخة مش جاهزة ولا تُعتمد'],
-          )
-          .catch(() => undefined);
+          );
+          if (upd.length) {
+            await em.query(
+              'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+              [id],
+            );
+          }
+        });
         await this.audit(actor, 'backup.failed', id, {
           kind,
           reason: 'offsite-required-failed',
@@ -782,6 +823,9 @@ export class BackupService {
       if (kind === 'nightly') await this.applyRetention();
       return (await this.getRow(id))!;
     } catch (e) {
+      // Already marked failed + chunks deleted + audited above;
+      // the generic handler must not audit a second failure.
+      if (offsiteRequiredFailed) throw e;
       const reason = (e as Error).message || 'unknown';
       // حذف القطع الجزئية + failed — مشروط بالتسييج حتى لا نمس صفًا حصده المنظّف.
       await this.ds
@@ -1401,13 +1445,15 @@ export class BackupService {
     const alert =
       auditChain.status === 'broken'
         ? 'سلسلة سجل التدقيق مكسورة — راجع حالة التحقق فورًا'
-        : automation.configErrors.length
-          ? `إعدادات النسخ الاحتياطي مش مضبوطة (${automation.configErrors.join(', ')}) — النسخ/الرفع الخارجي واقف حمايةً للبيانات لحد ما تتظبط`
-          : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
-            ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
-            : verdict.warn
-              ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
-              : null;
+        : auditChain.stale
+          ? 'حالة تحقق سلسلة سجل التدقيق قديمة أو غير معروفة — التحقق الدوري مش شغال أو متأخر، راجع حالة التحقق'
+          : automation.configErrors.length
+            ? `إعدادات النسخ الاحتياطي مش مضبوطة (${automation.configErrors.join(', ')}) — النسخ/الرفع الخارجي واقف حمايةً للبيانات لحد ما تتظبط`
+            : !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+              ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
+              : verdict.warn
+                ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
+                : null;
     return {
       enabled: true,
       backups: rows.map((r) => ({
@@ -1675,7 +1721,9 @@ export class BackupService {
           reasonCode: plan.reason,
         },
         'تصدير النسخة الاحتياطية برّه المنصة اترفض',
-        'النسخة الليلية جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.',
+        cfg.offsite.required
+          ? 'تصدير النسخة الخارجي الإلزامي اترفض فالنسخة هتتعلّم فاشلة ومش جاهزة — راجع إعدادات التشفير والتصدير.'
+          : 'النسخة جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.',
       );
       return { ok: false, required: cfg.offsite.required, reason: plan.reason };
     }
@@ -1782,7 +1830,9 @@ export class BackupService {
           reasonCode: reason,
         },
         'رفع النسخة الاحتياطية برّه المنصة فشل',
-        'النسخة جاهزة جوه المنصة، بس رفعها الخارجي فشل — راجع إعدادات التخزين الخارجي.',
+        cfg.offsite.required
+          ? 'رفع النسخة الخارجي الإلزامي فشل فالنسخة هتتعلّم فاشلة ومش جاهزة — راجع إعدادات التخزين الخارجي.'
+          : 'النسخة جاهزة جوه المنصة، بس رفعها الخارجي فشل — راجع إعدادات التخزين الخارجي.',
       );
       return { ok: false, required: cfg.offsite.required, reason };
     }
@@ -1795,11 +1845,28 @@ export class BackupService {
    *  schema-missing = nulls (unmeasured), never a fake zero age. */
   async metricsSnapshot(): Promise<{
     enabled: number;
+    config_invalid?: number;
     last_ready_age_seconds: number | null;
     failed_last_24h: number | null;
     running: number | null;
   }> {
-    if (!this.enabled()) {
+    let enabledNow: boolean;
+    try {
+      enabledNow = this.enabled();
+    } catch (e) {
+      console.error(
+        '[backup] metrics: invalid backup env:',
+        redactLogString((e as Error).message),
+      );
+      return {
+        enabled: 0,
+        config_invalid: 1,
+        last_ready_age_seconds: null,
+        failed_last_24h: null,
+        running: null,
+      };
+    }
+    if (!enabledNow) {
       return {
         enabled: 0,
         last_ready_age_seconds: null,
@@ -1835,11 +1902,27 @@ export class BackupService {
   }
 
   async nightlyTick(now = new Date()): Promise<string> {
-    if (!this.enabled()) return 'disabled';
-    // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
-    // يضبطه حتى لا يزاحم التعويض عند الإقلاع الإنشاء اليدوي في e2e.
-    if (process.env.PLATFORM_BACKUP_NIGHTLY_DISABLED === 'true') {
-      return 'nightly-disabled';
+    try {
+      if (!this.enabled()) return 'disabled';
+      // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
+      // يضبطه حتى لا يزاحم التعويض عند الإقلاع الإنشاء اليدوي في e2e.
+      if (envBool(process.env, 'PLATFORM_BACKUP_NIGHTLY_DISABLED')) {
+        return 'nightly-disabled';
+      }
+    } catch (e) {
+      // Invalid boolean switch: fail closed + alert, never silent.
+      const reason = (e as Error).message.split(':').slice(0, 2).join(':');
+      console.error('[backup] nightly tick config invalid:', reason);
+      await this.dispatchAlert(
+        {
+          type: 'backup_config_invalid',
+          dedupeKey: `config-invalid-${cairoParts(now).date}`,
+          reasonCode: reason,
+        },
+        'إعدادات النسخ الاحتياطي التلقائي مش مضبوطة',
+        'النسخة الليلية اتوقفت حمايةً للبيانات لحد ما الإعدادات تتظبط — راجع متغيرات النسخ في Railway (true/false بس).',
+      );
+      return `config-invalid:${reason}`;
     }
     const cfg = parseBackupAutomationConfig(process.env);
     if (cfg.errors.length) {
