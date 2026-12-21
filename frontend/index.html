@@ -69317,7 +69317,7 @@ function translateStringUncached(s){
   }
   if(phraseOut !== out){
     var _remain = phraseOut.match(/[\u0621-\u064A\u0671-\u06D3]{3,}/g) || [];
-    var _chromeWords = {'في':1,'من':1,'إلى':1,'على':1,'عن':1,'مع':1,'بعد':1,'قبل':1,'عند':1,'لدى':1,'بين':1,'غير':1,'كل':1,'أي':1,'هو':1,'هي':1,'ما':1,'لا':1,'لم':1,'لن':1,'أن':1,'إن':1,'أو':1,'ثم':1,'حتى':1,'لدى':1};
+    var _chromeWords = {'في':1,'من':1,'إلى':1,'على':1,'عن':1,'مع':1,'بعد':1,'قبل':1,'عند':1,'لدى':1,'بين':1,'غير':1,'كل':1,'أي':1,'هو':1,'هي':1,'ما':1,'لا':1,'لم':1,'لن':1,'أن':1,'إن':1,'أو':1,'ثم':1,'حتى':1};
     var _prose = _remain.filter(function(w){ return !_chromeWords[w]; });
     if(_prose.length === 0) out = phraseOut;
     /* else: keep `out` (anchored composites only) — no partial
