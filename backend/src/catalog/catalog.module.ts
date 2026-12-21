@@ -191,6 +191,8 @@ import {
   vendorLocationComplete,
   vendorDirectionsUrl,
   isWithinServiceArea,
+  haversineKm,
+  SERVICE_CITY_CENTER,
 } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 import {
@@ -2179,7 +2181,42 @@ export class CatalogService {
     );
   }
 
+  /** ADV5-GEO P1-3: pin/area plausibility — a «city» area with a
+   *  pin far from the city centre (or a far-village area with a
+   *  centre pin) games nearest ordering and same-area fees. */
+  private assertVendorPinMatchesArea(
+    area: string | null | undefined,
+    lat: number,
+    lng: number,
+  ): void {
+    const zone = areaZoneId(area ?? '');
+    if (!zone) return;
+    const distKm = haversineKm(
+      SERVICE_CITY_CENTER.lat,
+      SERVICE_CITY_CENTER.lng,
+      lat,
+      lng,
+    );
+    if (
+      (zone === 'z-city' && distKm > 20) ||
+      (zone === 'z-far' && distKm < 3)
+    ) {
+      throw new BadRequestException(
+        'دبوس الموقع مش مطابق لمنطقة النشاط — حدّد موقع النشاط الحقيقي ومنطقته الصحيحة',
+      );
+    }
+  }
   async createVendor(ownerId: string, dto: VendorDto) {
+    // ADV5-GEO P1-3: the creation pin bypassed the service-area
+    // check that only updateVendorProfile had — a far-village
+    // vendor could register a city-centre pin, top «nearest» and
+    // take the same-area fee. Same gate at creation.
+    if (!isWithinServiceArea(Number(dto.lat), Number(dto.lng))) {
+      throw new BadRequestException(
+        'الموقع ده برّه نطاق مدينة الخدمة — حدّد دبوس النشاط في مكانه الحقيقي داخل ديرب نجم وقراها',
+      );
+    }
+    this.assertVendorPinMatchesArea(dto.area, Number(dto.lat), Number(dto.lng));
     // Audit-api-edge H1: vendor imageUrl was arbitrary text — a
     // planted sensitive-photo URL fed the signer oracle.
     if (!isSafePublicImageUrl(dto.imageUrl)) {
@@ -2356,6 +2393,13 @@ export class CatalogService {
    *  «مدفوع»). 404 when the owner user or the category does not exist;
    *  403 for anyone but the owner (DB role check, not just the JWT). */
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
+    // ADV5-GEO P1-3: same service-area pin gate on owner-create.
+    if (!isWithinServiceArea(Number(dto.lat), Number(dto.lng))) {
+      throw new BadRequestException(
+        'الموقع ده برّه نطاق مدينة الخدمة — حدّد دبوس النشاط في مكانه الحقيقي داخل ديرب نجم وقراها',
+      );
+    }
+    this.assertVendorPinMatchesArea(dto.area, Number(dto.lat), Number(dto.lng));
     if (!isSafePublicImageUrl(dto.imageUrl)) {
       throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
     }
@@ -3477,8 +3521,22 @@ export class CatalogService {
       v.nameAr = name;
     }
     for (const key of ['description', 'hours', 'area', 'city'] as const) {
-      if (b[key] !== undefined)
-        (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
+      if (b[key] !== undefined) {
+        const text = asText(key, b[key]);
+        // ADV5-GEO P2-13: an approved activity may not blank its
+        // area/city (origin zone drives fee + nearest ranking) —
+        // same rule as clearing its pin.
+        if (
+          (key === 'area' || key === 'city') &&
+          v.status === 'approved' &&
+          !text
+        ) {
+          throw new BadRequestException(
+            'ماينفعش تفرّغ منطقة أو مدينة نشاط معتمد — اكتب المنطقة الصحيحة بدل المسح',
+          );
+        }
+        (v as unknown as Record<string, unknown>)[key] = text;
+      }
     }
     if (b.imageUrl !== undefined) {
       const img = asText('imageUrl', b.imageUrl);
@@ -3594,6 +3652,8 @@ export class CatalogService {
           'الموقع ده برّه نطاق مدينة الخدمة — حدّد دبوس النشاط في مكانه الحقيقي داخل ديرب نجم وقراها',
         );
       }
+      if (lat !== null && lng !== null)
+        this.assertVendorPinMatchesArea(v.area, lat, lng);
       pinAudit = {
         oldLat: v.lat != null ? Number(v.lat) : null,
         oldLng: v.lng != null ? Number(v.lng) : null,

@@ -752,15 +752,17 @@ export function courierNearbyPushTag(orderId: string): string {
  *  متاحة (assign/pool/accept يحرّروها كسولًا بشرط ذرّي). */
 export const DELIVERY_OFFER_TTL_MINUTES = 30;
 
-// هل عرض المهمة على المندوب ده انتهى؟ (pending + مسندة + عدّت المهلة من آخر تحديث)
+// هل عرض المهمة على المندوب ده انتهى؟ ADV5 P2-5: المهلة من لحظة
+// الإسناد (courierAssignedAt) لا من updatedAt — أي تحديث للصف
+// (وقت تجهيز/انضمام مجموعة) كان يصفّر المهلة ويمدّ الحبس 30 دقيقة.
 export function isDeliveryOfferExpired(
   status: string | null | undefined,
   courierId: string | null | undefined,
-  updatedAt: Date | string | null | undefined,
+  courierAssignedAt: Date | string | null | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  if (status !== 'pending' || !courierId || !updatedAt) return false;
-  const t = new Date(updatedAt).getTime();
+  if (status !== 'pending' || !courierId || !courierAssignedAt) return false;
+  const t = new Date(courierAssignedAt).getTime();
   if (!Number.isFinite(t)) return false;
   return nowMs - t >= DELIVERY_OFFER_TTL_MINUTES * 60 * 1000;
 }
@@ -834,4 +836,79 @@ export function cashToCollectForOrders(
     if (Number.isFinite(t) && t > 0) sum += t;
   }
   return Math.round((sum + Number.EPSILON) * 100) / 100;
+}
+
+// ---- ADV5 delivery/geo fixes (2026-12-21) ----
+
+/** ADV5-GEO P1-2: GPS plausibility. The old gate required BOTH
+ *  jump>2km AND speed>200km/h inside 10 minutes, so 1.99km hops
+ *  every ~5s crossed the country unrefused, and waiting 10 minutes
+ *  made any teleport free. Now: implied speed above 120 km/h is
+ *  refused at any jump size (with a 0.5km GPS-drift allowance),
+ *  whatever the elapsed time. A first fix has no predecessor —
+ *  the caller gates it by service area instead. */
+export const COURIER_GPS_MAX_SPEED_KMH = 120;
+export function courierGpsJumpRejected(
+  prevLat: number | null | undefined,
+  prevLng: number | null | undefined,
+  prevAtMs: number | null | undefined,
+  lat: number,
+  lng: number,
+  nowMs: number = Date.now(),
+): boolean {
+  if (prevLat == null || prevLng == null || !prevAtMs) return false;
+  const jumpKm = haversineKm(Number(prevLat), Number(prevLng), lat, lng);
+  if (!Number.isFinite(jumpKm) || jumpKm <= 0.5) return false;
+  const hours = Math.max((nowMs - prevAtMs) / 3600000, 1 / 3600);
+  return jumpKm / hours > COURIER_GPS_MAX_SPEED_KMH;
+}
+
+/** ADV5-DELIVERY P1-2: does a courier's declared coverage cover a
+ *  job whose pickup/destination areas are `targets`? Same zone, or
+ *  a substring match either way on the normalised base name. No
+ *  target known at all = cannot filter, so it matches (the pool
+ *  itself stays open; this only bounds the push fan-out). */
+export function courierCoverageMatches(
+  coverageAreas: string[] | null | undefined,
+  targets: Array<string | null | undefined>,
+): boolean {
+  const wanted = targets.map((t) => (t ?? '').trim()).filter(Boolean);
+  if (!wanted.length) return true;
+  const areas = (coverageAreas ?? []).map((a) => a.trim()).filter(Boolean);
+  if (!areas.length) return false;
+  return areas.some((area) =>
+    wanted.some((target) => {
+      const za = areaZoneId(area);
+      const zt = areaZoneId(target);
+      if (za && zt && za === zt) return true;
+      const ba = normalizeArea(area);
+      const bt = normalizeArea(target);
+      return !!ba && !!bt && (ba.includes(bt) || bt.includes(ba));
+    }),
+  );
+}
+
+/** ADV5-DELIVERY P2-9: free text shown before acceptance (open-
+ *  request text) must not carry a phone number — customers write
+ *  their own number into it. Egyptian mobiles and long digit runs
+ *  (Arabic-Indic digits too) are masked. */
+export function redactPhonesInText(
+  text: string | null | undefined,
+): string | null {
+  if (text == null) return null;
+  return String(text)
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/(?:\+?20|0)?1[0125](?:[\s-]?\d){8}/g, '•••')
+    .replace(/\d{9,}/g, '•••');
+}
+
+/** ADV5-DELIVERY P1-5: accept↔apologize loop cap. The third
+ *  apology on the SAME job (2 prior), or the eleventh in 24h,
+ *  turns the apologizer into a decliner for that job — he can no
+ *  longer re-accept it and re-fire every notification + code. */
+export function apologizeBecomesDecline(
+  priorSameJob: number,
+  priorLast24h: number,
+): boolean {
+  return priorSameJob >= 2 || priorLast24h >= 10;
 }

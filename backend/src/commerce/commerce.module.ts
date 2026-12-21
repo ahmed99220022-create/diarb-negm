@@ -425,6 +425,10 @@ import {
   DELIVERY_OFFER_TTL_MINUTES,
   effectiveDeliveryFee,
   cashToCollectForOrders,
+  courierCoverageMatches,
+  redactPhonesInText,
+  apologizeBecomesDecline,
+  isWithinServiceArea,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
@@ -3138,7 +3142,19 @@ export class CommerceService {
     d: Delivery,
     revealDeliveryCode = false,
     maskCustomer = false,
+    maskTerminalPersonal: 'courier' | 'customer' | false = false,
   ) {
+    // ADV5 P1-4: a finished job keeps order number/fee/status for
+    // history, but the customer's address/phone (courier view) and
+    // the courier's phone (customer view) die with the job — a
+    // courier who delivered 300 orders must not harvest 300 homes
+    // forever, even after suspension. Owner/vendor lists do not
+    // pass this flag (their panels are the record of the order).
+    const terminal = d.status === 'delivered' || d.status === 'cancelled';
+    const hidePersonal =
+      maskCustomer || (maskTerminalPersonal === 'courier' && terminal);
+    const hideCourierPhone =
+      hidePersonal || (maskTerminalPersonal === 'customer' && terminal);
     const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     const o = d.orderId
       ? await this.orders.findOne({ where: { id: d.orderId } })
@@ -3247,7 +3263,7 @@ export class CommerceService {
       pickupWindowEnd,
       // رقم المندوب — يظهر للعميل والتاجر في سياق طلبهم فقط (قوائمهم
       // مقيّدة بطلباتهم أصلًا؛ المجمّع لا يعرض مهمة مسندة إلا لصاحبها).
-      courierPhone: realPhone(cu?.phone) ?? null,
+      courierPhone: hideCourierPhone ? null : (realPhone(cu?.phone) ?? null),
       // كود تأكيد التسليم: القيمة نفسها لا تظهر إلا للعميل صاحب الطلب
       // (revealDeliveryCode — تُمرَّر true من myOrderDeliveries فقط)؛
       // كل القراءات الأخرى تحمل deliveryCodeSet (هل يوجد كود فعّال).
@@ -3272,23 +3288,25 @@ export class CommerceService {
       isPickup,
       deliveryType: o?.deliveryType ?? null,
       payableTotal:
-        maskCustomer || groupTotal == null
+        hidePersonal || groupTotal == null
           ? null
           : round2(groupTotal + displayFee),
-      deliveryAddress: maskCustomer ? maskedArea : fullAddress,
+      deliveryAddress: hidePersonal ? maskedArea : fullAddress,
+      // ADV5 P2-9: the raw row spread carries pickupAddress too.
+      pickupAddress: hidePersonal ? (v?.nameAr ?? null) : d.pickupAddress,
       deliveryAddressDetails: addr
         ? {
-            label: maskCustomer ? null : (addr.label ?? null),
-            labelEn: maskCustomer ? null : (addr.labelEn ?? null),
-            labelAr: maskCustomer ? null : (addr.labelAr ?? null),
-            street: maskCustomer ? null : (addr.street ?? null),
-            building: maskCustomer ? null : (addr.building ?? null),
-            floor: maskCustomer ? null : (addr.floor ?? null),
-            apartment: maskCustomer ? null : (addr.apartment ?? null),
+            label: hidePersonal ? null : (addr.label ?? null),
+            labelEn: hidePersonal ? null : (addr.labelEn ?? null),
+            labelAr: hidePersonal ? null : (addr.labelAr ?? null),
+            street: hidePersonal ? null : (addr.street ?? null),
+            building: hidePersonal ? null : (addr.building ?? null),
+            floor: hidePersonal ? null : (addr.floor ?? null),
+            apartment: hidePersonal ? null : (addr.apartment ?? null),
             area: addr.area ?? null,
             city: addr.city ?? null,
             governorate: addr.governorate ?? null,
-            phone: maskCustomer ? null : (addr.phone ?? null),
+            phone: hidePersonal ? null : (addr.phone ?? null),
           }
         : null,
       customerPhone: maskCustomer
@@ -3315,7 +3333,9 @@ export class CommerceService {
       // ومنين، والعميل يشوف المبلغ قبل التسليم. payableTotal هو
       // نفسه الكاش المستحق (ثمن الحاجة + الأجرة الثابتة).
       isOpenRequest: !!o?.isOpenRequest,
-      openRequestText: o?.openRequestText ?? null,
+      openRequestText: hidePersonal
+        ? redactPhonesInText(o?.openRequestText ?? null)
+        : (o?.openRequestText ?? null),
       shopName: o?.shopName ?? null,
       purchaseAmount:
         o?.purchaseAmount != null ? Number(o.purchaseAmount) : null,
@@ -3328,10 +3348,10 @@ export class CommerceService {
             displayFee,
           )
         : null,
-      total: maskCustomer ? null : groupTotal,
+      total: hidePersonal ? null : groupTotal,
       paymentMethod: o?.paymentMethod ?? null,
-      customerName: maskCustomer ? null : (orderUser?.fullName ?? null),
-      customerId: maskCustomer ? null : (o?.userId ?? null),
+      customerName: hidePersonal ? null : (orderUser?.fullName ?? null),
+      customerId: hidePersonal ? null : (o?.userId ?? null),
       courierName: cu?.fullName ?? d.courierNameSnapshot ?? null,
       // DESIGN216 tracking: affiliation is visible to the customer on
       // his own order (company name or «حر») — same label rule as the
@@ -3366,7 +3386,7 @@ export class CommerceService {
       // Display-audit: courier must know exact cash to collect.
       receiptStatus: o?.receiptStatus ?? null,
       paymentMode: o?.paymentModeSnapshot ?? null,
-      balanceDue: maskCustomer ? null : o ? Number(o.balanceDue ?? 0) : null,
+      balanceDue: hidePersonal ? null : o ? Number(o.balanceDue ?? 0) : null,
       balanceMethod: o?.balanceMethod ?? null,
       // P1-4: كاش مهمة المجموعة = مجموع كل طلباتها + الأجرة مرة
       // واحدة (كان anchor بس فيحصّل المندوب ناقصًا).
@@ -3429,9 +3449,17 @@ export class CommerceService {
     list: Delivery[],
     revealDeliveryCode = false,
     maskCustomer = false,
+    maskTerminalPersonal: 'courier' | 'customer' | false = false,
   ) {
     const rows = await Promise.all(
-      list.map((d) => this.enrichDelivery(d, revealDeliveryCode, maskCustomer)),
+      list.map((d) =>
+        this.enrichDelivery(
+          d,
+          revealDeliveryCode,
+          maskCustomer,
+          maskTerminalPersonal,
+        ),
+      ),
     );
     // إثبات التسليم base64 خارج قوائم التوصيل (علم وجود بس).
     return rows.map(
@@ -4159,28 +4187,48 @@ export class CommerceService {
     // failure must never break the order confirmation that created
     // the task. notify() also pushes to each courier's devices.
     try {
+      // ADV5 P1-2: the fan-out used to hit EVERY available courier
+      // in every area, sequentially inside the confirm request,
+      // carrying the customer's name/id before acceptance (undoing
+      // the pool masking). Now: coverage-filtered, capped at 50,
+      // sent in parallel batches of 10, and NO customer identity —
+      // a courier learns who the customer is only by accepting.
       const _f32all = await this.couriers.find({
         where: { status: 'approved' },
+        order: { lastLocationAt: 'DESC', createdAt: 'DESC' },
+        take: 500,
       });
       const _f32eff = await this.people.effectiveAvailability(_f32all);
-      for (const _f32c of _f32all) {
-        if (_f32eff.get(_f32c.id)?.availability !== 'available') continue;
-        if (courierProfileIncomplete(_f32c)) continue;
-        await this.notify(
-          _f32c.userId,
-          'delivery',
-          'مهمة توصيل جديدة متاحة',
-          `مهمة توصيل جديدة للطلب ${o.orderNumber} من «${vendor.nameAr}» — أجرة ${Number(_r16delivery.fee)} جنيه — اقبلها من مجمّع المهام`,
-          {
-            deliveryId: _r16delivery.id,
-            orderId: o.id,
-            customerId: o.userId,
-            customerName: _r16dcn,
-            merchantName: vendor.nameAr,
-            vendorId: vendor.id,
-            actionKind: 'delivery_review',
-            senderName: vendor.nameAr,
-          },
+      const _f32targets = _f32all
+        .filter(
+          (_f32c) =>
+            _f32eff.get(_f32c.id)?.availability === 'available' &&
+            !courierProfileIncomplete(_f32c) &&
+            courierCoverageMatches(_f32c.coverageAreas, [
+              vendor.area,
+              vendor.city,
+              o.place,
+            ]),
+        )
+        .slice(0, 50);
+      for (let i = 0; i < _f32targets.length; i += 10) {
+        await Promise.allSettled(
+          _f32targets.slice(i, i + 10).map((_f32c) =>
+            this.notify(
+              _f32c.userId,
+              'delivery',
+              'مهمة توصيل جديدة متاحة',
+              `مهمة توصيل جديدة للطلب ${o.orderNumber} من «${vendor.nameAr}» — أجرة ${Number(_r16delivery.fee)} جنيه — اقبلها من مجمّع المهام`,
+              {
+                deliveryId: _r16delivery.id,
+                orderId: o.id,
+                merchantName: vendor.nameAr,
+                vendorId: vendor.id,
+                actionKind: 'delivery_review',
+                senderName: vendor.nameAr,
+              },
+            ),
+          ),
         );
       }
     } catch {
@@ -5674,6 +5722,14 @@ export class CommerceService {
           'إحداثيات مكان التوصيل غير صحيحة — خط العرض بين -90 و 90 وخط الطول بين -180 و 180',
         );
       }
+      // ADV5-GEO P1-5: destination coords were range-checked only —
+      // a pin in another city priced by a city place name and fired
+      // «nearby» from a fiction. Outside the service area = 400.
+      if (!isWithinServiceArea(la, ln)) {
+        throw new BadRequestException(
+          'إحداثيات مكان التوصيل خارج نطاق خدمة المدينة — حدّد موقعك الصحيح أو امسح الدبوس',
+        );
+      }
       deliveryLat = la;
       deliveryLng = ln;
     }
@@ -5874,6 +5930,19 @@ export class CommerceService {
         throw new BadRequestException('مكان التوصيل مش مطابق للعنوان المختار');
       }
       effectivePlace = addrPlace;
+    }
+    // ADV5-GEO P1-4: no explicit coords on the order -> inherit
+    // the saved address pin (captured in the address form), so
+    // «المندوب قرب منك» works in real use, not only API tests.
+    if (
+      deliveryLat == null &&
+      dto.deliveryType !== 'pickup' &&
+      address?.lat != null &&
+      address?.lng != null &&
+      isWithinServiceArea(Number(address.lat), Number(address.lng))
+    ) {
+      deliveryLat = Number(address.lat);
+      deliveryLng = Number(address.lng);
     }
     const deliveryFee =
       dto.deliveryType === 'pickup'
@@ -6614,6 +6683,18 @@ export class CommerceService {
           cashOnDeliveryFee: fee,
           walletCreditApplied: 0,
           place: effectivePlace,
+          deliveryLat:
+            address?.lat != null &&
+            address?.lng != null &&
+            isWithinServiceArea(Number(address.lat), Number(address.lng))
+              ? Number(address.lat)
+              : null,
+          deliveryLng:
+            address?.lat != null &&
+            address?.lng != null &&
+            isWithinServiceArea(Number(address.lat), Number(address.lng))
+              ? Number(address.lng)
+              : null,
           idempotencyKey: idemKey,
           idempotencyFingerprint: idemFingerprint,
           isOpenRequest: true,
@@ -6778,27 +6859,56 @@ export class CommerceService {
     });
     if (rejection) throw new BadRequestException(rejection);
     const wasRecorded = o.purchaseAmount != null;
-    const prevAmount = o.purchaseAmount ?? null;
-    // تحديث جزئي مشروط بالمبلغ السابق — save(o) كاملًا من قراءة
-    // قديمة كان يكتب فوق أي تغيير متزامن على الطلب.
-    const claim = await this.orders.update(
-      {
-        id: o.id,
-        purchaseAmount: prevAmount ?? IsNull(),
-      },
-      {
-        purchaseAmount: amount,
-        purchaseReceiptPhotoUrl: receiptPhotoUrl,
-        purchasedAt: new Date(),
-        subtotal: amount,
-        total: amount,
-      },
-    );
-    if (!claim.affected) {
-      throw new ConflictException(
-        'مبلغ الشراء اتغيّر في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+    // ADV5 P1-3: the claim used to be conditioned ONLY on the
+    // previous purchaseAmount. A courier who apologized / was
+    // reassigned (amount cleared back to null) could land his
+    // in-flight write afterwards and the REPLACEMENT courier
+    // inherited a purchase he never paid; same for a cancelled
+    // order or a job already on_way. One transaction locks the
+    // delivery row then the order row and re-checks ownership +
+    // both statuses + the amount rules on the locked rows.
+    await this.ds.transaction(async (tx) => {
+      const lockedD = await tx.findOne(Delivery, {
+        where: { id: d.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const lockedO = await tx.findOne(Order, {
+        where: { id: o.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedD || lockedD.courierId !== c.id)
+        throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
+      if (!lockedO || !canRecordPurchase(lockedD.status, lockedO.status))
+        throw new ConflictException(
+          'حالة المهمة أو الطلب اتغيّرت — حدّث الصفحة وحاول مرة أخرى',
+        );
+      const lockedRejection = purchaseAmountRejection({
+        amount,
+        previousAmount: lockedO.purchaseAmount,
+        deliveryStatus: lockedD.status,
+        hasReceiptPhoto: !!receiptPhotoUrl,
+      });
+      if (lockedRejection) throw new BadRequestException(lockedRejection);
+      const claim = await tx.update(
+        Order,
+        {
+          id: o.id,
+          purchaseAmount: lockedO.purchaseAmount ?? IsNull(),
+        },
+        {
+          purchaseAmount: amount,
+          purchaseReceiptPhotoUrl: receiptPhotoUrl,
+          purchasedAt: new Date(),
+          subtotal: amount,
+          total: amount,
+        },
       );
-    }
+      if (!claim.affected) {
+        throw new ConflictException(
+          'مبلغ الشراء اتغيّر في نفس اللحظة — حدّث الصفحة وحاول مرة أخرى',
+        );
+      }
+    });
     o.purchaseAmount = amount;
     o.purchaseReceiptPhotoUrl = receiptPhotoUrl;
     o.purchasedAt = new Date();
@@ -8072,9 +8182,14 @@ export class CommerceService {
       o.deliveryType !== 'pickup'
     ) {
       const dj = await this.findDeliveryForOrder(o);
+      // ADV5 P1-1: the guard used to require status 'on_way' only —
+      // a vendor PATCH 'delivered' while the courier had ACCEPTED
+      // or PICKED UP the goods completed the job, freed the courier
+      // and bypassed the customer code entirely. Any live courier
+      // tenure blocks the vendor mark; pickup / no-courier keep it.
       if (
         dj &&
-        dj.status === 'on_way' &&
+        ['accepted', 'picked_up', 'on_way'].includes(dj.status) &&
         (dj.courierId || dj.deliveryCodeLockedAt)
       ) {
         const dbUser =
@@ -31734,7 +31849,38 @@ export class CommerceService {
         'ماينفعش تمسح مهمة التوصيل دي: شايلة طلبات متعددة — امسح الطلبات الأول',
       );
     }
-    await this.deliveries.remove(d);
+    // ADV5 P2-2: conditional delete on the status we checked — an
+    // accept landing between check and remove used to delete an
+    // ACCEPTED job and strand the courier busy with no task.
+    const deleted = await this.deliveries.delete({ id, status: d.status });
+    if (!deleted.affected) {
+      throw new ConflictException(
+        'حالة مهمة التوصيل اتغيّرت — حدّث الصفحة وحاول مرة أخرى',
+      );
+    }
+    // Deleting a pending job of a LIVE vendor order strands it
+    // silently until the vendor re-PATCHes confirmed/preparing
+    // (which recreates it). Tell the vendor team explicitly.
+    if (
+      d.status === 'pending' &&
+      anchor &&
+      !['cancelled', 'delivered'].includes(anchor.status) &&
+      anchor.vendorId
+    ) {
+      const vendor = await this.vendors.findOne({
+        where: { id: anchor.vendorId },
+      });
+      if (vendor) {
+        await this.notifyVendorTeamWithPerm(
+          vendor,
+          'deliveries.view',
+          'delivery',
+          'اتحذفت مهمة توصيل طلبك',
+          `حذفت الإدارة مهمة توصيل الطلب ${anchor.orderNumber} — حدّث حالة الطلب إلى «جاري التجهيز» لإعادة إنشاء مهمة توصيل`,
+          { orderId: anchor.id, actionKind: 'delivery_review' },
+        ).catch(() => undefined);
+      }
+    }
     const actor = await this.users.findOne({ where: { id: user.id } });
     await this.audit.save(
       this.audit.create({
@@ -31898,7 +32044,7 @@ export class CommerceService {
    *  الفائز الوحيد يحرّر ويُشعر المندوب والتاجر؛ الخاسر لا يفعل شيئًا.
    *  بيرجع true لو العرض اتحرّر فعلًا في النداء ده. */
   private async releaseExpiredOffer(d: Delivery): Promise<boolean> {
-    if (!isDeliveryOfferExpired(d.status, d.courierId, d.updatedAt))
+    if (!isDeliveryOfferExpired(d.status, d.courierId, d.courierAssignedAt))
       return false;
     const oldCourierId = d.courierId;
     const cutoff = new Date(
@@ -31909,9 +32055,9 @@ export class CommerceService {
         id: d.id,
         status: 'pending',
         courierId: oldCourierId ?? IsNull(),
-        updatedAt: LessThan(cutoff),
+        courierAssignedAt: LessThan(cutoff),
       },
-      { courierId: null },
+      { courierId: null, courierAssignedAt: null },
     );
     if (!claim.affected) return false;
     d.courierId = null;
@@ -31963,6 +32109,7 @@ export class CommerceService {
       const pending = await this.deliveries.find({
         where: [{ status: 'pending' }],
         order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const d of pending) await this.releaseExpiredOffer(d);
       const all = await this.enrichDeliveries(pending);
@@ -31988,9 +32135,13 @@ export class CommerceService {
     // not leak to me (the frontend hid them, the API returned them).
     // R35 courier fix (S10-D2) / W-GPS (D2): jobs I refused are
     // excluded too — I am never re-offered them.
+    // ADV5 P1-6: bounded pool page (oldest first — the jobs that
+    // waited longest); an unbounded pending table was enriched
+    // row-by-row on every poll.
     const list = await this.deliveries.find({
       where: [{ status: 'pending' }],
       order: { createdAt: 'ASC' },
+      take: 200,
     });
     // P1-3: العروض المنتهية ترجع للمجمّع قبل الفلترة — مهمة محبوسة
     // عند مندوب اختفى تظهر متاحة من أول قراءة بعد المهلة.
@@ -32014,7 +32165,10 @@ export class CommerceService {
   async vendorDeliveries(user: AuthedUser) {
     if (user.role === 'admin') {
       return this.enrichDeliveries(
-        await this.deliveries.find({ order: { createdAt: 'DESC' } }),
+        await this.deliveries.find({
+          order: { createdAt: 'DESC' },
+          take: 200,
+        }),
       );
     }
     // R35 — role-column free + scoped: a vendor reads his businesses'
@@ -32025,15 +32179,26 @@ export class CommerceService {
     if (!ids.length) throw new ForbiddenException('حسابك مش حساب تاجر');
     const orders = await this.orders.find({
       where: ids.map((id) => ({ vendorId: id })),
+      select: { id: true },
+      order: { createdAt: 'DESC' },
+      take: 1000,
     });
     const orderIds = orders.map((o) => o.id);
     if (!orderIds.length) return [];
-    return this.enrichDeliveries(
-      await this.deliveries.find({
-        where: orderIds.map((id) => ({ orderId: id })),
-        order: { createdAt: 'DESC' },
-      }),
-    );
+    // ADV5 P2-4: a group job is visible to EVERY member vendor,
+    // not only the anchor's — match orderId OR groupOrderIds in
+    // SQL (jsonb containment), newest 200.
+    const rows = await this.deliveries
+      .createQueryBuilder('d')
+      .where('d."orderId" IN (:...oids)', { oids: orderIds })
+      .orWhere(
+        `EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(d."groupOrderIds", '[]'::jsonb)) g WHERE g IN (:...oids))`,
+        { oids: orderIds },
+      )
+      .orderBy('d."createdAt"', 'DESC')
+      .take(200)
+      .getMany();
+    return this.enrichDeliveries(rows);
   }
 
   /** Fix round 18 (B-08, A-03) — the OWNER's delivery tab: every
@@ -32092,29 +32257,36 @@ export class CommerceService {
       if (!UUID_RE.test(q.courierId)) return [];
       where.courierId = q.courierId;
     }
-    let list = await this.deliveries.find({
-      where,
-      order: { createdAt: 'DESC' },
-    });
-    if (scopeVendorId) {
+    // ADV5 P1-6/P2-4: vendor scoping (scoped employee or
+    // ?vendorId=) matches group membership too, in SQL; the list
+    // is capped at the newest 200 instead of enriching the table.
+    const vendorScope = scopeVendorId ?? q.vendorId ?? null;
+    let list: Delivery[];
+    if (vendorScope) {
       const vOrders = await this.orders.find({
-        where: { vendorId: scopeVendorId },
+        where: { vendorId: vendorScope },
+        select: { id: true },
+        order: { createdAt: 'DESC' },
+        take: 1000,
       });
-      const ids = new Set(vOrders.map((o) => o.id));
-      list = list.filter(
-        (d) =>
-          ids.has(d.orderId) ||
-          (d.groupOrderIds ?? []).some((id) => ids.has(id)),
-      );
-    }
-    if (q.vendorId) {
-      // A delivery carries no vendor column — its vendor is the anchor
-      // order's vendor (group jobs anchor at one order).
-      const vOrders = await this.orders.find({
-        where: { vendorId: q.vendorId },
+      const oids = vOrders.map((o) => o.id);
+      if (!oids.length) return [];
+      const qb = this.deliveries
+        .createQueryBuilder('d')
+        .where(
+          `(d."orderId" IN (:...oids) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(d."groupOrderIds", '[]'::jsonb)) g WHERE g IN (:...oids)))`,
+          { oids },
+        );
+      if (q.status) qb.andWhere('d.status = :st', { st: q.status });
+      if (q.courierId)
+        qb.andWhere('d."courierId" = :cid', { cid: q.courierId });
+      list = await qb.orderBy('d."createdAt"', 'DESC').take(200).getMany();
+    } else {
+      list = await this.deliveries.find({
+        where,
+        order: { createdAt: 'DESC' },
+        take: 200,
       });
-      const ids = new Set(vOrders.map((o) => o.id));
-      list = list.filter((d) => ids.has(d.orderId));
     }
     return this.enrichDeliveries(list);
   }
@@ -32223,11 +32395,14 @@ export class CommerceService {
         }
       }
     }
-    // GEO-EXTRA P1-2: bounded candidate load (nearest-first sort
-    // needs the pool, but never an unbounded table scan into JS).
+    // ADV5 P2-3: the candidate window was the OLDEST 1000 approved
+    // couriers — past 1000, a new courier never appeared for any
+    // vendor. Freshest location first (then newest account), so
+    // the bounded window holds the couriers who can actually take
+    // a job now; availability filtering happens right after.
     const all = await this.couriers.find({
       where: { status: 'approved' },
-      order: { createdAt: 'ASC' },
+      order: { lastLocationAt: 'DESC', createdAt: 'DESC' },
       take: 1000,
     });
     const eff = await this.people.effectiveAvailability(all);
@@ -32275,7 +32450,7 @@ export class CommerceService {
       coverageAreas: c.coverageAreas ?? [],
       status: c.status,
       availability: 'available' as const,
-      hasActiveDelivery: false,
+      hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
       ratingAvg: Number(c.ratingAvg ?? 0),
       hasFreshLocation: !!(
         c.lat != null &&
@@ -32585,21 +32760,19 @@ export class CommerceService {
     );
     // Notify AFTER the transaction commits (a rollback must not leave
     // a bell behind for an offer that never happened).
-    const _r15dcnP = await this.customerPersonOf(o?.userId);
-    const _r15dcn = _r15dcnP.name;
+    // ADV5 P2-9: an OFFERED (not yet accepted) courier gets no
+    // customer name/id — same masking rule as the pool. He learns
+    // the customer by accepting.
     const cu = await this.couriers.findOne({ where: { id: courierId } });
     if (cu) {
       await this.notify(
         cu.userId,
         'delivery',
         'مهمة توصيل جديدة',
-        `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber ?? 'غير محدد'} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`,
+        `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber ?? 'غير محدد'} من «${v?.nameAr ?? 'نشاط'}»`,
         {
           deliveryId: d.id,
           orderId: d.orderId,
-          customerId: o?.userId ?? null,
-          customerName: _r15dcn,
-          customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null,
           merchantName: v?.nameAr ?? null,
           vendorId: v?.id ?? null,
           senderName: v?.nameAr ?? null,
@@ -32923,14 +33096,21 @@ export class CommerceService {
       where: { id: accepted.d.orderId },
     });
     if (_oaOrder?.isOpenRequest && _oaOrder.status === 'new') {
-      _oaOrder.status = 'with_courier';
-      await this.orders.save(_oaOrder);
-      await this.orders.manager.save(OrderStatusHistory, {
-        orderId: _oaOrder.id,
-        status: 'with_courier',
-        changedBy: user.id,
-        note: 'المندوب قبل الطلب المفتوح — هيشتري من المحل ويوصّل',
-      });
+      // ADV5 P1-7: conditional flip, never save() of a stale copy —
+      // a customer cancel landing first must not be overwritten
+      // back to life ('with_courier') by the accept.
+      const flip = await this.orders.update(
+        { id: _oaOrder.id, status: 'new', isOpenRequest: true },
+        { status: 'with_courier' },
+      );
+      if (flip.affected) {
+        await this.orders.manager.save(OrderStatusHistory, {
+          orderId: _oaOrder.id,
+          status: 'with_courier',
+          changedBy: user.id,
+          note: 'المندوب قبل الطلب المفتوح — هيشتري من المحل ويوصّل',
+        });
+      }
     }
     // S1: الكود وُلد على هذا الكائن للتو — الرد للمندوب عبر enrich
     // (deliveryCodeSet فقط، القيمة للعميل وحده في my-orders).
@@ -32998,11 +33178,14 @@ export class CommerceService {
         .filter((g) => g.userId === userId)
         .map((g) => g.orderNumber)
         .join('، ');
+      // ADV5 P2-10: the code value itself no longer sits in the
+      // bell text forever — it lives only in the customer's own
+      // order view (my-orders); the bell just points there.
       await this.notify(
         userId,
         'delivery',
         'كود استلام طلبك',
-        `كود تسليم الطلب ${numbers} هو ${code} — أدخل الكود في تطبيقك عندما يطلب منك المندوب تأكيد التسليم، ولا تشاركه مع أي شخص آخر`,
+        `كود تسليم الطلب ${numbers} جاهز في صفحة طلبك — افتح تتبع الطلب لعرضه، وأدخله في تطبيقك عندما يطلب منك المندوب تأكيد التسليم، ولا تشاركه مع أي شخص آخر`,
         { orderId: d.orderId, deliveryId: d.id },
       );
     }
@@ -33163,6 +33346,30 @@ export class CommerceService {
             : `لا يمكن الاعتذار عن مهمة ${row.status === 'picked_up' || row.status === 'on_way' ? 'قيد التنفيذ' : row.status} — تواصل مع الإدارة`,
         );
       }
+      // ADV5 P1-5: accept↔apologize loop cap. Apologies are
+      // audited (delivery.apologized); the third on this job, or
+      // the eleventh in 24h, records him as a DECLINER of this
+      // job — he cannot re-accept it and re-fire vendor/customer/
+      // admin/company notifications + a fresh code endlessly.
+      const priorSameJob = await tx.count(AuditLog, {
+        where: {
+          action: 'delivery.apologized',
+          resourceId: row.id,
+          actorId: user.id,
+        },
+      });
+      const priorLast24h = await tx.count(AuditLog, {
+        where: {
+          action: 'delivery.apologized',
+          actorId: user.id,
+          createdAt: MoreThanOrEqual(new Date(Date.now() - 24 * 3600 * 1000)),
+        },
+      });
+      if (apologizeBecomesDecline(priorSameJob, priorLast24h)) {
+        const declined = [...(row.declinedCourierIds ?? [])];
+        if (!declined.includes(c.id)) declined.push(c.id);
+        row.declinedCourierIds = declined;
+      }
       row.status = 'pending';
       row.courierId = null; // back to the pool — must be null, not undefined (see reject())
       row.courierAssignedAt = null;
@@ -33275,11 +33482,10 @@ export class CommerceService {
     }
     if (d0.courierId === courierId)
       throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
-    const oldCourierId = d0.courierId;
     // P2-3: نفس قفل/فحص حياة الطلب زي assign/accept — إعادة إسناد
     // مهمة طلب ملغي كانت تعرضها على مندوب جديد فيُحبس بعرض لا يقدر
     // يقبله. مفاتيح التسلسل نفسها بتاعة الإلغاء.
-    const result = await runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
+    const result0 = await runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
       this.ds.transaction(async (tx) => {
         this.assertDeliveryOrdersLive(await this.lockDeliveryOrders(tx, d0));
         // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
@@ -33334,7 +33540,13 @@ export class CommerceService {
             'هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل',
           );
         const rowWasAccepted = row.status === 'accepted';
+        // ADV5 P2-1: the REAL previous courier is read under the
+        // row lock — a concurrent reassign that landed first
+        // changed him, and the pre-transaction d0 read notified /
+        // freed the wrong man while the actual holder stayed busy.
+        const lockedOldCourierId = row.courierId;
         row.courierId = courierId;
+        row.courierAssignedAt = new Date();
         row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
         this.voidDeliveryCodeFields(row);
         this.clearDeliverySnapshots(row);
@@ -33343,14 +33555,16 @@ export class CommerceService {
         // الإرجاع للمقبول بس (ومبلغ شراء الطلب المفتوح معاه).
         if (rowWasAccepted)
           await this.revertOrdersAfterCourierRelease(tx, row, user.id);
-        return row;
+        return { row, lockedOldCourierId };
       }),
     );
+    const result = result0.row;
+    const oldCourierIdLocked = result0.lockedOldCourierId;
     // AFTER commit: فرّغ القديم، وأشعر الأطراف، وسجّل التدقيق.
-    if (oldCourierId) await this.freeCourierIfIdle(oldCourierId);
+    if (oldCourierIdLocked) await this.freeCourierIfIdle(oldCourierIdLocked);
     const { order: o, groupVendors } = await this.deliveryVendors(result);
-    const oldC = oldCourierId
-      ? await this.couriers.findOne({ where: { id: oldCourierId } })
+    const oldC = oldCourierIdLocked
+      ? await this.couriers.findOne({ where: { id: oldCourierIdLocked } })
       : null;
     const newC = await this.couriers.findOne({ where: { id: courierId } });
     const oldName = oldC ? await this.customerNameOf(oldC.userId) : null;
@@ -33368,7 +33582,7 @@ export class CommerceService {
         resourceId: result.id,
         details: {
           orderId: result.orderId,
-          oldCourierId: oldCourierId ?? null,
+          oldCourierId: oldCourierIdLocked ?? null,
           newCourierId: courierId,
           reason: reason ?? null,
         },
@@ -33396,7 +33610,6 @@ export class CommerceService {
         {
           deliveryId: result.id,
           orderId: result.orderId,
-          customerId: o?.userId ?? null,
           merchantName: groupVendors[0]?.nameAr ?? null,
           vendorId: groupVendors[0]?.id ?? null,
           senderName: groupVendors[0]?.nameAr ?? null,
@@ -33995,13 +34208,17 @@ export class CommerceService {
     // المهمة تقلب الطلب نفسه 'on_way' عشان تتبع العميل يتحرك زي أي
     // طلب (picked_up يسيب الطلب 'with_courier' — المندوب لسه عند
     // المحل بيستلم).
-    if (
-      _oaOrder?.isOpenRequest &&
-      status === 'on_way' &&
-      _oaOrder.status !== 'delivered'
-    ) {
-      _oaOrder.status = 'on_way';
-      await this.orders.save(_oaOrder);
+    if (_oaOrder?.isOpenRequest && status === 'on_way') {
+      // ADV5 P1-7: conditional flip from a live pre-delivery state
+      // only — a cancelled order is never revived by a stale save.
+      await this.orders.update(
+        {
+          id: _oaOrder.id,
+          isOpenRequest: true,
+          status: In(['new', 'with_courier']),
+        },
+        { status: 'on_way' },
+      );
     }
     // F32 (notifs-matrix): picked_up / on_way used to flip the status
     // silently — the customer tracking his order learned nothing until
@@ -34093,12 +34310,26 @@ export class CommerceService {
   async myDeliveries(user: AuthedUser) {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) return [];
-    return this.enrichDeliveries(
-      await this.deliveries.find({
-        where: { courierId: c.id },
-        order: { createdAt: 'DESC' },
-      }),
-    );
+    // ADV5 P1-4/P1-6: newest 200 only, terminal rows masked, and a
+    // non-approved courier (suspended/rejected) sees only a job he
+    // is still carrying — never his detailed history.
+    const rows =
+      c.status === 'approved'
+        ? await this.deliveries.find({
+            where: { courierId: c.id },
+            order: { createdAt: 'DESC' },
+            take: 200,
+          })
+        : await this.deliveries.find({
+            where: [
+              { courierId: c.id, status: 'accepted' },
+              { courierId: c.id, status: 'picked_up' },
+              { courierId: c.id, status: 'on_way' },
+            ],
+            order: { createdAt: 'DESC' },
+            take: 200,
+          });
+    return this.enrichDeliveries(rows, false, false, 'courier');
   }
 
   // R35 (S5-D6, spec §14 «تتبع على الخريطة»): the CUSTOMER's own
@@ -34113,19 +34344,28 @@ export class CommerceService {
   async myOrderDeliveries(user: AuthedUser) {
     const myOrders = await this.orders.find({
       where: { userId: user.id },
+      select: { id: true },
       order: { createdAt: 'DESC' },
+      take: 1000,
     });
-    const myIds = new Set(myOrders.map((o) => o.id));
-    if (!myIds.size) return [];
-    const all = await this.deliveries.find({ order: { createdAt: 'DESC' } });
-    const mine = all.filter(
-      (d) =>
-        myIds.has(d.orderId) ||
-        (d.groupOrderIds ?? []).some((id) => myIds.has(id)),
-    );
+    const myIds = myOrders.map((o) => o.id);
+    if (!myIds.length) return [];
+    // ADV5 P1-6: SQL filter (anchor or group membership) + cap —
+    // this used to load the WHOLE deliveries table into memory and
+    // filter in JS on every customer tracking poll. Terminal rows
+    // mask the courier's phone (P1-4).
+    const mine = await this.deliveries
+      .createQueryBuilder('d')
+      .where(
+        `(d."orderId" IN (:...oids) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(d."groupOrderIds", '[]'::jsonb)) g WHERE g IN (:...oids)))`,
+        { oids: myIds },
+      )
+      .orderBy('d."createdAt"', 'DESC')
+      .take(200)
+      .getMany();
     // كود تأكيد التسليم يُكشف هنا فقط: هذه طلبات العميل نفسه — هو
     // الوحيد الذي يرى قيمة الكود (ليدخلها عند التسليم).
-    return this.enrichDeliveries(mine, true);
+    return this.enrichDeliveries(mine, true, false, 'customer');
   }
 
   // ================= شات الطلب (فكرة 2 — القسم (ب)) =================
@@ -34335,7 +34575,12 @@ export class CommerceService {
     // across replicas), in-process map as fallback.
     const chatKey = `${order.id}:${otherId}`;
     const nowMs = Date.now();
+    // ADV5 P2-10: claim the in-process slot FIRST (synchronously,
+    // before any await) — two concurrent messages used to both
+    // pass the DB check and both notify. The DB check below still
+    // covers other replicas; a coalesced DB hit keeps the claim.
     let coalesce = nowMs - (this.chatNotifyAt.get(chatKey) ?? 0) < 60_000;
+    if (!coalesce) this.chatNotifyAt.set(chatKey, nowMs);
     if (!coalesce && this.ds && typeof this.ds.query === 'function') {
       try {
         const recent = await this.ds.query<unknown[]>(
@@ -34359,7 +34604,6 @@ export class CommerceService {
         createdAt: row.createdAt,
       };
     }
-    this.chatNotifyAt.set(chatKey, nowMs);
     if (this.chatNotifyAt.size > 5000) this.chatNotifyAt.clear();
     const senderName =
       (await this.users.findOne({ where: { id: user.id } }))?.fullName ?? '';

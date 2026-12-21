@@ -149,12 +149,41 @@ export function normalizeCacheKey(path: string, rawQuery: string): string {
  *  cache — free-text search (unbounded unique keys = eviction
  *  pollution) and anything carrying client coordinates / nearest
  *  ordering (precise GPS in URLs, keys and shared caches). */
+const CACHEABLE_QUERY_PARAMS = new Set([
+  'limit',
+  'offset',
+  'page',
+  'categoryId',
+  'status',
+  'ownerId',
+  'sort',
+  'area',
+  'sectionId',
+  'zone',
+  'type',
+  'vendorId',
+  'openNow',
+  'from',
+  'to',
+  'favoritesFirst',
+  'withSubs',
+  'specialization',
+  'targetSectionId',
+]);
 export function isUncacheablePublicQuery(rawQuery: string): boolean {
   if (!rawQuery) return false;
   const params = new URLSearchParams(rawQuery);
   if ((params.get('q') ?? '').trim() !== '') return true;
   if (params.has('lat') || params.has('lng')) return true;
   if (params.get('sort') === 'nearest') return true;
+  // ADV5-GEO P2-6: unknown params used to enter the cache key —
+  // /vendors?x=1..200 evicted every hot entry from the 200-entry
+  // cache, and search-shaped params under other names (nameAr=…)
+  // polluted it the same way. Only known list params are cacheable.
+  for (const [key, value] of params.entries()) {
+    // An empty value (?q=) changes no result set — cacheable.
+    if (value !== '' && !CACHEABLE_QUERY_PARAMS.has(key)) return true;
+  }
   return false;
 }
 

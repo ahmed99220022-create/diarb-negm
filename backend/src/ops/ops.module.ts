@@ -6275,7 +6275,8 @@ export class OpsService {
       });
     const all = await qb
       .orderBy('a."createdAt"', 'DESC')
-      .take(Math.min(2000, pg.skip + pg.take + 500))
+      .addOrderBy('a.id', 'DESC')
+      .take(Math.min(10000, pg.skip + pg.take + 2000))
       .getMany();
     return this.finishActiveAds(all, {
       sectionId,
@@ -6478,7 +6479,16 @@ export class OpsService {
     // Bare vendor area names (a vendor registers his own place): only
     // a bare place name counts — street/mall/road/«يغطي»/neighbourhood
     // labels are NOT village names and are skipped.
-    const vendors = await this.vendors.find({ select: { area: true } });
+    // ADV5-GEO P2-7: approved vendors only (pending/rejected area
+    // names leaked into the public targeting list), distinct areas
+    // bounded in SQL instead of loading every vendor row.
+    const vendors = await this.vendors
+      .createQueryBuilder('v')
+      .select('DISTINCT v.area', 'area')
+      .where("v.status = 'approved'")
+      .andWhere('v.area IS NOT NULL')
+      .take(500)
+      .getRawMany<{ area: string }>();
     for (const v of vendors) {
       const area = (v.area ?? '').trim();
       if (!area) continue;

@@ -297,10 +297,12 @@ export class AssignRoleDto {
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 export class DeliveryFeeDto {
-  @IsString() @MaxLength(255) placeName!: string;
+  @IsString() @IsNotEmpty() @MaxLength(255) placeName!: string;
   /** اختياري: فاضي = يتولّد تلقائيًا من العربي عند الحفظ. */
   @IsOptional() @IsString() @MaxLength(255) placeNameEn?: string | null;
-  @IsString() @MaxLength(255) placeType!: string;
+  @IsString()
+  @IsIn(['center', 'near', 'far', 'hamlet', 'village'])
+  placeType!: string;
   // R4-D461+D462: a delivery fee is money — never negative (0 = free),
   // never above the decimal(10,2) ceiling.
   @IsNumber(
@@ -3923,6 +3925,14 @@ export class AdminService {
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    // ADV5-GEO P2-9: direct service calls bypass the DTO pipe.
+    dto.placeName = (dto.placeName ?? '').trim();
+    if (!dto.placeName)
+      throw new BadRequestException('اسم المكان مطلوب');
+    if (
+      !['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType)
+    )
+      throw new BadRequestException('نوع المكان غير معروف');
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
     if (dto.etaMin != null)
       assertNumericCap(dto.etaMin, 10080, 'وقت التوصيل المتوقع');
@@ -3987,11 +3997,13 @@ export class AdminService {
       );
       return saved;
     }
+    const explicitZone = this.assertFeeZoneId(dto.zoneId, dto.placeType);
     const row = this.fees.create(dto);
     // أحمد 2026-12-15: يكتب المنطقة بالعربي بس، والإنجليزي يتولّد.
     row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName);
-    // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
-    row.zoneId = zoneIdFromPlaceType(dto.placeType);
+    // ADV5-GEO P2-9: an explicit zoneId wins; the type-derived
+    // link is only the fallback (it used to silently overwrite).
+    row.zoneId = explicitZone ?? zoneIdFromPlaceType(dto.placeType);
     const savedRow = await this.fees.save(row);
     // Fix round 32 (D5): a tier fee write moves the whole tier.
     await this.syncTierFee(savedRow);
@@ -4047,6 +4059,28 @@ export class AdminService {
         );
     }
     const before = this.feeSnapshot(f);
+    if (dto.placeName !== undefined) {
+      dto.placeName = dto.placeName.trim();
+      if (!dto.placeName)
+        throw new BadRequestException('اسم المكان مطلوب');
+      // ADV5-GEO P2-9: renaming onto an existing place collided
+      // with the unique index as a bare 500.
+      if (dto.placeName !== f.placeName) {
+        const clash = await this.fees.findOne({
+          where: { placeName: dto.placeName },
+        });
+        if (clash && clash.id !== f.id) {
+          throw new ConflictException(
+            'فيه مكان بنفس الاسم أصلًا — عدّل سعره من صفه بدل إعادة التسمية',
+          );
+        }
+      }
+    }
+    if (
+      dto.placeType !== undefined &&
+      !['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType)
+    )
+      throw new BadRequestException('نوع المكان غير معروف');
     const nameChanged =
       dto.placeName !== undefined && dto.placeName !== f.placeName;
     if (dto.zoneId !== undefined) {
@@ -4062,8 +4096,10 @@ export class AdminService {
     } else if (nameChanged || !f.placeNameEn) {
       f.placeNameEn = autoPlaceNameEn(f.placeName);
     }
-    // R35 (S12/F-D6): a type change re-derives the explicit zone link.
-    if (dto.placeType !== undefined)
+    // R35 (S12/F-D6): a type change re-derives the zone link —
+    // unless the caller sent an explicit zoneId in the same patch
+    // (ADV5-GEO P2-9: explicit wins, derivation is the fallback).
+    if (dto.placeType !== undefined && dto.zoneId === undefined)
       f.zoneId = zoneIdFromPlaceType(dto.placeType);
     const savedFee = await this.fees.save(f);
     // Fix round 32 (D5): a tier fee write moves the whole tier — the
@@ -4871,13 +4907,33 @@ export class AdminService {
     } else if (key === 'city.zoneKeywords') {
       // R35 (S12/F-D8): the one server-owned zone-keyword table.
       const o = asObj(value, 'كلمات المناطق لازم تكون قوائم لكل منطقة');
+      // ADV5-GEO P2-8: caps + no cross-zone duplicates — an
+      // unbounded list inflated the nearest-order CASE (2 params
+      // per keyword ×2), and a 1-letter keyword re-priced every
+      // address. Max 50 keywords/zone, 2..60 chars each, unique
+      // across zones.
+      const seenKeywords = new Set<string>();
       for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const) {
         const list = o[z];
         if (
           !Array.isArray(list) ||
-          (list as unknown[]).some((x) => typeof x !== 'string' || !x.trim())
+          list.length > 50 ||
+          (list as unknown[]).some(
+            (x) =>
+              typeof x !== 'string' ||
+              x.trim().length < 2 ||
+              x.trim().length > 60,
+          )
         )
-          bad(`كلمات منطقة ${z} لازم تكون قائمة كلمات غير فاضية`);
+          bad(
+            `كلمات منطقة ${z} لازم تكون قائمة بحد أقصى 50 كلمة، كل كلمة من حرفين لـ60 حرفًا`,
+          );
+        for (const kw of list as string[]) {
+          const k = kw.trim();
+          if (seenKeywords.has(k))
+            bad(`كلمة «${k}» مكررة في أكتر من منطقة`);
+          seenKeywords.add(k);
+        }
       }
     } else if (key === 'refund_policy') {
       // R35 (S12/T-D3, D-08): owner-editable refund bands + canonical texts.
@@ -5038,7 +5094,8 @@ export class AdminService {
     // bug: equal-timestamp rows were skipped between pages). The
     // array shape is unchanged (app.e2e-spec + the frontend read it
     // as an array).
-    const term = (q.q ?? '').trim();
+    // ADV5-GEO P2-11: same 200-char cap as every other search.
+    const term = (q.q ?? '').trim().slice(0, 200);
     const qb = this.audit.createQueryBuilder('a');
     if (term) {
       const like = `%${escapeLikePattern(term)}%`;

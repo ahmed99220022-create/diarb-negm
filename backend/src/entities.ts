@@ -1305,6 +1305,14 @@ export class Address {
    *  DB_SYNCHRONIZE=false deploy. */
   @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
   @Column({ type: 'varchar', nullable: true }) placeName?: string | null;
+  /** ADV5-GEO P1-4: optional destination pin for this address —
+   *  checkout copies it to the order (deliveryLat/Lng) so the
+   *  courier-nearby notice and destination pin actually exist in
+   *  real use. Migration: delivery-geo-adv5-20261221.sql. */
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  lat?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  lng?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

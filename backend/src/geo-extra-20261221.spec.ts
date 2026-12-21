@@ -74,20 +74,22 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
   });
   it('P1-3 owner phone: exact-only for non-privileged search', () => {
     const s = src('catalog/catalog.module.ts');
-    expect(s).toContain('exactOwnerPhone');
+    expect(s).toContain('phoneExact');
     expect(s).not.toContain('OR u.phone LIKE :like)))`');
   });
   it('P1-4/P2-9 catalog: SQL distance order, capped JS window, strict coords', () => {
     const s = src('catalog/catalog.module.ts');
-    expect(s).toContain('JS_CANDIDATE_CAP = 1000');
+    // ADV5-GEO P1-1: pins updated to the merged implementation
+    // (SQL haversine ordering + pagination, no JS candidate cap).
     expect(s).toContain('gpsLat');
+    expect(s).toContain('qb.limit(pg.take).offset(pg.skip)');
     expect(s).toContain('DECIMAL_RE');
   });
   it('P2-1 courier GPS: duty gate, accuracy, coalesce, jump refusal, clear on busy', () => {
     const s = src('people/people.module.ts');
     expect(s).toContain('accuracy > 1000');
     expect(s).toContain('nowMs - prevAt < 5000');
-    expect(s).toContain('jumpKm / hours > 200');
+    expect(s).toContain('courierGpsJumpRejected');
     expect(s).toContain('c.lastLocationAt = null');
   });
   it('P2-5 drugs: joined query, no raw stock in public shape', () => {

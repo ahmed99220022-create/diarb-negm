@@ -195,6 +195,9 @@ FILES=(
   sec-backup-adv6-20261221.sql
   classifieds-admin-adv5-20261221.sql
   bookings-catalog-adv6-20261221.sql
+  # Delivery/geo ADV5: address pin columns + delivery-list indexes
+  # (CONCURRENTLY; no new table, RLS re-asserted in-file).
+  delivery-geo-adv5-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
