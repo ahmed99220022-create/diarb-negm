@@ -178,9 +178,9 @@ import {
 } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
-  assertLegacyPreviewHash,
+  assertLegacyPreviewToken,
   assertLegacyTypedPhrase,
-  legacyPreviewHash,
+  issueLegacyPreviewToken,
 } from '../legacy-destructive-confirm';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
@@ -2300,11 +2300,63 @@ export class AdminService {
   /** Fingerprint state for the user-delete preview: who this is
    *  plus the headline cascade counts the owner saw. */
   private async deleteUserPreviewState(u: User) {
-    const [vendors, orders, bookings] = await Promise.all([
-      this.ds.getRepository(Vendor).count({ where: { ownerId: u.id } }),
+    // Hardened fingerprint (2026-12-21): not just the three headline
+    // counts — every own-data family the cascade destroys, the owned
+    // vendor ids, and the wallet balance, so any material change
+    // after the preview (new order/refund/receipt/activity, money
+    // moving) invalidates the approval instead of executing blind.
+    const count = (
+      entity: Parameters<DataSource['getRepository']>[0],
+      where: Record<string, unknown>,
+    ) => this.ds.getRepository(entity).count({ where: where as never });
+    const vendorRows = await this.ds
+      .getRepository(Vendor)
+      .find({ where: { ownerId: u.id }, select: { id: true } });
+    const [
+      orders,
+      bookings,
+      refunds,
+      walletEntries,
+      paymentReceipts,
+      favorites,
+      reviews,
+      addresses,
+      notifications,
+      jobApplications,
+      seekerProfiles,
+      recurringOrders,
+      serviceRequests,
+      viewingRequests,
+      supportTickets,
+      employees,
+      couriers,
+      teamMemberships,
+      pushSubscriptions,
+    ] = await Promise.all([
       this.orders.count({ where: { userId: u.id } }),
       this.bookings.count({ where: { userId: u.id } }),
+      count(RefundRequest, { userId: u.id }),
+      count(WalletLedgerEntry, { userId: u.id }),
+      count(PaymentReceipt, { userId: u.id }),
+      count(Favorite, { userId: u.id }),
+      count(Review, { userId: u.id }),
+      count(Address, { userId: u.id }),
+      count(Notification, { userId: u.id }),
+      count(JobApplication, { userId: u.id }),
+      count(SeekerProfile, { userId: u.id }),
+      count(RecurringOrder, { userId: u.id }),
+      count(ServiceRequest, { userId: u.id }),
+      count(ViewingRequest, { userId: u.id }),
+      count(SupportTicket, { createdById: u.id }),
+      count(Employee, { userId: u.id }),
+      count(Courier, { userId: u.id }),
+      count(VendorTeamMember, { userId: u.id }),
+      count(PushSubscription, { userId: u.id }),
     ]);
+    const walletRow = await this.ds.query<Array<{ bal: string | number }>>(
+      'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1',
+      [u.id],
+    );
     return {
       userId: u.id,
       fullName: u.fullName,
@@ -2312,7 +2364,30 @@ export class AdminService {
       status: u.status,
       email: u.email ?? null,
       phone: u.phone ?? null,
-      counts: { vendors, orders, bookings },
+      vendorIds: vendorRows.map((v) => v.id).sort(),
+      walletBalance: Math.round(Number(walletRow?.[0]?.bal ?? 0) * 100),
+      counts: {
+        vendors: vendorRows.length,
+        orders,
+        bookings,
+        refunds,
+        walletEntries,
+        paymentReceipts,
+        favorites,
+        reviews,
+        addresses,
+        notifications,
+        jobApplications,
+        seekerProfiles,
+        recurringOrders,
+        serviceRequests,
+        viewingRequests,
+        supportTickets,
+        employees,
+        couriers,
+        teamMemberships,
+        pushSubscriptions,
+      },
     };
   }
 
@@ -2332,10 +2407,13 @@ export class AdminService {
         status: u.status,
       },
       counts: state.counts,
-      previewHash: legacyPreviewHash(
+      // Actor-bound, expiring token: only the actor who saw this
+      // preview can execute it, within the TTL.
+      previewHash: issueLegacyPreviewToken(
         'legacy.admin.user_delete',
         { userId: id },
         state,
+        admin.id,
       ),
       confirmPhrases: [...LEGACY_DESTRUCTIVE_PHRASES],
     };
@@ -2370,10 +2448,11 @@ export class AdminService {
       throw new ForbiddenException('ممنوع تمسح حساب مديرك — حماية التسلسل');
     }
     await assertCanActOnUser(this.ds, admin, u.id);
-    assertLegacyPreviewHash(
+    assertLegacyPreviewToken(
       'legacy.admin.user_delete',
       { userId: id },
       await this.deleteUserPreviewState(u),
+      admin.id,
       confirm?.previewHash,
     );
     const fullName = u.fullName;
@@ -2432,6 +2511,41 @@ export class AdminService {
       });
     }
     try {
+      // Hardened (2026-12-21): re-verify the bound preview UNDER the
+      // platform destructive lock (the pre-lock check above is only a
+      // fast fail — state could drift while waiting for the lock),
+      // then write the fail-closed pre-audit BEFORE any deletion: if
+      // the started row cannot be persisted, nothing is deleted. A
+      // later cascade refusal leaves the started row standing without
+      // a completion row — the truthful record of the attempt.
+      const fresh = await this.users.findOne({ where: { id } });
+      if (!fresh) throw new NotFoundException('المستخدم غير موجود');
+      const previewState = await this.deleteUserPreviewState(fresh);
+      assertLegacyPreviewToken(
+        'legacy.admin.user_delete',
+        { userId: id },
+        previewState,
+        admin.id,
+        confirm?.previewHash,
+      );
+      const actorRow = await this.users.findOne({ where: { id: admin.id } });
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          actorName: actorRow?.fullName ?? null,
+          action: 'admin.user_delete_started',
+          resourceType: 'user',
+          resourceId: id,
+          resourceName: fullName,
+          details: {
+            fullName,
+            email,
+            role,
+            counts: previewState.counts,
+            vendorIds: previewState.vendorIds,
+          },
+        }),
+      );
       // Fix round 17 — per-entity cascaded-row counts for the response
       // (and the audit details), plus the order/booking ids whose
       // notifications must not survive them.
