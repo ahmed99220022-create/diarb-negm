@@ -5254,7 +5254,7 @@ export class PeopleService {
               s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
          FROM subscriptions s
          JOIN vendors v ON v.id::text = s."vendorId"
-         JOIN users u ON u.id = v."ownerId"
+         JOIN users u ON u.id::text = v."ownerId"
         WHERE s."startsAt" < '2026-12-01'
           AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
           AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
@@ -7497,7 +7497,7 @@ export class PeopleService {
           OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
         (EXISTS (SELECT 1 FROM subscriptions s
                    JOIN vendors v ON v.id::text = s."vendorId"
-                   JOIN users u ON u.id = v."ownerId"
+                   JOIN users u ON u.id::text = v."ownerId"
                   WHERE s."startsAt" < '2026-12-01'
                     AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
                     AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
@@ -16153,7 +16153,24 @@ export class SubscriptionsController {
   /** R35 (P1-4/P1-5) — run the daily subscription job on demand
    *  (owner panel button + verifiers): grace expiry, past-due
    *  suspension, due reminders, registered daily tasks. Returns the
-   *  run report. The job also runs on a 24h timer from boot. */
+   *  run report. The job also runs on a 24h timer from boot.
+   *
+   *  DECISION (dynamic-API audit P2-7, 2026-12-21): manual sweep
+   *  EXECUTION (this job, commission settlement/reminders,
+   *  due-sweep, heal-plan-bindings, and the sibling booking/order/
+   *  finance/ops/recurring sweeps) stays delegable to an UNSCOPED
+   *  holder of the named manage code — Ahmed's full-delegation rule
+   *  («كل حاجة متاحة لي واقدر ادي صلاحيات لموظفيني بها», and
+   *  security-finish pins granted subscriptions.manage executing
+   *  due-sweep). The bounds that make that safe: a vendor-SCOPED
+   *  holder is refused on these no-target platform routes
+   *  (SCOPED_NO_TARGET_PLATFORM_PERMISSIONS / PLATFORM_ONLY),
+   *  future dates/periods are capped at today above, and every
+   *  sweep is the same idempotent/throttled routine the scheduler
+   *  runs — a delegate can trigger it early, never widen it.
+   *  Owner-only execution remains reserved for the legacy
+   *  high/destructive inventory (backups, reset, whatsapp
+   *  enable/disable, category toggles, …). */
   @UseGuards(PermissionsGuard)
   @RequirePermissions('subscriptions.manage')
   @Post('admin/run-daily-job')

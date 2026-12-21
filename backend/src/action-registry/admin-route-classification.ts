@@ -1245,12 +1245,12 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
     method: 'POST',
     path: '/admin/whatsapp/disable',
     kind: 'legacy',
-    risk: 'medium',
+    risk: 'high',
     status: 'legacy-pending-migration',
     enabled: false,
     permission: null,
     justification:
-      'POST /admin/whatsapp/disable has no permission decorator (permission=null); the service calls assertOwnerOrGranted with admin.config. That grantable legacy check is not the registry medium contract, so it stays pending migration and disabled in the registry.',
+      'POST /admin/whatsapp/disable is a legacy high route whose EXECUTION is now true owner-only in the backend (LegacyHighOwnerInterceptor, derived from this inventory: DB admin + owner email re-read per call, refusal audited as legacy.high_risk_refused; a granted permission, the wildcard, or another admin is refused before the handler and may only prepare/read through non-high routes). Dynamic-API audit P1-3 (2026-12-21): disable was medium while enable was high, so a delegate could switch the owner channel off but never back on, and the response disclosed the webhook verifyToken. No permission decorator is declared; the service/guard check named before remains, but execution no longer depends on it. It still lacks the registry high-risk contract (bound preview, typed phrase, unified idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
   },
   {
     method: 'POST',

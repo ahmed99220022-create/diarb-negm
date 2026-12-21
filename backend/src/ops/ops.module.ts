@@ -1149,9 +1149,14 @@ export class OpsService {
    *  platform admin (DB role, via assertNotSelfDealing) is exempt,
    *  matching every other self-dealing rule in the app. */
   private async assertBadgeNotSelf(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) return; // callers 404 on bad ids
+    // Dynamic-API audit P2-5 (2026-12-21): revoke/verify-phone on a
+    // nonexistent vendor answered 201 and verificationFor minted a
+    // verification row for the phantom activity. Every badge
+    // decision now 404s on a missing/non-UUID vendor first.
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) return;
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const teamRow =
       v.ownerId === user.id
         ? null
@@ -7138,13 +7143,13 @@ export class OpsService {
            (SELECT COALESCE(SUM("paidAmount"),0) FROM ad_campaigns
              WHERE status='pending') AS revenue_pending,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"
              WHERE a.status IN ('approved','stopped')) AS revenue_paid,
            (SELECT COUNT(*) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"
              WHERE a.status IN ('approved','stopped')) AS ledger_rows,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"
              WHERE a.status='approved'
                AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)) AS approved_revenue`,
       );
@@ -7763,7 +7768,7 @@ export class OpsService {
     const pg = parsePagination(opts, 500, 500);
     const qb = this.employees
       .createQueryBuilder('e')
-      .leftJoin('users', 'u', 'u.id = e."userId"');
+      .leftJoin('users', 'u', 'u.id::text = e."userId"');
     if (opts.q?.trim()) {
       const like = `%${escapeLikePattern(opts.q.trim().slice(0, 200))}%`; // R4-D463 search ceiling
       qb.andWhere(
@@ -7777,7 +7782,7 @@ export class OpsService {
     if (opts.to && DATE_RE.test(opts.to))
       qb.andWhere('e."hireDate" <= :toDay', { toDay: opts.to });
     const list = await qb
-      .orderBy('e."createdAt"', 'DESC')
+      .orderBy('e.createdAt', 'DESC')
       .addOrderBy('e.id', 'DESC')
       .take(pg.take)
       .skip(pg.skip)

@@ -2126,6 +2126,7 @@ export const PERM_GRANT_ACTIVITY_OWNER_ONLY =
 export async function assertPlatformOwnerOnly(
   ds: DataSource | EntityManager,
   user: AuthedUser,
+  message: string = PERM_GRANT_PLATFORM_OWNER_ONLY,
 ): Promise<void> {
   const db = user?.id
     ? await ds.getRepository(User).findOne({ where: { id: user.id } })
@@ -2133,7 +2134,7 @@ export async function assertPlatformOwnerOnly(
   // Owner identity, not any admin (2026-12-21 legacy closure): a
   // second admin account must not grant/revoke platform permissions.
   if (isPlatformOwnerRow(db)) return;
-  throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
+  throw new ForbiddenException(message);
 }
 
 // Platform Owner identity lives in the platform-owner leaf module

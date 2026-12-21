@@ -211,6 +211,7 @@ function testPauseInSeedAfter(): number {
  *  cleanup below), so the second is refused 409. Reset in
  *  finally; a crash clears it with the process. */
 let demoSeedRunning = false;
+let demoSeedStartedAt = 0;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2517,12 +2518,21 @@ export class ResetService {
     // password proof stamped this session (verifyPasswordForReset).
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     if (demoSeedRunning) {
-      throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
+      // Dynamic-API audit P2-12: say how long it has been running
+      // so a stuck-looking 409 is diagnosable, not a mystery.
+      const mins = Math.max(
+        0,
+        Math.round((Date.now() - demoSeedStartedAt) / 60000),
+      );
+      throw new ConflictException(
+        `في بذر تجريبي شغال دلوقتي من ${mins} دقيقة — استنى لما يخلص`,
+      );
     }
     // Phase6 Team C: standalone seed takes the same cross-instance
     // destructive lock as reset/user-delete; the reset flow already
     // holds it and passes platformLockHeld.
     demoSeedRunning = true;
+    demoSeedStartedAt = Date.now();
     const releasePlatformLock = platformLockHeld
       ? undefined
       : await tryPlatformDestructiveLock(this.ds).catch(() => {

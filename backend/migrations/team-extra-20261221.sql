@@ -43,7 +43,7 @@ BEGIN
        WHERE t.scope = 'employee'
          AND NOT EXISTS (
            SELECT 1 FROM public.vendor_team_members m
-            WHERE m."vendorId" = t."vendorId" AND m."userId" = t."userId");
+            WHERE m."vendorId" = t."vendorId"::text AND m."userId" = t."userId"::text);
     END IF;
     DELETE FROM public.option_toggles
      WHERE scope = 'vendor' AND enabled = true

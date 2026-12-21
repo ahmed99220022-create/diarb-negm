@@ -186,6 +186,7 @@ import {
   platformOptionVeto,
   platformOwnerEmail,
   isPlatformOwnerRow,
+  teamMembershipActive,
 } from '../rbac';
 import { canReadAuditTrail } from '../audit-sensitive';
 import {
@@ -406,6 +407,13 @@ export function isOwnerOnlyConfigKey(key: string): boolean {
     key === 'expansion_center_v1' ||
     key === 'card_gateway' ||
     key === 'commission_escalation_delegate' ||
+    // Dynamic-API audit P1-2/P1-3 (2026-12-21): the generic config
+    // write was a bypass around both new owner vetoes — a delegate
+    // could flip news_visible (re-enabling the owner-hidden news
+    // section) or rewrite the whatsapp row (disabling the channel,
+    // masked verifyToken round-tripping back to the stored one).
+    key === 'news_visible' ||
+    key === 'whatsapp' ||
     key.startsWith('hosting.')
   );
 }
@@ -1544,7 +1552,7 @@ export class AdminService {
           .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
           .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like })
           .orWhere(
-            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id AND ${norm('v.phone')} ILIKE ${normLike})`,
+            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id::text AND ${norm('v.phone')} ILIKE ${normLike})`,
             { q: like },
           );
       }),
@@ -5634,7 +5642,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id = p."vendorId"
+         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $7::text)
@@ -5770,7 +5778,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id = p."vendorId"
+         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
          ${bookingTermsJoinSql}
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
@@ -5808,7 +5816,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id = p."vendorId"
+         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
          ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -5899,7 +5907,7 @@ export class AdminService {
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
            LEFT JOIN products p ON p.id::text = b."productId"
-           LEFT JOIN vendors pv ON pv.id = p."vendorId"
+           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
@@ -5913,7 +5921,7 @@ export class AdminService {
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
            LEFT JOIN products p ON p.id::text = b."productId"
-           LEFT JOIN vendors pv ON pv.id = p."vendorId"
+           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -6769,16 +6777,34 @@ export class AdminService {
         }
       }
     }
-    const scope = eff.scopeVendorId ?? null;
+    // Dynamic-API audit P2-6 (2026-12-21): a vendor-team employee
+    // whose custom role carries no scopeVendorId (team membership
+    // is his only confinement) read PLATFORM-WIDE counters. His
+    // counters now scope to his active team activities, exactly
+    // like a scopeVendorId employee; unscoped platform staff (no
+    // team rows) keep the platform counters their grant implies.
+    let scope: string[] | null = eff.scopeVendorId
+      ? [eff.scopeVendorId]
+      : null;
+    if (!scope && u.role !== 'admin') {
+      const team = await this.ds
+        .getRepository(VendorTeamMember)
+        .find({ where: { userId: caller.id } })
+        .catch(() => []);
+      const active = team
+        .filter((m) => teamMembershipActive(m))
+        .map((m) => m.vendorId);
+      if (active.length) scope = [...new Set(active)];
+    }
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users && !scope ? this.users.count() : Promise.resolve(null),
       vis.orders
-        ? this.orders.count({ where: scope ? { vendorId: scope } : {} })
+        ? this.orders.count({ where: scope ? { vendorId: In(scope) } : {} })
         : Promise.resolve(null),
       vis.orders
         ? this.orders.count({
             where: scope
-              ? { vendorId: scope, status: 'cancelled' }
+              ? { vendorId: In(scope), status: 'cancelled' }
               : { status: 'cancelled' },
           })
         : Promise.resolve(null),
@@ -6793,7 +6819,7 @@ export class AdminService {
                 `SELECT COUNT(*)::int AS n FROM bookings b
                  LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
                  WHERE b.status <> 'cancelled'
-                   AND COALESCE(b."vendorId", r."vendorId") = $1::text`,
+                   AND COALESCE(b."vendorId", r."vendorId") = ANY($1::text[])`,
                 [scope],
               )
               .then((rows) => rows[0]?.n ?? 0)

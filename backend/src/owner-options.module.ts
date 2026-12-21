@@ -40,6 +40,7 @@ import {
   PermissionsGuard,
   RequirePermissions,
   assertOwnerOrGranted,
+  assertPlatformOwnerOnly,
 } from './rbac';
 import { assertStepUpFor } from './auth/session-revoke';
 import {
@@ -130,6 +131,16 @@ export class OwnerOptionsService {
     if (!OWNER_OPTION_BY_KEY.has(key))
       throw new BadRequestException('خيار غير معروف');
     await assertOwnerOrGranted(this.ds, admin, ['admin.config']);
+    // Dynamic-API audit P1-2 (2026-12-21): news_section is a
+    // section enable/disable, owner-only like the category toggle
+    // and the news_visible config key — a delegate must not undo
+    // the owner's hidden-news decision through this registry.
+    if (key === 'news_section')
+      await assertPlatformOwnerOnly(
+        this.ds,
+        admin,
+        'إظهار أو إخفاء قسم الأخبار قرار مالك المنصة بس',
+      );
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     const now = new Date();
     const result = await this.ds.transaction(async (mgr) => {

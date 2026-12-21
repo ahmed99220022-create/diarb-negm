@@ -104,12 +104,12 @@ const delegateRow = (permsScope: string | null = null) => ({
 });
 
 describe('legacy high inventory — owner-only execution interceptor', () => {
-  it('covers exactly the 34 high + 4 destructive legacy routes', () => {
+  it('covers exactly the 35 high + 4 destructive legacy routes', () => {
     const high = LEGACY_OWNER_ONLY_ROUTES.filter((c) => c.risk === 'high');
     const destructive = LEGACY_OWNER_ONLY_ROUTES.filter(
       (c) => c.risk === 'destructive',
     );
-    expect(high).toHaveLength(34);
+    expect(high).toHaveLength(35);
     expect(destructive).toHaveLength(4);
     for (const c of LEGACY_OWNER_ONLY_ROUTES) {
       expect(c.enabled).toBe(false);

@@ -1,6 +1,6 @@
 // Legacy high/destructive execution closure (2026-12-21).
 //
-// The 34 legacy high routes (plus the 4 destructive ones) were
+// The 35 legacy high routes (plus the 4 destructive ones) were
 // executable by a granted permission / wildcard / second admin
 // through their pre-registry handlers — most dangerously
 // admin.backup create/download/delete. The registry invariant

@@ -148,6 +148,7 @@ import {
   teamOptionEnabled,
   platformOptionVeto,
   teamMembershipActive,
+  assertPlatformOwnerOnly,
 } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
@@ -177,11 +178,16 @@ import {
   assertWholeVacationRange,
 } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
-import { syncNewsSectionBase } from '../owner-options';
+import {
+  syncNewsSectionBase,
+  loadOwnerOptionsStore,
+  effectiveOption,
+} from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
   paginateArray,
+  paginationQueryError,
   slimProductForList,
 } from '../pagination';
 import {
@@ -1825,16 +1831,53 @@ export class CatalogService {
   // any owner-disabled section) must not leak through the API while
   // the UI hides it. Signed-in reads keep the full list (owner panel
   // toggles disabled sections; FE filters by isActive for display).
-  async listCategories(requester?: AuthedUser) {
+  async listCategories(
+    requester?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    const pgErr = paginationQueryError(page);
+    if (pgErr) throw new BadRequestException(pgErr);
     const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
     // R3 EN residue: legacy category rows without nameEn get their
     // translation filled on read (stored row untouched).
     const filled = rows.map((c) =>
       fillContentI18nOnRead(c as unknown as Record<string, unknown>),
     );
-    return requester
-      ? filled
-      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
+    let visible = filled;
+    if (!requester) {
+      // Dynamic-API audit P2-4 (2026-12-21): the seed planted the
+      // news category isActive=true while news_visible defaulted
+      // hidden, so guests saw the owner-hidden section in the API
+      // even though GET /news correctly returned []. The news row
+      // now follows the same effective visibility as listNews
+      // (owner-option registry, then the legacy config key),
+      // whatever a stale isActive says.
+      const cfg = this.ds.getRepository(AppConfig);
+      const store = await loadOwnerOptionsStore(cfg);
+      let newsVisible: boolean;
+      if (store.news_section)
+        newsVisible = effectiveOption('news_section', store).enabled;
+      else {
+        const row = await cfg.findOne({ where: { key: 'news_visible' } });
+        newsVisible =
+          (row?.value as { visible?: unknown } | undefined)?.visible === true;
+      }
+      visible = filled.filter(
+        (c) =>
+          (c as { isActive?: boolean }).isActive !== false &&
+          (newsVisible || (c as { slug?: string }).slug !== 'news'),
+      );
+    }
+    // P2-8: categories honour the same pagination contract as the
+    // other public lists instead of silently ignoring it. No page
+    // params = the full (19-row) list, exactly as before.
+    if (
+      page?.limit === undefined &&
+      page?.offset === undefined &&
+      page?.page === undefined
+    )
+      return visible;
+    return paginateArray(visible, parsePagination(page));
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -1892,6 +1935,22 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('القسم غير موجود');
+    // Dynamic-API audit P1-2 (2026-12-21): enabling/disabling a
+    // section is the platform owner's decision alone. A delegate
+    // holding categories.manage could re-activate a section the
+    // owner had disabled (200), undoing the owner's veto; he may
+    // still edit names/slug/order, and echoing the current isActive
+    // back in a form save stays a no-op, not a refusal.
+    if (
+      typeof dto.isActive === 'boolean' &&
+      dto.isActive !== (c.isActive !== false)
+    ) {
+      await assertPlatformOwnerOnly(
+        this.ds,
+        { id: actorId ?? '' } as AuthedUser,
+        'تفعيل أو تعطيل قسم قرار مالك المنصة بس — الصلاحية الممنوحة تعديل بيانات القسم، مش تشغيله أو إيقافه',
+      );
+    }
     // OWNER-24: renaming onto another category's name (or slug) is
     // the same duplicate the create path refuses.
     if (dto.nameAr !== undefined) {
@@ -2475,8 +2534,27 @@ export class CatalogService {
       limit?: unknown;
       offset?: unknown;
       page?: unknown;
+      category?: string;
     },
   ) {
+    const pgErr = paginationQueryError(opts);
+    if (pgErr) throw new BadRequestException(pgErr);
+    // Dynamic-API audit P2-11 (2026-12-21): ?category=outings used
+    // to be silently ignored, returning every section's vendors.
+    // `category` is now an alias of categoryId and both accept a
+    // slug (or Arabic name) as well as the UUID; an unresolvable
+    // value matches nothing instead of everything.
+    const rawCategory = categoryId ?? opts?.category;
+    if (rawCategory && !UUID_RE.test(rawCategory)) {
+      const cat = await this.cats
+        .createQueryBuilder('c')
+        .where('LOWER(c.slug) = LOWER(:v) OR c."nameAr" = :v', {
+          v: rawCategory.trim(),
+        })
+        .getOne();
+      if (!cat) return [];
+      categoryId = cat.id;
+    }
     // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
     let gps: { lat: number; lng: number } | null = null;
     if (
@@ -2617,10 +2695,10 @@ export class CatalogService {
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike} OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"
              AND ${ownerNameFold} ILIKE :like))`,
         digits.length >= 10 && !(privileged || ownScope)
           ? { like, phoneExact: digits }
@@ -5548,8 +5626,8 @@ export class CatalogService {
       for (const sql of [
         'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',
@@ -6990,6 +7068,8 @@ export class CatalogService {
       page?: unknown;
     },
   ) {
+    const pgErr = paginationQueryError(opts);
+    if (pgErr) throw new BadRequestException(pgErr);
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
@@ -7972,8 +8052,13 @@ export class CategoriesController {
   constructor(private svc: CatalogService) {}
   @UseGuards(OptionalJwtGuard)
   @Get()
-  list(@CurrentUser() u?: AuthedUser) {
-    return this.svc.listCategories(u);
+  list(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @CurrentUser() u?: AuthedUser,
+  ) {
+    return this.svc.listCategories(u, { limit, offset, page });
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('categories.manage')
@@ -8180,6 +8265,7 @@ export class VendorsController {
   @Get()
   list(
     @Query('categoryId') categoryId?: string,
+    @Query('category') category?: string,
     @Query('status') status?: string,
     @Query('ownerId') ownerId?: string,
     @Query('withSubs') withSubs?: string,
@@ -8222,6 +8308,7 @@ export class VendorsController {
         limit,
         offset,
         page,
+        category,
       },
     );
   }
