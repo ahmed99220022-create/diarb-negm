@@ -26,7 +26,10 @@ type SenderArgs = {
     };
   };
 };
-import { WHATSAPP_DEFAULT_SENDER } from './whatsapp-metrics';
+import {
+  WHATSAPP_DEFAULT_SENDER,
+  embeddedSignupState,
+} from './whatsapp-metrics';
 
 function fakeConfigRepo(store: Map<string, unknown>) {
   return {
@@ -59,6 +62,7 @@ describe('WhatsappService', () => {
       {
         id: 'owner-1',
         role: 'admin',
+        email: 'ahmed99220022@gmail.com',
         fullName: 'مالك المنصة',
         phone: '01000000000',
       },
@@ -126,7 +130,7 @@ describe('WhatsappService', () => {
     expect(st.activationUrl).toContain('facebook.com');
     expect(st.webhookUrl).toMatch(/\/whatsapp\/webhook$/);
     expect(st.verifyToken).toMatch(/^wa-verify-/);
-    expect(st.templates.length).toBeGreaterThanOrEqual(7);
+    expect(st.templates.length).toBe(2);
     expect(st.checklist.find((c) => c.key === 'connection')?.ready).toBe(false);
     expect(st.checklist.find((c) => c.key === 'templates')?.ready).toBe(true);
   });
@@ -299,10 +303,11 @@ describe('WhatsappService', () => {
     expect(after.connected).toBe(true);
   });
 
-  it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود', () => {
-    const p = svc.embeddedSignupReturnPage({
+  it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود', async () => {
+    const st = await svc.getStatus(owner);
+    const p = await svc.embeddedSignupReturnPage({
       code: 'CODE-SECRET-123',
-      state: 'whatsapp-activation',
+      state: embeddedSignupState(st.verifyToken),
     });
     expect(p.status).toBe(200);
     expect(p.html).toContain('تم استلام رمز التفعيل');
@@ -311,20 +316,23 @@ describe('WhatsappService', () => {
     expect(p.html).not.toContain('CODE-SECRET-123');
   });
 
-  it('عودة الـ Embedded Signup: حالة غلط أو بلا كود 403', () => {
+  it('عودة الـ Embedded Signup: حالة غلط أو بلا كود 403', async () => {
     expect(
-      svc.embeddedSignupReturnPage({ code: 'x', state: 'nope' }).status,
+      (await svc.embeddedSignupReturnPage({ code: 'x', state: 'nope' })).status,
     ).toBe(403);
     expect(
-      svc.embeddedSignupReturnPage({ state: 'whatsapp-activation' }).status,
+      (
+        await svc.embeddedSignupReturnPage({
+          state: 'whatsapp-activation',
+        })
+      ).status,
     ).toBe(403);
-    expect(svc.embeddedSignupReturnPage({}).status).toBe(403);
+    expect((await svc.embeddedSignupReturnPage({})).status).toBe(403);
   });
 
-  it('عودة الـ Embedded Signup: إلغاء من Meta 200 برسالة إعادة محاولة', () => {
-    const p = svc.embeddedSignupReturnPage({
+  it('عودة الـ Embedded Signup: إلغاء من Meta 200 برسالة إعادة محاولة', async () => {
+    const p = await svc.embeddedSignupReturnPage({
       error: 'access_denied',
-      state: 'whatsapp-activation',
     });
     expect(p.status).toBe(200);
     expect(p.html).toContain('عملية الربط اتلغت');

@@ -8824,7 +8824,8 @@ function mineHeadExtras(){
       + '<div class="form-actions" style="margin-top:10px">'
       + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">' + dnPick('تفعيل الإشعارات', 'Enable notifications') + '</button>'
       + '<button class="btn btn-soft btn-sm" onclick="sendPushTest()">' + dnPick('إرسال إشعار تجريبي', 'Send a test notification') + '</button>'
-      + '<button class="btn btn-soft btn-sm" id="pushMuteBtn" onclick="togglePushMute()">' + dnPick('كتم إشعارات الجهاز وواتساب', 'Mute device & WhatsApp notifications') + '</button>'
+      + '<button class="btn btn-soft btn-sm" id="pushMuteBtn" onclick="togglePushMute(\'push\')">' + dnPick('كتم إشعارات الجهاز', 'Mute device notifications') + '</button>'
+      + '<button class="btn btn-soft btn-sm" id="waMuteBtn" onclick="togglePushMute(\'whatsapp\')">' + dnPick('كتم واتساب', 'Mute WhatsApp') + '</button>'
       + '</div></section>';
     setTimeout(function(){ try{ refreshPushCard(); }catch(e){} }, 50);
   }
@@ -8964,7 +8965,13 @@ async function dnPushOwnership(sub){
   try{
     var mine = await apiGet('/push/subscriptions');
     if(!Array.isArray(mine)) return null;
-    return mine.some(function(r){ return r && r.endpoint === sub.endpoint; });
+    /* Server returns endpointHash only (endpoint is a capability). */
+    var hash = null;
+    try{
+      var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sub.endpoint));
+      hash = Array.from(new Uint8Array(buf)).map(function(x){ return x.toString(16).padStart(2,'0'); }).join('');
+    }catch(_e){ void _e; }
+    return mine.some(function(r){ return r && ((hash && r.endpointHash === hash) || r.endpoint === sub.endpoint); });
   }catch{ return null; }
 }
 var __dnPushSyncAt = 0;
@@ -9033,11 +9040,18 @@ async function refreshPushCard(){
   /* P2-8 mute button label reflects the stored preference. */
   try{
     var muteBtn = document.getElementById('pushMuteBtn');
-    if(muteBtn){ muteBtn.onclick = togglePushMute; apiGet('/push/preferences').then(function(pref){
+    if(muteBtn){ muteBtn.onclick = function(){ togglePushMute('push'); };
+      var waBtn0 = document.getElementById('waMuteBtn');
+      if(waBtn0) waBtn0.onclick = function(){ togglePushMute('whatsapp'); };
+      apiGet('/push/preferences').then(function(pref){
       var b = document.getElementById('pushMuteBtn');
       if(b) b.textContent = (pref && pref.pushEnabled === false)
-        ? dnPick('إلغاء كتم إشعارات الجهاز وواتساب', 'Unmute device & WhatsApp notifications')
-        : dnPick('كتم إشعارات الجهاز وواتساب', 'Mute device & WhatsApp notifications');
+        ? dnPick('إلغاء كتم إشعارات الجهاز', 'Unmute device notifications')
+        : dnPick('كتم إشعارات الجهاز', 'Mute device notifications');
+      var w = document.getElementById('waMuteBtn');
+      if(w) w.textContent = (pref && pref.whatsappEnabled === false)
+        ? dnPick('إلغاء كتم واتساب', 'Unmute WhatsApp')
+        : dnPick('كتم واتساب', 'Mute WhatsApp');
     }).catch(function(_e){ void _e; }); }
   }catch(_e){ void _e; }
   var body = document.getElementById('pushCardBody');
@@ -9118,12 +9132,19 @@ function dnDetachPushOnLogout(){
 }
 /* Notify-extra P2-8: per-account channel mute (push + WhatsApp),
    stored server-side; the bell always stays. */
-async function togglePushMute(){
+async function togglePushMute(channel){
+  /* Coverage-mail P2-9: push and WhatsApp mute independently.
+     Security alerts still arrive despite mute (documented). */
   try{
     var pref = await apiGet('/push/preferences');
-    var next = !(pref && pref.pushEnabled === false);
-    var saved = await api('/push/preferences', 'PUT', {pushEnabled: !next, whatsappEnabled: !next});
-    toast(saved && saved.pushEnabled === false ? 'اتكتمت إشعارات الجهاز وواتساب — الجرس داخل التطبيق شغال زي ما هو.' : 'اتفعّلت إشعارات الجهاز وواتساب تاني.');
+    var isWa = channel === 'whatsapp';
+    var currentlyOff = isWa ? (pref && pref.whatsappEnabled === false) : (pref && pref.pushEnabled === false);
+    var payload = isWa ? {whatsappEnabled: currentlyOff} : {pushEnabled: currentlyOff};
+    var saved = await api('/push/preferences', 'PUT', payload);
+    var offNow = isWa ? (saved && saved.whatsappEnabled === false) : (saved && saved.pushEnabled === false);
+    toast(offNow
+      ? (isWa ? 'اتكتم واتساب — الجرس وإشعارات الجهاز شغالين، وتنبيهات أمان الحساب بس اللي ممكن توصلك.' : 'اتكتمت إشعارات الجهاز — الجرس وواتساب شغالين، وتنبيهات أمان الحساب بس اللي ممكن توصلك.')
+      : (isWa ? 'اتفعّل واتساب تاني.' : 'اتفعّلت إشعارات الجهاز تاني.'));
     refreshPushCard();
   }catch(_e){
     void _e;
@@ -13059,7 +13080,7 @@ function adminSettings(){
   var __waNum = (__wa && __wa.senderNumber) ? __wa.senderNumber : '01091463109';
   var __waCheck = (__wa && __wa.checklist) ? __wa.checklist.map(function(c){ return '<div class="small" style="margin-top:4px">'+(c.ready ? 'جاهز ✓' : 'مش جاهز ✗')+' — '+esc(c.labelAr)+(c.noteAr ? ' <span class="muted">('+esc(c.noteAr)+')</span>' : '')+'</div>'; }).join('') : '';
   h += '<section class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تنبيهات واتساب <span class="demo-badge">للمالك بس</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">القناة موجودة معك بس في الغالب مش هتستخدمها — الافتراضي غير مفعّل. لما تكون مفعّلة، كل طرف يتنبّه على واتساب بكل ما يخصه (رسايل معاملات بس — طلب/توصيل/دفع/استرداد — ومفيش رسايل تسويقية أبدًا). ولما تكون غير مفعّلة مفيش أي رسالة واتساب بتتبعت، وإشعارات التطبيق بتكمل عادي.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">القناة للمالك بس والافتراضي غير مفعّل، والتفعيل مشروط بالربط مع Meta وسر التطبيق WHATSAPP_APP_SECRET. لما تكون مفعّلة، إشعارات المنصة كلها (طلب/حجز/دفع/استرداد/مالية/وظائف/تقارير وغيرها) توصل واتساب لصاحبها برقم مصري، ما عدا إعلانات البث الجماعي والإشعار التجريبي (جرس وإشعارات جهاز بس، بلا تسويق أبدًا). حماية تكلفة: حد 20 رسالة/ساعة و50/يوم لكل مستخدم و1000/يوم للمنصة، وتجميع رسايل الشات ومنع التكرار، والمبالغ والأسماء الحساسة محجوبة من نص واتساب. ولما تكون غير مفعّلة مفيش أي رسالة واتساب بتتبعت، وإشعارات التطبيق بتكمل عادي.</p>'
     + '<div class="small" style="margin-bottom:10px">الحالة: <b id="wa-status-line">'+esc(__waState)+'</b></div>'
     + '<div class="form-grid"><div class="field"><label for="wa-number">رقم الإرسال (واتساب بيزنس)</label><input id="wa-number" type="text" inputmode="tel" value="'+esc(__waNum)+'" /></div></div>'
     + '<div class="form-actions" style="gap:8px"><button class="btn btn-green" id="wa-btn-enable" onclick="waEnable()">تفعيل</button><button class="btn" id="wa-btn-disable" onclick="waDisable()">عدم تفعيل</button><button class="btn" onclick="waSaveNumber()">حفظ الرقم</button>'+((__wa && !__wa.connected) ? '<button class="btn" onclick="waCheckConnection()">تحقق من الربط</button>' : '')+'</div>'
@@ -65760,7 +65781,7 @@ var DICT = {
 'حجوزات الملاعب: الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد. أما باقي الحجوزات (دكتور، طاولة، قاعة، خدمة): الإلغاء قبل أكثر من 24 ساعة = استرداد كامل؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.':'Pitch bookings: cancellation more than 48 hours before = full refund (100%); before 48 hours and more than 24 hours = 50% refund; 24 hours or less = no refund. Other bookings (doctor, table, hall, service): cancellation more than 24 hours before = full refund; 24 hours or less = no refund.',
 'حدّد السعر الأساسي للحفلة النهارية والفرح الليلي، ولو عايز سعر مختلف لفصل معين املا خلاياه بس — الخلية الفارغة تعني أن السعر الأساسي هو المُطبَّق في ذلك الفصل. سعر الخميس أعلى من أي يوم آخر لوحده بإضافة النسبة التي تحددها أدناه. الأسعار بالجنيه المصري، وتظهر كما حددتها تمام.':'Set the base price for the daytime party and the evening wedding, and if you want a different price for a specific season, fill in only its cells — an empty cell means the base price applies in that season. Thursday\'s price is automatically higher than any other day by the percentage you set below. Prices are in Egyptian pounds and appear exactly as you set them.',
 'التكاليف هنا من تكاليف المنصة المسجلة (GET /finance/costs). مصروفات الشركة المفصّلة (رواتب/عمولات/إيجارات/لوازم/استضافات) قيد التنفيذ في فرع منفصل (fix-company-expenses) — وحين تكتمل ستُغذّى التكاليف منها لوحده عبر بند «التكاليف» في التقرير المالي، بلا تغيير في قائمة الدخل.':'The costs here come from the platform\'s recorded costs (GET /finance/costs). Detailed company expenses (salaries/commissions/rent/supplies/hosting) are in progress on a separate branch (fix-company-expenses) — when completed, costs will be fed from them automatically through the «Costs» item in the financial report, with no change to the income statement.',
-'القناة موجودة معك بس في الغالب مش هتستخدمها — الافتراضي غير مفعّل. لما تكون مفعّلة، كل طرف يتنبّه على واتساب بكل ما يخصه (رسايل معاملات بس — طلب/توصيل/دفع/استرداد — ومفيش رسايل تسويقية أبدًا). ولما تكون غير مفعّلة مفيش أي رسالة واتساب بتتبعت، وإشعارات التطبيق بتكمل عادي.':'The channel is available to you but you will probably not use it — it is off by default. When it is on, each party is notified on WhatsApp about everything concerning them (transaction messages only — order/delivery/payment/refund — and never any marketing messages). When it is off, no WhatsApp message is sent, and app notifications continue as normal.',
+'القناة للمالك بس والافتراضي غير مفعّل، والتفعيل مشروط بالربط مع Meta وسر التطبيق WHATSAPP_APP_SECRET. لما تكون مفعّلة، إشعارات المنصة كلها (طلب/حجز/دفع/استرداد/مالية/وظائف/تقارير وغيرها) توصل واتساب لصاحبها برقم مصري، ما عدا إعلانات البث الجماعي والإشعار التجريبي (جرس وإشعارات جهاز بس، بلا تسويق أبدًا). حماية تكلفة: حد 20 رسالة/ساعة و50/يوم لكل مستخدم و1000/يوم للمنصة، وتجميع رسايل الشات ومنع التكرار، والمبالغ والأسماء الحساسة محجوبة من نص واتساب. ولما تكون غير مفعّلة مفيش أي رسالة واتساب بتتبعت، وإشعارات التطبيق بتكمل عادي.':'Owner-only and off by default; enabling requires the Meta connection and the WHATSAPP_APP_SECRET app secret. When on, all platform notifications (orders, bookings, payments, refunds, finance, jobs, reports and more) reach their owner on WhatsApp at an Egyptian number, except broadcast announcements and the test notification (bell and device push only, never marketing). Cost protection: 20 messages/hour and 50/day per user and 1000/day platform-wide, chat coalescing and dedupe, and sensitive amounts/names masked in the WhatsApp text. When off, no WhatsApp message is sent and app notifications continue as normal.',
 'طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي بس — لا يُفعَّل أي حساب لوحده، وكل قرار يُسجَّل في سجل العمليات. بعد اعتماد طلب البيع يُكمل صاحب الحساب إعداد نشاطه من حسابه، وبعد اعتماد طلب التوصيل يُكمل بيانات التوصيل الخاصة به.':'Users\' requests to join (sell on the platform / deliver orders). Approval or rejection is your manual decision only — no account is activated automatically, and every decision is recorded in the operations log. After a selling request is approved, the account holder completes their business setup from their account; after a delivery request is approved, they complete their delivery details.',
 'التسجيل في المنصة بسيط: الاسم والإيميل بس، وبعدين تفعيل الحساب بكود التفعيل الذي يصلك على الإيميل — بلا أي اختيار دور. بعد التفعيل تطلب والحجز، وأي إمكانية إضافية (النشر في قسم محدد أو التوصيل) تُمنح يدوي من مالك المنصة بعد طلبك من هذه الصفحة، وتُسجَّل في سجل العمليات.':'Registering on the platform is simple: name and email only, then activate the account with the activation code sent to your email — with no role selection. After activation you can order and book, and any extra capability (posting in a specific section or delivery) is granted manually by the platform owner after your request from this page, and is recorded in the activity log.',
 'الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول» بإيميله أو رقم موبايله ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.':'The employees below are real records on the platform: create an employee record with a login account, and a temporary password will be generated for them and shown to you once — they log in with it from «Log in» using their email or mobile number and are forced to change it on first login. Role assignment is done from the employee card, and every change is recorded in the audit log.',

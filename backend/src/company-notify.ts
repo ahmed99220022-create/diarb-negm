@@ -442,26 +442,76 @@ export async function dispatchWorkMirror(
   if (!owners.length) return;
   const key = await notificationEventKey(ds, type, data);
   for (const ownerId of owners) {
-    if (key) {
-      const seen = await notifications.find({
-        where: { userId: ownerId },
-        order: { createdAt: 'DESC' },
-        take: 500,
+    const sendMirror = async () => {
+      if (key) {
+        // Coverage-mail P2-7: targeted event-key lookup (the old
+        // last-500 scan missed owners with >500 newer rows).
+        let already = false;
+        const q = (
+          ds as unknown as {
+            query?: (sql: string, params: unknown[]) => Promise<unknown[]>;
+          }
+        ).query;
+        if (typeof q === 'function') {
+          try {
+            const rows: unknown[] = await q.call(
+              ds,
+              `SELECT 1 FROM notifications
+                WHERE "userId" = $1
+                  AND (data->>'eventKey' = $2 OR data->>'mirrorEventKey' = $2)
+                LIMIT 1`,
+              [ownerId, key],
+            );
+            already = rows.length > 0;
+          } catch {
+            /* fall through to the scan below */
+          }
+        }
+        if (!already) {
+          const seen = await notifications.find({
+            where: { userId: ownerId },
+            order: { createdAt: 'DESC' },
+            take: 500,
+          });
+          already = ownerAlreadyHasEvent(seen, key, data);
+        }
+        if (already) return;
+      }
+      await notify(
+        ownerId,
+        type,
+        titleAr,
+        `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+        {
+          ...data,
+          eventKey: key,
+          mirroredForUserId: userId,
+          mirrorEventKey: key,
+        },
+      );
+    };
+    // Coverage-mail P2-7: check-then-send under a per-owner+event
+    // advisory xact lock, so two concurrent couriers cannot both
+    // mirror the same event (duplicate bell/push/WhatsApp).
+    const txDs = ds as unknown as {
+      transaction?: (
+        fn: (mgr: {
+          query: (sql: string, params: unknown[]) => Promise<unknown>;
+        }) => Promise<void>,
+      ) => Promise<void>;
+      query?: unknown;
+    };
+    if (key && typeof txDs.transaction === 'function') {
+      await txDs.transaction(async (mgr) => {
+        await mgr.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`mirror:${ownerId}:${key}`],
+        );
+        await sendMirror();
       });
-      if (ownerAlreadyHasEvent(seen, key, data)) continue;
+    } else {
+      await sendMirror();
     }
-    await notify(
-      ownerId,
-      type,
-      titleAr,
-      `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-      {
-        ...data,
-        eventKey: key,
-        mirroredForUserId: userId,
-        mirrorEventKey: key,
-      },
-    );
   }
 }
 

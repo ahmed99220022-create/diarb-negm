@@ -79,8 +79,10 @@ describe('P1-1/P2-7 lock-screen masking', () => {
     expect(maskPrivateForPush('حساب 1234567890 للتحويل')).not.toContain(
       '1234567890',
     );
-    // Pinned: a bare 10-digit amount stays.
-    expect(maskPrivateForPush('مبلغ 1012345678 جنيه')).toContain('1012345678');
+    // Coverage-mail P1-5: amounts are masked on lock screen.
+    expect(maskPrivateForPush('مبلغ 1012345678 جنيه')).not.toContain(
+      '1012345678',
+    );
   });
 });
 
@@ -130,6 +132,7 @@ describe('P1-2 WhatsApp full masking + mute/inactive gates', () => {
   beforeEach(() => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123';
+    process.env.WHATSAPP_APP_SECRET = 'test-secret';
   });
   afterEach(() => {
     process.env = { ...OLD };
@@ -191,8 +194,8 @@ describe('P1-3/P2-6/P2-8 PushService gates', () => {
         id: 's1',
         userId: 'u1',
         endpoint: 'https://fcm.googleapis.com/fcm/send/x',
-        p256dh: 'k',
-        auth: 'a',
+        p256dh: keys.publicKey,
+        auth: Buffer.alloc(16, 3).toString('base64url'),
       },
     ];
     const repo = {

@@ -126,6 +126,21 @@ export class MailerService {
   private readonly gmailClientSecret: string | undefined;
   private readonly gmailRefreshToken: string | undefined;
   private gmailAccessToken: { token: string; expiresAt: number } | null = null;
+  // Coverage-mail P2-10: checkTransport forced a token refresh per
+  // call with no rate limit; cache the diagnostic for 60s.
+  private transportCheckCache: {
+    at: number;
+    result: {
+      transport: 'gmail-api' | 'smtp' | 'none';
+      configured: boolean;
+      reachable: boolean;
+      stage: 'token-refresh' | 'smtp-connect' | 'not-configured';
+    };
+  } | null = null;
+  // Coverage-mail P2-10: global send ceiling (distinct-address
+  // flood burns Gmail quota/reputation; per-mailbox caps in auth
+  // do not bound distinct real addresses). Env-tunable.
+  private sendLog: Array<{ at: number; to: string }> = [];
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -200,6 +215,23 @@ export class MailerService {
    * لا يُعاد أي سر أو توكن أو نص استجابة أبدًا — النقل والمرحلة فقط.
    */
   async checkTransport(): Promise<{
+    transport: 'gmail-api' | 'smtp' | 'none';
+    configured: boolean;
+    reachable: boolean;
+    stage: 'token-refresh' | 'smtp-connect' | 'not-configured';
+  }> {
+    if (
+      this.transportCheckCache &&
+      Date.now() - this.transportCheckCache.at < 60_000
+    ) {
+      return this.transportCheckCache.result;
+    }
+    const result = await this.checkTransportUncached();
+    this.transportCheckCache = { at: Date.now(), result };
+    return result;
+  }
+
+  private async checkTransportUncached(): Promise<{
     transport: 'gmail-api' | 'smtp' | 'none';
     configured: boolean;
     reachable: boolean;
@@ -321,9 +353,14 @@ export class MailerService {
   ): string {
     const boundary = 'diarb-negm-' + randomBytes(16).toString('hex');
     const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
+    // Coverage-mail P2-11: never let CR/LF in From/To inject headers.
+    const cleanHeader = (v: string) =>
+      String(v)
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
     const parts = [
-      `From: ${this.from}`,
-      `To: ${to}`,
+      `From: ${cleanHeader(this.from)}`,
+      `To: ${cleanHeader(to)}`,
       `Subject: ${encodedSubject}`,
       'MIME-Version: 1.0',
       `Content-Type: multipart/alternative; boundary="${boundary}"`,
@@ -403,6 +440,14 @@ export class MailerService {
       host: ipv4,
       port: this.smtpPort,
       secure: this.smtpSecure,
+      // Coverage-mail P1-4: STARTTLS is MANDATORY on the plain
+      // port — without requireTLS a MITM stripping the STARTTLS
+      // advertisement downgrades credentials + codes to plaintext.
+      // Loopback relay exception: credentials to 127.0.0.1/::1/
+      // localhost never traverse a network a MITM can strip.
+      requireTLS:
+        !this.smtpSecure &&
+        !['127.0.0.1', '::1', 'localhost'].includes(host.toLowerCase()),
       auth: this.smtpUser
         ? { user: this.smtpUser, pass: this.smtpPass }
         : undefined,
@@ -497,7 +542,12 @@ export class MailerService {
         'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
       );
     }
-    const text = `أهلًا ${fullName || 'بك'}،\n\n${bodyText}`;
+    // Coverage-mail P2-1: admin notice mail is bilingual like the
+    // activation mail (Arabic body + English footer note).
+    const text =
+      `أهلًا ${fullName || 'بك'}،\n\n${bodyText}` +
+      `\n\n---\nHello ${fullName || 'there'}, this is an account notice from Diarb Negm. ` +
+      `If you did not expect it, contact platform support.`;
     const html =
       `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8">` +
       `<p>أهلًا ${escapeHtml(fullName || 'بك')}،</p>` +
@@ -524,6 +574,29 @@ export class MailerService {
       noTransportMessage: string;
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
+    // Coverage-mail P2-10 global ceiling (see sendLog): bounded
+    // per-process; per-mailbox + HTTP caps remain the other layers.
+    if (this.isGmailApi() || this.smtpHost) {
+      const now = Date.now();
+      this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
+      const hourCap = Number(process.env.MAIL_GLOBAL_HOUR_CAP) || 200;
+      const dayCap = Number(process.env.MAIL_GLOBAL_DAY_CAP) || 450;
+      const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
+      const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
+      if (
+        lastHour.length >= hourCap ||
+        this.sendLog.length >= dayCap ||
+        (distinctDay >= dayCap && !this.sendLog.some((x) => x.to === email))
+      ) {
+        this.log.warn(
+          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+        );
+        throw new ServiceUnavailableException(
+          'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
+        );
+      }
+      this.sendLog.push({ at: now, to: email.toLowerCase() });
+    }
     // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
     // so the HTTPS API is the only production transport there. It
     // takes priority over SMTP whenever it is configured, so a host
@@ -587,7 +660,8 @@ export class MailerService {
     }
 
     // Local dev/test only: file outbox for the E2E harness.
-    fs.mkdirSync(this.outboxDir, { recursive: true });
+    // P2-11: dev outbox holds codes in plaintext — owner-only mode.
+    fs.mkdirSync(this.outboxDir, { recursive: true, mode: 0o700 });
     const entry = {
       to: email,
       subject,
@@ -598,6 +672,7 @@ export class MailerService {
     fs.appendFileSync(
       path.join(this.outboxDir, 'outbox.jsonl'),
       JSON.stringify(entry) + '\n',
+      { mode: 0o600 },
     );
     this.log.log(
       `${opts.label} written to file outbox for ${redactLogString(email)}`,

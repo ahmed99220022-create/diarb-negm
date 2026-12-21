@@ -137,10 +137,10 @@ describe('privacy adversarial: push masking', () => {
     );
     expect(maskPrivateForPush('رقم الحساب 12345678')).not.toContain('12345678');
   });
-  it('keeps order number and amount', () => {
+  it('keeps order number, masks amount (coverage-mail P1-5)', () => {
     const out = maskPrivateForPush('طلب DN-12345 بقيمة 250 جنيه جاهز');
     expect(out).toContain('DN-12345');
-    expect(out).toContain('250');
+    expect(out).not.toContain('250');
   });
 });
 

@@ -99,6 +99,7 @@ import {
   OrderStatusHistory,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { platformOwnerEmail } from '../platform-owner';
 import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
 import { isPlatformOwnerIdentity } from '../platform-owner';
@@ -5708,6 +5709,41 @@ export class FinanceService {
       dueDate: a.dueDate ?? null,
       sentAt: a.createdAt,
     };
+  }
+
+  /** Coverage-mail P2-14: scheduled finance checks (receivables +
+   *  recurring reminders + budget alerts) — previously manual-button
+   *  only, so nobody pressing = zero alerts. Runs as the platform
+   *  owner identity; each check is already idempotent (unique
+   *  alert rows), and one failing check never blocks the others. */
+  async runScheduledFinanceChecks(): Promise<{
+    ran: string[];
+    failed: string[];
+  }> {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
+    const owner =
+      admins.find(
+        (u) => (u.email ?? '').trim().toLowerCase() === platformOwnerEmail(),
+      ) ?? admins[0];
+    if (!owner) return { ran: [], failed: ['no-owner'] };
+    const actor = { id: owner.id, role: 'admin' } as AuthedUser;
+    const ran: string[] = [];
+    const failed: string[] = [];
+    for (const [name, fn] of [
+      ['receivables', () => this.checkReceivables(actor)],
+      ['recurring-reminders', () => this.checkRecurringReminders(actor)],
+      ['budget-alerts', () => this.checkBudgetAlerts(actor)],
+    ] as Array<[string, () => Promise<unknown>]>) {
+      try {
+        await fn();
+        ran.push(name);
+      } catch {
+        failed.push(name);
+      }
+    }
+    return { ran, failed };
   }
 
   // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.

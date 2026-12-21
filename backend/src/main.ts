@@ -36,6 +36,7 @@ import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
 import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
+import { FinanceService } from './finance/finance.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 import {
   JSON_BODY_LIMIT,
@@ -1687,6 +1688,16 @@ async function bootstrap() {
         () => authSvc.finalizeExpiredPhoneClaims(),
         6 * 60 * 60 * 1000,
         { exclusive: false },
+      );
+      // Coverage-mail P2-14: finance reminders (receivables /
+      // recurring / budget) were manual-button only — run them on
+      // the same timer every 6h. EXCLUSIVE (default): checks are
+      // idempotent by unique alert rows, one runner is enough.
+      const financeSvc = app.get(FinanceService);
+      sched.registerIntervalTask(
+        'finance-reminder-checks',
+        () => financeSvc.runScheduledFinanceChecks(),
+        6 * 60 * 60 * 1000,
       );
       sched.start();
       console.log(

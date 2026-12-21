@@ -19,6 +19,8 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  HttpException,
+  ServiceUnavailableException,
   ValidationPipe,
   Header,
   StreamableFile,
@@ -408,6 +410,13 @@ export function isOwnerOnlyConfigKey(key: string): boolean {
     key === 'expansion_center_v1' ||
     key === 'card_gateway' ||
     key === 'commission_escalation_delegate' ||
+    // Coverage-mail P1-3: WhatsApp settings (verify token inside),
+    // per-user mute preferences and WhatsApp rate/dedupe internals
+    // are never readable/writable by a delegated admin.config.
+    key === 'whatsapp' ||
+    key.startsWith('notif-pref:') ||
+    key.startsWith('wa-rate:') ||
+    key.startsWith('wa-claim:') ||
     key.startsWith('hosting.')
   );
 }
@@ -4406,7 +4415,36 @@ export class AdminService {
           }
         }
       } catch {
-        /* dedupe read failure: fall through to the send */
+        // Coverage-mail P2-6: dedupe read failure fails CLOSED —
+        // a duplicate broadcast to everyone is worse than a retry.
+        throw new ServiceUnavailableException(
+          'تعذّر التحقق من عدم تكرار الإعلان — حاول مرة أخرى بعد شوية',
+        );
+      }
+      // Distinct-content rate limit: max 5 broadcasts/hour and
+      // 20/day platform-wide (counted from audit rows), so a
+      // delegated admin.config cannot flood every bell/push.
+      try {
+        const recent = await this.ds.query<Array<{ h: string; d: string }>>(
+          `SELECT
+             count(*) FILTER (WHERE "createdAt" > now() - interval '1 hour') AS h,
+             count(*) FILTER (WHERE "createdAt" > now() - interval '1 day') AS d
+           FROM audit_log
+           WHERE action = 'admin.broadcast'
+             AND "createdAt" > now() - interval '1 day'`,
+          [],
+        );
+        if (Number(recent[0]?.h ?? 0) >= 5 || Number(recent[0]?.d ?? 0) >= 20) {
+          throw new HttpException(
+            'وصلت لحد الإعلانات المسموح (5 في الساعة / 20 في اليوم) — استنى شوية',
+            429,
+          );
+        }
+      } catch (e) {
+        if (e instanceof HttpException) throw e;
+        throw new ServiceUnavailableException(
+          'تعذّر التحقق من حد الإعلانات — حاول مرة أخرى بعد شوية',
+        );
       }
     }
     // Paged recipients (500/page, stable id order): the whole
@@ -4451,11 +4489,29 @@ export class AdminService {
           await Promise.all(
             fresh.slice(i, i + 50).map((u) =>
               this.push
-                .sendToUser(u.id, {
-                  title: titleAr,
-                  body: bodyAr,
-                  tag: broadcastKey,
-                })
+                .sendToUser(
+                  u.id,
+                  {
+                    // Cleaned copy (prepareNotification), not raw.
+                    title: prepareNotification(
+                      u.id,
+                      'broadcast',
+                      titleAr,
+                      bodyAr,
+                    ).titleAr,
+                    body: prepareNotification(
+                      u.id,
+                      'broadcast',
+                      titleAr,
+                      bodyAr,
+                    ).bodyAr,
+                    tag: broadcastKey,
+                  },
+                  // Broadcast announcements are not utility
+                  // transactions — never WhatsApp (Meta policy +
+                  // cost); bell + push only, disclosed in UI.
+                  { skipWhatsapp: true },
+                )
                 .catch(() => undefined),
             ),
           );
@@ -4807,21 +4863,17 @@ export class AdminService {
         (o.days as number) > 60
       )
         bad('الأيام لازم تكون عددًا صحيحًا من 0 لـ60');
-    } else if (key === 'whatsapp') {
-      // تنبيهات واتساب (Ahmed 2026-12-08 22:33): إعدادات القناة كما
-      // يديرها WhatsappService — قيمة فاسدة هنا (رقم مش مصري،
-      // enabled مش boolean) كانت ستكسر صفحة التفعيل، فتُرفض 400.
-      // التوكن نفسه ليس هنا أبدًا (متغير بيئة على Railway).
-      const o = asObj(value, 'إعدادات واتساب ناقصة أو غير صحيحة');
-      if (typeof o.enabled !== 'boolean')
-        bad('حالة التفعيل لازم تكون نعم أو لا');
-      if (
-        typeof o.senderNumber !== 'string' ||
-        !/^01[0-9]{9}$/.test(o.senderNumber)
-      )
-        bad('رقم المُرسل لازم يكون موبايل مصري 11 رقم');
-      if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim())
-        bad('رمز التحقق ماينفعش يكون فاضي');
+    } else if (
+      key === 'whatsapp' ||
+      key.startsWith('notif-pref:') ||
+      key.startsWith('wa-rate:') ||
+      key.startsWith('wa-claim:')
+    ) {
+      // Coverage-mail P1-3: generic config must never bypass the
+      // owner-only WhatsApp activation gate (connected + app
+      // secret) or rewrite another user's mute preference. Even
+      // the owner uses the dedicated audited surfaces.
+      bad('الإعداد ده بيتعدّل من قسمه المخصص بس، مش من الإعداد العام');
     } else if (key === 'expansion_center_v1') {
       bad('مركز تحكم التوسع من خانات المالك بس');
     } else if (key === 'card_gateway') {
