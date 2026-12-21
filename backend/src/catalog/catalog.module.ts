@@ -2845,6 +2845,16 @@ export class CatalogService {
       dto.depositAmount === undefined
         ? (v.depositAmount ?? null)
         : dto.depositAmount;
+    // Orders-extra P1-4: pharmacies are prepaid-in-full — split /
+    // cash_full policies cannot be saved for a pharmacy activity.
+    if (v.categoryId && mergedMode && mergedMode !== 'online_full') {
+      const _phCat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (_phCat?.slug === 'pharmacies') {
+        throw new BadRequestException(
+          'الصيدليات دفع مقدّم كامل بس — سياسة التقسيط أو الكاش الكامل مش متاحة للصيدليات',
+        );
+      }
+    }
     try {
       validateVendorPaymentPolicy(
         mergedMode,
