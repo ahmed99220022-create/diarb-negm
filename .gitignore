@@ -16,3 +16,7 @@ id_ed25519*
 *.enc
 credentials*.json
 service-account*.json
+
+# Jest transform cache (harness fix 2026-12-21: /tmp is a 512M tmpfs on the VM;
+# the default cache there filled it and suites died with ENOSPC at import)
+backend/.jest-cache/

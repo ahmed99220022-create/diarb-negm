@@ -219,21 +219,53 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(pkg.scripts['lint:fix']).toBe(
       'eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs --fix && cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" --fix',
     );
-    expect(pkg.scripts.test).toBe(
-      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest',
-    );
+    // Pin updated 2026-12-21 (jest harness fix, reviewed in the same
+    // commit as required above): @nestjs/typeorm@12, @nestjs/jwt@12,
+    // @nestjs/passport@12, web-push@4 (+ https-proxy-agent/agent-base/
+    // proxy-agent-negotiate) are ESM-only, so plain `npx jest` died at
+    // import for every suite touching commerce/auth unless the caller
+    // set NODE_OPTIONS=--experimental-vm-modules. The config now
+    // transforms exactly those packages to CJS (test/jest-esm-
+    // transformer.cjs), resolves relative .js requests without
+    // stripping the extension inside node_modules
+    // (test/jest-resolver.cjs, replacing moduleNameMapper), and keeps
+    // the transform cache in backend/.jest-cache (the VM /tmp is a
+    // 512M tmpfs; the default cache filled it and suites died ENOSPC).
+    // No suite is ignored, testRegex/rootDir are unchanged, and the
+    // scripts no longer depend on --experimental-vm-modules.
+    expect(pkg.scripts.test).toBe('TZ=Africa/Cairo jest');
     expect(pkg.scripts['test:e2e']).toBe(
-      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --config ./test/jest-e2e.json',
+      'TZ=Africa/Cairo jest --config ./test/jest-e2e.json',
     );
     expect(pkg.jest).toEqual({
       moduleFileExtensions: ['js', 'json', 'ts'],
       rootDir: 'src',
       testRegex: '.*\\.spec\\.ts$',
-      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      transform: {
+        'node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$':
+          '<rootDir>/../test/jest-esm-transformer.cjs',
+        '^.+\\.(t|j)s$': [
+          'ts-jest',
+          {
+            tsconfig: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              allowJs: true,
+              target: 'ES2022',
+              esModuleInterop: true,
+              resolvePackageJsonExports: false,
+            },
+          },
+        ],
+      },
+      transformIgnorePatterns: [
+        '/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)',
+      ],
+      resolver: '<rootDir>/../test/jest-resolver.cjs',
+      cacheDirectory: '<rootDir>/../.jest-cache',
       collectCoverageFrom: ['**/*.(t|j)s'],
       coverageDirectory: '../coverage',
       testEnvironment: 'node',
-      moduleNameMapper: { '^(\\.{1,2}/.*)\\.js$': '$1' },
     });
     const e2eJest = JSON.parse(
       fs.readFileSync(
@@ -244,9 +276,30 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(e2eJest).toEqual({
       moduleFileExtensions: ['js', 'json', 'ts'],
       rootDir: '.',
-      testEnvironment: 'node',
       testRegex: '.e2e-spec.ts$',
-      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      transform: {
+        'node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$':
+          '<rootDir>/jest-esm-transformer.cjs',
+        '^.+\\.(t|j)s$': [
+          'ts-jest',
+          {
+            tsconfig: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              allowJs: true,
+              target: 'ES2022',
+              esModuleInterop: true,
+              resolvePackageJsonExports: false,
+            },
+          },
+        ],
+      },
+      transformIgnorePatterns: [
+        '/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)',
+      ],
+      resolver: '<rootDir>/jest-resolver.cjs',
+      cacheDirectory: '<rootDir>/../.jest-cache',
+      testEnvironment: 'node',
       testTimeout: 60000,
     });
     const sha = (p: string) =>

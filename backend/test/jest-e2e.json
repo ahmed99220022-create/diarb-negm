@@ -1,8 +1,32 @@
 {
-  "moduleFileExtensions": ["js", "json", "ts"],
+  "moduleFileExtensions": [
+    "js",
+    "json",
+    "ts"
+  ],
   "rootDir": ".",
-  "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
-  "transform": { "^.+\\.(t|j)s$": "ts-jest" },
+  "transform": {
+    "node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$": "<rootDir>/jest-esm-transformer.cjs",
+    "^.+\\.(t|j)s$": [
+      "ts-jest",
+      {
+        "tsconfig": {
+          "module": "commonjs",
+          "moduleResolution": "node",
+          "allowJs": true,
+          "target": "ES2022",
+          "esModuleInterop": true,
+          "resolvePackageJsonExports": false
+        }
+      }
+    ]
+  },
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)"
+  ],
+  "resolver": "<rootDir>/jest-resolver.cjs",
+  "cacheDirectory": "<rootDir>/../.jest-cache",
+  "testEnvironment": "node",
   "testTimeout": 60000
 }
