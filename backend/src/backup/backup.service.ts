@@ -76,6 +76,7 @@ import {
   dispatchExternalAlert,
   insertDedupedNotification,
   recordOpsOutcome,
+  type FencingContext,
 } from '../reliability';
 
 export interface BackupActor {
@@ -2727,7 +2728,7 @@ export class BackupService {
     }
   }
 
-  async nightlyTick(now = new Date()): Promise<string> {
+  async nightlyTick(now = new Date(), ctx?: FencingContext): Promise<string> {
     try {
       if (!this.enabled()) return 'disabled';
       // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
@@ -2780,7 +2781,9 @@ export class BackupService {
       );
       return 'schema-missing';
     }
+    ctx?.assertCurrent();
     await this.reapStale();
+    ctx?.assertCurrent();
     const today = cairoParts(now).date;
     const tonight = await this.ds.query<TonightRow[]>(
       `SELECT id, "attemptNo", status, error, "finishedAt", "createdAt" FROM platform_backups
@@ -2807,6 +2810,7 @@ export class BackupService {
         now.getTime() - lastMs >= 15 * 60 * 1000 &&
         cairoParts(now).hour >= cfg.schedule.hourCairo
       ) {
+        ctx?.assertCurrent();
         const ok = await this.exportExistingBackup(localOnly.id);
         return ok ? 'local-only-uploaded' : 'local-only-retry-failed';
       }
@@ -2853,6 +2857,11 @@ export class BackupService {
       );
       return 'alert-missing';
     }
+    // P1-1: verify (round-trip) right before the long create
+    // commit; create() itself is lease/index fenced, and the
+    // heartbeat aborts ctx if the lock dies during it — the
+    // scheduler then refuses to report success.
+    await ctx?.verifyCurrent();
     try {
       await this.create(
         'nightly',

@@ -21,6 +21,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import type { FencingContext } from '../reliability';
 import { prepareNotification } from '../notification-copy';
 import { RealtimeService } from '../push/push.module';
 import { Optional } from '@nestjs/common';
@@ -699,7 +700,10 @@ export class RecurringService {
    *  اليومية الموجود (مهمة فاصلة كل 15 دقيقة، مثل تصعيد الإيصالات).
    *  لا ترمي أبدًا: خطأ اشتراك واحد يُسجل ويُكمل الباقي. لا تنشئ
    *  طلبًا ولا تخصم شيئًا — المسودة + إشعار فقط. */
-  async sweep(now: Date = new Date()): Promise<SweepReport> {
+  async sweep(
+    now: Date = new Date(),
+    ctx?: FencingContext,
+  ): Promise<SweepReport> {
     const report: SweepReport = {
       date: now.toISOString(),
       generated: [],
@@ -718,6 +722,7 @@ export class RecurringService {
       });
       if (pending.length >= RECURRING_SWEEP_MAX_DRAFTS) report.truncated = true;
       for (const d of pending) {
+        ctx?.assertCurrent();
         if (isDraftExpired(d.expiresAt, now)) {
           // Gap ops F: claim pending -> expired atomically. The
           // old full-row save resurrected a draft cancelled (or
@@ -745,9 +750,11 @@ export class RecurringService {
       const due = await dueQb.getMany();
       if (due.length >= RECURRING_SWEEP_MAX_DUE) report.truncated = true;
       for (const sub of due) {
+        ctx?.assertCurrent();
         try {
-          await this.generateOne(sub, now, report);
+          await this.generateOne(sub, now, report, ctx);
         } catch (e: unknown) {
+          if (ctx && !ctx.isCurrent()) throw e;
           console.error(
             `[recurring-sweep] subscription ${sub.id} failed:`,
             redactLogString(e instanceof Error ? e.message : String(e)),
@@ -756,6 +763,7 @@ export class RecurringService {
         }
       }
     } catch (e: unknown) {
+      if (ctx && !ctx.isCurrent()) throw e;
       console.error(
         '[recurring-sweep] sweep failed:',
         redactLogString(e instanceof Error ? e.message : String(e)),
@@ -772,7 +780,9 @@ export class RecurringService {
     sub: RecurringOrder,
     now: Date,
     report: SweepReport,
+    ctx?: FencingContext,
   ) {
+    ctx?.assertCurrent();
     // Gap ops F (2026-12-17): advancing nextRunAt is a CAS on the
     // still-active subscription at the run time read by the sweep.
     // The old full-row save resurrected a subscription cancelled
@@ -783,6 +793,7 @@ export class RecurringService {
     const advance = async (
       extra: Record<string, unknown> = {},
     ): Promise<boolean> => {
+      ctx?.assertCurrent();
       const nextRunAt = nextWeeklyRun(sub.dayOfWeek, sub.timeOfDay, now);
       const claim = await this.subs.update(
         { id: sub.id, status: 'active', nextRunAt: sub.nextRunAt },
@@ -963,10 +974,16 @@ export class RecurringService {
     const scheduledFor = sub.nextRunAt;
     // C3: a draft already generated for this exact scheduled run
     // (crash/retry) must not duplicate.
-    const sameRun = await this.drafts.findOne({
-      where: { recurringOrderId: sub.id, scheduledFor },
-    }).catch(() => null);
-    if (sameRun) { await advance(); return; }
+    const sameRun = await this.drafts
+      .findOne({
+        where: { recurringOrderId: sub.id, scheduledFor },
+      })
+      .catch(() => null);
+    if (sameRun) {
+      await advance();
+      return;
+    }
+    await ctx?.verifyCurrent();
     if (!(await advance({ lastDraftAt: now }))) return;
     sub.lastDraftAt = now;
     const draft = await this.drafts.save(
@@ -983,6 +1000,7 @@ export class RecurringService {
         expiresAt: draftExpiresAt(now),
       }),
     );
+    ctx?.assertCurrent();
     report.generated.push({
       draftId: draft.id,
       subscriptionId: sub.id,

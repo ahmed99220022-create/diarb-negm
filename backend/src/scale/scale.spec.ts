@@ -140,6 +140,10 @@ describe('rate limit store + middleware', () => {
         seen.push({ key, limit });
         return Promise.resolve(true);
       },
+      hitWithRetry: (key: string, limit: number) => {
+        seen.push({ key, limit });
+        return Promise.resolve({ allowed: true, retryAfterMs: 0 });
+      },
     };
     const run = (opts: {
       ipLimit?: number;

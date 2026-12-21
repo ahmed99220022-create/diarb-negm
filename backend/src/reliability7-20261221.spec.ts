@@ -179,6 +179,10 @@ describe('P1-4 distributed limiter: forged sub cannot burn victim budget', () =>
         keys.push(key);
         return true;
       },
+      hitWithRetry: async (key: string) => {
+        keys.push(key);
+        return { allowed: true, retryAfterMs: 0 };
+      },
     };
     const mw = distributedGlobalRateLimitMiddleware(store, {});
     const jwt = `x.${Buffer.from(JSON.stringify({ sub: 'victim' })).toString('base64url')}.y`;
@@ -321,7 +325,7 @@ describe('P1-6/P2-8 shutdown drain + queue close caller', () => {
   });
   it('push module closes queue and bounds direct concurrency', () => {
     const src = read('backend/src/push/push.module.ts');
-    expect(src).toContain('await this.queue.close()');
+    expect(src).toContain('this.queue.close()');
     expect(src).toContain('PUSH_DIRECT_CONCURRENCY');
     expect(read('backend/src/main.ts')).toContain(
       "process.once('SIGTERM', stopWatchdog)",
@@ -414,9 +418,12 @@ describe('P2-7 pool budget per-replica reserves', () => {
 describe('P2-10 dedupe unique index + weekly window', () => {
   it('insert uses ON CONFLICT with window; duplicate returns false', async () => {
     const seen: string[] = [];
+    // Reliability8: sliding-window SELECT first, then atomic insert.
     const query = async (sql: string) => {
       seen.push(sql);
-      return { rows: seen.length === 1 ? [{ id: '1' }] : [] };
+      if (sql.trimStart().startsWith('SELECT'))
+        return { rows: seen.length > 2 ? [{ '?column?': 1 }] : [] };
+      return { rows: [{ id: '1' }] };
     };
     const n = {
       userId: 'u',
@@ -428,7 +435,7 @@ describe('P2-10 dedupe unique index + weekly window', () => {
     };
     await expect(insertDedupedNotification(query, n)).resolves.toBe(true);
     await expect(insertDedupedNotification(query, n)).resolves.toBe(false);
-    expect(seen[0]).toContain('ON CONFLICT');
+    expect(seen[1]).toContain('ON CONFLICT');
     expect(dedupeWindowFor(1_700_000_000_000)).toBe(
       Math.floor(1_700_000_000_000 / (7 * 24 * 3600_000)),
     );

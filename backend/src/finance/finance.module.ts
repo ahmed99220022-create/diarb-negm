@@ -100,6 +100,7 @@ import {
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { platformOwnerEmail } from '../platform-owner';
+import type { FencingContext } from '../reliability';
 import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
 import { isPlatformOwnerIdentity } from '../platform-owner';
@@ -5737,7 +5738,7 @@ export class FinanceService {
    *  only, so nobody pressing = zero alerts. Runs as the platform
    *  owner identity; each check is already idempotent (unique
    *  alert rows), and one failing check never blocks the others. */
-  async runScheduledFinanceChecks(): Promise<{
+  async runScheduledFinanceChecks(ctx?: FencingContext): Promise<{
     ran: string[];
     failed: string[];
   }> {
@@ -5754,13 +5755,18 @@ export class FinanceService {
     const failed: string[] = [];
     for (const [name, fn] of [
       ['receivables', () => this.checkReceivables(actor)],
-      ['recurring-reminders', () => this.checkRecurringReminders(actor)],
+      ['recurring-reminders', () => this.checkRecurringReminders(actor, ctx)],
       ['budget-alerts', () => this.checkBudgetAlerts(actor)],
     ] as Array<[string, () => Promise<unknown>]>) {
+      // P1-1: assert before each check's alert commits; a lost
+      // lock aborts the run instead of being counted as one
+      // failed check while the successor also alerts.
+      ctx?.assertCurrent();
       try {
         await fn();
         ran.push(name);
-      } catch {
+      } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         failed.push(name);
       }
     }
@@ -5770,7 +5776,7 @@ export class FinanceService {
   // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.
   // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
   // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
-  async checkRecurringReminders(user: AuthedUser) {
+  async checkRecurringReminders(user: AuthedUser, ctx?: FencingContext) {
     const { today, month, items } = await this.recurringRemindersInternal();
     const sent = await this.recReminderAlerts.find();
     const sentKeys = new Set(
@@ -5796,6 +5802,7 @@ export class FinanceService {
       }
     > = [];
     for (const item of items) {
+      ctx?.assertCurrent();
       const level = item.status;
       const dueMonth = recurringReminderDueMonth(item);
       if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
@@ -5930,13 +5937,13 @@ export class FinanceService {
   /** Coverage1 P2-11: daily scheduled check (registered in main.ts).
    *  Actor = the platform-owner row when present (audit attribution);
    *  the alert unique key dedupes, so daily cadence never spams. */
-  async checkRecurringRemindersScheduled() {
+  async checkRecurringRemindersScheduled(ctx?: FencingContext) {
     const admins = await this.users.find({
       where: { role: 'admin', status: 'active' },
     });
     const owner = admins.find((u) => isPlatformOwnerIdentity(u));
     if (!owner) return { skipped: true, reason: 'no-platform-owner-row' };
-    return this.checkRecurringReminders({ id: owner.id } as AuthedUser);
+    return this.checkRecurringReminders({ id: owner.id } as AuthedUser, ctx);
   }
 
   // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،

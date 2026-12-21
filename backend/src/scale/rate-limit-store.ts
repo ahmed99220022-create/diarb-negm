@@ -1,7 +1,7 @@
 // Distributed rate limiting (global flood cap). Default OFF:
 // main.ts keeps the synchronous in-process middleware from
 // rate-limit-window.ts. With SCALE_RATE_LIMIT_REDIS=true the same
-// limits are counted in Redis (one Lua fixed-window script, so
+// limits are counted in Redis (one Lua sliding-window script, so
 // N replicas share one budget instead of multiplying it by N).
 // Redis failure falls back to the in-process limiter — limits get
 // looser per-replica during an outage, never absent, and the
@@ -33,6 +33,11 @@ function settled<T>(fn: () => T): Promise<T> {
 export interface RateLimitStore {
   /** true = allowed. */
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
+  hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }>;
 }
 
 export class InProcessRateLimitStore implements RateLimitStore {
@@ -40,17 +45,52 @@ export class InProcessRateLimitStore implements RateLimitStore {
   hit(key: string, limit: number, windowMs: number): Promise<boolean> {
     return settled(() => this.limiter.hit(key, limit, windowMs));
   }
+  hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }> {
+    return settled(() => this.limiter.hitWithRetry(key, limit, windowMs));
+  }
 }
 
-// PTTL repair: a key that exists without a TTL (pre-existing key,
-// manual SET, restored dump) would otherwise count forever and
-// block the IP permanently — INCR only sets expiry on c==1.
-const FIXED_WINDOW_LUA = `
-local c = redis.call('INCR', KEYS[1])
-if c == 1 or redis.call('PTTL', KEYS[1]) == -1 then
-  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+// Reliability8 P2-5: weighted SLIDING window in Redis, matching
+// the in-process limiter — current window count + previous window
+// count decayed by the remaining fraction. Rejected hits do not
+// increment (no next-window poisoning), and the script returns a
+// real retry-after instead of a fixed 60s. Window index derives
+// from Redis TIME so replicas agree. Keys carry the index; both
+// expire after 2 windows.
+export const SLIDING_WINDOW_LUA = `
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local windowMs = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local idx = math.floor(nowMs / windowMs)
+local curKey = KEYS[1] .. ':' .. idx
+local prevKey = KEYS[1] .. ':' .. (idx - 1)
+local cur = tonumber(redis.call('GET', curKey) or '0')
+local prev = tonumber(redis.call('GET', prevKey) or '0')
+local frac = (windowMs - (nowMs - idx * windowMs)) / windowMs
+local effective = prev * frac + cur + 1
+if effective <= limit then
+  local c = redis.call('INCR', curKey)
+  if c == 1 or redis.call('PTTL', curKey) == -1 then
+    redis.call('PEXPIRE', curKey, windowMs * 2)
+  end
+  return {1, 0}
 end
-return c`;
+local retry
+if cur + 1 <= limit then
+  local headroom = limit - cur - 1
+  local fracNeeded = prev > 0 and (headroom / prev) or 0
+  retry = math.ceil((frac - fracNeeded) * windowMs)
+else
+  local fracNeeded = cur > 0 and ((limit - 1) / cur) or 0
+  retry = math.ceil(frac * windowMs) + math.ceil(math.max(0, 1 - fracNeeded) * windowMs)
+end
+if retry < 1 then retry = 1 end
+return {0, retry}`;
 
 export class RedisRateLimitStore implements RateLimitStore {
   private fallback = new InProcessRateLimitStore();
@@ -59,19 +99,33 @@ export class RedisRateLimitStore implements RateLimitStore {
     private prefix = 'dn:rl:',
   ) {}
   async hit(key: string, limit: number, windowMs: number): Promise<boolean> {
+    return (await this.hitWithRetry(key, limit, windowMs)).allowed;
+  }
+  async hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }> {
     try {
-      const count = await this.redis.command(
+      const res = (await this.redis.command(
         'EVAL',
-        FIXED_WINDOW_LUA,
+        SLIDING_WINDOW_LUA,
         1,
         // Coverage P2-16: keys carry IPs/subjects — hash them like
         // the shared limiter, never cleartext in Redis.
         this.prefix + createHash('sha256').update(key).digest('hex'),
         windowMs,
-      );
-      return typeof count === 'number' && count <= limit;
+        limit,
+      )) as unknown;
+      if (Array.isArray(res) && typeof res[0] === 'number') {
+        return {
+          allowed: res[0] === 1,
+          retryAfterMs: typeof res[1] === 'number' ? res[1] : windowMs,
+        };
+      }
+      throw new Error('malformed sliding-window answer');
     } catch {
-      return this.fallback.hit(key, limit, windowMs);
+      return this.fallback.hitWithRetry(key, limit, windowMs);
     }
   }
 }
@@ -137,15 +191,26 @@ export function distributedGlobalRateLimitMiddleware(
     const ip = String(req?.ip ?? req?.socket?.remoteAddress ?? 'unknown');
     const sub = unverifiedJwtSubject(req?.headers?.authorization);
     void (async () => {
-      const ipOk = await store.hit(`ip:${ip}`, ipLimit, windowMs);
-      const userOk =
-        // Reliability7 P1-4: the sub is decoded WITHOUT signature
-        // verification, so the budget key MUST include the IP (as
-        // the in-process limiter always did) — a forged JWT naming
-        // a victim must not burn the victim's budget globally.
-        !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
-      if (!ipOk || !userOk) {
-        res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
+      const ipHit = await store.hitWithRetry(`ip:${ip}`, ipLimit, windowMs);
+      const userHit = !sub
+        ? { allowed: true, retryAfterMs: 0 }
+        : // Reliability7 P1-4: the sub is decoded WITHOUT signature
+          // verification, so the budget key MUST include the IP (as
+          // the in-process limiter always did) — a forged JWT naming
+          // a victim must not burn the victim's budget globally.
+          await store.hitWithRetry(`u:${ip}:${sub}`, userLimit, windowMs);
+      if (!ipHit.allowed || !userHit.allowed) {
+        res.set?.(
+          'Retry-After',
+          String(
+            Math.max(
+              1,
+              Math.ceil(
+                Math.max(ipHit.retryAfterMs, userHit.retryAfterMs) / 1000,
+              ),
+            ),
+          ),
+        );
         res.status(429).json({
           statusCode: 429,
           message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',
