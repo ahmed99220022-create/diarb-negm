@@ -159,7 +159,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(s).not.toMatch(/^\s*exit\s+0\s*$/m);
     expect(s).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of s.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
     expect(s).not.toContain('when: on_fail');
     for (const m of s.matchAll(/^\s*when:\s*(.+)$/gm)) {
@@ -494,9 +498,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
         "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
       ]).toContain(m[1].trim());
     }
-    // Exactly two job-level ifs: summary + python-full, both the
-    // documented gate-trigger condition.
-    expect(gh.match(/^ {4}if:/gm)).toHaveLength(2);
+    // Exactly three job-level ifs: e2e + summary + python-full,
+    // all the documented gate-trigger condition.
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(3);
     expect(block(gh, 'summary', 2)).toContain('    if: always() &&');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
