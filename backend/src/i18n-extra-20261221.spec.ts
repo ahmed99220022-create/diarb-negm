@@ -217,6 +217,18 @@ describe('P2 backend', () => {
     expect(errorMessageEn('زعبوطي فلنكاتي برقوقي')).toBe('');
     expect(read('http-exception-filter.ts')).toContain('errorsEn');
   });
+  it('P2 mutations run2: الرسائل العامة لها messageEn بشرية لا فاضية ولا رديئة', () => {
+    expect(errorMessageEn('المسار المطلوب غير موجود')).toBe(
+      'The requested route was not found',
+    );
+    expect(
+      errorMessageEn('حدث خطأ داخلي في الخادم — حاول مرة أخرى'),
+    ).toBe('An internal server error occurred — please try again');
+    expect(errorMessageEn('ماعندكش صلاحية تنفيذ هذا الإجراء')).toContain(
+      'permission',
+    );
+    expect(errorMessageEn('المطلوب غير موجود')).toContain('not found');
+  });
   it('fillOnRead يخفي نقلًا صوتيًا قديمًا', () => {
     const row = fillContentI18nOnRead({
       nameAr: 'زعبوطي فلنكاتي برقوقي',

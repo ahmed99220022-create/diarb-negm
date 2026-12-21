@@ -12318,11 +12318,11 @@ function setOrderStatus(oid, st){
   }
   /* QA-fix C09: stock is deducted on vendor acceptance only for paid / COD orders */
   if((st==='confirmed' || st==='preparing') && (o.paid || o.payMethod==='cod' || o.payMethod==='cash_site') && !o.stockDeducted) deductStock(o);
-  /* QA-fix C06: 'with_courier' appears ONLY after a real courier acceptance */
+  /* P2 mutations run2: 'with_courier' only after actual pickup, not acceptance */
   if(st==='with_courier'){
     var _t = taskForOrder(o.id);
-    if(!_t || (['accepted','picked','onway'].indexOf(_t.status)<0)){
-      toast('ماينفعش تنقل الطلب لـ«مع مسؤول التوصيل» قبل ما مسؤول توصيل فعلي يقبل المهمة — المهمة الآن في مجمّع فريق التوصيل، أو اختر مسؤول توصيل متاح من القائمة وانتظر قبوله أونلاين.', true);
+    if(!_t || (['picked','picked_up','onway','on_way'].indexOf(_t.status)<0)){
+      toast('ماينفعش تنقل الطلب لـ«مع مسؤول التوصيل» قبل ما مسؤول التوصيل يستلمه فعلًا — القبول وحده مش استلام.', true);
       return;
     }
   }

@@ -627,6 +627,10 @@ export class DeliveryCompanyCreateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
+  /** P2 mutations run2: wrong-field trap — `subscriptionAmount`
+   *  used to be silently dropped, leaving the company unbillable.
+   *  Declared only so the service can reject it loudly. */
+  @IsOptional() subscriptionAmount?: unknown;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
@@ -646,6 +650,10 @@ export class DeliveryCompanyUpdateDto {
   @Min(0)
   @Max(99999999.99)
   subscriptionAmountMonthly?: number;
+  /** P2 mutations run2: wrong-field trap — `subscriptionAmount`
+   *  used to be silently dropped, leaving the company unbillable.
+   *  Declared only so the service can reject it loudly. */
+  @IsOptional() subscriptionAmount?: unknown;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -1738,6 +1746,10 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyCreateDto,
   ) {
+    if (dto.subscriptionAmount !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش شركة اتعملت',
+      );
     await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الشركة إجباري');
@@ -1819,6 +1831,10 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyUpdateDto,
   ) {
+    if (dto.subscriptionAmount !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش حاجة اتعدلت',
+      );
     await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id))
       throw new NotFoundException('شركة التوصيل غير موجودة');

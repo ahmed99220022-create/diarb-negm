@@ -7817,7 +7817,7 @@ export class CommerceService {
       if (!courierStageAllowsOrderStatus(dj, status)) {
         throw new BadRequestException(
           status === 'with_courier'
-            ? 'ماينفعش نقل الطلب إلى «مع مسؤول التوصيل» قبل قبول مسؤول توصيل فعلي للمهمة'
+            ? 'ماينفعش نقل الطلب إلى «مع مسؤول التوصيل» قبل ما مسؤول التوصيل يستلمه فعلًا — القبول وحده مش استلام'
             : 'ماينفعش نقل الطلب إلى «في الطريق» قبل ما مسؤول التوصيل يستلمه فعلًا',
         );
       }

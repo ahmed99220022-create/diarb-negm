@@ -291,6 +291,10 @@ export class GrantDto {
 }
 export class AssignRoleDto {
   @IsOptional() @IsString() @MaxLength(128) customRoleId?: string | null;
+  /** P2 mutations run2: wrong-field trap — `roleId` used to be
+   *  silently whitelisted away and the call "succeeded" assigning
+   *  nothing. Declared only so the service can reject it loudly. */
+  @IsOptional() roleId?: unknown;
   @IsOptional() @IsString() @MaxLength(128) scopeVendorId?: string | null;
   /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء إسناد الدور
    *  (ISO) — بعده الدور يقف لوحده. فاضي/غائب = دائم. مع سحب
@@ -1000,6 +1004,10 @@ export class AdminService {
     return this.roles.findOne({ where: { name: identifier } });
   }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    if (dto.roleId !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لإسناد الدور هو customRoleId مش roleId — الطلب اترفض ومفيش حاجة اتسندت',
+      );
     // Tier-1 step-up (Phase2 track B): fresh password proof required.
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
