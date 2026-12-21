@@ -30,11 +30,14 @@ import {
 } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
-const JPEG = Buffer.from([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01,
-  0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00,
-  0x64, 0x00, 0x64, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
-]);
+// Real 100x100 JPEG (sanitizeImageBytes fails closed on truncated
+// containers — the old header-only fixture is now rejected, P2-3).
+const JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABkAGQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkKKKK8U/TAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD//Z',
+  'base64',
+);
+const PNG_100 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAA60lEQVR4nO3QQQ3AIADAQEAI/qUgCwvriyy5U9B0nr0H36zXAX9iVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWYFZgVmBWcAHWAQHMW16jagAAAABJRU5ErkJggg==', 'base64');
+const WEBP_100 = Buffer.from('UklGRmIAAABXRUJQVlA4IFYAAADQBQCdASpkAGQAPm02mUmkIyKhIKgAgA2JaW7hc+lwAAE97iLywDXU3uIvLANdTe4i8sA11N6IAP7+Rqv//FrW4Wlh//9pZ/9Sz/6ln+MVyjumOAAAAA==', 'base64');
 
 function okResponse(status = 200, body: unknown = {}) {
   return {
@@ -218,15 +221,7 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
 
   it('uploadPhoto() maps png/webp to the right extension', async () => {
     const { svc } = serviceWithFakeStorage(true);
-    // U-1: fixtures carry parseable dimensions (PNG IHDR 100x100).
-    const pngBuf = Buffer.alloc(33);
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(
-      pngBuf,
-      0,
-    );
-    pngBuf.write('IHDR', 12, 'ascii');
-    pngBuf.writeUInt32BE(100, 16);
-    pngBuf.writeUInt32BE(100, 20);
+    const pngBuf = PNG_100; // real 100x100 PNG
     // Blocker-avatar-rx: png/webp extension mapping is exercised on
     // ACCEPTED kinds — 'avatar'/'rx' uploads are now rejected (matrix
     // in the blocker-avatar-rx describe below).
@@ -237,12 +232,7 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     );
     expect(png.path).toMatch(/^product\/u1\//);
     expect(png.path).toMatch(/\.png$/);
-    const webpBuf = Buffer.alloc(30); // VP8X canvas 100x100
-    webpBuf.write('RIFF', 0, 'ascii');
-    webpBuf.write('WEBP', 8, 'ascii');
-    webpBuf.write('VP8X', 12, 'ascii');
-    webpBuf[24] = 99;
-    webpBuf[27] = 99;
+    const webpBuf = WEBP_100; // real 100x100 WebP
     const webp = await svc.uploadPhoto(
       'u1',
       {
