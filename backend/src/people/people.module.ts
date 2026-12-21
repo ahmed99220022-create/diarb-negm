@@ -25,7 +25,6 @@ import {
   Res,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
-import { sharedLimiter } from '../scale/shared-limiter';
 import {
   prepareNotification,
   paymentMethodAr,
