@@ -790,7 +790,9 @@ describe('UploadsService — R64 Path A storage delete', () => {
     expect(res.failed[0].reason).toBe(
       'حذف ملف من التخزين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
     );
-    expect(calls).toHaveLength(2); // de-duplicated
+    // De-duplicated paths, each deleted from BOTH buckets
+    // (adversarial audit2: sensitive copies live in either).
+    expect(calls).toHaveLength(4);
   });
 
   it('removeObjects() network failure: failed[].reason is Arabic, raw «fetch failed» only in the server log (R4-D502 delta blocker)', async () => {

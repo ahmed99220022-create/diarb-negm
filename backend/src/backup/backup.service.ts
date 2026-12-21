@@ -1361,7 +1361,11 @@ export class BackupService {
   async list(): Promise<Record<string, unknown>> {
     this.assertEnabled();
     await this.ensureSchema();
-    await this.reapStale();
+    // Adversarial audit2 (2026-12-21): this GET metadata read used
+    // to reapStale() — a read that marked backups failed, deleted
+    // their chunks and pruned old failed rows. Reads never mutate:
+    // reaping stays on the write paths (create + nightly tick),
+    // where a stale 'running' row is actually in the way.
     const rows: BackupRow[] = await this.ds.query<BackupRow[]>(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt", "finishedAt",
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",

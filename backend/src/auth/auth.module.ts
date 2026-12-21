@@ -82,6 +82,7 @@ import { isUndeliverableEmailDomain } from '../email-domain';
 import {
   effectivePermissions,
   isBaseRoleName,
+  isPlatformOwnerRow,
   teamRowEffectiveActive,
   effectiveTeamPermissions,
   visibleTeamWindows,
@@ -1600,10 +1601,15 @@ export class AuthService {
         },
       })
       .catch(() => null);
+    // Adversarial audit2 (2026-12-21): the re-read caught to null
+    // and `uNow &&` let a DB failure wave the refresh through —
+    // a central revoke landing mid-refresh behind a transient
+    // error still handed back a live pair. Fail closed: an
+    // unreadable row burns the minted token like a revoke.
     if (
-      uNow &&
-      ((uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0) ||
-        effectiveAccountStatus(uNow.status, uNow.statusExpiresAt) !== 'active')
+      !uNow ||
+      (uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0) ||
+      effectiveAccountStatus(uNow.status, uNow.statusExpiresAt) !== 'active'
     ) {
       await this.refreshTokens.update(
         { id: next.id },
@@ -3335,7 +3341,11 @@ export class AuthService {
     // Tier-1, unconditional: omitting sid must refuse, never skip.
     await this.assertStepUp(adminId, adminSid ?? null);
     const admin = await this.users.findOne({ where: { id: adminId } });
-    if (!admin || admin.role !== 'admin')
+    // Adversarial audit2 (2026-12-21): any second admin could
+    // impersonate every employee — act-as is the Platform Owner
+    // identity alone (DB admin + owner email), like every other
+    // owner-only surface.
+    if (!admin || !isPlatformOwnerRow(admin))
       throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(employeeId))

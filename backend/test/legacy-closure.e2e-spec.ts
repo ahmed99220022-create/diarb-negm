@@ -198,6 +198,27 @@ describe('legacy closure — delegate prepares, never executes', () => {
     }
   });
 
+  it('case-variant legacy high route is still 403 for the delegate (audit2 P0)', async () => {
+    // Express routing is case-insensitive: the uppercase spelling
+    // reaches the same handler, so the owner-only interceptor
+    // must match it too — a delegate with admin.users must not
+    // reset a password through /ADMIN/USERS/:id/RESET-PASSWORD.
+    for (const path of [
+      `/ADMIN/USERS/${delegateId}/RESET-PASSWORD`,
+      `/Admin/Users/${delegateId}/Reset-Password`,
+      '/ADMIN/BROADCAST',
+      '/ADMIN/CONFIG',
+    ]) {
+      const r = await req('POST', path, delegate, {
+        title: 'x',
+        body: 'y',
+        key: 'probe',
+        value: 1,
+      });
+      expect({ path, status: r.status }).toEqual({ path, status: 403 });
+    }
+  });
+
   it('vendor delete-preview: delegate prepares, owner preview token differs by actor', async () => {
     // No vendor fixture is created here (nothing is deleted); a
     // missing vendor 404s for both, proving the route is mounted

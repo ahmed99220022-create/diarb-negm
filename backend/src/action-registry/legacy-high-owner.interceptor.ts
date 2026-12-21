@@ -47,7 +47,15 @@ export const LEGACY_OWNER_ONLY_ROUTES: AdminRouteClassification[] =
   );
 
 /** Match a concrete request path against an inventoried pattern
- *  (`:param` = one segment, `*path` = the rest). */
+ *  (`:param` = one segment, `*path` = the rest).
+ *  Adversarial audit2 P0 (2026-12-21): Express routing is
+ *  case-INSENSITIVE by default and nothing in main.ts changes
+ *  that, so POST /ADMIN/USERS/:id/RESET-PASSWORD reached the
+ *  handler while this case-sensitive match saw no legacy route
+ *  and let a delegate execute. Literal segments therefore
+ *  compare case-insensitively (params stay opaque), and the
+ *  method is upper-cased — matching must be at least as wide
+ *  as the router that dispatched the request. */
 export function legacyRouteMatches(
   pattern: string,
   path: string,
@@ -58,7 +66,7 @@ export function legacyRouteMatches(
     if (want[i].startsWith('*')) return got.length > i;
     if (i >= got.length) return false;
     if (want[i].startsWith(':')) continue;
-    if (want[i] !== got[i]) return false;
+    if (want[i].toLowerCase() !== got[i].toLowerCase()) return false;
   }
   return want.length === got.length;
 }
@@ -68,8 +76,9 @@ export function legacyOwnerOnlyRouteFor(
   path: string,
 ): AdminRouteClassification | undefined {
   const clean = (path ?? '').split('?')[0];
+  const m = (method ?? '').toUpperCase();
   return LEGACY_OWNER_ONLY_ROUTES.find(
-    (c) => c.method === method && legacyRouteMatches(c.path, clean),
+    (c) => c.method === m && legacyRouteMatches(c.path, clean),
   );
 }
 

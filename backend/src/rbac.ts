@@ -68,6 +68,7 @@ import {
   type OptionToggleRow,
   type OptionToggleScope,
 } from './option-toggles';
+import { platformOwnerEmail } from './platform-owner';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -143,6 +144,11 @@ export function platformAuthorityLevel(
   return delegated ? 'delegated' : 'none';
 }
 
+/** True only for the Platform Owner identity row: DB role admin AND
+ *  the owner email. THE single definition (adversarial audit2
+ *  2026-12-21: a merge duplicated it and broke the build) — shared
+ *  by every owner-only execution check so "admin" alone can never
+ *  drift back into meaning "owner". */
 export function isPlatformOwnerRow(
   dbUser:
     | { role?: string | null; email?: string | null }
@@ -2056,30 +2062,12 @@ export async function assertPlatformOwnerOnly(
   throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
 }
 
-// Platform Owner identity (Hassan condition 2026-12-18): Ahmed alone,
-// not any admin. The seed owner account is role=admin with this email;
-// PLATFORM_OWNER_EMAIL may override it server-side — unset or blank
-// falls back to the seed identity, and a non-matching value fails
-// closed (nobody passes) rather than opening owner-only surfaces.
-export const DEFAULT_PLATFORM_OWNER_EMAIL = 'ahmed99220022@gmail.com';
-export function platformOwnerEmail(): string {
-  return (
-    (process.env.PLATFORM_OWNER_EMAIL ?? '').trim().toLowerCase() ||
-    DEFAULT_PLATFORM_OWNER_EMAIL
-  );
-}
-
-/** True only for the Platform Owner identity row: DB role admin AND
- *  the owner email. Shared by every owner-only execution check so
- *  "admin" alone can never drift back into meaning "owner". */
-export function isPlatformOwnerRow(
-  db: { role?: string | null; email?: string | null } | null | undefined,
-): boolean {
-  return (
-    db?.role === 'admin' &&
-    (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
-  );
-}
+// Platform Owner identity lives in the platform-owner leaf module
+// (see there); re-exported here for existing importers.
+export {
+  DEFAULT_PLATFORM_OWNER_EMAIL,
+  platformOwnerEmail,
+} from './platform-owner';
 
 export const DESTRUCTIVE_OWNER_ONLY =
   'الإجراء المدمر ده لمالك المنصة بس — الصلاحية الممنوحة تحضير ومعاينة بس، مش تنفيذ';
@@ -2454,6 +2442,27 @@ export async function assertCanActOnUser(
         .getRepository(RoleEntity)
         .findOne({ where: { name: targetDb.customRoleId } }));
     for (const p of privilegedPermissions(role?.permissions ?? []))
+      targetPrivileged.add(p);
+  }
+  // Adversarial audit2 (2026-12-21): team grants were invisible
+  // here — a target holding own-activity team codes
+  // (refunds.execute, orders.delete, …) read as unprivileged, so a
+  // delegate lacking them could reset his password and inherit
+  // them. Raw stored grantable codes count (a suspended row's
+  // grants return on reactivation, same as the custom role above);
+  // the actor's own team grants do NOT offset them — team authority
+  // is scoped to its activity, never platform hierarchy credit.
+  const targetTeamRows = await ds
+    .getRepository(VendorTeamMember)
+    .find({ where: { userId: targetUserId } });
+  for (const row of targetTeamRows) {
+    const stored = Array.isArray(row.permissions) ? row.permissions : [];
+    for (const p of privilegedPermissions(
+      stored.filter(
+        (c): c is string =>
+          typeof c === 'string' && TEAM_GRANTABLE_PERMISSIONS.has(c),
+      ),
+    ))
       targetPrivileged.add(p);
   }
   if (!targetPrivileged.size) return;

@@ -181,7 +181,14 @@ export class ActionExecutorService {
       let preparer = false;
       if (prepareCode?.trim()) {
         const eff = await effectivePermissions(this.ds, user, db);
-        preparer = eff.permissions.includes(prepareCode);
+        // Adversarial audit2 (2026-12-21): a SCOPED holder (vendor
+        // employee with scopeVendorId) could prepare platform
+        // high/destructive actions — assertExplicitPrepare already
+        // refused scoped preparers on the legacy previews, the
+        // executor did not. Preparation is an unscoped explicit
+        // grant only, same rule both surfaces.
+        preparer =
+          !eff.scopeVendorId && eff.permissions.includes(prepareCode);
       }
       if (mode !== 'execute' && preparer) return { db, actorKind: 'preparer' };
       throw new ForbiddenException(

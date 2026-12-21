@@ -439,7 +439,9 @@ describe('7) Impersonation token is scoped + short-lived', () => {
     const admin = userRow({
       id: 'admin-1',
       role: 'admin',
-      email: 'a@example.com',
+      // Platform Owner identity (audit2: act-as is owner-only,
+      // a second admin is refused — covered in sec-adv2 spec).
+      email: 'ahmed99220022@gmail.com',
     });
     const empUser = userRow({ id: 'emp-user-1', email: 'e@example.com' });
     const emp = {

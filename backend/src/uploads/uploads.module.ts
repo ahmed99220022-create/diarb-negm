@@ -73,12 +73,14 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
-import { Vendor, VendorTeamMember } from '../entities';
+import { User, Vendor, VendorTeamMember } from '../entities';
 import {
   effectivePermissions,
+  platformOptionVeto,
   teamMembershipActive,
-  teamRowGrants,
+  teamRowGrantsWithToggles,
 } from '../rbac';
+import { effectiveAccountStatus } from '../grant-duration';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { readResponseBodyCapped } from '../ssrf-guard';
@@ -271,7 +273,16 @@ export function imageDimensionsSafe(buf: Buffer): boolean {
   );
 }
 
-const SIGNED_TTL_MS = 60 * 60 * 1000;
+// Adversarial audit2 (2026-12-21): a leaked signed link lived a
+// full hour with no revocation. Now: 10-minute TTL, an operator
+// revocation epoch in the HMAC (rotating PRIVATE_PHOTO_LINK_EPOCH
+// kills every outstanding link at once), an uploader-active check
+// at download (suspending/deleting the uploader revokes his
+// links), and no-store on the response.
+export const SIGNED_TTL_MS = 10 * 60 * 1000;
+function privatePhotoLinkEpoch(): string {
+  return (process.env.PRIVATE_PHOTO_LINK_EPOCH ?? '').trim() || '0';
+}
 function signingSecret(): string | null {
   return (
     process.env.JWT_SECRET?.trim() ||
@@ -287,7 +298,7 @@ export function signPrivatePhoto(
   const secret = signingSecret();
   if (!secret) return null;
   return createHmac('sha256', secret)
-    .update(`${bucket}/${path}.${exp}`)
+    .update(`${bucket}/${path}.${exp}.${privatePhotoLinkEpoch()}`)
     .digest('hex');
 }
 export function verifyPrivatePhoto(
@@ -482,7 +493,9 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
       user?: { id?: unknown };
       __dnStrictAuth?: unknown;
     }>();
-    const path = (req?.path ?? req?.url ?? '').split('?')[0];
+    // Case-insensitive routing: /UPLOADS/PHOTO is the same upload
+    // route and its response must stay unrewritten too.
+    const path = (req?.path ?? req?.url ?? '').split('?')[0].toLowerCase();
     if (
       (req?.method ?? '').toUpperCase() === 'POST' &&
       path.endsWith('/uploads/photo')
@@ -805,7 +818,35 @@ export class UploadsService {
     };
     const eff = await effectivePermissions(this.ds, actor as AuthedUser);
     const perms = eff.permissions;
-    if (perms.includes('*')) return;
+    // Adversarial audit2 (2026-12-21): upload ignored ban windows.
+    // effectivePermissions already strips vetoed codes, but the
+    // '*' shortcut (a non-owner admin), the activity-owner path
+    // and the bare teamRowGrants check below each re-granted what
+    // a global/user/vendor/employee toggle window had disabled.
+    // Only the Platform Owner identity is veto-exempt.
+    if (eff.authorityLevel === 'platform-owner') return;
+    const kindCodes: Record<PhotoKind, string[]> = {
+      receipt: [],
+      ad: ['ads.create', 'ads.manage'],
+      vendor: ['vendors.create', 'vendors.update_own', 'vendors.manage'],
+      product: ['products.create', 'products.update'],
+      document: ['vendors.update_own', 'vendors.manage', 'badges.manage'],
+    };
+    const vetoedCodes = new Set<string>();
+    try {
+      for (const code of kindCodes[kind]) {
+        if (await platformOptionVeto(this.ds, actor.id, [code]))
+          vetoedCodes.add(code);
+      }
+    } catch {
+      deny(); // toggle state unreadable = fail closed, never upload
+    }
+    if (perms.includes('*')) {
+      // Admin level: the wildcard covers the kind unless every
+      // code that could authorise it is currently vetoed.
+      if (kindCodes[kind].some((c) => !vetoedCodes.has(c))) return;
+      deny();
+    }
     const has = (...codes: string[]) => codes.some((c) => perms.includes(c));
     if (kind === 'ad') {
       if (!has('ads.create', 'ads.manage')) deny();
@@ -827,7 +868,9 @@ export class UploadsService {
     const owned = await this.ds
       .getRepository(Vendor)
       .findOne({ where: { ownerId: actor.id } });
-    if (owned) return;
+    // Owner path honours the same veto: owning an activity does
+    // not resurrect a code a ban window disabled for this user.
+    if (owned && kindCodes[kind].some((c) => !vetoedCodes.has(c))) return;
     const teamRows = await this.ds
       .getRepository(VendorTeamMember)
       .find({ where: { userId: actor.id } });
@@ -835,13 +878,18 @@ export class UploadsService {
       kind === 'product'
         ? ['products.create', 'products.update']
         : ['vendors.update_own'];
-    if (
-      teamRows.some(
-        (r) =>
-          teamMembershipActive(r) && teamCodes.some((c) => teamRowGrants(r, c)),
-      )
-    )
-      return;
+    // teamRowGrantsWithToggles, not bare teamRowGrants: deny
+    // windows AND global/vendor/employee/user toggle vetoes win.
+    try {
+      for (const r of teamRows) {
+        if (!teamMembershipActive(r)) continue;
+        for (const c of teamCodes) {
+          if (await teamRowGrantsWithToggles(this.ds, r, c)) return;
+        }
+      }
+    } catch {
+      deny();
+    }
     deny();
   }
 
@@ -1262,59 +1310,47 @@ export class UploadsService {
     const buckets = isSensitivePhotoKind(kind)
       ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET]
       : [PHOTO_BUCKET];
-    let res: Response | null = null;
+    // Adversarial audit2 P1 (2026-12-21): a sensitive object can
+    // exist in BOTH buckets (legacy public copy + migrated
+    // private copy) and the old loop returned on the first
+    // bucket's success, leaving the other copy alive — for the
+    // public bucket, world-readable. Delete from EVERY bucket;
+    // success requires each bucket deleted-or-already-missing,
+    // and every bucket is attempted even if another fails.
+    let failure: { status: number; bodyText: string } | null = null;
     for (const bucket of buckets) {
-      res = await this.storageFetch(
+      const res = await this.storageFetch(
         `${cfg.url}/storage/v1/object/${bucket}/${path}`,
         { method: 'DELETE', headers: this.storageHeaders(cfg) },
       );
-      if (res.ok) return { deleted: true, path };
-      // 404 في دلو = جرّب اللي بعده (كائن قديم في العام / جديد في الخاص).
-      if (res.status !== 404 && buckets.indexOf(bucket) === buckets.length - 1)
-        break;
-      if (res.status !== 404) {
-        const t = await this.readBodyText(res);
-        let missing = false;
-        try {
-          const j = asRecord(JSON.parse(t) as unknown);
-          missing =
-            j?.code === 'NoSuchObject' ||
-            j?.code === 'NotFound' ||
-            scalarText(j?.statusCode) === '404';
-        } catch {
-          /* */
-        }
-        if (!missing) break;
+      if (res.ok || res.status === 404) continue;
+      const bodyText = await this.readBodyText(res);
+      // R56-F2b: «غير موجود» قد يصل 400 + NoSuchObject في الجسم.
+      let missing = false;
+      try {
+        const j = asRecord(JSON.parse(bodyText) as unknown);
+        missing =
+          j?.code === 'NoSuchObject' ||
+          j?.code === 'NotFound' ||
+          scalarText(j?.statusCode) === '404';
+      } catch {
+        /* ليس JSON — فشل حقيقي */
       }
+      if (!missing && !failure) failure = { status: res.status, bodyText };
     }
-    if (!res)
+    if (failure) {
+      this.logStorageErrorText(
+        'object delete',
+        failure.status,
+        failure.bodyText,
+      );
       throw new BadGatewayException({
         statusCode: 502,
         code: 'photo-storage-error',
-        message: 'مسح الصورة فشل — حاول مرة أخرى',
+        message: `مسح الصورة فشل (HTTP ${failure.status}) — حاول مرة أخرى`,
       });
-    if (res.status === 404) return { deleted: true, path };
-    const bodyText = await this.readBodyText(res);
-    // R56-F2b: نفس العارض (400 على السلك + الحالة الحقيقية في
-    // الجسم) — «غير موجود» قد يصل 400 + NoSuchObject.
-    try {
-      const parsed = asRecord(JSON.parse(bodyText) as unknown);
-      if (
-        parsed?.code === 'NoSuchObject' ||
-        parsed?.code === 'NotFound' ||
-        scalarText(parsed?.statusCode) === '404'
-      ) {
-        return { deleted: true, path };
-      }
-    } catch {
-      /* ليس JSON — يسقط على خطأ التخزين أدناه */
     }
-    this.logStorageErrorText('object delete', res.status, bodyText);
-    throw new BadGatewayException({
-      statusCode: 502,
-      code: 'photo-storage-error',
-      message: `مسح الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
-    });
+    return { deleted: true, path };
   }
 
   /** R64 Path A (D19) — حذف جماعي لإعادة التعيين: كل فشل يُسجَّل
@@ -1452,7 +1488,16 @@ export class UploadsService {
               ...this.storageHeaders(cfg),
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ prefix: p, limit: 1000, offset }),
+            // Adversarial audit2 (2026-12-21): offset pagination
+            // without an explicit sort is unstable — rows can repeat
+            // or vanish between pages, so the bound storage preview
+            // could miss a real object. Pin name-ascending order.
+            body: JSON.stringify({
+              prefix: p,
+              limit: 1000,
+              offset,
+              sortBy: { column: 'name', order: 'asc' },
+            }),
           },
         );
         if (!res.ok) {
@@ -1467,7 +1512,12 @@ export class UploadsService {
             message: `عرض الصور فشل (HTTP ${res.status}) — حاول مرة أخرى`,
           });
         }
-        const rows = (await res.json().catch(() => [])) as {
+        // Adversarial audit2 (2026-12-21): a corrupt/non-JSON list
+        // body used to catch to [] — the preview then lied
+        // exists:false for a real object and the bound delete
+        // proceeded on a false state. Unreadable listing = 502,
+        // fail closed like every other listing failure.
+        let rows: {
           name?: string;
           id?: string | null;
           metadata?: {
@@ -1478,6 +1528,17 @@ export class UploadsService {
           } | null;
           updated_at?: string | null;
         }[];
+        try {
+          const parsed: unknown = await res.json();
+          if (!Array.isArray(parsed)) throw new Error('list-not-array');
+          rows = parsed as typeof rows;
+        } catch {
+          throw new BadGatewayException({
+            statusCode: 502,
+            code: 'photo-storage-error',
+            message: 'عرض الصور فشل — حاول مرة أخرى',
+          });
+        }
         for (const row of rows) {
           if (!row?.name) continue;
           const full = `${p}${row.name}`;
@@ -1504,6 +1565,36 @@ export class UploadsService {
     // a slash-less caller prefix used to produce mangled paths
     // that matched nothing, i.e. a false exists:false preview).
     await walk(prefix && !prefix.endsWith('/') ? `${prefix}/` : prefix, 0);
+  }
+
+  /** Revocation check for signed private-photo links: the
+   *  uploader named in the path must still exist and be active —
+   *  suspending or deleting his account revokes every link to his
+   *  sensitive objects immediately, not at TTL expiry. No
+   *  DataSource (unit fakes) keeps the signature-only behaviour;
+   *  a DB failure fails closed. */
+  async assertPrivatePhotoLinkLive(path: string): Promise<void> {
+    if (!this.ds?.getRepository) return;
+    const ownerId = path.split('/')[1];
+    if (!ownerId) throw new ForbiddenException('رابط الصورة غير صالح');
+    let owner: User | null;
+    try {
+      owner = await this.ds
+        .getRepository(User)
+        .findOne({ where: { id: ownerId } });
+    } catch {
+      throw new ForbiddenException(
+        'رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق',
+      );
+    }
+    if (
+      !owner ||
+      effectiveAccountStatus(owner.status, owner.statusExpiresAt) !== 'active'
+    ) {
+      throw new ForbiddenException(
+        'رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق',
+      );
+    }
   }
 
   /** جلب كائن حساس من التخزين بمفتاح الخادم — للبروكسي الموقّع بس.
@@ -1641,6 +1732,7 @@ export class UploadsController {
         'رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق',
       );
     }
+    await this.uploads.assertPrivatePhotoLinkLive(path);
     const { body, contentType } = await this.uploads.downloadPrivate(
       bucket,
       path,
@@ -1650,7 +1742,7 @@ export class UploadsController {
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
       'Content-Disposition': 'inline',
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': 'private, no-store',
     });
     res.send(body);
   }
