@@ -193,8 +193,7 @@ export function maskPrivateForPush(text: string): string {
           // Stage6 residual: count-noun exemption only for small
           // counts («المتبقي 3 منتجات»); «المبلغ 5000 قطعة» is a
           // financial label + big amount and must mask.
-          countNoun &&
-          Number(normalizeDigits(num).replace(/[,٬]/g, '')) < 100
+          countNoun && Number(normalizeDigits(num).replace(/[,٬]/g, '')) < 100
             ? whole
             : `${label}${sep}مبلغ مخفي`,
       )
