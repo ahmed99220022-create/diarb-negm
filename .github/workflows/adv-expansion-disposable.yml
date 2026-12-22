@@ -10,13 +10,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Service defs summary
+      - name: Fields meta rbac stepup
         run: |
-          echo "===DEFS==="
-          grep -nE "^\s+(id|testKind|freezeAllowed|critical|status|currentProvider):" backend/src/expansion-center/expansion-center.module.ts | head -160
-          echo "===IMPORTS 1-60==="
-          sed -n '1,60p' backend/src/expansion-center/expansion-center.module.ts
-          echo "===REGISTRY provider actions==="
-          grep -rnE "provider\.(status|draft|activate|rollback)|previewProviderAction|saveDraft|\.activate\(|\.rollback\(|getStatus" backend/src/action-registry/ | head -80
+          echo "===FIELDS==="
+          sed -n '64,130p' backend/src/expansion-center/expansion-center.module.ts
+          grep -nE "fields:|providerField|linkField|secretField|accountField" backend/src/expansion-center/expansion-center.module.ts | head -80
+          echo "===META KEYS==="
+          sed -n '660,935p' backend/src/expansion-center/expansion-center.module.ts | grep -E "^  [a-z_]+: \{|autoApplyAr|externalStepAr" | head -80
+          echo "===EFFECT KEYS==="
+          sed -n '891,935p' backend/src/expansion-center/expansion-center.module.ts
           echo "===publicLinks callers==="
-          grep -rn "publicLinks()\|\.publicLinks" backend/src --include='*.ts' | grep -v spec | head -20
+          grep -rn "publicLinks" backend/src --include='*.ts' | head -30
+          echo "===rbac owner/prepare==="
+          grep -n -A 40 "function platformOwnerEmail\|assertExplicitPrepare" backend/src/rbac.ts | head -110
+          echo "===stepup==="
+          grep -rn -A 45 "export async function assertStepUpFor" backend/src/auth/session-revoke.ts | head -60
