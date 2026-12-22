@@ -24,7 +24,7 @@ jobs:
       - name: ESLint modified files first
         run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts src/jobs-svcreq-followup-20261222.spec.ts
       - name: Targeted jest
-        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-followup-20261222.spec.ts src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts src/coverage-service-20261221.spec.ts src/owner-control-service-wiring.spec.ts --runInBand
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-followup-20261222.spec.ts src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts src/coverage-service-20261221.spec.ts --runInBand
       - name: Frontend static wiring check (not dynamic browser)
         if: always()
         working-directory: .
@@ -92,3 +92,38 @@ jobs:
           path: /tmp/dn-ci-logs
           retention-days: 3
           if-no-files-found: ignore
+
+  pg-sql:
+    name: synthetic PG SQL + row-lock race (partial, not a gate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend deps (pg client)
+        working-directory: backend
+        run: npm ci --ignore-scripts
+      - name: Synthetic PG SQL + concurrent lock race
+        env:
+          NODE_PATH: backend/node_modules
+        run: node .github/ci/pg-followup-check.js
