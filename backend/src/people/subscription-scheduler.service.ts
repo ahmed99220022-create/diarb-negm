@@ -51,6 +51,7 @@ import {
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
+import { resolveSchedulerLockSlots } from '../scale/scale-config';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { isLocalDevEnv } from '../prod-env';
 import { parseOpsBool } from '../env-bool';
@@ -358,8 +359,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  lock (11 holders > default pool max 10), starving user requests
    *  into 5s checkout 503s. Bound concurrent lock holders per process
    *  (FIFO queue; tasks still all run, just not all at once). Env
-   *  SCHEDULER_MAX_CONCURRENT_LOCKS clamps to 1..4, default 2 — the
-   *  pool budget in scale-config.ts reserves for this bound. */
+   *  SCHEDULER_MAX_CONCURRENT_LOCKS resolves via the shared
+   *  resolveSchedulerLockSlots (scale-config.ts, which reserves the
+   *  same bound in the pool budget): minimum/default 3, ceiling 4.
+   *  The minimum is load-bearing, not a preference: the daily chain
+   *  nests the outer `daily-job` holder around each exclusive daily
+   *  task's own holder (kept until a timed-out zombie settles), so
+   *  the old bound of 2 was fully consumed by outer+zombie and every
+   *  following exclusive daily task queued for the 5-minute slot
+   *  wait, then was skipped that day. 3 leaves the next task a slot
+   *  while one zombie is outstanding; values 1/2 are raised to 3. */
   private lockSlotsInUse = 0;
   private lockSlotWaiters: Array<{
     resolve: () => void;
@@ -368,9 +377,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   }> = [];
   private inFlight = new Set<Promise<unknown>>();
   private async acquireLockSlot(): Promise<() => void> {
-    const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
-    const cap =
-      Number.isFinite(raw) && raw >= 1 ? Math.min(4, Math.floor(raw)) : 2;
+    const cap = resolveSchedulerLockSlots(
+      process.env.SCHEDULER_MAX_CONCURRENT_LOCKS,
+    );
     if (this.lockSlotsInUse >= cap) {
       // C3: bounded wait — a zombie holding slots must not queue
       // every later task forever; timeout skips this tick.

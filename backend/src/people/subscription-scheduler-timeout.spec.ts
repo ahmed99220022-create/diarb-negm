@@ -105,6 +105,7 @@ describe('gap-ops H — scheduler task timeout', () => {
   afterEach(() => {
     errSpy.mockRestore();
     delete process.env.SCHEDULER_TASK_TIMEOUT_MS;
+    delete process.env.SCHEDULER_MAX_CONCURRENT_LOCKS;
   });
 
   it('timeout config parse is bounded with a generous default', () => {
@@ -180,6 +181,60 @@ describe('gap-ops H — scheduler task timeout', () => {
       suspend: false,
     });
     expect(second).not.toBe(report);
+  });
+
+  it('one hung exclusive daily task does not delay/drop the rest even at SCHEDULER_MAX_CONCURRENT_LOCKS=1 (3-slot minimum)', async () => {
+    // P1 lock-slots: outer daily-job holder + hung task's own
+    // holder (kept by the zombie) consumed the old bound of 2, so
+    // every following exclusive daily task queued for the 5-minute
+    // slot wait and was skipped; =1 broke even the plain nesting.
+    // The effective minimum is 3, so the rest run immediately —
+    // in this run and in the next, while the zombie still holds
+    // its lock. No jest timeout raise: this must finish in ~the
+    // hung task's own 80ms timeout, twice.
+    process.env.SCHEDULER_MAX_CONCURRENT_LOCKS = '1';
+    const svc = new SubscriptionSchedulerService(
+      fakePeople() as unknown as PeopleArg,
+    );
+    const ran: string[] = [];
+    svc.registerDailyTask('hung-daily', () => hang(), { timeoutMs: 80 });
+    svc.registerDailyTask('after-hung-1', () => {
+      ran.push('after-hung-1');
+      return Promise.resolve('done-1');
+    });
+    svc.registerDailyTask('after-hung-2', () => {
+      ran.push('after-hung-2');
+      return Promise.resolve('done-2');
+    });
+    const started = Date.now();
+    const report = await svc.runDailyJob(new Date('2026-12-17T12:00:00'), {
+      suspend: false,
+    });
+    expect(report.tasks['hung-daily'].timedOut).toBe(true);
+    expect(report.tasks['after-hung-1']).toEqual({
+      ok: true,
+      result: 'done-1',
+    });
+    expect(report.tasks['after-hung-2']).toEqual({
+      ok: true,
+      result: 'done-2',
+    });
+    // Second run: zombie still holds its slot/lock and is skipped
+    // as itself, but the following tasks still get slots and run.
+    const second = await svc.runDailyJob(new Date('2026-12-17T12:00:00'), {
+      suspend: false,
+    });
+    expect(second.tasks['hung-daily'].timedOut).toBe(true);
+    expect(second.tasks['after-hung-1'].ok).toBe(true);
+    expect(second.tasks['after-hung-2'].ok).toBe(true);
+    expect(ran).toEqual([
+      'after-hung-1',
+      'after-hung-2',
+      'after-hung-1',
+      'after-hung-2',
+    ]);
+    // Nowhere near the 5-minute slot wait (or the 5s jest limit).
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it('a hung core daily step (one vendor reminder) does not freeze the rest of the run', async () => {

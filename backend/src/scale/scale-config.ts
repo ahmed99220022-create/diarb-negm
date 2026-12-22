@@ -194,10 +194,11 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
  *  replicas x DB_POOL_MAX. Connections outside the TypeORM pool
  *  draw on the same pooler: the pre-boot raw-pg passes in main.ts
  *  (one at a time per process, but overlapping the OTHER replicas'
- *  pools during a rolling deploy — reserve 1) and, when configured,
- *  the scheduler's dedicated leader-lock client (reserve 1; the
- *  pooled lock instead holds 1 of the pool's own slots). So:
- *    total = replicas x max + bootReserve(1) + lockReserve(0|1)
+ *  pools during a rolling deploy — reserve 1/replica) and, when
+ *  configured, the scheduler's dedicated leader-lock clients
+ *  (reserve the lock-slot bound, min 3, per replica; pooled locks
+ *  instead hold that many of the pool's own slots). So:
+ *    total = replicas x max + boot/raw reserves + lockReserve
  *  Before D1 the check was silent unless BOTH DB_POOL_CEILING and
  *  DB_REPLICAS were set by hand (ceiling defaulted to 0 = check
  *  off), so the default max=10/replica sailed past the free
@@ -219,6 +220,37 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
  *    replica COUNT) is visible, never silent. */
 export const SUPABASE_SESSION_POOLER_CEILING = 15;
 export const DB_BOOT_RESERVE = 1;
+
+/** Scheduler lock-slot bound (SCHEDULER_MAX_CONCURRENT_LOCKS) —
+ *  ONE resolver shared by the scheduler semaphore
+ *  (subscription-scheduler.service.ts) and the pool-budget reserve
+ *  below, so the two numbers can never drift apart again.
+ *  Minimum 3, not 2: the daily chain nests two holders by
+ *  construction (outer `daily-job` lock + the exclusive daily
+ *  task's own lock, held until a timed-out zombie actually
+ *  settles), so a bound of 2 leaves ZERO slots for the next
+ *  exclusive daily task — it queued for the full 5-minute slot
+ *  wait and was skipped that day (P1, control-proven on the
+ *  parent and the reliability8 slice alike). 3 = nested pair +
+ *  one zombie margin: one hung exclusive daily task cannot
+ *  delay or drop the following ones. An operator value of 1 or
+ *  2 is therefore raised to the minimum (loudly, at boot — see
+ *  resolveDbPoolConfig), never honoured as a self-deadlock.
+ *  Invalid/unset = the minimum; the ceiling stays 4 so lock
+ *  holders can never crowd out the whole pool. */
+export const SCHEDULER_LOCK_SLOTS_MIN = 3;
+export const SCHEDULER_LOCK_SLOTS_MAX = 4;
+export const SCHEDULER_LOCK_SLOTS_DEFAULT = SCHEDULER_LOCK_SLOTS_MIN;
+export function resolveSchedulerLockSlots(raw: string | undefined): number {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return SCHEDULER_LOCK_SLOTS_DEFAULT;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 1) return SCHEDULER_LOCK_SLOTS_DEFAULT;
+  return Math.min(
+    SCHEDULER_LOCK_SLOTS_MAX,
+    Math.max(SCHEDULER_LOCK_SLOTS_MIN, Math.floor(n)),
+  );
+}
 
 export interface DbPoolBudget {
   replicas: number;
@@ -358,13 +390,6 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         'scheduler leader election needs a direct/session connection',
     );
   }
-  if (!lockUrlSet && max < 4) {
-    warnings.push(
-      `DB_POOL_MAX=${max} leaves little room beside the scheduler lock bound ` +
-        '(up to 2 pooled lock holders): user requests queue behind scheduled ' +
-        'tasks — DB_POOL_MAX>=4 or a dedicated SCHEDULER_LOCK_DATABASE_URL avoids it',
-    );
-  }
   if (max === 1 && !lockUrlSet) {
     // The pooled scheduler lock holds the pool's only connection
     // for the whole task; the task's own queries then queue behind
@@ -409,17 +434,35 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     );
   }
   // Capacity P1-1: pooled scheduler locks are semaphore-bounded to
-  // SCHEDULER_MAX_CONCURRENT_LOCKS holders (default 2, clamp 1..4 in
-  // subscription-scheduler.service.ts) — reserve that many of the
-  // pool's own slots in the budget so auto-size leaves user headroom
-  // instead of assuming a single lock holder. A dedicated lock URL
-  // moves those holders off-pool (still 1 client per task there, but
-  // outside replicas x max; reserve the same bound).
-  const schedRaw = Number((env.SCHEDULER_MAX_CONCURRENT_LOCKS ?? '').trim());
-  const schedulerLockReserve =
-    Number.isFinite(schedRaw) && schedRaw >= 1
-      ? Math.min(4, Math.floor(schedRaw))
-      : 2;
+  // SCHEDULER_MAX_CONCURRENT_LOCKS holders (resolveSchedulerLockSlots
+  // above: default/minimum 3, ceiling 4 — the SAME resolver the
+  // scheduler semaphore uses) — reserve that many of the pool's own
+  // slots in the budget so auto-size leaves user headroom instead of
+  // assuming a single lock holder. A dedicated lock URL moves those
+  // holders off-pool (still 1 client per task there, but outside
+  // replicas x max; reserve the same bound).
+  const schedulerLockReserve = resolveSchedulerLockSlots(
+    env.SCHEDULER_MAX_CONCURRENT_LOCKS,
+  );
+  // D1 loud-rewrite rule: an operator value the resolver had to
+  // raise to the 3-slot minimum (1/2 would self-deadlock the nested
+  // daily chain) or clamp to the 4 ceiling is never silent.
+  const schedRawText = (env.SCHEDULER_MAX_CONCURRENT_LOCKS ?? '').trim();
+  const schedRaw = Number(schedRawText);
+  if (
+    schedRawText !== '' &&
+    Number.isFinite(schedRaw) &&
+    schedRaw >= 1 &&
+    Math.floor(schedRaw) !== schedulerLockReserve
+  ) {
+    warnings.push(
+      `SCHEDULER_MAX_CONCURRENT_LOCKS=${JSON.stringify(schedRawText)} adjusted to ` +
+        `${schedulerLockReserve} (allowed ${SCHEDULER_LOCK_SLOTS_MIN}-${SCHEDULER_LOCK_SLOTS_MAX}: ` +
+        'the nested daily-job + exclusive-task locks plus one hung-task ' +
+        'margin need at least 3, or following daily tasks queue 5 minutes ' +
+        'and are skipped)',
+    );
+  }
   // Reliability7 P2-7: reserves are PER REPLICA — every replica
   // runs its own boot-leader client and raw-pg passes, and a
   // dedicated lock URL means replicas x bound lock clients, not
@@ -469,6 +512,19 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved}, but no ` +
         'DB_POOL_CEILING is set and none could be inferred — set DB_POOL_CEILING to ' +
         'the pooler/server connection ceiling so boot can check it',
+    );
+  }
+  // Tiny-pool headroom, checked on the FINAL max (after any budget
+  // auto-size above — an auto-sized max=3 with 3 pooled lock holders
+  // leaves zero connections for user requests, which the old
+  // pre-auto-size check on the default max=10 never saw). Pooled
+  // holders live inside max, so the bound must leave at least 2
+  // connections beside it (task queries + user traffic).
+  if (!lockUrlSet && max < schedulerLockReserve + 2) {
+    warnings.push(
+      `DB_POOL_MAX=${max} leaves little room beside the scheduler lock bound ` +
+        `(up to ${schedulerLockReserve} pooled lock holders): user requests queue behind scheduled ` +
+        `tasks — DB_POOL_MAX>=${schedulerLockReserve + 2} or a dedicated SCHEDULER_LOCK_DATABASE_URL avoids it`,
     );
   }
   const total = replicas * max + reserved;
