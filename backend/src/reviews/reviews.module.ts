@@ -141,7 +141,7 @@ export function ratingFromUpdateReturning(result: unknown): {
       : result
     : [];
   const row = rows[0] as
-   { ratingCount?: unknown; ratingAvg?: unknown } | undefined;
+    { ratingCount?: unknown; ratingAvg?: unknown } | undefined;
   if (!row || typeof row !== 'object') return null;
   return {
     ratingAvg: Number(row.ratingAvg) || 0,

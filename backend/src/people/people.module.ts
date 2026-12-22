@@ -7754,8 +7754,7 @@ export class PeopleService {
       // accrues, so a vendor pending across a month boundary still
       // owes one month, never a growing debt for a service not yet
       // granted. Falls through to the priced due below for curMonth.
-      if (v.activationState === 'pending_payment' && mm !== curMonth)
-        return 0;
+      if (v.activationState === 'pending_payment' && mm !== curMonth) return 0;
       // Cancelled subscription: no accrual after the cancellation
       // month (historical due survives). See subscription-math.
       if (!subscriptionMonthAccrues(subs, mm)) return 0;
