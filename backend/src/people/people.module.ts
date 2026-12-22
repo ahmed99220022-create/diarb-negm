@@ -6120,9 +6120,7 @@ export class PeopleService {
     // query/createQueryRunner keep the direct legacy path.
     const lockKey = `plan-price-history.ensure:${plan.id}`;
     if (em && typeof em.query === 'function') {
-      await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        lockKey,
-      ]);
+      await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lockKey]);
       return this.ensurePlanPriceHistoryInner(plan, em);
     }
     if (em) return this.ensurePlanPriceHistoryInner(plan, em);
