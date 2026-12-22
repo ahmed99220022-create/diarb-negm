@@ -336,6 +336,7 @@ describe('backup P2-3 fallback/local boot paths', () => {
     // coverage-infra; pin that it stays gone. The backend image
     // never carried the flag — render/staging set it explicitly
     // (asserted above).
+    expect(fs.existsSync(path.join(ROOT, 'hf-space/Dockerfile'))).toBe(false);
   });
 });
 
