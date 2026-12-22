@@ -17040,11 +17040,12 @@ export class PeopleService {
     const BATCH = 1000;
     const MAX_BATCHES = 5;
     const ownerEmail = platformOwnerEmail();
-    const evidenceGuard = `AND n2.type !~* '(payment|receipt|refund|commission|subscription|wallet|settlement)'
+    const evidenceGuard = (ownerParam = '$2') =>
+      `AND n2.type !~* '(payment|receipt|refund|commission|subscription|wallet|settlement)'
                  AND NOT EXISTS (
                    SELECT 1 FROM users ou
                     WHERE ou.id::text = n2."userId"::text AND ou.role = 'admin'
-                      AND lower(ou.email) = lower($2))`;
+                      AND lower(ou.email) = lower(${ownerParam}))`;
     for (const [key, table, countKey] of kinds) {
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
         const rows = await this.ds.query<unknown[]>(
@@ -17053,7 +17054,7 @@ export class PeopleService {
               SELECT n2.id FROM notifications n2
                WHERE jsonb_typeof(n2.data->$1) = 'string'
                  AND n2.data->>$1 <> ''
-                 ${evidenceGuard}
+                 ${evidenceGuard()}
                  AND NOT EXISTS (
                    SELECT 1 FROM ${table} t
                     WHERE t.id::text = n2.data->>$1)
@@ -17088,7 +17089,7 @@ export class PeopleService {
              SELECT n2.id FROM notifications n2
               WHERE n2."isRead" = $1
                 AND n2."createdAt" < now() - ($2::int * interval '1 day')
-                ${evidenceGuard}
+                ${evidenceGuard('$3')}
               LIMIT ${BATCH}
            ) RETURNING n.id`,
           [isRead, days, ownerEmail],
