@@ -1,0 +1,168 @@
+name: tmp-relproof2 (disposable, synthetic only)
+# Stage6 reliability fix2 live proof: head 696c7857 vs baseline
+# bfc02270. Embedded-postgres probe + reliability-related e2e
+# suites on an ephemeral Postgres service. Fake CI values only
+# (copied from ci.yml env), Redis OFF, no publish/deploy.
+on:
+  push:
+    branches: [tmp-relproof2-stage6-20261222]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-relproof2-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-pg-password
+  PGPASSWORD: ci-fake-pg-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  API_PORT: '3100'
+  CI_LOG_DIR: /tmp/dn-relproof2-logs
+  TRANSLATION_DB_HOST: 127.0.0.1
+  TRANSLATION_DB_PORT: '55432'
+  TRANSLATION_DB_USER: diarbnegm
+jobs:
+  proof:
+    name: ${{ matrix.label }} ${{ matrix.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: head
+            sha: 696c7857af134049043f1332c54d52837d265860
+          - label: baseline
+            sha: bfc02270
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Checkout target SHA, overlay disposable probe
+        env:
+          TARGET_SHA: ${{ matrix.sha }}
+        run: |
+          cp backend/test/tmp-relproof2-pg.e2e-spec.ts /tmp/tmp-relproof2-pg.e2e-spec.ts
+          git checkout -f "$TARGET_SHA"
+          git log --oneline -1
+          cp /tmp/tmp-relproof2-pg.e2e-spec.ts backend/test/tmp-relproof2-pg.e2e-spec.ts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install deps + embedded-postgres (disposable, no-save)
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm install --no-save --ignore-scripts=false embedded-postgres
+          node -e "console.log('embedded-postgres', require('embedded-postgres/package.json').version)"
+      - name: ESLint changed reliability files first (captured, classified)
+        working-directory: backend
+        run: |
+          files=""
+          for f in src/mail/mailer.service.ts src/people/subscription-scheduler.service.ts src/people/subscription-scheduler.spec.ts src/push/push.module.ts src/rate-limit-window.ts src/reliability.ts src/reliability7-20261221.spec.ts src/reliability8-20261222.spec.ts src/scale/leader-lock.ts src/scheduler-lock.spec.ts src/stage6-reliability-independent-audit.spec.ts; do
+            [ -f "$f" ] && files="$files $f"
+          done
+          echo "eslint files:$files"
+          set +e
+          ./node_modules/.bin/eslint $files > /tmp/eslint.log 2>&1
+          code=$?
+          set -e
+          echo "ESLINT_EXIT=$code" >> "$GITHUB_ENV"
+          tail -5 /tmp/eslint.log || true
+          grep -cE ' error ' /tmp/eslint.log || true
+      - name: Build attempt (captured; TS errors classified, emit documented)
+        working-directory: backend
+        run: |
+          set +e
+          npm run build > /tmp/build.log 2>&1
+          code=$?
+          set -e
+          echo "BUILD_EXIT=$code" >> "$GITHUB_ENV"
+          echo "build exit=$code"
+          grep -E 'error TS[0-9]+' /tmp/build.log | sort | uniq -c || echo "no TS errors"
+          if [ ! -f dist/main.js ]; then
+            echo "dist/main.js missing after nest build — transpile-only emit fallback (tsc, noEmitOnError=false); NOT a green build"
+            ./node_modules/.bin/tsc -p tsconfig.build.json --noEmitOnError false || true
+          fi
+          test -f dist/main.js && echo "dist/main.js present (emitted despite any TS errors above)"
+      - name: Embedded-postgres live probe (fencing/outbox-dedupe/quota/shutdown)
+        working-directory: backend
+        run: |
+          set +e
+          TZ=Africa/Cairo ./node_modules/.bin/jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath test/tmp-relproof2-pg.e2e-spec.ts > /tmp/pg-probe.log 2>&1
+          code=$?
+          set -e
+          echo "PROBE_EXIT=$code" >> "$GITHUB_ENV"
+          echo "probe exit=$code"
+          grep -E '^(PASS|FAIL|Tests:|Test Suites:)' /tmp/pg-probe.log || true
+          grep -E '✓|✕' /tmp/pg-probe.log || true
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Reliability-related e2e suites (fresh DB per suite)
+        env:
+          ONLY_SUITE: notify8-proof,push-prep,fix-subscription-grace,team13-r1-notifications,r4fix-notifications-gaps,budget-recurring-notifications,cluster-b-subscription-confirm,stale-orders
+        run: |
+          set +e
+          bash .github/ci/run-e2e.sh 0 1
+          code=$?
+          set -e
+          echo "E2E_EXIT=$code" >> "$GITHUB_ENV"
+          echo "e2e exit=$code"
+          cat "$CI_LOG_DIR/e2e-summary-shard0.txt" || true
+          for f in "$CI_LOG_DIR"/*.log; do
+            if grep -qE '^Tests:.*failed' "$f"; then
+              echo "FAILED-SUITE-LOG $f"
+              grep -E '✕' "$f" | head -40 || true
+            fi
+          done
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: relproof2-${{ matrix.label }}-logs
+          path: |
+            /tmp/dn-relproof2-logs
+            /tmp/pg-probe.log
+            /tmp/build.log
+            /tmp/eslint.log
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Verdict (probe + e2e; build/eslint classified above)
+        run: |
+          echo "eslint=$ESLINT_EXIT build=$BUILD_EXIT probe=$PROBE_EXIT e2e=$E2E_EXIT"
+          test "$PROBE_EXIT" = "0" && test "$E2E_EXIT" = "0"
