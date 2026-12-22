@@ -1,0 +1,27 @@
+name: tmp jobs-svcreq targeted
+on:
+  push:
+    branches: [tmp-jobs-svcreq-20261222]
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+      - name: ESLint modified files first
+        run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts
+      - name: Targeted jest
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-adv-20261222.spec.ts src/services-extra-20261221.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/classifieds8-fix-20261222.spec.ts --runInBand
