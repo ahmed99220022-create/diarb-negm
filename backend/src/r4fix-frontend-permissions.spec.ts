@@ -97,11 +97,16 @@ describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كله
         S: { serverPerms: string[] },
         SRV_DOM: Record<string, string>,
         SRV_ACT: Record<string, string[]>,
+        SRV_EXACT: Record<string, string[]>,
       ) => (domain: string, act: string) => boolean
-    >(['S', 'SRV_DOM', 'SRV_ACT'], `${fnBody('serverCan')}; return serverCan;`)(
+    >(
+      ['S', 'SRV_DOM', 'SRV_ACT', 'SRV_EXACT'],
+      `${fnBody('serverCan')}; return serverCan;`,
+    )(
       { serverPerms: ['budget.manage'] },
       {},
       { r: ['view'], m: ['manage'] },
+      {},
     );
     expect(sc('budget', 'r')).toBe(false);
     expect(sc('budget', 'm')).toBe(true);
@@ -313,7 +318,7 @@ describe('R4-D453 P-01/F-04/F-05 — خانات فريق مفردة قابلة �
 describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيًا', () => {
   it('F-08: setTeamPerm يبدّل كود الخانة فوق الأصل المخزّن', () => {
     const b = extract(
-      /setTeamPerm = function\(memberId, key, on\)\{[\s\S]*?\n\};/,
+      /setTeamPerm = async function\(memberId, key, on\)\{[\s\S]*?\n\};/,
     );
     expect(b).toContain('m.server.permissions');
     expect(b).toContain('keyCodes.indexOf(c) < 0');
@@ -379,6 +384,7 @@ function makePendingReceipts(
       W4_PENDING_SUB_RECEIPTS: unknown,
       esc: (x: unknown) => string,
       escJs: (x: unknown) => string,
+      escU: (x: unknown) => string,
       payStatusPill: () => string,
       w3ReceiptRowBadges: () => string,
       w4TitledCustomerName: () => string,
@@ -403,6 +409,7 @@ function makePendingReceipts(
       'W4_PENDING_SUB_RECEIPTS',
       'esc',
       'escJs',
+      'escU',
       'payStatusPill',
       'w3ReceiptRowBadges',
       'w4TitledCustomerName',
@@ -432,6 +439,9 @@ function makePendingReceipts(
     subReceipts,
     (x: unknown) => scalar(x ?? ''),
     (x: unknown) => scalar(x ?? ''),
+    // escU كما في الصفحة: <bdi data-no-i18n data-user-content>.
+    (x: unknown) =>
+      '<bdi data-no-i18n data-user-content>' + scalar(x ?? '') + '</bdi>',
     () => '',
     () => '',
     () => 'عميل',
@@ -570,6 +580,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         render: () => void,
         srvErrMsg: () => string,
         confirm: () => boolean,
+        dnConfirm: (msg: string) => Promise<boolean>,
         guardCode: (code: string) => boolean,
       ) => (roleId: string, domain: string, key: string, on: boolean) => void
     >(
@@ -590,9 +601,11 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         'render',
         'srvErrMsg',
         'confirm',
+        'dnConfirm',
         'guardCode',
       ],
-      `${cellSrc}\n${fnBody('setPerm')}; return setPerm;`,
+      // setPerm is async now (sensitive-cell dnConfirm await).
+      `${cellSrc}\nasync ${fnBody('setPerm')}; return setPerm;`,
     )(
       { isOwner, roles: [role] },
       null,
@@ -613,14 +626,14 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
       () => undefined,
       () => 'خطأ',
       () => true,
+      () => Promise.resolve(true),
       (code: string) => !(isOwner && code === 'admin.roles'),
     ); // sensitive confirm: owner explicitly confirms
     return { fn, apiCalls, role, srv };
   }
   it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
     const { fn, apiCalls, srv } = makeSetPerm(true);
-    fn('role-1', 'refunds.execute', 'r', true);
-    await Promise.resolve();
+    await fn('role-1', 'refunds.execute', 'r', true);
     expect(apiCalls.length).toBe(1);
     expect(apiCalls[0].path).toBe('/admin/roles/role-1');
     expect(apiCalls[0].body.permissions).toEqual(

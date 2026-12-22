@@ -59,11 +59,18 @@ const FEES = [
   { placeName: 'اختبار منطقة جديدة', zoneId: 'z-far', fee: 28 },
 ];
 
+// escJs الفعلية من الصفحة (استخراج harness كان ناقصًا: الكود
+// المستخرج يناديها فمات بـ ReferenceError قبل أي assertion).
+const escJs = vm.runInNewContext(
+  slice('function escJs(s){', '/* R4-D428') + '; escJs',
+) as (s: string | number | null | undefined) => string;
+
 function makeCtx() {
   const modal: { html: string } = { html: '' };
   const zoneEl: { value: string } = { value: '' };
   const sandbox: Record<string, unknown> = {
     console,
+    escJs,
     esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')

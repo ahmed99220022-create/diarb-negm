@@ -319,6 +319,7 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
         bizOfFn: typeof bizOf,
         escFn: typeof esc,
         escJsFn: typeof esc,
+        escUFn: typeof esc,
         guardCode: () => boolean,
         openModal: (h: string) => void,
         toast: () => void,
@@ -326,7 +327,7 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
     >(
       // w45EditProduct also calls escJs (added after this spec was
       // written) — inject the same escaper or the eval dies.
-      ['S', 'bizOf', 'esc', 'escJs', 'guardCode', 'openModal', 'toast'],
+      ['S', 'bizOf', 'esc', 'escJs', 'escU', 'guardCode', 'openModal', 'toast'],
       `${helperSrc}\n${editSrc}\nreturn w45EditProduct;`,
     );
     run(
@@ -334,6 +335,11 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
       bizOf,
       esc,
       esc,
+      // escU الفعلية: تلفّ محتوى المستخدم بـ <bdi data-no-i18n>.
+      (s: unknown) =>
+        '<bdi data-no-i18n data-user-content>' +
+        esc(s) +
+        '</bdi>',
       () => false,
       (h: string) => {
         modal = h;

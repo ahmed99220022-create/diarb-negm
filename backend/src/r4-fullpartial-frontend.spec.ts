@@ -54,6 +54,19 @@ interface MapperCtx {
   };
 }
 
+// dnPickContent الفعلية من الصفحة (استخراج harness كان ناقصًا).
+// dnLang تقرأ lang من document/localStorage فتُمرَّر لغة الاختبار.
+function realDnPickContent(lang: 'ar' | 'en') {
+  return vm.runInNewContext(
+    slice('function dnLang(){', 'function dnAltAttrs') + '; dnPickContent',
+    {
+      window: {},
+      document: { documentElement: { getAttribute: () => lang } },
+      localStorage: { getItem: () => lang },
+    },
+  ) as (ar: string, en: string) => string;
+}
+
 function ctxFor(lang: 'ar' | 'en'): PlanCtx {
   const sandbox: Record<string, unknown> = {
     console,
@@ -68,6 +81,7 @@ function ctxFor(lang: 'ar' | 'en'): PlanCtx {
           .replace(/'/g, "\\'"),
       ),
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
+    dnPickContent: realDnPickContent(lang),
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(
@@ -280,6 +294,14 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
       methodLabel: (m: string) => m,
       paidBadge: () => '',
       refundBtnHTML: () => '',
+      // dnPayLineHTML داخل payLineOrder ينادي escJs/dnPickContent.
+      escJs: (s: string | number | null | undefined) =>
+        esc(
+          String(s ?? '')
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'"),
+        ),
+      dnPickContent: realDnPickContent('ar'),
     };
     const vmCtx = vm.createContext(sandbox);
     vm.runInContext(
@@ -354,6 +376,7 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
       S: { catByUuid: { 'cat-1': 'food' } },
       bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
       dnPick: (ar: string) => ar,
+      dnPickContent: realDnPickContent('ar'),
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(

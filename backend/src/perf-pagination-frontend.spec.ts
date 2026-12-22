@@ -91,7 +91,7 @@ describe('dnPagedGet — صفحات الكتالوج', () => {
 
 describe('ربط الواجهة بالـDTO النحيف', () => {
   it('الأنشطة والمنتجات عبر dnPagedGet', () => {
-    expect(HTML).toContain('dnPagedGet(qs, function(page)');
+    expect(HTML).toContain("dnPagedGet('/vendors?withSubs=1', function(page)");
     expect(HTML).toContain('dnPagedGet(path, function(page)');
   });
   it('الروشتة والإيصال والسيرة تُجلب مفردة عند الفتح', () => {

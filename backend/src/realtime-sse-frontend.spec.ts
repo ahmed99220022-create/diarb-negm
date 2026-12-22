@@ -22,7 +22,7 @@ describe('realtime SSE frontend', () => {
   });
   it('إعادة اتصال بتراجع لحد 30 ثانية ووقف بلا توكن', () => {
     expect(html).toContain('Math.min(30000, __dnRt.backoff * 2)');
-    expect(html).toContain('if(!tok){ dnRtStop(); return; }');
+    expect(html).toContain('if(!tok){ dnRtStop(true); return; }');
   });
   it('401/403 يوقف إعادة الاتصال لحد ما التوكن يتغير', () => {
     expect(html).toContain('__dnRt.deadToken = tok');
@@ -31,20 +31,20 @@ describe('realtime SSE frontend', () => {
     );
   });
   it('التبويب المطرود (evicted) يقف 5 دقائق بلا دوران طرد', () => {
-    expect(html).toContain("block.indexOf('event: evicted')");
+    expect(html).toContain("else if(evType === 'evicted')");
     expect(html).toContain('__dnRt.evictedUntil = Date.now() + 300000');
     expect(html).toContain(
       'if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return;',
     );
   });
   it('revoked من الخادم يوقف إعادة الاتصال بنفس التوكن', () => {
-    expect(html).toContain("block.indexOf('event: revoked')");
+    expect(html).toContain("if(evType === 'revoked')");
     expect(html).toContain(
-      'if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; }',
+      'if(localFlags.revoked){ __dnRt.deadToken = tok;',
     );
   });
   it('permissions-changed يعيد الاتصال (مش توكن ميت) عشان الصلاحيات تتقرأ من جديد', () => {
-    expect(html).toContain("block.indexOf('permissions-changed') >= 0");
+    expect(html).toContain("dataLine.indexOf('permissions-changed') >= 0");
   });
   it('503 shed (D-2 global ceiling) honours Retry-After and parks, no 2s retry', () => {
     expect(html).toContain("res.headers.get('Retry-After')");

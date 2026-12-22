@@ -48,14 +48,23 @@ function extractFn(name: string): string {
   throw new Error('unbalanced ' + name);
 }
 function extractAssign(name: string): string {
-  const i = HTML.lastIndexOf('\n' + name + ' = function(){');
+  // adminAds is wrapped again later (W11 report card): the LAST
+  // assignment is that wrapper, and extracting it alone makes
+  // __w11orig_adminAds point at itself (stack overflow). The W4
+  // server-list assignment is the real implementation under test.
+  const anchor = HTML.indexOf('var __w4orig_' + name);
+  const i =
+    anchor > -1
+      ? HTML.indexOf(name + ' = function(){', anchor)
+      : HTML.lastIndexOf('\n' + name + ' = function(){');
   expect(i).toBeGreaterThan(-1);
   let depth = 0;
   for (let k = HTML.indexOf('{', i); k < HTML.length; k++) {
     if (HTML[k] === '{') depth++;
     else if (HTML[k] === '}') {
       depth--;
-      if (!depth) return HTML.slice(i + 1, k + 1) + ';';
+      if (!depth)
+        return HTML.slice(HTML[i] === '\n' ? i + 1 : i, k + 1) + ';';
     }
   }
   throw new Error('unbalanced ' + name);
@@ -93,6 +102,8 @@ type AdsSandbox = {
 function makeSandbox(finData: unknown) {
   const parts = [
     'esc',
+    'escU',
+    'escJs',
     'fmt',
     'egp',
     'catOf',
@@ -271,7 +282,14 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     for (const line of HTML.split('\n')) {
       const t = line.trim();
       if (t === '<script>') cur = [];
+      else if (t.startsWith('<script>/*'))
+        cur = [line.replace('<script>', '')];
       else if (t === '</script>' && cur) {
+        blocks.push(cur.join('\n'));
+        cur = null;
+      } else if (cur && t.endsWith('</script>')) {
+        // Head block whose closing tag shares the last code line.
+        cur.push(line.replace('</script>', ''));
         blocks.push(cur.join('\n'));
         cur = null;
       } else if (cur) cur.push(line);

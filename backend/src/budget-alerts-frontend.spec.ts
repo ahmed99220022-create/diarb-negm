@@ -168,11 +168,14 @@ describe('budget-alerts — frontend pins', () => {
     expect(HTML).toContain(
       "['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية']",
     );
+    // Unified admin dispatch: owner + employee share the one
+    // adminTab chain (tab visibility is permission-gated above),
+    // so exactly one dispatch site remains.
     expect(
       HTML.match(
         /else if\(adminTab==='budget-alerts'\) h \+= adminBudgetAlerts\(\);/g,
       )?.length,
-    ).toBe(2);
+    ).toBe(1);
   });
 
   it('الإدارة ترى زر الفحص وزر تعليم المقروء، والقائمة والحالات بألوانها', () => {

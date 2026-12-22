@@ -66,12 +66,12 @@ describe('global-gap P0 frontend', () => {
     vm.runInContext(src + '\nthis.escU = escU;', sandbox);
     if (!sandbox.escU) throw new Error('escU was not defined');
     expect(sandbox.escU('منتجات طازة')).toBe(
-      '<span data-no-i18n>منتجات طازة</span>',
+      '<bdi data-no-i18n data-user-content>منتجات طازة</bdi>',
     );
     expect(sandbox.escU('<b>x</b>')).toBe(
-      '<span data-no-i18n>&lt;b&gt;x&lt;/b&gt;</span>',
+      '<bdi data-no-i18n data-user-content>&lt;b&gt;x&lt;/b&gt;</bdi>',
     );
-    expect(sandbox.escU(null)).toBe('<span data-no-i18n></span>');
+    expect(sandbox.escU(null)).toBe('<bdi data-no-i18n data-user-content></bdi>');
   });
 
   it('customer-facing renderers protect user names/descriptions', () => {

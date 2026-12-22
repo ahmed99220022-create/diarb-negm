@@ -45,6 +45,12 @@ const esc = (s: string | number | null | undefined) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+// escJs الفعلية من الصفحة (استخراج harness كان ناقصًا: الكود
+// المستخرج يناديها فمات بـ ReferenceError قبل أي assertion).
+const escJs = vm.runInNewContext(
+  slice('function escJs(s){', '/* R4-D428') + '; escJs',
+) as (s: string | number | null | undefined) => string;
+
 function makeR63Ctx(
   toasts: string[],
   els: Record<
@@ -60,6 +66,7 @@ function makeR63Ctx(
   const sandbox: Record<string, unknown> = {
     console,
     esc,
+    escJs,
     icon: () => '',
     toast: (m: string) => {
       toasts.push(String(m));

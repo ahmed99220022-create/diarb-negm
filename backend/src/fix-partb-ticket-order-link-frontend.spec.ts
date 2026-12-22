@@ -48,9 +48,16 @@ type TicketRow = {
   [key: string]: unknown;
 };
 
+// escJs الفعلية من الصفحة (استخراج harness كان ناقصًا: الكود
+// المستخرج يناديها فمات بـ ReferenceError قبل أي assertion).
+const escJs = vm.runInNewContext(
+  slice('function escJs(s){', '/* R4-D428') + '; escJs',
+) as (s: string | number | null | undefined) => string;
+
 function makeCtx(complaints: TicketRow[]) {
   const sandbox: Record<string, unknown> = {
     console,
+    escJs,
     esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')
@@ -213,7 +220,7 @@ describe('Part-B D4 — order number links its ticket', () => {
       'try{ window.adminOrdersBookings',
     );
     expect(ordersList).toContain(
-      "onclick=\"w4OpsShowOrder(\\'' + sid + '\\')\"",
+      "onclick=\"w4OpsShowOrder(\\'' + escJs(sid) + '\\')\"",
     );
     expect(ordersList).toContain('title="فتح الطلب"');
     // Ticket rows (staff list + customer «تذاكري») use the link helper.

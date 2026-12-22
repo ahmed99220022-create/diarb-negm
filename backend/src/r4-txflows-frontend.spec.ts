@@ -48,6 +48,19 @@ type TxCtx = {
   dnEstateListing: (id: string) => { serverAdId: string } | null;
 };
 
+// dnPickContent الفعلية من الصفحة (استخراج harness كان ناقصًا).
+// dnLang تقرأ lang من document/localStorage فتُمرَّر لغة الاختبار.
+function realDnPickContent(lang: 'ar' | 'en') {
+  return vm.runInNewContext(
+    slice('function dnLang(){', 'function dnAltAttrs') + '; dnPickContent',
+    {
+      window: {},
+      document: { documentElement: { getAttribute: () => lang } },
+      localStorage: { getItem: () => lang },
+    },
+  ) as (ar: string, en: string) => string;
+}
+
 function makeCtx(over: Record<string, unknown> = {}): TxCtx {
   const ctx: Record<string, unknown> = {
     console,
@@ -55,6 +68,7 @@ function makeCtx(over: Record<string, unknown> = {}): TxCtx {
     BK: { biz: null, date: null, start: null, hours: 1 },
     NO_PAY_CATS: ['estate', 'jobs', 'gov', 'classified', 'news', 'cars'],
     dnPick: (ar: string) => ar,
+    dnPickContent: realDnPickContent('ar'),
     esc: (v: string | number | null | undefined) => String(v ?? ''),
     escU: (v: string | number | null | undefined) => String(v ?? ''),
     escJs: (v: string | number | null | undefined) => String(v ?? ''),

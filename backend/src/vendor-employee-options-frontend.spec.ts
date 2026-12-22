@@ -105,6 +105,7 @@ type I1State = {
 type EnvDefaults = {
   esc: (s: unknown) => string;
   escJs: (s: unknown) => string;
+  escU: (s: unknown) => string;
   icon: () => string;
   toast: (msg: string, err?: boolean) => void;
   render: () => void;
@@ -229,6 +230,9 @@ const esc = (s: unknown) =>
     .replace(/"/g, '&quot;');
 const escJs = (s: unknown) =>
   esc(scalarText(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+// escU كما في الصفحة حرفيًا (استخراج harness كان ناقصًا).
+const escU = (s: unknown) =>
+  '<bdi data-no-i18n data-user-content>' + esc(s) + '</bdi>';
 
 function makeEnv(
   overrides: Overrides = {},
@@ -251,6 +255,7 @@ function makeEnv(
   const defaults: EnvDefaults = {
     esc,
     escJs,
+    escU,
     icon: () => '<svg></svg>',
     toast: (msg: string, err?: boolean) => {
       calls.toast.push({ msg, err });

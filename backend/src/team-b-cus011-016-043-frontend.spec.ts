@@ -49,6 +49,19 @@ type TeamBCtx = {
   dnGuestGateAfterSignIn: () => boolean;
   dnEstateInquiryDraft: (id: string) => { msg: string };
 };
+// dnPickContent الفعلية من الصفحة (استخراج harness كان ناقصًا).
+// dnLang تقرأ lang من document/localStorage فتُمرَّر لغة الاختبار.
+function realDnPickContent(lang: 'ar' | 'en') {
+  return vm.runInNewContext(
+    slice('function dnLang(){', 'function dnAltAttrs') + '; dnPickContent',
+    {
+      window: {},
+      document: { documentElement: { getAttribute: () => lang } },
+      localStorage: { getItem: () => lang },
+    },
+  ) as (ar: string, en: string) => string;
+}
+
 function makeCtx(over: Record<string, unknown> = {}): TeamBCtx {
   const ctx = {
     console,
@@ -104,6 +117,7 @@ function makeCtx(over: Record<string, unknown> = {}): TeamBCtx {
       void _en;
       return ar;
     },
+    dnPickContent: realDnPickContent('ar'),
     esc: (v: string | number | null | undefined) => String(v == null ? '' : v),
     escU: (v: string | number | null | undefined) => String(v == null ? '' : v),
     escJs: (v: string | number | null | undefined) =>

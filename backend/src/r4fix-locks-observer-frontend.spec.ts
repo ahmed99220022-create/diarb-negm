@@ -202,7 +202,7 @@ describe('R4-D458 — ad idempotency key stable per intent', () => {
     vm.createContext(sandbox);
     vm.runInContext(
       [
-        "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;",
+        "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000; var DN_IDEM_TTL_MS = 30 * 24 * 60 * 60 * 1000; var __dnIdemSnapshot = {}; var __dnIdemExpiryWarned = false; var __dnIdemPersistWarned = false; var __dnIdemPersistFailed = false;",
         extractFn('dnIdemHash'),
         extractFn('dnIdemHashLegacy'),
         extractFn('dnIdemLoad'),
@@ -245,11 +245,14 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     expect(HTML).not.toContain('__w5obs');
     expect(HTML).not.toContain('w5ScheduleSweep');
     expect(HTML).not.toContain('document.body.textContent');
-    // Two observers only: the short-lived modal one that disconnects
-    // itself on success, and the AR/EN i18n one (2026-12-15) which
-    // runs ONLY while English is active — disconnected in Arabic,
-    // callback no-ops unless lang==='en', never a full-page scan.
-    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(2);
+    // Four observers only: the short-lived modal one that
+    // disconnects itself on success, the AR/EN i18n one (runs
+    // ONLY while English is active), and two field-enhancement
+    // ones that scan ONLY added subtrees (number/password/input
+    // fields) — never a body.textContent full-page scan.
+    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(4);
+    expect(HTML).toContain('dnEnhanceNumberFields(node)');
+    expect(HTML).toContain('dnEnhancePasswordFields(document)');
     expect(HTML).toContain('obs.disconnect()');
     expect(HTML).toContain("if(lang !== 'en' || applying) return;");
     expect(HTML).toContain('function stopObserver()');
@@ -324,7 +327,14 @@ describe('script blocks', () => {
     for (const line of HTML.split('\n')) {
       const t = line.trim();
       if (t === '<script>') cur = [];
+      else if (t.startsWith('<script>/*'))
+        cur = [line.replace('<script>', '')];
       else if (t === '</script>' && cur) {
+        blocks.push(cur.join('\n'));
+        cur = null;
+      } else if (cur && t.endsWith('</script>')) {
+        // Head block whose closing tag shares the last code line.
+        cur.push(line.replace('</script>', ''));
         blocks.push(cur.join('\n'));
         cur = null;
       } else if (cur) cur.push(line);

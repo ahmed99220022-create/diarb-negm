@@ -48,6 +48,14 @@ const GUARD_SRC = slice('function hasCode(code){', '/* أحمد (2026-12-15):');
 
 const TASK_UUID = 'a96d16fe-1111-4222-8333-444455556666';
 
+// escU الفعلية من الصفحة (استخراج harness كان ناقصًا: الكود
+// المستخرج يناديها فمات بـ ReferenceError قبل أي assertion).
+const escU = vm.runInNewContext(
+  slice('function esc(s){', '/* ADV6-UI P2-7') +
+    slice('function escU(s){', '/* محتوى مترجم') +
+    '; escU',
+) as (s: string | number | null | undefined) => string;
+
 function makeSandbox() {
   const calls: {
     apiDelete: string[];
@@ -91,6 +99,7 @@ function makeSandbox() {
     __w6confirmRegistry: {},
     bizOf: () => null,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escU,
     icon: () => '',
     openModal: (html: string) => {
       calls.modals.push(html);

@@ -26,6 +26,17 @@ function slice(from: string, to: string): string {
 
 const flush = () => new Promise((r) => setTimeout(r, 30));
 
+// escU الفعلية من الصفحة (استخراج harness كان ناقصًا: الكود
+// المستخرج يناديها فمات بـ ReferenceError قبل أي assertion).
+const escJs = vm.runInNewContext(
+  slice('function escJs(s){', '/* R4-D428') + '; escJs',
+) as (s: string | number | null | undefined) => string;
+const escU = vm.runInNewContext(
+  slice('function esc(s){', '/* ADV6-UI P2-7') +
+    slice('function escU(s){', '/* محتوى مترجم') +
+    '; escU',
+) as (s: string | number | null | undefined) => string;
+
 function runComm(opts: {
   report: 'ok' | 'fail429';
   rate: number | null;
@@ -48,6 +59,8 @@ function runComm(opts: {
     Promise,
     Date,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escU,
+    escJs,
     egp: (n: unknown) => `${Number(n || 0)} ج.م`,
     fmt: (n: unknown) => String(Number(n || 0)),
     icon: () => '',

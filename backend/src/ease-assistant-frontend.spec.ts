@@ -206,8 +206,8 @@ describe('revise labels (mobile assistant dashboards)', () => {
     expect(ve.asstContextLine()).not.toContain('المنتجات');
   });
   it('sheet back button label follows language', () => {
-    expect(HTML).toContain("(_enSheet?'Back':'رجوع')");
-    expect(HTML).toContain("(_enSheet?'Inner page':'صفحة داخلية')");
+    expect(HTML).toContain("(_enSheet ? 'Back' : 'رجوع')");
+    expect(HTML).toContain("(_enSheet ? 'Inner page' : 'صفحة داخلية')");
   });
   it('mobile assistant input takes full row, actions 44px', () => {
     expect(HTML).toContain(

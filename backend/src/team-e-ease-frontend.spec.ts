@@ -30,7 +30,10 @@ describe('team E ease frontend', () => {
 
   it('toast zone is inline in page flow, close button tappable', () => {
     expect(html).toMatch(/\.toast-zone\{position:static;/);
-    expect(html).not.toMatch(/\.toast-zone\{[^}]*position:fixed/);
+    // Fixed ONLY while a sheet is open (body.page-open), so the
+    // toast stays visible above the overlay; unscoped stays static.
+    expect(html).toContain('body.page-open .toast-zone{position:fixed');
+    expect(html).not.toMatch(/(?<!page-open )\.toast-zone\{[^}]*position:fixed/);
     expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
   });
 

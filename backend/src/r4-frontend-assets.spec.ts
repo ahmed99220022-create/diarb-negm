@@ -36,30 +36,36 @@ describe('R4-D427 vendor document: no fake upload, no false success', () => {
   it('frontend contains no example.invalid anywhere', () => {
     expect(HTML).not.toContain('example.invalid');
   });
-  it('submitVendorDoc (local + server override) posts nothing and says unavailable', () => {
-    const local = slice(
-      'function submitVendorDoc(){',
+  it('submitVendorDoc uploads privately (kind=document) then posts the issued reference', () => {
+    // Adv5 P2-6: private upload exists server-side now — kind
+    // 'document' is a SENSITIVE_PHOTO_KIND (private bucket, signed
+    // links) and POST /badges/vendors/:id/documents rejects any
+    // fileUrl that is not an app-issued private reference. The
+    // fake-URL/false-success path must never return.
+    const src = slice(
+      'function submitVendorDoc(bizId){',
       '/* الإدارة تراجع مستندًا',
     );
-    const server = slice(
-      'submitVendorDoc = function(){',
-      'adminTrust = function(){',
+    expect(src).toContain("uploadPhotoFile(file, 'document')");
+    expect(src).toContain(
+      "apiPost('/badges/vendors/' + encodeURIComponent(bizId) + '/documents', {docType: docType, fileUrl: url})",
     );
-    for (const src of [local, server]) {
-      expect(src).not.toContain('apiPost');
-      // The word fileUrl may appear in an explanatory comment («no fake
-      // fileUrl»); what must never return is code sending one. Strip
-      // block comments, then require zero fileUrl in the remaining code,
-      // and no fileUrl payload/assignment even inside comments' reach.
-      const code = src.replace(/\/\*[\s\S]*?\*\//g, '');
-      expect(code).not.toContain('fileUrl');
-      expect(src).not.toMatch(/fileUrl\s*[:=]/);
-      expect(src).toContain('رفع مستندات التوثيق غير متاح');
-    }
+    expect(src).toContain('file.size > 5*1024*1024');
+    expect(src).toContain('ماقدرناش نبعت المستند');
+    expect(src).not.toContain('example.invalid');
+    const uploads = fs.readFileSync(
+      path.join(__dirname, 'uploads', 'uploads.module.ts'),
+      'utf-8',
+    );
+    expect(uploads).toContain(
+      "SENSITIVE_PHOTO_KINDS = ['rx', 'receipt', 'document']",
+    );
   });
-  it('vendor trust box has no document name field / send button, shows honest notice', () => {
+  it('vendor trust box has the private document field + send button', () => {
     expect(HTML).not.toContain('trust-doc-name');
-    expect(HTML).not.toContain('إرسال المستند للمراجعة');
+    expect(HTML).toContain('vdoc-type-');
+    expect(HTML).toContain('vdoc-file-');
+    expect(HTML).toContain('إرسال المستند للمراجعة');
     expect(HTML).toContain('مش مطلوب منك تبعت أي مستند');
   });
 });
