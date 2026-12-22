@@ -28,7 +28,7 @@ jobs:
       - name: Baseline failing suites (classification only, not a gate)
         if: always()
         continue-on-error: true
-        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/services-extra-20261221.spec.ts src/classifieds8-fix-20261222.spec.ts src/classifieds8-proof-20261222.spec.ts src/gap-ops-b-20261217.spec.ts --runInBand 2>&1 | tail -120
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/services-extra-20261221.spec.ts src/classifieds8-fix-20261222.spec.ts src/classifieds8-proof-20261222.spec.ts src/gap-ops-b-20261217.spec.ts --runInBand 2>&1 | tail -400
   e2e-pg:
     name: e2e finish-32-adsjobs on synthetic PG (partial, not a gate)
     runs-on: ubuntu-24.04
