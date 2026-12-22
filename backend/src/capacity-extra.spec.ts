@@ -23,7 +23,11 @@ const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('capacity P1-1 scheduler lock-holder bound', () => {
-  it('at most 2 concurrent lock holders per process (FIFO queue)', async () => {
+  // Bound is 3 (minimum/default), not the old 2: the daily chain
+  // nests outer daily-job + exclusive-task holders, so 2 left no
+  // slot for the task after a hung zombie (5-minute queue, then
+  // skipped that day). See resolveSchedulerLockSlots.
+  async function peakHolders(): Promise<{ peak: number; order: unknown[] }> {
     const svc = new SubscriptionSchedulerService({} as PeopleService);
     let inFlight = 0;
     let peak = 0;
@@ -36,8 +40,25 @@ describe('capacity P1-1 scheduler lock-holder bound', () => {
         return n;
       });
     const results = await Promise.all([0, 1, 2, 3, 4].map(run));
-    expect(peak).toBeLessThanOrEqual(2);
-    expect(results.map((r) => r.result)).toEqual([0, 1, 2, 3, 4]);
+    return { peak, order: results.map((r) => r.result) };
+  }
+  it('at most 3 concurrent lock holders per process (FIFO queue)', async () => {
+    delete process.env.SCHEDULER_MAX_CONCURRENT_LOCKS;
+    const { peak, order } = await peakHolders();
+    expect(peak).toBe(3);
+    expect(order).toEqual([0, 1, 2, 3, 4]);
+  });
+  it('SCHEDULER_MAX_CONCURRENT_LOCKS=1 or 2 is raised to the 3 minimum, never a self-deadlock', async () => {
+    for (const v of ['1', '2']) {
+      process.env.SCHEDULER_MAX_CONCURRENT_LOCKS = v;
+      try {
+        const { peak, order } = await peakHolders();
+        expect(peak).toBe(3);
+        expect(order).toEqual([0, 1, 2, 3, 4]);
+      } finally {
+        delete process.env.SCHEDULER_MAX_CONCURRENT_LOCKS;
+      }
+    }
   });
 });
 
@@ -46,7 +67,7 @@ describe('capacity P2-3/P2-4 pool timeouts + P1-1 budget reserve', () => {
     const pool = resolveDbPoolConfig({});
     expect(pool.extra.lock_timeout).toBe(15000);
     expect(pool.extra.idle_in_transaction_session_timeout).toBe(300000);
-    expect(pool.budget.schedulerLockReserve).toBe(2);
+    expect(pool.budget.schedulerLockReserve).toBe(3);
     const off = resolveDbPoolConfig({
       DB_LOCK_TIMEOUT_MS: '0',
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0',
