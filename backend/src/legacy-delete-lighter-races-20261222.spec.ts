@@ -206,9 +206,7 @@ describe('legacy delete lighter races: guard flips under the lock', () => {
     await expect(delOf(svc, 'deleteProduct')(TARGET, OWNER)).rejects.toThrow();
     expect(t.deleted).toEqual([]);
     expect(t.audits).toEqual([]);
-    expect(
-      (svc.products as Row).remove as jest.Mock,
-    ).not.toHaveBeenCalled();
+    expect((svc.products as Row).remove as jest.Mock).not.toHaveBeenCalled();
   });
 
   it('category: vendor points at it after outer count -> refuse', async () => {
@@ -233,9 +231,9 @@ describe('legacy delete lighter races: guard flips under the lock', () => {
     svc.vendors = repo(null);
     const t = makeTx({ locked: new Map([[Category, c]]) });
     svc.ds = makeDs(t.tx);
-    await expect(delOf(svc, 'deleteCategory')(TARGET, actor)).resolves.toEqual(
-      { deleted: true },
-    );
+    await expect(
+      delOf(svc, 'deleteCategory')(TARGET, actor),
+    ).resolves.toEqual({ deleted: true });
     expect(t.deleted).toEqual([[Category, { id: TARGET }]]);
     expect(t.audits).toHaveLength(1);
     expect(t.audits[0].action).toBe('category.deleted');
@@ -320,8 +318,7 @@ describe('legacy delete lighter races: guard flips under the lock', () => {
         [
           Delivery,
           {
-            findOne: () =>
-              Promise.resolve({ id: VENDOR, status: 'accepted' }),
+            findOne: () => Promise.resolve({ id: VENDOR, status: 'accepted' }),
           },
         ],
       ]),
