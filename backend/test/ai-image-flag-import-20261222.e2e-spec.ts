@@ -238,9 +238,7 @@ describe('AI image flag import/create/update on real PG (2026-12-22)', () => {
     const audits = await ds.getRepository(AuditLog).find();
     expect(audits.map((a) => a.action)).toEqual(['product.imported']);
     const keysAfter = await configKeys();
-    expect(keysAfter).toContain(
-      `product-import-idem:${vendorId}:${IDEM_KEY}`,
-    );
+    expect(keysAfter).toContain(`product-import-idem:${vendorId}:${IDEM_KEY}`);
     expect(keysAfter).toContain(`product-import-latest:${vendorId}`);
 
     // إعادة نفس التأكيد بنفس المفتاح: replay بلا منتجات جديدة.
@@ -290,11 +288,7 @@ describe('AI image flag import/create/update on real PG (2026-12-22)', () => {
     await breakVariantTable();
     try {
       await expect503(
-        svc.createProduct(
-          vendorId,
-          ownerId,
-          dto('منتج أثناء العطل', AI_URL),
-        ),
+        svc.createProduct(vendorId, ownerId, dto('منتج أثناء العطل', AI_URL)),
       );
       expect((await productsOf()).length).toBe(before + 2);
       expect(await auditCount()).toBe(auditsBefore);
@@ -319,14 +313,14 @@ describe('AI image flag import/create/update on real PG (2026-12-22)', () => {
       categoryId,
       stock: 3,
       imageUrl: PLAIN_URL,
-    } as never);
+    });
     expect(created.imageAiGenerated).toBe(false);
     const stored = () =>
       ds.getRepository(Product).findOne({ where: { id: created.id } });
 
     const toAi = await svc.updateProduct(created.id, ownerId, {
       imageUrl: AI_URL,
-    } as never);
+    });
     expect(toAi.imageAiGenerated).toBe(true);
     expect((await stored())?.imageAiGenerated).toBe(true);
 
@@ -337,15 +331,13 @@ describe('AI image flag import/create/update on real PG (2026-12-22)', () => {
       // العطل ولافتة AI المخزنة تبقى true كما هي.
       const priceOnly = await svc.updateProduct(created.id, ownerId, {
         price: 90,
-      } as never);
+      });
       expect(Number(priceOnly.price)).toBe(90);
       expect(priceOnly.imageAiGenerated).toBe(true);
       // تبديل الصورة أثناء العطل يرفض قبل المعاملة: الصف المخزن
       // (رابط + لافتة) لا يتغير، ولا صف تدقيق للرفض.
       await expect503(
-        svc.updateProduct(created.id, ownerId, {
-          imageUrl: PLAIN_URL,
-        } as never),
+        svc.updateProduct(created.id, ownerId, { imageUrl: PLAIN_URL }),
       );
       const row = await stored();
       expect(row?.imageUrl).toBe(AI_URL);
@@ -358,13 +350,13 @@ describe('AI image flag import/create/update on real PG (2026-12-22)', () => {
 
     const toPlain = await svc.updateProduct(created.id, ownerId, {
       imageUrl: PLAIN_URL,
-    } as never);
+    });
     expect(toPlain.imageAiGenerated).toBe(false);
     expect((await stored())?.imageAiGenerated).toBe(false);
 
     const recovered = await svc.updateProduct(created.id, ownerId, {
       imageUrl: AI_URL,
-    } as never);
+    });
     expect(recovered.imageAiGenerated).toBe(true);
     expect((await stored())?.imageAiGenerated).toBe(true);
   }, 60_000);
