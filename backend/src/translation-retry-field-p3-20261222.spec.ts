@@ -9,10 +9,42 @@ import { CatalogService } from './catalog/catalog.module';
 const VENDOR = '22222222-2222-4222-8222-222222222222';
 const PID = '33333333-3333-4333-8333-333333333333';
 
+interface AuditRow {
+  action: string;
+  details: { requestedField?: unknown };
+}
+interface ProductRow {
+  id: string;
+  vendorId: string;
+  nameAr: string;
+  nameEn: string | null;
+  description: string;
+  descriptionAr: string;
+  descriptionEn: string | null;
+  price: number;
+  stock: number;
+}
+interface TranslationSvc {
+  retryProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin: boolean,
+    field?: unknown,
+  ): Promise<unknown>;
+  editProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin: boolean,
+    body?: { field?: unknown; text?: unknown },
+  ): Promise<unknown>;
+}
+
 function setup() {
-  const audits: Array<Record<string, any>> = [];
+  const audits: AuditRow[] = [];
   const updates: Array<Record<string, unknown>> = [];
-  const product: Record<string, any> = {
+  const product: ProductRow = {
     id: PID,
     vendorId: VENDOR,
     nameAr: 'طماطم',
@@ -23,12 +55,14 @@ function setup() {
     price: 10,
     stock: 5,
   };
-  const svc: any = Object.create(CatalogService.prototype);
-  svc.translationProduct = () => Promise.resolve(product);
-  svc.ds = {
+  const raw: Record<string, unknown> = Object.create(
+    CatalogService.prototype,
+  ) as Record<string, unknown>;
+  raw.translationProduct = () => Promise.resolve(product);
+  raw.ds = {
     getRepository: () => ({ findOne: () => Promise.resolve(null) }),
   };
-  svc.products = {
+  raw.products = {
     update: (_where: unknown, patch: Record<string, unknown>) => {
       updates.push(patch);
       Object.assign(product, patch);
@@ -39,26 +73,31 @@ function setup() {
       throw new Error('full-entity save must not be used');
     },
   };
-  svc.users = { findOne: () => Promise.resolve({ fullName: 'Vendor' }) };
-  svc.audit = {
+  raw.users = { findOne: () => Promise.resolve({ fullName: 'Vendor' }) };
+  raw.audit = {
     create: (x: Record<string, unknown>) => x,
     save: (x: Record<string, unknown>) => {
-      audits.push(x);
+      audits.push(x as unknown as AuditRow);
       return Promise.resolve(x);
     },
   };
+  const svc = raw as unknown as TranslationSvc;
   return { svc, audits, updates, product };
 }
 
 async function expectBadRequest(p: Promise<unknown>) {
-  let err: any;
+  let err: unknown;
   try {
     await p;
   } catch (e) {
     err = e;
   }
   expect(err).toBeDefined();
-  expect(err.getStatus?.() ?? err.status).toBe(400);
+  const status =
+    err instanceof Object && 'getStatus' in err
+      ? (err as { getStatus: () => number }).getStatus()
+      : undefined;
+  expect(status).toBe(400);
 }
 
 describe('P3: translation/retry field validation', () => {
