@@ -399,10 +399,11 @@ describe('F2 lock pg clients carry a product error listener', () => {
 describe('F3 translation CAS writes only on change', () => {
   function sweepDouble(product: Record<string, unknown>) {
     let executes = 0;
-    const svc = Object.create(CatalogService.prototype) as Record<
-      string,
-      unknown
-    >;
+    const svc = Object.create(CatalogService.prototype) as {
+      ds: unknown;
+      products: unknown;
+      translationRetrySweep: () => Promise<void>;
+    };
     svc.ds = {
       getRepository: () => ({
         findOne: () => Promise.resolve(null),
@@ -423,11 +424,8 @@ describe('F3 translation CAS writes only on change', () => {
         return qb;
       },
     };
-    const sweep = svc.translationRetrySweep as (
-      this: unknown,
-    ) => Promise<void>;
     return {
-      run: sweep.bind(svc),
+      run: () => svc.translationRetrySweep(),
       executes: () => executes,
     };
   }
