@@ -416,7 +416,7 @@ describe('stage5 concurrency closure — package replay race', () => {
       const payload = {
         vendorId,
         productId: prod.body.id,
-        date: datePlus(21 + i * 30),
+        date: datePlus(14 + i * 7),
         timeSlot: '15:00',
         paymentMethod: 'instapay',
         sessionsCount: 3,
