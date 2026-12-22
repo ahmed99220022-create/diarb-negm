@@ -1,0 +1,89 @@
+name: disposable-lint-verify-624
+on:
+  push:
+    branches:
+      - disposable/lint-verify-624-20261222a
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Secret-pattern scan of added lines bd00288a..62463cec
+        run: |
+          set +e
+          echo "===SECRET-SCAN-ADDED-LINES==="
+          git diff bd00288afca7f4bdb4481aa943220bb294dd424f 62463cec6f9bffa7ddc3faf3c0472d34159d7e96 --unified=0 -- . ':(exclude).github/workflows/disposable-lint-verify-624.yml' > /tmp/added.diff
+          grep '^+' /tmp/added.diff | grep -v '^+++' > /tmp/added.txt
+          hits=$(grep -Ec '(-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,})' /tmp/added.txt)
+          echo "high-confidence secret pattern hits in added lines: $hits"
+          if [ "$hits" != "0" ]; then echo "SECURITY-ALERT-STOP"; exit 1; fi
+      - name: Discovery
+        run: |
+          set +e
+          echo "===TOP-LEVEL==="
+          ls -la
+          echo "===CONFIG-FILES==="
+          find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name 'package.json' -o -name 'package-lock.json' -o -name 'eslint.config.*' -o -name '.eslintrc*' -o -name 'tsconfig*.json' -o -name 'jest.config.*' -o -name '.nvmrc' \) -print | sort
+          echo "===WORKFLOWS==="
+          ls -1 .github/workflows 2>/dev/null
+          echo "===PACKAGE-SCRIPTS-AND-LINT-DEPS==="
+          node -e '
+            const fs=require("fs"),path=require("path");
+            const walk=(d,depth)=>{ if(depth>3) return; for(const e of fs.readdirSync(d,{withFileTypes:true})){ if(e.name==="node_modules"||e.name===".git") continue; const p=path.join(d,e.name); if(e.isDirectory()) walk(p,depth+1); else if(e.name==="package.json"){ const j=JSON.parse(fs.readFileSync(p,"utf8")); const deps={...(j.dependencies||{}),...(j.devDependencies||{})}; const pick={}; for(const k of Object.keys(deps)) if(/eslint|typescript|jest|prettier|ts-jest/.test(k)) pick[k]=deps[k]; console.log("---",p); console.log("scripts:",JSON.stringify(j.scripts||{},null,1)); console.log("lintDeps:",JSON.stringify(pick)); console.log("jestKey:",JSON.stringify(j.jest||null).slice(0,2000)); } } };
+            walk(".",0);
+          '
+          echo "===ESLINT-CONFIG-CONTENTS==="
+          for f in $(find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name 'eslint.config.*' -o -name '.eslintrc*' \) -print | sort); do echo "--- $f"; head -c 6000 "$f"; echo; done
+          echo "===TSCONFIG-CONTENTS==="
+          for f in $(find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f -name 'tsconfig*.json' -print | sort); do echo "--- $f"; head -c 3000 "$f"; echo; done
+      - name: Install dependencies (ignore-scripts)
+        run: |
+          set +e
+          echo "===INSTALL==="
+          for lock in $(find . -maxdepth 2 -name package-lock.json -not -path '*/node_modules/*' | sort); do
+            dir=$(dirname "$lock")
+            echo "--- npm ci in $dir"
+            (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund)
+            echo "npm ci $dir exit=$?"
+          done
+          ls -d node_modules backend/node_modules 2>/dev/null
+          ls node_modules/.bin/eslint backend/node_modules/.bin/eslint node_modules/.bin/tsc backend/node_modules/.bin/tsc node_modules/.bin/jest backend/node_modules/.bin/jest 2>/dev/null
+      - name: ESLint full attempt at 62463cec (each config dir)
+        run: |
+          set +e
+          echo "===ESLINT-FULL-624==="
+          for cfg in $(find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name 'eslint.config.*' -o -name '.eslintrc*' \) -print | sort); do
+            dir=$(dirname "$cfg")
+            bin=""
+            if [ -x "$dir/node_modules/.bin/eslint" ]; then bin="$dir/node_modules/.bin/eslint";
+            elif [ -x "node_modules/.bin/eslint" ]; then bin="$PWD/node_modules/.bin/eslint";
+            elif [ -x "backend/node_modules/.bin/eslint" ]; then bin="$PWD/backend/node_modules/.bin/eslint"; fi
+            echo "--- config=$cfg dir=$dir bin=$bin"
+            if [ -n "$bin" ]; then
+              (cd "$dir" && "$bin" . --format json --output-file /tmp/eslint-out.json); echo "eslint exit=$?"
+              node -e '
+                try{const r=require("/tmp/eslint-out.json");let e=0,w=0,f=0;const rules={},files=[];for(const x of r){e+=x.errorCount;w+=x.warningCount;if(x.errorCount+x.warningCount>0){f++;files.push([x.errorCount+x.warningCount,x.filePath.replace(process.cwd()+"/","")]);}for(const m of x.messages){const k=(m.ruleId||"(fatal)")+" sev"+m.severity;rules[k]=(rules[k]||0)+1;}}console.log(JSON.stringify({filesChecked:r.length,filesWithProblems:f,errors:e,warnings:w,total:e+w}));console.log("topRules",JSON.stringify(Object.entries(rules).sort((a,b)=>b[1]-a[1]).slice(0,25)));console.log("topFiles",JSON.stringify(files.sort((a,b)=>b[0]-a[0]).slice(0,25)));}catch(err){console.log("parse failed",err.message)}
+              '
+            fi
+          done
+      - name: tsc attempt at 62463cec
+        run: |
+          set +e
+          echo "===TSC-624==="
+          for tc in $(find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f -name 'tsconfig.json' -print | sort); do
+            dir=$(dirname "$tc")
+            bin=""
+            if [ -x "$dir/node_modules/.bin/tsc" ]; then bin="$dir/node_modules/.bin/tsc";
+            elif [ -x "node_modules/.bin/tsc" ]; then bin="$PWD/node_modules/.bin/tsc";
+            elif [ -x "backend/node_modules/.bin/tsc" ]; then bin="$PWD/backend/node_modules/.bin/tsc"; fi
+            echo "--- tsconfig=$tc bin=$bin"
+            if [ -n "$bin" ]; then (cd "$dir" && "$bin" --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1); echo "tsc exit=$? lines=$(wc -l < /tmp/tsc.log)"; head -n 60 /tmp/tsc.log; fi
+          done
