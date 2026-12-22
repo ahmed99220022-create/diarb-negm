@@ -4590,63 +4590,62 @@ export class PeopleService {
     // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
     // re-promote the role (the courier was already approved once).
-    const prevStatus = c.status;
-    // P2-4: رفض مندوب معتمد أثناء مهمة نشطة كان يمرّ بلا حرّاس —
-    // يكمل المراحل ويحصّل COD وهو مرفوض وGPS ممنوع عنه. الرفض
-    // يستنى إنهاء المهمة أو إعادة إسنادها (زي الحذف). الإيقاف
-    // المؤقت يفضل مسموحًا: الموقوف ينهي مهمته النشطة وGPS شغال له.
-    if (status === 'rejected' && prevStatus !== 'rejected') {
-      const liveJob = await this.deliveries.findOne({
-        where: [
-          { courierId: id, status: 'accepted' },
-          { courierId: id, status: 'picked_up' },
-          { courierId: id, status: 'on_way' },
-        ],
-      });
-      if (liveJob) {
-        throw new ConflictException(
-          'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل رفض حسابه، أو أوقفه مؤقتًا',
-        );
-      }
-    }
-    // ADV5-GEO P2-1: rejection (no live job — guarded above) and
-    // suspension without a live job clear the last position; a
-    // suspended courier still carrying a job keeps streaming to
-    // finish it (updateLocation allows exactly that).
-    if (status === 'rejected' || status === 'suspended') {
-      const liveJob =
-        status === 'suspended'
-          ? await this.deliveries.findOne({
-              where: [
-                { courierId: id, status: 'accepted' },
-                { courierId: id, status: 'picked_up' },
-                { courierId: id, status: 'on_way' },
-              ],
-            })
-          : null;
-      if (!liveJob) {
-        c.lat = null;
-        c.lng = null;
-        c.lastLocationAt = null;
-      }
-    }
-    c.status = status;
-    // R4-D454 (train 22): a courier status transition is a RECURRING
-    // stage (approve -> suspend -> unsuspend returns to 'approved'),
-    // so entity+stage identity would suppress the company mirror of
-    // the unsuspend as a duplicate of the original approval mirror.
-    // Each transition instance carries its own eventId; the explicit
-    // courier row and its company mirror share it, later cycles differ.
+    // ADV8 P2-9: status change under the courier row lock with
+    // the live-job re-check inside — accept/assign lock the same
+    // row, so a concurrent accept either commits first (and the
+    // reject below sees the live job) or waits and then sees the
+    // rejected/suspended status. Pending offers return to the pool
+    // fully cleared (assignedAt + snapshots), in the same tx.
+    const { courier: cLocked, prevStatus } = await this.ds.transaction(
+      async (tx) => {
+        const locked = await tx.findOne(Courier, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('المندوب غير موجود');
+        const prev = locked.status;
+        const liveJob = await tx.findOne(Delivery, {
+          where: [
+            { courierId: id, status: 'accepted' },
+            { courierId: id, status: 'picked_up' },
+            { courierId: id, status: 'on_way' },
+          ],
+        });
+        if (status === 'rejected' && prev !== 'rejected' && liveJob) {
+          throw new ConflictException(
+            'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل رفض حسابه، أو أوقفه مؤقتًا',
+          );
+        }
+        if (
+          (status === 'rejected' || status === 'suspended') &&
+          !liveJob
+        ) {
+          locked.lat = null;
+          locked.lng = null;
+          locked.lastLocationAt = null;
+        }
+        locked.status = status;
+        const saved = await tx.save(locked);
+        if (status === 'rejected' || status === 'suspended') {
+          await tx.update(
+            Delivery,
+            { courierId: id, status: 'pending' },
+            {
+              courierId: null,
+              courierAssignedAt: null,
+              companyIdSnapshot: null,
+              companyNameSnapshot: null,
+              courierNameSnapshot: null,
+            },
+          );
+        }
+        return { courier: saved, prevStatus: prev };
+      },
+    );
+    Object.assign(c, cLocked);
+    // R4-D454: each transition instance carries its own eventId
+    // (approve->suspend->unsuspend cycles must not mirror-dedupe).
     const courierEventId = `courier-status-${randomUUID()}`;
-    await this.couriers.save(c);
-    // P1-3/P2-4: عرض قائم على مندوب اترفض/اتوقف يرجع للمجمّع
-    // فورًا — ما يفضلش محبوسًا عنده لحد انتهاء المهلة.
-    if (status === 'rejected' || status === 'suspended') {
-      await this.deliveries.update(
-        { courierId: id, status: 'pending' },
-        { courierId: null },
-      );
-    }
     await this.audit.save(
       this.audit.create({
         actorId: adminId,
@@ -4792,40 +4791,59 @@ export class PeopleService {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     }
     const userId = c.userId;
-    const _delCompanyId = c.companyId ?? null;
-    // Gap-ops D: deleting a courier mid-job stranded the job
-    // (accepted/on_way with courierId null — nobody could advance
-    // or apologize it) and nulled his whole delivered history.
-    // Refuse while a job is live; the owner reassigns/apologizes
-    // first. A pending offer is fine to unlink (back to pool).
-    const liveJob = await this.deliveries.findOne({
-      where: [
-        { courierId: id, status: 'accepted' },
-        { courierId: id, status: 'picked_up' },
-        { courierId: id, status: 'on_way' },
-      ],
-    });
-    if (liveJob) {
-      throw new ConflictException(
-        'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل حذف حسابه',
+    // ADV8 P2-9: delete under the courier row lock with the
+    // live-job re-check inside (accept/assign lock the same row) —
+    // a concurrent accept can no longer leave an accepted job
+    // pointing at a deleted courier. Pending offers are unlinked
+    // fully cleared; history snapshots are backfilled first.
+    const _delCompanyId = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Courier, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المندوب غير موجود');
+      const liveJob = await tx.findOne(Delivery, {
+        where: [
+          { courierId: id, status: 'accepted' },
+          { courierId: id, status: 'picked_up' },
+          { courierId: id, status: 'on_way' },
+        ],
+      });
+      if (liveJob) {
+        throw new ConflictException(
+          'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل حذف حسابه',
+        );
+      }
+      await tx.update(
+        Delivery,
+        { courierId: id, courierNameSnapshot: IsNull() },
+        { courierNameSnapshot: linkedUser?.fullName ?? null },
       );
-    }
-    // Preserve history: backfill accept-time snapshots (legacy rows)
-    // before unlinking, so delivered rows keep his name + company
-    // for billing/display after the record is gone.
-    await this.deliveries.update(
-      { courierId: id, courierNameSnapshot: IsNull() },
-      { courierNameSnapshot: linkedUser?.fullName ?? null },
-    );
-    await this.deliveries.update(
-      { courierId: id, companyIdSnapshot: IsNull(), status: 'delivered' },
-      {
-        companyIdSnapshot: c.companyId ?? null,
-        companyNameSnapshot: c.company ?? null,
-      },
-    );
-    await this.deliveries.update({ courierId: id }, { courierId: null });
-    await this.couriers.remove(c);
+      await tx.update(
+        Delivery,
+        { courierId: id, companyIdSnapshot: IsNull(), status: 'delivered' },
+        {
+          companyIdSnapshot: locked.companyId ?? null,
+          companyNameSnapshot: locked.company ?? null,
+        },
+      );
+      // Pending offers return to the pool fully cleared.
+      await tx.update(
+        Delivery,
+        { courierId: id, status: 'pending' },
+        {
+          courierId: null,
+          courierAssignedAt: null,
+          companyIdSnapshot: null,
+          companyNameSnapshot: null,
+          courierNameSnapshot: null,
+        },
+      );
+      await tx.update(Delivery, { courierId: id }, { courierId: null });
+      const companyId = locked.companyId ?? null;
+      await tx.remove(locked);
+      return companyId;
+    });
     await this.audit.save(
       this.audit.create({
         actorId: admin.id,

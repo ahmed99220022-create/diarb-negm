@@ -4183,6 +4183,24 @@ export class CommerceService {
     // مهام البذرة السبع بأجرة 0: طلبات استلام مؤكدة عبر المسار
     // الحقيقي). لا مهمة هنا، وبلا إشعار — العميل يستلم بنفسه.
     if (o.deliveryType === 'pickup') return null;
+    // ADV8 P1-4: never trust the caller's snapshot for the order's
+    // LIFE. A cancel landing between the caller's read and here
+    // (deleteDelivery's recreate window is the live example) used
+    // to mint a pending job for a cancelled order. Re-read fresh;
+    // the join/create writes below additionally hold the order row
+    // lock (same order->delivery lock order as cancel) so the
+    // life check and the job write are atomic against cancel.
+    {
+      const fresh = await this.orders.findOne({ where: { id: o.id } });
+      if (
+        !fresh ||
+        fresh.status === 'cancelled' ||
+        fresh.status === 'delivered' ||
+        fresh.deliveryType === 'pickup'
+      )
+        return null;
+      Object.assign(o, fresh);
+    }
     await this.repriceGroupLegs(o);
     const addr = o.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
@@ -4255,62 +4273,75 @@ export class CommerceService {
               Date.now() +
                 Math.max(0, Number(vendor.prepMinutes ?? 30) || 0) * 60000,
             );
-            // TypeORM: UPDATE..RETURNING يرجع [rows, affected] لا rows.
-            const [joined]: [
-              Array<{
-                groupOrderIds: string[];
-                status: string;
-                courierId: string | null;
-                readyAt: Date | string | null;
-              }>,
-              number,
-            ] = await this.deliveries.query(
-              `UPDATE deliveries
-                    SET "groupOrderIds" = CASE
-                          WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
-                          ELSE "groupOrderIds" || $2::jsonb END,
-                        "readyAt" = CASE
-                          WHEN status = 'accepted'
-                           AND ("readyAt" IS NULL OR "readyAt" < $3::timestamptz)
-                          THEN $3::timestamptz ELSE "readyAt" END,
-                        "updatedAt" = now()
-                  WHERE id = $1 AND status IN ('pending', 'accepted')
-                  RETURNING "groupOrderIds", status, "courierId", "readyAt"`,
-              [d.id, JSON.stringify([o.id]), joinerReadyAt.toISOString()],
-            );
-            if (!joined.length) {
+            // ADV8 P1-4: join under the JOINER's row lock with a
+            // life re-check inside — a cancel that commits first
+            // (it takes the same order lock) is seen here and the
+            // cancelled order never boards; a join that commits
+            // first makes the cancel see the membership and detach.
+            const joinOutcome = await this.ds.transaction(async (tx) => {
+              const lockedOrder = await tx.findOne(Order, {
+                where: { id: o.id },
+                lock: { mode: 'pessimistic_write' },
+              });
+              if (
+                !lockedOrder ||
+                lockedOrder.status === 'cancelled' ||
+                lockedOrder.status === 'delivered'
+              )
+                return 'dead' as const;
+              // TypeORM: UPDATE..RETURNING يرجع [rows, affected] لا rows.
+              const [joinedRows]: [
+                Array<{
+                  groupOrderIds: string[];
+                  status: string;
+                  courierId: string | null;
+                  readyAt: Date | string | null;
+                }>,
+                number,
+              ] = await tx.query(
+                `UPDATE deliveries
+                      SET "groupOrderIds" = CASE
+                            WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
+                            ELSE "groupOrderIds" || $2::jsonb END,
+                          "readyAt" = CASE
+                            WHEN status = 'accepted'
+                             AND ("readyAt" IS NULL OR "readyAt" < $3::timestamptz)
+                            THEN $3::timestamptz ELSE "readyAt" END,
+                          "updatedAt" = now()
+                    WHERE id = $1 AND status IN ('pending', 'accepted')
+                    RETURNING "groupOrderIds", status, "courierId", "readyAt"`,
+                [d.id, JSON.stringify([o.id]), joinerReadyAt.toISOString()],
+              );
+              if (!joinedRows.length) return 'missed' as const;
+              const joinerFee = Number(
+                lockedOrder.cashOnDeliveryFee ?? lockedOrder.deliveryFee ?? 0,
+              );
+              let feeNow = Number(d.fee ?? 0);
+              if (joinerFee > 0 && feeNow <= 0) {
+                const feeResult: [unknown, number] = await tx.query(
+                  'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
+                  [d.id, joinerFee],
+                );
+                if (feeResult[1]) feeNow = joinerFee;
+              }
+              await tx.update(
+                Order,
+                { id: o.id },
+                { cashOnDeliveryFee: 0, deliveryFee: 0 },
+              );
+              return { joined: joinedRows, feeNow };
+            });
+            if (joinOutcome === 'dead') return null;
+            if (joinOutcome === 'missed') {
               missedNearJoin = true;
               continue;
             }
+            const joined = joinOutcome.joined;
             d.groupOrderIds = joined[0].groupOrderIds;
             d.status = joined[0].status as Delivery['status'];
-            // ADV5 P1-1: the job may have been created by a 0-fee
-            // joiner who confirmed before the fee-carrying anchor.
-            // The anchor joining now must hand its fee to the JOB
-            // before its own stored fee is zeroed below, or the
-            // whole trip runs for 0. CAS on fee<=0 so a fee another
-            // member already restored is never overwritten.
-            const joinerFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
-            if (joinerFee > 0 && Number(d.fee ?? 0) <= 0) {
-              const feeResult: [unknown, number] = await this.deliveries.query(
-                'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
-                [d.id, joinerFee],
-              );
-              const feeAffected = feeResult[1];
-              if (feeAffected) d.fee = joinerFee;
-            }
-            // Fix round 15 follow-up (B-R12): the joiner stores no fee
-            // at all in a NEAR group — the anchor carries the group's
-            // single fee (cashOnDeliveryFee was already zeroed here;
-            // deliveryFee now too, so the two fields never disagree).
-            // Partial update only: save(o) would write this stale
-            // copy's status over a transition that landed meanwhile.
+            d.fee = joinOutcome.feeNow;
             o.cashOnDeliveryFee = 0;
             o.deliveryFee = 0;
-            await this.orders.update(
-              { id: o.id },
-              { cashOnDeliveryFee: 0, deliveryFee: 0 },
-            );
             // P2-2: المندوب اللي قبل المهمة يعرف فورًا إن طلبًا
             // إضافيًا انضم لمشواره (عدد المحلات/الطلبات اتغيّر بعد
             // قبوله) — كان الانضمام صامتًا تمامًا.
@@ -4394,20 +4425,47 @@ export class CommerceService {
     // (the winner's notifications already fired).
     let _r16delivery: Delivery;
     try {
-      _r16delivery = await this.deliveries.save(
-        this.deliveries.create({
-          orderId: o.id,
-          status: 'pending',
-          fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-          groupOrderIds: [o.id],
-          pickupAddress: vendor.nameAr,
-          deliveryAddress,
-          deliveryPhone,
-          readyAt: new Date(Date.now() + prepMinutes * 60000),
-          prepMinutes,
-          pickupWindowMinutes,
-        }),
-      );
+      // ADV8 P1-4: insert under the order row lock with a life
+      // re-check — cancel (same lock order) either commits first
+      // and no job is minted, or sees the job and detaches it.
+      const createdOrDead = await this.ds.transaction(async (tx) => {
+        const lockedOrder = await tx.findOne(Order, {
+          where: { id: o.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (
+          !lockedOrder ||
+          lockedOrder.status === 'cancelled' ||
+          lockedOrder.status === 'delivered' ||
+          lockedOrder.deliveryType === 'pickup'
+        )
+          return null;
+        const existingJob = await tx.findOne(Delivery, {
+          where: { orderId: o.id },
+        });
+        if (existingJob) return { job: existingJob, created: false };
+        const job = await tx.save(
+          tx.create(Delivery, {
+            orderId: o.id,
+            status: 'pending',
+            fee: Number(
+              lockedOrder.cashOnDeliveryFee ?? lockedOrder.deliveryFee ?? 0,
+            ),
+            groupOrderIds: [o.id],
+            pickupAddress: vendor.nameAr,
+            deliveryAddress,
+            deliveryPhone,
+            readyAt: new Date(Date.now() + prepMinutes * 60000),
+            prepMinutes,
+            pickupWindowMinutes,
+          }),
+        );
+        return { job, created: true };
+      });
+      if (!createdOrDead) return null;
+      // A concurrent confirm already created (and notified) it.
+      if (!createdOrDead.created) return createdOrDead.job;
+      _r16delivery = createdOrDead.job;
     } catch (e) {
       const code =
         (e as { code?: string; driverError?: { code?: string } }).driverError
@@ -9655,15 +9713,35 @@ export class CommerceService {
       const lockOrderedEditItems = [...dto.items].sort((a, b) =>
         a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
       );
+      // ADV8 P1-3/P2-3: lock EVERY product the edit touches (new
+      // lines AND removed old lines) once, in global productId
+      // order, before any stock check. Two lines of the same
+      // product (two sizes) then share ONE locked row and ONE
+      // aggregated net delta; a removed line's release nets against
+      // the new line's reserve in the same check (size swap at zero
+      // stock no longer false-rejects).
+      const editProductIds = [
+        ...new Set([
+          ...dto.items.map((it) => it.productId),
+          ...oldInTx.map((i) => i.productId),
+        ]),
+      ].sort();
+      const lockedProducts = new Map<string, Product>();
+      for (const pid of editProductIds) {
+        if (!UUID_RE.test(pid)) continue;
+        const row = await tx.findOne(Product, {
+          where: { id: pid },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (row) lockedProducts.set(pid, row);
+      }
       for (const it of lockOrderedEditItems) {
         // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId))
           throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
-        const p = await tx.findOne(Product, {
-          where: { id: it.productId, vendorId: v.id },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
+        const p = lockedProducts.get(it.productId);
+        if (!p || p.vendorId !== v.id)
+          throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const oldLine0 = oldByKey.get(
           keyOf(it.productId, (it.size ?? '').trim(), it.extras),
         );
@@ -9677,9 +9755,19 @@ export class CommerceService {
           throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
         }
         const sizeCheck = (it.size ?? '').trim();
-        const sizes = Array.isArray((p as Product & { sizes?: string[] }).sizes)
-          ? (p as Product & { sizes?: string[] }).sizes!
-          : [];
+        // ADV8 P2-3: same union create uses (sections7 P2-F1) — a
+        // legacy diverged row (priced size missing from `sizes`)
+        // stays editable/keepable, not only orderable.
+        const sizes = [
+          ...new Set([
+            ...(Array.isArray((p as Product & { sizes?: string[] }).sizes)
+              ? (p as Product & { sizes?: string[] }).sizes!
+              : []),
+            ...(Array.isArray(p.sizePrices)
+              ? p.sizePrices.map((x) => x.size)
+              : []),
+          ]),
+        ];
         // adv5-sections P2-5: same binding size rule on edit.
         if (sizes.length && !sizeCheck) {
           throw new BadRequestException(
@@ -9740,10 +9828,9 @@ export class CommerceService {
         const release = oldLine && oldLine.quantityType !== 'open' ? oldQty : 0;
         const reserve = isOpenQuantity(p) ? 0 : it.quantity;
         const delta = reserve - release;
-        if (delta > 0 && p.stock < delta)
-          throw new BadRequestException(
-            `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
-          );
+        // ADV8 P1-3: NO per-line stock check here — two sizes of
+        // one product each passed alone while their sum oversold.
+        // The aggregated net check runs after the loop below.
         subtotal = round2(
           subtotal + (unitPrice + pricedExtras.extrasTotal) * it.quantity,
         );
@@ -9767,14 +9854,6 @@ export class CommerceService {
           unitPrice,
         });
       }
-      // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
-      // للبنود المحذوفة (غير موجودة في القائمة الجديدة).
-      for (const l of lines) {
-        if (l.delta !== 0) {
-          l.p.stock = Math.round((Number(l.p.stock) - l.delta) * 1000) / 1000;
-          await tx.save(l.p);
-        }
-      }
       const newKeys = new Set(
         lines.map((l) =>
           keyOf(
@@ -9784,35 +9863,47 @@ export class CommerceService {
           ),
         ),
       );
-      // Audit-arch: restock removed lines under the product row lock
-      // (was an unlocked read-modify-write: a concurrent checkout's
-      // decrement could be overwritten by the stale absolute value),
-      // in the same global productId order.
-      const removedLines = oldInTx
-        .filter(
-          (oldIt) =>
-            !newKeys.has(
-              keyOf(
-                oldIt.productId,
-                oldIt.size,
-                (oldIt.extras ?? []).map((x) => x.code),
-              ),
-            ) && oldIt.quantityType !== 'open',
-        )
-        .sort((a, b) =>
-          a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
+      const removedLines = oldInTx.filter(
+        (oldIt) =>
+          !newKeys.has(
+            keyOf(
+              oldIt.productId,
+              oldIt.size,
+              (oldIt.extras ?? []).map((x) => x.code),
+            ),
+          ) && oldIt.quantityType !== 'open',
+      );
+      // ADV8 P1-3/P2-3: ONE net delta per product = sum of line
+      // deltas (all sizes/extras) minus removed lines' releases.
+      // Check the aggregate against the locked stock, then apply
+      // once per product — never per line.
+      const netDeltaByProduct = new Map<string, number>();
+      for (const l of lines)
+        netDeltaByProduct.set(
+          l.p.id,
+          (netDeltaByProduct.get(l.p.id) ?? 0) + l.delta,
         );
-      for (const oldIt of removedLines) {
-        const p = await tx.findOne(Product, {
-          where: { id: oldIt.productId },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (p) {
-          p.stock =
-            Math.round((Number(p.stock) + Number(oldIt.quantity)) * 1000) /
-            1000;
-          await tx.save(p);
-        }
+      for (const oldIt of removedLines)
+        netDeltaByProduct.set(
+          oldIt.productId,
+          (netDeltaByProduct.get(oldIt.productId) ?? 0) -
+            Number(oldIt.quantity),
+        );
+      for (const pid of [...netDeltaByProduct.keys()].sort()) {
+        const net = netDeltaByProduct.get(pid)!;
+        const p = lockedProducts.get(pid);
+        if (!p) continue; // product row gone: nothing to restock
+        if (net > 0 && Number(p.stock) < net)
+          throw new BadRequestException(
+            `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
+          );
+      }
+      for (const pid of [...netDeltaByProduct.keys()].sort()) {
+        const net = netDeltaByProduct.get(pid)!;
+        const p = lockedProducts.get(pid);
+        if (!p || net === 0) continue;
+        p.stock = Math.round((Number(p.stock) - net) * 1000) / 1000;
+        await tx.save(p);
       }
       // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
       await tx.remove(oldInTx);
@@ -10829,15 +10920,34 @@ export class CommerceService {
       comp: RefundComputation;
       forceStatus: 'approved';
     } | null = null;
+    // ADV8 P1-1: full refund is a fourth cancellation door — it
+    // takes the SAME bookings7 protocol as cancel/PATCH/delete:
+    // member orders sorted, then the delivery job, stage re-checked
+    // and detach inside this transaction. Hint read first (the
+    // membership assert inside catches growth).
+    const refundHintMembers: string[] = preOrder
+      ? await this.findDeliveryForOrder(preOrder)
+          .then((dj) =>
+            dj ? (dj.groupOrderIds?.length ? dj.groupOrderIds : [dj.orderId]) : [orderId],
+          )
+          .catch(() => [orderId])
+      : [orderId];
+    const refundDetached: Array<{
+      courierId: string | null;
+      deliveryId: string;
+    }> = [];
     try {
       await this.ds.transaction(async (em) => {
         await lockRefundParent(em, 'order', orderId);
-        const locked = await em.findOne(Order, {
-          where: { id: orderId },
-          lock: { mode: 'pessimistic_write' },
-        });
+        const lockedOrders = await this.lockOrdersSortedTx(em, [
+          ...refundHintMembers,
+          orderId,
+        ]);
+        const locked = lockedOrders.get(orderId);
         if (!locked) throw new NotFoundException('الطلب غير موجود');
         o = locked;
+        const lockedJobs = await this.lockDeliveriesForOrderTx(em, orderId);
+        this.assertDeliveryMembershipLocked(lockedJobs, lockedOrders);
         // R3-D203: COD المسلَّم محصَّل نقدًا عند الاستلام رغم بقاء
         // paymentStatus='pending_cod' بالتصميم والعمولة مستحقة —
         // قابل للاسترداد جزئيًا وكليًا كالأونلاين (محفظة + عمولة
@@ -10903,6 +11013,26 @@ export class CommerceService {
         }
         cumulative = round2(priorApprovedAll + refundAmount);
         partial = round2(priorApproved + refundAmount) < capBasis;
+        // ADV8 P1-1: a FULL refund that would cancel a non-delivered
+        // order is refused once the courier holds the goods
+        // (picked_up/on_way, or the job already delivered) — Ahmed's
+        // rule: no cancellation after courier receipt, from ANY
+        // door. Partial refunds keep the order alive and pass.
+        // Deliver first / return the goods through operations, then
+        // refund. (An already-cancelled order is not re-cancelled:
+        // its job was detached by the cancelling door.)
+        if (
+          !partial &&
+          o.status !== 'delivered' &&
+          o.status !== 'cancelled' &&
+          lockedJobs.some((j) =>
+            ['picked_up', 'on_way', 'delivered'].includes(j.status),
+          )
+        ) {
+          throw new ConflictException(
+            'المندوب استلم الطلب خلاص — الاسترداد الكلي اللي بيلغي الطلب ممنوع بعد استلام المندوب، سلّم الطلب أو رجّع البضاعة الأول وبعدين اعمل الاسترداد (الجزئي متاح)',
+          );
+        }
         o.refundAmount = cumulative;
         o.refundReason = reason ?? o.refundReason ?? undefined;
         o.refundedAt = new Date();
@@ -10918,6 +11048,27 @@ export class CommerceService {
           }
         }
         await em.save(Order, o);
+        // ADV8 P1-1: detach the cancelled order from its job in
+        // THIS transaction (pending/accepted only — picked_up was
+        // refused above), so the group code-confirm and the courier
+        // are never poisoned by a cancelled member.
+        if (!partial && o.status === 'cancelled') {
+          for (const j of lockedJobs) {
+            if (['pending', 'accepted'].includes(j.status)) {
+              const det = await this.detachFromGroupDeliveryTx(
+                em,
+                j,
+                o.id,
+                lockedOrders,
+              );
+              if (det.jobCancelled)
+                refundDetached.push({
+                  courierId: det.courierId,
+                  deliveryId: j.id,
+                });
+            }
+          }
+        }
         if (idempotencyKey) {
           await em.save(
             PaymentConfirmation,
@@ -11017,6 +11168,8 @@ export class CommerceService {
     // Partial refunds keep the order (and its stock) alive;
     // delivered orders keep their stock consumed.
     if (!partial && o.status === 'cancelled') await this.restoreOrderStock(o);
+    for (const det of refundDetached)
+      await this.notifyDetachedCourier(det.courierId, det.deliveryId, o.id);
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(
       o.userId,
@@ -13503,6 +13656,11 @@ export class CommerceService {
         live.push(
           ...rows
             .filter((x) => x.id !== b.id)
+            // ADV8 P2-1: plain-service capacity is product-scoped.
+            .filter(
+              (x) =>
+                !!lessonRes || salonRes.length > 0 || x.productId === b.productId,
+            )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
       }
@@ -21012,15 +21170,103 @@ export class CommerceService {
     );
     const priceBefore = Number(r.pricePerUnit);
     // Food-extra F-09: locked-row apply, never stale full-entity save.
+    let deactivatedWaitlist: BookingWaitlist[] = [];
     const savedRes = await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(BookableResource, {
         where: { id: r.id },
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('المورد غير موجود');
+      // ADV8 P2-8: deactivating a chair/resource under live future
+      // bookings silently shrank capacity below them (pool counted
+      // the bookings, not the chair). Refuse like deleteResource
+      // does — cancel/move the bookings first — and clean the
+      // waitlist rows that can never be offered on it.
+      if (
+        (rest as Partial<CreateResourceDto>).isActive === false &&
+        locked.isActive !== false
+      ) {
+        const rows = await tx.find(Booking, {
+          where: { resourceId: locked.id },
+        });
+        const liveFuture = rows.some(
+          (b) =>
+            (b.status === 'confirmed' ||
+              b.status === 'awaiting_payment_confirmation') &&
+            !isStaleAwaitingBooking(b) &&
+            !bookingPastError(
+              String(b.date).slice(0, 10),
+              b.startTime,
+              cairoTodayStr(),
+              cairoNowMinutes(),
+            ),
+        );
+        if (liveFuture) {
+          throw new ConflictException(
+            'المورد ده لسه عنده حجوزات قادمة نشطة — ألغِها أو انقلها الأول قبل تعطيله',
+          );
+        }
+        if (locked.type === 'salon') {
+          const others = await tx.find(BookableResource, {
+            where: { vendorId: locked.vendorId, type: 'salon', isActive: true },
+          });
+          const remainingCap = others
+            .filter((x) => x.id !== locked.id)
+            .reduce((a, x) => a + resourceCapacity(x).half, 0);
+          const salonIds = new Set(others.map((x) => x.id));
+          const poolRows = await tx.find(Booking, {
+            where: {
+              vendorId: locked.vendorId,
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          const perSlot = new Map<string, number>();
+          for (const b of poolRows) {
+            if (b.resourceId && !salonIds.has(b.resourceId)) continue;
+            if (isStaleAwaitingBooking(b)) continue;
+            if (
+              bookingPastError(
+                String(b.date).slice(0, 10),
+                b.startTime,
+                cairoTodayStr(),
+                cairoNowMinutes(),
+              )
+            )
+              continue;
+            const k = `${String(b.date).slice(0, 10)} ${b.startTime}`;
+            perSlot.set(k, (perSlot.get(k) ?? 0) + 1);
+          }
+          if ([...perSlot.values()].some((n) => n > remainingCap)) {
+            throw new ConflictException(
+              'تعطيل الكرسي ده هيقلّص سعة الصالون تحت حجوزات قائمة — ألغِ أو انقل حجوزات المجمّع الأول',
+            );
+          }
+        }
+        deactivatedWaitlist = await tx.find(BookingWaitlist, {
+          where: {
+            resourceId: locked.id,
+            status: In(['waiting', 'notified']),
+          },
+        });
+        for (const w of deactivatedWaitlist)
+          await tx.update(
+            BookingWaitlist,
+            { id: w.id },
+            { status: 'cancelled' },
+          );
+      }
       Object.assign(locked, rest, doctor);
       return tx.save(locked);
     });
+    for (const w of deactivatedWaitlist) {
+      await this.notify(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `المورد اللي كنت منتظر موعد عنده في نشاط «${v.nameAr}» اتعطّل، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر موعدًا أو موردًا تاني.`,
+        { vendorId: v.id, actionKind: 'booking_waitlist_cancelled' },
+      ).catch(() => undefined);
+    }
     await this.audit
       .save(
         this.audit.create({
@@ -24084,6 +24330,11 @@ export class CommerceService {
       excludeBookingId,
       tx,
     );
+    // ADV8 P1-2: a general-waitlist seat hold on THIS resource is
+    // occupied too — an emergency offer must not steal it.
+    const generalHolds = (
+      await this.generalWaitlistHoldIntervals(r.vendorId, date, undefined, tx)
+    ).filter((h) => h.resourceId === r.id);
     const intervals: LiveBookingInterval[] = liveToday.map((x) => ({
       ...x,
       ...bookingInterval(x, 0),
@@ -24106,7 +24357,10 @@ export class CommerceService {
     }
     const startMin = minutesOf(startTime);
     const endMin = startMin + durationMins;
-    const all = this.withWaitlistHolds(intervals, holds);
+    const all = [
+      ...this.withWaitlistHolds(intervals, holds),
+      ...generalHolds,
+    ];
     if (r.type === 'field') {
       return !all.some(
         (ex) =>
@@ -24647,6 +24901,10 @@ export class CommerceService {
         b.date = a.toDate;
         b.startTime = a.toStartTime;
         b.endTime = a.toEndTime;
+        // ADV8 P2-7: a regrouped appointment is a NEW time — its
+        // 24h reminder must fire again.
+        if (a.toDate !== a.fromDate || a.toStartTime !== a.fromStartTime)
+          b.reminderSentAt = null;
         const st =
           b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
         if (isRecoveryOpen(st)) {
@@ -24712,10 +24970,7 @@ export class CommerceService {
       const slotMins = r0.workingHours?.slotMinutes ?? 60;
       for (const key of freedSlots) {
         const [fDate, fStart] = key.split(' ');
-        await this.offerSlotToWaitlist(r0, fDate, fStart, slotMins, movedIds).catch(
-          () => undefined,
-        );
-        await this.offerFreedSlotToGeneralWaitlist({
+        await this.offerFreedSlotCoordinated({
           vendorId: v.id,
           userId: user.id,
           resourceId: r0.id,
@@ -24724,6 +24979,7 @@ export class CommerceService {
           startTime: fStart,
           durationMinutes: slotMins,
           hoursCount: 1,
+          excludeBookingIds: movedIds,
         }).catch(() => undefined);
       }
     }
@@ -25141,6 +25397,8 @@ export class CommerceService {
       fresh.date = offered.date;
       fresh.startTime = offered.startTime;
       fresh.endTime = addMinutes(offered.startTime, durationMins);
+      // ADV8 P2-7: emergency-choice move = new appointment time.
+      fresh.reminderSentAt = null;
       // P1-6 price settlement: the customer never pays MORE for a
       // vendor-caused move; if the substitute is cheaper the total
       // drops and any confirmed-paid excess is refunded below.
@@ -25265,23 +25523,72 @@ export class CommerceService {
    *  appointment) before it returns to the public pool. The offer
    *  RESERVES the seat (waitlistHoldIntervals) for 2h; on expiry
    *  escalateExpiredWaitlistOffers passes it to the next patient. */
-  private async offerFreedSlotToWaitlist(cancelled: Booking) {
-    if (!cancelled.resourceId) return;
+  private async offerFreedSlotToWaitlist(
+    cancelled: Booking,
+  ): Promise<string | null> {
+    if (!cancelled.resourceId) return null;
     const r = await this.resources.findOne({
       where: { id: cancelled.resourceId },
     });
-    if (!r) return;
+    if (!r) return null;
     const slotMins = r.workingHours?.slotMinutes ?? 60;
     const durationMins =
       r.type === 'doctor'
         ? slotMins
         : Math.max(30, (cancelled.hoursCount || 1) * 60);
-    await this.offerSlotToWaitlist(
+    return this.offerSlotToWaitlist(
       r,
-      cancelled.date,
+      String(cancelled.date).slice(0, 10),
       cancelled.startTime,
       durationMins,
     );
+  }
+
+  /** ADV8 P1-2: ONE freed seat, ONE offer. Emergency waitlist
+   *  first; the general waitlist is offered ONLY when no emergency
+   *  offer was made. Every seat-freeing door goes through here
+   *  (cancel/delete/expiry/reschedule/regroup/refund/hold-release)
+   *  instead of firing both offers unconditionally. */
+  private async offerFreedBookingCoordinated(b: Booking): Promise<boolean> {
+    const emergency = await this.offerFreedSlotToWaitlist(b).catch(
+      () => null,
+    );
+    if (emergency) return true;
+    return this.offerFreedSlotToGeneralWaitlist(b).catch(() => false);
+  }
+
+  private async offerFreedSlotCoordinated(slot: {
+    vendorId?: string | null;
+    userId: string;
+    resourceId?: string | null;
+    productId?: string | null;
+    date: string;
+    startTime: string;
+    durationMinutes?: number | null;
+    hoursCount?: number | null;
+    excludeBookingIds?: Set<string>;
+  }): Promise<boolean> {
+    if (slot.resourceId) {
+      const r = await this.resources
+        .findOne({ where: { id: slot.resourceId } })
+        .catch(() => null);
+      if (r) {
+        const dur =
+          slot.durationMinutes ??
+          (r.type === 'doctor'
+            ? (r.workingHours?.slotMinutes ?? 60)
+            : Math.max(30, (slot.hoursCount || 1) * 60));
+        const emergency = await this.offerSlotToWaitlist(
+          r,
+          String(slot.date).slice(0, 10),
+          slot.startTime,
+          dur,
+          slot.excludeBookingIds ?? new Set(),
+        ).catch(() => null);
+        if (emergency) return true;
+      }
+    }
+    return this.offerFreedSlotToGeneralWaitlist(slot).catch(() => false);
   }
 
   /** Offer one slot to the first waitlisted patient who does not
@@ -25297,6 +25604,7 @@ export class CommerceService {
     durationMins: number,
     excludeIds: Set<string> = new Set(),
   ): Promise<string | null> {
+    if (r.isActive === false) return null;
     if (bookingPastError(date, startTime, cairoTodayStr(), cairoNowMinutes()))
       return null;
     if (absenceOverlapsBooking(r.absenceWindows, date, startTime, durationMins))
@@ -25498,6 +25806,21 @@ export class CommerceService {
             new Set([row.id]),
           );
           if (nextId) reoffered++;
+          else {
+            // ADV8 P1-2: no emergency waiter left — the seat goes
+            // to the general waitlist, not silently back to public.
+            const st = row.emergencyRecovery as unknown as EmergencyRecoveryState;
+            await this.offerFreedSlotToGeneralWaitlist({
+              vendorId: st.vendorId,
+              userId: row.userId,
+              resourceId: offer.resourceId,
+              productId: row.productId ?? null,
+              date: offer.date,
+              startTime: offer.startTime,
+              durationMinutes: durationMins,
+              hoursCount: row.hoursCount,
+            }).catch(() => undefined);
+          }
         }
       } catch (e) {
         errors++;
@@ -25528,13 +25851,18 @@ export class CommerceService {
     // history deactivates (anchor kept), no-history hard-deletes with
     // dependents cleaned in the same tx; pending/confirmed viewing
     // requesters are cancelled + notified either way.
-    const { outcome, cancelledViewings } = await this.ds.transaction(
-      async (tx) => {
+    const { outcome, cancelledViewings, cancelledWaitlist } =
+      await this.ds.transaction(async (tx) => {
         const fresh = await tx.findOne(BookableResource, {
           where: { id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!fresh) return { outcome: 'gone' as const, cancelledViewings: [] };
+        if (!fresh)
+          return {
+            outcome: 'gone' as const,
+            cancelledViewings: [],
+            cancelledWaitlist: [] as BookingWaitlist[],
+          };
         const rows = await tx.find(Booking, { where: { resourceId: id } });
         const liveFuture = rows.some(
           (b) =>
@@ -25565,6 +25893,17 @@ export class CommerceService {
         const toNotify = viewings.filter(
           (x) => x.status === 'pending' || x.status === 'confirmed',
         );
+        // ADV8 P2-8: general-waitlist rows on this resource die
+        // with it (cancelled + notified below), never orphaned.
+        const waitRows = await tx.find(BookingWaitlist, {
+          where: { resourceId: id, status: In(['waiting', 'notified']) },
+        });
+        for (const w of waitRows)
+          await tx.update(
+            BookingWaitlist,
+            { id: w.id },
+            { status: 'cancelled' },
+          );
         if (rows.length > 0) {
           fresh.isActive = false;
           await tx.save(fresh);
@@ -25573,14 +25912,27 @@ export class CommerceService {
           return {
             outcome: 'deactivated' as const,
             cancelledViewings: toNotify,
+            cancelledWaitlist: waitRows,
           };
         }
         await tx.delete(ViewingRequest, { resourceId: id });
         await tx.delete(HallPricing, { resourceId: id });
         await tx.remove(fresh);
-        return { outcome: 'deleted' as const, cancelledViewings: toNotify };
-      },
-    );
+        return {
+          outcome: 'deleted' as const,
+          cancelledViewings: toNotify,
+          cancelledWaitlist: waitRows,
+        };
+      });
+    for (const w of cancelledWaitlist) {
+      await this.notify(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `المورد اللي كنت منتظر موعد عنده في نشاط «${v.nameAr}» اتشال، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر موعدًا أو موردًا تاني.`,
+        { vendorId: v.id, actionKind: 'booking_waitlist_cancelled' },
+      ).catch(() => undefined);
+    }
     for (const vr of cancelledViewings) {
       await this.notify(
         vr.userId,
@@ -28406,6 +28758,18 @@ export class CommerceService {
           tx,
           internal?.packageSessions ?? 1,
         );
+        // ADV8 P2-4: lock the service product row — deleteProduct
+        // counts booking references under the same lock, so this
+        // booking can never reference a product deleted meanwhile.
+        {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: product.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!lockedProduct || lockedProduct.isAvailable === false) {
+            throw new BadRequestException('الخدمة دي مش متاحة دلوقتي');
+          }
+        }
         // Serialise concurrent lesson bookings for this vendor+date.
         // Concurrency audit 2026-12-15: lock/read the neighbouring
         // days too (ordered, like resource bookings) — a 23:30
@@ -28480,12 +28844,23 @@ export class CommerceService {
           tx,
         );
         const salonIds = new Set(allSalonResources.map((x) => x.id));
+        // ADV8 P2-1: plain service capacity is the PRODUCT's stock
+        // — bookings/holds of a different product must not close it.
+        const productScoped =
+          !chosenSalon && !isLesson && allSalonResources.length === 0;
         const capLive = chosenSalon
           ? [
               ...live.filter((b) => b.resourceId === chosenSalon.id),
               ...generalHolds.filter((h) => h.resourceId === chosenSalon.id),
             ]
-          : [...live, ...generalHolds];
+          : productScoped
+            ? [
+                ...live.filter((b) => b.productId === product.id),
+                ...generalHolds.filter(
+                  (h) => !h.productId || h.productId === product.id,
+                ),
+              ]
+            : [...live, ...generalHolds];
         const poolLive =
           chosenSalon && salonPoolCap
             ? [
@@ -28857,6 +29232,34 @@ export class CommerceService {
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
           [`booking-waitlist:${user.id}`],
         );
+        // ADV8 P2-4/P2-8: lock the target resource/product rows —
+        // delete/deactivate cleans waitlist rows under the same
+        // locks, so a join can never orphan onto a deleted target.
+        if (dto.resourceId) {
+          const lockedResource = await tx.findOne(BookableResource, {
+            where: { id: dto.resourceId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !lockedResource ||
+            lockedResource.vendorId !== vendor.id ||
+            !lockedResource.isActive
+          )
+            throw new BadRequestException('المورد مش متاح للانتظار دلوقتي');
+        }
+        if (dto.productId) {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: dto.productId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !lockedProduct ||
+            lockedProduct.vendorId !== vendor.id ||
+            lockedProduct.kind !== 'service' ||
+            !lockedProduct.isAvailable
+          )
+            throw new BadRequestException('الخدمة دي مش متاحة للانتظار دلوقتي');
+        }
         const repo = tx.getRepository(BookingWaitlist);
         const mine = await repo.find({
           where: { userId: user.id, status: In(['waiting', 'notified']) },
@@ -28945,7 +29348,7 @@ export class CommerceService {
         w.status = 'cancelled';
         // ADV6 P2-22: releasing a held seat offers it to the next waiter.
         if (wasHold) {
-          await this.offerFreedSlotToGeneralWaitlist({
+          await this.offerFreedSlotCoordinated({
             vendorId: w.vendorId,
             userId: w.userId,
             resourceId: w.resourceId ?? null,
@@ -28974,57 +29377,195 @@ export class CommerceService {
     startTime: string;
     durationMinutes?: number | null;
     hoursCount?: number | null;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const vendorId =
       slot.vendorId ??
       (await this.vendorIdForBooking(slot as Booking).catch(() => null));
-    if (!vendorId) return;
+    if (!vendorId) return false;
     const date = String(slot.date).slice(0, 10);
     const startAt = cairoAppointmentInstant(date, slot.startTime);
     if (Number.isNaN(startAt.getTime()) || startAt.getTime() <= Date.now())
-      return;
+      return false;
     const vendor = await this.vendors
       .findOne({ where: { id: vendorId } })
       .catch(() => null);
     if (!vendor || vendor.status !== 'approved' || isActivityFrozen(vendor))
-      return;
+      return false;
     const cat = await assertVendorCategoryActive(vendor, this.categories).catch(
       () => null,
     );
-    if (!cat || isNoPaymentCategorySlug(cat.slug)) return;
-    const repo = this.ds.getRepository(BookingWaitlist);
-    const waiting = await repo.find({
-      where: { vendorId, date, status: 'waiting' },
-      order: { createdAt: 'ASC' },
-      take: 50,
-    });
+    if (!cat || isNoPaymentCategorySlug(cat.slug)) return false;
     const freedDur =
       slot.durationMinutes ?? Math.max(60, (slot.hoursCount || 1) * 60);
-    const match = waiting.find(
-      (w) =>
-        w.userId !== slot.userId &&
-        (!w.resourceId || w.resourceId === slot.resourceId) &&
-        (!w.productId || w.productId === slot.productId) &&
-        intervalsOverlapMin(
-          minutesOf(w.startTime),
-          w.durationMinutes,
-          minutesOf(slot.startTime),
-          freedDur,
-        ),
-    );
-    if (!match) return;
-    const claim = await repo.update(
-      { id: match.id, status: 'waiting' },
-      { status: 'notified', notifiedAt: new Date() },
-    );
-    if (!claim.affected) return;
+    // ADV8 P1-2/P2-1/P2-6: the claim runs in ONE transaction under
+    // the same advisory keys booking creation takes, re-proves the
+    // seat actually fits (live bookings + emergency offers +
+    // general holds, via recoverySlotFree for a resource), scans
+    // past the old silent 50-row cap in batches, and stamps the
+    // offered resource/product onto the hold so it reserves THAT
+    // doctor/chair/service — a no-resource waiter no longer holds
+    // nothing at the doctor whose seat he was offered.
+    const claimed = await this.ds
+      .transaction(async (tx) => {
+        await this.lockAdvisoryKeys(tx, [
+          ...(slot.resourceId ? [`booking:${slot.resourceId}:${date}`] : []),
+          `lesson:${vendorId}:${date}`,
+        ]);
+        const repo = tx.getRepository(BookingWaitlist);
+        // Lock the resource/product rows too: delete/deactivate
+        // cleans waitlist rows under the same locks, so a claim
+        // can never land on a target deleted meanwhile.
+        const resource = slot.resourceId
+          ? await tx.findOne(BookableResource, {
+              where: { id: slot.resourceId },
+              lock: { mode: 'pessimistic_write' },
+            })
+          : null;
+        if (slot.resourceId && (!resource || resource.isActive === false))
+          return null;
+        if (slot.productId) {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: slot.productId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!lockedProduct || lockedProduct.isAvailable === false)
+            return null;
+        }
+        const BATCH = 200;
+        for (let skip = 0; ; skip += BATCH) {
+          const waiting = await repo.find({
+            where: { vendorId, date, status: 'waiting' },
+            order: { createdAt: 'ASC', id: 'ASC' },
+            take: BATCH,
+            skip,
+          });
+          if (!waiting.length) return null;
+          for (const w of waiting) {
+            if (
+              w.userId === slot.userId ||
+              (w.resourceId && w.resourceId !== slot.resourceId) ||
+              (w.productId && w.productId !== slot.productId) ||
+              !intervalsOverlapMin(
+                minutesOf(w.startTime),
+                w.durationMinutes,
+                minutesOf(slot.startTime),
+                freedDur,
+              )
+            )
+              continue;
+            const fits = resource
+              ? (await this.recoverySlotFree(
+                  resource,
+                  date,
+                  w.startTime,
+                  w.durationMinutes,
+                  undefined,
+                  tx,
+                )) &&
+                // A salon chair seat also needs room in the salon
+                // pool (unassigned bookings/holds occupy it too).
+                (resource.type !== 'salon' ||
+                  (await this.generalServiceSlotFreeTx(tx, vendorId, w, date)))
+              : await this.generalServiceSlotFreeTx(tx, vendorId, w, date);
+            if (!fits) continue;
+            const claim = await repo.update(
+              { id: w.id, status: 'waiting' },
+              {
+                status: 'notified',
+                notifiedAt: new Date(),
+                resourceId: w.resourceId ?? slot.resourceId ?? null,
+                productId: w.productId ?? slot.productId ?? null,
+              },
+            );
+            if (claim.affected) return w;
+          }
+          if (waiting.length < BATCH) return null;
+        }
+      })
+      .catch(() => null);
+    if (!claimed) return false;
     await this.notify(
-      match.userId,
+      claimed.userId,
       'booking',
       'اتحرّر موعد كنت منتظره',
       `اتحرّر موعد يوم ${date} الساعة ${slot.startTime} عند «${vendor.nameAr}» — المقعد محجوز ليك ${WAITLIST_HOLD_MINUTES} دقيقة، احجز قبل ما المهلة تخلص ويروح للي بعدك.`,
       { vendorId, actionKind: 'booking_waitlist_freed' },
     ).catch(() => undefined);
+    return true;
+  }
+
+  /** ADV8 P1-2/P2-1: capacity proof for a no-resource (service)
+   *  general-waitlist offer, mirroring createServiceBooking: salon
+   *  pool when chairs exist, lesson pool when teachers exist, else
+   *  the service product's own stock — a hold for a DIFFERENT
+   *  product no longer closes this service's capacity. */
+  private async generalServiceSlotFreeTx(
+    tx: EntityManager,
+    vendorId: string,
+    w: BookingWaitlist,
+    date: string,
+  ): Promise<boolean> {
+    const startMin = minutesOf(w.startTime);
+    const endMin = startMin + w.durationMinutes;
+    const liveRows = await tx.find(Booking, {
+      where: {
+        vendorId,
+        date,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    const live = liveRows
+      .filter((b) => !isStaleAwaitingBooking(b))
+      .map((b) => ({ ...b, ...bookingInterval(b, 0) }));
+    const holds = await this.generalWaitlistHoldIntervals(
+      vendorId,
+      date,
+      w.userId,
+      tx,
+    );
+    const salonRes = await tx.find(BookableResource, {
+      where: { vendorId, type: 'salon', isActive: true },
+    });
+    if (salonRes.length) {
+      const salonIds = new Set(salonRes.map((x) => x.id));
+      const cap = {
+        half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+        hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+      };
+      const pool = [
+        ...live.filter((b) => !b.resourceId || salonIds.has(b.resourceId)),
+        ...holds.filter((h) => !h.resourceId || salonIds.has(h.resourceId)),
+      ];
+      return capacityAllows(pool, startMin, endMin, cap.half, cap.hour);
+    }
+    const lessonRes = await tx.find(BookableResource, {
+      where: { vendorId, type: 'lesson', isActive: true },
+    });
+    if (lessonRes.length) {
+      const cap = {
+        half: lessonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+        hour: lessonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+      };
+      return capacityAllows(
+        [...live, ...holds],
+        startMin,
+        endMin,
+        cap.half,
+        cap.hour,
+      );
+    }
+    const product = w.productId
+      ? await tx.findOne(Product, { where: { id: w.productId } })
+      : null;
+    const cap = serviceBookingCapacity({
+      salonCaps: [],
+      productStock: product?.stock,
+    });
+    const scoped = [
+      ...live.filter((b) => !w.productId || b.productId === w.productId),
+      ...holds.filter((h) => !w.productId || !h.productId || h.productId === w.productId),
+    ];
+    return capacityAllows(scoped, startMin, endMin, cap.half, cap.hour);
   }
 
   /** ADV6 P2-22: unexpired general-waitlist holds for a vendor+date
@@ -29040,6 +29581,7 @@ export class CommerceService {
     Array<{
       id: string;
       resourceId: string | null;
+      productId: string | null;
       startTime: string;
       endTime: string;
       status: string;
@@ -29050,9 +29592,12 @@ export class CommerceService {
     const repo = tx
       ? tx.getRepository(BookingWaitlist)
       : this.ds.getRepository(BookingWaitlist);
+    // ADV8 P2-6: no silent 100-row cap (unordered) — holds past it
+    // were invisible to capacity and their seats got sold. The
+    // (vendorId,date,status) index bounds this to one vendor-day.
     const rows = await repo.find({
       where: { vendorId, date, status: 'notified' },
-      take: 100,
+      order: { notifiedAt: 'ASC', id: 'ASC' },
     });
     const now = Date.now();
     return rows
@@ -29065,6 +29610,7 @@ export class CommerceService {
         return {
           id: w.id,
           resourceId: w.resourceId ?? null,
+          productId: w.productId ?? null,
           startTime: w.startTime,
           endTime: addMinutes(w.startTime, w.durationMinutes),
           status: 'confirmed',
@@ -29284,7 +29830,7 @@ export class CommerceService {
       if (!c.affected) continue;
       waitlistExpired++;
       if (at.getTime() > now.getTime()) {
-        await this.offerFreedSlotToGeneralWaitlist({
+        await this.offerFreedSlotCoordinated({
           vendorId: w.vendorId,
           userId: w.userId,
           resourceId: w.resourceId ?? null,
@@ -30175,31 +30721,14 @@ export class CommerceService {
       reason: 'فرق سعر بعد إعادة جدولة الحجز',
       autoApprove,
     });
-    if (old.resourceId) {
-      const r = await this.resources
-        .findOne({ where: { id: old.resourceId } })
-        .catch(() => null);
-      if (r) {
-        const dur =
-          r.type === 'doctor'
-            ? (r.workingHours?.slotMinutes ?? 60)
-            : Math.max(30, (old.hoursCount || 1) * 60);
-        await this.offerSlotToWaitlist(
-          r,
-          old.date,
-          old.startTime,
-          dur,
-          excludeIds ?? new Set([updated.id]),
-        ).catch(() => undefined);
-      }
-    }
-    // ADV6 P2-22: the vacated old slot goes to the general waitlist
-    // (service bookings without a resource included).
+    // ADV8 P1-2: only a genuinely vacated slot is offered, once,
+    // emergency first then general (service bookings included).
     if (
       old.date !== String(updated.date).slice(0, 10) ||
-      old.startTime !== updated.startTime
+      old.startTime !== updated.startTime ||
+      (old.resourceId ?? null) !== (updated.resourceId ?? null)
     ) {
-      await this.offerFreedSlotToGeneralWaitlist({
+      await this.offerFreedSlotCoordinated({
         vendorId,
         userId: updated.userId,
         resourceId: old.resourceId ?? null,
@@ -30208,6 +30737,7 @@ export class CommerceService {
         startTime: old.startTime,
         durationMinutes: updated.durationMinutes ?? null,
         hoursCount: old.hoursCount ?? updated.hoursCount,
+        excludeBookingIds: excludeIds ?? new Set([updated.id]),
       }).catch(() => undefined);
     }
   }
@@ -31105,9 +31635,22 @@ export class CommerceService {
         b.userId,
         tx,
       );
+      // ADV8 P2-1: plain-service reschedule capacity is product-
+      // scoped, like creation.
+      const productScoped = !_isLesson && !isSalonPool;
+      const scopedLive = productScoped
+        ? live.filter((x) => !b.productId || x.productId === b.productId)
+        : live;
+      live.length = 0;
+      live.push(...scopedLive);
       live.push(
         ...(generalHolds.filter(
-          (h) => !isSalonPool || !h.resourceId || salonIds.has(h.resourceId),
+          (h) =>
+            (!isSalonPool || !h.resourceId || salonIds.has(h.resourceId)) &&
+            (!productScoped ||
+              !b.productId ||
+              !h.productId ||
+              h.productId === b.productId),
         ) as unknown as typeof live),
       );
       const startMin = minutesOf(newStart);
@@ -31188,6 +31731,9 @@ export class CommerceService {
     b.startTime = newStart;
     b.endTime = newEnd;
     b.reminderSentAt = null;
+    // ADV8 P2-7: a rescheduled awaiting-payment booking gets a new
+    // payment deadline — its payment reminder must fire again.
+    b.paymentReminderSentAt = null;
     return tx.save(b);
   }
 
@@ -32218,8 +32764,7 @@ export class CommerceService {
     // Emergency waitlist priority: the freed slot goes to the first
     // emergency-affected patient before the public pool.
     try {
-      await this.offerFreedSlotToWaitlist(b);
-      await this.offerFreedSlotToGeneralWaitlist(b);
+      await this.offerFreedBookingCoordinated(b);
     } catch {
       /* never fail the cancel */
     }
@@ -33001,19 +33546,9 @@ export class CommerceService {
             [row.id],
           )
           .catch(() => undefined);
-        if (row.resourceId) {
-          const freed = await this.bookings
-            .findOne({ where: { id: row.id } })
-            .catch(() => null);
-          if (freed) {
-            freed.date = String(row.date).slice(0, 10);
-            freed.startTime = row.startTime;
-            await this.offerFreedSlotToWaitlist(freed).catch(() => undefined);
-          }
-        }
-        // ADV6 P2-22: expiry frees the seat for the general waitlist
-        // too (the offer itself refuses past slots / gated sections).
-        await this.offerFreedSlotToGeneralWaitlist({
+        // ADV8 P1-2: expiry frees the seat once — emergency first,
+        // then general (the offer refuses past slots/gated sections).
+        await this.offerFreedSlotCoordinated({
           vendorId: row.vendorId,
           userId: row.userId,
           resourceId: row.resourceId,
@@ -33215,6 +33750,10 @@ export class CommerceService {
       comp: RefundComputation;
       forceStatus: 'approved';
     } | null = null;
+    // ADV8 P2-2: a full refund cancelling a live booking frees the
+    // seat exactly like cancel/delete — coordinated waitlist offer
+    // after commit, service-request sync + emergency closure in tx.
+    let refundFreedBooking: Booking | null = null;
     try {
       await this.ds.transaction(async (em) => {
         await lockRefundParent(em, 'booking', bookingId);
@@ -33289,11 +33828,29 @@ export class CommerceService {
             'الحجز ده بلا نشاط قابل للحل — الاسترداد المباشر هيبتلع المال من غير محفظة، اربط الحجز بنشاطه أو سوِّ الاسترداد يدويًا',
           );
         }
+        const wasLiveSeat =
+          (b.status === 'confirmed' ||
+            b.status === 'awaiting_payment_confirmation') &&
+          !isStaleAwaitingBooking(b);
         if (!partial) {
           b.paymentStatus = 'refunded';
           if (b.status !== 'completed') b.status = 'cancelled';
         }
+        if (!partial && b.status === 'cancelled') {
+          const recState =
+            b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+          if (isRecoveryOpen(recState)) {
+            recState.status = 'resolved';
+            recState.choice = 'cancel_refund';
+            recState.resolvedAt = new Date().toISOString();
+            recState.waitlistOffer = null;
+            b.emergencyRecovery = recState;
+          }
+          if (wasLiveSeat) refundFreedBooking = { ...b };
+        }
         await em.save(Booking, b);
+        if (!partial && b.status === 'cancelled')
+          await this.syncServiceRequestOnBookingCancel(b.id, em);
         if (idempotencyKey) {
           await em.save(
             PaymentConfirmation,
@@ -33382,6 +33939,10 @@ export class CommerceService {
     if (createdRequest && createdInput) {
       await this.notifyRefundCreated(createdRequest, createdInput);
     }
+    if (refundFreedBooking)
+      await this.offerFreedBookingCoordinated(refundFreedBooking).catch(
+        () => undefined,
+      );
     const _r15bmn = await this.merchantNameOf(vendorId);
     await this.notify(
       b.userId,
@@ -33554,8 +34115,7 @@ export class CommerceService {
       ).catch(() => undefined);
     }
     if (wasLive) {
-      await this.offerFreedSlotToWaitlist(b).catch(() => undefined);
-      await this.offerFreedSlotToGeneralWaitlist(b).catch(() => undefined);
+      await this.offerFreedBookingCoordinated(b).catch(() => undefined);
     }
     return { deleted: true, bookingId, bookingNumber: b.bookingNumber };
   }
@@ -33638,6 +34198,12 @@ export class CommerceService {
         } catch (e) {
           console.error('[delete-delivery-recreate] failed', e);
         }
+        // ADV8 P1-4: if the order was cancelled in the recreate
+        // window, no job was minted on purpose — no vendor notice.
+        const anchorNow = await this.orders.findOne({
+          where: { id: anchor.id },
+        });
+        if (anchorNow && !['cancelled', 'delivered'].includes(anchorNow.status))
         await this.notifyVendorTeamWithPerm(
           vendor,
           'deliveries.view',
