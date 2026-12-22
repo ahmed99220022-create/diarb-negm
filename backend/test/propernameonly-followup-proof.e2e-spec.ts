@@ -49,7 +49,8 @@ async function req(
 
 function rowsOf(body: Row): Row[] {
   if (Array.isArray(body)) return body as Row[];
-  const inner = (body as { data?: unknown; items?: unknown }).data ??
+  const inner =
+    (body as { data?: unknown; items?: unknown }).data ??
     (body as { items?: unknown }).items;
   return Array.isArray(inner) ? (inner as Row[]) : [];
 }
@@ -136,14 +137,19 @@ describe('properNameOnly follow-up — API+PG synthetic proof', () => {
       nameAr: string,
       extras?: unknown,
     ): Promise<void> => {
-      const p = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
-        description: 'وصف منتج إثبات',
-        nameAr,
-        categoryId: rest?.id,
-        price: 50,
-        stock: 100,
-        ...(extras !== undefined ? { extras } : {}),
-      });
+      const p = await req(
+        'POST',
+        `/vendors/${vendorId}/products`,
+        owner.token,
+        {
+          description: 'وصف منتج إثبات',
+          nameAr,
+          categoryId: rest?.id,
+          price: 50,
+          stock: 100,
+          ...(extras !== undefined ? { extras } : {}),
+        },
+      );
       expect([200, 201]).toContain(p.status);
       productIds[key] = String(p.body.id);
     };

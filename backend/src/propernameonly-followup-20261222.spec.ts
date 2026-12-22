@@ -109,12 +109,8 @@ describe('compound EN: gate and translator agree', () => {
     ).toBe(false);
   });
   it('@mention/#hashtag survive an EN compound verbatim', () => {
-    expect(bilingualPair('@zorbax fresh-cream', null).ar).toContain(
-      '@zorbax',
-    );
-    expect(bilingualPair('#zorbax fresh_cream', null).ar).toContain(
-      '#zorbax',
-    );
+    expect(bilingualPair('@zorbax fresh-cream', null).ar).toContain('@zorbax');
+    expect(bilingualPair('#zorbax fresh_cream', null).ar).toContain('#zorbax');
   });
 });
 

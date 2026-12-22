@@ -1220,10 +1220,7 @@ function westernDigits(s: string): string {
  */
 function splitArCompounds(s: string): string {
   return s
-    .replace(
-      /([\u0600-\u06FF])[-_]+(?=[\u0600-\u06FF0-9٠-٩])/g,
-      '$1 ',
-    )
+    .replace(/([\u0600-\u06FF])[-_]+(?=[\u0600-\u06FF0-9٠-٩])/g, '$1 ')
     .replace(/([0-9٠-٩])[-_]+(?=[\u0600-\u06FF])/g, '$1 ')
     .replace(/([\u0600-\u06FF])\.(?=[\u0600-\u06FF])/g, '$1 ');
 }
