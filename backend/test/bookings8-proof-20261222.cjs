@@ -431,7 +431,7 @@ function cairoDatePlus(days) {
       const b12 = await book(holder12, D, '12:00');
       const bE = await book(emerg, D, '11:00');
       const abs = await req('POST', `/resources/${docA.id}/emergency-absence`, clinicTok, {
-        startsAt: `${D}T11:00:00.000Z`, endsAt: `${D}T12:00:00.000Z`, reason: 'ظرف طارئ إثبات',
+        startsAt: `${D}T09:00:00.000Z`, endsAt: `${D}T10:00:00.000Z`, reason: 'ظرف طارئ إثبات',
       });
       if (!ok(abs.status)) throw new Error('absence ' + abs.status + JSON.stringify(abs.body).slice(0, 250));
       const wl = await req('POST', `/bookings/${bE.id}/emergency-choice`, emerg.token, { choice: 'waitlist' });
