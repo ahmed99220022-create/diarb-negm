@@ -4189,12 +4189,12 @@ export class OpsService {
     // Authz decision 4: owner or delegated manager/granter at THIS
     // vendor; never himself (checked on the locked row below) and
     // never the activity owner (he has no team row).
-    const actor = await this.teamActor(vendorId, user);
-    const teamVendor = actor.vendor;
+    const removeActor = await this.teamActor(vendorId, user);
+    const teamVendor = removeActor.vendor;
     if (
-      actor.kind !== 'owner' &&
-      actor.kind !== 'manager' &&
-      actor.kind !== 'granter'
+      removeActor.kind !== 'owner' &&
+      removeActor.kind !== 'manager' &&
+      removeActor.kind !== 'granter'
     )
       assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team member removal (permission revoke)
@@ -4214,7 +4214,7 @@ export class OpsService {
       });
       if (!row) throw new NotFoundException('عضو الفريق غير موجود');
       if (
-        (actor.kind === 'manager' || actor.kind === 'granter') &&
+        (removeActor.kind === 'manager' || removeActor.kind === 'granter') &&
         row.userId === user.id
       )
         throw new ForbiddenException(
@@ -4264,7 +4264,7 @@ export class OpsService {
           resourceName: teamVendor.nameAr,
           details: {
             vendorId,
-            actorKind: actor.kind,
+            actorKind: removeActor.kind,
             memberUserId: row.userId,
             nameAr: teamVendor.nameAr,
             before: beforeRemove,
