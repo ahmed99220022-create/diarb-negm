@@ -422,11 +422,11 @@ function cairoDatePlus(days) {
       (await q(`SELECT status,"notifiedAt","resourceId","startTime" FROM ${waitlistTable} WHERE id=$1`, [id]))[0];
     async function setupRound(dayOffset) {
       const D = cairoDatePlus(dayOffset);
-      const holder10 = await freshCustomer('حاجز مقعد عشرة');
-      const holder12 = await freshCustomer('حاجز مقعد اتناشر');
-      const emerg = await freshCustomer('مريض طوارئ انتظار');
-      const gen10 = await freshCustomer('منتظر عام عشرة');
-      const gen12 = await freshCustomer('منتظر عام اتناشر');
+      const holder10 = await freshCustomer('حاجز مقعد عشرة إثبات');
+      const holder12 = await freshCustomer('حاجز مقعد اتناشر إثبات');
+      const emerg = await freshCustomer('مريض طوارئ انتظار إثبات');
+      const gen10 = await freshCustomer('منتظر عام عشرة إثبات');
+      const gen12 = await freshCustomer('منتظر عام اتناشر إثبات');
       const b10 = await book(holder10, D, '10:00');
       const b12 = await book(holder12, D, '12:00');
       const bE = await book(emerg, D, '11:00');
