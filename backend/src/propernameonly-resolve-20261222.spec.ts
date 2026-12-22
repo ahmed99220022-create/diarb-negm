@@ -45,9 +45,7 @@ describe('properNameOnly: @mention is a preserved handle, like #hashtag', () => 
     expect(bilingualPair('كريم @زعبوطي', null).en).toBe('Cream @زعبوطي');
   });
   it('English text with mention completes, handle unmangled', () => {
-    expect(assessTranslationQuality('@zorbax cream', 'ar').complete).toBe(
-      true,
-    );
+    expect(assessTranslationQuality('@zorbax cream', 'ar').complete).toBe(true);
     expect(bilingualPair('@zorbax cream', null).ar).toContain('@zorbax');
     expect(bilingualPair('@zorbax cream', null).ar).toContain('كريم');
   });
@@ -84,12 +82,10 @@ describe('properNameOnly: stricter gate unchanged (decision pending)', () => {
     expect(assessTranslationQuality('ahmed nagah farag', 'ar').complete).toBe(
       false,
     );
-    expect(
-      assessTranslationQuality('do not take zorbax', 'ar').complete,
-    ).toBe(false);
-    expect(assessTranslationQuality('zorbax cream', 'ar').complete).toBe(
+    expect(assessTranslationQuality('do not take zorbax', 'ar').complete).toBe(
       false,
     );
+    expect(assessTranslationQuality('zorbax cream', 'ar').complete).toBe(false);
   });
   it('Titlecase EN names still complete', () => {
     expect(assessTranslationQuality('Ahmed Nagah Farag', 'ar').complete).toBe(

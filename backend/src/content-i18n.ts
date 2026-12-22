@@ -1532,7 +1532,10 @@ export function assessTranslationQuality(
   }
   if (!/[A-Za-z]/.test(src)) return done(true, [], 0, null);
   const toks = src
-    .replace(/https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g, ' ')
+    .replace(
+      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
+      ' ',
+    )
     // i18n8 P1-2: hyphenated compounds («gluten-free») tokenise
     // as their parts, so the quality gate sees known words.
     // properNameOnly resolve: apostrophe stays inside a token
