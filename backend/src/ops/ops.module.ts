@@ -6584,9 +6584,7 @@ export class OpsService {
       const finalEvent =
         clean.eventDate !== undefined ? clean.eventDate : (n.eventDate ?? null);
       let finalExpiry =
-        clean.expiresAt !== undefined
-          ? clean.expiresAt
-          : (n.expiresAt ?? null);
+        clean.expiresAt !== undefined ? clean.expiresAt : (n.expiresAt ?? null);
       // cleanNewsFields auto-derives +24h when eventDate rides
       // alone; against a STORED explicit expiry that would silently
       // extend it — refuse and make the editor move expiry too.
@@ -6621,11 +6619,9 @@ export class OpsService {
       if (dto.body?.trim()) n.body = dto.body.trim();
       if (dto.source?.trim()) n.source = dto.source.trim();
       // ADV7 P2-N3: cat:''/null actually clears the category.
-      if (dto.cat !== undefined)
-        n.cat = (dto.cat?.trim() || null) as never;
+      if (dto.cat !== undefined) n.cat = dto.cat?.trim() || null;
       n.eventDate = finalEvent;
-      if (dto.location !== undefined)
-        n.location = dto.location?.trim() || null;
+      if (dto.location !== undefined) n.location = dto.location?.trim() || null;
       n.expiresAt = finalExpiry;
       const savedRow = await tx.save(n);
       return { saved: savedRow, before: beforeRow };
@@ -6695,7 +6691,7 @@ export class OpsService {
       if (row) {
         const claim = await repo.update(
           { key: 'gov_directory', value: row.value } as never,
-          { value: { entries } } as never,
+          { value: { entries } },
         );
         if (!claim.affected) {
           throw new ConflictException(

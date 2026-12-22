@@ -20293,9 +20293,7 @@ export class CommerceService {
       Object.entries(RESOURCE_TYPES_BY_CATEGORY)
         .filter(([slug]) => slug !== 'cars')
         .flatMap(([slug, types]) =>
-          types.map(
-            (t) => `(c.slug = '${slug}' AND r.type = '${t}')`,
-          ),
+          types.map((t) => `(c.slug = '${slug}' AND r.type = '${t}')`),
         )
         .join(' OR ') +
       ')';
@@ -20307,10 +20305,10 @@ export class CommerceService {
       rentalKind: 'rental',
     };
     if (ownVendorIds.size) {
-      qb.andWhere(
-        `(r."vendorId" IN (:...ownIds) OR (${_publicBranch}))`,
-        { ownIds: [...ownVendorIds], ..._publicParams },
-      );
+      qb.andWhere(`(r."vendorId" IN (:...ownIds) OR (${_publicBranch}))`, {
+        ownIds: [...ownVendorIds],
+        ..._publicParams,
+      });
     } else {
       qb.andWhere(_publicBranch, _publicParams);
     }
@@ -29529,13 +29527,10 @@ export class CommerceService {
       // ADV7 P1-B1 (reschedule twin): a salon booking moves on the
       // chair's slot grid (service-door salon bookings without a
       // chair keep their 15-minute grid), never whole-hour only.
-      const _isSalonMove =
-        r?.type === 'salon' || b.resourceType === 'salon';
+      const _isSalonMove = r?.type === 'salon' || b.resourceType === 'salon';
       if (_isSalonMove) {
         const _wh = r ? workingHoursWindow(r) : null;
-        const _grid = r
-          ? (r.workingHours?.slotMinutes ?? 30)
-          : 15;
+        const _grid = r ? (r.workingHours?.slotMinutes ?? 30) : 15;
         if (
           !startAlignedToGrid(
             minutesOf(newStart),

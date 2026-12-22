@@ -1482,13 +1482,11 @@ export class ServiceRequestsService {
     }
     // ADV7 P2-S3: an empty note CLEARS it (null), and a patch that
     // changes nothing is refused — no phantom audit/notify.
-    if (dto.note !== undefined)
-      patch.note = (dto.note.trim() || null) as never;
+    if (dto.note !== undefined) patch.note = (dto.note.trim() || null) as never;
     const _changed =
       (patch.price !== undefined &&
         Number(patch.price) !== Number(quote.price)) ||
-      (dto.note !== undefined &&
-        (patch.note ?? null) !== (quote.note ?? null));
+      (dto.note !== undefined && (patch.note ?? null) !== (quote.note ?? null));
     if (!_changed) throw new BadRequestException('مفيش تعديل تبعته');
     const claim = await this.quotes.update(
       { id: quote.id, status: 'open' },
