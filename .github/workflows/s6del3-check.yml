@@ -1,0 +1,46 @@
+name: s6del3-check
+on:
+  push:
+    branches: [s6del3-check-20261222]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: npm ci backend
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: ESLint first (spec gate + admin count)
+        working-directory: backend
+        run: |
+          npx eslint src/stage6-bookings-delivery-audit.spec.ts
+          echo "eslint spec PASS"
+          npx eslint src/admin/admin.module.ts > /tmp/eslint-admin.txt || true
+          grep -E "problems" /tmp/eslint-admin.txt || echo "eslint admin.module: no problems line"
+      - name: build API (emit despite pre-existing tsc debt, count it)
+        working-directory: backend
+        run: |
+          npx tsc -p tsconfig.build.json --noEmitOnError false > /tmp/tsc-build.txt 2>&1 || true
+          grep -c "error TS" /tmp/tsc-build.txt || true
+          test -f dist/main.js && echo "dist/main.js emitted"
+      - name: embedded-postgres synthetic delete-races NOT RUN round3 proof
+        id: proof
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          npm install --no-save --no-audit --no-fund embedded-postgres
+          node s6del3-proof.mjs
+      - name: jest directed stage6
+        id: jest
+        continue-on-error: true
+        working-directory: backend
+        run: npx jest src/stage6-bookings-delivery-audit.spec.ts --runInBand
+      - name: gate on proof+jest outcomes
+        run: |
+          echo "proof=${{ steps.proof.outcome }} jest=${{ steps.jest.outcome }}"
+          test "${{ steps.proof.outcome }}" = "success"
+          test "${{ steps.jest.outcome }}" = "success"
