@@ -2008,8 +2008,7 @@ export class PeopleService {
         where: { id },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!locked)
-        throw new NotFoundException('شركة التوصيل غير موجودة');
+      if (!locked) throw new NotFoundException('شركة التوصيل غير موجودة');
       const paymentsCount = await tx
         .getRepository(DeliveryCompanyPayment)
         .count({ where: { companyId: id } });
@@ -4370,9 +4369,7 @@ export class PeopleService {
           resourceId: id,
         }),
       );
-      const u = await tx
-        .getRepository(User)
-        .findOne({ where: { id: userId } });
+      const u = await tx.getRepository(User).findOne({ where: { id: userId } });
       if (u && u.role === 'courier' && !u.customRoleId) {
         const remaining = await tx
           .getRepository(Courier)

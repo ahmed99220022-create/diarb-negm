@@ -30659,8 +30659,7 @@ export class CommerceService {
         where: { id },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!locked)
-        throw new NotFoundException('طلب الاسترداد غير موجود');
+      if (!locked) throw new NotFoundException('طلب الاسترداد غير موجود');
       if (
         ['pending', 'cash_pending_admin', 'disputed'].includes(locked.status)
       ) {

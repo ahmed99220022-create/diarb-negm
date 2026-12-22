@@ -8147,22 +8147,22 @@ export class OpsService {
           .getRepository(EmployeeActivity)
           .delete({ employeeId: id });
         await tx.getRepository(Employee).delete({ id });
-    // Fix round 26 (W7) — the deleted record was the ONLY thing that
-    // made this user "an employee": leaving users.customRoleId set
-    // left the directory badge (which reads the live customRoleId
-    // from GET /admin/users, resolved against the server roles)
-    // showing the role while the Roles section (which counts employee
-    // records only) said "assigned to nobody". Live case: «مستخدم»
-    // 01000000003 lost his employee record in R23 X4 but kept the
-    // dangling role. Clear the role AND its vendor scope — the same
-    // pair assignRole revokes together — so no dangling assignment
-    // survives a record-delete. The user account itself is untouched
-    // (password, base role and all data stay); a role assigned
-    // directly to a plain user with no employee record (the R19
-    // accountant pattern) is unaffected, since there is no record
-    // to delete. The other paths need no change: deleteUser removes
-    // the user row itself, and deleteRole already 409s while any
-    // user holds the role.
+        // Fix round 26 (W7) — the deleted record was the ONLY thing that
+        // made this user "an employee": leaving users.customRoleId set
+        // left the directory badge (which reads the live customRoleId
+        // from GET /admin/users, resolved against the server roles)
+        // showing the role while the Roles section (which counts employee
+        // records only) said "assigned to nobody". Live case: «مستخدم»
+        // 01000000003 lost his employee record in R23 X4 but kept the
+        // dangling role. Clear the role AND its vendor scope — the same
+        // pair assignRole revokes together — so no dangling assignment
+        // survives a record-delete. The user account itself is untouched
+        // (password, base role and all data stay); a role assigned
+        // directly to a plain user with no employee record (the R19
+        // accountant pattern) is unaffected, since there is no record
+        // to delete. The other paths need no change: deleteUser removes
+        // the user row itself, and deleteRole already 409s while any
+        // user holds the role.
         let roleCleared = false;
         if (linkedLocked && linkedLocked.customRoleId) {
           roleCleared = true;
