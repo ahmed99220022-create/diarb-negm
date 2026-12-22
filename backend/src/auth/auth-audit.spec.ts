@@ -212,11 +212,13 @@ describe('authentication audit gaps', () => {
   it('own-session revoke audits once; repeat and foreign session do not', async () => {
     const w = await makeWorld();
     const s = await w.login();
-    await w.svc.revokeOwnSession(w.user.id as string, s.sessionId);
-    await w.svc.revokeOwnSession(w.user.id as string, s.sessionId);
+    // Adv5 step-up: own current session is the proof.
+    await w.svc.revokeOwnSession(w.user.id as string, s.sessionId, s.sessionId);
+    await w.svc.revokeOwnSession(w.user.id as string, s.sessionId, s.sessionId);
     await expect(
       w.svc.revokeOwnSession(
         '22222222-2222-4222-8222-222222222222',
+        s.sessionId,
         s.sessionId,
       ),
     ).rejects.toThrow();

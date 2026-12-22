@@ -137,8 +137,10 @@ describe('P0 auth/legacy — handlers enforce it before any effect', () => {
   it('reset preview stays explicit-grant preparation (not execution)', () => {
     const i = reset.indexOf('async preview(');
     expect(i).toBeGreaterThan(-1);
-    expect(reset.slice(i, i + 700)).toContain(
-      "assertExplicitPrepare(this.ds, admin, 'admin.reset')",
+    // Whitespace-insensitive: prettier splits the assigned call
+    // across lines; the contract is the call + permission.
+    expect(reset.slice(i, i + 700)).toMatch(
+      /assertExplicitPrepare\(\s*this\.ds,\s*admin,\s*'admin\.reset',?\s*\)/,
     );
   });
 });

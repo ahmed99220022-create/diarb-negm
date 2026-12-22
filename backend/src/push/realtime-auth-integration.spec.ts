@@ -242,7 +242,8 @@ describe('combined auth+realtime: per-device revoke closes only that device stre
     const sA = collect(w.rt, w.user.id as string, 0, a.sessionId);
     const sB = collect(w.rt, w.user.id as string, 0, b.sessionId);
     const sC = collect(w.rt, w.user.id as string, 0, c.sessionId);
-    await w.svc.revokeOwnSession(w.user.id as string, a.sessionId);
+    // Adv5 step-up: fresh current session (b) revokes device a.
+    await w.svc.revokeOwnSession(w.user.id as string, a.sessionId, b.sessionId);
     expect(sA.completed).toBe(true);
     expect(sB.completed).toBe(false);
     await w.svc.revokeSessions(

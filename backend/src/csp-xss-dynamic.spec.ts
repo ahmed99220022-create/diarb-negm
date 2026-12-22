@@ -69,7 +69,7 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     expect(script).toContain("'self'");
   });
 
-  it('meta CSP mirrors the _headers policy except frame-ancestors + source-only loopback', () => {
+  it('meta CSP mirrors the _headers policy except frame-ancestors, source-only loopback, publish-stamped upgrade', () => {
     const headerLine = HEADERS.split('\n').find((l) =>
       l.trim().startsWith('Content-Security-Policy:'),
     );
@@ -81,6 +81,21 @@ describe('CSP shipped in index.html (GitHub Pages primary)', () => {
     const fromMeta = directives(metaCsp());
     for (const [name, values] of fromHeaders) {
       if (name === 'frame-ancestors') continue;
+      if (name === 'upgrade-insecure-requests') {
+        // Source meta omits it (local http gate; security8 CSP
+        // exception doc) and tools/stamp-version.sh adds it to
+        // the published meta exactly once, fail-closed, so the
+        // published policy mirrors _headers. Pinned here and in
+        // security8-fix-20261222.spec.ts (source side).
+        expect(fromMeta.has(name)).toBe(false);
+        const stamp = fs.readFileSync(
+          path.join(__dirname, '..', '..', 'tools', 'stamp-version.sh'),
+          'utf-8',
+        );
+        expect(stamp).toContain('CSP_UPGRADE_STAMPED');
+        expect(stamp).toContain('CSP_UPGRADE_FINAL');
+        continue;
+      }
       if (name === 'connect-src') {
         // ADV6-UI P2-1: source meta additionally carries the two
         // loopback entries for the local gate/dev stack;

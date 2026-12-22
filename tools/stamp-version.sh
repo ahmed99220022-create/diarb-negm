@@ -118,12 +118,19 @@ TMP_FINAL="$(mktemp)"
 trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"' EXIT INT TERM
 sed -e "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" \
     -e 's| http://127\.0\.0\.1:\* http://localhost:\*||' \
+    -e "s|form-action 'self'\" />|form-action 'self'; upgrade-insecure-requests\" />|" \
     "$MAIN/frontend/index.html" > "$TMP_STAMPED"
 # adv6-sec P2-1: the loopback CSP strip must have happened exactly
 # once in source and left nothing behind (minify runs after this, on
 # the already-stripped copy, so it cannot reintroduce them).
 CSP_LOOPBACK_LEFT="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_STAMPED" | wc -l | tr -d ' ')"
 [ "$CSP_LOOPBACK_LEFT" = "0" ] || { echo "loopback connect-src entries survived the publish strip ($CSP_LOOPBACK_LEFT) — refusing to publish" >&2; exit 1; }
+# Published meta must mirror _headers (minus header-only
+# frame-ancestors): source meta omits upgrade-insecure-requests so
+# the local http gate keeps working (security8 exception doc);
+# the stamp above adds it exactly once for the published file.
+CSP_UPGRADE_STAMPED="$(grep -o 'upgrade-insecure-requests' "$TMP_STAMPED" | wc -l | tr -d ' ')"
+[ "$CSP_UPGRADE_STAMPED" = "1" ] || { echo "published meta CSP upgrade-insecure-requests count $CSP_UPGRADE_STAMPED (expect 1) — refusing to publish" >&2; exit 1; }
 if [ "$MINIFY" != "0" ]; then
   node "$MAIN/tools/minify-frontend.mjs" "$TMP_STAMPED" "$TMP_FINAL"
   EXPECT_PLACEHOLDER=3
@@ -147,6 +154,8 @@ LOCALHOST_COUNT="$(grep -o 'localhost' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$LOCALHOST_COUNT" -le 2 ] || { echo "found $LOCALHOST_COUNT localhost refs (known max 2: dev guard) — refusing to publish" >&2; exit 1; }
 CSP_LOOPBACK_FINAL="$(grep -oE 'http://(127\.0\.0\.1|localhost):\*' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$CSP_LOOPBACK_FINAL" = "0" ] || { echo "CSP loopback connect-src survived stripping ($CSP_LOOPBACK_FINAL) — refusing to publish" >&2; exit 1; }
+CSP_UPGRADE_FINAL="$(grep -o 'upgrade-insecure-requests' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$CSP_UPGRADE_FINAL" = "1" ] || { echo "published meta CSP upgrade-insecure-requests count $CSP_UPGRADE_FINAL (expect 1) — refusing to publish" >&2; exit 1; }
 LOCALHOST_ENDPOINTS="$(grep -oE 'https?://localhost:[0-9]+' "$TMP_FINAL" | wc -l | tr -d ' ')"
 [ "$LOCALHOST_ENDPOINTS" = "0" ] || { echo "found $LOCALHOST_ENDPOINTS localhost:<port> endpoints — refusing to publish" >&2; exit 1; }
 chmod 644 "$TMP_FINAL"

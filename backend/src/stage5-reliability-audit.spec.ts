@@ -164,7 +164,13 @@ describe('stage5 reliability audit: push/whatsapp union pins', () => {
   it('push direct semaphore transfers slots and wakes waiters ungranted on destroy', () => {
     const src = read('backend/src/push/push.module.ts');
     expect(src).toContain('releaseDirectSlot');
-    expect(src).toContain('this.directWaiters.splice(0)) w(false)');
+    // Waiters are {resolve,reject,timer} entries (reliability8
+    // bounded queue): destroy drains them all, clears timers and
+    // rejects (never grants); release transfers the slot to the
+    // head waiter without changing directRunning.
+    expect(src).toContain('for (const w of this.directWaiters.splice(0))');
+    expect(src).toContain('w.reject(new Error(');
+    expect(src).toContain('next.resolve(true); // slot transfers');
     expect(src).toContain('this.directWaiters.length > 0');
   });
 });
