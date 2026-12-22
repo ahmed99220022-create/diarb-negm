@@ -15,6 +15,15 @@ import {
 } from './scale/rate-limit-store';
 import { MailerService, isAmbiguousMailSendError } from './mail/mailer.service';
 import type { RedisRespClient } from './scale/redis-resp';
+// F1 regression (2026-12-22 proof): this spec must IMPORT finance
+// and the root app module. The branch's ctx collision in
+// checkReceivables was a load-time SyntaxError no green spec caught
+// because none imported finance/app.
+import { FinanceModule, FinanceService } from './finance/finance.module';
+import { AppModule, HealthController } from './app.module';
+import { CatalogService } from './catalog/catalog.module';
+import { withLeaderLock, type LockClient } from './scale/leader-lock';
+import { acquireBootLeaderLock } from './boot-leader';
 
 const read = (rel: string) =>
   fs.readFileSync(path.join(__dirname, rel), 'utf8');
@@ -40,17 +49,25 @@ describe('P1-2 fencing wiring (source pins)', () => {
   it('loops assert fencing and never swallow lock loss', () => {
     const commerce = read('commerce/commerce.module.ts');
     expect(commerce).toContain('ctx?: FencingGuard');
-    expect(commerce.match(/ctx\?\.assertCurrent\(\)/g)?.length).toBeGreaterThanOrEqual(5);
+    expect(
+      commerce.match(/ctx\?\.assertCurrent\(\)/g)?.length,
+    ).toBeGreaterThanOrEqual(5);
     expect(commerce).toContain('if (ctx && !ctx.isCurrent()) throw e;');
     const finance = read('finance/finance.module.ts');
-    expect(finance.match(/ctx\?\.assertCurrent\(\)/g)?.length).toBeGreaterThanOrEqual(6);
+    expect(
+      finance.match(/ctx\?\.assertCurrent\(\)/g)?.length,
+    ).toBeGreaterThanOrEqual(6);
     const recurring = read('recurring/recurring.service.ts');
-    expect(recurring.match(/ctx\?\.assertCurrent\(\)/g)?.length).toBeGreaterThanOrEqual(4);
+    expect(
+      recurring.match(/ctx\?\.assertCurrent\(\)/g)?.length,
+    ).toBeGreaterThanOrEqual(4);
     expect(recurring).toContain('if (ctx && !ctx.isCurrent()) throw e;');
   });
   it('boot work re-checks leadership before every block', () => {
     const main = read('main.ts');
-    expect(main.match(/bootWorkAllowed\(\)/g)?.length).toBeGreaterThanOrEqual(20);
+    expect(main.match(/bootWorkAllowed\(\)/g)?.length).toBeGreaterThanOrEqual(
+      20,
+    );
     expect(main).toContain('lock lost during boot work');
     const boot = read('boot-leader.ts');
     expect(boot).toContain('assertCurrent: () => ctx.assertCurrent()');
@@ -150,14 +167,14 @@ describe('P2-4 Redis sliding limiter (still OFF by default)', () => {
   });
   it('denied reply carries honest retry; malformed falls back', async () => {
     const denied = new RedisRateLimitStore({
-      command: async () => [0, 1234],
+      command: () => Promise.resolve([0, 1234]),
     } as unknown as RedisRespClient);
     await expect(denied.hitWithRetry('ip:1', 10, 60_000)).resolves.toEqual({
       allowed: false,
       retryAfterMs: 1234,
     });
     const broken = new RedisRateLimitStore({
-      command: async () => 'garbage',
+      command: () => Promise.resolve('garbage'),
     } as unknown as RedisRespClient);
     await expect(broken.hit('ip:1', 10, 60_000)).resolves.toBe(true);
   });
@@ -182,9 +199,13 @@ describe('P2-5/P2-6 mail per-attempt quota + shutdown drain', () => {
 
   it('ambiguous failure keeps its slot; success counts its own', async () => {
     let calls = 0;
-    const svc = mailerWith(async () => {
+    const svc = mailerWith(() => {
       calls++;
-      if (calls === 1) throw new Error('Gmail API request timed out after 15s');
+      if (calls === 1)
+        return Promise.reject(
+          new Error('Gmail API request timed out after 15s'),
+        );
+      return Promise.resolve();
     });
     await svc.sendNoticeEmail('a@example.invalid', 's', 't', 'A');
     expect(calls).toBe(2);
@@ -192,9 +213,11 @@ describe('P2-5/P2-6 mail per-attempt quota + shutdown drain', () => {
   });
   it('definitive failure releases its slot', async () => {
     let calls = 0;
-    const svc = mailerWith(async () => {
+    const svc = mailerWith(() => {
       calls++;
-      if (calls === 1) throw new Error('invalid_grant: token revoked');
+      if (calls === 1)
+        return Promise.reject(new Error('invalid_grant: token revoked'));
+      return Promise.resolve();
     });
     await svc.sendNoticeEmail('a@example.invalid', 's', 't', 'A');
     expect(calls).toBe(2);
@@ -203,9 +226,9 @@ describe('P2-5/P2-6 mail per-attempt quota + shutdown drain', () => {
   it('cap stops retries: second attempt never sends uncounted', async () => {
     process.env.MAIL_GLOBAL_HOUR_CAP = '1';
     let calls = 0;
-    const svc = mailerWith(async () => {
+    const svc = mailerWith(() => {
       calls++;
-      throw new Error('socket hang up');
+      return Promise.reject(new Error('socket hang up'));
     });
     await expect(
       svc.sendNoticeEmail('a@example.invalid', 's', 't', 'A'),
@@ -218,9 +241,10 @@ describe('P2-5/P2-6 mail per-attempt quota + shutdown drain', () => {
   });
   it('onModuleDestroy drains pending notices and refuses new queueing', async () => {
     let calls = 0;
-    const svc = mailerWith(async () => {
+    const svc = mailerWith(() => {
       calls++;
-      if (calls <= 2) throw new Error('invalid_grant');
+      if (calls <= 2) return Promise.reject(new Error('invalid_grant'));
+      return Promise.resolve();
     });
     await expect(
       svc.sendNoticeEmail('a@example.invalid', 's', 't', 'A'),
@@ -229,5 +253,203 @@ describe('P2-5/P2-6 mail per-attempt quota + shutdown drain', () => {
     await svc.onModuleDestroy();
     expect(svc.noticeOutboxSize()).toBe(0);
     expect(calls).toBe(3);
+  });
+});
+
+describe('F1 finance/app load + synthetic readiness (2026-12-22 proof)', () => {
+  it('finance and root app modules load (no ctx SyntaxError)', () => {
+    expect(typeof FinanceModule).toBe('function');
+    expect(typeof FinanceService).toBe('function');
+    expect(typeof AppModule).toBe('function');
+    // Fencing asserts stay on the parameter; the recipient context
+    // is a separate local (the collision that killed boot).
+    const finance = read('finance/finance.module.ts');
+    expect(finance).toContain('const recipientCtx = {');
+    expect(finance).not.toContain('const ctx = {');
+  });
+  it('readiness answers ready on a synthetic DB runner', async () => {
+    const queries: string[] = [];
+    const ds = {
+      createQueryRunner: () => ({
+        connect: () => Promise.resolve(),
+        query: (sql: string) => {
+          queries.push(sql);
+          return Promise.resolve([]);
+        },
+        release: () => Promise.resolve(),
+      }),
+    };
+    const ctl = new HealthController(ds as never);
+    await expect(ctl.ready()).resolves.toMatchObject({
+      status: 'ready',
+      db: 'ok',
+    });
+    expect(queries).toContain("SET LOCAL statement_timeout = '2000ms'");
+    expect(queries).toContain('SELECT 1');
+  });
+  it('readiness is bounded when connect hangs, ping shared', async () => {
+    let connects = 0;
+    const ds = {
+      createQueryRunner: () => ({
+        connect: () => {
+          connects++;
+          return new Promise<void>(() => undefined);
+        },
+        query: () => Promise.resolve([]),
+        release: () => Promise.resolve(),
+      }),
+    };
+    const ctl = new HealthController(ds as never);
+    const started = Date.now();
+    await expect(ctl.ready()).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(4000);
+    // Second probe shares the same in-flight ping: no stacking.
+    await expect(ctl.ready()).rejects.toThrow();
+    expect(connects).toBe(1);
+  }, 10_000);
+});
+
+describe('F2 lock pg clients carry a product error listener', () => {
+  function lockDouble() {
+    const state = {
+      listener: null as ((err: Error) => void) | null,
+      order: [] as string[],
+      dead: false,
+    };
+    const client: LockClient = {
+      on: (_event, listener) => {
+        state.listener = listener;
+        state.order.push('on');
+        return client;
+      },
+      connect: () => {
+        state.order.push('connect');
+        return Promise.resolve();
+      },
+      query: () => {
+        if (state.dead)
+          return Promise.reject(
+            new Error('terminating connection due to administrator command'),
+          );
+        return Promise.resolve({
+          rows: [{ locked: true, token: 7, ok: 1, unlocked: true }],
+        });
+      },
+      end: () => Promise.resolve(),
+    };
+    return { state, client };
+  }
+  it('withLeaderLock: killed lock connection is not uncaught; fencing stops work', async () => {
+    const { state, client } = lockDouble();
+    const errSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      await expect(
+        withLeaderLock(
+          'f2-synthetic',
+          async (ctx) => {
+            // Listener attached in product code, before connect.
+            expect(state.order).toEqual(['on', 'connect']);
+            expect(state.listener).not.toBeNull();
+            state.dead = true;
+            // pg emits 'error' on the idle client when terminated:
+            // with the product listener this must not throw.
+            expect(() =>
+              state.listener?.(new Error('57P01 terminating connection')),
+            ).not.toThrow();
+            await new Promise((r) => setTimeout(r, 180));
+            expect(ctx.isCurrent()).toBe(false);
+            ctx.assertCurrent();
+            return 'unreachable';
+          },
+          {
+            url: 'postgres://synthetic.invalid/db',
+            factory: () => client,
+            heartbeatMs: 50,
+          },
+        ),
+      ).rejects.toThrow(/lost/);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+  it('boot leader: error listener attached before connect, emit is safe', async () => {
+    const { state, client } = lockDouble();
+    const errSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      const gate = await acquireBootLeaderLock({
+        env: { DATABASE_URL: 'postgres://synthetic.invalid/db' },
+        factory: () => client,
+      });
+      expect(gate.reason).toBe('acquired');
+      expect(state.order).toEqual(['on', 'connect']);
+      expect(() =>
+        state.listener?.(new Error('57P01 terminating connection')),
+      ).not.toThrow();
+      await gate.release();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+});
+
+describe('F3 translation CAS writes only on change', () => {
+  function sweepDouble(product: Record<string, unknown>) {
+    let executes = 0;
+    const svc = Object.create(CatalogService.prototype) as Record<
+      string,
+      unknown
+    >;
+    svc.ds = {
+      getRepository: () => ({
+        findOne: () => Promise.resolve(null),
+        find: () =>
+          Promise.resolve([{ entityId: 'p1', field: 'nameAr', manual: true }]),
+      }),
+    };
+    svc.products = {
+      findOne: () => Promise.resolve(product),
+      createQueryBuilder: () => {
+        const qb: Record<string, unknown> = {};
+        for (const m of ['update', 'set', 'where', 'andWhere'])
+          qb[m] = () => qb;
+        qb.execute = () => {
+          executes++;
+          return Promise.resolve({ affected: 1 });
+        };
+        return qb;
+      },
+    };
+    return {
+      run: () => (svc.translationRetrySweep as () => Promise<void>).call(svc),
+      executes: () => executes,
+    };
+  }
+  it('unchanged product: zero CAS writes', async () => {
+    const d = sweepDouble({
+      id: 'p1',
+      nameAr: 'فراخ مشوية',
+      nameEn: 'Grilled Chicken',
+      descriptionAr: 'وصف عربي',
+      descriptionEn: 'English description',
+      description: 'وصف عربي',
+    });
+    await d.run();
+    expect(d.executes()).toBe(0);
+  });
+  it('changed translation: exactly one CAS write', async () => {
+    const d = sweepDouble({
+      id: 'p1',
+      nameAr: 'فراخ مشوية',
+      nameEn: null,
+      descriptionAr: 'وصف عربي',
+      descriptionEn: 'English description',
+      description: 'وصف عربي',
+    });
+    await d.run();
+    expect(d.executes()).toBe(1);
   });
 });

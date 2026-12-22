@@ -175,9 +175,15 @@ describe('P1-4 distributed limiter: forged sub cannot burn victim budget', () =>
   it('user key includes IP', async () => {
     const keys: string[] = [];
     const store = {
-      hit: async (key: string) => {
+      hit: (key: string) => {
         keys.push(key);
-        return true;
+        return Promise.resolve(true);
+      },
+      // F4: hitWithRetry is a required RateLimitStore member since
+      // the P1-2 branch; the double must implement the full store.
+      hitWithRetry: (key: string) => {
+        keys.push(key);
+        return Promise.resolve({ allowed: true, retryAfterMs: 0 });
       },
     };
     const mw = distributedGlobalRateLimitMiddleware(store, {});

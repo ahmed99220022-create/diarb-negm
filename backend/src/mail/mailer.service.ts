@@ -136,7 +136,8 @@ export function mailGlobalCaps(
  *  weaken the cap by the retry factor. Definitive failures
  *  (auth, validation, quota-store) release theirs. */
 export function isAmbiguousMailSendError(e: unknown): boolean {
-  const msg = `${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? String(e ?? '')} ${(e as { code?: string })?.code ?? ''}`;
+  const fallback = typeof e === 'string' ? e : '';
+  const msg = `${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? fallback} ${(e as { code?: string })?.code ?? ''}`;
   return /timed? ?out|abort|econnreset|econnaborted|etimedout|epipe|socket|network|fetch failed/i.test(
     msg,
   );

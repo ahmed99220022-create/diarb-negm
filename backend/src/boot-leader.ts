@@ -41,7 +41,10 @@
 //    shape is single-instance by construction.
 import { Client } from 'pg';
 import { redactLogString } from './observability';
-import type { LockClient } from './scale/leader-lock';
+import {
+  attachLockClientErrorHandler,
+  type LockClient,
+} from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
 import {
@@ -105,6 +108,10 @@ const defaultFactory: BootLockClientFactory = (config) => {
       return { rows: result.rows };
     },
     end: () => client.end(),
+    // F2: forward 'error' subscription to the real pg client, or
+    // the wrapper would hide the EventEmitter and a killed lock
+    // connection would crash the process as uncaught.
+    on: (event, listener) => client.on?.(event, listener),
   };
 };
 
@@ -234,6 +241,7 @@ export async function acquireBootLeaderLock(
     };
   }
   const client = (opts.factory ?? defaultFactory)(bootLockClientConfig(env));
+  attachLockClientErrorHandler(client, 'boot-leader');
   try {
     await client.connect();
     const { rows } = await client.query(

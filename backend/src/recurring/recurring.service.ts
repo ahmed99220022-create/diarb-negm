@@ -700,7 +700,10 @@ export class RecurringService {
    *  اليومية الموجود (مهمة فاصلة كل 15 دقيقة، مثل تصعيد الإيصالات).
    *  لا ترمي أبدًا: خطأ اشتراك واحد يُسجل ويُكمل الباقي. لا تنشئ
    *  طلبًا ولا تخصم شيئًا — المسودة + إشعار فقط. */
-  async sweep(now: Date = new Date(), ctx?: FencingGuard): Promise<SweepReport> {
+  async sweep(
+    now: Date = new Date(),
+    ctx?: FencingGuard,
+  ): Promise<SweepReport> {
     const report: SweepReport = {
       date: now.toISOString(),
       generated: [],

@@ -898,7 +898,12 @@ export async function runAuditChainVerification(
           skipped: true,
         };
       }
-      return await runAuditChainVerificationLocked(ds, now, opts.forceFull, opts.ctx);
+      return await runAuditChainVerificationLocked(
+        ds,
+        now,
+        opts.forceFull,
+        opts.ctx,
+      );
     } finally {
       if (locked) {
         // Adv4 P2-4: failed unlock -> destroy the session, never

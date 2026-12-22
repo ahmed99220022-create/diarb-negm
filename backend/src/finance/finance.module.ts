@@ -5880,10 +5880,7 @@ export class FinanceService {
     const failed: string[] = [];
     for (const [name, fn] of [
       ['receivables', () => this.checkReceivables(actor, ctx)],
-      [
-        'recurring-reminders',
-        () => this.checkRecurringReminders(actor, ctx),
-      ],
+      ['recurring-reminders', () => this.checkRecurringReminders(actor, ctx)],
       ['budget-alerts', () => this.checkBudgetAlerts(actor, undefined, ctx)],
     ] as Array<[string, () => Promise<unknown>]>) {
       // P1-2 fencing: stop between checks (and inside their loops)
@@ -6367,7 +6364,11 @@ export class FinanceService {
   // صريح) لكل فئة لها ميزانية، ويُرسل العتبات المتجاوَزة التي لم
   // تُرسَل بعد — منها ميزانية حُددت بعد عبور المصروف لعتبتها.
   // لا يعيد إرسال عتبة مرسلة أبدًا (الحالة محفوظة في budget_alerts).
-  async checkBudgetAlerts(user: AuthedUser, month?: string, ctx?: FencingGuard) {
+  async checkBudgetAlerts(
+    user: AuthedUser,
+    month?: string,
+    ctx?: FencingGuard,
+  ) {
     if (month !== undefined && !isValidMonth(month)) {
       throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
@@ -6387,7 +6388,12 @@ export class FinanceService {
     for (const b of budgets) {
       ctx?.assertCurrent();
       created.push(
-        ...(await this.checkBudgetAlertsForCategory(user, b.categoryId, m, ctx)),
+        ...(await this.checkBudgetAlertsForCategory(
+          user,
+          b.categoryId,
+          m,
+          ctx,
+        )),
       );
     }
     await this.logExpense(user, 'budget.alerts_checked', 'budget_alert', m, {
@@ -7691,7 +7697,10 @@ export class FinanceService {
     });
     const ownerIds = admins.map((u) => u.id);
     const vendorRows = await this.vendors.find();
-    const ctx = {
+    // F1 (2026-12-22 proof): recipient context must not shadow the
+    // fencing-guard parameter `ctx` — the collision was a load-time
+    // SyntaxError that kept the whole app from booting on this branch.
+    const recipientCtx = {
       ownerIds,
       vendorOwner: new Map(
         vendorRows.map((v) => [v.id, v.ownerId] as [string, string]),
@@ -7739,7 +7748,11 @@ export class FinanceService {
       }
       const titleAr = receivableAlertTitleAr(level, item);
       const bodyAr = receivableAlertBodyAr(level, item);
-      const recipients = await this.receivableAlertRecipients(level, item, ctx);
+      const recipients = await this.receivableAlertRecipients(
+        level,
+        item,
+        recipientCtx,
+      );
       const pushSummary = {
         attempted: false,
         reason: null as string | null,

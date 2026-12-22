@@ -128,6 +128,7 @@ interface BootClient {
   connect(): Promise<void>;
   query<Row>(sql: string, params?: unknown[]): Promise<BootQueryResult<Row>>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (err: Error) => void): unknown;
 }
 
 const PgClient = Client as unknown as new (
@@ -157,11 +158,22 @@ function newBootClient(): BootClient {
       };
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
-  return new PgClient({
+  const client = new PgClient({
     ...config,
     connectionTimeoutMillis: 5000,
     application_name: 'diarb-negm-boot',
   });
+  // F2 same class as the lock clients: a pg Client with no 'error'
+  // listener turns an idle-connection death into an uncaught
+  // exception. Log redacted; the awaiting query still rejects and
+  // each boot pass already handles that.
+  client.on?.('error', (err: Error) => {
+    console.error(
+      '[boot-client] connection error:',
+      redactLogString(err instanceof Error ? err.message : err),
+    );
+  });
+  return client;
 }
 
 /** Fix round 10 (duplicate-email race) — MUST run BEFORE

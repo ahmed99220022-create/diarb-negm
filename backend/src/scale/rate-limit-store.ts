@@ -130,9 +130,7 @@ export class RedisRateLimitStore implements RateLimitStore {
         // Coverage P2-16: keys carry IPs/subjects — hash them like
         // the shared limiter, never cleartext in Redis. ':sw:'
         // keeps sliding hashes apart from legacy string counters.
-        this.prefix +
-          'sw:' +
-          createHash('sha256').update(key).digest('hex'),
+        this.prefix + 'sw:' + createHash('sha256').update(key).digest('hex'),
         limit,
         windowMs,
       );

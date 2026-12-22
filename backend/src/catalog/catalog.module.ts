@@ -1565,9 +1565,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         release(): Promise<void>;
       };
     };
-    let runner: ReturnType<
-      NonNullable<typeof dsAny.createQueryRunner>
-    > | null = null;
+    let runner: ReturnType<NonNullable<typeof dsAny.createQueryRunner>> | null =
+      null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     try {
       if (typeof dsAny.createQueryRunner === 'function') {
@@ -1583,11 +1582,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           return; // another replica sweeps this hour
         }
         heartbeat = setInterval(() => {
-          void runner
-            ?.query('SELECT 1')
-            .catch(() => {
-              lost = true;
-            });
+          void runner?.query('SELECT 1').catch(() => {
+            lost = true;
+          });
         }, 15_000);
         heartbeat.unref?.();
       }
@@ -7451,6 +7448,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           p.nameEn,
           p.descriptionAr,
           p.descriptionEn,
+          // F3 (2026-12-22 proof): `before` carries description as a
+          // 5th element for the CAS source check; the change
+          // comparison must carry it too, or it never matches and
+          // every sweep rewrites unchanged products.
+          p.description ?? null,
         ]) !== before
       ) {
         // P2-7 CAS: partial update of the translation fields only,
