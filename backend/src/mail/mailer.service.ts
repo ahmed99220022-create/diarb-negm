@@ -17,7 +17,12 @@ import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
 import { opsBool } from '../env-bool';
-import { recordOpsOutcome, sanitizeBoundedInt } from '../reliability';
+import {
+  recordOpsOutcome,
+  resolveDrainTimeoutMs,
+  sanitizeBoundedInt,
+} from '../reliability';
+import { createHash } from 'crypto';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل
@@ -190,8 +195,21 @@ export class MailerService {
     html: string;
     attempts: number;
     nextAt: number;
+    dedupeKey: string;
   }> = [];
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private noticeFlushInFlight: Promise<void> | null = null;
+  // Reliability8 P1-2: provider-outage amplification guards —
+  // concurrency semaphore, circuit breaker, failed-attempt cap.
+  private sendRunning = 0;
+  private sendWaiters: Array<{
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+  private failureLog: number[] = [];
+  private circuit = { consecutiveFailures: 0, openUntil: 0, probing: false };
+  private gmailTokenInFlight: Promise<string> | null = null;
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -203,12 +221,17 @@ export class MailerService {
 
   /** R51 — fetch with a hard timeout. On abort, throw a clear timeout
    *  error (no token, code or response body ever leaks into it). */
-  private async gmailFetch(url: string, init: RequestInit): Promise<Response> {
+  private async gmailFetch(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number = MailerService.GMAIL_API_TIMEOUT_MS,
+  ): Promise<Response> {
     const ctrl = new AbortController();
-    const timer = setTimeout(
-      () => ctrl.abort(),
-      MailerService.GMAIL_API_TIMEOUT_MS,
+    const bounded = Math.max(
+      1,
+      Math.min(timeoutMs, MailerService.GMAIL_API_TIMEOUT_MS),
     );
+    const timer = setTimeout(() => ctrl.abort(), bounded);
     try {
       // Adv5-sec P2-4: never follow redirects with the OAuth
       // bearer / refresh-token body (fixed Google hosts only).
@@ -219,7 +242,9 @@ export class MailerService {
       });
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') {
-        throw new Error('Gmail API request timed out after 15s');
+        const err = new Error('Gmail API request timed out');
+        (err as { code?: string }).code = 'MAIL_TIMEOUT';
+        throw err;
       }
       throw e;
     } finally {
@@ -311,7 +336,11 @@ export class MailerService {
     if (this.smtpHost) {
       try {
         const transporter = await this.getTransporter();
-        await transporter.verify();
+        try {
+          await transporter.verify();
+        } finally {
+          transporter.close();
+        }
         return {
           transport: 'smtp',
           configured: true,
@@ -355,7 +384,10 @@ export class MailerService {
    * STORED refresh token is still valid — a cached token would mask
    * a revoked/expired refresh token until it expires.
    */
-  private async getGmailAccessToken(forceRefresh = false): Promise<string> {
+  private async getGmailAccessToken(
+    forceRefresh = false,
+    timeoutMs?: number,
+  ): Promise<string> {
     const now = Date.now();
     if (
       !forceRefresh &&
@@ -364,31 +396,45 @@ export class MailerService {
     ) {
       return this.gmailAccessToken.token;
     }
-    const res = await this.gmailFetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: this.gmailClientId as string,
-        client_secret: this.gmailClientSecret as string,
-        refresh_token: this.gmailRefreshToken as string,
-      }).toString(),
-    });
-    if (!res.ok) {
-      throw new Error(`Gmail API token refresh failed: HTTP ${res.status}`);
+    // P2-7 single-flight: a registration wave shares ONE refresh.
+    if (this.gmailTokenInFlight) return this.gmailTokenInFlight;
+    const work = (async (): Promise<string> => {
+      const res = await this.gmailFetch(
+        'https://oauth2.googleapis.com/token',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            client_id: this.gmailClientId as string,
+            client_secret: this.gmailClientSecret as string,
+            refresh_token: this.gmailRefreshToken as string,
+          }).toString(),
+        },
+        timeoutMs,
+      );
+      if (!res.ok) {
+        throw new Error(`Gmail API token refresh failed: HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        access_token?: string;
+        expires_in?: number;
+      };
+      if (!data.access_token) {
+        throw new Error('Gmail API token refresh failed: no access_token');
+      }
+      this.gmailAccessToken = {
+        token: data.access_token,
+        expiresAt: Date.now() + Number(data.expires_in ?? 3600) * 1000,
+      };
+      return data.access_token;
+    })();
+    this.gmailTokenInFlight = work;
+    try {
+      return await work;
+    } finally {
+      if (this.gmailTokenInFlight === work) this.gmailTokenInFlight = null;
     }
-    const data = (await res.json()) as {
-      access_token?: string;
-      expires_in?: number;
-    };
-    if (!data.access_token) {
-      throw new Error('Gmail API token refresh failed: no access_token');
-    }
-    this.gmailAccessToken = {
-      token: data.access_token,
-      expiresAt: now + Number(data.expires_in ?? 3600) * 1000,
-    };
-    return data.access_token;
   }
 
   /**
@@ -403,6 +449,7 @@ export class MailerService {
     subject: string,
     text: string,
     html: string,
+    messageId?: string,
   ): string {
     const boundary = 'diarb-negm-' + randomBytes(16).toString('hex');
     const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
@@ -415,6 +462,7 @@ export class MailerService {
       `From: ${cleanHeader(this.from)}`,
       `To: ${cleanHeader(to)}`,
       `Subject: ${encodedSubject}`,
+      ...(messageId ? [`Message-ID: ${messageId}`] : []),
       'MIME-Version: 1.0',
       `Content-Type: multipart/alternative; boundary="${boundary}"`,
       '',
@@ -446,21 +494,51 @@ export class MailerService {
     subject: string,
     text: string,
     html: string,
+    opts: { deadlineAt?: number; messageId?: string } = {},
   ): Promise<void> {
-    const token = await this.getGmailAccessToken();
-    const res = await this.gmailFetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          raw: this.buildGmailRaw(email, subject, text, html),
-        }),
-      },
-    );
+    const remaining = () =>
+      opts.deadlineAt === undefined
+        ? undefined
+        : Math.max(1, opts.deadlineAt - Date.now());
+    const sendOnce = async (token: string): Promise<Response> => {
+      try {
+        return await this.gmailFetch(
+          'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              raw: this.buildGmailRaw(
+                email,
+                subject,
+                text,
+                html,
+                opts.messageId,
+              ),
+            }),
+          },
+          remaining(),
+        );
+      } catch (e) {
+        // Timeout AFTER the request left: provider may have
+        // accepted — ambiguous, caller must not retry (duplicate).
+        if ((e as { code?: string })?.code === 'MAIL_TIMEOUT')
+          (e as { ambiguous?: boolean }).ambiguous = true;
+        throw e;
+      }
+    };
+    let token = await this.getGmailAccessToken(false, remaining());
+    let res = await sendOnce(token);
+    if (res.status === 401) {
+      // P2-7: cached token rejected — invalidate and refresh once
+      // instead of retrying the same dead token.
+      this.gmailAccessToken = null;
+      token = await this.getGmailAccessToken(true, remaining());
+      res = await sendOnce(token);
+    }
     if (!res.ok) {
       throw new Error(`Gmail API send failed: HTTP ${res.status}`);
     }
@@ -486,7 +564,9 @@ export class MailerService {
    * IPv4 address. `tls.servername` keeps TLS SNI / certificate
    * checks on the real hostname even though `host` is a literal IP.
    */
-  private async getTransporter(): Promise<nodemailer.Transporter> {
+  private async getTransporter(
+    timeoutMs?: number,
+  ): Promise<nodemailer.Transporter> {
     const host = this.smtpHost as string;
     const ipv4 = await this.resolveSmtpIpv4(host);
     return nodemailer.createTransport({
@@ -512,7 +592,18 @@ export class MailerService {
       // was dropped — and also accepts a top-level `servername`;
       // tls.servername is kept as the proven R49 form.)
       tls: { servername: host },
-      ...SMTP_TIMEOUTS,
+      connectionTimeout: Math.min(
+        SMTP_TIMEOUTS.connectionTimeout,
+        timeoutMs ?? SMTP_TIMEOUTS.connectionTimeout,
+      ),
+      greetingTimeout: Math.min(
+        SMTP_TIMEOUTS.greetingTimeout,
+        timeoutMs ?? SMTP_TIMEOUTS.greetingTimeout,
+      ),
+      socketTimeout: Math.min(
+        SMTP_TIMEOUTS.socketTimeout,
+        timeoutMs ?? SMTP_TIMEOUTS.socketTimeout,
+      ),
     });
   }
 
@@ -764,54 +855,216 @@ export class MailerService {
     return mailGlobalCaps();
   }
 
+  /** P1-2 total synchronous deadline (env MAIL_SEND_DEADLINE_MS,
+   *  default 25s, clamp 1s..60s) — a provider outage can no
+   *  longer hold a registration request for 3-4 minutes. */
+  private sendDeadlineMs(): number {
+    return Math.max(
+      1000,
+      sanitizeBoundedInt(process.env.MAIL_SEND_DEADLINE_MS, 25_000, 60_000),
+    );
+  }
+  private failureCapReached(now: number = Date.now()): boolean {
+    this.failureLog = this.failureLog.filter((at) => now - at < 3600_000);
+    const cap = sanitizeBoundedInt(
+      process.env.MAIL_FAILURE_HOUR_CAP,
+      120,
+      2000,
+    );
+    return this.failureLog.length >= cap;
+  }
+  private async acquireSendSlot(deadlineAt: number): Promise<void> {
+    const cap = sanitizeBoundedInt(process.env.MAIL_SEND_CONCURRENCY, 4, 32);
+    if (this.sendRunning < cap && this.sendWaiters.length === 0) {
+      this.sendRunning += 1;
+      return;
+    }
+    if (this.sendWaiters.length >= 64)
+      throw new Error('mail send queue full — shed');
+    const waitMs = deadlineAt - Date.now();
+    if (waitMs <= 0) throw new Error('mail send deadline exceeded in queue');
+    await new Promise<void>((resolve, reject) => {
+      const entry = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const i = this.sendWaiters.indexOf(entry);
+          if (i >= 0) this.sendWaiters.splice(i, 1);
+          reject(new Error('mail send deadline exceeded in queue'));
+        }, waitMs),
+      };
+      entry.timer.unref?.();
+      this.sendWaiters.push(entry);
+    });
+    this.sendRunning += 1;
+  }
+  private releaseSendSlot(): void {
+    this.sendRunning -= 1;
+    const next = this.sendWaiters.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      next.resolve();
+    }
+  }
+
   private async tryTransports(
     email: string,
     subject: string,
     text: string,
     html: string,
     label: string,
+    opts: { messageId?: string } = {},
   ): Promise<'gmail-api' | 'smtp' | null> {
-    // P1-5: every configured transport is tried (Gmail API then
-    // SMTP fallback), each with bounded retries + backoff, instead
-    // of one attempt on one transport throwing 503.
+    // P1-2 circuit breaker: after repeated provider failures,
+    // fail fast for a cooldown instead of every request hammering
+    // the provider; one half-open probe tests recovery.
+    const now = Date.now();
+    if (this.circuit.openUntil > now) {
+      this.log.warn(`${label} refused — mail circuit open`);
+      return null;
+    }
+    const probing = this.circuit.openUntil !== 0;
+    if (probing && this.circuit.probing) return null;
+    if (probing) this.circuit.probing = true;
+    const deadlineAt = now + this.sendDeadlineMs();
+    try {
+      await this.acquireSendSlot(deadlineAt);
+    } catch (e) {
+      if (probing) this.circuit.probing = false;
+      this.log.warn(`${label} shed: ${redactLogString((e as Error).message)}`);
+      return null;
+    }
+    try {
+      const result = await this.tryTransportsInner(
+        email,
+        subject,
+        text,
+        html,
+        label,
+        deadlineAt,
+        opts.messageId,
+      ).catch((e: unknown) => {
+        this.log.warn(
+          `${label} transport error: ${redactLogString((e as Error)?.message ?? 'unknown')}`,
+        );
+        return null;
+      });
+      if (result) {
+        this.circuit = { consecutiveFailures: 0, openUntil: 0, probing: false };
+      } else {
+        this.circuit.consecutiveFailures += 1;
+        this.circuit.probing = false;
+        const threshold = sanitizeBoundedInt(
+          process.env.MAIL_CIRCUIT_THRESHOLD,
+          5,
+          50,
+        );
+        if (this.circuit.consecutiveFailures >= threshold) {
+          const openMs = Math.max(
+            1000,
+            sanitizeBoundedInt(
+              process.env.MAIL_CIRCUIT_OPEN_MS,
+              60_000,
+              600_000,
+            ),
+          );
+          this.circuit.openUntil = Date.now() + openMs;
+          this.log.warn(
+            `mail circuit opened for ${openMs}ms after ${this.circuit.consecutiveFailures} consecutive failures`,
+          );
+        }
+      }
+      return result;
+    } finally {
+      this.releaseSendSlot();
+    }
+  }
+
+  private async tryTransportsInner(
+    email: string,
+    subject: string,
+    text: string,
+    html: string,
+    label: string,
+    deadlineAt: number,
+    messageId?: string,
+  ): Promise<'gmail-api' | 'smtp' | null> {
     const attempts = sanitizeBoundedInt(process.env.MAIL_SEND_ATTEMPTS, 2, 3);
     const transports: Array<{
       name: 'gmail-api' | 'smtp';
-      send: () => Promise<void>;
+      send: (remainingMs: number) => Promise<void>;
     }> = [];
     if (this.isGmailApi())
       transports.push({
         name: 'gmail-api',
-        send: () => this.sendViaGmailApi(email, subject, text, html),
+        send: () =>
+          this.sendViaGmailApi(email, subject, text, html, {
+            deadlineAt,
+            messageId,
+          }),
       });
     if (this.smtpHost)
       transports.push({
         name: 'smtp',
-        send: async () => {
-          const transporter = await this.getTransporter();
-          await transporter.sendMail({
-            from: this.from,
-            to: email,
-            subject,
-            text,
-            html,
-          });
+        send: async (remainingMs: number) => {
+          const transporter = await this.getTransporter(remainingMs);
+          try {
+            await transporter.sendMail({
+              from: this.from,
+              to: email,
+              subject,
+              text,
+              html,
+              ...(messageId ? { messageId } : {}),
+            });
+          } finally {
+            // P2-7: explicit close — no socket leak under retries.
+            transporter.close();
+          }
         },
       });
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          this.log.warn(`${label} deadline exceeded — stopping retries`);
+          return null;
+        }
         try {
-          await tr.send();
+          await Promise.race([
+            tr.send(remainingMs),
+            new Promise<never>((_resolve, reject) => {
+              const timer = setTimeout(() => {
+                const err = new Error('mail send deadline exceeded');
+                (err as { code?: string }).code = 'MAIL_TIMEOUT';
+                (err as { ambiguous?: boolean }).ambiguous = true;
+                reject(err);
+              }, remainingMs);
+              timer.unref?.();
+            }),
+          ]);
           this.log.log(
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
           return tr.name;
         } catch (e) {
+          this.failureLog.push(Date.now());
           this.log.warn(
             `${label} via ${tr.name} attempt ${attempt}/${attempts} failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
           );
-          if (attempt < attempts)
-            await new Promise((r) => setTimeout(r, 250 * attempt));
+          // P2-7 ambiguous timeout: provider may have accepted;
+          // retrying (same or fallback transport) risks a
+          // duplicate — stop. Same Message-ID rides every
+          // non-ambiguous retry for provider-side dedupe.
+          const ambiguous =
+            (e as { ambiguous?: boolean })?.ambiguous === true ||
+            /timeout|timed out|ETIMEDOUT|ESOCKET/i.test(
+              String((e as Error)?.message ?? ''),
+            );
+          if (ambiguous) return null;
+          const backoff = Math.min(250 * attempt, deadlineAt - Date.now());
+          if (attempt < attempts && backoff > 0)
+            await new Promise((r) => setTimeout(r, backoff));
         }
       }
     }
@@ -824,6 +1077,15 @@ export class MailerService {
     text: string;
     html: string;
   }): void {
+    // P2-6 dedupe: caller re-invocation must not duplicate mail.
+    const dedupeKey = createHash('sha256')
+      .update(
+        `${entry.email}
+${entry.subject}
+${entry.text}`,
+      )
+      .digest('hex');
+    if (this.noticeOutbox.some((x) => x.dedupeKey === dedupeKey)) return;
     if (this.noticeOutbox.length >= 100) {
       this.log.warn('mail notice outbox full (100) — retry dropped');
       return;
@@ -832,6 +1094,7 @@ export class MailerService {
       ...entry,
       attempts: 0,
       nextAt: Date.now() + 30_000,
+      dedupeKey,
     });
     this.scheduleNoticeRetry();
   }
@@ -847,46 +1110,134 @@ export class MailerService {
     }, delay);
     this.noticeTimer.unref?.();
   }
-  /** Test seam + timer body: one pass over due notice retries. */
+  /** Test seam + timer body: one pass over due notice retries.
+   *  Single-flight; entries process in parallel (send semaphore
+   *  bounds provider concurrency) so one slow entry cannot
+   *  head-of-line block the rest; quota + failure caps apply. */
   async flushNoticeOutbox(nowMs: number = Date.now()): Promise<void> {
-    const due = this.noticeOutbox.filter((x) => x.nextAt <= nowMs);
-    this.noticeOutbox = this.noticeOutbox.filter((x) => x.nextAt > nowMs);
-    for (const entry of due) {
-      // Stage5 union: retries are real sends — same durable quota.
-      let releaseRetryQuota: (() => Promise<void>) | null = null;
-      try {
-        releaseRetryQuota = await this.reserveMailQuota(entry.email);
-      } catch {
-        releaseRetryQuota = null;
-      }
-      const sent = !releaseRetryQuota
-        ? null
-        : await this.tryTransports(
-        entry.email,
-        entry.subject,
-        entry.text,
-        entry.html,
-            'notice email (outbox)',
-          ).catch(() => null);
-      if (!sent && releaseRetryQuota) await releaseRetryQuota();
-      if (sent) {
-        recordOpsOutcome('mail', true);
-        continue;
-      }
-      entry.attempts += 1;
-      if (entry.attempts < 5) {
-        entry.nextAt =
-          nowMs + Math.min(30 * 60_000, 30_000 * 2 ** entry.attempts);
-        this.noticeOutbox.push(entry);
-      } else {
-        recordOpsOutcome('mail', false);
-        this.log.warn('mail notice outbox entry exhausted retries — dropped');
-      }
+    if (this.noticeFlushInFlight) return this.noticeFlushInFlight;
+    const work = this.flushNoticeOutboxInner(nowMs, false);
+    this.noticeFlushInFlight = work;
+    try {
+      await work;
+    } finally {
+      if (this.noticeFlushInFlight === work) this.noticeFlushInFlight = null;
     }
+  }
+  private async flushNoticeOutboxInner(
+    nowMs: number,
+    forceAll: boolean,
+  ): Promise<void> {
+    const due = this.noticeOutbox.filter((x) => forceAll || x.nextAt <= nowMs);
+    this.noticeOutbox = this.noticeOutbox.filter(
+      (x) => !forceAll && x.nextAt > nowMs,
+    );
+    await Promise.all(
+      due.map(async (entry) => {
+        if (this.failureCapReached(nowMs)) {
+          entry.nextAt = nowMs + 5 * 60_000;
+          this.noticeOutbox.push(entry);
+          return;
+        }
+        let reservationId: number;
+        try {
+          reservationId = this.reserveQuota(entry.email);
+        } catch {
+          entry.nextAt = nowMs + 5 * 60_000;
+          this.noticeOutbox.push(entry);
+          return;
+        }
+        // Stage6 union: retries are real sends — durable quota too.
+        let releaseRetryQuota: (() => Promise<void>) | null = null;
+        try {
+          releaseRetryQuota = await this.reserveMailQuota(entry.email);
+        } catch {
+          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+          entry.nextAt = nowMs + 5 * 60_000;
+          this.noticeOutbox.push(entry);
+          return;
+        }
+        const sent = await this.tryTransports(
+          entry.email,
+          entry.subject,
+          entry.text,
+          entry.html,
+          'notice email (outbox)',
+        ).catch(() => null);
+        if (sent) {
+          recordOpsOutcome('mail', true);
+          return;
+        }
+        if (releaseRetryQuota) await releaseRetryQuota();
+        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+        entry.attempts += 1;
+        if (entry.attempts < 5) {
+          entry.nextAt =
+            nowMs + Math.min(30 * 60_000, 30_000 * 2 ** entry.attempts);
+          this.noticeOutbox.push(entry);
+        } else {
+          recordOpsOutcome('mail', false);
+          this.log.warn('mail notice outbox entry exhausted retries — dropped');
+        }
+      }),
+    );
     this.scheduleNoticeRetry();
   }
   noticeOutboxSize(): number {
     return this.noticeOutbox.length;
+  }
+  /** P2-3/P2-6 shutdown drain: attempt every queued notice now,
+   *  bounded; whatever remains is logged (in-memory limit stays
+   *  documented — durable outbox needs a table + migration). */
+  async drainNoticeOutbox(timeoutMs: number): Promise<boolean> {
+    if (this.noticeTimer) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
+    if (!this.noticeOutbox.length) return true;
+    let settled = false;
+    await Promise.race([
+      this.flushNoticeOutboxInner(Date.now(), true).then(() => {
+        settled = true;
+      }),
+      new Promise((r) => setTimeout(r, Math.max(0, timeoutMs))),
+    ]);
+    if (!settled || this.noticeOutbox.length)
+      this.log.warn(
+        `mail notice outbox drain incomplete — ${this.noticeOutbox.length} entr(ies) may be lost on restart`,
+      );
+    return settled && this.noticeOutbox.length === 0;
+  }
+  async onModuleDestroy(): Promise<void> {
+    await this.drainNoticeOutbox(Math.min(5000, resolveDrainTimeoutMs())).catch(
+      () => undefined,
+    );
+  }
+
+  /** Reserve one quota slot or throw the cap 503. Shared by
+   *  synchronous deliver and outbox flush (P2-6). */
+  private reserveQuota(email: string): number {
+    const now = Date.now();
+    this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
+    const { hourCap, dayCap } = this.mailCaps();
+    const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
+    const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
+    if (
+      lastHour.length >= hourCap ||
+      this.sendLog.length >= dayCap ||
+      (distinctDay >= dayCap &&
+        !this.sendLog.some((x) => x.to === email.toLowerCase()))
+    ) {
+      this.log.warn(
+        `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+      );
+      throw new ServiceUnavailableException(
+        'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
+      );
+    }
+    const id = ++this.sendSeq;
+    this.sendLog.push({ at: now, to: email.toLowerCase(), id });
+    return id;
   }
 
   private async deliver(
@@ -902,12 +1253,26 @@ export class MailerService {
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     const hasTransport = this.isGmailApi() || !!this.smtpHost;
-    // Stage5 union: notify7 durable cross-instance quota reserve
-    // (released on failure) + reliability7 bounded retries across
-    // every configured transport, ops outcome, notice outbox.
-    const releaseQuota = hasTransport
-      ? await this.reserveMailQuota(email)
-      : null;
+    // Stage6 union: notify7 durable cross-instance quota +
+    // reliability8 in-memory reservation + failure-attempt cap.
+    // Both reservations release on failure.
+    let reservationId: number | null = null;
+    let releaseQuota: (() => Promise<void>) | null = null;
+    if (hasTransport) {
+      if (this.failureCapReached()) {
+        this.log.warn('mail failure-attempt cap reached — send refused');
+        throw new ServiceUnavailableException(
+          'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
+        );
+      }
+      reservationId = this.reserveQuota(email);
+      try {
+        releaseQuota = await this.reserveMailQuota(email);
+      } catch (e) {
+        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+        throw e;
+      }
+    }
     if (hasTransport) {
       const transport = await this.tryTransports(
         email,
@@ -915,6 +1280,9 @@ export class MailerService {
         text,
         html,
         opts.label,
+        {
+          messageId: `<${randomBytes(16).toString('hex')}@diarb-negm.local>`,
+        },
       );
       if (transport) {
         recordOpsOutcome('mail', true);
@@ -922,6 +1290,8 @@ export class MailerService {
       }
       // Release quota reservation: failed sends do not burn cap.
       if (releaseQuota) await releaseQuota();
+      if (reservationId !== null)
+        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are
       // never queued (see noticeOutbox) and fail retryable-503.

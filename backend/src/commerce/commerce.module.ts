@@ -59,6 +59,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import type { FencingContext } from '../reliability';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { createHash, randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
@@ -14683,7 +14684,10 @@ export class CommerceService {
     );
   }
 
-  async sweepStaleOrders(now: Date = new Date()): Promise<{
+  async sweepStaleOrders(
+    now: Date = new Date(),
+    ctx?: FencingContext,
+  ): Promise<{
     checked: number;
     stale: number;
     reminded: number;
@@ -14711,6 +14715,9 @@ export class CommerceService {
     out.checked = candidates.length;
     const staffIds = await this.staleOrderStaffUserIds();
     for (const o of candidates) {
+      // Reliability8 P1-1: fencing checked BEFORE each order's
+      // stamp+notify commit, not after the whole sweep.
+      ctx?.assertCurrent();
       const pricedAt = await this.orderPricedAt(o.id);
       const staleRow = { ...o, payableSince: pricedAt ?? o.createdAt };
       if (!isStaleOrderRow(staleRow, now)) {
@@ -14746,6 +14753,7 @@ export class CommerceService {
         // the stale shape (status + paymentStatus + no pending
         // receipt + the reminder count we read); losing it means
         // the order was resolved meanwhile: skip the audit/count.
+        ctx?.assertCurrent();
         const stamp = await this.orders
           .createQueryBuilder()
           .update(Order)
@@ -14762,6 +14770,7 @@ export class CommerceService {
           out.skipped++;
           continue;
         }
+        ctx?.assertCurrent();
         const notified = new Set<string>([o.userId]);
 
         // العميل صاحب الطلب.
@@ -14825,6 +14834,7 @@ export class CommerceService {
         );
         out.reminded++;
       } catch (e: unknown) {
+        if (ctx && !ctx.isCurrent()) throw e;
         console.error(
           `[stale-order-sweep] order ${o.id} failed:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
@@ -33662,7 +33672,7 @@ export class CommerceService {
    *  POST /bookings/expire-stale below is the owner-only manual
    *  trigger (same rule, same method) for tests and the owner panel.
    */
-  async expireStaleAwaitingBookings(): Promise<{
+  async expireStaleAwaitingBookings(ctx?: FencingContext): Promise<{
     expired: number;
     bookingIds: string[];
     expiredAt: string;
@@ -33702,8 +33712,16 @@ export class CommerceService {
       [cutoff, todayStr, nowHHMM],
     );
     for (const cand of walletCandidates) {
+      ctx?.assertCurrent();
       try {
         const claimedRow = await this.ds.transaction(async (tx) => {
+          // P1-1: token fenced inside the money transaction.
+          if (ctx)
+            await ctx.verifyInTransaction((sql, params) =>
+              tx.query(sql, params).then((rows: unknown) => ({
+                rows: rows as Array<Record<string, unknown>>,
+              })),
+            );
           const b = await tx.findOne(Booking, {
             where: { id: cand.id },
             lock: { mode: 'pessimistic_write' },
@@ -33740,6 +33758,7 @@ export class CommerceService {
         });
         if (claimedRow) walletClaimed.push(claimedRow);
       } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         walletErrors++;
         console.error(
           `[expire-stale-bookings] wallet booking ${cand.id} failed:`,
@@ -33753,6 +33772,7 @@ export class CommerceService {
     // iterated the tuple itself, so row.userId was undefined and the
     // notify insert blew up on notifications.userId NOT NULL — while
     // the UPDATE had already committed and the booking read cancelled).
+    await ctx?.verifyCurrent();
     const [claimedRows]: [ClaimedRow[], number] = await this.ds.query(
       // P2-2: expiry at 24h from creation OR at the appointment,
       // whichever comes first (Cairo wall clock, server-pinned).
@@ -33779,6 +33799,7 @@ export class CommerceService {
     }
     let errors = walletErrors;
     for (const row of claimed) {
+      ctx?.assertCurrent();
       // Gap-ops B (2026-12-17): per-row isolation — one row's audit/
       // notify failure used to abort the loop and silence every
       // remaining expiry notice (the UPDATE already committed, so

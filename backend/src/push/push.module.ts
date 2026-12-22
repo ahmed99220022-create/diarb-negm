@@ -1502,8 +1502,18 @@ export class PushService {
    *  request path, tracked for shutdown drain. */
   private directInFlight = new Set<Promise<unknown>>();
   private directRunning = 0;
-  private directWaiters: Array<() => void> = [];
+  // Reliability8 P2-10: waiters are BOUNDED with a wait deadline
+  // and shed (reject) past the cap instead of stacking unbounded
+  // pending promises in memory. FIFO: slots hand off in order.
+  private directWaiters: Array<{
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private directClosed = false;
+  directWaiterCount(): number {
+    return this.directWaiters.length;
+  }
 
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
@@ -2069,8 +2079,34 @@ export class PushService {
   }> {
     const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
     if (this.directClosed) throw new Error('push service shutting down');
-    if (this.directRunning >= cap) {
-      await new Promise<void>((resolve) => this.directWaiters.push(resolve));
+    if (this.directRunning >= cap || this.directWaiters.length > 0) {
+      const waiterCap = sanitizeBoundedInt(
+        process.env.PUSH_DIRECT_WAITER_CAP,
+        256,
+        4096,
+      );
+      if (this.directWaiters.length >= waiterCap) {
+        recordOpsOutcome('push', false, Date.now(), 'direct-shed');
+        throw new Error('push direct queue full — shed');
+      }
+      const waitMs = sanitizeBoundedInt(
+        process.env.PUSH_DIRECT_WAIT_MS,
+        10_000,
+        60_000,
+      );
+      await new Promise<void>((resolve, reject) => {
+        const entry = {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            const i = this.directWaiters.indexOf(entry);
+            if (i >= 0) this.directWaiters.splice(i, 1);
+            reject(new Error('push direct queue wait timed out — shed'));
+          }, waitMs),
+        };
+        entry.timer.unref?.();
+        this.directWaiters.push(entry);
+      });
       if (this.directClosed) throw new Error('push service shutting down');
     }
     this.directRunning += 1;
@@ -2078,8 +2114,15 @@ export class PushService {
     this.directInFlight.add(work);
     try {
       const res = await work;
-      if (res.sent > 0) recordOpsOutcome('push', true);
-      else if (res.failed > 0) recordOpsOutcome('push', false);
+      // P2-11: partial delivery is not a clean success.
+      if (res.sent > 0 && res.failed === 0) recordOpsOutcome('push', true);
+      else if (res.failed > 0)
+        recordOpsOutcome(
+          'push',
+          false,
+          Date.now(),
+          res.sent > 0 ? 'partial' : 'failed',
+        );
       return res;
     } catch (e) {
       recordOpsOutcome('push', false);
@@ -2088,7 +2131,10 @@ export class PushService {
       this.directInFlight.delete(work);
       this.directRunning -= 1;
       const next = this.directWaiters.shift();
-      if (next) next();
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      }
     }
   }
 
@@ -2096,10 +2142,19 @@ export class PushService {
    *  direct sends drain bounded by the shutdown budget. */
   async onModuleDestroy(): Promise<void> {
     this.directClosed = true;
-    for (const w of this.directWaiters.splice(0)) w();
+    for (const w of this.directWaiters.splice(0)) {
+      clearTimeout(w.timer);
+      w.reject(new Error('push service shutting down'));
+    }
+    // P2-3: queue.close gets at most half the budget; direct
+    // sends drain with the rest — components share, not stack.
     const budget = resolveDrainTimeoutMs();
     const drain = (async () => {
-      if (this.queue) await this.queue.close();
+      if (this.queue)
+        await Promise.race([
+          this.queue.close(),
+          new Promise((r) => setTimeout(r, Math.floor(budget / 2))),
+        ]);
       await Promise.allSettled([...this.directInFlight]);
     })();
     let settled = false;
