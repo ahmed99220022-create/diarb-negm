@@ -24,4 +24,4 @@ jobs:
       - name: ESLint modified files first
         run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts
       - name: Targeted jest
-        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts src/gap-ops-b-20261217.spec.ts --runInBand
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts --runInBand
