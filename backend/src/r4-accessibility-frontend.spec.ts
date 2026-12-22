@@ -25,15 +25,15 @@ function varsOf(block: string): Record<string, string> {
   while ((m = re.exec(block))) out[m[1]] = m[2].toLowerCase();
   return out;
 }
-const rootVars = varsOf(extract(/:root\{[\s\S]*?\n {6}\}/));
+const rootVars = varsOf(extract(/:root\{[\s\S]*?\n {2}\}/));
 const darkMediaVars = varsOf(
-  extract(/@media \(prefers-color-scheme: dark\)\{\s*:root\{[\s\S]*?\n {8}\}/),
+  extract(/@media \(prefers-color-scheme: dark\)\{\s*:root\{[\s\S]*?\n {4}\}/),
 );
 const darkExplicitVars = varsOf(
-  extract(/html\[data-theme="dark"\]\{[\s\S]*?\n {6}\}/),
+  extract(/html\[data-theme="dark"\]\{[\s\S]*?\n {2}\}/),
 );
 const lightExplicitVars = varsOf(
-  extract(/html\[data-theme="light"\]\{[\s\S]*?\n {6}\}/),
+  extract(/html\[data-theme="light"\]\{[\s\S]*?\n {2}\}/),
 );
 const darkEffective = { ...rootVars, ...darkMediaVars };
 const darkExplicitEffective = { ...rootVars, ...darkExplicitVars };
@@ -575,7 +575,7 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
     const src = extract(
-      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n {4}\};/,
+      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/,
     );
     const mkBtn = (enterAction = false) => ({
       disabled: false,

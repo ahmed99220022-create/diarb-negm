@@ -191,7 +191,7 @@ describe('i18n dictionary injection closure', () => {
 
 describe('EN->AR reverse collisions resolve canonically', () => {
   it('Employee and friends come back in the generic form; spoofed pairs cannot overwrite', () => {
-    const code = slice('  var REV_PREFERRED', '  /* EN->AR composites');
+    const code = slice('\nvar REV_PREFERRED', '\n/* EN->AR composites');
     const sandbox: Record<string, unknown> = {
       DICT: loadDict(),
       window: {
