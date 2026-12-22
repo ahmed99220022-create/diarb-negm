@@ -1255,9 +1255,10 @@ export class RealtimeService {
     // Depths P2-3: replacing own oldest tab is net-zero globally,
     // but if the new stream's class differs from the evicted one,
     // the new class quota still applies.
-    const oldestClass = replacingOwn
-      ? set!.values().next().value?.admissionClass
-      : undefined;
+    const oldest: StreamEntry | undefined = set
+      ?.values()
+      .next().value as StreamEntry | undefined;
+    const oldestClass = replacingOwn ? oldest?.admissionClass : undefined;
     if (
       this.draining ||
       (!replacingOwn &&

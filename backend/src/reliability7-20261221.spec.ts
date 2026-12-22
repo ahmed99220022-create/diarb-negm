@@ -312,7 +312,10 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
           json: async () => ({ access_token: 'tok', expires_in: 3600 }),
         };
       sends += 1;
-      return { ok: sends > 1, status: sends > 1 ? 200 : 500 };
+      // 400 = confirmed refusal (quota released). A 500 is ambiguous
+      // (may have delivered) and now correctly keeps quota burned —
+      // pinned in stage6-reliability-independent-audit.spec.ts.
+      return { ok: sends > 1, status: sends > 1 ? 200 : 400 };
     });
     globalThis.fetch = fetchMock as never;
     await expect(
@@ -336,7 +339,7 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
             ok: true,
             json: async () => ({ access_token: 'tok', expires_in: 3600 }),
           }
-        : { ok: false, status: 500 },
+        : { ok: false, status: 400 }, // confirmed; ambiguous 5xx must NOT queue (stage6 spec)
     ) as never;
     await expect(
       svc.sendNoticeEmail('a@example.com', 's', 'body', 'A'),

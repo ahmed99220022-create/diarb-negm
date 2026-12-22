@@ -743,9 +743,11 @@ export class MailerService {
       // halving the effective cap without a DataSource and leaving
       // an id-less entry quota release could not target. The
       // in-memory reservation is the count; nothing more to take.
-      return async () => undefined;
+      return () => Promise.resolve();
     }
-    const q = ds.query.bind(ds);
+    const queryFn = ds.query;
+    const q = (sql: string, params: unknown[]): Promise<unknown> =>
+      queryFn.call(ds, sql, params);
     const now = new Date();
     const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
     const day = now.toISOString().slice(0, 10);
