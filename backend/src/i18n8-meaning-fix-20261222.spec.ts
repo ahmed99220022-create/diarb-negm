@@ -29,17 +29,30 @@ const html = () =>
   );
 
 describe('i18n8 P1-1 stale manual twin masked on customer read', () => {
-  it('manual twin kept in storage, masked to original+label on read', () => {
+  it('update regenerates twin; legacy stale manual twin masked on read', () => {
+    // Notify7 P1-2: an Arabic-only edit no longer creates a new
+    // stale manual twin — the twin regenerates from the new
+    // original, so the fresh pair reads back unmasked.
     const pair = resolveBilingualUpdate(
       'كفتة',
       'My Kofta',
       'فراخ مشوية',
       'My Kofta',
     );
-    expect(pair).toEqual({ ar: 'فراخ مشوية', en: 'My Kofta' });
-    const row = fillContentI18nOnRead({ nameAr: pair.ar, nameEn: pair.en }, [
-      'nameEn',
-    ]) as Record<string, unknown>;
+    expect(pair).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
+    const fresh = fillContentI18nOnRead({
+      nameAr: pair.ar,
+      nameEn: pair.en,
+    }) as Record<string, unknown>;
+    expect(fresh.nameEn).toBe('Grilled Chicken');
+    expect(fresh.nameEnTranslationStale).toBeUndefined();
+    // A legacy row still carrying a recorded stale manual twin
+    // is masked to original+label on customer read; the stored
+    // manual text itself is untouched by masking.
+    const row = fillContentI18nOnRead(
+      { nameAr: 'فراخ مشوية', nameEn: 'My Kofta' },
+      ['nameEn'],
+    ) as Record<string, unknown>;
     expect(row.nameEn).toBeNull();
     expect(row.nameAr).toBe('فراخ مشوية');
     expect(row.nameEnTranslationStale).toBe(true);
