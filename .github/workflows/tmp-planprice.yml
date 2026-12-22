@@ -1,0 +1,24 @@
+name: tmp-planprice-grep
+on:
+  push:
+    branches: ['tmp/planprice-20261222']
+permissions:
+  contents: read
+jobs:
+  grep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: secret-pattern count only (no values printed)
+        run: |
+          set +e
+          c=$(grep -rIlE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}' --exclude-dir=.git . | wc -l)
+          echo "secret_pattern_files=$c"
+      - name: locate ensurePlanPriceHistory
+        run: |
+          grep -rn 'ensurePlanPriceHistory\|PlanPriceHistory\|plan_price_history\|planPriceHistory' backend/src backend/test 2>/dev/null || echo NO_MATCH
+          echo ---CALLERS-CONTEXT---
+          grep -rn -B3 -A3 'ensurePlanPriceHistory' backend/src backend/test 2>/dev/null || true
