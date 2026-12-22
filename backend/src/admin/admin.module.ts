@@ -7113,7 +7113,15 @@ export class AdminService {
       const active = team
         .filter((m) => teamMembershipActive(m))
         .map((m) => m.vendorId);
-      if (active.length) scope = [...new Set(active)];
+      if (team.length) scope = [...new Set(active)];
+    }
+    if (scope && !scope.length) {
+      return {
+        users: null,
+        orders: vis.orders ? 0 : null,
+        ordersCancelled: vis.orders ? 0 : null,
+        bookings: vis.bookings ? 0 : null,
+      };
     }
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users && !scope ? this.users.count() : Promise.resolve(null),
@@ -7177,7 +7185,7 @@ export class AdminService {
           team.filter((m) => teamMembershipActive(m)).map((m) => m.vendorId),
         ),
       ];
-      if (active.length) return this.people.duesSummary(active);
+      if (team.length) return this.people.duesSummary(active);
     }
     return this.people.duesSummary(null);
   }
