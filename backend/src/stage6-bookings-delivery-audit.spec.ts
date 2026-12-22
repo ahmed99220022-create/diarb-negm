@@ -61,7 +61,10 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
     expect(preview).toContain('GROUP BY d.status');
     const s = seg(a, 'async deleteUser(', 30000);
     const carrying = s.indexOf("d.status IN ('picked_up', 'on_way')");
-    const reverify = s.indexOf('await this.deleteUserPreviewState(fresh)', carrying);
+    const reverify = s.indexOf(
+      'await this.deleteUserPreviewState(fresh)',
+      carrying,
+    );
     expect(carrying).toBeGreaterThanOrEqual(0);
     expect(reverify).toBeGreaterThan(carrying);
   });
