@@ -139,6 +139,9 @@ function decodeCanonicalBase64(value: string): Buffer | null {
   return buf;
 }
 
+// Stage8 union: single definition — the canonical-decode + EC
+// point validation below is strictly stronger than the shape-only
+// duplicate stage7 also carried (removed; duplicate export broke tsc).
 export function isValidPushKeys(p256dh: string, auth: string): boolean {
   try {
     const pub = decodeCanonicalBase64(p256dh);
@@ -229,18 +232,6 @@ export function isAllowedPushEndpoint(raw: string): boolean {
  *  point (0x04…), auth is 16 bytes, both base64url. Malformed keys
  *  are rejected at subscribe and pruned at send instead of failing
  *  every delivery forever. */
-export function isValidPushKeys(p256dh: string, auth: string): boolean {
-  try {
-    const dec = (v: string) =>
-      Buffer.from(String(v).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    const pub = dec(p256dh);
-    const secret = dec(auth);
-    return pub.length === 65 && pub[0] === 0x04 && secret.length === 16;
-  } catch {
-    return false;
-  }
-}
-
 export interface PushPayload {
   title: string;
   body: string;
