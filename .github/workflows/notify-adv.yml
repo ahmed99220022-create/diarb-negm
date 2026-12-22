@@ -1,0 +1,26 @@
+name: notify-adv-probe
+on:
+  push:
+    branches: ['disposable/notify-adv-20261222']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: structure
+        run: |
+          echo "== top =="; ls -la
+          echo "== package.json locations =="; find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'
+          for f in $(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'); do echo "--- $f scripts"; node -e "const p=require('./'+process.argv[1]);console.log(JSON.stringify(p.scripts||{},null,1))" "$f"; done
+          echo "== notif/push/whatsapp files =="
+          find . -path ./node_modules -prune -o -type f \( -iname '*notif*' -o -iname '*push*' -o -iname '*whatsapp*' \) -print | grep -v node_modules | head -100
+          echo "== grep whatsapp (files) =="
+          grep -ril --exclude-dir=node_modules --exclude-dir=.git -E 'whatsapp' . | head -60
+          echo "== grep push subscription/web-push/vapid =="
+          grep -ril --exclude-dir=node_modules --exclude-dir=.git -E 'web-push|vapid|pushSubscription|sendPush|pushNotification' . | head -60
+          echo "== test files notif =="
+          find . -type f \( -iname '*.spec.ts' -o -iname '*.e2e-spec.ts' -o -iname '*test*.py' \) -not -path '*/node_modules/*' | xargs grep -li -E 'notif|whatsapp|push' 2>/dev/null | head -60
