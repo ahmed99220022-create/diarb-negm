@@ -1,13 +1,13 @@
 name: tmp jobs-svcreq targeted
 on:
   push:
-    branches: [tmp-jobs-svcreq-20261222]
+    branches: [tmp-jobs-svcreq-followup-20261222, fix/stage7-jobs-svcreq-20261222]
 permissions:
   contents: read
 jobs:
   targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: backend
@@ -22,6 +22,65 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
       - name: ESLint modified files first
-        run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts
+        run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts src/jobs-svcreq-followup-20261222.spec.ts
       - name: Targeted jest
-        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts --runInBand
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-followup-20261222.spec.ts src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts --runInBand
+      - name: Baseline failing suites (classification only, not a gate)
+        if: always()
+        continue-on-error: true
+        run: TZ=Africa/Cairo ./node_modules/.bin/jest src/services-extra-20261221.spec.ts src/classifieds8-fix-20261222.spec.ts src/classifieds8-proof-20261222.spec.ts src/gap-ops-b-20261217.spec.ts --runInBand 2>&1 | tail -120
+  e2e-pg:
+    name: e2e finish-32-adsjobs on synthetic PG (partial, not a gate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install + build backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Run finish-32-adsjobs e2e (fresh synthetic DB)
+        env:
+          ONLY_SUITE: finish-32-adsjobs
+        run: bash .github/ci/run-e2e.sh 0 1
+      - name: Upload e2e logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: e2e-logs-followup
+          path: /tmp/dn-ci-logs
+          retention-days: 3
+          if-no-files-found: ignore
