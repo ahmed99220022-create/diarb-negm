@@ -1,0 +1,97 @@
+name: Dyn25 classify disposable
+on:
+  push:
+    branches: [tmp-dyn25-classify-20261222]
+permissions:
+  contents: read
+env:
+  # Fake CI-only values. Never put real credentials here.
+  # NOTE: DATABASE_URL/E2E_DB_URL/A2_DB_URL and
+  # TRANSLATION_*_TEST_DB_URL are deliberately NOT set here or at
+  # job/step level. run-e2e.sh derives them from DB_HOST/DB_PORT/
+  # DB_USER (+ TRANSLATION_DB_* on the e2e job) and the fake password
+  # below and passes them only to the jest e2e process (cross-process
+  # and a2 cases fail/skip without them; CircleCI #350); the backend
+  # must never see DATABASE_URL (it would switch to hosted-Postgres
+  # SSL mode against the job's plain local Postgres service).
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-pg-password
+  PGPASSWORD: ci-fake-pg-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TRANSLATION_DB_HOST: 127.0.0.1
+      TRANSLATION_DB_PORT: '55432'
+      TRANSLATION_DB_USER: diarbnegm
+      ONLY_SUITE: employee-commission,commission-late-freeze
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ${{ env.DB_PASSWORD }}
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      postgres-translation:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ${{ env.DB_PASSWORD }}
+          POSTGRES_DB: postgres
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install + build backend (stage6 tsc debt known; emit must exist)
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm run build || true
+          test -f dist/main.js
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Run targeted e2e (partial, not a gate)
+        run: bash .github/ci/run-e2e.sh 0 1
+      - name: Upload e2e logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dyn25-e2e-logs
+          path: /tmp/dn-ci-logs
+          retention-days: 3
+          if-no-files-found: ignore

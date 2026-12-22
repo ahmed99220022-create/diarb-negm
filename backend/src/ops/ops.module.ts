@@ -10120,6 +10120,20 @@ export class OpsService {
       historyByVendor.set(h.vendorId, list);
     }
     const historyVendorIds = [...historyByVendor.keys()];
+    // Dyn25 P1: a scoped employee asking for ANOTHER employee's
+    // vendor got 200 (empty own report + vendor existence oracle)
+    // instead of the 403 the employeeId branch already throws.
+    // His scope is vendors he recruited now or historically.
+    if (
+      !isOwner &&
+      vendorFilter &&
+      scopedEmployeeIds?.length === 1 &&
+      vendorFilter.recruitedByEmployeeId !== scopedEmployeeIds[0] &&
+      !historyVendorIds.includes(vendorFilter.id)
+    )
+      throw new ForbiddenException(
+        'الموظف يقدر يعرض تقرير عمولته هو بس',
+      );
     const vendorWhere: FindOptionsWhere<Vendor>[] = [];
     if (scopedEmployeeIds?.length)
       vendorWhere.push({

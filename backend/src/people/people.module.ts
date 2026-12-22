@@ -13437,6 +13437,21 @@ export class PeopleService {
   async maybeUnfreezeAfterCommissionPayment(
     vendorId: string,
   ): Promise<boolean> {
+    // Dyn25 P1: commission doors call this INSIDE the ambient
+    // money transaction (advisory-lock tx; statement apply joined
+    // it), while the reads below run on the pool — they saw the
+    // pre-commit open statement, remaining stayed > 0, and the
+    // unfreeze never re-ran after commit. Defer to after-commit
+    // so the check reads the committed ledger (joinMoneyTx runs
+    // afterCommit callbacks before the door returns).
+    if (currentMoneyEm()) {
+      await afterMoneyCommit(() =>
+        this.maybeUnfreezeAfterCommissionPayment(vendorId).then(
+          () => undefined,
+        ),
+      );
+      return false;
+    }
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return false;
     const open = await this.commissionStatements.find({
