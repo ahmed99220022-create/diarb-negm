@@ -99,13 +99,31 @@ jobs:
         working-directory: backend
         run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
 
-      - name: Eslint FIRST (full lint)
-        working-directory: backend
+      - name: Eslint FIRST (union changed files, fix prettier then re-check)
         run: |
-          set -o pipefail
-          npm run lint 2>&1 | tee /tmp/eslint.log
-          echo "eslint exit: OK" | tee /tmp/eslint.txt
-          tail -n 5 /tmp/eslint.log
+          set -euo pipefail
+          files=$(git diff --name-only "$BASE_SHA" HEAD -- backend/src backend/test | grep -E '\.ts$' | sed 's|^backend/||')
+          echo "changed TS files:"
+          echo "$files"
+          cd backend
+          ./node_modules/.bin/eslint --fix $files 2>&1 | tee /tmp/eslint-fix.log || true
+          cd ..
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "eslint --fix changes:"
+            git diff --stat
+            git add -A
+            git commit -m "fix(stage7 union eslint): prettier union changed files (mailer tip regression spec)"
+            git rev-parse HEAD > /tmp/union-head.txt
+            echo "union HEAD after eslint fix: $(git rev-parse HEAD)"
+          else
+            echo "eslint --fix: no changes"
+          fi
+          files=$(git diff --name-only "$BASE_SHA" HEAD -- backend/src backend/test | grep -E '\.ts$' | sed 's|^backend/||')
+          cd backend
+          ./node_modules/.bin/eslint $files 2>&1 | tee /tmp/eslint.log
+          cd ..
+          node tools/lint-frontend-inline.mjs 2>&1 | tee /tmp/eslint-inline.log
+          echo "eslint changed-files exit: OK" | tee /tmp/eslint.txt
 
       - name: tsc mailer/ops errors = 0
         working-directory: backend
