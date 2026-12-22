@@ -298,9 +298,14 @@ describe('stage5 concurrency closure — races', () => {
       expect([200, 201]).toContain(acc.status);
       // TRUE concurrency: both requests in flight together.
       const [respond, pickup] = await Promise.all([
-        req('POST', `/partial-offers/${offer.body.id}/respond`, customer.token, {
-          accept: true,
-        }),
+        req(
+          'POST',
+          `/partial-offers/${offer.body.id}/respond`,
+          customer.token,
+          {
+            accept: true,
+          },
+        ),
         req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, {
           status: 'picked_up',
         }),
@@ -328,7 +333,6 @@ describe('stage5 concurrency closure — races', () => {
         expect(asRows(after.body.items).length).toBe(2);
       }
     }
-    // eslint-disable-next-line no-console
     console.log('R1 outcomes:', outcomes.join(','));
   });
 
@@ -420,7 +424,12 @@ describe('stage5 concurrency closure — package replay race', () => {
         idempotencyKey: `stage5-race-${Date.now()}-${i}`,
         notes: 'سباق إعادة إرسال باقة',
       };
-      const made = await req('POST', '/bookings/service', customer.token, payload);
+      const made = await req(
+        'POST',
+        '/bookings/service',
+        customer.token,
+        payload,
+      );
       expect([200, 201]).toContain(made.status);
       const sessions = asRows(made.body.sessions);
       expect(sessions.length).toBe(3);
@@ -489,9 +498,14 @@ async function handoverJob() {
     const r =
       step === 'accept'
         ? await req('POST', `/deliveries/${delivery.id}/accept`, courier.token)
-        : await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, {
-            status: step,
-          });
+        : await req(
+            'PATCH',
+            `/deliveries/${delivery.id}/status`,
+            courier.token,
+            {
+              status: step,
+            },
+          );
     expect([200, 201]).toContain(r.status);
   }
   return { customer, courier, order, delivery };
@@ -562,15 +576,19 @@ describe('stage5 concurrency closure — delivery code budget', () => {
 
   it('R3: concurrent wrong guesses never reset or overshoot the counter', async () => {
     const a = await handoverJob();
-    await db(
-      'UPDATE deliveries SET "deliveryCodeAttempts" = 3 WHERE id = $1',
-      [a.delivery.id],
-    );
+    await db('UPDATE deliveries SET "deliveryCodeAttempts" = 3 WHERE id = $1', [
+      a.delivery.id,
+    ]);
     const results = await Promise.all(
       Array.from({ length: 6 }, () =>
-        req('POST', `/deliveries/${a.delivery.id}/confirm-code`, a.customer.token, {
-          code: WRONG,
-        }),
+        req(
+          'POST',
+          `/deliveries/${a.delivery.id}/confirm-code`,
+          a.customer.token,
+          {
+            code: WRONG,
+          },
+        ),
       ),
     );
     for (const r of results) expect([400, 403]).toContain(r.status);
@@ -589,9 +607,14 @@ describe('stage5 concurrency closure — delivery code budget', () => {
     );
     const results = await Promise.all(
       Array.from({ length: 4 }, () =>
-        req('POST', `/deliveries/${a.delivery.id}/confirm-code`, a.customer.token, {
-          code: WRONG,
-        }),
+        req(
+          'POST',
+          `/deliveries/${a.delivery.id}/confirm-code`,
+          a.customer.token,
+          {
+            code: WRONG,
+          },
+        ),
       ),
     );
     for (const r of results) expect(r.status).toBeLessThan(500);
