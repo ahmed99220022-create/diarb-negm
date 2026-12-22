@@ -190,6 +190,25 @@ const RUNTIME_CLEAR_TABLES = [
   'logout_nonces',
   'auth_lockout_counters',
 ];
+/** Stage5 DB-audit P2-3: app_config runtime rows (mail/wa
+ *  counters, product-import preview proofs) are excluded from
+ *  new backups (backup-math RUNTIME_APP_CONFIG_KEY_PREFIXES);
+ *  a pre-exclusion backup still carries them. The isolated
+ *  target has no current counters to preserve, so these rows
+ *  are never inserted (counters start fresh, preview proofs
+ *  are not resurrected) and verification compares settings
+ *  rows only. */
+const RUNTIME_APP_CONFIG_KEY_PREFIXES = [
+  'mail-rate:',
+  'wa-metrics:',
+  'product-import-preview:',
+];
+function isRuntimeAppConfigKey(key) {
+  return (
+    typeof key === 'string' &&
+    RUNTIME_APP_CONFIG_KEY_PREFIXES.some((p) => key.startsWith(p))
+  );
+}
 const PHONE_CLAIMS_DDL = `
 CREATE TABLE IF NOT EXISTS public.phone_claims (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -972,7 +991,16 @@ async function main() {
     }
     // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
     for (const t of doc.manifest.tables) {
-      const rows = doc.tables[t.name] || [];
+      const allRows = doc.tables[t.name] || [];
+      const rows =
+        t.name === 'app_config'
+          ? allRows.filter((r) => !isRuntimeAppConfigKey(r.key))
+          : allRows;
+      if (t.name === 'app_config' && rows.length !== allRows.length) {
+        console.warn(
+          `تحذير صريح: ${allRows.length - rows.length} صف app_config تشغيلي في النسخة لم يُستعد (عدّادات بريد/واتساب وإثباتات معاينة استيراد — لا تُحيى بعد الاستعادة)`,
+        );
+      }
       if (RUNTIME_CLEAR_TABLES.includes(t.name)) {
         // Adv5-backup P1-3: never resurrect runtime auth state.
         if (rows.length) {
@@ -1165,9 +1193,22 @@ async function main() {
       // Adv5-backup P1-3: runtime-clear tables verify EMPTY,
       // not against the manifest rows that were dropped.
       const clearTable = RUNTIME_CLEAR_TABLES.includes(t.name);
+      // P2-3: app_config verifies against settings rows only
+      // (runtime rows dropped above; doc order is PK order).
+      let expectedCount = t.row_count;
+      let expectedDigest = t.content_sha256;
+      if (t.name === 'app_config') {
+        const expectedRows = (doc.tables[t.name] || []).filter(
+          (r) => !isRuntimeAppConfigKey(r.key),
+        );
+        const eh = nodeCrypto.createHash('sha256');
+        for (const row of expectedRows) eh.update(canonicalRow(row) + '\n');
+        expectedCount = expectedRows.length;
+        expectedDigest = eh.digest('hex');
+      }
       const ok = clearTable
         ? count === 0
-        : count === t.row_count && digest === t.content_sha256;
+        : count === expectedCount && digest === expectedDigest;
       if (!ok) {
         failures++;
         console.error(
@@ -1378,4 +1419,6 @@ module.exports = {
   restoreConnectionConfig,
   missingPolicyRoles,
   isDenyOnlyPolicy,
+  RUNTIME_APP_CONFIG_KEY_PREFIXES,
+  isRuntimeAppConfigKey,
 };

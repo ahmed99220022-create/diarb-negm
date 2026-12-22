@@ -667,32 +667,89 @@ export class MailerService {
         ),
       );
     };
-    let distinctCreated = false;
-    try {
-      if ((await bump(hourKey)) > hourCap) {
-        await dec(hourKey);
-        throw capError();
+    // Stage5 DB-audit P2-1: track every partial reservation so a
+    // DB error mid-reserve rolls back what already bumped (the
+    // old catch rethrew and leaked the hour/day counters upward
+    // forever), and refcount the distinct-address claim: the
+    // creator releasing used to DELETE the addr row even when a
+    // concurrent successful send to the same address relied on
+    // it, undercounting distinct addresses. The addr row's {n}
+    // is now the holder count; distinct-count moves only on the
+    // 0->1 claim and the 1->0 release.
+    let hourBumped = false;
+    let dayBumped = false;
+    // True when this addr row's existence is counted in
+    // distinct-count (creator after its bump, or a later holder
+    // joining an already-counted row). The LAST holder to
+    // release decrements distinct-count, whoever created it.
+    let distinctCounted = false;
+    let addrClaimed = false;
+    const releaseAddrClaim = async (): Promise<void> => {
+      if (!addrClaimed) return;
+      addrClaimed = false;
+      const rows = (await q(
+        `UPDATE app_config
+            SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                "updatedAt" = now()
+          WHERE key = $1
+          RETURNING (value->>'n')::int AS n`,
+        [addrKey],
+      ).catch((e: unknown) => {
+        this.log.warn(
+          `mail quota addr release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+        );
+        return [];
+      })) as Array<{ n?: number }>;
+      if (rows.length && Number(rows[0]?.n ?? 1) <= 0) {
+        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
+          () => undefined,
+        );
+        if (distinctCounted) {
+          distinctCounted = false;
+          await dec(distinctKey);
+        }
       }
-      if ((await bump(dayKey)) > dayCap) {
+    };
+    const rollbackReservation = async (): Promise<void> => {
+      await releaseAddrClaim();
+      if (dayBumped) {
+        dayBumped = false;
         await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
       }
+      if (hourBumped) {
+        hourBumped = false;
+        await dec(hourKey);
+      }
+    };
+    try {
+      // Flags set only after the atomic bump returns: a bump
+      // that throws did not apply, so rolling it back would
+      // undercount (fail-open) instead of leaking (fail-closed).
+      const hourN = await bump(hourKey);
+      hourBumped = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayBumped = true;
+      if (dayN > dayCap) throw capError();
       const claimed = (await q(
         `INSERT INTO app_config (key, value, description)
          VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
-         ON CONFLICT (key) DO NOTHING RETURNING key`,
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
+               "updatedAt" = now()
+         RETURNING (value->>'n')::int AS n`,
         [addrKey],
-      )) as unknown[];
-      distinctCreated = claimed.length > 0;
-      if (distinctCreated && (await bump(distinctKey)) > dayCap) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
-        await dec(distinctKey);
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
+      )) as Array<{ n?: number }>;
+      addrClaimed = true;
+      if (Number(claimed?.[0]?.n ?? 1) === 1) {
+        const distinctN = await bump(distinctKey);
+        distinctCounted = true;
+        if (distinctN > dayCap) throw capError();
+      } else {
+        distinctCounted = true;
       }
     } catch (e) {
+      await rollbackReservation();
       if (e instanceof ServiceUnavailableException) throw e;
       // Cap store unreachable: fail closed for real transports —
       // an unbounded mail flood burns the owner's Gmail quota.
@@ -701,15 +758,11 @@ export class MailerService {
       );
       throw capError();
     }
+    let released = false;
     return async () => {
-      await dec(hourKey);
-      await dec(dayKey);
-      if (distinctCreated) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
-          () => undefined,
-        );
-        await dec(distinctKey);
-      }
+      if (released) return;
+      released = true;
+      await rollbackReservation();
     };
   }
 

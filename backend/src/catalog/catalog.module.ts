@@ -8118,19 +8118,21 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return outcome.result;
   }
 
-  /** Notify7 P2-5 server-side preview proof (2h window). */
+  /** Notify7 P2-5 server-side preview proof (2h window).
+   *  Stage5 DB-audit P2-2: atomic upsert — the old findOne+save
+   *  raced two concurrent previews of the same vendor+fingerprint
+   *  into the app_config.key unique index (500 instead of a
+   *  refreshed proof). Scope decision (documented, unchanged):
+   *  the proof is vendor-scoped, not actor-bound — confirm
+   *  re-runs assertImportGates, so only the owner/admin/a
+   *  products.create team member can confirm, and a team handoff
+   *  (employee previews, owner confirms) stays valid. actorId is
+   *  recorded for audit, not used as a gate. */
   private async storeImportPreviewRecord(
     vendorId: string,
     actorId: string,
     fingerprint: string,
   ): Promise<void> {
-    const repo = this.ds.getRepository(AppConfig) as unknown as {
-      findOne?: (o: unknown) => Promise<Record<string, unknown> | null>;
-      create?: (x: Record<string, unknown>) => unknown;
-      save?: (x: unknown) => Promise<unknown>;
-    };
-    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
-      return;
     const key = `product-import-preview:${vendorId}:${fingerprint}`;
     const value = {
       kind: 'product-import-preview',
@@ -8139,6 +8141,30 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       fingerprint,
       expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
     };
+    const ds = this.ds as unknown as {
+      isInitialized?: boolean;
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+      getRepository?: (e: never) => unknown;
+    };
+    // Real DataSource only: unit doubles stub query() to [] and
+    // keep records in their app_config repo fake (below).
+    if (ds?.isInitialized && typeof ds?.query === 'function') {
+      await ds.query(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, $2::jsonb, 'product import preview proof')
+         ON CONFLICT (key) DO UPDATE
+           SET value = EXCLUDED.value, "updatedAt" = now()`,
+        [key, JSON.stringify(value)],
+      );
+      return;
+    }
+    const repo = this.ds.getRepository(AppConfig) as unknown as {
+      findOne?: (o: unknown) => Promise<Record<string, unknown> | null>;
+      create?: (x: Record<string, unknown>) => unknown;
+      save?: (x: unknown) => Promise<unknown>;
+    };
+    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
+      return;
     const existing = await repo.findOne({ where: { key } });
     await repo.save(
       existing
@@ -8357,11 +8383,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             .getRepository(entity)
             .count({ where: { productId: prodId } });
         };
-        const [itemRefs, bookingRefs] = await Promise.all([
+        const [itemRefs, bookingRefs, extraRefs] = await Promise.all([
           countRefs(OrderItem as never),
           countRefs(Booking as never),
+          // P2-4: extra-service jsonb references block undo too.
+          this.extraProductBookingRefs(prodId, manager),
         ]);
-        if (itemRefs > 0 || bookingRefs > 0) {
+        if (itemRefs > 0 || bookingRefs > 0 || extraRefs > 0) {
           skipped.push({
             id: prodId,
             reason:
@@ -9029,6 +9057,38 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       /* best effort — keep the object rather than break a record */
     }
   }
+  /** Stage5 DB-audit P2-4: bookings.extraProductIds is jsonb
+   *  with no FK, so the productId reference counts below missed
+   *  extra-service references and deleting such a product left
+   *  orphan ids (idempotency content match only, but still).
+   *  Count them explicitly; a pre-migration DB without the
+   *  column has no extras to orphan (42703 -> 0), any other
+   *  error fails the delete closed. */
+  private async extraProductBookingRefs(
+    productId: string,
+    runner?: {
+      query: (sql: string, params?: unknown[]) => Promise<unknown>;
+    },
+  ): Promise<number> {
+    const q =
+      runner?.query ??
+      (this.ds as unknown as {
+        query?: (sql: string, params?: unknown[]) => Promise<unknown>;
+      }).query;
+    if (typeof q !== 'function') return 0;
+    try {
+      const rows = (await q.call(
+        runner ?? this.ds,
+        `SELECT count(*)::int AS n FROM bookings
+          WHERE "extraProductIds" @> jsonb_build_array($1::text)`,
+        [productId],
+      )) as Array<{ n?: number }>;
+      return Number(rows?.[0]?.n ?? 0);
+    } catch (e) {
+      if ((e as { code?: string })?.code === '42703') return 0;
+      throw e;
+    }
+  }
   async deleteProduct(id: string, ownerId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
@@ -9063,11 +9123,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         await this.people.assertFirstSubscriptionPaid(v.id);
     }
     // Food-extra F-12: refuse deleting ordered/booked product.
-    const [itemRefs, bookingRefs] = await Promise.all([
+    // P2-4: extra-service jsonb references count as booked too.
+    const [itemRefs, bookingRefs, extraRefs] = await Promise.all([
       this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
       this.ds.getRepository(Booking).count({ where: { productId: id } }),
+      this.extraProductBookingRefs(id),
     ]);
-    if (itemRefs > 0 || bookingRefs > 0) {
+    if (itemRefs > 0 || bookingRefs > 0 || extraRefs > 0) {
       throw new ConflictException(
         'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
       );

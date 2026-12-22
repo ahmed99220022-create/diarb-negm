@@ -273,6 +273,36 @@ export function normalizedRow(
   return out;
 }
 
+/** Stage5 DB-audit P2-3: app_config also holds runtime state that
+ *  is not platform settings — mail/WhatsApp rate+metric counters
+ *  ({n} values) and product-import preview proofs. Backing them
+ *  up let an old restore rewind the counters (cap reset) and
+ *  resurrect a preview proof. New backups exclude these rows;
+ *  in-app restore drops them from older backups too, preserves
+ *  the CURRENT counters (never rewound, like fencing tokens),
+ *  and preview proofs never survive a restore — a fresh preview
+ *  is required. The operator tool mirrors these prefixes. */
+export const RUNTIME_APP_CONFIG_COUNTER_PREFIXES: readonly string[] = [
+  'mail-rate:',
+  'wa-metrics:',
+];
+export const RUNTIME_APP_CONFIG_KEY_PREFIXES: readonly string[] = [
+  ...RUNTIME_APP_CONFIG_COUNTER_PREFIXES,
+  'product-import-preview:',
+];
+export function isRuntimeAppConfigKey(key: unknown): boolean {
+  return (
+    typeof key === 'string' &&
+    RUNTIME_APP_CONFIG_KEY_PREFIXES.some((p) => key.startsWith(p))
+  );
+}
+export function isRuntimeAppConfigCounterKey(key: unknown): boolean {
+  return (
+    typeof key === 'string' &&
+    RUNTIME_APP_CONFIG_COUNTER_PREFIXES.some((p) => key.startsWith(p))
+  );
+}
+
 /** الأدوار الأساسية الأربعة — صفوفها في جدول roles قابلة للتعديل
  *  وإضافاتها تندمج في effectivePermissions لكل حامل للقدرة، فلو
  *  حملت admin.backup وصلت النسخة الكاملة لكل عميل/تاجر/مندوب

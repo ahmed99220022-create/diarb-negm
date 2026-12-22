@@ -36,6 +36,7 @@ import {
   cairoIso,
   cairoParts,
   canonicalRow,
+  isRuntimeAppConfigKey,
   nightlyDateKey,
   nightlyFailureStats,
   normalizedRow,
@@ -1298,6 +1299,7 @@ export class BackupService {
           'مخططا auth/storage الداخليان غير منسوخين — النطاق public',
           'الصور/الإيصالات في Supabase Storage (دلاء photos وphotos-private) ملفات خارج القاعدة: النسخة تحمل روابطها فقط لا محتواها، وجردها في external_media بالبيان؛ ما كان data URL داخل القاعدة منسوخ مع صفوفه',
           'جدولا تخزين النسخ مستثنيان من المحتوى (موثق في excluded) وصف تدقيق إنشاء هذه النسخة يُكتب بعد اكتمالها فليس داخلها',
+          'صفوف app_config التشغيلية (عدّادات mail-rate/wa-metrics وإثباتات معاينة استيراد المنتجات) مستثناة من النسخة: الاستعادة لا ترجّع العدّادات لورا ولا تحيي إثبات معاينة قديمًا',
           'حدود تغطية المخطط: materialized views وaggregate functions وقيود domains غير ملتقطة — لا شيء منها في التطبيق حاليًا، وإن أُضيف واحد وجب توسيع النسخ قبل الاعتماد عليها. سياسات RLS ملتقطة بنوعها permissive/restrictive وتُستعاد كما هي',
           'جدول بلا مفتاح أساسي تُحسب بصمته بترتيب ctid — تحقق الاستعادة قد يختلف ترتيبه؛ كل جداول التطبيق الحالية بمفاتيح أساسية',
           'أداة الاستعادة تقرأ الملف كله في الذاكرة؛ الاستعادة معاملة واحدة فأي فشل يتراجع بكل شيء وتبقى القاعدة الهدف فارغة قابلة لإعادة المحاولة',
@@ -1476,7 +1478,15 @@ export class BackupService {
       lastKey = pk.length ? pk.map((c) => last[c]) : [last.__dn_ctid];
       // The ctid helper column must never reach the backup payload.
       if (!pk.length) for (const r of rows) delete r.__dn_ctid;
-      await fn(rows);
+      // Stage5 DB-audit P2-3: runtime app_config rows (mail/wa
+      // counters, import preview proofs) are not settings — they
+      // never enter the backup, so count/hash/payload/platform_
+      // settings all exclude them consistently in both passes.
+      const visible =
+        table.name === 'app_config'
+          ? rows.filter((r) => !isRuntimeAppConfigKey(r.key))
+          : rows;
+      if (visible.length) await fn(visible);
       if (rows.length < BATCH_ROWS) break;
     }
   }

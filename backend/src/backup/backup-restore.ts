@@ -44,6 +44,9 @@ import {
   canonicalRow,
   cairoIso,
   ExternalMediaCollector,
+  isRuntimeAppConfigCounterKey,
+  isRuntimeAppConfigKey,
+  RUNTIME_APP_CONFIG_KEY_PREFIXES,
   type ExternalMediaInventory,
 } from './backup-math';
 import {
@@ -2264,6 +2267,11 @@ export class OwnerRestoreService {
               'النسخة دي فيها عدّادات قفل المجدول (scheduler_fencing_tokens) — هترجع صفوفها لكن كل عدّاد هيبقى الأكبر بين الحالي والنسخة، فمفيش عدّاد هيرجع لورا أبدًا.',
             ]
           : []),
+        ...(replace.some((t) => t.name === 'app_config')
+          ? [
+              'عدّادات البريد/واتساب التشغيلية (mail-rate/wa-metrics) مش هترجع لورا بالاستعادة دي — الحالي هيتفضل زي ما هو، وإثباتات معاينة استيراد المنتجات هتتمسح فلازم معاينة جديدة بعد الاستعادة.',
+            ]
+          : []),
         ...(replace.some((t) => t.name === 'vendor_recruiter_history')
           ? [
               'النسخة دي فيها سجل مسؤولي التوظيف (vendor_recruiter_history) وهيستبدل الحالي — تقرير العمولات بيبني النطاق والإسناد من السجل ده، فراجع أثره على مين يشوف/يتحسب له إيه.',
@@ -2340,6 +2348,11 @@ export class OwnerRestoreService {
         ...(replace.some((t) => t.name === 'scheduler_fencing_tokens')
           ? [
               'This backup carries scheduler_fencing_tokens — its rows return, but each token keeps the greater of current and backup, so no token ever rewinds.',
+            ]
+          : []),
+        ...(replace.some((t) => t.name === 'app_config')
+          ? [
+              'Mail/WhatsApp runtime counters (mail-rate/wa-metrics) never rewind in this restore — current values are preserved, and product-import preview proofs are dropped, so a fresh preview is required after restoring.',
             ]
           : []),
         ...(replace.some((t) => t.name === 'vendor_recruiter_history')
@@ -2794,6 +2807,7 @@ export class OwnerRestoreService {
     runner: QueryRunner,
     t: RestoreTable,
     checkpoint?: () => Promise<void>,
+    opts?: { excludeRuntimeAppConfigKeys?: boolean },
   ): Promise<{ count: number; sha256: string }> {
     const textTypes = new Set([
       'date',
@@ -2815,13 +2829,27 @@ export class OwnerRestoreService {
       .join(', ');
     const hash = createHash('sha256');
     let count = 0;
+    // Stage5 DB-audit P2-3: app_config runtime rows are excluded
+    // from backups and preserved across restore, so its hash is
+    // computed over settings rows only (both watermark and
+    // post-insert verify). Prefixes are bound parameters.
+    const excludeRuntime =
+      !!opts?.excludeRuntimeAppConfigKeys && t.name === 'app_config';
+    const where = excludeRuntime
+      ? `WHERE NOT (${RUNTIME_APP_CONFIG_KEY_PREFIXES.map(
+          (_, i) => `starts_with(key, $${i + 2})`,
+        ).join(' OR ')})`
+      : '';
     for (let offset = 0; ; offset += 1000) {
       // Adv4 P1-3: deadline/cancel between hash batches too.
       if (checkpoint) await checkpoint();
       const part = (await runner.query(
         `SELECT ${selectList} FROM public.${quoteIdent(t.name)}
+          ${where}
           ORDER BY ${order} LIMIT 1000 OFFSET $1`,
-        [offset],
+        excludeRuntime
+          ? [offset, ...RUNTIME_APP_CONFIG_KEY_PREFIXES]
+          : [offset],
       )) as Array<Record<string, unknown>>;
       if (!part.length) break;
       for (const r of part) {
@@ -2923,6 +2951,10 @@ export class OwnerRestoreService {
               }
             : t,
           checkpoint,
+          // Safety backups exclude runtime app_config rows, and
+          // counters legitimately move during the safety build —
+          // settings rows are still watermark-compared exactly.
+          { excludeRuntimeAppConfigKeys: t.name === 'app_config' },
         );
         if (
           live.count !== Number(expected.row_count) ||
@@ -2948,6 +2980,27 @@ export class OwnerRestoreService {
           'SELECT name, token::text AS token FROM public.scheduler_fencing_tokens',
         )) as Array<{ name: string; token: string }>;
       }
+      // Stage5 DB-audit P2-3: capture current mail/wa counters
+      // under the exclusive locks. They are re-applied after the
+      // insert (GREATEST per key) so restoring an old backup can
+      // never rewind a rate/metric counter; preview proofs are
+      // captured nowhere — they do not survive a restore.
+      let runtimeCountersBefore: Array<{
+        id: string;
+        key: string;
+        value: unknown;
+        description: string | null;
+      }> = [];
+      if (replace.some((t) => t.name === 'app_config')) {
+        const rows = (await runner.query(
+          `SELECT id, key, value, description FROM public.app_config
+            WHERE starts_with(key, 'mail-rate:')
+               OR starts_with(key, 'wa-metrics:')`,
+        )) as typeof runtimeCountersBefore;
+        runtimeCountersBefore = rows.filter((r) =>
+          isRuntimeAppConfigCounterKey(r.key),
+        );
+      }
       for (const t of replace) {
         await runner.query(
           `ALTER TABLE public.${quoteIdent(t.name)} DISABLE TRIGGER ALL`,
@@ -2967,7 +3020,12 @@ export class OwnerRestoreService {
       );
       let rowsRestored = 0;
       for (const t of replace) {
-        const rows = doc.tables[t.name] ?? [];
+        // P2-3: older backups carry runtime app_config rows —
+        // counters return only via the preserved-current merge
+        // below, preview proofs never return.
+        const rows = (doc.tables[t.name] ?? []).filter(
+          (r) => t.name !== 'app_config' || !isRuntimeAppConfigKey(r.key),
+        );
         const insertCols = t.columns.filter((c) => !c.generated);
         const hasIdentity = insertCols.some((c) => c.identity);
         const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
@@ -2998,6 +3056,22 @@ export class OwnerRestoreService {
            ON CONFLICT (name) DO UPDATE
              SET token = GREATEST(public.scheduler_fencing_tokens.token, EXCLUDED.token)`,
           [f.name, f.token],
+        );
+      }
+      for (const c of runtimeCountersBefore) {
+        await runner.query(
+          `INSERT INTO public.app_config (id, key, value, description, "updatedAt")
+           VALUES ($1, $2, $3::jsonb, $4, now())
+           ON CONFLICT (key) DO UPDATE
+             SET value = jsonb_build_object('n', GREATEST(
+                   COALESCE((public.app_config.value->>'n')::int, 0),
+                   COALESCE((EXCLUDED.value->>'n')::int, 0)))`,
+          [
+            c.id,
+            c.key,
+            typeof c.value === 'string' ? c.value : JSON.stringify(c.value),
+            c.description,
+          ],
         );
       }
       // Adv7-backup P2-5: authoritative FK orphan check inside
@@ -3057,6 +3131,59 @@ export class OwnerRestoreService {
       // تحقق داخل المعاملة: عدّ وبصمة كل جدول مقابل البيان.
       for (const t of replace) {
         await checkpoint();
+        if (t.name === 'app_config') {
+          // P2-3: settings rows must match the backup exactly
+          // (runtime rows excluded on both sides — older backups
+          // carry them, new ones do not); preserved counters are
+          // verified separately by the merge above.
+          const expectedRows = (doc.tables[t.name] ?? []).filter(
+            (r) => !isRuntimeAppConfigKey(r.key),
+          );
+          const live = await this.hashLiveTable(runner, t, checkpoint, {
+            excludeRuntimeAppConfigKeys: true,
+          });
+          if (
+            live.count !== expectedRows.length ||
+            live.sha256 !== restoreTableSha(expectedRows)
+          ) {
+            throw new HttpException(
+              `تحقق الاستعادة فشل في جدول ${t.name} — اتراجع بكل شيء والحي زي ما كان`,
+              500,
+            );
+          }
+          continue;
+        }
+        if (t.name === 'scheduler_fencing_tokens') {
+          // The GREATEST merge above deliberately diverges from
+          // the manifest hash whenever a current token is ahead
+          // (and stamps updatedAt) — verify monotonicity instead:
+          // every backup row present with token >= backup, every
+          // pre-restore token still present at >= its value.
+          const liveRows = (await runner.query(
+            'SELECT name, token::text AS token FROM public.scheduler_fencing_tokens',
+          )) as Array<{ name: string; token: string }>;
+          const liveByName = new Map(liveRows.map((r) => [r.name, r.token]));
+          const docRows = doc.tables[t.name] ?? [];
+          const ok =
+            docRows.every(
+              (r) =>
+                liveByName.has(String(r.name)) &&
+                BigInt(liveByName.get(String(r.name))!) >=
+                  BigInt(String(r.token ?? 0)),
+            ) &&
+            fencingBefore.every(
+              (f) =>
+                liveByName.has(f.name) &&
+                BigInt(liveByName.get(f.name)!) >= BigInt(f.token),
+            );
+          if (!ok) {
+            throw new HttpException(
+              `تحقق الاستعادة فشل في جدول ${t.name} — اتراجع بكل شيء والحي زي ما كان`,
+              500,
+            );
+          }
+          continue;
+        }
         const live = await this.hashLiveTable(runner, t, checkpoint);
         if (
           live.count !== Number(t.row_count) ||
