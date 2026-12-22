@@ -38,10 +38,7 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
-import {
-  withEnsureAdvisoryLock,
-  type EnsureQueryable,
-} from '../ensure-lock';
+import { withEnsureAdvisoryLock, type EnsureQueryable } from '../ensure-lock';
 import { effectiveAccountStatus } from '../grant-duration';
 import {
   BackupActor,
@@ -1523,7 +1520,7 @@ export function restoreOwnerLockoutProblem(
   const status = effectiveAccountStatus(
     typeof me.status === 'string' ? me.status : undefined,
     typeof me.statusExpiresAt === 'string' || me.statusExpiresAt instanceof Date
-      ? (me.statusExpiresAt as string | Date)
+      ? me.statusExpiresAt
       : null,
     now,
   );
@@ -2401,7 +2398,7 @@ export class OwnerRestoreService {
       doc,
       // Delegate-prepare: locate the owner by email, not by the
       // preparer's own id (false lockout / wrong account).
-      actor.role === 'preparer' ? null : (actor.id as string),
+      actor.role === 'preparer' ? null : actor.id,
       platformOwnerEmail(),
     );
     // Adv8-backup P2-5: forced password change on the restored
@@ -2907,7 +2904,7 @@ export class OwnerRestoreService {
     const fkCheck = restoreForeignKeyOrphans(doc, foreignKeys);
     const lockout = restoreOwnerLockoutProblem(
       doc,
-      actor.id as string,
+      actor.id,
       platformOwnerEmail(),
     );
     if (

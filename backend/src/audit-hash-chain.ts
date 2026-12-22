@@ -530,7 +530,10 @@ async function enforceAuditHashChainInner(
           WHERE n.nspname = 'public'
             AND c.relname = 'idx_audit_log_partial_chain'`,
       )) as Array<{ valid?: unknown }>;
-      if (Number(cols[0]?.n ?? 0) === 3 && (!idx.length || idx[0].valid !== true)) {
+      if (
+        Number(cols[0]?.n ?? 0) === 3 &&
+        (!idx.length || idx[0].valid !== true)
+      ) {
         await runner.query(`SET statement_timeout = '600s'`);
         try {
           if (idx.length) {
