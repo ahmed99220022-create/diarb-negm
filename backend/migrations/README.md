@@ -20,6 +20,18 @@ converge with `src/entities.ts`: same columns, same index names.
 > CHECK 223→17, indexes 435→396, and re-running `run-all.sh` only
 > partly restored them (41/46, 216/223, 400/435). Remedy on a
 > migrated DB is always `DB_SYNCHRONIZE=false`.
+>
+> **Multi-instance (2026-12-22):** a synchronize-on boot holds the
+> same session advisory lock as `run-all.sh`
+> (`dn-run-all-migrations`) across its pre-ORM steps and the
+> synchronize DDL, and probes/classifies inside that lock — so
+> concurrent replicas serialize instead of racing catalog DDL, a
+> replica queued behind a migration run re-probes and is refused
+> on the migrated schema, and `run-all.sh` refuses (try-lock)
+> while a synchronize boot holds it. Lock wait is bounded
+> (15min, fail-closed); a transaction-mode pooler URL is refused
+> for synchronize-on because a session lock cannot hold there.
+> Do not rename the lock key on one side alone.
 
 > Verified 2026-12-12 on throwaway PG: a synchronize boot **drops**
 > any FK, CHECK constraint or index that is not declared in entity

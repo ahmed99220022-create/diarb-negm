@@ -243,12 +243,18 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     }
   });
 
-  it('pre-ORM mutations are leader-only; receipt detector is not', () => {
-    const gateAt = main.indexOf('if (runBootWork) {');
+  it('pre-ORM mutations are leader-or-synchronize-lock; receipt detector is not', () => {
+    // Synchronize-off: leader-only as before. Synchronize-on: every
+    // replica runs them, serialized by the synchronize lock held
+    // across pre-ORM + NestFactory.create (synchronize-guard.ts).
+    const gateAt = main.indexOf('if (runPreOrmWork) {');
     const dedupeAt = main.indexOf('await dedupeDuplicateEmails();');
     const convertAt = main.indexOf('await convertLegacyTimestamps();');
     const detectorAt = main.indexOf(
-      'await assertNoDuplicateLiveReceipts(runBootWork);',
+      'await assertNoDuplicateLiveReceipts(runPreOrmWork);',
+    );
+    expect(main).toContain(
+      'const runPreOrmWork = runBootWork || syncLock !== null;',
     );
     expect(gateAt).toBeGreaterThan(-1);
     expect(dedupeAt).toBeGreaterThan(gateAt);
@@ -256,11 +262,23 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     expect(detectorAt).toBeGreaterThan(convertAt);
   });
 
-  it('lock is released before listen; synchronize-on bypasses the gate', () => {
+  it('lock released before listen; synchronize-on no longer bypasses', () => {
     expect(main.indexOf('await bootGate.release();')).toBeLessThan(
       main.indexOf('await app.listen(port)'),
     );
-    expect(main).toContain("reason: 'synchronize-on'");
+    expect(main).not.toContain("reason: 'synchronize-on'");
     expect(main).toContain('acquireBootLeaderLock()');
+    // Lock order: synchronize lock first, then boot leader; the
+    // synchronize lock is released after NestFactory.create and
+    // before the leader heals/listen.
+    const syncAt = main.indexOf('await acquireSynchronizeLock()');
+    const leaderAt = main.indexOf('await acquireBootLeaderLock()');
+    const nestAt = main.indexOf(
+      'NestFactory.create<NestExpressApplication>',
+    );
+    const syncReleaseAt = main.indexOf('await syncLock.release();');
+    expect(syncAt).toBeGreaterThan(-1);
+    expect(leaderAt).toBeGreaterThan(syncAt);
+    expect(syncReleaseAt).toBeGreaterThan(nestAt);
   });
 });

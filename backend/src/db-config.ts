@@ -30,7 +30,10 @@
  *  a migrated DB (schema_migrations present, or FK/CHECK hardening
  *  fingerprint), with no env override, because one such boot was
  *  measured dropping FK 46->5 / CHECK 223->17 / indexes 435->396
- *  silently and run-all could not fully restore them.
+ *  silently and run-all could not fully restore them. Since
+ *  2026-12-22 the probe and the synchronize DDL also run under
+ *  run-all.sh's own advisory lock, so concurrent replicas and a
+ *  concurrent migration run serialize instead of racing DDL.
  *  See backend/migrations/README.md § "Synchronize-off workflow". */
 export interface SynchronizeEnv {
   DB_SYNCHRONIZE?: string;
