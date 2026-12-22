@@ -131,6 +131,19 @@ describe('P0 legacy-high case bypass', () => {
       owner.intercept(ctxFor(authed(OWNER_ID)), next as never),
     ).resolves.toBeDefined();
   });
+
+  it('HEAD resolves as GET (Express dispatches HEAD to the GET handler)', () => {
+    // Verified 2026-12-22 against express 5.2.1: HEAD reached the
+    // GET download handler; the matcher must not be narrower.
+    const route = legacyOwnerOnlyRouteFor(
+      'HEAD',
+      '/admin/backups/44444444-4444-4444-8444-444444444444/download',
+    );
+    expect(route?.path).toBe('/admin/backups/:id/download');
+    expect(route?.risk).toBe('high');
+    // HEAD on a read route stays unclaimed (no owner-only widening).
+    expect(legacyOwnerOnlyRouteFor('HEAD', '/admin/backups')).toBeUndefined();
+  });
 });
 
 describe('P1 impersonation case bypass + any-admin', () => {
