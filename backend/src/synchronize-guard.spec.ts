@@ -25,10 +25,10 @@ const probe = (over: Partial<SynchronizeProbe> = {}): SynchronizeProbe => ({
 
 /** Fake query answering the probe SQL + optional registry count. */
 function fakeQuery(p: SynchronizeProbe): SynchronizeQuery {
-  return async (sql: string) => {
+  return (sql: string) => {
     if (sql.includes('FROM public.schema_migrations'))
-      return { rows: [{ n: p.registryRows }] };
-    return {
+      return Promise.resolve({ rows: [{ n: p.registryRows }] });
+    return Promise.resolve({
       rows: [
         {
           registry_exists: p.registryExists,
@@ -38,7 +38,7 @@ function fakeQuery(p: SynchronizeProbe): SynchronizeQuery {
           index_count: p.indexCount,
         },
       ],
-    };
+    });
   };
 }
 
@@ -106,9 +106,9 @@ describe('classifySynchronizeTarget', () => {
 
 describe('guardSynchronizeWithQuery', () => {
   it('synchronize OFF never probes (production boot unchanged)', async () => {
-    const query = jest.fn(async () => {
-      throw new Error('must not be called');
-    });
+    const query = jest.fn(() =>
+      Promise.reject(new Error('must not be called')),
+    );
     await expect(
       guardSynchronizeWithQuery(query, { DB_SYNCHRONIZE: 'false' }),
     ).resolves.toBe(false);
@@ -168,9 +168,8 @@ describe('guardSynchronizeWithQuery', () => {
   });
 
   it('probe failure fails closed instead of booting blind', async () => {
-    const query: SynchronizeQuery = async () => {
-      throw new Error('connection refused');
-    };
+    const query: SynchronizeQuery = () =>
+      Promise.reject(new Error('connection refused'));
     await expect(
       guardSynchronizeWithQuery(query, { DB_SYNCHRONIZE: 'true' }),
     ).rejects.toThrow(/could not probe/);
