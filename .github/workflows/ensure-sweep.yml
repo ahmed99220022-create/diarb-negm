@@ -46,6 +46,19 @@ jobs:
           ./node_modules/.bin/eslint $BASE_FILES -f json > /tmp/eslint-base.json || true
           node -e "const r=require('/tmp/eslint-base.json');let e=0,w=0;for(const f of r){e+=f.errorCount;w+=f.warningCount;if(f.errorCount||f.warningCount)console.log(f.filePath.split('/src/')[1],f.errorCount,f.warningCount)}console.log('ESLINT_BASE errors='+e+' warnings='+w)"
           git -C .. checkout -q HEAD -- backend/src
+      - name: ESLint --fix patch artifact (formatting only)
+        run: |
+          FILES=$(git -C .. diff --name-only 7b7c5218...HEAD -- 'backend/src/*.ts' | sed 's#^backend/##' | tr '\n' ' ')
+          ./node_modules/.bin/eslint $FILES --fix || true
+          git -C .. diff -- backend/src > /tmp/eslint-fix.patch
+          wc -l /tmp/eslint-fix.patch
+          ./node_modules/.bin/eslint $FILES -f json > /tmp/eslint-fixed.json || true
+          node -e "const r=require('/tmp/eslint-fixed.json');let e=0,w=0;for(const f of r){e+=f.errorCount;w+=f.warningCount;if(f.errorCount||f.warningCount)console.log(f.filePath.split('/src/')[1],f.errorCount,f.warningCount)}console.log('ESLINT_FIXED errors='+e+' warnings='+w)"
+          git -C .. checkout -q HEAD -- backend/src
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: eslint-fix-patch
+          path: /tmp/eslint-fix.patch
       - name: Typecheck count (compare by name in report)
         run: |
           ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.txt 2>&1 || true
