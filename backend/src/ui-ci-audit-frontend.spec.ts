@@ -419,7 +419,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
       'Trivy MEDIUM + unfixed report (non-blocking)',
       'Trivy filesystem scan (vuln+secret+misconfig, report only)',
     ];
-    const stepBlocks = (yaml: string): Array<{ name: string; body: string }> => {
+    const stepBlocks = (
+      yaml: string,
+    ): Array<{ name: string; body: string }> => {
       const parts = yaml.split(/^ {6}- name: /m).slice(1);
       return parts.map((part) => ({
         name: part.split('\n')[0].trim(),

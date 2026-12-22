@@ -92,7 +92,11 @@ function rewriteEsmOnlyConstructs(source, sourcePath) {
       });
       return; // do not descend into the replaced node
     }
-    if (hasTopLevelRequire && ts.isIdentifier(node) && node.text === 'require') {
+    if (
+      hasTopLevelRequire &&
+      ts.isIdentifier(node) &&
+      node.text === 'require'
+    ) {
       const parent = node.parent;
       const isPropertyName =
         (ts.isPropertyAccessExpression(parent) && parent.name === node) ||

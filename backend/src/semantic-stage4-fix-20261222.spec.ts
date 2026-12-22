@@ -16,13 +16,17 @@ const read = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
 const html = read('frontend/index.html');
 
 describe('P2-S4-2/3 migration twins + verify-chain UQ guard (static; PG NOT RUN here)', () => {
-  const semantic2 = read('backend/migrations/semantic2-wallet-reversal-link-20261221.sql');
+  const semantic2 = read(
+    'backend/migrations/semantic2-wallet-reversal-link-20261221.sql',
+  );
   const money7 = read('backend/migrations/money-adv7-20261221.sql');
   const verify = read('backend/migrations/verify-chain.sh');
   it('both twins: uuid, fail-closed conversion, no varchar ADD', () => {
     for (const sql of [semantic2, money7]) {
       expect(sql).toContain('ADD COLUMN IF NOT EXISTS "reversesEntryId" uuid');
-      expect(sql).not.toContain('ADD COLUMN IF NOT EXISTS "reversesEntryId" varchar');
+      expect(sql).not.toContain(
+        'ADD COLUMN IF NOT EXISTS "reversesEntryId" varchar',
+      );
       expect(sql).toContain('ALTER COLUMN "reversesEntryId" TYPE uuid');
       expect(sql).toContain('RAISE EXCEPTION');
       expect(sql).toContain('UQ_wallet_ledger_reverses_entry');
@@ -119,8 +123,7 @@ describe('P2-S4-7 realtime stale connection cannot touch shared state', () => {
   const end = html.indexOf('\ntry{\n  /* فحص محلي رخيص', start);
   const segment = html.slice(start, end);
   const flush = async () => {
-    for (let i = 0; i < 5; i++)
-      await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   };
   function harness() {
     const state = { tok: 'A' };
@@ -143,7 +146,8 @@ describe('P2-S4-7 realtime stale connection cannot touch shared state', () => {
     };
     vm.createContext(sandbox);
     vm.runInContext(
-      segment + '\n;globalThis.__rt = __dnRt; globalThis.__connect = dnRtConnect;',
+      segment +
+        '\n;globalThis.__rt = __dnRt; globalThis.__connect = dnRtConnect;',
       sandbox,
     );
     return { state, fetches, sandbox };
@@ -221,9 +225,9 @@ describe('P2-S4-7 realtime stale connection cannot touch shared state', () => {
 
 describe('P2-S4-8 catch logging + dnCatchLog dedupe by message+site', () => {
   it('simple catch-return without dnCatchLog: only the reject() rethrow remains', () => {
-    const simple = [...html.matchAll(/catch\s*\((\w+)\)\s*\{([^{}]*)\}/g)].filter(
-      (m) => /\breturn\b/.test(m[2]) && !m[2].includes('dnCatchLog'),
-    );
+    const simple = [
+      ...html.matchAll(/catch\s*\((\w+)\)\s*\{([^{}]*)\}/g),
+    ].filter((m) => /\breturn\b/.test(m[2]) && !m[2].includes('dnCatchLog'));
     expect(simple.map((m) => m[0])).toEqual(['catch(e){ reject(e); return; }']);
   });
   it('union invariants intact: escU present, egp(x||0)=0, empty catch=0', () => {
