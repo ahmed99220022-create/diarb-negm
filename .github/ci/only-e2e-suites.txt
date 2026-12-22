@@ -1,0 +1,5 @@
+# disposable partial proof: PG/HTTP import+DTO union (never merge)
+notify8-proof
+milestone1-slice
+p2-vertical-slice
+r3fix-ui-product
