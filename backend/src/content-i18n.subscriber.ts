@@ -182,10 +182,34 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                           'manual_translation_preserved_stale')))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
+      // Stage6 proof (real PG): a NEW manual edit replacing a
+      // preserved stale twin was rejected when it landed in the
+      // same millisecond as the previous save — applyContentI18n
+      // regenerates the Arabic twin in beforeUpdate, TypeORM does
+      // not persist that mutation (not in the update diff), so
+      // matchesCurrent's source half fails while the manual target
+      // IS the entity's current twin. A manual record whose text
+      // is the current stored twin replaces a preserved stale row
+      // regardless of the equal timestamp; generated saves and
+      // replays with non-current text stay guarded as before.
+      const targetMatches = tgtCol
+        ? `EXISTS (SELECT 1 FROM public.${q(table)} e
+             WHERE e.id = $2::uuid
+               AND trim(coalesce(e.${q(tgtCol)}::text, ''))
+                   = trim(coalesce($7::text, '')))`
+        : 'FALSE';
+      const preservedStaleManualReplace = `(content_translations.status = 'stale'
+             AND content_translations.manual
+             AND content_translations."failureReason" =
+               'manual_translation_preserved_stale'
+             AND EXCLUDED.manual
+             AND content_translations."attemptAt" <= EXCLUDED."attemptAt"
+             AND ${targetMatches})`;
       const updateOrderGuard = reliableOrder
         ? `(content_translations."attemptAt" < EXCLUDED."attemptAt"
-             OR ${matchesCurrent})`
-        : matchesCurrent;
+             OR ${matchesCurrent}
+             OR ${preservedStaleManualReplace})`
+        : `(${matchesCurrent} OR ${preservedStaleManualReplace})`;
       // SAVEPOINT (R2 2026-12-17): كتابة الحالة داخل نفس معاملة
       // حفظ المحتوى؛ فشلها بدون savepoint يُجهض المعاملة كلها
       // فيتراجع حفظ المحتوى نفسه رغم ابتلاع الخطأ في JS (ثبت
