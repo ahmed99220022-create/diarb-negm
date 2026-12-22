@@ -96,9 +96,9 @@ describe('SR P1: vendor-team grant is not dead (myServiceVendors)', () => {
   });
   it('view-only team member reads but does not manage', async () => {
     const svc = setup(['service_requests.view']);
-    expect((await svc.myServiceVendors(TEAM, false)).map((v) => v.id)).toEqual(
-      [VID],
-    );
+    expect(
+      (await svc.myServiceVendors(TEAM, false)).map((v) => v.id),
+    ).toEqual([VID]);
     expect(await svc.myServiceVendors(TEAM, true)).toEqual([]);
   });
 });
@@ -163,14 +163,17 @@ describe('SR P1: vendor notification must not leak customer name pre-assign', ()
     svc.ds = fakeDs();
     const create = (
       svc as never as { create: (u: Row, d: Row) => Promise<Row> }
-    ).create;
-    await create({ id: CUST, role: 'customer' }, {
-      type: 'سباكة',
-      area: 'ديرب نجم',
-      date: dayPlus(2),
-      timeHour: 10,
-      description: 'تسريب',
-    });
+    ).create.bind(svc);
+    await create(
+      { id: CUST, role: 'customer' },
+      {
+        type: 'سباكة',
+        area: 'ديرب نجم',
+        date: dayPlus(2),
+        timeHour: 10,
+        description: 'تسريب',
+      },
+    );
     const calls = (svc.notify as jest.Mock).mock.calls as unknown[][];
     expect(calls.length).toBeGreaterThan(0);
     for (const [, , , body, data] of calls) {
@@ -225,7 +228,7 @@ describe('Jobs P2: seekers specialization must be scalar', () => {
       svc as never as {
         listSeekers: (s: unknown) => Promise<unknown>;
       }
-    ).listSeekers;
+    ).listSeekers.bind(svc);
     await expect(list({ $ne: null })).rejects.toThrow();
     await expect(list(['سباكة', 'كهرباء'])).rejects.toThrow();
   });
@@ -313,9 +316,7 @@ describe('Jobs P2: updateJob re-proves publisher powers under lock', () => {
               };
             if (e.name === 'Vendor')
               return {
-                createQueryBuilder: qbFor(
-                  vendorRow({ activityFrozen: true }),
-                ),
+                createQueryBuilder: qbFor(vendorRow({ activityFrozen: true })),
               };
             return {
               createQueryBuilder: qbFor([]),
@@ -332,7 +333,7 @@ describe('Jobs P2: updateJob re-proves publisher powers under lock', () => {
       svc as never as {
         updateJob: (id: string, u: Row, d: Row) => Promise<Row>;
       }
-    ).updateJob;
+    ).updateJob.bind(svc);
     await expect(
       update(JID, { id: VOWNER, role: 'vendor' }, { title: 'عنوان جديد' }),
     ).rejects.toThrow();
@@ -344,10 +345,7 @@ describe('source pins (race/self-dealing wiring)', () => {
     join(__dirname, 'service-requests', 'service-requests.module.ts'),
     'utf8',
   );
-  const jobs = readFileSync(
-    join(__dirname, 'jobs', 'jobs.module.ts'),
-    'utf8',
-  );
+  const jobs = readFileSync(join(__dirname, 'jobs', 'jobs.module.ts'), 'utf8');
   it('SR: team rows feed myServiceVendors; targeted self-request checks team membership', () => {
     expect(sr).toContain('teamRowGrantsWithToggles');
     expect(sr).toContain('isTeamMemberOf');
