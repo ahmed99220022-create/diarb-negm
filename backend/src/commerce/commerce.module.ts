@@ -28263,7 +28263,11 @@ export class CommerceService {
             },
             { sessionIndex: i, packageSessions: sessions },
           );
-          if (legacyKey && one.idempotentReplay === true && dto.idempotencyKey) {
+          if (
+            legacyKey &&
+            one.idempotentReplay === true &&
+            dto.idempotencyKey
+          ) {
             await this.idem
               .update(
                 {
