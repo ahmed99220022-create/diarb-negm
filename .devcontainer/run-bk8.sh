@@ -37,7 +37,7 @@ cd backend || exit 1
 step npm-ci npm ci --no-audit --no-fund
 # Embedded PostgreSQL binaries via npm (apt-get hung >10min in v1/v2).
 step pg-npm npm install --no-save --no-audit --no-fund embedded-postgres
-cat > /tmp/bk8-pg.cjs <<'EOF'
+cat > ./bk8-pg.cjs <<'EOF'
 const EmbeddedPostgres = require('embedded-postgres').default;
 (async () => {
   const pg = new EmbeddedPostgres({
@@ -52,7 +52,7 @@ const EmbeddedPostgres = require('embedded-postgres').default;
 })().catch((e) => { console.error('PG FATAL', e); process.exit(1); });
 EOF
 echo "--- STEP pg-embedded start $(date -u +%FT%TZ) ---"
-node /tmp/bk8-pg.cjs > /tmp/bk8-pg.log 2>&1 &
+node ./bk8-pg.cjs > /tmp/bk8-pg.log 2>&1 &
 PG_PID=$!
 for i in $(seq 1 36); do
   if grep -q 'embedded pg up' /tmp/bk8-pg.log; then break; fi
