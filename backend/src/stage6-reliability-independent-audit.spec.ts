@@ -164,12 +164,16 @@ describe('fencing bump (stage6 audit)', () => {
 
 describe('scheduler lock slots FIFO (stage6 audit)', () => {
   it('queued waiter is not jumped when the cap is raised', async () => {
-    process.env.SCHEDULER_MAX_CONCURRENT_LOCKS = '1';
+    // Fencing union: shared resolver floor is 3 (1/2 raised), so
+    // fill all 3 slots before queueing the waiter.
+    process.env.SCHEDULER_MAX_CONCURRENT_LOCKS = '3';
     const svc = new SubscriptionSchedulerService(null as never, undefined);
     const priv = svc as unknown as {
       acquireLockSlot: () => Promise<() => void>;
     };
     const release1 = await priv.acquireLockSlot();
+    const release2 = await priv.acquireLockSlot();
+    const release3 = await priv.acquireLockSlot();
     let waiterGot = false;
     const waiter = priv.acquireLockSlot().then((r) => {
       waiterGot = true;
@@ -191,6 +195,8 @@ describe('scheduler lock slots FIFO (stage6 audit)', () => {
     expect(waiterGot && jumperGot).toBe(true);
     rw();
     rj();
+    release2();
+    release3();
     svc.stop();
   });
 });

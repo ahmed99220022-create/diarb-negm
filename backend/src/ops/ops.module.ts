@@ -5545,7 +5545,7 @@ export class OpsService {
               'a.createdById',
             ])
             .where(
-              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL) OR a."receiptNumber" !~ '^[A-Za-z0-9٠-٩۰-۹０-９[:space:]\\-–—_.#/:;،٬\']+$')',
+              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL) OR a."receiptNumber" !~ \'^[A-Za-z0-9٠-٩۰-۹０-９[:space:]\\\\-–—_.#/:;،٬\'\']+$\')',
               { norm },
             )
             .getMany()
