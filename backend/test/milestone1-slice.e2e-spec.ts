@@ -148,7 +148,7 @@ describe('Milestone 1 slice', () => {
     // (EX-P1-1/P1-2): bare confirm is a deliberate 400.
     const bare = await upload(
       `/vendors/${vendor.id}/products/import`,
-      owner.token,
+      String(owner.token),
       'm1.csv',
       csv,
     );
@@ -200,7 +200,7 @@ describe('Milestone 1 slice', () => {
     const csv2 = [headers, 'عسل طبيعي,300,,وصف عسل,محدودة,7,عبوة,,,,نعم,,,'].join('\n');
     const prev2 = await upload(
       `/vendors/${vendor.id}/products/import/preview`,
-      owner.token,
+      String(owner.token),
       'm1b.csv',
       csv2,
     );
