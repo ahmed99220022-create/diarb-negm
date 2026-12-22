@@ -37,6 +37,35 @@ describe('stage4 API shape contract', () => {
     expect(body).not.toContain('.orderBy(\'r."createdAt"\'');
   });
 
+  it('listResources order is deterministic past the shared seed createdAt', () => {
+    // Seed = ONE transaction, so now() gives every seeded resource
+    // the same createdAt; createdAt+UUID-id ordering shuffled
+    // same-type rows between fresh DBs (academy pitch / 17:00
+    // doctor surfacing first flaked Python FULL). Both branches
+    // must tiebreak on nameAr before id.
+    const i = commerce.indexOf('async listResources(');
+    const body = commerce.slice(i, i + 9000);
+    expect(body).toContain(
+      "order: { createdAt: 'ASC', nameAr: 'ASC', id: 'ASC' }",
+    );
+    expect(body).toContain(".addOrderBy('r.nameAr', 'ASC')");
+    expect(body.indexOf(".addOrderBy('r.nameAr', 'ASC')")).toBeLessThan(
+      body.indexOf(".addOrderBy('r.id', 'ASC')"),
+    );
+  });
+
+  it('python suite picks seed resources by name and uses no blocklisted password', () => {
+    const py = read('../test-e2e.py');
+    expect(py).not.toContain('resources[0]');
+    expect(py).not.toContain('doc_resources[0]');
+    expect(py).toContain('ملعب النجوم الخماسي');
+    expect(py).toContain('د. أحمد — أطفال');
+    // assertPasswordStrength blocklists this literal; the suite
+    // registers with a strong synthetic fixture password instead.
+    expect(py).not.toContain('secret123');
+    expect(py).toContain('FIXTURE_PW');
+  });
+
   it('listResources public gate mirrors resourcePubliclyVisible (gov/news hidden)', () => {
     const i = commerce.indexOf('async listResources(');
     const body = commerce.slice(i, i + 7000);

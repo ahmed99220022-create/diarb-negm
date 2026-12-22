@@ -20596,7 +20596,11 @@ export class CommerceService {
           ...(vendorId ? { vendorId } : {}),
           ...(type ? { type } : {}),
         },
-        order: { createdAt: 'ASC' },
+        // Deterministic tiebreak: seeded rows share one createdAt
+        // (seed = one transaction, now() is transaction start), so
+        // createdAt alone leaves same-type order to chance; nameAr
+        // then id makes the list order stable across runs/DBs.
+        order: { createdAt: 'ASC', nameAr: 'ASC', id: 'ASC' },
         take,
         skip,
       });
@@ -20634,6 +20638,10 @@ export class CommerceService {
       .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
       .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
       .orderBy('r.createdAt', 'ASC')
+      // Same deterministic tiebreak as the admin branch above:
+      // nameAr before the random-UUID id, or same-createdAt seeded
+      // rows shuffle between fresh databases.
+      .addOrderBy('r.nameAr', 'ASC')
       .addOrderBy('r.id', 'ASC')
       .take(take)
       .skip(skip);
