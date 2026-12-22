@@ -2639,6 +2639,19 @@ export class AdminService {
         GROUP BY d.status ORDER BY d.status`,
       [u.id],
     );
+    // Stage6 delete-races round3 (live-proven): deleting a COURIER
+    // user bound nothing about HIS jobs — the cascade unlinked
+    // courierId and left an accepted/picked_up/on_way job with no
+    // courier (goods stranded, membership poisoned). Bind his job
+    // statuses into the preview fingerprint like the customer's.
+    const courierDeliveryStatuses = await this.ds.query<
+      Array<{ status: string; n: number }>
+    >(
+      `SELECT d.status, COUNT(*)::int AS n FROM deliveries d
+        WHERE d."courierId" IN (SELECT id FROM couriers WHERE "userId" = $1)
+        GROUP BY d.status ORDER BY d.status`,
+      [u.id],
+    );
     return {
       userId: u.id,
       fullName: u.fullName,
@@ -2650,6 +2663,7 @@ export class AdminService {
       walletBalance: Math.round(Number(walletRow?.[0]?.bal ?? 0) * 100),
       orderStatuses,
       deliveryStatuses,
+      courierDeliveryStatuses,
       counts: {
         vendors: vendorRows.length,
         orders,
@@ -2887,6 +2901,38 @@ export class AdminService {
           throw new ConflictException(
             'ماينفعش تمسح المستخدم ده: المندوب استلم طلب من طلباته ولسه شايله — كمّل التسليم أو سوّي الحالة الأول وبعدين امسح',
           );
+        }
+        // Stage6 delete-races round3 (live-proven delete=200 +
+        // job accepted/courierId=null): a courier user with a LIVE
+        // assigned job (accepted/picked_up/on_way) must not be
+        // deleted under the job. Lock order matches accept
+        // (courier row -> delivery) so an in-flight accept /
+        // apologize / reassign either commits first (seen here:
+        // live job 409, or released job + stale preview 409) or
+        // waits and then finds the courier gone — never an
+        // accepted job with no courier. A pending offer or
+        // delivered history still unlinks and deletes as before.
+        const myCourierRows = await tx.query<Array<{ id: string }>>(
+          `SELECT id FROM couriers WHERE "userId" = $1 ORDER BY id FOR UPDATE`,
+          [id],
+        );
+        if (myCourierRows.length) {
+          const courierJobs = await tx.query<
+            Array<{ id: string; status: string }>
+          >(
+            `SELECT id, status FROM deliveries
+              WHERE "courierId" = ANY($1) ORDER BY id FOR UPDATE`,
+            [myCourierRows.map((c) => c.id)],
+          );
+          if (
+            courierJobs.some((j) =>
+              ['accepted', 'picked_up', 'on_way'].includes(j.status),
+            )
+          ) {
+            throw new ConflictException(
+              'ماينفعش تمسح المستخدم ده: هو مندوب وعنده مهمة توصيل شغالة دلوقتي — كمّل المهمة أو اعتذر عنها أو أعد إسنادها الأول وبعدين امسح',
+            );
+          }
         }
         // Stage6 on_way/group race: the pre-tx preview re-check
         // cannot see a confirm-code that commits while this tx
