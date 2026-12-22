@@ -20,7 +20,13 @@
 -- aborts the whole file (the runner wraps it in one transaction)
 -- with a count, never a silent delete/NULL/cast. Fix the named
 -- rows by hand, then re-run. Idempotent; empty-DB safe; deletes
--- nothing. RLS re-asserted in-file (no new table).
+-- nothing. RLS re-asserted in-file (no new table). The two
+-- recruiter-history indexes are deliberately NOT re-declared here:
+-- coverage-service-20261221.sql runs immediately after this file
+-- and creates both IF NOT EXISTS unconditionally (even when the
+-- table pre-exists), so re-asserting them here would only duplicate
+-- the index names across the chain, which verify-chain's static
+-- check rightly refuses.
 DO $covuuid$
 DECLARE
   col text;
@@ -96,14 +102,7 @@ BEGIN
     ALTER COLUMN "vendorId" SET NOT NULL;
 
   ALTER TABLE vendor_recruiter_history ENABLE ROW LEVEL SECURITY;
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name = 'vendor_recruiter_history'
-                AND column_name = 'effectiveFrom') THEN
-    CREATE INDEX IF NOT EXISTS "IDX_vendor_recruiter_history_vendor_from"
-      ON vendor_recruiter_history ("vendorId", "effectiveFrom");
-  END IF;
-  CREATE INDEX IF NOT EXISTS "IDX_vendor_recruiter_history_employee"
-    ON vendor_recruiter_history ("employeeId");
+  -- Indexes: created by the immediately following applied file
+  -- (see header); not re-declared here.
 END
 $covuuid$;
