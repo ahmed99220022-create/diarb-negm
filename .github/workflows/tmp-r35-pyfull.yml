@@ -1,0 +1,92 @@
+name: tmp-verify-pyfull-r35
+on:
+  push:
+    branches: [tmp-verify-pyfull-r35-20261222]
+permissions:
+  contents: read
+jobs:
+  python-full:
+    name: Python FULL (test-e2e.py)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install + build backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm run build
+      - name: Targeted jest (stage4 resources order contract)
+        working-directory: backend
+        run: npx jest src/stage4-api-shape-contract.spec.ts --runInBand 2>&1 | tee /tmp/jest-stage4.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Boot fresh seeded backend and run Python FULL
+        env:
+          DB_NAME: diarbnegm_ci_python
+          E2E_BASE: http://127.0.0.1:3000
+          PGPORT: '5432'
+          # Test-stack only: Python FULL makes >1200 requests/min from
+          # one IP; at the production default the global limiter 429s
+          # mid-suite (R14 ad list, then cascade). Ceilings per
+          # backend/src/rate-limit-window.ts; prod config refuses
+          # values above them, so this cannot leak into production.
+          GLOBAL_RATE_LIMIT_IP: '12000'
+          GLOBAL_RATE_LIMIT_USER: '6000'
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh fresh diarbnegm_ci_python
+          cd backend
+          python3 test-e2e.py 2>&1 | tee /tmp/python-full.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Python FULL"
+            echo '```'
+            echo "Log excerpt only — the Python FULL job result above is the verdict; PASS/FAIL below are log-line counts, not the suite total."
+            grep -c '^PASS ' /tmp/python-full.log | sed 's/^/PASS lines: /' || true
+            grep -c '^FAIL ' /tmp/python-full.log | sed 's/^/FAIL lines: /' || true
+            grep -E '^[0-9]+/[0-9]+ checks passed$' /tmp/python-full.log || { echo "ERROR: no final checks-passed line in Python FULL log — summary integrity failure"; exit 1; }
+            grep '^FAIL ' /tmp/python-full.log || true
+            tail -n 30 /tmp/python-full.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Python FULL log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-full-log
+          path: /tmp/python-full.log
+          retention-days: 3
+          if-no-files-found: ignore
