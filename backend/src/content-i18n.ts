@@ -1219,11 +1219,11 @@ export function translateArToEn(text?: string | null): string {
     latinSlots.push(m);
     return `\u0003${idx}\u0004`;
   };
-  // P2-3: رابط/بريد/هاشتاج/رقم هاتف وحدة واحدة لا تتكسر ولا
+  // P2-3: رابط/بريد/هاشتاج/@mention/رقم هاتف وحدة واحدة لا تتكسر ولا
   // تتغير أرقامها العربية الشكل.
   const protectedSrc = src
     .replace(
-      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
       protect,
     )
     .replace(/[٠-٩]{10,}/g, protect)
@@ -1356,7 +1356,7 @@ export function translateEnToAr(text?: string | null): string {
   };
   const protectedSrc = src
     .replace(
-      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
       protectAr,
     )
     .replace(/[\u0600-\u06FF]+/g, protectAr);
@@ -1493,7 +1493,7 @@ export function assessTranslationQuality(
     if (!/[\u0600-\u06FF]/.test(src)) return done(true, [], 0, null);
     let work = ` ${normKey(
       src.replace(
-        /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g,
+        /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
         ' ',
       ),
     )} `;
@@ -1532,16 +1532,36 @@ export function assessTranslationQuality(
   }
   if (!/[A-Za-z]/.test(src)) return done(true, [], 0, null);
   const toks = src
-    .replace(/https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+/g, ' ')
+    .replace(/https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g, ' ')
     // i18n8 P1-2: hyphenated compounds («gluten-free») tokenise
     // as their parts, so the quality gate sees known words.
-    .split(/[\s/\\|,;:!?()«»"'-]+/)
-    .map((t) => t.replace(/^[-.]+|[-.]+$/g, ''))
+    // properNameOnly resolve: apostrophe stays inside a token
+    // (O'Brien, vendor's) and ™/®/© suffixes strip, so explicit
+    // brand shapes reach the proper-name exemptions below.
+    .replace(/’/g, "'")
+    .split(/[\s/\\|,;:!?()«»"-]+/)
+    .map((t) => t.replace(/^[-.'™®©]+|[-.'™®©]+$/g, ''))
     .filter((t) => /[A-Za-z]/.test(t));
   const unknown = toks.filter((t) => {
     if (/\d/.test(t)) return false; // أكواد/موديلات
     if (/^[A-Z]{2,}$/.test(t)) return false; // اختصارات
     if (/^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(t)) return false; // CamelCase ماركة
+    // properNameOnly resolve: explicit brand shapes the CamelCase/
+    // acronym exemptions intend to honour — lowerCamel (iPhone,
+    // eBay), ampersand acronym (H&M, AT&T), apostrophe name
+    // (O'Brien, D'Angelo, L'Oreal). Unmarked lowercase unknown
+    // still blocks below.
+    if (/^[a-z]+(?:[A-Z][a-z]*)+$/.test(t)) return false;
+    if (/^[A-Z]+(?:&[A-Z]+)+$/.test(t)) return false;
+    if (/^[A-Za-z]'[A-Z][a-z]+$/.test(t)) return false;
+    // Possessive of a known/Titlecase word (vendor's, Ahmed's)
+    // is that word, not an unknown.
+    const bare = t.replace(/'s$/i, '');
+    if (
+      bare !== t &&
+      (EN_TO_AR.has(bare.toLowerCase()) || /^[A-Z][a-z]+$/.test(bare))
+    )
+      return false;
     // i18n8 P2-8: a Titlecase unknown is a proper name/brand kept
     // as written («Ahmed Nagah»), not a missing translation.
     if (/^[A-Z][a-z]+$/.test(t) && !EN_TO_AR.has(t.toLowerCase())) return false;
