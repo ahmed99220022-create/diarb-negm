@@ -4462,7 +4462,7 @@ s, _r14b_subs = call("GET", "/subscriptions/admin/subscribers", admin)
 _r14b_row = next((r for r in (_r14b_subs.get("subscribers") or []) if r.get("vendorId") == rest["id"]), None) if s == 200 else None
 check("R14-B2 subscribers row carries pendingRefundDeductions for the business",
       _r14b_row is not None and float(_r14b_row.get("pendingRefundDeductions") or 0) >= 120, _r14b_row)
-s, _r14b_dup = call("POST", "/refunds", customer, {"orderId": _r14b_o1id})
+s, _r14b_dup = call("POST", "/refunds", customer, {"orderId": _r14b_o1id, "reason": "تكرار اختبار R14"})
 check("R14-B2 duplicate refund request for the same order -> 409", s == 409, _r14b_dup)
 s, _r14b_reap = call("POST", f"/refunds/{_r14b_req1}/approve", admin)
 check("R14-B2 double approve is idempotent (no second credit)",
@@ -4593,7 +4593,7 @@ check("R14-B2 defective delivered product -> replacement request, amount 0, pend
 s, _r14b_ap9 = call("POST", f"/refunds/{_r14b_def9['id']}/approve", admin)
 check("R14-B2 defective replacement approved, wallet unchanged (no money moves)",
       s in (200, 201) and _r14b_ap9.get("status") == "approved" and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_ap9)
-s, _r14b_bad9b = call("POST", "/refunds", customer, {"orderId": _r14b_o9id, "defective": True})
+s, _r14b_bad9b = call("POST", "/refunds", customer, {"orderId": _r14b_o9id, "defective": True, "reason": "المنتج معيوب"})
 check("R14-B2 duplicate defective request -> 409", s == 409, s)
 
 # --- field booking >48h: full refund (note 15) ---
@@ -4682,7 +4682,7 @@ _r14b_sf = _r14b_scx.get("refund") or {}
 check("R14-B2 general booking cancel <24h -> NO refund, rejected request recorded",
       s in (200, 201) and float(_r14b_sf.get("amount") or 0) == 0 and _r14b_sf.get("rule") == "booking_none_24h"
       and _r14b_sf.get("status") == "rejected" and _r14b_sf.get("refundRequestId") is not None, _r14b_scx)
-s, _r14b_sref = call("POST", "/refunds", customer, {"bookingId": _r14b_sbid})
+s, _r14b_sref = call("POST", "/refunds", customer, {"bookingId": _r14b_sbid, "reason": "اختبار R14"})
 check("R14-B2 refund request on the already-cancelled booking (note 18 path) -> same 0 outcome",
       s in (200, 201) and float(_r14b_sref.get("amount") or 0) == 0 and _r14b_sref.get("rule") == "booking_none_24h", _r14b_sref)
 
@@ -4691,7 +4691,7 @@ s, _r14b_v1 = call("POST", "/refunds", customer, {})
 check("R14-B2 refund request with no target -> 400", s == 400, s)
 s, _r14b_v2 = call("POST", "/refunds", customer, {"orderId": _r14b_o1id, "bookingId": _r14b_sbid})
 check("R14-B2 refund request with both targets -> 400", s == 400, s)
-s, _r14b_v3 = call("POST", "/refunds", customer, {"orderId": "00000000-0000-0000-0000-000000000000"})
+s, _r14b_v3 = call("POST", "/refunds", customer, {"orderId": "00000000-0000-0000-0000-000000000000", "reason": "اختبار R14"})
 check("R14-B2 refund request for unknown order -> 404", s == 404, s)
 
 # ===== ROUND 14 (B4 — halls/weddings + ads merge: notes 22, 23, 25, 26, 12, 36) =====
@@ -9051,7 +9051,7 @@ check("R25 Z2 unpaid order created (awaiting_payment_confirmation / unpaid)",
       s in (200, 201) and _r25_oid is not None and _r25_o.get("status") == "awaiting_payment_confirmation"
       and _r25_o.get("paymentStatus") == "awaiting_payment_confirmation", _r25_o)
 if _r25_oid:
-    s, _r25_rf = call("POST", "/refunds", customer, {"orderId": _r25_oid})
+    s, _r25_rf = call("POST", "/refunds", customer, {"orderId": _r25_oid, "reason": "اختبار R25"})
     check("R25 Z2 POST /refunds on UNPAID order is NOT a 500 (rejected zero-amount request)",
           s in (200, 201) and str(_r25_rf.get("requestNumber") or "").startswith("RF-")
           and _r25_rf.get("status") == "rejected" and float(_r25_rf.get("amount") or 0) == 0
@@ -9060,7 +9060,7 @@ if _r25_oid:
     check("R25 Z2 unpaid order is NOT cancelled by the refund request (still awaiting payment)",
           s == 200 and _r25_og.get("status") == "awaiting_payment_confirmation"
           and _r25_og.get("paymentStatus") == "awaiting_payment_confirmation", _r25_og)
-    s, _r25_rf2 = call("POST", "/refunds", customer, {"orderId": _r25_oid})
+    s, _r25_rf2 = call("POST", "/refunds", customer, {"orderId": _r25_oid, "reason": "اختبار R25"})
     check("R25 Z2 repeat refund on the unpaid order is idempotent (same rejected request, order still active)",
           s in (200, 201) and _r25_rf2.get("id") == _r25_rf.get("id")
           and _r25_rf2.get("status") == "rejected", (_r25_rf2, s))
@@ -9089,7 +9089,7 @@ _r25_bid = _r25_b.get("id") if s in (200, 201) else None
 check("R25 Z2 unpaid booking created (awaiting_payment_confirmation)",
       s in (200, 201) and _r25_bid is not None and _r25_b.get("status") == "awaiting_payment_confirmation", _r25_b)
 if _r25_bid:
-    s, _r25_brf = call("POST", "/refunds", customer, {"bookingId": _r25_bid})
+    s, _r25_brf = call("POST", "/refunds", customer, {"bookingId": _r25_bid, "reason": "اختبار R25"})
     check("R25 Z2 POST /refunds on UNPAID booking is NOT a 500 (rejected zero-amount request)",
           s in (200, 201) and str(_r25_brf.get("requestNumber") or "").startswith("RF-")
           and _r25_brf.get("status") == "rejected" and float(_r25_brf.get("amount") or 0) == 0
@@ -9136,21 +9136,33 @@ def _r25_merchant_with_credit(tag):
     assert _ent is not None and _ent.get("requestNumber") == _rn, f"R25 {tag} wallet entry before delete: {_ent} vs {_rn}"
     return mtok, muid, _vid, _req, _rn
 
+def _zero_vendor_wallet(vid):
+    """Settle/spend every customer's per-vendor balance to zero
+    (psql fixture, same pattern as R19 B-02e): wallet-extra P2-3
+    blocks merchant/vendor delete while an unspent balance would
+    be stranded; the historical approved refund then no longer
+    blocks (2026-12-22)."""
+    psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+         f"SELECT gen_random_uuid(), \"userId\", \"vendorId\", 'wallet_spend', -SUM(amount), 0, NOW() "
+         f"FROM wallet_ledger WHERE \"vendorId\"='{vid}' GROUP BY \"userId\", \"vendorId\" "
+         f"HAVING ABS(SUM(amount)) > 0.004;")
+
 # --- Z4 path A: DELETE /admin/users/:id (the merchant's account) ---
 _r25a_mtok, _r25a_muid, _r25a_vid, _r25a_req, _r25a_rn = _r25_merchant_with_credit("a")
 check("R25 Z4-A merchant fixture ready (approved refund credited, wallet entry carries RF-…)",
       str(_r25a_rn or "").startswith("RF-"), _r25a_rn)
 s, _r25a_wpre = call("GET", "/wallet/mine", customer)
 _r25a_bal_pre = float(next((p.get("balance") for p in (_r25a_wpre.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0))
+_zero_vendor_wallet(_r25a_vid)
 s, _r25a_del = delete_user_previewed(_r25a_muid, admin)
 check("R25 Z4-A merchant user deleted (200)",
       s == 200 and _r25a_del.get("deleted") is True, (_r25a_del, s))
 _r25a_ent, _r25a_wpost = _r25_wallet_entry(_r25a_req)
 check("R25 Z4-A wallet entry keeps its requestNumber after the merchant user is deleted",
       _r25a_ent is not None and _r25a_ent.get("requestNumber") == _r25a_rn, _r25a_ent)
-check("R25 Z4-A wallet balance + vendor name unchanged after the merchant user is deleted",
+check("R25 Z4-A wallet entry amount + vendor name unchanged after delete (balance settled to zero first)",
       _r25a_ent is not None and float(_r25a_ent.get("amount") or 0) == 60
-      and float(next((p.get("balance") for p in (_r25a_wpost.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0)) == _r25a_bal_pre
+      and float(next((p.get("balance") for p in (_r25a_wpost.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0)) == 0
       and _r25a_ent.get("vendorName"), _r25a_ent)
 # The request ROW itself is gone with the vendor (R17 contract —
 # the user-delete cascade deletes settled/rejected request rows;
@@ -9170,6 +9182,7 @@ check("R25 Z4-A refund_requests row is gone in the DB (psql) yet the wallet keep
 _r25b_mtok, _r25b_muid, _r25b_vid, _r25b_req, _r25b_rn = _r25_merchant_with_credit("b")
 check("R25 Z4-B merchant fixture ready (approved refund credited, wallet entry carries RF-…)",
       str(_r25b_rn or "").startswith("RF-"), _r25b_rn)
+_zero_vendor_wallet(_r25b_vid)
 s, _r25b_del = call("DELETE", f"/vendors/{_r25b_vid}", admin)
 check("R25 Z4-B vendor hard-deleted (200)",
       s == 200 and _r25b_del.get("deleted") is True, (_r25b_del, s))
@@ -9278,7 +9291,7 @@ if _w1_oid:
 # --- W1: POST /refunds on unpaid still 201 + order stays; then cancel dedups ---
 _w1b_o = _r26_unpaid_order(rest["id"], p1["id"])
 _w1b_oid = _w1b_o["id"]
-s, _w1b_rf = call("POST", "/refunds", customer, {"orderId": _w1b_oid})
+s, _w1b_rf = call("POST", "/refunds", customer, {"orderId": _w1b_oid, "reason": "اختبار R26"})
 check("R26 W1 POST /refunds on unpaid still 201 rejected zero-amount (R25 Z2 unchanged)",
       s in (200, 201) and str(_w1b_rf.get("requestNumber") or "").startswith("RF-")
       and _w1b_rf.get("status") == "rejected" and float(_w1b_rf.get("amount") or 0) == 0
@@ -9286,7 +9299,7 @@ check("R26 W1 POST /refunds on unpaid still 201 rejected zero-amount (R25 Z2 unc
 s, _w1b_og = call("GET", f"/orders/{_w1b_oid}", customer)
 check("R26 W1 order stays active after POST /refunds on unpaid",
       s == 200 and _w1b_og.get("status") == "awaiting_payment_confirmation", _w1b_og)
-s, _w1b_rf2 = call("POST", "/refunds", customer, {"orderId": _w1b_oid})
+s, _w1b_rf2 = call("POST", "/refunds", customer, {"orderId": _w1b_oid, "reason": "اختبار R26"})
 check("R26 W1 repeat POST /refunds on unpaid is idempotent (same request)",
       s in (200, 201) and _w1b_rf2.get("id") == _w1b_rf.get("id"), (_w1b_rf2, s))
 s, _w1b_cx = call("POST", f"/orders/{_w1b_oid}/cancel", customer, {"reason": "اختبار R26 W1"})
@@ -9318,6 +9331,7 @@ check("R26 W1 exactly ONE refund row exists for the cancelled paid order",
 s, _w1c_apr = call("POST", f"/refunds/{_w1c_rf.get('refundRequestId')}/approve", admin)
 check("R26 W1 paid-cancel fixture: refund approved in cleanup",
       s in (200, 201) and _w1c_apr.get("status") == "approved", (_w1c_apr, s))
+_zero_vendor_wallet(_w1c_vid)
 s, _w1c_del = call("DELETE", f"/vendors/{_w1c_vid}", admin)
 check("R26 W1 paid-cancel fixture: vendor deleted in cleanup",
       s == 200 and _w1c_del.get("deleted") is True, (_w1c_del, s))
@@ -9356,7 +9370,7 @@ if _w1bk_id:
     check("R26 W1 second unpaid booking created for refund-then-cancel",
           s in (200, 201) and _w1bk2_id is not None, _w1bk2)
     if _w1bk2_id:
-        s, _w1bk2_rf = call("POST", "/refunds", customer, {"bookingId": _w1bk2_id})
+        s, _w1bk2_rf = call("POST", "/refunds", customer, {"bookingId": _w1bk2_id, "reason": "اختبار R26"})
         check("R26 W1 POST /refunds on unpaid booking still 201 rejected (R25 Z2 twin unchanged)",
               s in (200, 201) and _w1bk2_rf.get("status") == "rejected"
               and _w1bk2_rf.get("rule") == "not_paid", (_w1bk2_rf, s))
@@ -9387,6 +9401,7 @@ if _w2b_pid:
     _w2b_urid = _w2b_urf.get("refundRequestId")
 else:
     _w2b_urid = None
+_zero_vendor_wallet(_w2b_vid)
 s, _w2b_del = call("DELETE", f"/vendors/{_w2b_vid}", admin)
 check("R26 W2-B vendor hard-deleted (200)",
       s == 200 and _w2b_del.get("deleted") is True, (_w2b_del, s))
@@ -9416,6 +9431,7 @@ _w2a_ent_pre, _w2a_wpre = _r25_wallet_entry(_w2a_req)
 check("R26 W2-A fixture ready (wallet entry carries the vendor name before delete)",
       _w2a_ent_pre is not None and _w2a_ent_pre.get("vendorName") == _w2a_name
       and _w2a_ent_pre.get("requestNumber") == _w2a_rn, _w2a_ent_pre)
+_zero_vendor_wallet(_w2a_vid)
 s, _w2a_del = delete_user_previewed(_w2a_muid, admin)
 check("R26 W2-A merchant user deleted (200)",
       s == 200 and _w2a_del.get("deleted") is True, (_w2a_del, s))
@@ -9474,8 +9490,9 @@ check("R26 W3-B business is intact after the refused delete",
 s, _w3b_apr = call("POST", f"/refunds/{_w3b_req}/approve", admin)
 check("R26 W3-B fixture: refund approved (approved is NOT unsettled, R19)",
       s in (200, 201) and _w3b_apr.get("status") == "approved", (_w3b_apr, s))
+_zero_vendor_wallet(_w3b_vid)
 s, _w3b_del2 = call("DELETE", f"/vendors/{_w3b_vid}", admin)
-check("R26 W3 business delete succeeds once the refund is approved",
+check("R26 W3 business delete succeeds once the refund is approved and its balance settled",
       s == 200 and _w3b_del2.get("deleted") is True, (_w3b_del2, s))
 s, _w3b_udel = delete_user_previewed(_w3b_muid, admin)
 check("R26 W3-B merchant user deleted in cleanup",
@@ -9887,7 +9904,7 @@ check("R35 D-S3-08: supermarket description carries no free-delivery-over-200 pr
 
 # ================= R35 F-ADS — news, listings, D-05 paid ads, packages, N46 =================
 # News persistence (S6-D1/D12): real entity + endpoints, no demo seed.
-s, _n1 = call("POST", "/news", admin, {"title": "خبر اختبار R35", "body": "نص خبر الاختبار", "source": "إدارة المنصة", "cat": "عام"})
+s, _n1 = call("POST", "/news", admin, {"title": "خبر اختبار R35", "body": "نص خبر الاختبار", "source": "إدارة المنصة", "cat": "أخبار المدينة"})
 check("R35 news created by owner", s in (200, 201) and _n1.get("id") and _n1.get("source") == "إدارة المنصة", _n1)
 s, _nbad = call("POST", "/news", admin, {"title": "بلا مصدر", "body": "x"})
 check("R35 news without source rejected (400)", s == 400, _nbad)
