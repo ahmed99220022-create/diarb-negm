@@ -6225,11 +6225,27 @@ export class PeopleService {
 
   /** R35 (D-17) — ensure a plan has at least one price-history row
    *  (seeded from its current price at its creation time), so
-   *  priceAtMonth can price past months for legacy plans. */
+   *  priceAtMonth can price past months for legacy plans.
+   *  E10: count-then-insert with no unique backstop on
+   *  plan_price_history — two concurrent ensures for a history-less
+   *  plan both counted 0 and both seeded (proven synthetic on PG
+   *  16.4: 2 seed rows). The sole caller today (updatePlan) already
+   *  holds the `plan:<id>` advisory lock, but ensure must not rely
+   *  on every future caller remembering it: take a seed advisory
+   *  xact lock inside the caller's transaction BEFORE the count, so
+   *  the loser waits for the winner's commit and then counts the
+   *  seeded row. Lock order plan:<id> -> seed key, taken nowhere
+   *  else, so no cycle. Unit fakes without em.query keep the
+   *  legacy unlocked behaviour (their mutexes serialise). */
   private async ensurePlanPriceHistory(
     plan: SubscriptionPlan,
     em?: EntityManager | null,
   ) {
+    if (em && typeof em.query === 'function') {
+      await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `plan-price-history-seed:${plan.id}`,
+      ]);
+    }
     const repo = this.moneyRepo(
       em ?? null,
       PlanPriceHistory,
