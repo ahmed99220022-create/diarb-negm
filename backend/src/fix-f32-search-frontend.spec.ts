@@ -142,7 +142,7 @@ describe('F32 restored — source pins (search inputs, buttons, grids)', () => {
     );
     expect(HTML).toContain('onclick="w4DirMore()">عرض المزيد</button>');
     expect(HTML).toContain('>عرض حركات أقدم</button>');
-    expect(HTML).toContain("wfinLoadLedgerMore(\\'' + view + '\\')");
+    expect(HTML).toContain("wfinLoadLedgerMore(\\'' + escJs(view) + '\\')");
   });
 
   it('pieces that never got lost are still there (not duplicated)', () => {

@@ -229,7 +229,12 @@ describe('Task-B commission cash piastre + exact cap', () => {
       // platform owner, exempt; piastre/cap rules then decide.
       ds: {
         getRepository: () => ({
-          findOne: () => Promise.resolve({ id: UID, role: 'admin' }),
+          findOne: () =>
+            Promise.resolve({
+              id: UID,
+              role: 'admin',
+              email: 'owner@example.test',
+            }),
         }),
       },
       assertOwner: () => Promise.resolve(undefined),

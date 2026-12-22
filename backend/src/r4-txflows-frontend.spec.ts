@@ -55,6 +55,7 @@ function makeCtx(over: Record<string, unknown> = {}): TxCtx {
     BK: { biz: null, date: null, start: null, hours: 1 },
     NO_PAY_CATS: ['estate', 'jobs', 'gov', 'classified', 'news', 'cars'],
     dnPick: (ar: string) => ar,
+    dnPickContent: (ar: string) => ar,
     esc: (v: string | number | null | undefined) => String(v ?? ''),
     escU: (v: string | number | null | undefined) => String(v ?? ''),
     escJs: (v: string | number | null | undefined) => String(v ?? ''),

@@ -7,9 +7,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
+const __escJsSrc =
+  "function escJs(s){ return String(s==null?'':s).replace(/\\\\/g,'\\\\\\\\').replace(/'/g,\"\\\\'\").replace(/\\r/g,'\\\\r').replace(/\\n/g,'\\\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;'); }";
+const __dnPickContentSrc =
+  "function dnPickContent(ar, en){ return ar || en || ''; }";
 function evalFactory<T>(params: string[], body: string): T {
   return vm.runInNewContext(
-    `(function(${params.join(',')}){ ${body} })`,
+    `(function(${params.join(',')}){ ${__escJsSrc}\n${__dnPickContentSrc}\n${body} })`,
     {},
   ) as T;
 }

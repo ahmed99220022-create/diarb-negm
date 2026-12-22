@@ -92,6 +92,16 @@ function makeCtx(opts: {
     },
     window: { __w45: { viewing: opts.ops ?? [] } },
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     bizOf: (id: string) => ({ id, name: 'قاعة الاختبار' }),
     hasCode: (c: string) => (opts.codes ?? []).includes(c),
     teamMembershipFor: (bizId: string) => {

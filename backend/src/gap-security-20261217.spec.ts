@@ -492,6 +492,15 @@ describe('gap-security 10) raw SQL interpolation allowlist', () => {
             /^this\.selectList\(table\)$/.test(expr) ||
             /^qIdent\(r\.(table|column)_name\)$/.test(expr) ||
             /^table\.replace\(/.test(expr) ||
+            // Reviewed 2026-12-22: literal column fold, numeric
+            // timeout floor, fixed DDL type map, identifier-
+            // validated JSON key, literal batch size.
+            /^fold\('[\w."]+'\)$/.test(expr) ||
+            /^Math\.floor\(/.test(expr) ||
+            expr === 'ACTION_IDEMPOTENCY_ADDABLE[want.name]' ||
+            expr === 'foldExpr' ||
+            expr === 'detailKey' ||
+            expr === 'BATCH' ||
             [
               'normLike',
               'like',

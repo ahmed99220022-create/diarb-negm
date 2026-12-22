@@ -48,6 +48,7 @@ const sandbox: Record<string, unknown> = {
   safeHref: esc,
   methodLabel: () => 'إنستا باي',
   dnPick: (ar: string) => ar,
+  dnPickContent: (ar: string) => ar,
   dnEnrichFromMirror: (e: unknown) => e,
 };
 const ctx = vm.createContext(sandbox);

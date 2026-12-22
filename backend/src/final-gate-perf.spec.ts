@@ -158,7 +158,24 @@ describe('final-gate-perf: subscription summary context', () => {
       'total',
       'vendorId',
     ]);
-    expect(Object.keys(captured.bookings.select)).toHaveLength(15);
+    expect(Object.keys(captured.bookings.select).sort()).toEqual([
+      'balanceMethod',
+      'commissionAccruesSnapshot',
+      'commissionRateSnapshot',
+      'createdAt',
+      'id',
+      'paidAmount',
+      'paidCashAmount',
+      'paidOnlineAmount',
+      'paymentMethod',
+      'paymentStatus',
+      'resourceId',
+      'resourceType',
+      'status',
+      'totalPrice',
+      'vendorId',
+      'walletCreditApplied',
+    ]);
     expect(Object.keys(captured.refunds.select).sort()).toEqual([
       'amount',
       'bookingId',

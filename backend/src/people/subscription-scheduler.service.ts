@@ -54,6 +54,7 @@ import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { isLocalDevEnv } from '../prod-env';
 import { parseOpsBool } from '../env-bool';
+import { AsyncLocalStorage } from 'async_hooks';
 import {
   bumpFencingToken,
   createFencingContext,
@@ -488,14 +489,34 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  honoured SCHEDULER_LOCK=off there. Production-like (Railway
    *  markers included) and bare boots now fail closed, matching
    *  every other gate in prod-env.ts. */
+  /** Nesting depth of withDistributedLock in the current async
+   *  context. A lock taken INSIDE another locked run (daily tasks
+   *  run inside the daily-job lock) must not consume a second
+   *  concurrency slot: with the default cap of 2, one hung
+   *  exclusive daily task (zombie holding its slot until it
+   *  settles, i.e. possibly forever) plus the daily-job slot
+   *  deadlocked every following daily task on acquireLockSlot.
+   *  Nested runs are sequential inside their parent, so the slot
+   *  bound on independent lock holders is unchanged; the zombie
+   *  still holds its advisory lock, which is the exclusivity
+   *  mechanism. */
+  private lockNesting = new AsyncLocalStorage<number>();
   async withDistributedLock<T>(
     name: string,
     fn: (ctx: FencingContext) => Promise<T>,
     opts: SchedulerTaskOptions = {},
   ): Promise<DistributedLockResult<T>> {
+    const depth = this.lockNesting.getStore() ?? 0;
+    if (depth > 0) {
+      return this.lockNesting.run(depth + 1, () =>
+        this.withDistributedLockInner(name, fn, opts),
+      );
+    }
     const releaseSlot = await this.acquireLockSlot();
     try {
-      return await this.withDistributedLockInner(name, fn, opts);
+      return await this.lockNesting.run(1, () =>
+        this.withDistributedLockInner(name, fn, opts),
+      );
     } finally {
       releaseSlot();
     }

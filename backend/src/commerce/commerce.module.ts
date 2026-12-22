@@ -4387,7 +4387,7 @@ export class CommerceService {
                 }
               } catch (e) {
                 /* الإشعار جهد إضافي — الانضمام نفسه تم، بس الفشل يتلوّج */
-                console.error('[group-join-notify] failed', e);
+                console.error('[group-join-notify] failed', redactLogString(e instanceof Error ? e.message : String(e)));
               }
             }
             return d;

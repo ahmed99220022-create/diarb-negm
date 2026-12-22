@@ -22,6 +22,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
     delete process.env.RAILWAY_ENVIRONMENT_NAME;
     delete process.env.BUILD_COMMIT_SHA;
     delete process.env.GIT_COMMIT_SHA;
+    delete process.env.SCHEDULER_ENABLED;
   });
 
   afterEach(() => {

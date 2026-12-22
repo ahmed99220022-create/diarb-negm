@@ -105,6 +105,7 @@ function makeCtx(over: Record<string, unknown> = {}): TeamBCtx {
       return ar;
     },
     esc: (v: string | number | null | undefined) => String(v == null ? '' : v),
+    dnPickContent: (ar: string) => ar,
     escU: (v: string | number | null | undefined) => String(v == null ? '' : v),
     escJs: (v: string | number | null | undefined) =>
       String(v == null ? '' : v),

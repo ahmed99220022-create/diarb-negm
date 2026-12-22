@@ -1247,6 +1247,17 @@ export function validateProductImport(
         );
       else unit = mapped;
     }
+    // Food-extra F-14 cross-check: fractional stock only for
+    // kilo/liter — a piece/pack product cannot hold 2.5 units.
+    if (
+      quantityType === 'limited' &&
+      !Number.isInteger(stock) &&
+      unit !== 'kilo' &&
+      unit !== 'liter'
+    )
+      errs.push(
+        'الكمية الكسرية للكيلو واللتر بس — للقطعة والعبوة اكتب عددًا صحيحًا.',
+      );
 
     const imageUrl = cell(cells, 'imageUrl');
     // R3-D302: نفس مدقق عقد المنتج (https فقط) — لا regex منفصل

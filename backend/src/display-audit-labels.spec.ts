@@ -44,6 +44,16 @@ function ctxWith(src: string, stubs: Record<string, unknown> = {}): DisplayCtx {
   const sandbox: Record<string, unknown> = {
     console,
     esc: (v: string | number | null | undefined) => String(v == null ? '' : v),
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     egp: (v: unknown) => `${String(v)} ج.م`,
     ltr: (v: unknown) => String(v),
     safeUrl: () => false,

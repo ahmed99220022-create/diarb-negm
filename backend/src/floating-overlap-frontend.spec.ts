@@ -41,9 +41,12 @@ describe('floating search/assistant overlap', () => {
     expect(zone).toBeGreaterThan(-1);
     expect(zone).toBeLessThan(main);
     expect(html).toMatch(/\.toast-zone\{position:static;/);
+    // U-01: fixed only while a sheet is open (body.page-open), so
+    // errors are visible above the overlay; inline otherwise.
     expect(html).not.toMatch(
-      /\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
+      /^\s*\.toast-zone\{[^}]*(position:fixed|position:absolute)/m,
     );
+    expect(html).toContain('body.page-open .toast-zone{position:fixed');
     expect(html).toContain('.toast-zone:empty{display:none}');
     // stale/offline/queue/api banners also inline, appended to the banner zone
     expect(html).not.toContain('position:fixed;bottom:var(--dn-fab-clearance)');

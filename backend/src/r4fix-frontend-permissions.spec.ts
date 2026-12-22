@@ -55,7 +55,11 @@ function makeHasCode(env: HasCodeEnv): (code: string) => boolean {
     ) => (code: string) => boolean
   >(
     ['S', 'actingAs', 'EMP_SESSION', 'actingRole'],
-    `${fnBody('hasCode')}; return hasCode;`,
+    `${extract(/var SRV_DOM = \{[^\n]*\};/)}\n${extract(
+      /var SRV_ACT = \{[^\n]*\};/,
+    )}\n${extract(/var SRV_EXACT = \{[\s\S]*?\n\};/)}\n${fnBody(
+      'serverCan',
+    )}\n${fnBody('hasCode')}; return hasCode;`,
   )(env.S, env.actingAs ?? null, !!env.EMP_SESSION, () => env.role ?? null);
 }
 const owner = { S: { isOwner: true, serverPerms: [] } };

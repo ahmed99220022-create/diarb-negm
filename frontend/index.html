@@ -2497,7 +2497,7 @@ function dnIdemLoad(){
     /* PWA P2-6: expiry is announced, never silent. */
     if(expired && !__dnIdemExpiryWarned){
       __dnIdemExpiryWarned = true;
-      if(typeof toast === 'function') toast('مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.', true);
+      if(typeof toast === 'function') toast('مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة بنفسك، اتأكد الأول إنها ماتنفذتش قبل كده.', true);
     }
     return obj;
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return {}; }
@@ -2550,7 +2550,7 @@ function dnIdemKey(scope, fingerprint){
   if(scopes.length > 200){
     scopes.sort(function(a, b){ return (keys[a].at || 0) - (keys[b].at || 0); });
     while(scopes.length > 200) delete keys[scopes.shift()];
-    if(typeof toast === 'function') toast('اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا يدويًا ممكن تتكرر، اتأكد قبل ما تعيدها.', true);
+    if(typeof toast === 'function') toast('اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا بنفسك ممكن تتكرر، اتأكد قبل ما تعيدها.', true);
   }
   dnIdemSave(keys);
   /* PWA P2-6: a failed persist is surfaced to the user, not just a
@@ -2770,7 +2770,7 @@ function dnOfflineQueueRecords(){
           /* PWA P2-6: an expired pending op is announced once. */
           if(e.state === 'pending' && !__dnQueueExpiredWarned[e.id]){
             __dnQueueExpiredWarned[e.id] = true;
-            if(typeof toast === 'function') toast('عملية معلّقة انتهت مهلتها (٧ أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.', true);
+            if(typeof toast === 'function') toast('عملية معلّقة انتهت مهلتها (7 أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.', true);
           }
         }
         return;
@@ -8366,7 +8366,7 @@ function openTableBooking(bizId){
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز طاولة — '+escU(b.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">اختار الطاولة واليوم والوقت وعدد الأشخاص، وبعدين راجع شاشة العربون قبل التأكيد.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="tb-resource">الطاولة</label><select id="tb-resource" onchange="dnTableResChanged(\''+escJs(bizId)+'\')"><option value="">جارٍ تحميل الطاولات…</option></select></div>'
+    + '<div class="field"><label for="tb-resource">الطاولة</label><select id="tb-resource" onchange="dnTableResChanged(\''+escJs(bizId)+'\')"><option value="">الطاولات بتتحمّل…</option></select></div>'
     + '<div class="field"><label for="tb-date">اليوم</label><input id="tb-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(90)+'" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="tb-time">الوقت</label><select id="tb-time">'+dnTableHoursOptions(b.workingHours, null)+'</select></div>'
     + '<div class="field"><label for="tb-guests">عدد الأشخاص</label><input id="tb-guests" type="number" min="1" max="100" value="4" /></div>'
@@ -11283,7 +11283,7 @@ function removeTeamMember(memberId){
   toast('حُذف «'+m.name+'» من فريقك — مبقاش يدخل.');
 }
 /* تغيير صلاحية واحدة لعضو فريق — للمالك بس */
-function setTeamPerm(memberId, key, on){
+var setTeamPerm = function(memberId, key, on){
   if(guardVendorOwner('تغيير صلاحيات أعضاء الفريق')){ render(); return; }
   if(!teamPermMeta(key)){ toast('صلاحية غير معروفة — ماينفعش منحها.', true); return; }
   var m = teamMemberOf(VENDOR_BIZ, memberId);
@@ -11296,7 +11296,7 @@ function setTeamPerm(memberId, key, on){
   addLog('غيّر صاحب النشاط صلاحية «'+label+'» للعضو «'+m.name+'» إلى: '+(on ? 'ممنوحة' : 'مسحوبة')+'.');
   saveState(); render();
   toast('تم تحديث صلاحيات «'+m.name+'».');
-}
+};
 /* تفعيل / تعطيل عضو فريق — للمالك بس (المعطَّل لا يدخل ولا تُقبل أفعاله) */
 function toggleTeamMember(memberId, on){
   if(guardVendorOwner('تفعيل / تعطيل أعضاء الفريق')){ render(); return; }
@@ -11933,7 +11933,7 @@ function vendorTablesTab(b){
   var rows = DN_VENDOR_TABLES;
   var h = '<section class="card form-card"><h2 style="margin-top:0">طاولاتي — حجز الطاولات</h2>'
     + '<p class="muted" style="margin-top:0">فعّل حجز الطاولات بإضافة طاولة: اسمها وعدد الكراسي والعربون وساعات الحجز. العميل هيشوف الطاولات المفعّلة بس ويختار منها.</p>';
-  if(rows === null){ h += '<p class="muted">جارٍ تحميل طاولاتك…</p>'; dnLoadVendorTables(); }
+  if(rows === null){ h += '<p class="muted">طاولاتك بتتحمّل…</p>'; dnLoadVendorTables(); }
   else if(!rows.length) h += '<div class="notice notice-gold">'+icon('info')+'<span>لسه مفيش طاولات — أضف أول طاولة من النموذج تحت عشان يظهر زر «احجز طاولة» للعملاء.</span></div>';
   else {
     h += rows.map(function(r){
@@ -12478,7 +12478,7 @@ function pfQtyTypeToggle(){
    الإضافة السريعة ٣ خطوات: الاسم، السعر، صورة اختيارية — والباقي
    اختياري ويُكمل بعدين من «تفاصيل أكتر». المسودة تتحفظ لوحدها في
    localStorage بمفتاح لكل حساب ونشاط (تنجو من الريفريش وانقطاع النت،
-   وتنتهي بعد ٧ أيام زي باقي المسودات، وتُمسح عند نجاح الحفظ أو تبديل
+   وتنتهي بعد 7 أيام زي باقي المسودات، وتُمسح عند نجاح الحفظ أو تبديل
    الحساب). الصورة المضغوطة (data URL صغيرة) تدخل المسودة بسقف حجم. */
 var PF_DRAFT_FIELDS = ['pf-name','pf-price','pf-old','pf-quantity-type','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'];
 function pfDraftKey(){
@@ -24422,7 +24422,7 @@ function asstGuideAnswer(Q){
   var r = asstRole();
   var has = function(){ for(var i = 0; i < arguments.length; i++){ if(Q.indexOf(arguments[i]) > -1) return true; } return false; };
   /* نيات محددة قبل الكلمات العامة (P2-10): «ألغي حسابي» مش استرداد */
-  if(has('الغي حسابي','حذف حسابي','امسح حسابي','delete my account')) return 'مفيش زر حذف حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.' + asstBtn('افتح مركز المساعدة','mineTab=\'help\';goMine()');
+  if(has('الغي حسابي','احذف حسابي','امسح حسابي','delete my account')) return 'مفيش زر مسح حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.' + asstBtn('افتح مركز المساعدة','mineTab=\'help\';goMine()');
   if((r === 'customer' || r === 'guest') && has('اشتراكي','ادفع اشتراك')) return 'الاشتراك الشهري ده بتاع أصحاب الأنشطة، مش العملاء. انت كعميل بتدفع قيمة طلبك أو حجزك بس بالطريقة اللي النشاط عارضها.';
   /* «أعمل إيه؟» — قائمة البداية حسب الدور */
   if(has('اعمل ايه','ابدأ منين','مش فاهم','ساعدني','help me','what should i do')){
@@ -25662,7 +25662,7 @@ function w3SetRxMethod(id){
     if(typeof w3MirrorRxOrder==='function') w3MirrorRxOrder(res);
     if(typeof w3MirrorOrder==='function') w3MirrorOrder(res);
     closeModal();
-    if(res && (res.status==='confirmed' || res.paymentStatus==='paid')){ toast('تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.'); if(typeof render==='function') render(); return; }
+    if(res && res.receiptStatus!=='pending' && (res.status==='confirmed' || res.paymentStatus==='paid')){ toast('تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.'); if(typeof render==='function') render(); return; }
     openModal(w3PayDetailHTML(r, 'ادفع لصيدليتك — '+(r.no||'')));
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نتسجيل طريقة الدفع.', true); });
 }
@@ -37082,7 +37082,7 @@ function dnPhoneClaimPrompt(me){
     if(typeof openModal !== 'function') return;
     if(inc){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب نقل رقم موبايلك</h3>'
-        + '<p class="small">فيه حساب طالب يربط رقم موبايلك <b dir="ltr">' + esc(inc.phone || '') + '</b> بحسابه. الرقم لسه معاك، ومش هيتنقل قبل انتهاء فترة الاعتراض. لو الرقم بتاعك، اعترض دلوقتي وهيقف الطلب فورًا.</p>'
+        + '<p class="small">فيه حساب طالب يربط رقم موبايلك <b dir="ltr">' + esc(inc.phone || '') + '</b> بحسابه. الرقم لسه معاك، ومش هيتنقل قبل انتهاء فترة الاعتراض. لو الرقم بتاعك، اعترض دلوقتي وهيقف الطلب على طول.</p>'
         + '<div class="form-actions"><button class="btn btn-green" onclick="dnObjectPhoneClaim()">الرقم بتاعي — اعترض</button><button class="btn btn-ghost" onclick="closeModal()">مش رقمي / تجاهل</button></div>');
     } else if(out){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب نقل الرقم جاهز</h3>'
@@ -37113,7 +37113,7 @@ function w3SaveAccountPhone(inputId){
     /* Auth-extra P1-1: الرقم عند حساب موثّق بالإيميل = طلب نقل
        بفترة اعتراض، مش حفظ فوري — ما نعلّمش الرقم محليًا. */
     if(res && (res.phoneClaimPending || (res.phoneClaim && res.phoneClaim.status !== 'approved'))){
-      toast(res.message || 'الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد ٧ أيام لو ما اعترضش.', true);
+      toast(res.message || 'الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد 7 أيام لو ما اعترضش.', true);
       return;
     }
     try{ if(S.account) S.account.phone = ph; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -58793,7 +58793,7 @@ var DICT = {
 'التفعيل يثبت رابط الواجهة الجديد بعد نجاح فتحه؛ السابق يفضل محفوظ للرجوع.':'Activation confirms the new frontend link after it opens successfully; the previous one stays saved for rollback.',
 'التفعيل يجهز التحليلات من غير إرسال بيانات حساسة؛ التجميد يوقف القياس الجديد.':'Activation prepares analytics without sending sensitive data; freezing stops new measurement.',
 'التفعيل يجهز التخزين الجديد؛ نقل الصور القديمة يحتاج نسخ وفحص قبل إيقاف السابق.':'Activation prepares the new storage; moving old images needs copying and checking before switching the previous one off.',
-'التجميد هنا يوقف توليد الصور فورًا حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.':'Freezing here stops image generation immediately even if server settings are enabled. Actually enabling generation also requires the server variables (AI_PRODUCT_IMAGE_*) — this slot alone does not turn it on. Any generated image still waits for the vendor approval before publishing.',
+'التجميد هنا يوقف توليد الصور على طول حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.':'Freezing here stops image generation immediately even if server settings are enabled. Actually enabling generation also requires the server variables (AI_PRODUCT_IMAGE_*) — this slot alone does not turn it on. Any generated image still waits for the vendor approval before publishing.',
 'التفعيل يجهز مزود SMS؛ الإرسال الفعلي يحتاج ربط واختبار ورصيد عند المزود.':'Activation prepares the SMS provider; actual sending needs connection, testing and provider credit.',
 'التفعيل يجهز مزود الإيميل الجديد بعد اكتمال بياناته؛ الإرسال الحقيقي يتبدل بعد اختبار وصول آمن.':'Activation prepares the new email provider once its details are complete; real sending switches after a safe delivery test.',
 'التفعيل يجهز وجهة النسخ الجديدة؛ لا تعتبر النسخة الخارجية كاملة إلا بعد نجاح نسخ واسترجاع تجريبي.':'Activation prepares the new backup destination; the external backup only counts as complete after a successful test backup and restore.',
@@ -69638,6 +69638,212 @@ var DICT = {
 'مرضى':'Patients',
 'بنود':'Items',
 'شهور':'Months',
+'حجز استرداد يدوي':'Reserve a manual refund',
+'حسب آخر بيانات وصلت للتطبيق، «':'Based on the latest data received by the app, “',
+'حفظ الطاولة':'Save table',
+'خصم مكرر بالبطاقة':'Duplicate card charge',
+'دكتور كويس':'Good doctor',
+'دليل الأطباء':'Doctors directory',
+'دليل الجهات الحكومية':'Government directory',
+'دين اتسوّى':'Debt settled',
+'دين مستحق على النشاط':'Debt owed by the activity',
+'دين مستحق على النشاط — هيتخصم من تسوياته الجاية':'Debt owed by the activity — will be deducted from its coming settlements',
+'راجع النص وبعدين دوس «اسأل».':'Review the text then tap “Ask”.',
+'رسائل أقدم':'Older messages',
+'رسائل قبل إسنادك للمهمة مش ظاهرة لك حفاظًا على خصوصية العميل.':'Messages before you were assigned the task are not shown to you to protect customer privacy.',
+'رفع السيرة الذاتية (ملف من جهازك — PDF أو Word ‏(.docx) أو صورة، حتى 2 م.ب.)':'Upload your CV (a file from your device — PDF, Word (.docx) or image, up to 2 MB)',
+'رقم التشغيلة (اختياري)':'Batch number (optional)',
+'سحب العرض':'Withdraw offer',
+'صباح':'Morning',
+'صورة مولّدة بالذكاء الاصطناعي':'AI-generated image',
+'طاولاتك بتتحمّل…':'Your tables are loading…',
+'طاولاتي':'My tables',
+'طاولاتي وحجز الطاولات':'My tables and table booking',
+'طاولاتي — حجز الطاولات':'My tables — table booking',
+'طاولة جديدة':'New table',
+'طلب إعادة اعتماد الهوية':'Identity re-approval request',
+'طلب الإلغاء وصل — الاستعادة هتقف وتتراجع قبل ما تكمل':'Cancellation request received — the restore will stop and be reviewed before it continues',
+'طلب شراء':'Purchase request',
+'طلب مفتوح':'Open request',
+'طلب نقل الرقم جاهز':'Number transfer request ready',
+'عدد الكراسي':'Number of chairs',
+'عرض أول 50 نتيجة في كل قسم — ضيّق كلمة البحث عشان توصل أسرع.':'Showing the first 50 results in each section — narrow your search to get there faster.',
+'عملية معلّقة':'Pending operation',
+'عملية معلّقة انتهت مهلتها (7 أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.':'A pending operation expired (7 days), was cancelled and will not be sent — redo it yourself if you still need it.',
+'غدا':'Tomorrow',
+'فتح الصفحة':'Open page',
+'فترة الاعتراض على طلب نقل الرقم':'Objection period for the number transfer request',
+'قسم الوظائف':'Jobs section',
+'كاش المندوب اتسلّم':'Courier cash settled',
+'كتم إشعارات الجهاز وواتساب':'Mute device and WhatsApp notifications',
+'كرسي':'Chair',
+'لازم تحدّث المنصة قبل ما تكمل — حمّل الصفحة تاني عشان تاخد آخر إصدار.':'You must update the platform before continuing — reload the page to get the latest version.',
+'ماقدرناش نأكد استلام كاش المندوب.':'We could not confirm receiving the courier cash.',
+'ماقدرناش نجيب الرسائل الأقدم.':'We could not fetch older messages.',
+'ماقدرناش نسحب عرض السعر.':'We could not withdraw the price offer.',
+'ماقدرناش نضيف الطاولة.':'We could not add the table.',
+'ماقدرناش نطبّق الكوبون على أي نشاط في السلة.':'We could not apply the coupon to any activity in the cart.',
+'ماقدرناش نعدّل الطاولة.':'We could not edit the table.',
+'محادثة الطلب':'Order conversation',
+'مساء':'Evening',
+'مش رقمي / تجاهل':'Not my number / ignore',
+'مشويات / مشروبات / حلويات':'Grills / drinks / desserts',
+'مفيش كاش مندوب مستني تأكيد على الطلب ده.':'No courier cash is awaiting confirmation on this order.',
+'مكان الفعالية':'Event venue',
+'نسخة محلية بس':'Local copy only',
+'نقل ملكية وتجميد فريق':'Transfer ownership and freeze team',
+'هتنشر الصورة المولّدة بالذكاء الاصطناعي على «':'You will publish the AI-generated image on “',
+'وصل بلاغك للإدارة.':'Your report reached management.',
+'— آخر محاولة:':'— last attempt:',
+'— فشلت:':'— failed:',
+'— قديمة ومحتاجة تأكيدك قبل الإرسال':'— old and needs your confirmation before sending',
+'— مختارة':'— selected',
+'بالجنيه" value="':'in EGP" value="',
+'بالدقائق" value="':'in minutes" value="',
+'" aria-label="فترة':'" aria-label="Period',
+'اتصال بـ':'Call',
+'اسم فئة المصروف':'Expense category name',
+'الكمية غير المتوفرة من':'Unavailable quantity of',
+'فترة':'Period',
+'الصيدليات المسجلة في التطبيق ومواعيدها المسجلة (مش ضمان إنها فاتحة دلوقتي):':'Pharmacies registered in the app and their listed hours (not a guarantee they are open now):',
+')؟ التأكيد هيصفّر دينه في كشفه.':')? Confirming clears his statement debt.',
+'» بوسمها. متأكد إنها شبه منتجك فعلًا؟':'” with its label. Are you sure it really looks like your product?',
+'» شكله متاح':'” looks available',
+'» مبقاش صالحًا لسلتك الحالية — أُزيل من السلة.':'” is no longer valid for your current cart — removed from the cart.',
+'أحجام بأسعارها (اختياري)':'Sizes with prices (optional)',
+'أقصى حجوزات في الساعة':'Maximum bookings per hour',
+'إبلاغ الإدارة عن المحادثة':'Report the conversation to management',
+'إتمام ربط الرقم':'Finish linking the number',
+'إضافة طاولة':'Add a table',
+'إعادة إنشاء بعد إلغاء':'Recreate after cancellation',
+'إلغاء دي':'Cancel this',
+'إلغاء كتم إشعارات الجهاز وواتساب':'Unmute device and WhatsApp notifications',
+'إلى الساعة (ممكن بعد نص الليل)':'Until (can be after midnight)',
+'اتحفظت الطاولة — زر «احجز طاولة» ظاهر للعملاء دلوقتي.':'Table saved — the “Book a table” button is now visible to customers.',
+'اتسجل دين تسوية':'Settlement debt recorded',
+'اتشال الصنف من السلة.':'Item removed from the cart.',
+'اتعطّلت الطاولة — مش هتظهر للعملاء.':'Table disabled — it will not appear to customers.',
+'اتفعّلت إشعارات الجهاز وواتساب تاني.':'Device and WhatsApp notifications are on again.',
+'اتفعّلت الطاولة — العملاء يقدروا يحجزوها دلوقتي.':'Table enabled — customers can book it now.',
+'اتكتمت إشعارات الجهاز وواتساب — الجرس داخل التطبيق شغال زي ما هو.':'Device and WhatsApp notifications are muted — the in-app bell still works as usual.',
+'اتلغت العملية المعلّقة دي ومش هتتبعت.':'This pending operation was cancelled and will not be sent.',
+'احجز الآن':'Book now',
+'احذف حسابي':'Delete my account',
+'احسن دكتور':'Best doctor',
+'اختار الطاولة واليوم والوقت وعدد الأشخاص، وبعدين راجع شاشة العربون قبل التأكيد.':'Choose the table, day, time and party size, then review the deposit screen before confirming.',
+'اخترت فترة تبدأ':'You chose a period starting',
+'اخترت موعدًا من':'You chose an appointment from',
+'ادفع اشتراك':'Pay subscription',
+'اسم الطاولة':'Table name',
+'اشتراكي':'My subscription',
+'افضل دكتور':'Best doctor',
+'الاتصال قطع أثناء الإرسال':'Connection dropped while sending',
+'الحجز من الساعة':'Booking from',
+'الرقم بتاعي — اعترض':'The number is mine — object',
+'الطاولات بتتحمّل…':'Tables are loading…',
+'الطاولة':'Table',
+'الغي حسابي':'Cancel my account',
+'الكتالوج كبير والبحث شايف جزء منه بس — النتائج ممكن تكون ناقصة.':'The catalog is large and search sees only part of it — results may be incomplete.',
+'المطعم ده لسه ما فعّلش حجز الطاولات — تقدر تطلب أكلك عادي من القائمة.':'This restaurant has not enabled table booking yet — you can order your food normally from the menu.',
+'المطعم لسه ما فعّلش حجز الطاولات':'The restaurant has not enabled table booking yet',
+'المقاس / الحجم':'Size',
+'المنتج ده':'This product',
+'المندوب سلّمك كاش الطلب ده (':'Did the courier hand you this order’s cash (',
+'المنصة رفضتها (خطأ':'The platform rejected it (error',
+'النهاردة':'Today',
+'النهاردة عدّت خلاص. جرّب ساعة جاية أو بكرة من صفحة «':'Today is already over. Try a coming hour or tomorrow from the “',
+'امسح حسابي':'Delete my account',
+'انتهاء العرض':'Offer expiry',
+'انسحب عرض سعرك من الطلب.':'Your price offer was withdrawn from the request.',
+'بتاريخ':'on',
+'بعد بكرة':'Day after tomorrow',
+'بعد بكره':'Day after tomorrow',
+'بعد غد':'Day after tomorrow',
+'بكرة':'Tomorrow',
+'بكره':'Tomorrow',
+'تأجيل النسخة الخارجية':'Defer the offsite copy',
+'تأكيد الإرسال':'Confirm sending',
+'تأكيد تسليم كاش المندوب':'Confirm courier cash handover',
+'تاريخ الصلاحية (اختياري)':'Expiry date (optional)',
+'تاريخ الفعالية (لو فعالية)':'Event date (if an event)',
+'تجاهل نزاع بطاقة':'Ignore a card dispute',
+'ترتيب العرض (الأصغر الأول)':'Display order (smallest first)',
+'تسجيل دفعة':'Record a payment',
+'تسوية دين':'Settle a debt',
+'تطبيق استرداد بطاقة':'Apply a card refund',
+'تطبيق تسوية بطاقة':'Apply a card settlement',
+'تظهر في صفحته، والتأكيد النهائي عند الحجز.':'appears on its page, and final confirmation is at booking.',
+'تعديل طاولة:':'Edit table:',
+'تم استلام كاش المندوب —':'Courier cash received —',
+'تم الاعتراض — الرقم هيفضل معاك.':'Objection recorded — the number stays with you.',
+'رسوم التوصيل إلى':'Delivery fee to',
+'الوقت المتوقع للتوصيل إلى':'Expected delivery time to',
+'بالجنيه':'in EGP',
+'بالدقائق':'in minutes',
+'لا توجد طاولات متاحة للحجز دلوقتي':'No tables available to book right now',
+'الإشعارات على الجهاز ده مربوطة بحساب تاني.':'Notifications on this device are linked to another account.',
+'لسه مفيش طاولات — أضف أول طاولة من النموذج تحت عشان يظهر زر «احجز طاولة» للعملاء.':'No tables yet — add your first table from the form below so customers see the “Book a table” button.',
+'العربون (ج.م)':'Deposit (EGP)',
+'أقصى مدة حجز (ساعات)':'Maximum booking duration (hours)',
+'المخزون المتاح (كسور الكيلو/اللتر مسموحة)':'Available stock (kilo/liter fractions allowed)',
+'قسم القائمة (اختياري — مثال: مشويات)':'Menu section (optional — e.g. Grills)',
+'إضافات هذا المنتج (اختياري)':'Extras for this product (optional)',
+'إظهار برنامج النقاط والمكافآت للمستخدمين (مقفل لحد توصيل دفتر نقاط خادمي حقيقي)':'Show the points and rewards program to users (locked until a real server points ledger is connected)',
+'صورة الإيصال (رابط خارجي قديم — اضغط للفتح)':'Receipt photo (old external link — tap to open)',
+'طلب نقل رقم موبايلك':'Request to transfer your mobile number',
+'فيه حساب طالب يربط رقم موبايلك':'An account is asking to link your mobile number',
+'خلصت من غير اعتراض. تقدر تتمم ربط الرقم بحسابك دلوقتي.':'ended with no objection. You can finish linking the number to your account now.',
+'صورة إيصال المحل (اختياري — تُرفع من جهازك)':'Shop receipt photo (optional — uploaded from your device)',
+'حجز الطاولات غير مفعّل عند المطعم ده':'Table booking is not enabled at this restaurant',
+'العملية دي ماتحفظتش ومش هتتبعت لوحدها — حاول تاني بنفسك أول ما الاتصال يرجع.':'This operation was not saved and will not be sent on its own — try again yourself as soon as the connection returns.',
+'محتاجة تأكيد كلمة المرور الأول':'Needs password confirmation first',
+'ماقدرناش نفك تشفيرها على الجهاز ده':'We could not decrypt it on this device',
+'سبب غير معروف':'Unknown reason',
+'عملية معلّقة محفوظة على الجهاز — سجّل دخولك أول ما الاتصال يرجع عشان تتبعت أو تلغيها.':'A pending operation is saved on this device — sign in as soon as the connection returns so it is sent or cancelled.',
+'إلغاء المعلّق كله':'Cancel all pending',
+'فصل رقم الموبايل':'Detach mobile number',
+'فتح طلب نقل رقم موبايل':'Open a mobile-number transfer request',
+'اعتراض على نقل رقم موبايل':'Object to a mobile-number transfer',
+'اعتماد نقل رقم موبايل':'Approve a mobile-number transfer',
+'تعويض فشل استرداد بطاقة':'Compensate a failed card refund',
+'قراءة صاحب النشاط للمحادثة':'Activity owner read the conversation',
+'إظهار كلمة المرور':'Show password',
+'إخفاء كلمة المرور':'Hide password',
+'ماقدرناش نغيّر كتم الإشعارات — حاول بعدين.':'We could not change notification muting — try later.',
+'تم تفعيل الإشعارات لحسابك على هذا الجهاز.':'Notifications are enabled for your account on this device.',
+'تأكيد استلام كاش المندوب':'Confirm receiving the courier cash',
+'تم تأكيد استلام كاش المندوب — دينه في الكشف اتصفّر.':'Courier cash confirmed — his statement debt is cleared.',
+'مثال: طاولة عائلية':'Example: Family table',
+'اكتب اسم الطاولة الأول.':'Enter the table name first.',
+'ماقدرناش نحفظ الطاولة.':'We could not save the table.',
+'تم اعتماد الصورة المولّدة — هتظهر مع المنتج بوسمها.':'The generated image is approved — it will appear with the product with its label.',
+'تم اعتماد الصورة — هتظهر بوسمها بعد ما تحفظ المنتج.':'The image is approved — it will appear with its label after you save the product.',
+'فات وقت الإلغاء — الاستعادة بتتثبت دلوقتي ومش هينفع تتلغي':'The cancel window has passed — the restore is being committed now and cannot be cancelled',
+'إشعار غير مقروء':'Unread notification',
+'تحميل المنتجات ما كملش — النتائج دي ممكن تكون ناقصة، جرّب تاني بعد شوية.':'Loading products did not finish — these results may be incomplete, try again in a bit.',
+'لسه بنحمّل المنتجات — النتائج هتكمل أول ما توصل.':'Still loading products — results will complete as soon as they arrive.',
+'اترفض طلب النقل — راجع البيانات وحاول مرة أخرى.':'The transfer request was rejected — check the details and try again.',
+'اترفض طلب الخدمة — راجع البيانات وحاول مرة أخرى.':'The service request was rejected — check the details and try again.',
+'اترفض طلب خدمة محفوظ — راجعه وابعته من جديد.':'A saved service request was rejected — review it and send it again.',
+'اختار تقييمك بالنجوم الأول — دوس على عدد النجوم اللي يستحقه النشاط.':'Choose your star rating first — tap the number of stars the activity deserves.',
+'استخدمت هدية الدعوة من قبل — مرة واحدة بس.':'You already used the invitation gift — once only.',
+'إدارة طلبات الخدمة':'Manage service requests',
+'مثال: قاعة مركز الشباب':'Example: Youth center hall',
+'قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب التعديل تاني.':'The news list is not up to date — syncing it from the platform, try editing again.',
+'قائمة الأخبار مش محدثة — بنزامنها من المنصة، جرّب المسح تاني.':'The news list is not up to date — syncing it from the platform, try deleting again.',
+'دي حاجات حسابك:':'These are your account items:',
+'اعمل حساب أو سجّل دخولك الأول.':'Create an account or sign in first.',
+'بعدها هتلاقي طلباتك ومحفظتك وعناوينك في «حسابي».':'Then you will find your orders, wallet and addresses in “My account”.',
+'افتح «حسابي — محفظتي» وهتلاقي الرقم بالظبط عند كل نشاط لوحده.':'Open “My account — My wallet” and you will find the exact number at each activity separately.',
+'أقل سعر ظاهر دلوقتي في قسم الموبايلات (من بين':'Lowest price currently shown in the mobiles section (among',
+'لسه بحاول أجيب الوظائف من المنصة — استنى شوية وجرّب تاني، أو تصفح قسم الوظائف على طول.':'Still trying to fetch jobs from the platform — wait a bit and try again, or browse the jobs section directly.',
+'تم تأكيد طلبك — رصيد الاسترداد/الكوبون غطّى المبلغ كاملًا.':'Your order is confirmed — refund balance/coupon covered the full amount.',
+'ماقدرناش نجهّز ملف السيرة الذاتية للتنزيل — حاول مرة أخرى.':'We could not prepare the CV file for download — try again.',
+'ماقدرناش نسجّل الاعتراض — حاول مرة أخرى.':'We could not record the objection — try again.',
+'تم ربط رقم الموبايل بحسابك.':'The mobile number is now linked to your account.',
+'ماقدرناش نتمم نقل الرقم — حاول مرة أخرى.':'We could not complete the number transfer — try again.',
+'اختار تقييمك بالنجوم الأول.':'Choose your star rating first.',
+'مفيش صفوف مختارة للاستيراد — علّم على صف واحد على الأقل أو ألغِ الاستيراد.':'No rows selected for import — tick at least one row or cancel the import.',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 /* R6: merge dnPick-registered pairs (see dnPick) into DICT so the

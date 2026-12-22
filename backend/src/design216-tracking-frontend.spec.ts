@@ -271,7 +271,7 @@ describe('design216 EN residue', () => {
     const i = html.indexOf('function setLang(');
     const body = html.slice(i, i + 3500);
     expect(body).toContain('scrollSnap');
-    expect(body).toContain("'.modal,.chat-msgs,.tabs,[data-preserve-scroll]'");
+    expect(body).toContain("'.overlay,.modal,.chat-msgs,.tabs,[data-preserve-scroll]'");
     expect(body).toContain('focusSnap');
     expect(body).not.toContain('render()');
     expect(body).not.toContain('location.reload');
