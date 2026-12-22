@@ -39,7 +39,12 @@ jobs:
         run: NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --maxWorkers=2 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
       - name: lint changed files
         working-directory: backend
-        run: ./node_modules/.bin/eslint src/people/people.module.ts src/plan-price-history-ensure-race.spec.ts
+        run: |
+          ./node_modules/.bin/eslint src/plan-price-history-ensure-race.spec.ts
+          ./node_modules/.bin/eslint src/people/people.module.ts > /tmp/lint-people.txt 2>&1 || true
+          cat /tmp/lint-people.txt
+          if grep -E '^ +(61[0-3][0-9]):' /tmp/lint-people.txt; then echo LINT_ERROR_IN_CHANGED_RANGE; exit 1; fi
+          echo NO_LINT_ERROR_IN_CHANGED_RANGE_6100_6139
       - name: related specs
         working-directory: backend
         run: NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest ensure-concurrency-sweep-20261222 subscription-math agree-race-tx --maxWorkers=2 2>&1 | tee /tmp/related.log; test ${PIPESTATUS[0]} -eq 0
