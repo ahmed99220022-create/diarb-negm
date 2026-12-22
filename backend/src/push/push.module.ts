@@ -1005,7 +1005,7 @@ export class RealtimeService {
       type: 'dn',
       data: event,
       ...(seq ? { id: String(seq) } : {}),
-    } as MessageEvent;
+    };
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -1523,7 +1523,10 @@ export class PushService {
   // fresh preference/account/lang read; the entry is deleted
   // when the read settles, so the next notification re-reads —
   // mute/OFF immediacy is unchanged, DB trips per burst drop.
-  private prefInflight = new Map<string, Promise<{ pushEnabled: boolean; whatsappEnabled: boolean }>>();
+  private prefInflight = new Map<
+    string,
+    Promise<{ pushEnabled: boolean; whatsappEnabled: boolean }>
+  >();
   private accountInflight = new Map<string, Promise<boolean>>();
   private langInflight = new Map<string, Promise<'ar' | 'en'>>();
   // Notify7 P2-9: NO preference cache. The old 60s per-process
@@ -2433,17 +2436,15 @@ export class PushController {
   ): Promise<RealtimeAdmissionClass> {
     try {
       const db = this.ds
-        ? await this.ds
-            .getRepository(User)
-            .findOne({
-              where: { id: user.id },
-              select: {
-                id: true,
-                role: true,
-                email: true,
-                scopeVendorId: true,
-              },
-            })
+        ? await this.ds.getRepository(User).findOne({
+            where: { id: user.id },
+            select: {
+              id: true,
+              role: true,
+              email: true,
+              scopeVendorId: true,
+            },
+          })
         : null;
       if (db) {
         if (isPlatformOwnerIdentity(db)) return 'owner';

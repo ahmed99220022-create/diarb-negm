@@ -226,8 +226,7 @@ export function maskPrivateForPush(text: string): string {
             !!suffix ||
             /[.,٫]/.test(num) ||
             (Number.isFinite(value) && value >= 100);
-          const yearLike =
-            /^(19|20)\d{2}$/.test(plain) && !symbol && !suffix;
+          const yearLike = /^(19|20)\d{2}$/.test(plain) && !symbol && !suffix;
           if (soft && (yearLike || !moneyShaped)) return whole;
           return `${label}${sep}مبلغ مخفي`;
         },
@@ -268,10 +267,7 @@ export function maskPrivateForPush(text: string): string {
         /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:dollars?|USD|euros?|EUR)\b/gi,
         'مبلغ مخفي',
       )
-      .replace(
-        /\b(?:USD|EUR)\s*[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi,
-        'مبلغ مخفي',
-      )
+      .replace(/\b(?:USD|EUR)\s*[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi, 'مبلغ مخفي')
       .replace(
         /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|and)\s+){1,6}(?:dollars?|euros?)\b/gi,
         'مبلغ مخفي',

@@ -555,7 +555,10 @@ export function aiImageAttestationGovernance(
     const vendorIds = parts.map((p) =>
       p.startsWith('vendor:') ? p.slice('vendor:'.length) : '',
     );
-    if (!vendorIds.length || vendorIds.some((id) => !AI_VENDOR_UUID_RE.test(id)))
+    if (
+      !vendorIds.length ||
+      vendorIds.some((id) => !AI_VENDOR_UUID_RE.test(id))
+    )
       return blocked('scope-invalid');
     if (vendorId && !vendorIds.includes(vendorId))
       return blocked('vendor-out-of-scope');

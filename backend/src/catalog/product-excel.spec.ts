@@ -22,7 +22,6 @@ import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
 import {
   AppConfig,
   AuditLog,
-  Product,
   User,
   Vendor,
   VendorTeamMember,
@@ -479,42 +478,42 @@ function makeService(
                     create: (x: Record<string, unknown>) => x,
                     save: (x: unknown) => Promise.resolve(x),
                   }
-              : {
-                  create: (x: Record<string, unknown>) => x,
-                  save: (rows: Array<Record<string, unknown>>) => {
-                    const withIds = rows.map((r, i) => ({
-                      ...r,
-                      id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
-                    }));
-                    saved.push(...withIds);
-                    return Promise.resolve(withIds);
+                : {
+                    create: (x: Record<string, unknown>) => x,
+                    save: (rows: Array<Record<string, unknown>>) => {
+                      const withIds = rows.map((r, i) => ({
+                        ...r,
+                        id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
+                      }));
+                      saved.push(...withIds);
+                      return Promise.resolve(withIds);
+                    },
+                    find: (arg?: {
+                      where?: Array<{ id?: string; vendorId?: string }>;
+                    }) =>
+                      Promise.resolve(
+                        Array.isArray(arg?.where)
+                          ? [...(opts.existing ?? []), ...saved].filter(
+                              (r: ExistingRow) =>
+                                arg.where?.some(
+                                  (w) =>
+                                    w.id === r.id && w.vendorId === r.vendorId,
+                                ),
+                            )
+                          : (opts.existing ?? []),
+                      ),
+                    remove: (row: { id?: string }) => {
+                      opts.existing?.splice(
+                        opts.existing.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      saved.splice(
+                        saved.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      return Promise.resolve();
+                    },
                   },
-                  find: (arg?: {
-                    where?: Array<{ id?: string; vendorId?: string }>;
-                  }) =>
-                    Promise.resolve(
-                      Array.isArray(arg?.where)
-                        ? [...(opts.existing ?? []), ...saved].filter(
-                            (r: ExistingRow) =>
-                              arg.where?.some(
-                                (w) =>
-                                  w.id === r.id && w.vendorId === r.vendorId,
-                              ),
-                          )
-                        : (opts.existing ?? []),
-                    ),
-                  remove: (row: { id?: string }) => {
-                    opts.existing?.splice(
-                      opts.existing.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    saved.splice(
-                      saved.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    return Promise.resolve();
-                  },
-                },
         }),
       ),
   };
@@ -875,12 +874,22 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     );
     expect(out.createdCount).toBe(2);
     // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
+    // out.created is unknown-typed (replay branch is a stored
+    // record); narrow at runtime instead of casting.
+    const createdRaw: unknown = out.created;
+    const createdIds: string[] = Array.isArray(createdRaw)
+      ? createdRaw.flatMap((c: unknown): string[] =>
+          typeof c === 'object' &&
+          c !== null &&
+          'id' in c &&
+          typeof c.id === 'string'
+            ? [c.id]
+            : [],
+        )
+      : [];
+    expect(createdIds).toHaveLength(2);
     await expect(
-      svc.undoImportProducts(
-        VENDOR_ID,
-        'owner-1',
-        out.created.map((c) => c.id),
-      ),
+      svc.undoImportProducts(VENDOR_ID, 'owner-1', createdIds),
     ).rejects.toThrow(/دفعة استيراد مسجلة/);
     const undone = await svc.undoImportProducts(
       VENDOR_ID,
