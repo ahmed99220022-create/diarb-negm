@@ -37,3 +37,9 @@ jobs:
         env:
           PLANPRICE_LIVE_PG_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic
         run: NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --maxWorkers=2 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
+      - name: lint changed files
+        working-directory: backend
+        run: ./node_modules/.bin/eslint src/people/people.module.ts src/plan-price-history-ensure-race.spec.ts
+      - name: related specs
+        working-directory: backend
+        run: NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest ensure-concurrency-sweep-20261222 subscription-math agree-race-tx --maxWorkers=2 2>&1 | tee /tmp/related.log; test ${PIPESTATUS[0]} -eq 0
