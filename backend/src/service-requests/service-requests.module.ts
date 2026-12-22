@@ -819,8 +819,7 @@ export class ServiceRequestsService {
           return (
             own(a) - own(b) ||
             open(a) - open(b) ||
-            new Date(b.createdAt).getTime() -
-              new Date(a.createdAt).getTime() ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
             String(b.id).localeCompare(String(a.id))
           );
         });
@@ -880,8 +879,7 @@ export class ServiceRequestsService {
           return (
             own(a) - own(b) ||
             open(a) - open(b) ||
-            new Date(b.createdAt).getTime() -
-              new Date(a.createdAt).getTime() ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
             String(b.id).localeCompare(String(a.id))
           );
         });
@@ -1034,7 +1032,6 @@ export class ServiceRequestsService {
     return (presented.quotes ?? []) as Array<Record<string, unknown>>;
   }
 
-
   /** Option-B delta: page through the quotes presentMany capped
    *  at 100, same priority set (own scope, open, newest, id).
    *  Scope is the viewer's own: the request's customer and the
@@ -1089,9 +1086,7 @@ export class ServiceRequestsService {
     const take =
       Number.isFinite(lim) && lim > 0 ? Math.min(Math.floor(lim), 100) : 100;
     const skip =
-      Number.isFinite(off) && off > 0
-        ? Math.min(Math.floor(off), 1000000)
-        : 0;
+      Number.isFinite(off) && off > 0 ? Math.min(Math.floor(off), 1000000) : 0;
     const qb = this.quotes
       .createQueryBuilder('q')
       .where('q."requestId" = :rid', { rid: requestId });
