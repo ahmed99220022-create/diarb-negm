@@ -197,8 +197,13 @@ describe('catalog service contracts (source pins)', () => {
     );
     expect(seg).toContain('isCategoryActive(cat)');
     expect(seg).toContain('scopedStaffMayAccessVendor');
-    expect(seg).toContain(
-      "order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC' }",
+    // Residual fix 2026-12-22: the ordering itself was already correct
+    // in listVendorProducts (menuSection/sortOrder ASC, createdAt/id
+    // DESC) but written multi-line, so the old single-line pin could
+    // never match. Normalise whitespace only — keys, directions and
+    // their sequence stay pinned exactly.
+    expect(seg.replace(/\s+/g, ' ')).toContain(
+      "order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC', }",
     );
   });
   it('P1-6 no JS full-catalog path remains in vendor/product lists', () => {
@@ -250,12 +255,30 @@ describe('catalog service contracts (source pins)', () => {
     expect(mig).toContain("'generating'");
     expect(mig).toContain("'failed'");
     expect(mig).toContain('ENABLE ROW LEVEL SECURITY');
-    expect(mig).toContain('IDX_ai_image_variants_vendor_day');
+    // Residual fix 2026-12-22: IDX_ai_image_variants_vendor_day is
+    // owned by the earlier ai-product-image-variants.sql (which also
+    // enables RLS on the table); catalog-extra deliberately does not
+    // re-create it because verify-chain forbids duplicate index names
+    // across chain files. The old pin read the wrong file. Pin the
+    // real creation, the absence of a duplicate here, and chain order
+    // (owner migration before catalog-extra) instead.
+    const ownerMig = fs.readFileSync(
+      path.join(__dirname, '..', 'migrations', 'ai-product-image-variants.sql'),
+      'utf-8',
+    );
+    expect(ownerMig).toContain(
+      'CREATE INDEX IF NOT EXISTS "IDX_ai_image_variants_vendor_day"',
+    );
+    expect(ownerMig).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(mig).not.toContain('CREATE INDEX');
     const chain = fs.readFileSync(
       path.join(__dirname, '..', 'migrations', 'run-all.sh'),
       'utf-8',
     );
     expect(chain).toContain('catalog-extra-ai-image-states.sql');
+    expect(chain.indexOf('ai-product-image-variants.sql')).toBeLessThan(
+      chain.indexOf('catalog-extra-ai-image-states.sql'),
+    );
     expect(chain.indexOf('catalog-extra-ai-image-states.sql')).toBeLessThan(
       chain.indexOf('rls-deny-all-tables.sql'),
     );
