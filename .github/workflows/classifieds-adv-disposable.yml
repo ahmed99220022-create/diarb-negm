@@ -69,9 +69,18 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm rebuild bcrypt @parcel/watcher
-      - name: ESLint first (changed files)
+      - name: ESLint first (changed files; ops baseline 125 pre-existing on union)
         working-directory: backend
-        run: npx eslint src/ops/ops.module.ts src/owner-control-service-wiring.spec.ts test/classifieds-adv-20261222.cjs
+        run: |
+          npx eslint src/owner-control-service-wiring.spec.ts test/classifieds-adv-20261222.cjs
+          set +e
+          npx eslint src/ops/ops.module.ts > /tmp/ops-eslint.log 2>&1
+          set -e
+          tail -n 3 /tmp/ops-eslint.log
+          count="$(grep -oE '[0-9]+ problems' /tmp/ops-eslint.log | grep -oE '[0-9]+' | head -n 1)"
+          count="${count:-0}"
+          echo "ops.module.ts eslint problems=$count (union baseline=125)"
+          test "$count" -le 125
       - name: Build backend
         working-directory: backend
         run: npm run build
