@@ -3,10 +3,7 @@
 // the phone activation code is returned flagged devOnly:true ONLY in
 // explicit local dev/test; in production it is withheld (issuePhoneCode).
 // Team L removed the dead login-OTP pair (/auth/otp/*).
-import {
-  ExceptCurrentBodyDto,
-  LogoutPendingBodyDto,
-} from '../body-dtos';
+import { ExceptCurrentBodyDto, LogoutPendingBodyDto } from '../body-dtos';
 import {
   Module,
   Injectable,
@@ -671,9 +668,13 @@ export class AuthService {
   async pruneExpiredOtps(now = new Date()): Promise<{ deleted: number }> {
     const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     // C2: bounded batches (1000 x 20) like session prune.
-    const mgr = (this.otps as unknown as { manager?: { query?: unknown } }).manager;
+    const mgr = (this.otps as unknown as { manager?: { query?: unknown } })
+      .manager;
     if (mgr && typeof mgr.query === 'function') {
-      const q = mgr.query.bind(mgr) as (sql: string, p: unknown[]) => Promise<unknown>;
+      const q = mgr.query.bind(mgr) as (
+        sql: string,
+        p: unknown[],
+      ) => Promise<unknown>;
       let deleted = 0;
       for (let i = 0; i < 20; i++) {
         const rows = (await q(
@@ -2918,7 +2919,10 @@ export class AuthService {
     // code. Same Egyptian-mobile rule as registerEmail / updateMe
     // (R61): 11 digits, 01[0125] + 8. Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
-    if (isDemoPhone(phone)) throw new BadRequestException('رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي');
+    if (isDemoPhone(phone))
+      throw new BadRequestException(
+        'رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي',
+      );
     if (!isEgyptianMobile(phone)) {
       throw new BadRequestException(
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
@@ -3481,7 +3485,10 @@ export class AuthService {
     // valid Egyptian mobile, unique across accounts (same 400 message
     // as the phone path on conflict). Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
-    if (isDemoPhone(phone)) throw new BadRequestException('رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي');
+    if (isDemoPhone(phone))
+      throw new BadRequestException(
+        'رقم الموبايل ده محجوز للنظام — استخدم رقمك الحقيقي',
+      );
     if (!isEgyptianMobile(phone)) {
       throw new BadRequestException(
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
