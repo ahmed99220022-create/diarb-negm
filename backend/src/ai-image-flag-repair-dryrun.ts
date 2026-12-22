@@ -99,9 +99,7 @@ export function aiFlagExactUrl(url: string | null | undefined): string {
  * حساس لحالة الحروف وقد يكون كائنًا آخر. ترميز %XX المختلف لا
  * يُطبَّع عمدًا (اتجاه آمن: تفويت probable خير من لافتة مزوّرة).
  */
-export function aiFlagNormalizedUrl(
-  url: string | null | undefined,
-): string {
+export function aiFlagNormalizedUrl(url: string | null | undefined): string {
   const trimmed = aiFlagExactUrl(url);
   if (!trimmed) return '';
   const noQuery = trimmed.split('?')[0].split('#')[0];
@@ -165,8 +163,7 @@ export function classifyAiFlagProduct(
     };
   }
   const ev = evidenceFor(product, variants);
-  const ids = (list: Evidence[]) =>
-    list.map((e) => e.variant.id).sort();
+  const ids = (list: Evidence[]) => list.map((e) => e.variant.id).sort();
   const sameVendor = (e: Evidence) => e.variant.vendorId === product.vendorId;
 
   const confirmedEv = ev.filter(
@@ -230,9 +227,7 @@ export function classifyAiFlagProduct(
   for (const e of ev) {
     if (
       e.exact &&
-      ['preview', 'generating', 'failed', 'rejected'].includes(
-        e.variant.state,
-      )
+      ['preview', 'generating', 'failed', 'rejected'].includes(e.variant.state)
     ) {
       // publishedUrl يُكتب عند الموافقة فقط، فوجوده على حالة غير
       // معتمدة سجل غير متسق لا يثبت نشرًا ولا مصدرًا.
