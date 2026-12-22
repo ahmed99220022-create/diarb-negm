@@ -2819,6 +2819,27 @@ export class AdminService {
       const allBookingIds: string[] = [];
       const allViewingIds: string[] = [];
       await this.ds.transaction(async (tx) => {
+        // Stage6 independent audit P2: the customer's OWN live
+        // order never blocked this delete (only other customers'
+        // orders on his vendors did) — deleting him while a
+        // courier carries his goods deleted the job (or poisoned
+        // a group job with a deleted member id) and restocked
+        // goods the courier holds. Ahmed's rule, every door: no
+        // cancellation/deletion after courier receipt.
+        const carrying = await tx.query<Array<{ n: string }>>(
+          `SELECT COUNT(*)::text AS n FROM deliveries d
+            WHERE d.status IN ('picked_up', 'on_way')
+              AND (d."orderId" IN (SELECT id FROM orders WHERE "userId" = $1)
+                   OR EXISTS (SELECT 1 FROM orders o
+                               WHERE o."userId" = $1
+                                 AND d."groupOrderIds" @> jsonb_build_array(o.id::text)))`,
+          [id],
+        );
+        if (Number(carrying[0]?.n ?? 0) > 0) {
+          throw new ConflictException(
+            'ماينفعش تمسح المستخدم ده: المندوب استلم طلب من طلباته ولسه شايله — كمّل التسليم أو سوّي الحالة الأول وبعدين امسح',
+          );
+        }
         // Fix round 17 — the 409 guard, first inside the transaction:
         // another customer's LIVE order (any status except cancelled /
         // delivered) or UNSETTLED refund on a business this user owns

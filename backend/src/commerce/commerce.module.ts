@@ -19815,6 +19815,20 @@ export class CommerceService {
         'العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى',
       );
     }
+    // Stage6 independent audit P1: order status lags the delivery
+    // job (pickup does not flip a normal order), so a 'confirmed'
+    // order can already be in the courier's hands. A partial offer
+    // proposed/accepted then removes items + refunds while the
+    // courier carries the full goods — same Ahmed rule as every
+    // cancel door: no cancellation (full or partial) after receipt.
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way', 'delivered'].includes(dj.status)) {
+        throw new BadRequestException(
+          'المندوب استلم الطلب خلاص — ماينفعش عرض جزئي بعد استلام المندوب، سلّم الطلب أو رجّع البضاعة الأول',
+        );
+      }
+    }
     if (!Array.isArray(dto.items) || !dto.items.length) {
       throw new BadRequestException('حدد صنف واحد على الأقل مش متوفر');
     }
@@ -20048,6 +20062,19 @@ export class CommerceService {
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
     }
+    // Stage6 independent audit P1: check the delivery job BEFORE
+    // claiming the offer — reject/accept-all route into
+    // doCancelOrder, which refuses after courier receipt, and the
+    // claim used to be consumed by that refusal. Accept-partial
+    // re-checks under the job lock inside its transaction below.
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way', 'delivered'].includes(dj.status)) {
+        throw new BadRequestException(
+          'المندوب استلم الطلب خلاص — العرض الجزئي انتهى، سلّم الطلب أو رجّع البضاعة الأول وبعدين سوّي الاسترداد',
+        );
+      }
+    }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (accept) {
       // Orders-extra P1-7 (legacy pending offers): accepting an
@@ -20101,6 +20128,21 @@ export class CommerceService {
         if (!oTx) throw new NotFoundException('الطلب غير موجود');
         if (!['new', 'confirmed'].includes(oTx.status)) {
           throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
+        }
+        // Stage6 independent audit P1: courier stage re-checked
+        // under the job lock (orders -> job, same lock order as the
+        // courier stage claim) — a pickup racing the pre-check
+        // either commits first and this rejects, or waits and sees
+        // the reduced order. No refund for goods already carried.
+        const partialJobs = await this.lockDeliveriesForOrderTx(tx, oTx.id);
+        if (
+          partialJobs.some((j) =>
+            ['picked_up', 'on_way', 'delivered'].includes(j.status),
+          )
+        ) {
+          throw new ConflictException(
+            'المندوب استلم الطلب خلاص — ماينفعش قبول عرض جزئي بعد استلام المندوب',
+          );
         }
         // طلب استرداد حي على الطلب يمنع قبولًا جزئيًا ثانيًا (لا
         // استردادان على نفس الطلب).
@@ -28170,7 +28212,13 @@ export class CommerceService {
         }
       } catch (e) {
         for (const one of createdSessions) {
-          if (typeof one.id === 'string') {
+          // Stage6 independent audit P1: a replayed session
+          // (idempotentReplay) is a pre-existing booking from an
+          // earlier landed request, not created by THIS request —
+          // rolling it back cancelled the customer's live session
+          // when a later session of the retry failed. Only sessions
+          // created here unwind.
+          if (typeof one.id === 'string' && one.idempotentReplay !== true) {
             await this.rollbackPackageSession(one.id, user).catch(
               () => undefined,
             );
