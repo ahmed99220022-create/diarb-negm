@@ -293,7 +293,7 @@ describe('split-online order second receipt', () => {
     // non-cash balance (dnBalanceIsCash false for balanceMethod
     // 'online') shows the balance-receipt action in dnMinePayBtnHTML.
     expect(fe).toContain(
-      "if(ent.paymentStatus==='partially_paid'){\n    if(dnBalanceIsCash(ent)) return '';",
+      "if(ent.paymentStatus==='partially_paid'){\nif(dnBalanceIsCash(ent)) return '';",
     );
     expect(fe).toContain('أدخل رقم إيصال الباقي');
     expect(fe).toContain('تم استلام باقي المبلغ');

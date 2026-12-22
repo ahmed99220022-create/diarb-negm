@@ -139,7 +139,7 @@ describe('U-09 Arabic-Indic digits normalize on read and write', () => {
   function loadFns() {
     const sandbox: Record<string, unknown> = {};
     const code =
-      slice('function dnNormDigits(v){', 'try{\n  document.addEventListener') +
+      slice('function dnNormDigits(v){', 'try{\ndocument.addEventListener') +
       '\n' +
       slice('function isValidEgMobile(p){', '\nfunction isRealPhone') +
       '\n' +

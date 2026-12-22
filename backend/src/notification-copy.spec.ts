@@ -379,7 +379,7 @@ describe('R4-D445..D450 مسح ثابت للمصدر', () => {
     expect(body).not.toContain("mineTab = 'payments'");
     // وجهة غير قابلة للفتح تبقى في الجرس بصدق.
     expect(body).toContain('stayInBell');
-    expect(body).not.toMatch(/\n {2}mineTab = 'orders'; goMine\(\);\n\}/);
+    expect(body).not.toMatch(/\nmineTab = 'orders'; goMine\(\);\n\}/);
   });
   it('دلتا D448: نسخة فريق الإيصال تحمل تحذيرات عدم التطابق وصورة الإيصال', () => {
     const commerce = src('commerce/commerce.module.ts');
