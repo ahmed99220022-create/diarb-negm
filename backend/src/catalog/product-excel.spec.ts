@@ -874,12 +874,22 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     );
     expect(out.createdCount).toBe(2);
     // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
+    // out.created is unknown-typed (replay branch is a stored
+    // record); narrow at runtime instead of casting.
+    const createdRaw: unknown = out.created;
+    const createdIds: string[] = Array.isArray(createdRaw)
+      ? createdRaw.flatMap((c: unknown): string[] =>
+          typeof c === 'object' &&
+          c !== null &&
+          'id' in c &&
+          typeof c.id === 'string'
+            ? [c.id]
+            : [],
+        )
+      : [];
+    expect(createdIds).toHaveLength(2);
     await expect(
-      svc.undoImportProducts(
-        VENDOR_ID,
-        'owner-1',
-        out.created.map((c) => c.id),
-      ),
+      svc.undoImportProducts(VENDOR_ID, 'owner-1', createdIds),
     ).rejects.toThrow(/دفعة استيراد مسجلة/);
     const undone = await svc.undoImportProducts(
       VENDOR_ID,

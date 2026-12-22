@@ -636,11 +636,19 @@ export class MailerService {
       }
       const entry = { at: now, to: email.toLowerCase() };
       this.sendLog.push(entry);
-      return async () => {
+      return () => {
         this.sendLog = this.sendLog.filter((x) => x !== entry);
+        return Promise.resolve();
       };
     }
-    const q = ds.query.bind(ds);
+    // bind()/call() return `any` in the TS lib; the guard above
+    // proved ds.query is a function, so narrow it once here and
+    // keep every call typed (method call preserves `this`).
+    const qds = ds as {
+      query: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    const q = (sql: string, params: unknown[]): Promise<unknown> =>
+      qds.query(sql, params);
     const now = new Date();
     const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
     const day = now.toISOString().slice(0, 10);

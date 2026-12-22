@@ -953,7 +953,7 @@ export class RealtimeService {
       type: 'dn',
       data: event,
       ...(seq ? { id: String(seq) } : {}),
-    } as MessageEvent;
+    };
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -1266,7 +1266,7 @@ export class RealtimeService {
             type: 'dn',
             data: item.event,
             id: String(item.seq),
-          } as MessageEvent);
+          });
       }, 0);
       (t as { unref?: () => void }).unref?.();
     }
