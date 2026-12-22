@@ -18,6 +18,7 @@ type ApiRow = {
   activationState: string;
   all: ApiRow;
   approveBody: ApiRow;
+  batchId: string;
   body: string;
   booking: ApiRow;
   byVendor: ApiRow[];
@@ -37,15 +38,19 @@ type ApiRow = {
   employee: ApiRow;
   enabledPaymentMethods: string[];
   entries: ApiRow[];
+  deletedCount: number;
   errors: ApiRow[];
   etisalat: string;
   extras: ApiRow[];
   failedCount: number;
+  fingerprint: string;
   gross: number;
+  idempotentReplay: boolean;
   groupOrderIds: string[];
   id: string;
   items: ApiRow[];
   length: number;
+  message: string;
   lines: ApiRow[];
   mapping: unknown;
   name: string;
@@ -65,6 +70,7 @@ type ApiRow = {
   products: ApiRow[];
   reconciliation: ApiRow;
   revenue: number;
+  row: number;
   rows: ApiRow[];
   slug: string;
   status: string;
@@ -125,9 +131,11 @@ async function upload(
   token: string,
   filename: string,
   content: string,
+  fields: Record<string, string> = {},
 ) {
   const fd = new FormData();
   fd.append('file', new Blob([content], { type: 'text/csv' }), filename);
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
   const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -394,13 +402,55 @@ describe('P2 vertical slice', () => {
     expect(prev.body.failedCount).toBe(2);
     expect(prev.body.mapping).toBeTruthy();
 
-    const imp = await upload(
+    // Confirm contract (EX-P1-1/P1-2): no preview fingerprint +
+    // idempotency key, no import — a bare confirm is a deliberate
+    // 400, never a silent import of unpreviewed rows.
+    const bare = await upload(
       `/vendors/${vendor.id}/products/import`,
       owner.token,
       'p2vs.csv',
       csv,
     );
+    expect(bare.status).toBe(400);
+    expect(String(bare.body.message)).toContain('معاينة');
+    const mapping = Object.fromEntries(
+      Object.entries(
+        prev.body.mapping as Record<string, { column: number }>,
+      ).map(([f, m]) => [f, m.column]),
+    );
+    const confirmFields = {
+      mapping: JSON.stringify(mapping),
+      duplicateStrategy: 'allow',
+      onlyRows: JSON.stringify(
+        prev.body.rows
+          .filter((r: ApiRow) => r.status === 'valid')
+          .map((r: ApiRow) => r.row),
+      ),
+      fingerprint: prev.body.fingerprint,
+      idempotencyKey: `p2vs-import-${Date.now()}`,
+    };
+    const imp = await upload(
+      `/vendors/${vendor.id}/products/import`,
+      owner.token,
+      'p2vs.csv',
+      csv,
+      confirmFields,
+    );
     expect([200, 201]).toContain(imp.status);
+    expect(imp.body.batchId).toBeTruthy();
+    // Same confirm retried with the same key replays the stored
+    // batch instead of importing twice.
+    const replay = await upload(
+      `/vendors/${vendor.id}/products/import`,
+      owner.token,
+      'p2vs.csv',
+      csv,
+      confirmFields,
+    );
+    expect([200, 201]).toContain(replay.status);
+    expect(replay.body.idempotentReplay).toBe(true);
+    expect(replay.body.batchId).toBe(imp.body.batchId);
+    expect(replay.body.createdCount).toBe(imp.body.createdCount);
     log(
       'import',
       JSON.stringify({
@@ -431,20 +481,48 @@ describe('P2 vertical slice', () => {
       headers,
       'عسل طبيعي,300,,وصف عسل,محدودة,7,عبوة,,,,نعم,,,',
     ].join('\n');
+    const prev2 = await upload(
+      `/vendors/${vendor.id}/products/import/preview`,
+      owner.token,
+      'p2vs2.csv',
+      csv2,
+    );
+    expect([200, 201]).toContain(prev2.status);
     const imp2 = await upload(
       `/vendors/${vendor.id}/products/import`,
       owner.token,
       'p2vs2.csv',
       csv2,
+      {
+        mapping: JSON.stringify(
+          Object.fromEntries(
+            Object.entries(
+              prev2.body.mapping as Record<string, { column: number }>,
+            ).map(([f, m]) => [f, m.column]),
+          ),
+        ),
+        duplicateStrategy: 'allow',
+        onlyRows: JSON.stringify(
+          prev2.body.rows
+            .filter((r: ApiRow) => r.status === 'valid')
+            .map((r: ApiRow) => r.row),
+        ),
+        fingerprint: prev2.body.fingerprint,
+        idempotencyKey: `p2vs-import2-${Date.now()}`,
+      },
     );
+    expect([200, 201]).toContain(imp2.status);
     expect(imp2.body.createdCount).toBe(1);
+    // Undo is bound to the server-recorded batch, never to free
+    // client-supplied product ids.
     const undo = await req(
       'POST',
       `/vendors/${vendor.id}/products/import/undo`,
       owner.token,
-      { productIds: imp2.body.created.map((c: ApiRow) => c.id) },
+      { batchId: imp2.body.batchId },
     );
     expect([200, 201]).toContain(undo.status);
+    expect(undo.body.deletedCount).toBe(1);
     log('undo', JSON.stringify(undo.body).slice(0, 200));
   });
 

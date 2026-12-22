@@ -74,6 +74,7 @@ async function upload(
   token: string,
   filename: string,
   content: string | Buffer,
+  fields: Record<string, string> = {},
 ) {
   const form = new FormData();
   form.append(
@@ -81,6 +82,7 @@ async function upload(
     new Blob([typeof content === 'string' ? content : new Uint8Array(content)]),
     filename,
   );
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
   const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -269,11 +271,37 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
       'اسم المنتج,السعر,الوصف,رابط الصورة\n' +
       `${uniq('صف http')},10,وصف صف,http://example.com/x.jpg\n` +
       `${uniq('صف https')},10,وصف صف,https://example.com/y.jpg`;
+    // Confirm requires preview fingerprint + idempotency key
+    // (EX-P1-1/P1-2): preview first, then confirm the valid rows.
+    const prev = await upload(
+      `/vendors/${shop.id}/products/import/preview`,
+      shopOwner.token,
+      'p.csv',
+      csv,
+    );
+    expect([200, 201]).toContain(prev.status);
     const imp = await upload(
       `/vendors/${shop.id}/products/import`,
       shopOwner.token,
       'p.csv',
       csv,
+      {
+        mapping: JSON.stringify(
+          Object.fromEntries(
+            Object.entries(
+              prev.body.mapping as Record<string, { column: number }>,
+            ).map(([f, m]) => [f, m.column]),
+          ),
+        ),
+        duplicateStrategy: 'allow',
+        onlyRows: JSON.stringify(
+          (prev.body.rows as Array<{ row: number; status: string }>)
+            .filter((r) => r.status === 'valid')
+            .map((r) => r.row),
+        ),
+        fingerprint: String(prev.body.fingerprint),
+        idempotencyKey: `r3fix-import-${Date.now()}`,
+      },
     );
     expect([200, 201]).toContain(imp.status);
     expect(imp.body.createdCount).toBe(1);
