@@ -1,8 +1,11 @@
 // Distributed rate limiting (global flood cap). Default OFF:
 // main.ts keeps the synchronous in-process middleware from
 // rate-limit-window.ts. With SCALE_RATE_LIMIT_REDIS=true the same
-// limits are counted in Redis (one Lua sliding-window script, so
-// N replicas share one budget instead of multiplying it by N).
+// limits are counted in Redis (one Lua weighted-sliding-window
+// script mirroring FixedWindowLimiter, so N replicas share one
+// budget instead of multiplying it by N — and enabling Redis no
+// longer weakens the cap to a fixed window with a 2x boundary
+// burst, stage5 reliability P2-4).
 // Redis failure falls back to the in-process limiter — limits get
 // looser per-replica during an outage, never absent, and the
 // precise per-surface auth limiters still apply on top.
@@ -33,6 +36,8 @@ function settled<T>(fn: () => T): Promise<T> {
 export interface RateLimitStore {
   /** true = allowed. */
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
+  /** Allowed + honest Retry-After (ms until the sliding tail
+   *  admits again), same contract as the in-process limiter. */
   hitWithRetry(
     key: string,
     limit: number,
@@ -54,43 +59,54 @@ export class InProcessRateLimitStore implements RateLimitStore {
   }
 }
 
-// Reliability8 P2-5: weighted SLIDING window in Redis, matching
-// the in-process limiter — current window count + previous window
-// count decayed by the remaining fraction. Rejected hits do not
-// increment (no next-window poisoning), and the script returns a
-// real retry-after instead of a fixed 60s. Window index derives
-// from Redis TIME so replicas agree. Keys carry the index; both
-// expire after 2 windows.
+// P2-4 weighted sliding window in Lua, mirroring
+// FixedWindowLimiter.hitWithRetry exactly: previous window decays
+// linearly, a DENIED hit is not counted (a flood cannot extend
+// its own lockout), Retry-After is the real admission instant.
+// State is a hash {count, prev, resetAt} under a NEW key prefix
+// (old fixed-window string counters are never read as hashes).
+// Server TIME is the clock, so replicas cannot skew the window.
 export const SLIDING_WINDOW_LUA = `
+-- dn-rl-sliding
+local limit = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
 local t = redis.call('TIME')
-local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-local windowMs = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local idx = math.floor(nowMs / windowMs)
-local curKey = KEYS[1] .. ':' .. idx
-local prevKey = KEYS[1] .. ':' .. (idx - 1)
-local cur = tonumber(redis.call('GET', curKey) or '0')
-local prev = tonumber(redis.call('GET', prevKey) or '0')
-local frac = (windowMs - (nowMs - idx * windowMs)) / windowMs
-local effective = prev * frac + cur + 1
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local count = tonumber(redis.call('HGET', KEYS[1], 'count') or '0')
+local prev = tonumber(redis.call('HGET', KEYS[1], 'prev') or '0')
+local resetAt = tonumber(redis.call('HGET', KEYS[1], 'resetAt') or '0')
+if resetAt == 0 then
+  count = 0
+  prev = 0
+  resetAt = now + windowMs
+elseif now >= resetAt then
+  local passed = math.floor((now - resetAt) / windowMs) + 1
+  prev = (passed == 1) and count or 0
+  count = 0
+  resetAt = resetAt + passed * windowMs
+end
+local frac = (resetAt - now) / windowMs
+if frac < 0 then frac = 0 end
+if frac > 1 then frac = 1 end
+local effective = prev * frac + count + 1
 if effective <= limit then
-  local c = redis.call('INCR', curKey)
-  if c == 1 or redis.call('PTTL', curKey) == -1 then
-    redis.call('PEXPIRE', curKey, windowMs * 2)
-  end
+  count = count + 1
+  redis.call('HSET', KEYS[1], 'count', count, 'prev', prev, 'resetAt', resetAt)
+  redis.call('PEXPIRE', KEYS[1], windowMs * 2)
   return {1, 0}
 end
+redis.call('HSET', KEYS[1], 'count', count, 'prev', prev, 'resetAt', resetAt)
+redis.call('PEXPIRE', KEYS[1], windowMs * 2)
 local retry
-if cur + 1 <= limit then
-  local headroom = limit - cur - 1
-  local fracNeeded = prev > 0 and (headroom / prev) or 0
-  retry = math.ceil((frac - fracNeeded) * windowMs)
+if count < limit and prev > 0 then
+  retry = resetAt - ((limit - count - 1) / prev) * windowMs - now
+elseif count > 0 then
+  retry = resetAt + windowMs - ((limit - 1) / count) * windowMs - now
 else
-  local fracNeeded = cur > 0 and ((limit - 1) / cur) or 0
-  retry = math.ceil(frac * windowMs) + math.ceil(math.max(0, 1 - fracNeeded) * windowMs)
+  retry = resetAt - now
 end
 if retry < 1 then retry = 1 end
-return {0, retry}`;
+return {0, math.ceil(retry)}`;
 
 export class RedisRateLimitStore implements RateLimitStore {
   private fallback = new InProcessRateLimitStore();
@@ -107,23 +123,24 @@ export class RedisRateLimitStore implements RateLimitStore {
     windowMs: number,
   ): Promise<{ allowed: boolean; retryAfterMs: number }> {
     try {
-      const res = (await this.redis.command(
+      const res = await this.redis.command(
         'EVAL',
         SLIDING_WINDOW_LUA,
         1,
         // Coverage P2-16: keys carry IPs/subjects — hash them like
-        // the shared limiter, never cleartext in Redis.
-        this.prefix + createHash('sha256').update(key).digest('hex'),
-        windowMs,
+        // the shared limiter, never cleartext in Redis. ':sw:'
+        // keeps sliding hashes apart from legacy string counters.
+        this.prefix + 'sw:' + createHash('sha256').update(key).digest('hex'),
         limit,
-      )) as unknown;
-      if (Array.isArray(res) && typeof res[0] === 'number') {
-        return {
-          allowed: res[0] === 1,
-          retryAfterMs: typeof res[1] === 'number' ? res[1] : windowMs,
-        };
-      }
-      throw new Error('malformed sliding-window answer');
+        windowMs,
+      );
+      if (
+        !Array.isArray(res) ||
+        (res[0] !== 0 && res[0] !== 1) ||
+        typeof res[1] !== 'number'
+      )
+        throw new Error('malformed sliding-limiter reply');
+      return { allowed: res[0] === 1, retryAfterMs: res[1] };
     } catch {
       return this.fallback.hitWithRetry(key, limit, windowMs);
     }

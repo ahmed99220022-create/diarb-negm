@@ -3025,6 +3025,7 @@ export class BackupService {
     // heartbeat aborts ctx if the lock dies during it — the
     // scheduler then refuses to report success.
     await ctx?.verifyCurrent();
+    ctx?.assertCurrent();
     try {
       await this.create(
         'nightly',
@@ -3034,6 +3035,7 @@ export class BackupService {
       );
       return 'created';
     } catch (e) {
+      if (ctx && !ctx.isCurrent()) throw e;
       // 409 = يدوي شغال دلوقتي؛ الحصة/الفشل مسجلان صفًا وتدقيقًا أصلًا.
       return `failed:${(e as Error).message.slice(0, 80)}`;
     }

@@ -63,7 +63,8 @@ import {
   OnModuleInit,
   OnModuleDestroy,
 } from '@nestjs/common';
-import { seedHealEnabled } from '../env-bool';
+import { seedHealEnabled, parseOpsBool } from '../env-bool';
+import type { FencingGuard } from '../reliability';
 import { prepareNotification, statusAr } from '../notification-copy';
 import { moneyHasValidScale } from '../education-resources';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
@@ -1517,6 +1518,8 @@ async function enrichVendors(
 @Injectable()
 export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private aiSweepTimer?: ReturnType<typeof setInterval>;
+  private aiSweepFirstTimer?: ReturnType<typeof setTimeout>;
+  private catalogSweepRunning = false;
   /** Coverage AI-P1-2: expiry is no longer lazy-only. An hourly
    *  in-process sweep (unref'd, no new dependency) expires stale
    *  previews/generating rows and orphan approved images for ALL
@@ -1524,17 +1527,89 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  previews in the DB forever. */
   onModuleInit(): void {
     if (process.env.NODE_ENV === 'test') return;
+    // P2-7: API-only replicas (SCHEDULER_ENABLED off/typo, same
+    // fail-closed parse as the scheduler) run no catalog sweep;
+    // the sweep itself is single-flight in-process and advisory-
+    // locked across replicas (runCatalogSweepLocked).
+    const sched = parseOpsBool(process.env.SCHEDULER_ENABLED);
+    if (sched.state !== 'unset' && !(sched.state === 'value' && sched.value))
+      return;
     const run = () => {
-      void this.aiImageExpireStale().catch(() => undefined);
-      void this.translationRetrySweep().catch(() => undefined);
+      void this.runCatalogSweepLocked().catch(() => undefined);
     };
-    const first = setTimeout(run, 60_000);
-    first.unref?.();
+    this.aiSweepFirstTimer = setTimeout(run, 60_000);
+    this.aiSweepFirstTimer.unref?.();
     this.aiSweepTimer = setInterval(run, 60 * 60_000);
     this.aiSweepTimer.unref?.();
   }
   onModuleDestroy(): void {
     if (this.aiSweepTimer) clearInterval(this.aiSweepTimer);
+    if (this.aiSweepFirstTimer) clearTimeout(this.aiSweepFirstTimer);
+  }
+  /** P2-7: one catalog sweep at a time, process- and replica-
+   *  wide. The cross-replica lock is a transaction-scoped
+   *  advisory lock held on a dedicated runner for the sweep's
+   *  duration (safe through a transaction pooler, released by
+   *  COMMIT/ROLLBACK even on crash). A heartbeat on that runner
+   *  flips the fencing guard if the lock connection dies, and
+   *  the translation loop asserts it before each product.
+   *  No runner (unit doubles) = in-process guard only. */
+  private async runCatalogSweepLocked(): Promise<void> {
+    if (this.catalogSweepRunning) return;
+    this.catalogSweepRunning = true;
+    let lost = false;
+    const ctx: FencingGuard = {
+      isCurrent: () => !lost,
+      assertCurrent: () => {
+        if (lost) throw new Error('catalog sweep lock lost');
+      },
+    };
+    const dsAny = this.ds as unknown as {
+      createQueryRunner?: () => {
+        connect(): Promise<void>;
+        query(sql: string, params?: unknown[]): Promise<unknown>;
+        release(): Promise<void>;
+      };
+    };
+    let runner: ReturnType<NonNullable<typeof dsAny.createQueryRunner>> | null =
+      null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    try {
+      if (typeof dsAny.createQueryRunner === 'function') {
+        runner = dsAny.createQueryRunner();
+        await runner.connect();
+        await runner.query('BEGIN');
+        const rows = (await runner.query(
+          'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked',
+          ['dn-catalog-sweep'],
+        )) as Array<{ locked?: unknown }>;
+        if (rows?.[0]?.locked !== true) {
+          await runner.query('ROLLBACK').catch(() => undefined);
+          return; // another replica sweeps this hour
+        }
+        heartbeat = setInterval(() => {
+          void runner?.query('SELECT 1').catch(() => {
+            lost = true;
+          });
+        }, 15_000);
+        heartbeat.unref?.();
+      }
+      await this.aiImageExpireStale().catch(() => undefined);
+      ctx.assertCurrent();
+      await this.translationRetrySweep(ctx).catch((e: unknown) => {
+        if (!ctx.isCurrent()) throw e;
+        return undefined;
+      });
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      if (runner) {
+        await runner.query('COMMIT').catch(async () => {
+          await runner?.query('ROLLBACK').catch(() => undefined);
+        });
+        await runner.release().catch(() => undefined);
+      }
+      this.catalogSweepRunning = false;
+    }
   }
   constructor(
     private push: PushService,
@@ -7546,7 +7621,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
   /** Coverage TR-P2-2: hourly retry of failed/stale/pending and
    *  old-dictionary product translations (bounded, frozen-aware). */
-  private async translationRetrySweep(): Promise<void> {
+  private async translationRetrySweep(ctx?: FencingGuard): Promise<void> {
     const frozen = await expansionTranslationFrozen(
       this.ds.getRepository(AppConfig),
     ).catch(() => false);
@@ -7567,6 +7642,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ...new Set(rows.map((r) => r.entityId).filter(Boolean)),
     ] as string[];
     for (const id of ids.slice(0, 20)) {
+      ctx?.assertCurrent();
       const p = await this.products.findOne({ where: { id } });
       if (!p) continue;
       const before = JSON.stringify([
@@ -7574,6 +7650,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         p.nameEn,
         p.descriptionAr,
         p.descriptionEn,
+        p.description ?? null,
       ]);
       if (!p.nameEn || detectContentLang(p.nameEn) === 'ar')
         p.nameEn = bilingualPair(p.nameAr, null).en || null;
@@ -7600,9 +7677,40 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           p.nameEn,
           p.descriptionAr,
           p.descriptionEn,
+          // F3 (2026-12-22 proof): `before` carries description as a
+          // 5th element for the CAS source check; the change
+          // comparison must carry it too, or it never matches and
+          // every sweep rewrites unchanged products.
+          p.description ?? null,
         ]) !== before
-      )
-        await this.products.save(p).catch(() => undefined);
+      ) {
+        // P2-7 CAS: partial update of the translation fields only,
+        // conditioned on the source text still being what we read.
+        // The old full-entity save(p) could overwrite a vendor's
+        // concurrent edit (price/name/…) with the stale row.
+        const src = JSON.parse(before) as Array<string | null>;
+        ctx?.assertCurrent();
+        await this.products
+          .createQueryBuilder()
+          .update()
+          .set({
+            nameEn: p.nameEn,
+            descriptionAr: p.descriptionAr,
+            descriptionEn: p.descriptionEn,
+          })
+          .where('id = :id', { id: p.id })
+          .andWhere('"nameAr" IS NOT DISTINCT FROM :nameAr', {
+            nameAr: src[0],
+          })
+          .andWhere('"descriptionAr" IS NOT DISTINCT FROM :descAr', {
+            descAr: src[2],
+          })
+          .andWhere('description IS NOT DISTINCT FROM :desc', {
+            desc: src[4],
+          })
+          .execute()
+          .catch(() => undefined);
+      }
     }
   }
 

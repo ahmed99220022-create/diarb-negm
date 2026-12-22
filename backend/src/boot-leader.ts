@@ -41,7 +41,10 @@
 //    shape is single-instance by construction.
 import { Client } from 'pg';
 import { redactLogString } from './observability';
-import type { LockClient } from './scale/leader-lock';
+import {
+  attachLockClientErrorHandler,
+  type LockClient,
+} from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
 import {
@@ -66,6 +69,10 @@ export interface BootLeaderGate {
   /** Reliability7 P2-6: false once the lock heartbeat dies —
    *  another replica may have become boot leader concurrently. */
   isCurrent(): boolean;
+  /** P1-2 fencing: throw once the lock heartbeat died, so boot
+   *  steps stop between mutations instead of racing the replica
+   *  that became leader. Inert for gate-off/local fail-open. */
+  assertCurrent(): void;
   /** Unlock + close the lock connection. Idempotent, never throws. */
   release(): Promise<void>;
 }
@@ -111,6 +118,10 @@ const defaultFactory: BootLockClientFactory = (config) => {
       return { rows: result.rows };
     },
     end: () => client.end(),
+    // F2: forward 'error' subscription to the real pg client, or
+    // the wrapper would hide the EventEmitter and a killed lock
+    // connection would crash the process as uncaught.
+    on: (event, listener) => client.on?.(event, listener),
   };
 };
 
@@ -210,6 +221,7 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'gate-off',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
@@ -234,16 +246,12 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'transaction-pooler-no-dedicated-lock',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
   const client = (opts.factory ?? defaultFactory)(bootLockClientConfig(env));
-  client.on?.('error', (err) => {
-    console.error(
-      '[boot-leader] lock connection error:',
-      redactLogString(err instanceof Error ? err.message : String(err)),
-    );
-  });
+  attachLockClientErrorHandler(client, 'boot-leader');
   try {
     await client.connect();
     const { rows } = await client.query(
@@ -259,6 +267,9 @@ export async function acquireBootLeaderLock(
         runBootWork: false,
         reason: 'held-by-other',
         isCurrent: () => false,
+        assertCurrent: () => {
+          throw new Error('[boot-leader] lock held by another replica');
+        },
         release: noopRelease,
       };
     }
@@ -281,6 +292,7 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'lock-error',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
@@ -305,6 +317,7 @@ export async function acquireBootLeaderLock(
     runBootWork: true,
     reason: 'acquired',
     isCurrent: () => ctx.isCurrent(),
+    assertCurrent: () => ctx.assertCurrent(),
     release: async () => {
       if (released) return;
       released = true;

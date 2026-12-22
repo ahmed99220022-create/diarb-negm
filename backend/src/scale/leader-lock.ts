@@ -36,14 +36,30 @@ export interface LockClient {
     params?: unknown[],
   ): Promise<{ rows: Array<Record<string, unknown>> }>;
   end(): Promise<void>;
-  /** pg Client is an EventEmitter: a killed/idle-dropped lock
-   *  connection emits 'error' with no query in flight, and an
-   *  unhandled 'error' event crashes the whole process instead of
-   *  letting the heartbeat fence the holder (chaos proof
-   *  2026-12-21: pg_terminate_backend on the dedicated lock
-   *  connection took the replica down). Optional so unit fakes
-   *  without an emitter keep working. */
-  on?(event: 'error', listener: (err: Error) => void): void;
+  /** pg Client is an EventEmitter: an idle-connection death (e.g.
+   *  pg_terminate_backend, 57P01) emits 'error', and with no
+   *  listener Node raises it as an uncaught exception that kills
+   *  the whole API process (F2, 2026-12-22 proof). Optional so
+   *  unit doubles stay valid; real clients always provide it. */
+  on?(event: 'error', listener: (err: Error) => void): unknown;
+}
+
+/** F2: attach the lock client's 'error' listener in product code,
+ *  immediately after creation and before connect — never leave it
+ *  to callers/harnesses. The handler only logs (redacted): lock
+ *  loss itself is detected by the fencing heartbeat / next query
+ *  failing, which stops the exclusive work in an orderly way
+ *  instead of crashing the process. */
+export function attachLockClientErrorHandler(
+  client: LockClient,
+  label: string,
+): void {
+  client.on?.('error', (err: Error) => {
+    console.error(
+      `[${label}] lock connection error (fencing heartbeat will stop the work):`,
+      redactLogString(err instanceof Error ? err.message : err),
+    );
+  });
 }
 
 export type LockClientFactory = (url: string) => LockClient;
@@ -104,17 +120,7 @@ export async function withLeaderLock<T>(
   ).trim();
   if (!url) return { acquired: false, reason: 'lock-error' };
   const client = (opts.factory ?? defaultFactory)(url);
-  // Chaos proof 2026-12-21: without this listener a terminated
-  // lock backend crashes the process (unhandled pg 'error' event)
-  // before the heartbeat can fence the stale holder. The error is
-  // logged redacted; heartbeat/verifyCurrent observe the dead
-  // connection through their queries and abort the context.
-  client.on?.('error', (err) => {
-    console.error(
-      `[leader-lock ${name}] lock connection error:`,
-      redactLogString(err instanceof Error ? err.message : String(err)),
-    );
-  });
+  attachLockClientErrorHandler(client, `leader-lock ${name}`);
   let locked = false;
   try {
     await client.connect();

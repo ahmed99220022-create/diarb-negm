@@ -203,28 +203,52 @@ export class HealthController {
     const ds = this.ds as DataSource & {
       createQueryRunner?: DataSource['createQueryRunner'];
     };
+    // P2-9: the ping itself is time-bounded, connect included.
+    // The old shape bounded only the statement (after connect/
+    // BEGIN), so a connect() hanging on an exhausted pool left
+    // readyInFlight pending forever: callers got 503 by race but
+    // the verdict never refreshed, even after recovery. Now the
+    // ping resolves false at the bound, readyInFlight clears, and
+    // the next probe after the negative-verdict TTL re-pings. The
+    // abandoned work still releases its runner when it settles.
+    const bounded = (work: Promise<boolean>): Promise<boolean> =>
+      Promise.race([
+        work,
+        new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 4000);
+          timer.unref?.();
+        }),
+      ]);
     if (typeof ds.createQueryRunner !== 'function') {
-      try {
-        await ds.query('SELECT 1');
-        return true;
-      } catch {
-        return false;
-      }
+      return bounded(
+        (async () => {
+          try {
+            await ds.query('SELECT 1');
+            return true;
+          } catch {
+            return false;
+          }
+        })(),
+      );
     }
     const runner = ds.createQueryRunner();
-    try {
-      await runner.connect();
-      await runner.query('BEGIN');
-      await runner.query("SET LOCAL statement_timeout = '2000ms'");
-      await runner.query('SELECT 1');
-      await runner.query('COMMIT');
-      return true;
-    } catch {
-      await runner.query('ROLLBACK').catch(() => undefined);
-      return false;
-    } finally {
-      await runner.release().catch(() => undefined);
-    }
+    return bounded(
+      (async () => {
+        try {
+          await runner.connect();
+          await runner.query('BEGIN');
+          await runner.query("SET LOCAL statement_timeout = '2000ms'");
+          await runner.query('SELECT 1');
+          await runner.query('COMMIT');
+          return true;
+        } catch {
+          await runner.query('ROLLBACK').catch(() => undefined);
+          return false;
+        } finally {
+          await runner.release().catch(() => undefined);
+        }
+      })(),
+    );
   }
 
   @Get('health/ready')
@@ -240,15 +264,18 @@ export class HealthController {
         throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     } else {
       if (!this.readyInFlight) {
-        this.readyInFlight = this.pingDb().then((ok) => {
+        const ping: Promise<boolean> = this.pingDb().then((ok) => {
           this.readyVerdict = { ok, at: Date.now() };
-          this.readyInFlight = null;
+          if (this.readyInFlight === ping) this.readyInFlight = null;
           return ok;
         });
+        this.readyInFlight = ping;
       }
       // Backstop race for the CALLER only: readyInFlight is NOT
       // cleared on race timeout, so later probes share the same
-      // ping instead of stacking new ones on the pool.
+      // ping instead of stacking new ones on the pool. P2-9: the
+      // ping itself is bounded (pingDb), so this sharing cannot
+      // wedge forever on a hanging connect.
       const ok = await Promise.race([
         this.readyInFlight,
         new Promise<boolean>((resolve) => {

@@ -1002,6 +1002,9 @@ async function runAuditChainVerificationLocked(
   // is appended only when the verdict write is accepted.
   // P1-1: fencing verified before the verdict commit.
   await ctx?.verifyCurrent();
+  // P1-2 fencing: a stale scheduler holder must not write the
+  // verdict/anchor or notify after losing its lock mid-verify.
+  ctx?.assertCurrent();
   const updated = await ds.query<Array<{ id: number }>>(
     `UPDATE public.audit_chain_head
         SET verify_status = $1, verify_checked_at = $2,

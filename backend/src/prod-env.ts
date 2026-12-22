@@ -542,6 +542,27 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
         );
     }
   }
+  // P2-8: OPS pair gets the same production gate as BACKUP —
+  // credential/internal URLs must refuse boot, not fail silently
+  // per alert behind dedupe. Pair integrity (no OPS-URL x
+  // BACKUP-enable mixing) lives in reliability.externalAlertConfig.
+  if (backupBool('OPS_ALERT_WEBHOOK_ENABLED')) {
+    let ok = false;
+    try {
+      const u = new URL((env.OPS_ALERT_WEBHOOK_URL ?? '').trim());
+      ok =
+        u.protocol === 'https:' &&
+        isPublicHostLiteral(u.hostname) &&
+        !u.username &&
+        !u.password;
+    } catch {
+      ok = false;
+    }
+    if (!ok)
+      problems.push(
+        'OPS_ALERT_WEBHOOK_URL must be a public https:// URL (no credentials, loopback or internal host) in production',
+      );
+  }
   if (backupBool('BACKUP_ALERT_WEBHOOK_ENABLED')) {
     let ok = false;
     try {

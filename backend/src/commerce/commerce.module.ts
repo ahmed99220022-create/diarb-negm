@@ -14713,6 +14713,8 @@ export class CommerceService {
     for (const o of candidates) {
       // Reliability8 P1-1: fencing checked BEFORE each order's
       // stamp+notify commit, not after the whole sweep.
+      // P1-2 fencing: lock lost mid-sweep -> stop before the next
+      // claim/notify; the replica that took over owns the rest.
       ctx?.assertCurrent();
       const pricedAt = await this.orderPricedAt(o.id);
       const staleRow = { ...o, payableSince: pricedAt ?? o.createdAt };
@@ -14742,6 +14744,7 @@ export class CommerceService {
           reminderCount: count,
           actionKind: 'stale_order_reminder',
         };
+        ctx?.assertCurrent();
         // Gap-ops B (2026-12-17): conditional stamp, never a
         // full-entity save of the row read before the notifications
         // — a confirm/cancel/receipt landing while we notified was
@@ -14830,6 +14833,7 @@ export class CommerceService {
         );
         out.reminded++;
       } catch (e: unknown) {
+        // Fencing loss is not a per-order error: abort the sweep.
         if (ctx && !ctx.isCurrent()) throw e;
         console.error(
           `[stale-order-sweep] order ${o.id} failed:`,
@@ -33848,6 +33852,7 @@ export class CommerceService {
     // notify insert blew up on notifications.userId NOT NULL — while
     // the UPDATE had already committed and the booking read cancelled).
     await ctx?.verifyCurrent();
+    ctx?.assertCurrent();
     const [claimedRows]: [ClaimedRow[], number] = await this.ds.query(
       // P2-2: expiry at 24h from creation OR at the appointment,
       // whichever comes first (Cairo wall clock, server-pinned).
@@ -33990,6 +33995,7 @@ export class CommerceService {
           );
         }
       } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         errors++;
         console.error(
           `[expire-stale-bookings] ${row.id} failed:`,

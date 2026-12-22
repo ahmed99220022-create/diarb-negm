@@ -763,6 +763,7 @@ export class RecurringService {
         }
       }
     } catch (e: unknown) {
+      // P1-2: fencing loss aborts (never swallowed into the report).
       if (ctx && !ctx.isCurrent()) throw e;
       console.error(
         '[recurring-sweep] sweep failed:',
@@ -986,6 +987,7 @@ export class RecurringService {
     await ctx?.verifyCurrent();
     if (!(await advance({ lastDraftAt: now }))) return;
     sub.lastDraftAt = now;
+    ctx?.assertCurrent();
     const draft = await this.drafts.save(
       this.drafts.create({
         recurringOrderId: sub.id,

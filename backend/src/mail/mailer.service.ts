@@ -3,6 +3,7 @@ import {
   Logger,
   Optional,
   ServiceUnavailableException,
+  type OnModuleDestroy,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
@@ -152,8 +153,28 @@ export function classifyMailFailure(e: unknown): 'confirmed' | 'ambiguous' {
   return 'ambiguous';
 }
 
+/** P2-5: a send failure is AMBIGUOUS when the provider may have
+ *  accepted the message before the error surfaced (timeout/abort/
+ *  reset mid-flight). Ambiguous attempts keep their quota
+ *  reservation — releasing it would undercount real sends and
+ *  weaken the cap by the retry factor. Definitive failures
+ *  (auth, validation, quota-store) release theirs. */
+export function isAmbiguousMailSendError(e: unknown): boolean {
+  const fallback = typeof e === 'string' ? e : '';
+  const msg = `${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? fallback} ${(e as { code?: string })?.code ?? ''}`;
+  return /timed? ?out|abort|econnreset|econnaborted|etimedout|epipe|socket|network|fetch failed/i.test(
+    msg,
+  );
+}
+
+/** Fencing-union: ambiguous if EITHER classifier says so — quota
+ *  is released only on a failure both sides call confirmed. */
+export function mailFailureIsAmbiguous(e: unknown): boolean {
+  return classifyMailFailure(e) === 'ambiguous' || isAmbiguousMailSendError(e);
+}
+
 @Injectable()
-export class MailerService {
+export class MailerService implements OnModuleDestroy {
   private readonly log = new Logger(MailerService.name);
   private readonly from: string;
   private readonly outboxDir: string;
@@ -210,6 +231,7 @@ export class MailerService {
   private failureLog: number[] = [];
   private circuit = { consecutiveFailures: 0, openUntil: 0, probing: false };
   private gmailTokenInFlight: Promise<string> | null = null;
+  private shuttingDown = false;
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -948,7 +970,10 @@ export class MailerService {
     text: string,
     html: string,
     label: string,
-    opts: { messageId?: string } = {},
+    opts: {
+      messageId?: string;
+      reserveAttempt?: () => Promise<() => Promise<void>>;
+    } = {},
   ): Promise<'gmail-api' | 'smtp' | null> {
     // P1-2 circuit breaker: after repeated provider failures,
     // fail fast for a cooldown instead of every request hammering
@@ -978,7 +1003,14 @@ export class MailerService {
         label,
         deadlineAt,
         opts.messageId,
+        opts.reserveAttempt,
       ).catch((e: unknown) => {
+        // Per-attempt quota cap refusal before any attempt is a
+        // caller-visible 503, not a transport failure.
+        if (e instanceof ServiceUnavailableException) {
+          if (probing) this.circuit.probing = false;
+          throw e;
+        }
         this.log.warn(
           `${label} transport error: ${redactLogString((e as Error)?.message ?? 'unknown')}`,
         );
@@ -1023,6 +1055,7 @@ export class MailerService {
     label: string,
     deadlineAt: number,
     messageId?: string,
+    reserveAttempt?: () => Promise<() => Promise<void>>,
   ): Promise<'gmail-api' | 'smtp' | null> {
     const attempts = sanitizeBoundedInt(process.env.MAIL_SEND_ATTEMPTS, 2, 3);
     const transports: Array<{
@@ -1058,13 +1091,46 @@ export class MailerService {
           }
         },
       });
+    // P2-5 per-attempt quota: EVERY transport attempt reserves
+    // its own slot (the old shape reserved 1 for up to
+    // attempts x transports real sends, so the effective cap was
+    // weaker by that factor and an ambiguous timeout + retry
+    // double-sent uncounted). Definitive failures release their
+    // slot; ambiguous ones (provider may have accepted) and the
+    // successful attempt keep theirs — counted, never refunded.
+    const held: Array<{
+      release: () => Promise<void>;
+      ambiguous: boolean;
+    }> = [];
+    const settleHeld = async (keepLast: boolean): Promise<void> => {
+      for (let i = 0; i < held.length; i++) {
+        if (held[i].ambiguous) continue;
+        if (keepLast && i === held.length - 1) continue;
+        await held[i].release().catch(() => undefined);
+      }
+    };
+    let madeAttempt = false;
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
         const remainingMs = deadlineAt - Date.now();
         if (remainingMs <= 0) {
           this.log.warn(`${label} deadline exceeded — stopping retries`);
+          await settleHeld(false);
           return null;
         }
+        if (reserveAttempt) {
+          try {
+            const release = await reserveAttempt();
+            held.push({ release, ambiguous: false });
+          } catch (e) {
+            // Cap reached: before any attempt the caller must see
+            // the cap refusal; mid-retries we simply stop trying.
+            await settleHeld(false);
+            if (!madeAttempt) throw e;
+            return null;
+          }
+        }
+        madeAttempt = true;
         try {
           await Promise.race([
             tr.send(remainingMs),
@@ -1081,9 +1147,12 @@ export class MailerService {
           this.log.log(
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
+          await settleHeld(true);
           return tr.name;
         } catch (e) {
           this.failureLog.push(Date.now());
+          if (held.length && mailFailureIsAmbiguous(e))
+            held[held.length - 1].ambiguous = true;
           this.log.warn(
             `${label} via ${tr.name} attempt ${attempt}/${attempts} failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
           );
@@ -1093,16 +1162,19 @@ export class MailerService {
           // non-ambiguous retry for provider-side dedupe.
           const ambiguous =
             (e as { ambiguous?: boolean })?.ambiguous === true ||
-            /timeout|timed out|ETIMEDOUT|ESOCKET/i.test(
-              String((e as Error)?.message ?? ''),
-            );
-          if (ambiguous) return null;
+            mailFailureIsAmbiguous(e);
+          if (ambiguous) {
+            if (held.length) held[held.length - 1].ambiguous = true;
+            await settleHeld(false);
+            return null;
+          }
           const backoff = Math.min(250 * attempt, deadlineAt - Date.now());
           if (attempt < attempts && backoff > 0)
             await new Promise((r) => setTimeout(r, backoff));
         }
       }
     }
+    await settleHeld(false);
     return null;
   }
 
@@ -1121,6 +1193,10 @@ ${entry.text}`,
       )
       .digest('hex');
     if (this.noticeOutbox.some((x) => x.dedupeKey === dedupeKey)) return;
+    if (this.shuttingDown) {
+      this.log.warn('mail notice retry dropped — shutting down');
+      return;
+    }
     if (this.noticeOutbox.length >= 100) {
       this.log.warn('mail notice outbox full (100) — retry dropped');
       return;
@@ -1134,6 +1210,7 @@ ${entry.text}`,
     this.scheduleNoticeRetry();
   }
   private scheduleNoticeRetry(): void {
+    if (this.shuttingDown) return;
     if (this.noticeTimer || !this.noticeOutbox.length) return;
     const delay = Math.max(
       1000,
@@ -1182,28 +1259,21 @@ ${entry.text}`,
           this.noticeOutbox.push(entry);
           return;
         }
-        // Stage6 union: retries are real sends — durable quota too.
-        let releaseRetryQuota: (() => Promise<void>) | null = null;
-        try {
-          releaseRetryQuota = await this.reserveMailQuota(entry.email);
-        } catch {
-          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
-          entry.nextAt = nowMs + 5 * 60_000;
-          this.noticeOutbox.push(entry);
-          return;
-        }
+        // Fencing-union: retries are real sends — durable quota
+        // PER ATTEMPT inside tryTransports (ambiguous keeps,
+        // confirmed releases); in-memory reservation above stays.
         const sent = await this.tryTransports(
           entry.email,
           entry.subject,
           entry.text,
           entry.html,
           'notice email (outbox)',
+          { reserveAttempt: () => this.reserveMailQuota(entry.email) },
         ).catch(() => null);
         if (sent) {
           recordOpsOutcome('mail', true);
           return;
         }
-        if (releaseRetryQuota) await releaseRetryQuota();
         this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
         entry.attempts += 1;
         if (entry.attempts < 5) {
@@ -1244,6 +1314,7 @@ ${entry.text}`,
     return settled && this.noticeOutbox.length === 0;
   }
   async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
     await this.drainNoticeOutbox(Math.min(5000, resolveDrainTimeoutMs())).catch(
       () => undefined,
     );
@@ -1288,11 +1359,12 @@ ${entry.text}`,
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     const hasTransport = this.isGmailApi() || !!this.smtpHost;
-    // Stage6 union: notify7 durable cross-instance quota +
-    // reliability8 in-memory reservation + failure-attempt cap.
-    // Both reservations release on failure.
+    // Fencing-union: reliability8 in-memory reservation +
+    // failure-attempt cap here; notify7 durable cross-instance
+    // quota PER ATTEMPT inside tryTransports (P2-5: definitive
+    // failures release, ambiguous/success keep). Cap refusal
+    // before the first attempt propagates as the cap 503.
     let reservationId: number | null = null;
-    let releaseQuota: (() => Promise<void>) | null = null;
     if (hasTransport) {
       if (this.failureCapReached()) {
         this.log.warn('mail failure-attempt cap reached — send refused');
@@ -1301,15 +1373,11 @@ ${entry.text}`,
         );
       }
       reservationId = this.reserveQuota(email);
-      try {
-        releaseQuota = await this.reserveMailQuota(email);
-      } catch (e) {
-        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
-        throw e;
-      }
     }
     if (hasTransport) {
-      const transport = await this.tryTransports(
+      let transport: 'gmail-api' | 'smtp' | null;
+      try {
+        transport = await this.tryTransports(
         email,
         subject,
         text,
@@ -1317,14 +1385,21 @@ ${entry.text}`,
         opts.label,
         {
           messageId: `<${randomBytes(16).toString('hex')}@diarb-negm.local>`,
-        },
-      );
+          reserveAttempt: () => this.reserveMailQuota(email),
+          },
+        );
+      } catch (e) {
+        if (reservationId !== null)
+          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+        throw e;
+      }
       if (transport) {
         recordOpsOutcome('mail', true);
         return { sent: true, transport };
       }
-      // Release quota reservation: failed sends do not burn cap.
-      if (releaseQuota) await releaseQuota();
+      // Release in-memory reservation: failed sends do not burn
+      // the local cap (durable per-attempt slots already settled
+      // inside tryTransports; ambiguous ones stay burned there).
       if (reservationId !== null)
         this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
       recordOpsOutcome('mail', false);
