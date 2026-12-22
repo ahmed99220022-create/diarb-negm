@@ -915,9 +915,9 @@ export class JobsService {
           eligible.push(j);
       }
       // i18n8 stale-rest: stale manual job twins masked publicly.
-      return (
-        await fillRowsWithStaleMask(this.ds, 'jobs', eligible)
-      ).map(presentJob);
+      return (await fillRowsWithStaleMask(this.ds, 'jobs', eligible)).map(
+        presentJob,
+      );
     }
     const qb = this.jobs
       .createQueryBuilder('j')
@@ -1000,9 +1000,7 @@ export class JobsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return (await fillRowsWithStaleMask(this.ds, 'jobs', list)).map(
-      presentJob,
-    );
+    return (await fillRowsWithStaleMask(this.ds, 'jobs', list)).map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
@@ -1042,9 +1040,7 @@ export class JobsService {
       !(await this.jobVendorEligible(v))
     )
       throw new NotFoundException('الوظيفة غير موجودة');
-    return presentJob(
-      (await fillRowsWithStaleMask(this.ds, 'jobs', [j]))[0],
-    );
+    return presentJob((await fillRowsWithStaleMask(this.ds, 'jobs', [j]))[0]);
   }
 
   /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
@@ -1671,7 +1667,7 @@ export class JobsService {
         take: pg.take,
         skip: pg.skip,
       } as never);
-      const live = (rows as SeekerProfile[]).filter(
+      const live = rows.filter(
         (x) => !x.expiresAt || new Date(x.expiresAt) > new Date(),
       );
       return (

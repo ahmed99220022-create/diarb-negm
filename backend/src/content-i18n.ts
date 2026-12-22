@@ -2226,19 +2226,16 @@ export async function fillRowsWithStaleMask<T extends { id?: unknown }>(
     ? await fetchStaleTranslationFields(
         ds,
         entityTable,
-        rows.map((r) => String(r.id ?? '')),
+        rows.map((r) => (typeof r.id === 'string' ? r.id : '')),
       )
     : new Map<string, Map<string, string>>();
   return rows.map((r) => {
     const row = r as unknown as Record<string, unknown>;
     const stale = staleFieldsMatchingRow(row, staleById.get(String(r.id)));
-    const own =
-      typeof privileged === 'function' ? privileged(r) : !!privileged;
-    const filled = (
-      own
-        ? fillContentI18nOnRead(row)
-        : fillContentI18nOnRead(row, stale)
-    ) as Record<string, unknown>;
+    const own = typeof privileged === 'function' ? privileged(r) : !!privileged;
+    const filled = own
+      ? fillContentI18nOnRead(row)
+      : fillContentI18nOnRead(row, stale);
     if (own && stale.length) {
       for (const f of stale) filled[`${f}TranslationStale`] = true;
       filled.translationStaleFields = stale;

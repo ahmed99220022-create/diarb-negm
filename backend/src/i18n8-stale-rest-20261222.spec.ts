@@ -16,13 +16,15 @@ const ID = '22222222-2222-4222-8222-222222222222';
 
 /** ds stub whose lifecycle table holds one stale record per field. */
 const staleDs = (fields: Record<string, string>) => ({
-  query: jest.fn(async (_sql: string, params?: unknown[]) => {
+  query: jest.fn((_sql: string, params?: unknown[]) => {
     void params;
-    return Object.entries(fields).map(([field, translatedText]) => ({
-      entityId: ID,
-      field,
-      translatedText,
-    }));
+    return Promise.resolve(
+      Object.entries(fields).map(([field, translatedText]) => ({
+        entityId: ID,
+        field,
+        translatedText,
+      })),
+    );
   }),
 });
 
@@ -237,9 +239,7 @@ describe('i18n8 stale-rest: every remaining entity masks stale twins', () => {
 
   it('missing lifecycle table / no ds never breaks the read', async () => {
     const broken = {
-      query: jest.fn(async () => {
-        throw new Error('no table');
-      }),
+      query: jest.fn(() => Promise.reject(new Error('no table'))),
     };
     const [a] = await fillRowsWithStaleMask(broken, 'jobs', [
       { id: ID, title: 'محاسب', titleEn: 'Accountant' },
