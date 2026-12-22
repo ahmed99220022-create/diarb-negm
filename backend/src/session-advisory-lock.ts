@@ -31,6 +31,9 @@ interface LockRunner {
     sql: string,
     params?: unknown[],
   ): Promise<Array<Record<string, unknown>>>;
+  startTransaction?: () => Promise<void>;
+  commitTransaction?: () => Promise<void>;
+  rollbackTransaction?: () => Promise<void>;
   release(): Promise<void>;
 }
 
@@ -84,10 +87,18 @@ export function transactionPoolMode(
   return (env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction';
 }
 
-function lockSql(key: string | number, verb: 'try' | 'unlock'): string {
-  const fn = verb === 'try' ? 'pg_try_advisory_lock' : 'pg_advisory_unlock';
+function lockSql(
+  key: string | number,
+  verb: 'try' | 'block' | 'unlock',
+): string {
+  const fn =
+    verb === 'try'
+      ? 'pg_try_advisory_lock'
+      : verb === 'block'
+        ? 'pg_advisory_lock'
+        : 'pg_advisory_unlock';
   const arg = typeof key === 'number' ? '$1::bigint' : 'hashtext($1)';
-  const alias = verb === 'try' ? 'locked' : 'unlocked';
+  const alias = verb === 'unlock' ? 'unlocked' : 'locked';
   return `SELECT ${fn}(${arg}) AS ${alias}`;
 }
 
@@ -101,6 +112,15 @@ export async function trySessionAdvisoryLock(
   opts: {
     env?: Record<string, string | undefined>;
     factory?: DedicatedLockClientFactory;
+    /** Blocking acquire (email-code claim) with a lock_timeout
+     *  bound, instead of try-lock. In transaction mode the lock
+     *  rides the dedicated client (no pooler server pinned for
+     *  the claim — an xact lock there starved claim statements
+     *  behind queued transaction starts at small server pools,
+     *  proven 2026-12-22); in session mode it is an xact lock on
+     *  the pooled runner, released by commit/rollback. */
+    blocking?: boolean;
+    lockTimeout?: string;
   } = {},
 ): Promise<SessionAdvisoryLockHandle | undefined> {
   const env = opts.env ?? process.env;
@@ -117,10 +137,20 @@ export async function trySessionAdvisoryLock(
     let locked = false;
     try {
       await client.connect();
-      const { rows } = await client.query(lockSql(key, 'try'), [key]);
-      if (typeof rows?.[0]?.locked !== 'boolean')
-        throw new Error('malformed advisory-lock answer');
-      locked = rows[0].locked;
+      if (opts.blocking) {
+        // Session SET on our OWN dedicated connection — safe, it
+        // dies with the client and never reaches another client.
+        await client.query(
+          `SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`,
+        );
+        await client.query(lockSql(key, 'block'), [key]);
+        locked = true;
+      } else {
+        const { rows } = await client.query(lockSql(key, 'try'), [key]);
+        if (typeof rows?.[0]?.locked !== 'boolean')
+          throw new Error('malformed advisory-lock answer');
+        locked = rows[0].locked;
+      }
     } catch (e) {
       await client.end().catch(() => undefined);
       throw e;
@@ -146,13 +176,32 @@ export async function trySessionAdvisoryLock(
     ds as { createQueryRunner: () => LockRunner }
   ).createQueryRunner();
   let locked = false;
+  let xact = false;
   try {
     await runner.connect();
-    const rows = await runner.query(lockSql(key, 'try'), [key]);
-    if (typeof rows?.[0]?.locked !== 'boolean')
-      throw new Error('malformed advisory-lock answer');
-    locked = rows[0].locked;
+    if (opts.blocking && typeof runner.startTransaction === 'function') {
+      await runner.startTransaction();
+      xact = true;
+      await runner.query(
+        `SET LOCAL lock_timeout = '${opts.lockTimeout ?? '30s'}'`,
+      );
+      const arg = typeof key === 'number' ? '$1::bigint' : 'hashtext($1)';
+      await runner.query(`SELECT pg_advisory_xact_lock(${arg})`, [key]);
+      locked = true;
+    } else if (opts.blocking) {
+      await runner.query(
+        `SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`,
+      );
+      await runner.query(lockSql(key, 'block'), [key]);
+      locked = true;
+    } else {
+      const rows = await runner.query(lockSql(key, 'try'), [key]);
+      if (typeof rows?.[0]?.locked !== 'boolean')
+        throw new Error('malformed advisory-lock answer');
+      locked = rows[0].locked;
+    }
   } catch (e) {
+    if (xact) await runner.rollbackTransaction?.().catch(() => undefined);
     await runner.release().catch(() => undefined);
     throw e;
   }
@@ -162,7 +211,12 @@ export async function trySessionAdvisoryLock(
     release: async () => {
       if (released) return;
       released = true;
-      if (locked) {
+      if (locked && xact) {
+        // Commit releases the xact lock; the transaction holds
+        // nothing else, so a commit failure (connection died,
+        // lock gone with it) must not fail the caller.
+        await runner.commitTransaction?.().catch(() => undefined);
+      } else if (locked) {
         let unlocked = false;
         try {
           const rows = await runner.query(lockSql(key, 'unlock'), [key]);

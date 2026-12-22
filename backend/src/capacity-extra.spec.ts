@@ -153,12 +153,13 @@ describe('capacity source pins (DB-bound shapes)', () => {
       auth.indexOf('private async withEmailCodeLock'),
       auth.indexOf('private canonicalInbox'),
     );
-    // Xact lock released by commit/rollback before the send runs
-    // (session lock leaked through PgBouncer transaction pooling).
-    expect(lock.indexOf('commitTransaction')).toBeLessThan(
+    // Lock released before the send runs (session lock leaked
+    // through PgBouncer transaction pooling — helper rides a
+    // dedicated client there, xact lock in session mode).
+    expect(lock.indexOf('handle?.release()')).toBeLessThan(
       lock.indexOf('afterRelease()'),
     );
-    expect(lock).toContain('pg_advisory_xact_lock');
+    expect(lock).toContain('trySessionAdvisoryLock');
   });
   it('P2-1 trigram migration in chain; P2-2 backup keyset, no OFFSET walk', () => {
     const runAll = readFileSync(

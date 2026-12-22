@@ -64,18 +64,20 @@ describe('pgbouncer transaction-mode pool contract', () => {
     ).toBe(false);
   });
 
-  it('email-code lock is transaction-scoped, never session/SET', () => {
+  it('email-code lock rides the helper, never pooled session/SET', () => {
     const auth = src('auth/auth.module.ts');
     const lock = auth.slice(
       auth.indexOf('private async withEmailCodeLock'),
       auth.indexOf('private canonicalInbox'),
     );
-    expect(lock).toContain('pg_advisory_xact_lock');
-    expect(lock).toContain("SET LOCAL lock_timeout = '30s'");
-    expect(lock).toContain('startTransaction');
+    expect(lock).toContain('trySessionAdvisoryLock');
+    expect(lock).toContain('blocking: true');
     expect(lock).not.toContain('pg_advisory_lock(');
     expect(lock).not.toContain('pg_advisory_unlock');
     expect(lock).not.toContain('"SET lock_timeout');
+    const helper = src('session-advisory-lock.ts');
+    expect(helper).toContain('pg_advisory_xact_lock');
+    expect(helper).toContain('SET LOCAL lock_timeout');
   });
 
   it('session locks ride the helper, not pooled runners', () => {

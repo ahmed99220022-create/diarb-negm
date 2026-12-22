@@ -32,6 +32,10 @@ import {
   isDbUnavailable,
   isPoolCheckoutTimeout,
 } from '../http-exception-filter';
+import {
+  trySessionAdvisoryLock,
+  type SessionAdvisoryLockHandle,
+} from '../session-advisory-lock';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, Not, LessThan, MoreThan } from 'typeorm';
@@ -3218,41 +3222,27 @@ export class AuthService {
     // Cross-instance half: advisory lock held across the CLAIM
     // only (capacity P1-6 — the send runs after release; the 30s
     // lock_timeout bounds queueing behind another replica's
-    // claim, then the caller gets the cooldown 429). The lock is
-    // TRANSACTION-scoped inside an explicit transaction on the
-    // runner: a session lock through PgBouncer transaction
+    // claim, then the caller gets the cooldown 429). A session
+    // lock on a pooled runner through PgBouncer transaction
     // pooling leaks onto the pooler server session and unlock
     // silently misses (proven 2026-12-22 — many leaked
-    // dn-email-code locks on one server pid), and the session
-    // SET lock_timeout leaked with it. An explicit transaction
-    // pins the server for its whole duration in both pooling
-    // modes; commit/rollback is the release.
+    // dn-email-code locks on one server pid). The helper rides
+    // a dedicated direct client in transaction mode and an xact
+    // lock on the pooled runner in session mode.
     const ds = (
       this.users as unknown as {
         manager?: { connection?: { createQueryRunner?: unknown } };
       }
     )?.manager?.connection;
-    let runner: {
-      connect(): Promise<void>;
-      query(sql: string, params?: unknown[]): Promise<unknown>;
-      startTransaction(): Promise<void>;
-      commitTransaction(): Promise<void>;
-      rollbackTransaction(): Promise<void>;
-      release(): Promise<void>;
-    } | null = null;
+    let handle: SessionAdvisoryLockHandle | undefined;
     try {
       if (typeof ds?.createQueryRunner === 'function') {
-        runner = (ds.createQueryRunner as () => NonNullable<typeof runner>)();
-        await runner.connect();
-        await runner.startTransaction();
-        await runner.query("SET LOCAL lock_timeout = '30s'");
-        await runner.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `dn-email-code:${key}`,
-        ]);
+        handle = await trySessionAdvisoryLock(ds, `dn-email-code:${key}`, {
+          blocking: true,
+          lockTimeout: '30s',
+        });
       }
     } catch (e) {
-      await runner?.rollbackTransaction?.().catch(() => undefined);
-      await runner?.release().catch(() => undefined);
       release();
       if (this.emailCodeLocks.get(key) === chained)
         this.emailCodeLocks.delete(key);
@@ -3287,19 +3277,7 @@ export class AuthService {
       claimFailed = true;
       claimError = e;
     } finally {
-      if (runner) {
-        // Commit/rollback releases the xact lock. The transaction
-        // holds nothing but the lock (claim rows commit on their
-        // own connections), so a commit failure here — connection
-        // died, lock already gone with it — must not lose the
-        // claimed result or block the send.
-        if (claimFailed) {
-          await runner.rollbackTransaction().catch(() => undefined);
-        } else {
-          await runner.commitTransaction().catch(() => undefined);
-        }
-        await runner.release().catch(() => undefined);
-      }
+      await handle?.release();
     }
     try {
       if (claimFailed) throw claimError;
