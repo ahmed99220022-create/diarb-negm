@@ -8212,13 +8212,13 @@ check("R18 B-02 vendor first-listing allowance", s in (200, 201), _b)
 s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
                    {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"R18 vendor payment-details -> {s} {_r18v_pd}"
-def _r18_prod(name, price):
-    s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"description": "وصف منتج اختبار", "nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
+def _r18_prod(name, price, kind="product"):
+    s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"description": "وصف منتج اختبار", "nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50, "kind": kind})
     assert s in (200, 201), f"r18 product {name} -> {s} {p}"
     return p
 _r18p50 = _r18_prod("منتج R18 خمسون", 50)
 _r18p30 = _r18_prod("منتج R18 ثلاثون", 30)
-_r18p100 = _r18_prod("خدمة R18 مئة", 100)
+_r18p100 = _r18_prod("خدمة R18 مئة", 100, kind="service")  # service booking refuses kind=product
 _r18p200 = _r18_prod("منتج R18 مئتان", 200)
 s, _r18o50 = call("POST", "/orders", customer, {"vendorId": _r18v_id, "items": [{"productId": _r18p50["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
 assert s in (200, 201), f"r18 order 50 -> {s} {_r18o50}"
