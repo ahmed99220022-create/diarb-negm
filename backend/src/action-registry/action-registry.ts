@@ -197,6 +197,14 @@ export function validateActionDef(def: ActionDef): void {
     riskAtLeast(def.risk, 'high')
   )
     problems.push(`${def.id}: assistant may never execute ${def.risk} actions`);
+  // Assistant-AI adv 2026-12-22: money is never assistant-executed
+  // unattended at ANY risk — a low-risk wallet/balance action with
+  // assistant:'execute' registered cleanly before. Money may only be
+  // proposed, or prepared for a human's explicit per-run approval.
+  if (def.domain === 'money' && def.assistant === 'execute')
+    problems.push(
+      `${def.id}: assistant may never execute money actions without human approval`,
+    );
   if (def.confirm.includes('typed-phrase') && !def.confirmPhrases?.length)
     problems.push(`${def.id}: typed-phrase confirm needs confirmPhrases`);
   if (def.preview && def.confirm !== 'typed-phrase+preview')
@@ -546,9 +554,18 @@ export function assistantMay(
   def: ActionDef,
   mode: 'execute' | 'preview' | 'catalog',
 ): boolean {
-  if (def.assistant === 'execute') return true;
   if (def.assistant === 'never') return false;
-  return mode !== 'execute';
+  if (mode === 'execute') {
+    // Defence in depth (assistant-AI adv 2026-12-22): re-check the
+    // floors here so even a cast-smuggled def that skipped
+    // validateActionDef cannot be assistant-executed — money at any
+    // risk, and high/destructive, always need a human executor.
+    if (def.assistant !== 'execute') return false;
+    if (def.domain === 'money') return false;
+    if (riskAtLeast(def.risk, 'medium')) return false;
+    return true;
+  }
+  return true;
 }
 
 export const actionRegistry = new ActionRegistry(ACTION_DEFS);

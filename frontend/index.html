@@ -24607,18 +24607,23 @@ function asstNoResult(){
 if(asstEn()) return '<b>No matching result</b> for your question. The assistant never invents data — try different wording or browse the sections from the home page.';
 return '<b>لا توجد نتيجة مطابقة</b> لسؤالك. المساعد لا يختلق بيانات — جرّب صياغة أخرى أو تصفّح الأقسام من الصفحة الرئيسية.';
 }
+/* Assistant-AI adv 2026-12-22: same public gate as smart search
+(dnBizPublic) — assistant answers filtered on bare .active, so a
+pending/rejected activity or a disabled section present in the
+mirror leaked to guests/customers by name, area, hours and price. */
+function asstBizPublic(b){ if(!b) return false; var c = (typeof catOf==='function') ? catOf(b.cat) : null; return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); }
 function asstFieldBiz(){
-var list = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && x.active && S.fields && S.fields[x.id]; });
+var list = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && asstBizPublic(x) && S.fields && S.fields[x.id]; });
 if(list.length) return list[0];
-var any = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && x.active; });
+var any = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && asstBizPublic(x); });
 return any.length ? any[0] : null;
 }
 /* قسم الخروجات والألعاب: أول مكان ألعاب نشط بمرآة أسعار، وإلا أي نشاط
 نشط في القسم — نظير asstFieldBiz. */
 function asstOutingsBiz(){
-var list = (S.businesses||[]).filter(function(x){ return x.cat==='outings' && x.active && S.outings && S.outings[x.id]; });
+var list = (S.businesses||[]).filter(function(x){ return x.cat==='outings' && asstBizPublic(x) && S.outings && S.outings[x.id]; });
 if(list.length) return list[0];
-var any = (S.businesses||[]).filter(function(x){ return x.cat==='outings' && x.active; });
+var any = (S.businesses||[]).filter(function(x){ return x.cat==='outings' && asstBizPublic(x); });
 return any.length ? any[0] : null;
 }
 /* فهم تاريخ/ساعة الملعب والألعاب (P1-9): الساعة من «الساعة N» بس،
@@ -24664,7 +24669,7 @@ return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b
 /* نشاط بعينه مذكور بالاسم في السؤال — يُجاب عنه هو قبل القائمة العامة */
 var namedBiz = null;
 (S.businesses||[]).forEach(function(x){
-if(namedBiz || !x.active) return;
+if(namedBiz || !asstBizPublic(x)) return;
 var nn = normAr(x.name); if(!nn) return;
 if(Q.indexOf(nn)>-1){ namedBiz = x; return; }
 var ws = nn.split(/\s+/).filter(function(w){ return w.length>=3; });
@@ -24678,7 +24683,7 @@ return 'نشاط «<b>'+escU(namedBiz.name)+'</b> — '+(nc ? escU(nc.name) : ''
  }
 /* أنشطة المنصة وأصحابها */
 if(Q.indexOf('انشطه')>-1 || Q.indexOf('الانشطه')>-1 || Q.indexOf('تجار المنص')>-1 || Q.indexOf('اصحاب الانشطه')>-1 || Q.indexOf('ايه في المنص')>-1 || Q.indexOf('اقسام المنص')>-1 || Q.indexOf('محلات')>-1){
-var biz = (S.businesses||[]).filter(function(x){ return x.active; }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); }).slice(0,5);
+var biz = (S.businesses||[]).filter(function(x){ return asstBizPublic(x); }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); }).slice(0,5);
 if(!biz.length) return asstNoResult();
 var h = asstEn() ? 'Here are some registered platform businesses — each with its name, section and location:<br />' : 'دي بعض أنشطة المنصة المسجلة — كل نشاط باسمه وقسمه ومكانه:<br />';
 biz.forEach(function(x){ var c = (typeof catOf==='function') ? catOf(x.cat) : null; h += '<br /><b>'+escU(x.name)+'</b> — '+escU(c?c.name:'')+' — '+escU(x.area); });
@@ -24690,7 +24695,7 @@ var isGames = Q.indexOf('ملعب')<0;
 var b = isGames ? asstOutingsBiz() : asstFieldBiz();
 if(!b) return asstNoResult();
 var f = isGames ? ((S.outings && S.outings[b.id]) || null) : (S.fields[b.id] || null);
-var others = (S.businesses||[]).filter(function(x){ return x.cat===(isGames?'outings':'sports') && x.active && x.id!==b.id; }).slice(0,2);
+var others = (S.businesses||[]).filter(function(x){ return x.cat===(isGames?'outings':'sports') && asstBizPublic(x) && x.id!==b.id; }).slice(0,2);
 var othersTxt = others.length ? '<br /><span class="muted">وفيه كمان: ' + others.map(function(x){ return escU(x.name); }).join('، ') + ' — افتح القسم وقارن بنفسك.</span>' : '';
 var sp = asstSlotParse(q, Q);
 if(sp.hour == null) return '«'+escU(b.name)+'» — قولي اليوم والساعة اللي عاوزها (مثال: بكرة الساعة 8 مساءً) وأراجع لك الفترة، أو شوف كل الفترات في صفحته.'+othersTxt+'<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+escJs(b.id)+'\')">عرض الفترات المتاحة والحجز</button>';
@@ -24709,7 +24714,7 @@ var specs = ['اطفال','اسنان','عيون','جلديه','عظام','با�
 var found = null;
 specs.forEach(function(s){ if(Q.indexOf(s)>-1) found = s; });
 if(!found && /(دكتور|طبيب)\s+\S+/.test(Q) && Q.indexOf('دكتور كويس')<0 && Q.indexOf('احسن دكتور')<0 && Q.indexOf('افضل دكتور')<0) return 'التخصص اللي طلبته مش ظاهر في دليل الأطباء عندي — مش هعرض لك كل الأطباء على إنهم النتيجة. جرّب تخصص تاني أو تصفح الدليل.' + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'doctors\')">دليل الأطباء</button>';
-var docs = (S.doctors||[]).filter(function(d){ var b = bizOf(d.biz); if(!b || !b.active) return false; if(!found) return true; return normAr(d.spec||'').indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }).slice(0,5);
+var docs = (S.doctors||[]).filter(function(d){ var b = bizOf(d.biz); if(!asstBizPublic(b)) return false; if(!found) return true; return normAr(d.spec||'').indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }).slice(0,5);
 if(!docs.length) return asstNoResult();
 var hd = 'دي نتائج من دليل أطباء التطبيق حسب آخر تحديث — المواعيد المتاحة بتتأكد في صفحة الحجز:<br />';
 docs.forEach(function(d){
@@ -24720,7 +24725,7 @@ return hd + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();go
  }
 /* Cheapest mobile shop */
 if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !asstBizPublic(b) || !prodVisible(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
 if(!phones.length) return asstNoResult();
 var best = phones[0]; var bb = bizOf(best.biz);
 return 'أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين '+phones.length+' منتج معروض، حسب آخر تحديث ومن غير توصيل، والسعر النهائي عند الطلب): <b>'+escU(best.name)+'</b> بسعر <b>'+esc(egp(best.price))+'</b> في محل «'+escU(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
@@ -24732,7 +24737,7 @@ if(Q.indexOf('سباك')>-1) svcHit = 'سباكة';
 if(Q.indexOf('كهربائي')>-1 || Q.indexOf('كهربا')>-1) svcHit = 'كهرباء';
 if(svcHit){
 var provs = [];
-(S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && b.active; }).forEach(function(b){
+(S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && asstBizPublic(b); }).forEach(function(b){
   (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p) && normAr(p.name+' '+(p.desc||'')+' '+(b.desc||'')).indexOf(normAr(svcHit))>-1; }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
  });
 if(!provs.length) return asstNoResult();
@@ -24742,8 +24747,8 @@ return h2 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();go
  }
 /* Open pharmacy */
 if(Q.indexOf('صيدليه')>-1 || Q.indexOf('صيدلية')>-1 || Q.indexOf('دواء')>-1 || Q.indexOf('دوا')>-1){
-var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && /(24\s*ساعة|24\/7|طول اليوم|٢٤)/.test(String(x.hours||'')); });
-var list = (open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active; })).slice(0,5);
+var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && asstBizPublic(x) && /(24\s*ساعة|24\/7|طول اليوم|٢٤)/.test(String(x.hours||'')); });
+var list = (open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && asstBizPublic(x); })).slice(0,5);
 if(!list.length) return asstNoResult();
 var h3 = (open24.length ? 'صيدليات مسجلة إنها فاتحة 24 ساعة (حسب مواعيدها المسجلة — أكّد من صفحتها قبل ما تروح):<br />' : 'الصيدليات المسجلة في التطبيق ومواعيدها المسجلة (مش ضمان إنها فاتحة دلوقتي):<br />');
 list.forEach(function(x){ h3 += '<br /><b>'+escU(x.name)+'</b> — '+escU(x.area)+' — مواعيدها: '+escU(x.hours||'—'); });
@@ -24751,7 +24756,7 @@ return h3 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();go
  }
 /* Restaurant */
 if(Q.indexOf('مطعم')>-1 || Q.indexOf('اكل')>-1 || Q.indexOf('مشويات')>-1){
-var rests = S.businesses.filter(function(x){ return x.cat==='food' && x.active; }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); });
+var rests = S.businesses.filter(function(x){ return x.cat==='food' && asstBizPublic(x); }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); });
 if(!rests.length) return asstNoResult();
 var h4 = 'أعلى المطاعم تقييمًا:<br />';
 rests.slice(0,3).forEach(function(x){ h4 += '<br /><b>'+escU(x.name)+'</b> — ★ '+(typeof x.rating==='number' ? x.rating.toFixed(1) : '—')+' — '+escU(x.area); });
@@ -54115,9 +54120,12 @@ toast('أنت الآن في لوحة «' + target.name + '».');
 /* R16-MISC/P27J-1: إجابة الوظائف في المساعد — نفس نص الفرع السابق
 حرفيًا، تُبنى هنا لتصل سواء جاءت متزامنة أو بعد جلب عند الطلب */
 function asstJobsAnswer(){
-if(!S.jobsList.length) return asstNoResult();
-var h5 = 'فيه '+S.jobsList.length+' وظيفة ظاهرة في آخر قائمة وصلت للتطبيق (ممكن تكون مفلترة أو اتغيرت — التأكيد في قسم الوظائف)، منها:<br />';
-S.jobsList.slice(0,3).forEach(function(j){ h5 += '<br /><b>'+escU(j.title)+'</b> — '+escU(j.employer)+' — '+esc(egp(j.salary)); });
+/* Assistant-AI adv 2026-12-22: jobs of a pending/rejected/disabled
+activity in the mirror stay hidden here exactly as in search. */
+var _jobs = (S.jobsList||[]).filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; return !b || asstBizPublic(b); });
+if(!_jobs.length) return asstNoResult();
+var h5 = 'فيه '+_jobs.length+' وظيفة ظاهرة في آخر قائمة وصلت للتطبيق (ممكن تكون مفلترة أو اتغيرت — التأكيد في قسم الوظائف)، منها:<br />';
+_jobs.slice(0,3).forEach(function(j){ h5 += '<br /><b>'+escU(j.title)+'</b> — '+escU(j.employer)+' — '+esc(egp(j.salary)); });
 return h5 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'jobs\')">تصفح الوظائف وقدّم</button>';
 }
 /* R16-MISC/P10A-1: الأقسام التي يملك فيها المستخدم الحالي نشاط

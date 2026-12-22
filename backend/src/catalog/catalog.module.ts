@@ -6603,13 +6603,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // Notify8 P1-1: publishability is part of "enabled" — the UI
     // must not offer generation/approval that can never publish.
     const governance = aiImageAttestationGovernance(process.env, vendorId);
+    // Assistant-AI adv 2026-12-22: DB authority once, reused below —
+    // attestation details must follow it, not the JWT isAdmin hint
+    // (a demoted admin token on a vendor-owner account leaked them).
+    const level = await this.productActorAuthority(userId, isAdmin);
     const enabled =
       config.enabled &&
       !frozen &&
       governance.publishable &&
-      ((await this.productActorAuthority(userId, isAdmin)) ===
-        'platform-owner' ||
-        v.status === 'approved');
+      (level === 'platform-owner' || v.status === 'approved');
     await this.aiImageExpireStale(vendorId);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({
@@ -6650,7 +6652,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       publishable: governance.publishable,
       moderationMode: governance.mode,
       governanceReason: governance.reason,
-      ...(isAdmin
+      ...(level === 'platform-owner' || level === 'admin'
         ? {
             attestation: {
               approvedBy: governance.approvedBy,
@@ -7004,6 +7006,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       confirmMatchesProduct?: unknown;
     },
   ) {
+    // Assistant-AI adv 2026-12-22: authorise FIRST — governance /
+    // attestation state was revealed to callers with no rights on
+    // this vendor/variant (same oracle class as translation freeze).
+    const { row, vendor } = await this.aiImageVariantForDecision(
+      vendorId,
+      variantId,
+      userId,
+      isAdmin,
+    );
     // Notify7 P1-1 explicit limit: no free local vision moderator
     // exists in this stack (output screening sees metadata/
     // dimensions, never pixels), so self-attestation publishing
@@ -7028,12 +7039,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'راجع الصورة كويس وأكد إنها شبه منتجك فعلًا ومفيهاش أشخاص أو شعارات أو نصوص قبل ما توافق على نشرها.',
       );
     }
-    const { row, vendor } = await this.aiImageVariantForDecision(
-      vendorId,
-      variantId,
-      userId,
-      isAdmin,
-    );
     const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(
       row.imageData ?? '',
     );

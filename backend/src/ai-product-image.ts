@@ -237,6 +237,20 @@ const AI_BLOCKED_AR = new Set(
     'بالنسياجا',
     'ديزني',
     'ليجو',
+    // Assistant-AI adv 2026-12-22: ال+مرأة / plurals / family nouns
+    // bypassed the list («المرأة», «فتيات», «زوجة», «عائلة» passed).
+    'مراه',
+    'فتيات',
+    'زوجه',
+    'زوج',
+    'عايله',
+    'اسره',
+    'اخت',
+    'جده',
+    'اميره',
+    'ملكه',
+    'عريس',
+    'عروسين',
   ].map((w) => w),
 );
 const AI_BLOCKED_EN = new Set([
@@ -284,6 +298,41 @@ const AI_BLOCKED_EN = new Set([
   // Notify7 P1-1: brand marks described, not named.
   'swoosh',
   'jumpman',
+  // Assistant-AI adv 2026-12-22: family/person synonyms + plurals.
+  'females',
+  'males',
+  'persons',
+  'babies',
+  'teen',
+  'teens',
+  'teenager',
+  'teenagers',
+  'adult',
+  'adults',
+  'guy',
+  'guys',
+  'gentleman',
+  'gentlemen',
+  'mother',
+  'father',
+  'sister',
+  'brother',
+  'daughter',
+  'son',
+  'wife',
+  'husband',
+  'family',
+  'couple',
+  'grandmother',
+  'grandfather',
+  'princess',
+  'queen',
+  'king',
+  'bride',
+  'groom',
+  'holding',
+  'posing',
+  'smiling',
 ]);
 const AI_BLOCKED_BRANDS = new Set([
   'nike',
@@ -346,30 +395,53 @@ const AI_BLOCKED_PHRASES = [
   'checkered flag logo',
 ];
 function normalizePromptText(text: string): string {
-  return String(text ?? '')
-    .toLowerCase()
-    .replace(/[ً-ٰٟـ]/g, '')
-    .replace(/[إأآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .replace(
-      /[013457@$]/g,
-      (c) =>
-        ({
-          '0': 'o',
-          '1': 'i',
-          '3': 'e',
-          '4': 'a',
-          '5': 's',
-          '7': 't',
-          '@': 'a',
-          $: 's',
-        })[c] as string,
-    )
-    .replace(/([a-z])[^a-z0-9\u0600-\u06ff]+(?=[a-z]\b)/g, '$1')
-    .replace(/([a-z])[._\-*](?=[a-z])/g, '$1');
+  return (
+    String(text ?? '')
+      // Assistant-AI adv 2026-12-22: NFKC folds fullwidth/compat forms,
+      // zero-width joiners inside a word («wo\u200bman») are removed,
+      // and Cyrillic homoglyphs («wom\u0430n») map to their Latin twins
+      // so the tokeniser sees the word the image model would read.
+      .normalize('NFKC')
+      .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
+      .replace(
+        /[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458]/g,
+        (c) =>
+          ({
+            '\u0430': 'a',
+            '\u0435': 'e',
+            '\u043e': 'o',
+            '\u0440': 'p',
+            '\u0441': 'c',
+            '\u0443': 'y',
+            '\u0445': 'x',
+            '\u0456': 'i',
+            '\u0458': 'j',
+          })[c] as string,
+      )
+      .toLowerCase()
+      .replace(/[ً-ٰٟـ]/g, '')
+      .replace(/[إأآٱ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي')
+      .replace(
+        /[013457@$]/g,
+        (c) =>
+          ({
+            '0': 'o',
+            '1': 'i',
+            '3': 'e',
+            '4': 'a',
+            '5': 's',
+            '7': 't',
+            '@': 'a',
+            $: 's',
+          })[c] as string,
+      )
+      .replace(/([a-z])[^a-z0-9\u0600-\u06ff]+(?=[a-z]\b)/g, '$1')
+      .replace(/([a-z])[._\-*](?=[a-z])/g, '$1')
+  );
 }
 export function aiPromptBlocked(text: string): boolean {
   const norm = normalizePromptText(text);
@@ -382,12 +454,25 @@ export function aiPromptBlocked(text: string): boolean {
         .replace(/^(وال|بال|لل|فال|ال)/, '')
         .replace(/^و(?=[\u0600-\u06ff]{3,})/, ''),
     );
+  // Assistant-AI adv 2026-12-22: Arabic suffixes hid listed words
+  // («رجلًا» tanwin, «بناتهم» possessive) — check suffix-stripped
+  // variants too (remainder kept >= 3 chars to avoid false hits).
+  const variants = (t: string): string[] => {
+    const out = [t];
+    for (const suf of ['ها', 'هم', 'هن', 'كم', 'نا', 'ي', 'ا']) {
+      if (t.length - suf.length >= 3 && t.endsWith(suf))
+        out.push(t.slice(0, -suf.length));
+    }
+    return out;
+  };
   if (
-    tokens.some(
-      (t) =>
-        AI_BLOCKED_AR.has(t) ||
-        AI_BLOCKED_EN.has(t) ||
-        AI_BLOCKED_BRANDS.has(t),
+    tokens.some((t) =>
+      variants(t).some(
+        (v) =>
+          AI_BLOCKED_AR.has(v) ||
+          AI_BLOCKED_EN.has(v) ||
+          AI_BLOCKED_BRANDS.has(v),
+      ),
     )
   )
     return true;
