@@ -5340,6 +5340,11 @@ s, _r14new = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": 
 check("R14 new consultation charges the consultation price (150) + stores visitReason/patientName",
       s in (200, 201) and float(_r14new.get("totalPrice")) == 150 and _r14new.get("visitReason") == "new"
       and _r14new.get("patientName") == _R14_PAT and _r14new.get("followUpOrdinal") is None, _r14new)
+# Follow-ups unlock only after the consultation HAPPENED (completed,
+# or confirmed+past — bookings-extra anti-gaming); an awaiting future
+# consultation no longer counts. Simulate it having happened.
+if _r14new.get("id"):
+    psql(f"UPDATE bookings SET status='completed' WHERE id='{_r14new['id']}';")
 s, _r14fu1 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
 check("R14 1st follow-up is free (0) + ordinal 1",
       s in (200, 201) and float(_r14fu1.get("totalPrice")) == 0 and _r14fu1.get("followUpOrdinal") == 1 and _r14fu1.get("visitReason") == "followup", _r14fu1)
@@ -5352,6 +5357,8 @@ check("R14 3rd follow-up rejected 409 followups_exhausted («الإعادات خ
 s, _r14new2 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "new"})
 check("R14 a new consultation resets the follow-up allowance (charges 150 again)",
       s in (200, 201) and float(_r14new2.get("totalPrice")) == 150, _r14new2)
+if _r14new2.get("id"):
+    psql(f"UPDATE bookings SET status='completed' WHERE id='{_r14new2['id']}';")
 s, _r14fu1b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
 check("R14 follow-up after the new consultation is ordinal 1 again (free)",
       s in (200, 201) and float(_r14fu1b.get("totalPrice")) == 0 and _r14fu1b.get("followUpOrdinal") == 1, _r14fu1b)
@@ -5361,12 +5368,17 @@ check("R35/D1 follow-up with NO prior consultation rejected 409 followup_require
 s, _r14pat2new = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "new"})
 check("R35/D1 PAT2 new consultation after the rejected follow-up (150)",
       s in (200, 201) and float(_r14pat2new.get("totalPrice")) == 150, _r14pat2new)
+if _r14pat2new.get("id"):
+    psql(f"UPDATE bookings SET status='completed' WHERE id='{_r14pat2new['id']}';")
 s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
 check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1 after her own consultation)",
       s in (200, 201) and _r14fu_other.get("followUpOrdinal") == 1 and float(_r14fu_other.get("totalPrice")) == 0, _r14fu_other)
-s, _r14fu1g = call("GET", f"/bookings/{_r14fu1['id']}", customer)
-check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal",
-      s == 200 and _r14fu1g.get("visitReason") == "followup" and _r14fu1g.get("patientName") == _R14_PAT and _r14fu1g.get("followUpOrdinal") == 1, _r14fu1g)
+if _r14fu1.get("id"):
+    s, _r14fu1g = call("GET", f"/bookings/{_r14fu1['id']}", customer)
+    check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal",
+          s == 200 and _r14fu1g.get("visitReason") == "followup" and _r14fu1g.get("patientName") == _R14_PAT and _r14fu1g.get("followUpOrdinal") == 1, _r14fu1g)
+else:
+    check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal", False, _r14fu1)
 s, _b = call("PATCH", f"/resources/{_r14id}", customer, {"followUpCount": 5})
 check("R14 customer cannot PATCH a resource (403)", s == 403, _b)
 s, _b = call("PATCH", f"/resources/{field_res['id']}", admin, {"followUpCount": 2})
