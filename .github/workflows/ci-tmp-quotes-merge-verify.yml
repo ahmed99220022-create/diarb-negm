@@ -1,0 +1,58 @@
+name: tmp quotes merge verify (disposable)
+on:
+  push:
+    branches: [tmp-quotes-merge-d9dd-20261222]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Merge delta, frontend size, sentinel counts (numbers only)
+        run: |
+          set -u
+          echo "HEAD $(git rev-parse HEAD)"
+          echo "parents $(git rev-list --parents -n 1 HEAD)"
+          for sha in d9ddfa5670343e1838e925804b8cff7a55ac6ee0 15a5e0861af2928ebe11f1e044dd54a8bd1ba4e2 0749e65b4e9e4f19760ac2fd98b41d06e820685c; do
+            if git merge-base --is-ancestor $sha HEAD; then echo "ancestor $sha YES"; else echo "ancestor $sha NO"; fi
+          done
+          echo "--- diff stat jobs d9dd..HEAD"; git diff --stat d9ddfa5670343e1838e925804b8cff7a55ac6ee0..HEAD
+          echo "--- diff stat quotes 15a5..HEAD"; git diff --stat 15a5e0861af2928ebe11f1e044dd54a8bd1ba4e2..HEAD
+          echo "--- frontend numstat d9dd..HEAD"; git diff --numstat d9ddfa5670343e1838e925804b8cff7a55ac6ee0..HEAD -- frontend/index.html
+          echo "--- frontend numstat 15a5..HEAD"; git diff --numstat 15a5e0861af2928ebe11f1e044dd54a8bd1ba4e2..HEAD -- frontend/index.html
+          echo "--- frontend whitespace-insensitive numstat d9dd..HEAD"; git diff -w --numstat d9ddfa5670343e1838e925804b8cff7a55ac6ee0..HEAD -- frontend/index.html
+          for label in base:0749e65b4e9e4f19760ac2fd98b41d06e820685c jobs:d9ddfa5670343e1838e925804b8cff7a55ac6ee0 quotes:15a5e0861af2928ebe11f1e044dd54a8bd1ba4e2 head:HEAD; do
+            name=${label%%:*}; sha=${label#*:}
+            git show $sha:frontend/index.html > /tmp/fe-$name.html
+            raw=$(wc -c < /tmp/fe-$name.html); gz=$(gzip -9 -c /tmp/fe-$name.html | wc -c)
+            echo "SIZE $name raw=$raw margin6300000=$((6300000-raw)) gzip9=$gz margin1700000=$((1700000-gz))"
+          done
+          for marker in quotesTruncated toast-x done-steps biz-prod-card radio-pay-checked tbl-fin-th itaskPriorityPill ticketPriorityPill sentinel SENTINEL; do
+            line="MARKER $marker"
+            for name in base jobs quotes head; do c=$(grep -o -F "$marker" /tmp/fe-$name.html | wc -l); line="$line $name=$c"; done
+            echo "$line"
+          done
+          echo "--- cap literals in repo (excluding frontend), file:count"
+          grep -R -l -E '6300000|6_300_000|1700000|1_700_000' --exclude-dir=.git --exclude-dir=node_modules . 2>/dev/null | while read f; do echo "$f $(grep -o -E '6300000|6_300_000|1700000|1_700_000' "$f" | wc -l)"; done
+          echo "--- trigger branch present count in original workflow"
+          grep -c 'tmp-quotes-merge-d9dd-20261222' .github/workflows/ci-tmp-jobs-svcreq.yml || true
+      - name: Add disposable branch to original workflow trigger (runner-side) and push
+        run: |
+          set -eu
+          if grep -q 'tmp-quotes-merge-d9dd-20261222' .github/workflows/ci-tmp-jobs-svcreq.yml; then
+            echo "trigger already present, no push"; exit 0
+          fi
+          sed -i -E 's/^([[:space:]]*-[[:space:]]*)tmp-quotes-optionb-20261222[[:space:]]*$/\1tmp-quotes-optionb-20261222\n\1tmp-quotes-merge-d9dd-20261222/' .github/workflows/ci-tmp-jobs-svcreq.yml
+          count=$(grep -c 'tmp-quotes-merge-d9dd-20261222' .github/workflows/ci-tmp-jobs-svcreq.yml || true)
+          echo "trigger count after sed=$count"
+          if [ "$count" != "1" ]; then echo "SED FAILED count=$count"; git diff --stat; exit 1; fi
+          git diff --numstat
+          git config user.name "disposable-ci"
+          git config user.email "disposable-ci@example.invalid"
+          git add .github/workflows/ci-tmp-jobs-svcreq.yml
+          git commit -m "ci(disposable): trigger targeted+PG on trial quotes merge head"
+          git push origin HEAD:tmp-quotes-merge-d9dd-20261222
+          echo "pushed $(git rev-parse HEAD)"
