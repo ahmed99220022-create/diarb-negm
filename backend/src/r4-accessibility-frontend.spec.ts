@@ -575,9 +575,7 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
     expect(html).toContain('if(cands.length !== 1) return;'); // U-10: unique explicit action everywhere
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
-    const src = extract(
-      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/,
-    );
+    const src = extract(/var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/);
     const mkBtn = (enterAction = false) => ({
       disabled: false,
       clicks: 0,
@@ -598,7 +596,9 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
       const scope = {
         querySelectorAll: (sel: string) =>
           sel.includes('data-enter-action')
-            ? opts.cands.filter((b) => b.getAttribute('data-enter-action') !== null)
+            ? opts.cands.filter(
+                (b) => b.getAttribute('data-enter-action') !== null,
+              )
             : opts.cands,
       };
       const target = {
