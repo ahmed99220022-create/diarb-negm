@@ -480,7 +480,10 @@ export class RealtimeService {
   // reconnect with Last-Event-ID recovers missed signals on this
   // replica; cross-replica still needs Redis bus (documented).
   private replaySeq = new Map<string, number>();
-  private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
+  private replayRing = new Map<
+    string,
+    { seq: number; event: RealtimeEvent }[]
+  >();
   // Depths realtime P2-6: bus publish failures are counted/logged
   // (throttled), never silently swallowed.
   private busPublishFailures = 0;
@@ -701,7 +704,11 @@ export class RealtimeService {
       // gone / non-active / forced password change => all streams;
       // tokenVersion moved => only streams bound to a stale one;
       // session revoked/expired => only streams bound to that sid.
-      if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' || u.mustChangePassword) {
+      if (
+        !u ||
+        effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active' ||
+        u.mustChangePassword
+      ) {
         invalid.set(b.userId, 'all');
         continue;
       }
@@ -749,7 +756,8 @@ export class RealtimeService {
         const osess = ib.impSid ? sessById.get(ib.impSid) : undefined;
         const live =
           !!owner &&
-          effectiveAccountStatus(owner.status, owner.statusExpiresAt) === 'active' &&
+          effectiveAccountStatus(owner.status, owner.statusExpiresAt) ===
+            'active' &&
           owner.role === 'admin' &&
           ib.impTv !== null &&
           (owner.tokenVersion ?? 0) === ib.impTv &&
@@ -952,7 +960,11 @@ export class RealtimeService {
     }
   }
 
-  private deliverLocal(userId: string, event: RealtimeEvent, seq?: number): number {
+  private deliverLocal(
+    userId: string,
+    event: RealtimeEvent,
+    seq?: number,
+  ): number {
     if (
       event.kind === REALTIME_REVOKE_KIND ||
       event.kind === REALTIME_REVOKE_SESSION_KIND
@@ -960,7 +972,11 @@ export class RealtimeService {
       return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
-    const msg: MessageEvent = { type: 'dn', data: event, ...(seq ? { id: String(seq) } : {}) } as MessageEvent;
+    const msg: MessageEvent = {
+      type: 'dn',
+      data: event,
+      ...(seq ? { id: String(seq) } : {}),
+    };
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
@@ -1023,7 +1039,11 @@ export class RealtimeService {
           .slice(0, 64) || null
       : null;
     event = { ...event, kind: cleanKind, tag: cleanTag };
-    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    if (
+      event.kind === REALTIME_REVOKE_KIND ||
+      event.kind === REALTIME_REVOKE_SESSION_KIND
+    )
+      return this.deliverLocal(userId, event);
     const seq = this.recordReplay(userId, event);
     const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be
@@ -1210,9 +1230,7 @@ export class RealtimeService {
     // Depths P2-3: replacing own oldest tab is net-zero globally,
     // but if the new stream's class differs from the evicted one,
     // the new class quota still applies.
-    const oldestClass = replacingOwn
-      ? set!.values().next().value?.admissionClass
-      : undefined;
+    const oldestClass = replacingOwn ? [...set!][0]?.admissionClass : undefined;
     if (
       this.draining ||
       (!replacingOwn &&
@@ -1338,14 +1356,14 @@ export class RealtimeService {
           type: 'dn',
           data: { kind: 'resync', tag: null, at: Date.now() },
           id: String(curSeq),
-        } as MessageEvent);
+        });
       }
       for (const item of missed)
         this.enqueue(entry, `replay|${item.seq}`, {
           type: 'dn',
           data: item.event,
           id: String(item.seq),
-        } as MessageEvent);
+        });
     }
     const flushT = setTimeout(() => {
       entry.holdFlush = false;
@@ -2159,17 +2177,35 @@ export class PushController {
     }
   }
 
-  private async admissionClassFor(user: AuthedUser): Promise<RealtimeAdmissionClass> {
+  private async admissionClassFor(
+    user: AuthedUser,
+  ): Promise<RealtimeAdmissionClass> {
     try {
-      const db = this.ds ? await this.ds.getRepository(User).findOne({ where: { id: user.id }, select: { id: true, role: true, email: true, scopeVendorId: true } }) : null;
+      const db = this.ds
+        ? await this.ds.getRepository(User).findOne({
+            where: { id: user.id },
+            select: {
+              id: true,
+              role: true,
+              email: true,
+              scopeVendorId: true,
+            },
+          })
+        : null;
       if (db) {
         if (isPlatformOwnerIdentity(db)) return 'owner';
         if (db.role === 'vendor' || db.scopeVendorId) return 'vendor';
         if (db.role === 'courier') return 'courier';
         return 'customer';
       }
-    } catch { /* fall through to claim-based */ }
-    return user.role === 'vendor' ? 'vendor' : user.role === 'courier' ? 'courier' : 'customer';
+    } catch {
+      /* fall through to claim-based */
+    }
+    return user.role === 'vendor'
+      ? 'vendor'
+      : user.role === 'courier'
+        ? 'courier'
+        : 'customer';
   }
 
   /** Public: the frontend needs the public key to subscribe, and the
