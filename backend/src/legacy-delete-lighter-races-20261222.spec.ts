@@ -231,9 +231,9 @@ describe('legacy delete lighter races: guard flips under the lock', () => {
     svc.vendors = repo(null);
     const t = makeTx({ locked: new Map([[Category, c]]) });
     svc.ds = makeDs(t.tx);
-    await expect(
-      delOf(svc, 'deleteCategory')(TARGET, actor),
-    ).resolves.toEqual({ deleted: true });
+    await expect(delOf(svc, 'deleteCategory')(TARGET, actor)).resolves.toEqual({
+      deleted: true,
+    });
     expect(t.deleted).toEqual([[Category, { id: TARGET }]]);
     expect(t.audits).toHaveLength(1);
     expect(t.audits[0].action).toBe('category.deleted');
