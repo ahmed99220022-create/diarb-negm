@@ -43,7 +43,10 @@ describe('mask adversarial shapes', () => {
   });
   it('dotted IBAN and spaced email', () => {
     leaks('IBAN EG38.1234.5678.9012.3456.7890.123', ['1234.5678']);
-    leaks('بريد العميل ahmed.samy @ example.com', ['ahmed.samy', 'example.com']);
+    leaks('بريد العميل ahmed.samy @ example.com', [
+      'ahmed.samy',
+      'example.com',
+    ]);
   });
   it('double-quoted name and arabic address label without colon', () => {
     leaks('New order from "Ahmed Samy" today', ['Ahmed', 'Samy']);
@@ -51,9 +54,13 @@ describe('mask adversarial shapes', () => {
     leaks('عنوان التوصيل شارع النيل عمارة 5', ['النيل']);
   });
   it('controls: order code and counts stay readable', () => {
-    expect(maskPrivateForPush('طلب DN-123456 تم تأكيده')).toContain('DN-123456');
+    expect(maskPrivateForPush('طلب DN-123456 تم تأكيده')).toContain(
+      'DN-123456',
+    );
     expect(maskPrivateForPush('remaining 3 items')).toContain('3');
-    expect(maskPrivateForPush('رقم العميل 01012345678')).not.toContain('01012345678');
+    expect(maskPrivateForPush('رقم العميل 01012345678')).not.toContain(
+      '01012345678',
+    );
     expect(maskPrivateForPush('المبلغ 5000 جنيه')).not.toContain('5000');
   });
 });
@@ -69,39 +76,44 @@ function makeService(state: {
   const calls: SenderCall[] = [];
   let settingsReads = 0;
   const config = {
-    findOne: async (arg: { where: { key: string } }) => {
+    findOne: (arg: { where: { key: string } }) => {
       const key = arg.where.key;
       if (key.startsWith('notif-pref:'))
-        return { value: { whatsappEnabled: state.muted ? false : true } };
+        return Promise.resolve({
+          value: { whatsappEnabled: state.muted ? false : true },
+        });
       settingsReads++;
       const enabled =
         state.flipOffAfterFirstSettingsRead && settingsReads > 1
           ? false
           : state.enabled;
-      return { value: { enabled, senderNumber: '01000000000', verifyToken: 'x' } };
+      return Promise.resolve({
+        value: { enabled, senderNumber: '01000000000', verifyToken: 'x' },
+      });
     },
   };
   const users = {
-    findOne: async (arg: { where: { id: string } }) => ({
+    findOne: (arg: { where: { id: string } }) =>
+      Promise.resolve({
       id: arg.where.id,
       phone: '01012345678',
       status: 'active',
       statusExpiresAt: null,
       preferredLang: state.lang ?? 'ar',
-      fullName: 'Synthetic',
-    }),
+        fullName: 'Synthetic',
+      }),
   };
-  const audit = { create: (x: unknown) => x, save: async (x: unknown) => x };
-  const sender = async (a: SenderCall) => {
+  const audit = { create: (x: unknown) => x, save: (x: unknown) => Promise.resolve(x) };
+  const sender = (a: SenderCall) => {
     calls.push(a);
-    return state.senderResult ?? { ok: true, status: 200 };
+    return Promise.resolve(state.senderResult ?? { ok: true, status: 200 });
   };
   const svc = new WhatsappService(
     config as never,
     audit as never,
     users as never,
     {} as never,
-    sender as never,
+    sender,
   );
   return { svc, calls };
 }
@@ -178,10 +190,15 @@ describe('whatsapp off / dedupe / race / language (synthetic)', () => {
 
   it('english recipient: en template, masked english params', async () => {
     const { svc, calls } = makeService({ enabled: true, lang: 'en' });
-    const r = await svc.sendNotification('u1', 'طلب جديد', 'رقم العميل 01012345678', {
-      titleEn: 'New order',
-      bodyEn: 'Customer phone 01012345678, Address: 12 Nile Street',
-    });
+    const r = await svc.sendNotification(
+      'u1',
+      'طلب جديد',
+      'رقم العميل 01012345678',
+      {
+        titleEn: 'New order',
+        bodyEn: 'Customer phone 01012345678, Address: 12 Nile Street',
+      },
+    );
     expect(r.ok).toBe(true);
     expect(calls.length).toBe(1);
     const body = JSON.stringify(calls[0].body);
