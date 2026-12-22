@@ -1514,6 +1514,14 @@ export class ServiceRequestsService {
     for (const v of mine) {
       const cat = catMap.get(v.categoryId);
       if (!cat?.isActive) continue;
+      // ADV9-JS-R3 listvendor-broadcast-powers: a broadcast
+      // request is NEW work — a powers-off (or frozen) activity
+      // cannot quote/accept it (submitQuote + accept candidates
+      // already refuse), so it must not be shown the broadcast
+      // inbox either. Targeted/pinned rows below stay readable
+      // (myIds unchanged): reading/finishing his own work is
+      // exactly what powers-off keeps.
+      if (!this.vendorPowersOn(v) || isActivityFrozen(v)) continue;
       for (const t of this.vendorServiceTypes(v, serviceProducts, cat.slug))
         types.add(t);
     }
