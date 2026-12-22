@@ -221,9 +221,10 @@ export const SUPABASE_SESSION_POOLER_CEILING = 15;
 export const DB_BOOT_RESERVE = 1;
 /** Recommended minimum DB_POOL_MAX per replica while the scheduler
  *  leader lock rides the main pool (bound: up to 2 pooled holders).
- *  Measured 2026-12-22 (stage5 kill3, synthetic, 3 replicas):
- *  pool=3 shed registrations with retryable 503 at boot beside the
- *  scheduler; pool=4 shed none. This is a floor to warn about,
+ *  Measured 2026-12-22 (synthetic): pool=3 shed registrations
+ *  with retryable 503 at boot beside the scheduler; pool=4 shed
+ *  1/10 sequential single-instance, pool=6 shed none — 4 is the
+ *  floor, >=6 preferred where the ceiling allows. This is a floor to warn about,
  *  never a reason to raise DB_POOL_CEILING silently: when
  *  replicas x 4 + reserves exceeds the ceiling the shape itself
  *  is incompatible — fewer replicas, a dedicated
@@ -475,7 +476,7 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         `DB_POOL_MAX>=${DB_POOL_RECOMMENDED_MIN} beside the scheduler lock bound ` +
         '(up to 2 pooled lock holders): user requests queue behind scheduled ' +
         'tasks and shed retryable 503 at boot (measured pool=3, 2026-12-22; ' +
-        'pool=4 shed none) — fewer replicas, a dedicated ' +
+        'pool=6 shed none) — fewer replicas, a dedicated ' +
         'SCHEDULER_LOCK_DATABASE_URL, or a deliberately raised pooler ' +
         'ceiling avoids it; the ceiling is never raised silently',
     );

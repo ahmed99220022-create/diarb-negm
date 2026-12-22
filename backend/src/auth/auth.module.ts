@@ -31,6 +31,10 @@ import {
   Req,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import {
+  isDbUnavailable,
+  isPoolCheckoutTimeout,
+} from '../http-exception-filter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, Not, LessThan, MoreThan } from 'typeorm';
@@ -2920,7 +2924,11 @@ export class AuthService {
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
       );
     }
-    const existing = await this.users.findOne({ where: { phone } });
+    // passwordHash is select:false and the re-registration path
+    // below bcrypt-compares against it — a plain findOne left it
+    // undefined and a same-payload retry (e.g. after a 503 shed
+    // that had committed) 500'd in bcrypt.compare (2026-12-22).
+    const existing = await this.findUserWithHash({ phone });
     if (existing) {
       // Team L (pre-hijack, phone mirror of registerEmail): a still-
       // unverified phone account may be re-registered; the new
@@ -3226,11 +3234,16 @@ export class AuthService {
           `dn-email-code:${key}`,
         ]);
       }
-    } catch {
+    } catch (e) {
       await runner?.release().catch(() => undefined);
       release();
       if (this.emailCodeLocks.get(key) === chained)
         this.emailCodeLocks.delete(key);
+      // Pool exhaustion / DB outage while taking the lock is
+      // overload, not a cooldown: rethrow so the exception filter
+      // answers the graceful 503 + Retry-After contract instead
+      // of a header-less 429 (measured pool=2/3, 2026-12-22).
+      if (isPoolCheckoutTimeout(e) || isDbUnavailable(e)) throw e;
       throw new HttpException(
         'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
@@ -3480,7 +3493,9 @@ export class AuthService {
         'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
       );
     }
-    const existing = await this.users.findOne({ where: { email } });
+    // Same select:false trap as register() above: the pending-
+    // credential comparison needs the hash loaded explicitly.
+    const existing = await this.findUserWithHash({ email });
     if (existing) {
       // Ahmed 2026-12-12: no self-delete; a returning customer logs in
       // with the same email and finds his data/activity records intact.

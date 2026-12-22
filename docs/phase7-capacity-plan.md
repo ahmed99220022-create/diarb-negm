@@ -53,9 +53,13 @@ replicas>1 with unknown ceiling warns "unverifiable".
 
 **Recommended minimum `DB_POOL_MAX>=4` per replica** while the
 scheduler lock rides the main pool (`DB_POOL_RECOMMENDED_MIN`):
-measured 2026-12-22 (synthetic, 3 replicas) pool=3 shed
-registrations with retryable 503 + `Retry-After` at boot beside
-the scheduler, pool=4 shed none. Boot warns below 4 on the
+measured 2026-12-22 (synthetic): pool=3 shed registrations with
+retryable 503 + `Retry-After` at boot beside the scheduler
+(3 replicas, and 3/10 sequential single-instance); pool=4 shed
+none in the 3-replica shape but still 1/10 sequential at boot
+single-instance; pool=6 shed 0/10 sequential and 0/8 burst.
+So 4 is the floor, and **>=6 is preferred where the ceiling
+allows** for boot-time headroom. Boot warns below 4 on the
 *final* (post-auto-size) max; the ceiling is never raised
 silently to reach the minimum — a shape that cannot fit
 replicas × 4 + reserves under its ceiling needs fewer replicas,
