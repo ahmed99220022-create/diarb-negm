@@ -72,8 +72,8 @@ jobs:
       - name: sendSeq exactly once (no duplication, no loss)
         run: |
           set -euo pipefail
-          count_total() { git grep -h -o -e sendSeq "$1" -- backend/src 2>/dev/null | wc -l; }
-          count_decl() { git grep -h -E -e '(private|public|protected|readonly|static|declare)[[:space:]]+[^=;]*sendSeq[[:space:]]*[:=]' -e '(const|let|var)[[:space:]]+sendSeq[[:space:]]*[:=]' "$1" -- backend/src 2>/dev/null | wc -l; }
+          count_total() { { git grep -h -o -e sendSeq "$1" -- backend/src 2>/dev/null || true; } | wc -l; }
+          count_decl() { { git grep -h -E -e '(private|public|protected|readonly|static|declare)[[:space:]]+[^=;]*sendSeq[[:space:]]*[:=]' -e '(const|let|var)[[:space:]]+sendSeq[[:space:]]*[:=]' "$1" -- backend/src 2>/dev/null || true; } | wc -l; }
           base_total=$(count_total "$BASE_SHA"); mailer_total=$(count_total "$MAILER_SHA"); ops_total=$(count_total "$OPS_SHA"); union_total=$(count_total HEAD)
           base_decl=$(count_decl "$BASE_SHA"); mailer_decl=$(count_decl "$MAILER_SHA"); ops_decl=$(count_decl "$OPS_SHA"); union_decl=$(count_decl HEAD)
           expected_total=$(( base_total + (mailer_total - base_total) + (ops_total - base_total) ))
@@ -81,7 +81,7 @@ jobs:
           echo "sendSeq total: base=$base_total mailer=$mailer_total ops=$ops_total union=$union_total expected=$expected_total" | tee /tmp/sendseq.txt
           echo "sendSeq decl: base=$base_decl mailer=$mailer_decl ops=$ops_decl union=$union_decl expected=$expected_decl" | tee -a /tmp/sendseq.txt
           echo "sendSeq files in union (name:count):"
-          grep -Rl --include='*.ts' -e sendSeq backend/src | sort | while read -r f; do echo "$f:$(grep -o -e sendSeq "$f" | wc -l)"; done
+          { grep -Rl --include='*.ts' -e sendSeq backend/src || true; } | sort | while read -r f; do echo "$f:$(grep -o -e sendSeq "$f" | wc -l)"; done
           test "$union_total" -eq "$expected_total"
           test "$union_decl" -eq "$expected_decl"
           test "$union_decl" -ge 1
