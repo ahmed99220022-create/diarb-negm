@@ -1,0 +1,113 @@
+name: tmp-p2spec-20261222
+on:
+  push:
+    branches: [tmp-p2spec-20261222]
+permissions:
+  contents: read
+env:
+  OWNER_PASSWORD: Synthetic-Owner-2026-Qz9x
+  SEED_DEFAULT_PASSWORD: Synthetic-Seed-2026-Qz9x
+  JWT_SECRET: synthetic-ci-jwt-secret-2026-not-real-0123456789
+  DB_PASSWORD: synthetic-ci-db-pass-2026
+  PGPASSWORD: synthetic-ci-db-pass-2026
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: Synthetic-Legacy-2026-Qz9x
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+jobs:
+  diag:
+    name: diag roots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: grep roots in test-e2e.py
+        run: |
+          echo "==HEAD=="; git rev-parse HEAD
+          echo "==PAID=="; grep -n -i -C 2 'paid' backend/test-e2e.py | head -n 600 || true
+          echo "==HEAL=="; grep -n -i -C 3 'heal' backend/test-e2e.py | head -n 300 || true
+          echo "==CAST=="; grep -n -i -C 2 '\bcast\b' backend/test-e2e.py | head -n 300 || true
+          echo "==G1=="; grep -n -C 3 '\bG1\b' backend/test-e2e.py | head -n 400 || true
+          echo "==SRC-HEAL-FILES=="; grep -rln -i 'heal' backend/src | head -n 50 || true
+          echo "==TEST-SIZE=="; wc -l backend/test-e2e.py
+  python-full:
+    name: Python FULL fail-before
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: synthetic-ci-db-pass-2026
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install + build backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Boot fresh seeded backend and run Python FULL
+        env:
+          DB_NAME: diarbnegm_ci_python
+          E2E_BASE: http://127.0.0.1:3000
+          PGPORT: '5432'
+          GLOBAL_RATE_LIMIT_IP: '12000'
+          GLOBAL_RATE_LIMIT_USER: '6000'
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh fresh diarbnegm_ci_python
+          cd backend
+          python3 test-e2e.py 2>&1 | tee /tmp/python-full.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          echo "==FAIL-LINES=="
+          grep -c '^PASS ' /tmp/python-full.log | sed 's/^/PASS lines: /' || true
+          grep -c '^FAIL ' /tmp/python-full.log | sed 's/^/FAIL lines: /' || true
+          grep '^FAIL ' /tmp/python-full.log || true
+          grep -E '^[0-9]+/[0-9]+ checks passed$' /tmp/python-full.log || true
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p2spec-python-full-log
+          path: |
+            /tmp/python-full.log
+            /tmp/dn-ci-logs/**
+          retention-days: 3
+          if-no-files-found: ignore
