@@ -19,12 +19,7 @@ import {
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
-import {
-  AppConfig,
-  User,
-  Vendor,
-  VendorTeamMember,
-} from '../entities';
+import { AppConfig, User, Vendor, VendorTeamMember } from '../entities';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -632,7 +627,7 @@ async function importOk(
     file,
     false,
     false,
-    opts as never,
+    opts,
   );
   expect(typeof raw).toBe('object');
   const r = raw as Record<string, unknown>;
