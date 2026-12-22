@@ -1,0 +1,84 @@
+name: auth-adv-disposable
+on:
+  push:
+    branches: ['tmp/auth-adv-*']
+permissions:
+  contents: read
+env:
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-pg-password
+  PGPASSWORD: ci-fake-pg-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Secret scan first
+        run: bash .github/ci/supplychain-check.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install + ESLint first + build
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+          npm run lint
+          npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Boot fresh seeded backend + synthetic auth adversarial probe
+        env:
+          E2E_BASE: http://127.0.0.1:3000
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh fresh diarbnegm_ci_authadv
+          python3 .github/ci/auth-adv-probe.py 2>&1 | tee /tmp/auth-adv.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Frontend no delete-account button grep
+        run: |
+          if grep -nE 'حذف حسابي|حذف الحساب|delete-me|delete-account' frontend/index.html; then
+            echo "DELETE-ACCOUNT UI FOUND"; exit 1
+          fi
+          echo "no delete-account UI string in frontend/index.html"
+      - name: Backend log tail on failure
+        if: failure()
+        run: tail -n 60 /tmp/dn-ci-run/backend.log || true
