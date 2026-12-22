@@ -161,6 +161,34 @@ describe('R4-D460 pipe whitelist on every former Partial<> route', () => {
   });
 });
 
+describe('DTO-whitelist sweep 2026-12-22 (frontend field stripped by pipe)', () => {
+  it('CreateResourceDto: isActive=false survives, identity fields stripped', async () => {
+    const out = await throughPipe(CreateResourceDto, {
+      categoryId: UUID,
+      type: 'table',
+      nameAr: 'طاولة',
+      pricePerUnit: 0,
+      isActive: false,
+      vendorId: UUID2,
+      id: UUID2,
+    });
+    expect(out.isActive).toBe(false);
+    expect(out).not.toHaveProperty('vendorId');
+    expect(out).not.toHaveProperty('id');
+  });
+  it('CreateResourceDto: isActive as string is a 400, not stored', async () => {
+    await expect(
+      throughPipe(CreateResourceDto, {
+        categoryId: UUID,
+        type: 'table',
+        nameAr: 'طاولة',
+        pricePerUnit: 0,
+        isActive: 'yes',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+});
+
 describe('R4-D461 negative money rejected Arabic 400 at the pipe', () => {
   const cases: Array<
     [string, new (...args: never[]) => unknown, Record<string, unknown>]

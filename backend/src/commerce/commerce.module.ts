@@ -2446,6 +2446,13 @@ export class CreateResourceDto {
    *  ValidationPipe on create does not strip it before
    *  validateDoctorSettings unwraps it into the flat fields. */
   @IsOptional() doctorSettings?: Record<string, unknown>;
+  /** DTO-whitelist sweep 2026-12-22: the table form sends
+   *  `isActive` on create and createResource's pickAllowed list
+   *  already honours it, but undeclared here the whitelisting
+   *  ValidationPipe stripped it before the service saw it — a
+   *  resource could never be created inactive (only the entity
+   *  default `true` masked it for the current UI). */
+  @IsOptional() @IsBoolean() isActive?: boolean;
   /** Employee account this resource belongs to (doctor himself). */
   @IsOptional() @IsString() @MaxLength(128) assignedUserId?: string | null;
 }
