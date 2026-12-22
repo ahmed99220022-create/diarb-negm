@@ -563,30 +563,30 @@ export class BackupService {
         this.ds,
         'boot-ddl.ensure',
         async () => {
-        const exists = await this.ds.query<RegclassRow[]>(
-          `SELECT to_regclass('public.platform_backups') AS b,
+          const exists = await this.ds.query<RegclassRow[]>(
+            `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
-        );
-        if (!exists[0]?.b || !exists[0]?.c) {
-          // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
-          // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
-          // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
-          console.error(
-            '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
           );
-          throw new Error('backup-tables-missing');
-        }
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
+          if (!exists[0]?.b || !exists[0]?.c) {
+            // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
+            // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
+            // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
+            console.error(
+              '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
+            );
+            throw new Error('backup-tables-missing');
+          }
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
              ON public.platform_backups ((1)) WHERE "status" = 'running'`,
-        );
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
+          );
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
              ON public.platform_backups ("nightlyDateCairo")
              WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready')`,
-        );
-        await this.ds.query(
-          `DO $$ BEGIN
+          );
+          await this.ds.query(
+            `DO $$ BEGIN
              IF NOT EXISTS (SELECT 1 FROM pg_constraint
                             WHERE conname = 'FK_platform_backup_chunks_backup') THEN
                ALTER TABLE public.platform_backup_chunks
@@ -595,16 +595,16 @@ export class BackupService {
                  ON DELETE CASCADE;
              END IF;
            END $$`,
-        );
-        // Same explicit deny posture as boot (src/rls.ts): ENABLE +
-        // REVOKE PUBLIC/anon/authenticated + deny policy, via the
-        // shared builder so this path can never drift narrower.
-        await this.ds.query(
-          buildRlsDenyPostureSql([
-            'platform_backups',
-            'platform_backup_chunks',
-          ]),
-        );
+          );
+          // Same explicit deny posture as boot (src/rls.ts): ENABLE +
+          // REVOKE PUBLIC/anon/authenticated + deny policy, via the
+          // shared builder so this path can never drift narrower.
+          await this.ds.query(
+            buildRlsDenyPostureSql([
+              'platform_backups',
+              'platform_backup_chunks',
+            ]),
+          );
         },
       ).catch((e) => {
         this.schemaReady = null;

@@ -37,7 +37,9 @@ const wave = async <T>(fn: (i: number) => Promise<T>): Promise<T[]> => {
   if (bad.length) {
     throw new Error(
       `${bad.length}/${N} concurrent ensures rejected: ` +
-        bad.map((r) => String((r.reason as Error)?.message ?? r.reason)).join(' | '),
+        bad
+          .map((r) => String((r.reason as Error)?.message ?? r.reason))
+          .join(' | '),
     );
   }
   return settled.map((r) => (r as PromiseFulfilledResult<T>).value);
@@ -124,9 +126,7 @@ describeLive('ensure concurrency sweep live PG', () => {
     await wave(() => enforceAuditHashChain(ds));
     const head = await q(`SELECT count(*)::int AS n FROM audit_chain_head`);
     expect(head[0].n).toBe(1);
-    await q(
-      `INSERT INTO audit_log (action, "resourceType") VALUES ('x','y')`,
-    );
+    await q(`INSERT INTO audit_log (action, "resourceType") VALUES ('x','y')`);
     const rows = await q(
       `SELECT "seq"::int AS seq FROM audit_log WHERE "seq" IS NOT NULL`,
     );
@@ -150,9 +150,15 @@ describeLive('ensure concurrency sweep live PG', () => {
     await dropAll();
     await mkDepartments();
     await mkBackupTables();
-    await q(`CREATE TABLE coupons (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
-    await q(`CREATE TABLE auth_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
-    await q(`CREATE TABLE auth_refresh_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
+    await q(
+      `CREATE TABLE coupons (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
+    await q(
+      `CREATE TABLE auth_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
+    await q(
+      `CREATE TABLE auth_refresh_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
     const results = await wave(() => enforceRlsOnAllTables(ds));
     for (const r of results) expect(r.failed).toEqual([]);
     const again = await wave(() => enforceRlsOnAllTables(ds));
@@ -191,7 +197,9 @@ describeLive('ensure concurrency sweep live PG', () => {
 
   it('action-idempotency + phone-claims ensure x20 fresh + existing (control)', async () => {
     await dropAll();
-    await q(`CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
+    await q(
+      `CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
     await wave(async () => {
       await ensureActionIdempotencyTable(ds);
       await ensurePhoneClaimsTable(ds);
@@ -207,9 +215,15 @@ describeLive('ensure concurrency sweep live PG', () => {
     await mkAuditLog();
     await mkDepartments();
     await mkBackupTables();
-    await q(`CREATE TABLE coupons (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
-    await q(`CREATE TABLE auth_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
-    await q(`CREATE TABLE auth_refresh_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`);
+    await q(
+      `CREATE TABLE coupons (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
+    await q(
+      `CREATE TABLE auth_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
+    await q(
+      `CREATE TABLE auth_refresh_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid())`,
+    );
     const boot = async () => {
       const r = await enforceRlsOnAllTables(ds);
       expect(r.failed).toEqual([]);

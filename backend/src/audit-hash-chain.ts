@@ -528,7 +528,10 @@ async function enforceAuditHashChainInner(
           WHERE n.nspname = 'public'
             AND c.relname = 'idx_audit_log_partial_chain'`,
       )) as Array<{ valid?: unknown }>;
-      if (Number(cols[0]?.n ?? 0) === 3 && (!idx.length || idx[0].valid !== true)) {
+      if (
+        Number(cols[0]?.n ?? 0) === 3 &&
+        (!idx.length || idx[0].valid !== true)
+      ) {
         await runner.query(`SET statement_timeout = '600s'`);
         try {
           if (idx.length) {
@@ -1112,7 +1115,11 @@ async function runAuditChainVerificationLocked(
               SELECT 1 FROM notifications n
                WHERE n."userId" = u.id::text AND n.type = 'audit_chain_broken'
                  AND n.data->>'dedupeKey' = $1)`,
-        [dedupeKey, result.brokenAtSeq, Math.floor(now.getTime() / (7 * 24 * 3600_000))],
+        [
+          dedupeKey,
+          result.brokenAtSeq,
+          Math.floor(now.getTime() / (7 * 24 * 3600_000)),
+        ],
       );
     } catch {
       /* recorded status + log remain */

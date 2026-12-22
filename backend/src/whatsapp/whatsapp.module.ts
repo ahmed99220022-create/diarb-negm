@@ -234,16 +234,20 @@ export class WhatsappService {
     if (s.verifyToken && s.verifyToken.trim()) return s;
     // Sweep 2026-12-22: two first-uses each generated a token; the
     // loser's returned token was already overwritten in settings.
-    return withEnsureAdvisoryLock(this.ds, 'whatsapp-verify-token.ensure', async () => {
-      const fresh = await this.readSettings();
-      if (fresh.verifyToken && fresh.verifyToken.trim()) return fresh;
-      const next = {
-        ...fresh,
-        verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
-      };
-      await this.writeSettings(next);
-      return next;
-    });
+    return withEnsureAdvisoryLock(
+      this.ds,
+      'whatsapp-verify-token.ensure',
+      async () => {
+        const fresh = await this.readSettings();
+        if (fresh.verifyToken && fresh.verifyToken.trim()) return fresh;
+        const next = {
+          ...fresh,
+          verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
+        };
+        await this.writeSettings(next);
+        return next;
+      },
+    );
   }
 
   private async log(
