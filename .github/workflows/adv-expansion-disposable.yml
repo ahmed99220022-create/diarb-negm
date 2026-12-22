@@ -10,11 +10,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Discover expansion control centre
+      - name: Inspect expansion module structure
         run: |
           set +e
-          echo "=== HEAD ==="; git rev-parse HEAD
-          echo "=== top level ==="; ls -la
-          echo "=== package.json locations ==="; find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'
-          echo "=== expansion files ==="; grep -rilE 'expansion' --include='*.ts' --include='*.js' --include='*.html' . 2>/dev/null | grep -v node_modules | head -100
-          echo "=== control centre refs ==="; grep -rinE 'control.?cent|expansion' --include='*.ts' . 2>/dev/null | grep -v node_modules | head -250
+          echo "=== wc ==="; wc -l backend/src/expansion-center/*
+          echo "=== package scripts ==="; node -e "console.log(JSON.stringify(require('./backend/package.json').scripts,null,1))"
+          echo "=== routes/guards ==="; grep -nE "@(Controller|Get|Post|Put|Patch|Delete|UseGuards|Roles|RequirePermission)|class .*Controller|assertOwner|isOwner|PLATFORM_OWNER|owner" backend/src/expansion-center/expansion-center.module.ts | head -120
+          echo "=== methods ==="; grep -nE "^  (async |private |public )?[a-zA-Z]+\(" backend/src/expansion-center/expansion-center.module.ts | head -120
+          echo "=== spec harness 1-170 ==="; sed -n '1,170p' backend/src/expansion-center/expansion-center.spec.ts
