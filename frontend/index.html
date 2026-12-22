@@ -8018,7 +8018,7 @@ function bookingHTML(b){
     if(isOut) h += _priceField + _polNote;
     return h;
   }
-  h += '<div class="field dn-slot-field" style="margin-top:14px"><label>'+(isOut ? dnPick('الفترات المتاحة في','Available slots on')+' '+esc(BK.date)+' — '+dnPick('اختر فترة','pick one') : 'الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار')+'</label><div class="slot-grid">';
+  h += '<div class="field dn-slot-field" style="margin-top:14px"><label>'+(isOut ? dnPick('الفترات المتاحة في','Available slots on')+' '+esc(BK.date)+' — '+dnPick('اختر فترة','pick a slot') : 'الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار')+'</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var booked = slotBooked(b.id, BK.date, hr);
     var off = f.disabledSlots.indexOf(hr)>-1;
@@ -57876,7 +57876,7 @@ var DICT = {
 "اختر صورة المستند الأول (JPEG أو PNG أو WebP).":"Choose the document image first (JPEG, PNG or WebP).",
 "اسم المنتج بالإنجليزية":"Product name in English",
 "افتح الرابط":"Open the link",
-"الترتيب":"Order",
+"الترتيب":"Sort order",
 "الترجمة متجمدة من مركز التحكم — الأصل ظاهر مع توضيح لغته.":"Translation is frozen from the control centre — the original is shown with its language indicated.",
 "الترجمة مكتملة.":"Translation is complete.",
 "التنظيف مرة في الساعة وبيحذف اليتامى الأقدم من يوم بس؛ المرتبطة بسجل ما بتتحذفش.":"Cleanup runs once an hour and deletes only orphans older than a day; images linked to a record are never deleted.",
@@ -57921,7 +57921,7 @@ var DICT = {
 "عرض أول 50 نتيجة — ضيّق كلمة البحث عشان توصل للدواء أسرع.":"Showing the first 50 results — narrow your search term to reach the medicine faster.",
 "عصير":"Juice",
 "عيش":"Bread",
-"غير مستخدمة وفضل":"unused and remaining",
+"غير مستخدمة وفضل":"unused; remaining",
 "فراخ":"Chicken",
 "فستان":"Dress",
 "فشلت — الأصل ظاهر مع توضيح لغته":"Failed — the original is shown with its language indicated",
@@ -57946,7 +57946,7 @@ var DICT = {
 "مش متاح للبيع":"Not available for sale",
 "مفيش دفعة استيراد مسجلة لنشاطك لسه.":"No import batch is recorded for your business yet.",
 "مقاسات:":"Sizes:",
-"مكان من":"Place from",
+"مكان من":"places out of",
 "نوع المستند":"Document type",
 "واتحذف":"and deleted",
 "يبدأ الظهور من (اختياري)":"Starts showing from (optional)",
@@ -57956,7 +57956,7 @@ var DICT = {
 /* casts/dnPick sweep 2026-12-22: dnPick pairs that had no DICT entry
    (wording copied from the dnPick call sites themselves). */
 "مستنية تحديث المنصة — حمّل الصفحة تاني وهتتبعت لوحدها":"Waiting for the app update — reload and it will send itself",
-"اختر فترة":"pick one",
+"اختر فترة":"pick a slot",
 "السعر المعلن:":"Listed price:",
 "سجّل دخولك للإرسال — كلامك محفوظ.":"Sign in to send — your text is kept.",
 "رد داخل المنصة":"Reply inside the platform",

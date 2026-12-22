@@ -170,7 +170,7 @@ describe('overlap over-cast: vendors.ownerId is uuid, not varchar', () => {
   // abdaa000 cast u.id::text against vendors."ownerId", which is
   // uuid in fresh-schema-convergence.sql and the synchronize
   // schema. Both sides ::text works for either column type.
-  it('all four ownerId joins cast both sides', () => {
+  it('all four ownerId joins are direct uuid=uuid (no one-sided cast)', () => {
     for (const rel of [
       'admin/admin.module.ts',
       'catalog/catalog.module.ts',
@@ -180,7 +180,12 @@ describe('overlap over-cast: vendors.ownerId is uuid, not varchar', () => {
       expect(body).not.toContain('u.id::text = v."ownerId" AND');
       expect(body).not.toContain('u.id::text = v."ownerId"\n');
       expect(body).not.toContain('v."ownerId" = u.id::text');
-      expect(body).toContain('"ownerId"::text');
+      expect(
+        body.includes('"ownerId" = u.id') ||
+          body.includes('u.id = v."ownerId"'),
+      ).toBe(true);
+      expect(body).not.toContain('"ownerId"::text = u.id::text');
+      expect(body).not.toContain('u.id::text = v."ownerId"::text');
     }
   });
 });

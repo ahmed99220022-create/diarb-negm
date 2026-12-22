@@ -64,10 +64,10 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
 
   it('the live 500 patterns are symmetric now', () => {
     const admin = src('admin/admin.module.ts');
-    expect(admin.match(/pv\.id::text = p\."vendorId"::text/g)).toHaveLength(5);
+    expect(admin.match(/pv\.id = p\."vendorId"/g)).toHaveLength(5);
     expect(admin).not.toContain('pv.id::text = p."vendorId")');
     expect(src('commerce/commerce.module.ts')).toContain(
-      'i."orderId"::text = o.id::text',
+      'i."orderId" = o.id',
     );
     expect(src('people/people.module.ts')).toContain(
       'ou.id::text = n2."userId"::text',
@@ -80,19 +80,22 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
     );
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain(
-      'DELETE FROM order_items WHERE "orderId"::text IN (SELECT id::text',
+      'DELETE FROM order_items WHERE "orderId" IN (SELECT id',
     );
     expect(catalog).toContain(
-      'DELETE FROM order_status_history WHERE "orderId"::text IN (SELECT id::text',
+      'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id',
     );
-    expect(catalog).not.toContain('"orderId" IN (SELECT id::text');
+    expect(catalog).not.toContain('"orderId"::text IN (SELECT id::text FROM orders');
+    expect(catalog).toContain(
+      'DELETE FROM deliveries WHERE "orderId"::text IN (SELECT id::text',
+    );
   });
 
-  it('ownerId both-cast form is kept (uuid in both schemas)', () => {
+  it('ownerId direct form (uuid=uuid both schemas, index-usable)', () => {
     const people = src('people/people.module.ts');
-    expect(people.match(/u\.id::text = v\."ownerId"::text/g)).toHaveLength(2);
+    expect(people.match(/u\.id = v\."ownerId"/g)).toHaveLength(2);
     expect(src('catalog/catalog.module.ts')).toContain(
-      'u.id::text = v."ownerId"::text',
+      'u.id = v."ownerId"',
     );
   });
 });
