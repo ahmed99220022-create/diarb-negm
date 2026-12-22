@@ -54,7 +54,7 @@
          narrowing needs a fixed image-host/domain decision).
          GitHub Pages also sends no frame-ancestors/HSTS — that
          half is tied to the custom-domain move, not local code. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://diarb-negm-production.up.railway.app http://127.0.0.1:* http://localhost:*; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
@@ -4457,7 +4457,7 @@ function actAsBarHTML(){
     if(typeof EMP_SESSION!=='undefined' && EMP_SESSION){
       /* المسمى الوظيفي الحقيقي من سجل الموظف القادم من الخادم — لا «بدون دور» */
       var srvJob = (typeof S!=='undefined' && S && S.meEmployee && S.meEmployee.jobTitle) ? S.meEmployee.jobTitle : '';
-      return '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أنت مسجّل الدخول كموظف:</b> <b>' + escU(e ? e.name : '') + '</b> — المسمى الوظيفي: <b>' + escU(srvJob || (r ? r.name : 'موظف المنصة')) + '</b>. تُفرض صلاحياتك القادمة من المنصة على كل إجراء إداري حساس، وأي إجراء خارجها يُمنع برسالة واضحة ولا يُنفَّذ — والأقسام الخاصة بمالك المنصة وحده لا تظهر لك أصلًا.</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" style="flex:none" onclick="empLogout()">تسجيل خروج الموظف</button></div>';
+      return '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أنت مسجّل الدخول كموظف:</b> <b>' + escU(e ? e.name : '') + '</b> — المسمى الوظيفي: <b>' + ((srvJob || (r && r.name)) ? escU(srvJob || r.name) : 'موظف المنصة') + '</b>. تُفرض صلاحياتك القادمة من المنصة على كل إجراء إداري حساس، وأي إجراء خارجها يُمنع برسالة واضحة ولا يُنفَّذ — والأقسام الخاصة بمالك المنصة وحده لا تظهر لك أصلًا.</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" style="flex:none" onclick="empLogout()">تسجيل خروج الموظف</button></div>';
     }
     return '<div class="notice notice-red" style="margin-bottom:14px">' + icon('users') + '<span><b>وضع «تصرّف كموظف» مفعّل الآن:</b> تتصرّف بصفة <b>' + escU(e ? e.name : '') + '</b> — الدور: <b>' + esc(empDisplayRole(e)) + '</b>. تُفرض صلاحيات هذا الدور فعلًا على كل إجراء إداري حساس (المدفوعات، الاستردادات، أصحاب الأنشطة، الأقسام، الاشتراكات، الإعلانات، المستخدمين)، وأي إجراء خارج هذه الصلاحيات يُمنع برسالة واضحة ولا يُنفَّذ.</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" style="flex:none" onclick="exitActAs()">عودة لوضع المالك</button></div>';
   }
@@ -4765,10 +4765,24 @@ function safeUrl(u, opts){
     var __auth = v.slice(8).split(/[/?#]/)[0];
     if(__auth.indexOf('@') > -1) return '';
     var __host = __auth.split(':')[0].toLowerCase();
+    __host = __host.replace(/\.$/, '');
     if(__host === 'localhost' || /\.localhost$/.test(__host) || /\.local$/.test(__host) || /\.internal$/.test(__host)) return '';
     if(/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(__host)) return '';
     var __m172 = __host.match(/^172\.(\d+)\./);
     if(__m172 && +__m172[1] >= 16 && +__m172[1] <= 31) return '';
+    var __m100 = __host.match(/^100\.(\d+)\./);
+    if(__m100 && +__m100[1] >= 64 && +__m100[1] <= 127) return '';
+    /* stage6-frontend-audit: IPv6 literal hosts ([::1], [fe80::1],
+       [fd00::1]) split(':')[0] is '[' — the checks above never saw
+       them; numeric IPv4 forms (2130706433, 0x7f000001, 0177.0.0.1)
+       are normalised by browsers to loopback/private too. */
+    var __v6 = __auth.match(/^\[([^\]]+)\]/);
+    if(__v6){
+      var __h6 = __v6[1].toLowerCase();
+      if(__h6 === '::1' || __h6 === '::' || /^fe[89ab]/.test(__h6) || /^f[cd]/.test(__h6) || /^::ffff:(127\.|10\.|192\.168\.)/.test(__h6)) return '';
+    }
+    if(/^(0x[0-9a-f]+|\d{7,})$/.test(__host)) return '';
+    if(/^0\d+\.\d+\.\d+\.\d+$/.test(__host)) return '';
     return v;
   }
   if(opts.tel && /^tel:\+?[0-9]{3,15}$/.test(v)) return v;
@@ -5561,6 +5575,12 @@ document.addEventListener('keydown', function(ev){
   ev.preventDefault();
   tabs[next].focus();
 });
+/* stage6-frontend-audit: translate toast/banner text + close label
+   synchronously in EN — the MutationObserver translation is async,
+   so role=alert/status could be announced in Arabic first. Same
+   DICT/phrase guard as the observer, so user prose stays verbatim. */
+function dnToastText(msg){ var t = String(msg == null ? '' : msg); return (typeof dnIsEn === 'function' && dnIsEn() && typeof dnTranslateString === 'function') ? dnTranslateString(t) : t; }
+function dnCloseLabel(){ return (typeof dnIsEn === 'function' && dnIsEn()) ? 'Close' : 'إغلاق'; }
 function toast(msg, err){
   var z = document.getElementById('toastZone'); if(!z) return;
   /* نفس الرسالة ما تتكررش فوق نفسها (بانرات مكررة) */
@@ -5570,9 +5590,9 @@ function toast(msg, err){
      وسقف 3 تنبيهات، وكلها في تدفق الصفحة فمش بتغطي الكروت ولا الشريط السفلي */
   while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
   var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status'); d.setAttribute('data-msg-key', _key); d.setAttribute('data-toast-msg', String(msg));
-  d.innerHTML = icon(err?'x':'check') + '<span>'+isolateLtr(esc(msg))+'</span>';
+  d.innerHTML = icon(err?'x':'check') + '<span>'+isolateLtr(esc(dnToastText(msg)))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
-  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', dnCloseLabel()); x.textContent = '✕';
   var timer = dnToastTimer(d, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400, function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
   x.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(x);
@@ -5589,9 +5609,9 @@ function toastSticky(msg, key){
   if(!z) return;
   if(key && z.querySelector('[data-toast-key="'+key+'"]')) return; /* نفس التنبيه ما يتكررش فوق نفسه */
   var d = document.createElement('div'); d.className = 'toast err'; d.setAttribute('role', 'alert'); d.setAttribute('data-sticky','1'); if(key) d.setAttribute('data-toast-key', key);
-  d.innerHTML = icon('x') + '<span>'+esc(msg)+'</span>';
+  d.innerHTML = icon('x') + '<span>'+isolateLtr(esc(dnToastText(msg)))+'</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
-  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', dnCloseLabel()); x.textContent = '✕';
   x.onclick = function(){ try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(x);
   z.appendChild(d);
@@ -5604,9 +5624,9 @@ function dnInlineBanner(msg, key){
   if(!z) return;
   if(key && z.querySelector('[data-banner-key="'+key+'"]')) return;
   var d = document.createElement('div'); d.className = 'dn-inline-banner'; d.setAttribute('role', 'alert'); if(key) d.setAttribute('data-banner-key', key);
-  d.innerHTML = icon('pin') + '<span>'+esc(msg)+'</span>';
+  d.innerHTML = icon('pin') + '<span>'+isolateLtr(esc(dnToastText(msg)))+'</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
-  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', dnCloseLabel()); x.textContent = '✕';
   x.onclick = function(){ try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(x);
   z.appendChild(d);
@@ -6027,13 +6047,13 @@ function dnToastUndo(msg, undoFn){
   var z = document.getElementById('toastZone'); if(!z) return;
   while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
   var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status');
-  d.innerHTML = icon('check') + '<span>' + esc(msg) + '</span>';
+  d.innerHTML = icon('check') + '<span>' + isolateLtr(esc(dnToastText(msg))) + '</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var timer = dnToastTimer(d, 9000, function(){ try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } });
   var u = document.createElement('button'); u.className = 'toast-x';
   u.textContent = (typeof dnIsEn === 'function' && dnIsEn()) ? 'Undo' : 'تراجع';
   u.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ undoFn(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
-  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', dnCloseLabel()); x.textContent = '✕';
   x.onclick = function(){ timer.clear(); try{ d.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
   d.appendChild(u); d.appendChild(x);
   z.appendChild(d);
@@ -6068,26 +6088,32 @@ function dnAskNow(opts){
       var itype = opts.password ? 'password' : (opts.inputType || 'text');
       var ac = opts.password ? ' autocomplete="current-password"' : ' autocomplete="off"';
       var im = opts.inputMode ? ' inputmode="' + esc(opts.inputMode) + '"' : '';
-      inputHtml = '<div class="field" style="margin-bottom:12px"><label for="dn-ask-input">' + esc(opts.inputLabel || title) + '</label>'
+      inputHtml = '<div class="field" style="margin-bottom:12px"><label for="dn-ask-input">' + esc(tr(opts.inputLabel || title)) + '</label>'
         + (opts.multiline
           ? '<textarea id="dn-ask-input" rows="3" aria-label="' + esc(tr(msg)) + '" maxlength="5000">' + esc(shownDef) + '</textarea>'
           : '<input id="dn-ask-input" type="' + itype + '" dir="' + (opts.password || opts.ltr ? 'ltr' : 'auto') + '"' + ac + im + ' value="' + esc(shownDef) + '" aria-label="' + esc(tr(msg)) + '" />')
         + '</div>';
     }
     overlay.innerHTML = '<div class="dn-ask-card" role="alertdialog" aria-modal="true" aria-labelledby="dn-ask-title" aria-describedby="dn-ask-msg">'
-      + '<h3 id="dn-ask-title">' + esc(title) + '</h3>'
+      + '<h3 id="dn-ask-title">' + esc(tr(title)) + '</h3>'
       + '<p class="dn-ask-msg" id="dn-ask-msg">' + esc(tr(msg)) + '</p>'
       + inputHtml
       + '<div class="form-actions" style="margin-top:0">'
-      + '<button type="button" class="btn ' + (opts.danger ? 'btn-danger' : 'btn-green') + '" data-dn-ask-ok>' + esc(opts.okLabel || (en ? 'Confirm' : 'تأكيد')) + '</button>'
+      + '<button type="button" class="btn ' + (opts.danger ? 'btn-danger' : 'btn-green') + '" data-dn-ask-ok>' + esc(opts.okLabel ? tr(opts.okLabel) : (en ? 'Confirm' : 'تأكيد')) + '</button>'
       + '<button type="button" class="btn btn-ghost" data-dn-ask-cancel>' + esc(en ? 'Cancel' : 'إلغاء') + '</button>'
       + '</div></div>';
     document.body.appendChild(overlay);
+    /* stage6-frontend-audit: aria-modal alone left the background
+       reachable by screen-reader browse mode (openModal inerts it,
+       dnAsk did not). Inert on open; finish() recomputes from the
+       real state (sheet/splash underneath stay inert). */
+    try{ if(typeof dnSetBackgroundInert === 'function') dnSetBackgroundInert(true); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     try{ dnEnhancePasswordFields(overlay); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     var done = false;
     function finish(val){
       if(done) return; done = true;
       try{ overlay.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      try{ if(typeof dnRefreshBackgroundInert === 'function') dnRefreshBackgroundInert(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       try{ if(prevFocus && document.contains(prevFocus)) prevFocus.focus({preventScroll:true}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       resolve(val);
     }
@@ -15558,7 +15584,7 @@ function openDirectPaymentRender(ctx){
   var codAllowed = (!isPrepaid && ctx.refType === 'order' && !(biz && biz.cat === 'pharmacy'));
   if(isPrepaid && !methods.length){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>ماينفعش إتمام الدفع المسبق دلوقتي</h3>'
-      + '<div class="notice notice-red">'+icon('x')+'<span><b>«'+escU(biz?biz.name:'هذا النشاط')+'» لم يسجّل أي بيانات دفع رقمية بعد</b> (لا محفظة ولا إنستا باي ولا حساب بنكي) — والدفع هنا مسبق إلزامي ومباشر لصاحب النشاط، فماينفعش تأكيد الحجز/الطلب قبل أن يضيف صاحب النشاط طريقة دفع من لوحته (تبويب «بيانات الدفع الخاصة بي»). أُشعر النشاط بكده، أو اختار نشاطًا آخر.</span></div>'
+      + '<div class="notice notice-red">'+icon('x')+'<span><b>«'+(biz ? escU(biz.name) : 'هذا النشاط')+'» لم يسجّل أي بيانات دفع رقمية بعد</b> (لا محفظة ولا إنستا باي ولا حساب بنكي) — والدفع هنا مسبق إلزامي ومباشر لصاحب النشاط، فماينفعش تأكيد الحجز/الطلب قبل أن يضيف صاحب النشاط طريقة دفع من لوحته (تبويب «بيانات الدفع الخاصة بي»). أُشعر النشاط بكده، أو اختار نشاطًا آخر.</span></div>'
       + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق — يبقى الحجز بانتظار الدفع دون حجب الفترة</button></div>');    return;
   }
   /* No server record for this order/booking (a local-only record from
@@ -18389,7 +18415,7 @@ function adminRoles(){
     var r = roleOf(e.roleId);
     var mgr = employeeById(e.managerId);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(e.name)+'</b> '+empStatusPill(e.status)+'<br />'
-      + '<span class="small muted">المسمى الوظيفي: <b>'+escU(e.title||'—')+'</b> — القسم: <b>'+escU(deptName(e.deptId))+'</b><br />المدير المباشر: <b>'+escU(mgr?mgr.name:'بدون مدير مباشر')+'</b> — تاريخ التعيين: <b>'+esc(e.hireDate||'—')+'</b><br />الدور الحالي: </span>'+(r? '<span class="pill pill-new">'+esc(wfinRoleLabel(r))+'</span>' : '<span class="pill pill-off">'+esc(empDisplayRole(e))+' — بلا صلاحيات مُسندة بعد</span>')
+      + '<span class="small muted">المسمى الوظيفي: <b>'+escU(e.title||'—')+'</b> — القسم: <b>'+escU(deptName(e.deptId))+'</b><br />المدير المباشر: <b>'+(mgr ? escU(mgr.name) : 'بدون مدير مباشر')+'</b> — تاريخ التعيين: <b>'+esc(e.hireDate||'—')+'</b><br />الدور الحالي: </span>'+(r? '<span class="pill pill-new">'+esc(wfinRoleLabel(r))+'</span>' : '<span class="pill pill-off">'+esc(empDisplayRole(e))+' — بلا صلاحيات مُسندة بعد</span>')
       + (e.mustChangePassword ? ' <span class="pill pill-conf">كلمة مرور مؤقتة — يجب تغييرها عند أول دخول</span>' : '')
       + '</div>'
       + '<div class="row-actions"><label class="small muted">إسناد دور <select id="emp-role-'+e.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="">إلغاء إسناد الدور</option>'
@@ -18553,7 +18579,7 @@ function openEmpDetails(empId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>سجل الموظف — '+escU(e.name)+'</h3>'
     + '<div class="kv"><span>المسمى الوظيفي</span><b>'+escU(e.title||'—')+'</b></div>'
     + '<div class="kv"><span>الإدارة / القسم</span><b>'+escU(deptName(e.deptId))+'</b></div>'
-    + '<div class="kv"><span>المدير المباشر</span><b>'+escU(mgr?mgr.name:'بدون مدير مباشر')+'</b></div>'
+    + '<div class="kv"><span>المدير المباشر</span><b>'+(mgr ? escU(mgr.name) : 'بدون مدير مباشر')+'</b></div>'
     + '<div class="kv"><span>الموظفون تحت إدارته</span><b>'+(reports.length ? reports.map(function(x){ return escU(x.name); }).join('، ') : 'لا أحد')+'</b></div>'
     + '<div class="kv"><span>تاريخ التعيين</span><b>'+esc(e.hireDate||'—')+'</b></div>'
     + '<div class="kv"><span>حالة الحساب</span><b>'+esc(empStatusLabel(e.status))+'</b></div>'
@@ -20581,7 +20607,7 @@ function applicationsListHTML(){
   mine.forEach(function(a){
     var j = null; S.jobsList.forEach(function(x){ if(x.id===a.jobId) j=x; });
     var pill = a.status==='review' ? '<span class="pill pill-conf">قيد المراجعة</span>' : (a.status==='accepted' ? '<span class="pill pill-paid">مقبول</span>' : '<span class="pill pill-late">مرفوض</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(a.title || (j?j.title:'وظيفة'))+'</b> '+pill+'<br /><span class="small muted">'+escU(a.employer || (j?j.employer:''))+' — قدّمت باسم: '+escU(a.name||'')+(a.cv ? ' — السيرة: '+esc(a.cv) : '')+' — '+esc(a.time||'')+'</span></div>'+(a.status==='review' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w8WithdrawApplication(\''+escJs(a.id)+'\')">سحب التقديم</button></div>' : '')+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+((a.title || (j && j.title)) ? escU(a.title || j.title) : 'وظيفة')+'</b> '+pill+'<br /><span class="small muted">'+escU(a.employer || (j?j.employer:''))+' — قدّمت باسم: '+escU(a.name||'')+(a.cv ? ' — السيرة: '+esc(a.cv) : '')+' — '+esc(a.time||'')+'</span></div>'+(a.status==='review' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w8WithdrawApplication(\''+escJs(a.id)+'\')">سحب التقديم</button></div>' : '')+'</div>';
   });
   return h + '</div>';
 }
@@ -23064,7 +23090,7 @@ function adminReports(){
     h += '<div class="grid" style="gap:10px">';
     Object.keys(perDoc).forEach(function(docId){
       var d = doctorOf(docId);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(d?d.name:'طبيب')+'</b> — '+escU(d?d.spec:'')+'<br /><span class="small muted">'+perDoc[docId]+' حجز (عدد بس — بلا تفاصيل مرضى)</span></div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+(d ? escU(d.name) : 'طبيب')+'</b> — '+escU(d?d.spec:'')+'<br /><span class="small muted">'+perDoc[docId]+' حجز (عدد بس — بلا تفاصيل مرضى)</span></div></div>';
     });
     h += '</div>';
   }
@@ -23914,7 +23940,7 @@ function opsOpenOrder(id){
   var courierLine = 'لا توجد مهمة توصيل بعد لهذا الطلب.';
   if(t){
     var c = t.courier ? courierById(t.courier) : null;
-    courierLine = 'مهمة التوصيل: '+taskPill(t.status)+' — مسؤول التوصيل: '+escU(c ? c.name : 'لم يُسند بعد')+' — المنطقة: '+escU(zoneName(t.zone||'z-city'));
+    courierLine = 'مهمة التوصيل: '+taskPill(t.status)+' — مسؤول التوصيل: '+(c ? escU(c.name) : 'لم يُسند بعد')+' — المنطقة: '+escU(zoneName(t.zone||'z-city'));
   }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب '+esc(o.no||o.id)+'</h3>'
     + '<p>'+orderPill(o.status)+' <span class="small muted">'+escU(b ? b.name : '')+' — '+escU(o.customer||'')+'</span></p>'
@@ -24000,7 +24026,7 @@ function opsOpenTask(id){
   if(!t){ toast('ماقدرناش نلاقي المهمة.', true); return; }
   var c = t.courier ? courierById(t.courier) : null;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مهمة توصيل '+esc(t.id)+'</h3>'
-    + '<p>'+taskPill(t.status)+' — مسؤول التوصيل: '+escU(c ? c.name : 'لم يُسند بعد')+'</p>'
+    + '<p>'+taskPill(t.status)+' — مسؤول التوصيل: '+(c ? escU(c.name) : 'لم يُسند بعد')+'</p>'
     + '<p>من: '+escU(t.from||'')+'<br />إلى: '+escU(t.to||'')+'<br />القيمة: '+egp(t.value)+' — رسوم التوصيل: '+egp(t.fee)+' — المنطقة: '+escU(zoneName(t.zone||'z-city'))+'</p>'
     + '<div class="form-actions"><button class="btn btn-soft" onclick="closeModal();adminTab=\'delivery\';render()">فتح تبويب التوصيل</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
@@ -29807,7 +29833,7 @@ function prodCard(p, showBiz){
   var imgHtml;
   /* لا منتج بلا صورة: القديم بلا صورة يظهر بالافتراضي المناسب. */
   var _pImg = p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : '');
-  if(_pImg){ imgHtml = '<img loading="lazy" decoding="async" data-no-i18n src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+escJs(p.id)+'\')" />'; }
+  if(_pImg){ imgHtml = '<img loading="lazy" decoding="async" data-no-i18n src="'+safeHref(_pImg,{img:true})+'" ' + dnAltAttrs(p.nameAr || p.name, p.nameEn) + ' onerror="this.parentNode.innerHTML=window.__prodFallback(\''+escJs(p.id)+'\')" />'; }
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
@@ -32677,11 +32703,10 @@ function adClick(id){
    escU/egp paths elsewhere are untouched. */
 function dnAdsTruncatedHTML(){
   try{ if(!(typeof window !== 'undefined' && window.__dnAdsScanTruncated)) return ''; }catch(e){ return ''; }
-  var en = (typeof dnLang === 'function' && dnLang() === 'en');
-  var msg = en
-    ? 'Some ads may not be shown right now — the list was cut short because there are very many ads. Try again in a little while or narrow the filters.'
-    : 'ممكن بعض الإعلانات ما تكونش ظاهرة دلوقتي — القائمة اتقطعت عشان عدد الإعلانات كبير جدًا. جرّب تاني بعد شوية أو ضيّق الفلاتر.';
-  return '<div class="notice notice-gold" role="status" data-dn-ads-truncated="1" style="margin:12px 0">' + (typeof icon === 'function' ? icon('info') : '') + '<span><b>' + (en ? 'Partial list: ' : 'قائمة غير كاملة: ') + '</b>' + msg + '</span></div>';
+  /* stage6-frontend-audit: dnContentSpan/dnT swap in place on a
+     language toggle; the old dnLang-conditional render stayed in
+     the render language (observer only phrase-mangled it). */
+  return '<div class="notice notice-gold" role="status" data-dn-ads-truncated="1" style="margin:12px 0">' + (typeof icon === 'function' ? icon('info') : '') + '<span><b>' + dnT('قائمة غير كاملة: ', 'Partial list: ') + '</b>' + dnContentSpan('ممكن بعض الإعلانات ما تكونش ظاهرة دلوقتي — القائمة اتقطعت عشان عدد الإعلانات كبير جدًا. جرّب تاني بعد شوية أو ضيّق الفلاتر.', 'Some ads may not be shown right now — the list was cut short because there are very many ads. Try again in a little while or narrow the filters.') + '</span></div>';
 }
 function adsHomeHTML(){
   var live = activeAds();
@@ -45788,7 +45813,7 @@ function i2CompanyCardHTML(b){
     if((c.pendingInvitations || []).length){
       h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
       c.pendingInvitations.forEach(function(inv){
-        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b data-no-i18n>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
+        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + (inv.inviteeName ? escU(inv.inviteeName) : 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
       });
     }
     h += '<div class="sec-head" style="margin-top:12px"><h2>مناديب الشركة (' + (Array.isArray(c.couriers) ? c.couriers.length : 'غير متاح') + ')</h2><span class="line"></span></div>';
@@ -58328,8 +58353,8 @@ var DICT = {
 "بحسابه. الرقم لسه معاك، ومش هيتنقل قبل انتهاء فترة الاعتراض. لو الرقم بتاعك، اعترض دلوقتي وهيقف الطلب فورًا.":"to their account. The number is still yours and will not move before the objection period ends. If it is your number, object now and the request stops immediately.",
 "تفويض إدارة جدولة الطوارئ مش ساري دلوقتي — انتهى أو اتلغى. صاحب النشاط يقدر يجدّده من شاشة «فريقي» عنده.":"The emergency scheduling delegation is not in force right now — it ended or was cancelled. The business owner can renew it from their “My team” screen.",
 "فوّض العضو ده يدير صلاحيات جدولة غيره على مورد مسمّى، لمدة أقصاها 72 ساعة. مايقدرش يعدّل صلاحياته هو ولا يمنح أكتر من اللي معاه أو بره المورد ده.":"Delegate this member to manage other people's scheduling permissions on a named resource, for up to 72 hours. They cannot edit their own permissions, grant more than they hold, or act outside this resource.",
-"مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.":"Old duplicate-prevention keys expired and were deleted — if you manually repeat an old operation, first make sure it was not already carried out.",
-"اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا يدويًا ممكن تتكرر، اتأكد قبل ما تعيدها.":"The oldest duplicate-prevention keys were deleted to free space — manually repeating a very old operation could duplicate it, so check before repeating it.",
+"مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة بنفسك، اتأكد الأول إنها ماتنفذتش قبل كده.":"Old duplicate-prevention keys expired and were deleted — if you manually repeat an old operation, first make sure it was not already carried out.",
+"اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا بنفسك ممكن تتكرر، اتأكد قبل ما تعيدها.":"The oldest duplicate-prevention keys were deleted to free space — manually repeating a very old operation could duplicate it, so check before repeating it.",
 "ماقدرناش نحفظ مفتاح منع التكرار على الجهاز — لو الاتصال قطع، ماتعيدش العملية قبل ما تتأكد إنها ماتنفذتش.":"We could not save the duplicate-prevention key on this device — if the connection drops, do not repeat the operation before checking it was not already carried out.",
 "عملية معلّقة انتهت مهلتها (٧ أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.":"A pending operation timed out (7 days), was cancelled and will not be sent — do it again yourself if you still need it.",
 "ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك، عشان ما يحصلش طلب وهمي أو عمولة/استرداد على نفسك. تقدر تطلب من أي نشاط تاني بحسابك نفسه.":"You cannot order or book from your own business with the same account, so no fake order or commission/refund to yourself can happen. You can order from any other business with the same account.",
@@ -58395,7 +58420,7 @@ var DICT = {
 "الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد. عربيات البيع والصيانة تواصل مباشر من القائمة تحت.":"Next step: the payment plan (full, or partial with a deposit under the office policy) with the amounts, then confirmation. Cars for sale and maintenance are direct contact from the list below.",
 "بيع السيارات تواصل مباشر بلا دفع جوه التطبيق — أظهر رقم المعرض واتفق على المعاينة والسعر النهائي. قائمة العربيات والمعارض تحت.":"Car sales are direct contact with no payment inside the app — show the showroom number and agree on inspection and the final price. The list of cars and showrooms is below.",
 "رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا.":"The receipt number is 4–64 characters: digits, English letters or a hyphen — if you paste it with spaces, underscores or Arabic numerals we will fix it automatically.",
-"الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد ٧ أيام لو ما اعترضش.":"The number is registered to another account — we opened a move request and notified the account owner, and the number will move after 7 days if they do not object.",
+"الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد 7 أيام لو ما اعترضش.":"The number is registered to another account — we opened a move request and notified the account owner, and the number will move after 7 days if they do not object.",
 ") هيتفتح له طلب استرداد حسب سياسة المنصة ويظهر في «مدفوعاتي» — الباقي غير المدفوع مش داخل في الاسترداد.":") will have a refund request opened under the platform policy and appear in “My payments” — the unpaid remainder is not part of the refund.",
 "أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة المنصة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the platform policy; if nothing was paid there is no refund.",
 "أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة الإلغاء المعلنة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the announced cancellation policy; if nothing was paid there is no refund.",
@@ -69561,6 +69586,17 @@ var DICT = {
 'ماقدرناش نتمم نقل الرقم — حاول مرة أخرى.':'We could not complete the number transfer — try again.',
 'اختار تقييمك بالنجوم الأول.':'Choose your star rating first.',
 'مفيش صفوف مختارة للاستيراد — علّم على صف واحد على الأقل أو ألغِ الاستيراد.':'No rows selected for import — tick at least one row or cancel the import.',
+'فتح مركز الإشعارات':'Open the notifications centre',
+'عدد الأشخاص أكبر من سعة الطاولة':'The number of people is greater than the table capacity',
+'أشخاص) — قلّل العدد أو اختر طاولة أكبر.':'people) — reduce the number or choose a bigger table.',
+'نص حر':'free text',
+'آخر دفعة استيراد اتتراجع عنها واتمسحت منتجاتها — مفيش دفعة قائمة للتراجع.':'The last import batch was already undone and its products deleted — there is no standing batch to undo.',
+'اتمسحت النسخة ونسختها الخارجية.':'The backup and its offsite copy were deleted.',
+'اتمسحت النسخة، وبعض ملفات النسخة الخارجية كانت غائبة أصلًا — راجع سجل التدقيق.':'The backup was deleted, and some offsite files were already absent — check the audit log.',
+'اتمسحت النسخة المحلية، لكن حذف النسخة الخارجية فشل أو ناقص — النسخة الخارجية لسه موجودة، راجع سجل التدقيق.':'The local backup was deleted, but deleting the offsite copy failed or was incomplete — the offsite copy still exists, check the audit log.',
+'اتمسحت النسخة المحلية. التخزين الخارجي مقفول — لو فيه نسخة خارجية قديمة فهي لسه موجودة.':'The local backup was deleted. Offsite storage is disabled — if an old offsite copy exists, it is still there.',
+'اتمسحت النسخة المحلية. النسخة الخارجية (B2) ما اتمسحتش — حذفها لسه بانتظار اعتماد صريح.':'The local backup was deleted. The offsite copy (B2) was not deleted — deleting it still awaits explicit approval.',
+'مفيش زر مسح حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.':'There is no delete-account button in the app. If you want to close your account or delete your data, open a ticket from the help centre and the administration will contact you and explain what will be deleted and what must stay for financial records.',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 /* R6: merge dnPick-registered pairs (see dnPick) into DICT so the
@@ -69903,6 +69939,10 @@ function restoreAll(){
     items:'بنود',item:'بند',months:'شهور',month:'شهر',guests:'أشخاص'};
   Object.setPrototypeOf(REV_UNITS, null);
   function reverseComposite(val){
+    /* stage6-frontend-audit: egp() renders '100.00 EGP' in EN;
+       whole-node reverse never touched the suffix, so prices stayed
+       EGP after switching back to Arabic on the same screen. */
+    if(/(\d) EGP(?![A-Za-z])/.test(val)) val = val.replace(/(\d) EGP(?![A-Za-z])/g, '$1 ج.م');
     var core = val.trim();
     if(!core || !/[A-Za-z]/.test(core)) return val;
     if(rev[core]) return val.replace(core, rev[core]);
@@ -70013,6 +70053,13 @@ function stopObserver(){
 }
 var origTitle = document.title;
 function updateToggle(){
+  /* stage6-frontend-audit: the sheet's own language button is
+     data-no-i18n, so toggling from the header left it stale
+     (label/aria/lang of the previous language). Sync it here. */
+  var sb = document.querySelector ? document.querySelector('.sheet-lang') : null;
+  if(sb){ sb.textContent = lang==='en' ? 'العربية' : 'English';
+    sb.setAttribute('aria-label', lang==='en' ? 'التبديل إلى العربية' : 'Switch to English');
+    sb.setAttribute('lang', lang==='en' ? 'ar' : 'en'); }
   var b = document.getElementById('langBtn');
   if(b){ b.textContent = lang==='en' ? 'العربية' : 'English';
     b.setAttribute('aria-label', lang==='en' ? 'التبديل إلى العربية' : 'Switch to English');
@@ -70176,7 +70223,7 @@ function dnPermImportHTML(b){
     + '<button type="button" class="btn btn-soft btn-sm" style="min-height:44px" onclick="dnPermImportTemplate(\'' + escJs(b.id) + '\')">تنزيل قالب الصلاحيات (.xlsx)</button>'
     + '<button type="button" class="btn btn-ghost btn-sm" style="min-height:44px" onclick="document.getElementById(\'dn-perm-import-file\').click()">اختر ملف Excel أو CSV</button>'
     + '<input id="dn-perm-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="dnPermImportChosen(this)" aria-label="اختر ملف صلاحيات الفريق" />'
-    + '<span class="small muted" id="dn-perm-import-name">' + escU(st.file ? st.file.name : 'لسه ما اخترتش ملف') + '</span>'
+    + '<span class="small muted" id="dn-perm-import-name">' + (st.file ? escU(st.file.name) : 'لسه ما اخترتش ملف') + '</span>'
     + '<button type="button" class="btn btn-green btn-sm" style="min-height:44px" ' + (st.busy ? 'disabled' : '') + ' onclick="dnPermImportPreview(\'' + escJs(b.id) + '\')">معاينة بلا تنفيذ</button>'
     + (st.preview ? '<button type="button" class="btn btn-danger btn-sm" style="min-height:44px" ' + (st.busy ? 'disabled' : '') + ' onclick="dnPermImportApply(\'' + escJs(b.id) + '\')">تطبيق الكل دلوقتي</button>' : '')
     + '</div>';
