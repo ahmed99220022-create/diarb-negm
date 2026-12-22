@@ -40,6 +40,13 @@ describeLive('stage5 P2 live PG proof', () => {
   const realQuery: Q = async (sql, params) =>
     (await pool.query(sql, params)).rows;
   const dsWith = (query: Q) => ({ query, isInitialized: true });
+  // Bare instance: prototype methods only, ds injected below; the
+  // full constructor needs the whole Nest graph.
+  const bareCatalog = (): CatalogService => {
+    const o: object = {};
+    Object.setPrototypeOf(o, CatalogService.prototype);
+    return o as CatalogService;
+  };
   const reserve = (svc: MailerService, email: string) =>
     (
       svc as unknown as {
@@ -62,7 +69,7 @@ describeLive('stage5 P2 live PG proof', () => {
     ) {
       throw new Error('live proof refuses non-local or shared :5432 PG');
     }
-    pool = new PoolCtor({ connectionString: URL_, max: 25 });
+    pool = new PoolCtor({ connectionString: URL_!, max: 25 });
     await realQuery(`DROP TABLE IF EXISTS bookings`);
     await realQuery(`DROP TABLE IF EXISTS app_config`);
     await realQuery(
@@ -90,19 +97,17 @@ describeLive('stage5 P2 live PG proof', () => {
   });
 
   it('P2-2: 20 concurrent preview stores upsert, never 500, one row', async () => {
-    const svc = Object.create(
-      CatalogService.prototype,
-    ) as unknown as CatalogService;
+    const svc = bareCatalog();
     (svc as unknown as { ds: unknown }).ds = dsWith(realQuery);
-    const store = (
-      svc as unknown as {
-        storeImportPreviewRecord: (
-          v: string,
-          a: string,
-          f: string,
-        ) => Promise<void>;
-      }
-    ).storeImportPreviewRecord.bind(svc);
+    const view = svc as unknown as {
+      storeImportPreviewRecord: (
+        v: string,
+        a: string,
+        f: string,
+      ) => Promise<void>;
+    };
+    const store = (v: string, a: string, f: string) =>
+      view.storeImportPreviewRecord(v, a, f);
     await Promise.all(
       Array.from({ length: 20 }, (_, i) =>
         store('vendor-live', `actor-${i}`, 'fp-live'),
@@ -121,15 +126,12 @@ describeLive('stage5 P2 live PG proof', () => {
       `INSERT INTO bookings ("extraProductIds") VALUES ($1::jsonb)`,
       [JSON.stringify([pid])],
     );
-    const svc = Object.create(
-      CatalogService.prototype,
-    ) as unknown as CatalogService;
+    const svc = bareCatalog();
     (svc as unknown as { ds: unknown }).ds = dsWith(realQuery);
-    const refs = (
-      svc as unknown as {
-        extraProductBookingRefs: (id: string) => Promise<number>;
-      }
-    ).extraProductBookingRefs.bind(svc);
+    const view = svc as unknown as {
+      extraProductBookingRefs: (id: string) => Promise<number>;
+    };
+    const refs = (id: string) => view.extraProductBookingRefs(id);
     await expect(refs(pid)).resolves.toBe(1);
     await expect(refs('22222222-2222-4222-8222-222222222222')).resolves.toBe(0);
   });

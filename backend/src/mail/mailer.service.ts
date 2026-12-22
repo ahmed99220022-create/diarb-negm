@@ -635,7 +635,10 @@ export class MailerService {
         this.sendLog = this.sendLog.filter((x) => x !== entry);
       };
     }
-    const q = ds.query.bind(ds);
+    const q = ds.query.bind(ds) as (
+      sql: string,
+      params: unknown[],
+    ) => Promise<unknown>;
     const now = new Date();
     const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
     const day = now.toISOString().slice(0, 10);

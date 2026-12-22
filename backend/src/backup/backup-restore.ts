@@ -3165,12 +3165,19 @@ export class OwnerRestoreService {
           const liveByName = new Map(liveRows.map((r) => [r.name, r.token]));
           const docRows = doc.tables[t.name] ?? [];
           const ok =
-            docRows.every(
-              (r) =>
-                liveByName.has(String(r.name)) &&
-                BigInt(liveByName.get(String(r.name))!) >=
-                  BigInt(String(r.token ?? 0)),
-            ) &&
+            docRows.every((r) => {
+              const name = typeof r.name === 'string' ? r.name : '';
+              const tok =
+                typeof r.token === 'string' ||
+                typeof r.token === 'number' ||
+                typeof r.token === 'bigint'
+                  ? r.token
+                  : 0;
+              return (
+                liveByName.has(name) &&
+                BigInt(liveByName.get(name)!) >= BigInt(tok)
+              );
+            }) &&
             fencingBefore.every(
               (f) =>
                 liveByName.has(f.name) &&

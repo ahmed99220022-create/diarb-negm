@@ -19,6 +19,7 @@ const read = (rel: string) =>
 function fakeMailDs(failOnKeyFragment?: string) {
   const store = new Map<string, number>();
   const query = async (sql: string, params: unknown[]) => {
+    await Promise.resolve();
     const key = String(params[0]);
     if (
       failOnKeyFragment &&
@@ -136,6 +137,9 @@ describe('P2-3 runtime app_config rows vs backup/restore', () => {
   });
 
   it('operator tool prefixes match backup-math exactly', () => {
+    // Operator tool is plain CJS with no types; require is the
+    // only way to load its exported constants for the parity pin.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const tool = require('../tools/restore-backup.js') as {
       RUNTIME_APP_CONFIG_KEY_PREFIXES: string[];
       isRuntimeAppConfigKey: (k: unknown) => boolean;
@@ -171,8 +175,6 @@ describe('P2-4 extraProductIds delete guard', () => {
     expect(catalog).toContain(
       'if (itemRefs > 0 || bookingRefs > 0 || extraRefs > 0)',
     );
-    expect(catalog).toContain(
-      'this.extraProductBookingRefs(prodId, manager)',
-    );
+    expect(catalog).toContain('this.extraProductBookingRefs(prodId, manager)');
   });
 });

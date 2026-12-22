@@ -9072,9 +9072,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   ): Promise<number> {
     const q =
       runner?.query ??
-      (this.ds as unknown as {
-        query?: (sql: string, params?: unknown[]) => Promise<unknown>;
-      }).query;
+      (
+        this.ds as unknown as {
+          query?: (sql: string, params?: unknown[]) => Promise<unknown>;
+        }
+      ).query;
     if (typeof q !== 'function') return 0;
     try {
       const rows = (await q.call(
