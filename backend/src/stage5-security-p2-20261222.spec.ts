@@ -98,9 +98,9 @@ describe('P2-2 import preview actor-bound + consumed (source pins)', () => {
     expect(catalog).toContain('prior.actorId !== ownerId');
     expect(catalog).toContain('priorInTx.actorId !== ownerId');
     // Replay lookup precedes the preview requirement.
-    expect(catalog.indexOf('const prior = await this.importBatchRecord')).toBeLessThan(
-      catalog.indexOf('hasImportPreviewRecord(\n        vendorId,'),
-    );
+    expect(
+      catalog.indexOf('const prior = await this.importBatchRecord'),
+    ).toBeLessThan(catalog.indexOf('hasImportPreviewRecord(\n        vendorId,'));
   });
 });
 
@@ -110,7 +110,9 @@ describe('P2-3 mail quota partial release (source pins)', () => {
     expect(mailer).not.toContain(
       "DELETE FROM app_config WHERE key = $1', [addrKey]",
     );
-    const release = mailer.slice(mailer.indexOf('// Partial release on transport failure'));
+    const release = mailer.slice(
+      mailer.indexOf('// Partial release on transport failure'),
+    );
     expect(release.slice(0, 200)).toContain('await dec(dayKey)');
     expect(release.slice(0, 200)).not.toContain('dec(hourKey)');
     expect(release.slice(0, 200)).not.toContain('dec(distinctKey)');
