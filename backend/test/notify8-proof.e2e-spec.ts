@@ -34,6 +34,7 @@ import {
 } from '../src/entities';
 import { WhatsappService } from '../src/whatsapp/whatsapp.module';
 import { CatalogService } from '../src/catalog/catalog.module';
+import { PRODUCT_IMPORT_HEADERS } from '../src/catalog/product-excel';
 
 const DB_URL = process.env.NOTIFY8_PROOF_DB_URL;
 const itDescribe = DB_URL ? describe : describe.skip;
@@ -199,7 +200,7 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     expect(await configRows('wa-claim:idem:%')).toHaveLength(0);
   });
 
-  it('confirmed 400 releases claim + counters; retry then succeeds', async () => {
+  it('confirmed 400 releases claim + day/global counters (hour kept, union/stage5); retry then succeeds', async () => {
     const before = await counterSum();
     let status = 400;
     const svc = waSvc(() => Promise.resolve({ ok: status === 200, status }));
@@ -208,13 +209,15 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
     });
     expect(r1).toMatchObject({ ok: false, ambiguous: false });
     expect(await configRows('wa-claim:idem:%')).toHaveLength(0);
-    expect(await counterSum()).toBe(before);
+    // Union: stage5 partial release — claim + day/global return,
+    // the per-user hour attempt counter stays (anti-amplification).
+    expect(await counterSum()).toBe(before + 1);
     status = 200;
     const r2 = await svc.sendNotification(ownerId, 'عنوان', 'نص', {
       idempotencyKey: 'conf-1',
     });
     expect(r2.ok).toBe(true);
-    expect(await counterSum()).toBe(before + 3);
+    expect(await counterSum()).toBe(before + 1 + 3);
     const m = await svc.durableMetricsToday();
     expect(m.available).toBe(true);
     expect(m.sent).toBeGreaterThanOrEqual(1);
@@ -397,6 +400,71 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       batchId,
     );
     expect(out.deleted).toEqual([clean2]);
+  });
+
+  it('Excel import: audit failure inside tx rolls back the whole import (union)', async () => {
+    const svc = catalogSvc();
+    const csv = `${PRODUCT_IMPORT_HEADERS.join(',')}\nمنتج اتحاد تدقيق,150,,,,,,,,,,`;
+    const file = {
+      buffer: Buffer.from(csv),
+      originalname: 'union.csv',
+      size: Buffer.byteLength(csv),
+    };
+    const preview = await svc.previewImportProducts(vendorId, ownerId, file);
+    const opts = {
+      fingerprint: preview.fingerprint,
+      idempotencyKey: 'union-import-audit-1',
+    };
+    const auditTable = ds.getMetadata(AuditLog).tableName;
+    await ds.query(`
+      CREATE OR REPLACE FUNCTION union_proof_block_import_audit() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'product.imported' THEN
+          RAISE EXCEPTION 'union-proof import audit block';
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await ds.query(
+      `CREATE TRIGGER union_proof_block_import_audit_trg BEFORE INSERT ON ${auditTable}
+         FOR EACH ROW EXECUTE FUNCTION union_proof_block_import_audit()`,
+    );
+    try {
+      await expect(
+        svc.importProducts(vendorId, ownerId, file, false, false, opts),
+      ).rejects.toThrow();
+    } finally {
+      await ds.query(
+        `DROP TRIGGER IF EXISTS union_proof_block_import_audit_trg ON ${auditTable}`,
+      );
+      await ds.query('DROP FUNCTION IF EXISTS union_proof_block_import_audit()');
+    }
+    // No half state on real PG: no product, no batch/idem/latest
+    // record, no audit row — and the preview was not consumed,
+    // so the identical confirm succeeds once audit writes work.
+    const products = await ds
+      .getRepository(Product)
+      .find({ where: { vendorId, nameAr: 'منتج اتحاد تدقيق' } });
+    expect(products).toEqual([]);
+    expect(
+      await configRows('product-import-idem:%union-import-audit-1%'),
+    ).toEqual([]);
+    const audits = await ds.query<Array<{ c: number }>>(
+      `SELECT count(*)::int AS c FROM ${auditTable} WHERE action='product.imported'`,
+    );
+    expect(audits[0].c).toBe(0);
+    const out = (await svc.importProducts(
+      vendorId,
+      ownerId,
+      file,
+      false,
+      false,
+      opts,
+    )) as { createdCount: number };
+    expect(out.createdCount).toBe(1);
+    const auditsAfter = await ds.query<Array<{ c: number }>>(
+      `SELECT count(*)::int AS c FROM ${auditTable} WHERE action='product.imported'`,
+    );
+    expect(auditsAfter[0].c).toBe(1);
   });
 
   it('AI image: published stays under synthetic attestation, revoked when governance off', async () => {
