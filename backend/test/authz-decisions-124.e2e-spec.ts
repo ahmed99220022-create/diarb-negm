@@ -336,21 +336,21 @@ describe('authz decisions 1+2+4 — role x scope x toggle x grant matrix', () =>
   });
 
   it('decision 2 body check: other-vendor vendorId is 403, never a silent zero', async () => {
-    const mine = await req('/admin/employee-commissions', empA.token);
+    const mine = await req('GET', '/admin/employee-commissions', empA.token);
     expect(mine.status).toBe(200);
     expect(mine.body.scope).toBe('employee');
     expect(Number(mine.body.totals?.commission)).toBeGreaterThan(0);
     expect(mine.body.employees?.length).toBe(1);
     expect(mine.body.employees?.[0]?.employeeId).toBe(empA.employeeId);
     // Own recruited vendor filter stays 200.
-    const ownVendor = await req(
+    const ownVendor = await req('GET',
       `/admin/employee-commissions?vendorId=${vendorA}`,
       empA.token,
     );
     expect(ownVendor.status).toBe(200);
     // Other employee's vendor: explicit 403 (before fix this was 200
     // with a self-scoped zero body — log it as the severity evidence).
-    const other = await req(
+    const other = await req('GET',
       `/admin/employee-commissions?vendorId=${vendorB}`,
       empA.token,
     );
@@ -359,36 +359,36 @@ describe('authz decisions 1+2+4 — role x scope x toggle x grant matrix', () =>
       `DECISION2 other-vendor status=${other.status} body=${JSON.stringify(other.body).slice(0, 600)}`,
     );
     expect(other.status).toBe(403);
-    const otherEmp = await req(
+    const otherEmp = await req('GET',
       `/admin/employee-commissions?employeeId=${empB.employeeId}`,
       empA.token,
     );
     expect(otherEmp.status).toBe(403);
     // Customer / no grant: 403. Unauthenticated: 401.
-    expect((await req('/admin/employee-commissions', customer.token)).status).toBe(403);
-    expect((await req('/admin/employee-commissions')).status).toBe(401);
+    expect((await req('GET', '/admin/employee-commissions', customer.token)).status).toBe(403);
+    expect((await req('GET', '/admin/employee-commissions')).status).toBe(401);
   });
 
   it('decision 2: view_all is a separate whole-team grant; view stays self-only', async () => {
     expect([200, 201]).toContain(viewAllRoleStatus);
-    const all = await req('/admin/employee-commissions', accountant.token);
+    const all = await req('GET', '/admin/employee-commissions', accountant.token);
     expect(all.status).toBe(200);
     const ids = (all.body.employees ?? []).map((e) => e.employeeId);
     expect(ids).toContain(empA.employeeId);
     expect(ids).toContain(empB.employeeId);
-    const byVendor = await req(
+    const byVendor = await req('GET',
       `/admin/employee-commissions?vendorId=${vendorB}`,
       accountant.token,
     );
     expect(byVendor.status).toBe(200);
-    const byEmp = await req(
+    const byEmp = await req('GET',
       `/admin/employee-commissions?employeeId=${empB.employeeId}`,
       accountant.token,
     );
     expect(byEmp.status).toBe(200);
     // Owner unchanged: all + any filter.
     expect(
-      (await req(`/admin/employee-commissions?vendorId=${vendorB}`, owner)).status,
+      (await req('GET', `/admin/employee-commissions?vendorId=${vendorB}`, owner)).status,
     ).toBe(200);
   });
 
