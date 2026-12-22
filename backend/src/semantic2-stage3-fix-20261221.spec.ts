@@ -216,9 +216,9 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
     // Adv8-backup P2-4: entity ∩ non-entity must be empty — an
     // overlap (departments, before) silently hid inside the
     // known Set and weakened every count derived from it.
-    expect(
-      NON_ENTITY_TABLES.filter((t) => entityTables.includes(t)),
-    ).toEqual([]);
+    expect(NON_ENTITY_TABLES.filter((t) => entityTables.includes(t))).toEqual(
+      [],
+    );
     expect(new Set(NON_ENTITY_TABLES).size).toBe(NON_ENTITY_TABLES.length);
     const known = new Set([...entityTables, ...NON_ENTITY_TABLES]);
 

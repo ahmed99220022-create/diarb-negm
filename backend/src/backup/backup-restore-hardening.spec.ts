@@ -244,7 +244,7 @@ describe('2: writes during safety backup abort before any wipe', () => {
       { id: 'x', email: 'new@example.com', role: 'customer', fullName: 'N' },
     ]);
     await expect(
-      h.run(actor, row, doc(), safety, doc().manifest.tables),
+      h.run(actor, row, doc(), [], safety, doc().manifest.tables),
     ).rejects.toThrow('كتابات جديدة أثناء نسخة الأمان');
     expect(h.queries.join(' ')).not.toContain('TRUNCATE');
     expect(h.queries.join(' ')).toContain('ROLLBACK');
@@ -252,7 +252,7 @@ describe('2: writes during safety backup abort before any wipe', () => {
 
   it('safety manifest missing a replace table: fail closed, no TRUNCATE', async () => {
     const h = harness(users);
-    await expect(h.run(actor, row, doc(), safety, [])).rejects.toThrow(
+    await expect(h.run(actor, row, doc(), [], safety, [])).rejects.toThrow(
       'مش في بيان نسخة الأمان',
     );
     expect(h.queries.join(' ')).not.toContain('TRUNCATE');
