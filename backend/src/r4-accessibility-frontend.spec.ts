@@ -354,7 +354,7 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
   });
   it('recovery and retry buttons receive focus when injected', () => {
     expect(html).toContain(
-      "splashBgInert(true);\n      var hb = document.getElementById('dnHealBtn');",
+      "splashBgInert(true);\n  var hb = document.getElementById('dnHealBtn');",
     );
     expect(html).toContain('if(hb) try{ hb.focus({preventScroll:true}); }');
     expect(html).toContain(

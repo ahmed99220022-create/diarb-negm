@@ -73,7 +73,7 @@ const EXCLUDED: string[] = [
   ').replace(/ى/g,',
   '[\\s\\S]*?مسددون[\\s\\S]*?',
   '= الكل، وإلا مفتاح نوع أو',
-  "';\n  if(label === 'مفعّل') return '",
+  "';\nif(label === 'مفعّل') return '",
   // B. Arabic-Indic digits table — a digit-conversion lookup string,
   //    not copy; digits are converted by digits(), never translated.
   '٠١٢٣٤٥٦٧٨٩',

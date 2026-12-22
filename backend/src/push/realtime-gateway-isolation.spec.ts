@@ -205,7 +205,7 @@ describe('realtime gateway gaps — implemented', () => {
       'utf-8',
     );
     const start = html.indexOf('var __dnRt =');
-    const end = html.indexOf('try{\n  /* فحص محلي رخيص', start);
+    const end = html.indexOf('try{\n/* فحص محلي رخيص', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const timers: Array<{ fn: () => void; ms: number }> = [];
