@@ -305,10 +305,15 @@ export function redactForAudit(
   const walk = (v: unknown, key?: string, depth = 0): unknown => {
     if (
       key &&
+      typeof v !== 'boolean' &&
       (key.toLowerCase() === 'key' ||
         SECRET_KEY_RE.test(key) ||
         extra.has(key.toLowerCase()))
     )
+      // Adv 2026-12-22: a boolean under a secret-shaped key is a
+      // presence flag (secretPresent/secretReadable), not a secret —
+      // redacting it corrupted the owner status contract through
+      // the executor while legacy routes returned the boolean.
       return '[redacted]';
     if (typeof v === 'string') {
       const clean = scrubSecretText(v);

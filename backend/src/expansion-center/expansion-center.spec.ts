@@ -542,6 +542,13 @@ describe('expansion center', () => {
       // (added after this stub list; missing stub failed on 28a112e0).
       escJs: (v: unknown) =>
         typeof v === 'string' || typeof v === 'number' ? String(v) : '',
+      // Adv 2026-12-22: stage7 render uses safeUrl/safeHref/escU;
+      // missing stubs failed this harness before any assertion.
+      safeUrl: (v: unknown) =>
+        typeof v === 'string' && v.startsWith('https://') ? v : null,
+      safeHref: (v: unknown) => (typeof v === 'string' ? v : ''),
+      escU: (v: unknown) =>
+        typeof v === 'string' || typeof v === 'number' ? String(v) : '',
       render: () => undefined,
       s2pol: (v: string) => v,
       msT: (ar: string) => ar,

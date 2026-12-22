@@ -899,7 +899,7 @@ export const EXPANSION_EFFECT_AR: Record<string, string> = {
   storage: 'تسجيل سر مشفر بس — التخزين الفعلي لا يتبدل من هنا',
   email: 'تسجيل سر مشفر بس — الإرسال الفعلي لا يتبدل من هنا',
   push: 'تسجيل حالة بس — التجميد لا يوقف Push الفعلي',
-  maps: 'فعلي: رابط الخرائط العام يتبدل والتجميد يخلي الخرائط الداخلية بس',
+  maps: 'فعلي جزئيًا: رابط الخرائط يتبدل بس لو المضيف والمسار في قائمة السماح المنشورة، والتجميد يخلي الخرائط الداخلية بس',
   whatsapp: 'تسجيل حالة بس — التجميد لا يوقف إرسال واتساب الفعلي',
   card_payment:
     'فعلي: التجميد يوقف صفحات دفع بطاقة جديدة فورًا؛ التفعيل نفسه من خانة البطاقة',
@@ -912,7 +912,8 @@ export const EXPANSION_EFFECT_AR: Record<string, string> = {
   monitoring: 'تسجيل رابط عام ولوحة بس',
   redis_cache: 'تسجيل سر مشفر بس — Redis الفعلي من متغيرات الخادم',
   ci_tests: 'تسجيل رابط عام ولوحة بس',
-  translation: 'تسجيل حالة بس — الترجمة الفعلية لا تتبدل من هنا',
+  translation:
+    'فعلي جزئيًا: التجميد يوقف توليد ترجمات جديدة فورًا ويعرض الأصل مع توضيح لغته؛ مزود الترجمة المسجل لا يُستخدم والتشغيل من متغيرات الخادم',
 };
 const ACCOUNT_FIELDS: ExpansionField[] = [
   {
@@ -1372,16 +1373,22 @@ export class ExpansionCenterService {
       throw new BadRequestException('اكتب اسم المزود الجديد جنب خانته');
     const link = normalizeLink(clean(dto.link), def.id);
     const accountId = clean(dto.accountId, 512);
+    // Adv 2026-12-22: same rule as the secret below — the previous
+    // provider's account email/mobile must not silently attach to a
+    // different provider's draft.
+    const sameProviderEarly =
+      !!existing &&
+      existing.provider.trim().toLowerCase() === provider.toLowerCase();
     const accountEmail =
-      clean(dto.accountEmail, 254) ?? existing?.accountEmail ?? null;
+      clean(dto.accountEmail, 254) ??
+      (sameProviderEarly ? (existing?.accountEmail ?? null) : null);
     if (accountEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accountEmail))
       throw new BadRequestException(
         'إيميل حساب الخدمة شكله مش مظبوط — راجعه واحفظ تاني',
       );
     const accountMobile =
       clean(dto.accountMobile, 32)?.replace(/[\s-]/g, '') ??
-      existing?.accountMobile ??
-      null;
+      (sameProviderEarly ? (existing?.accountMobile ?? null) : null);
     if (accountMobile && !/^\+?[0-9]{8,15}$/.test(accountMobile))
       throw new BadRequestException(
         'رقم موبايل حساب الخدمة شكله مش مظبوط — اكتبه بأرقام بس مع كود الدولة لو بره مصر',
@@ -1663,7 +1670,11 @@ export class ExpansionCenterService {
   async freeze(user: AuthedUser, dto: ExpansionActionDto) {
     await this.assertOwner(user, true);
     const def = this.def(dto.serviceId);
-    if (!def.freezeAllowed) {
+    // Adv 2026-12-22: only FREEZING a critical service is blocked.
+    // Unfreezing must always work — a frozen critical service
+    // (legacy/corrupt/manual state) was otherwise unrecoverable
+    // from the control centre.
+    if (!def.freezeAllowed && dto.frozen !== false) {
       throw new BadRequestException(
         'الخدمة دي أساسية وتجميدها هيكسر التطبيق — تقدر تختبر بديل وتفعّله أو ترجع للسابق بس',
       );
@@ -1722,6 +1733,11 @@ export class ExpansionCenterService {
       { provider: string; link: string | null; frozen: boolean }
     > = {};
     for (const def of EXPANSION_SERVICES) {
+      // Adv 2026-12-22: same public allowlist as
+      // expansionPublicLinks — internal services (database,
+      // storage, email...) must never surface here even if a
+      // future caller wires this method to a public route.
+      if (!EXPANSION_PUBLIC_ALLOWLIST.has(def.id)) continue;
       const state = store.services[def.id];
       if (!state?.active && !state?.frozen) continue;
       out[def.id] = {
