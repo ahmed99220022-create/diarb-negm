@@ -36,7 +36,7 @@ jobs:
       - name: ESLint first (union-changed backend ts files)
         working-directory: backend
         run: |
-          files=$(git diff --name-only 10c23b82..HEAD -- 'backend/src/**/*.ts' | sed 's|^backend/||' | grep -v fencing-union-pg-proof)
+          files=$(git -C .. diff --name-only 10c23b82..HEAD -- 'backend/src/**/*.ts' | sed 's|^backend/||' | grep -v fencing-union-pg-proof || true)
           echo "$files"
           npx eslint $files -f unix > /tmp/eslint.txt || true
           echo "ESLINT_PROBLEMS=$(grep -cE 'error|warning' /tmp/eslint.txt || true)"
