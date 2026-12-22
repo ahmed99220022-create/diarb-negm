@@ -678,17 +678,13 @@ export async function seed(ds: DataSource) {
       await tx.query(
         `UPDATE users SET "isDemo" = true WHERE email IS DISTINCT FROM 'ahmed99220022@gmail.com'`,
       );
-      await tx
-        .getRepository(AppConfig)
-        .save(
-          tx
-            .getRepository(AppConfig)
-            .create({
-              key: SEED_COMPLETED_KEY,
-              value: { at: new Date().toISOString() },
-              description: 'Seed completion marker (coverage-seed S4)',
-            }),
-        );
+      await tx.getRepository(AppConfig).save(
+        tx.getRepository(AppConfig).create({
+          key: SEED_COMPLETED_KEY,
+          value: { at: new Date().toISOString() },
+          description: 'Seed completion marker (coverage-seed S4)',
+        }),
+      );
     }
     return result;
   });
