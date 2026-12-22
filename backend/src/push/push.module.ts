@@ -118,7 +118,12 @@ export class PushKeysDto {
  *  background («Public key is not valid for specified curve») with
  *  the user believing push was on. Validate at subscribe time:
  *  p256dh must be a 65-byte uncompressed P-256 point ON the curve
- *  and auth a 16-byte secret (RFC 8291), both base64url. */
+ *  and auth a 16-byte secret (RFC 8291), both base64url.
+ *  Stage6 security audit: the merge union kept BOTH this definition
+ *  and the older shape-only one below it — a duplicate exported
+ *  function (tsc error; transpilers keep the LAST, weaker body, so
+ *  the on-curve check was dead at runtime). This is now the single
+ *  definition; pinned by stage6-security-audit-20261222.spec.ts. */
 export function isValidPushKeys(p256dh: string, auth: string): boolean {
   try {
     const pub = Buffer.from(p256dh, 'base64url');
@@ -201,23 +206,6 @@ export function isAllowedPushEndpoint(raw: string): boolean {
   return PUSH_ENDPOINT_SUFFIXES.some(
     (s) => host.length > s.length && host.endsWith(s),
   );
-}
-
-/** Coverage-mail P2-13: subscription keys are shape-validated, not
- *  just length-checked — p256dh is a 65-byte uncompressed P-256
- *  point (0x04…), auth is 16 bytes, both base64url. Malformed keys
- *  are rejected at subscribe and pruned at send instead of failing
- *  every delivery forever. */
-export function isValidPushKeys(p256dh: string, auth: string): boolean {
-  try {
-    const dec = (v: string) =>
-      Buffer.from(String(v).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    const pub = dec(p256dh);
-    const secret = dec(auth);
-    return pub.length === 65 && pub[0] === 0x04 && secret.length === 16;
-  } catch {
-    return false;
-  }
 }
 
 export interface PushPayload {
