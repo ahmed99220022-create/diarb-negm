@@ -106,7 +106,7 @@ describe('expansion adversarial 20261222', () => {
   });
 
   it('IDOR: every non-owner actor refused on every method', async () => {
-    const { svc } = makeSvc(async () => ({ status: 200, body: '{}' }));
+    const { svc } = makeSvc(() => Promise.resolve({ status: 200, body: '{}' }));
     const bad = ['other-admin', 'admin-no-email', 'customer', 'vendor', 'employee', 'courier', 'owner-email-customer', 'ghost'];
     let checks = 0;
     for (const id of bad) {
@@ -158,7 +158,7 @@ describe('expansion adversarial 20261222', () => {
   });
 
   it('public links never carry query secrets nor internal services', async () => {
-    const { svc, config } = makeSvc(async () => ({ status: 200, body: '{}' }));
+    const { svc, config } = makeSvc(() => Promise.resolve({ status: 200, body: '{}' }));
     await svc.saveDraft(owner, {
       serviceId: 'maps', provider: 'SyntheticMaps',
       link: 'https://maps.example.com/base?key=SYNTHETIC-QUERY-SECRET&x=1',
@@ -177,7 +177,7 @@ describe('expansion adversarial 20261222', () => {
   });
 
   it('freeze rules: critical refused, optional freeze/unfreeze, frozen preserved on activate', async () => {
-    const { svc } = makeSvc(async () => ({ status: 200, body: '{}' }));
+    const { svc } = makeSvc(() => Promise.resolve({ status: 200, body: '{}' }));
     for (const id of ['domain', 'frontend', 'backend', 'database', 'email']) {
       await expect(svc.freeze(owner, { serviceId: id, frozen: true })).rejects.toMatchObject({ status: 400 });
     }
@@ -193,7 +193,7 @@ describe('expansion adversarial 20261222', () => {
 
   it('test gate: redirect/500 fail, draft edit after test invalidates', async () => {
     let status = 302;
-    const { svc } = makeSvc(async () => ({ status, body: '' }));
+    const { svc } = makeSvc(() => Promise.resolve({ status, body: '' }));
     await svc.saveDraft(owner, { serviceId: 'frontend_mirror', provider: 'Mirror2', link: 'https://mirror.example.com' });
     let t = await svc.test(owner, { serviceId: 'frontend_mirror' });
     expect(t.testOk).toBe(false);
@@ -248,7 +248,7 @@ describe('expansion adversarial 20261222', () => {
   });
 
   it('corrupt store shape (services array) does not silently lose the draft', async () => {
-    const { svc, rows } = makeSvc(async () => ({ status: 200, body: '{}' }));
+    const { svc, rows } = makeSvc(() => Promise.resolve({ status: 200, body: '{}' }));
     rows.set('expansion_center_v1', { key: 'expansion_center_v1', value: { services: [] } });
     await svc.saveDraft(owner, { serviceId: 'maps', provider: 'M-corrupt', link: 'https://maps.example.com' });
     const roundTrip = JSON.parse(JSON.stringify([...rows.values()])) as unknown;
