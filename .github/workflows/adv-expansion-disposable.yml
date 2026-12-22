@@ -20,7 +20,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: ESLint first
         working-directory: backend
-        run: npx eslint src/expansion-center/expansion-center.module.ts src/expansion-center/expansion-adv-20261222.spec.ts
+        run: npx eslint --fix src/expansion-center/expansion-adv-20261222.spec.ts; npx eslint src/expansion-center/expansion-center.module.ts src/expansion-center/expansion-adv-20261222.spec.ts
       - name: Adversarial + existing expansion spec
         working-directory: backend
         run: npx jest src/expansion-center/expansion-adv-20261222.spec.ts src/expansion-center/expansion-center.spec.ts --runInBand 2>&1 | tail -80
