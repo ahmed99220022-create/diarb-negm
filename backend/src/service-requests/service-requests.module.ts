@@ -1637,7 +1637,8 @@ export class ServiceRequestsService {
         freshProduct.id === product.id &&
         (freshProduct.kind !== 'service' ||
           !freshProduct.isAvailable ||
-          !this.productNamesType(freshProduct, fresh.type ?? r.type))
+          (freshProduct.nameAr &&
+            !this.productNamesType(freshProduct, fresh.type ?? r.type)))
       ) {
         throw new BadRequestException(
           'منتج عرض السعر لازم يكون خدمة متاحة من نوع الخدمة المطلوب',
