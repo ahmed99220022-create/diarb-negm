@@ -397,9 +397,11 @@ function cairoDatePlus(days) {
 
   // ---------- P1-2: freed seat emergency before general, no double offer ----------
   {
-    const resBody = (await req('GET', '/resources?type=doctor&limit=100', customer.token)).body;
-    const resources = Array.isArray(resBody) ? resBody : (resBody.items || resBody.data || []);
-    const docA = resources.find((r) => r.nameAr === 'عيادة د. أحمد — أطفال') || resources[0];
+    const docA = (await q(
+      `SELECT id,"vendorId","nameAr" FROM bookable_resources
+        WHERE type='doctor' AND "isActive" = true
+        ORDER BY ("nameAr" = 'عيادة د. أحمد — أطفال') DESC, "createdAt" LIMIT 1`))[0];
+    if (!docA) throw new Error('no doctor resource in seed');
     const clinicId = docA.vendorId;
     await req('POST', `/subscriptions/vendor/${clinicId}/grant-trial`, owner, { days: 365 });
     await req('PATCH', `/resources/${docA.id}`, clinicTok, {
