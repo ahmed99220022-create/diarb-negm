@@ -1,0 +1,106 @@
+name: classifieds-adv-disposable
+# Disposable external proof for classifieds/realestate adversarial
+# checks — synthetic only, branch deleted after the run, never merge.
+on:
+  push:
+    branches: [disposable/classifieds-adv-proof-20261222]
+permissions:
+  contents: read
+concurrency:
+  group: classifieds-adv-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # Fake synthetic CI-only values. Never real credentials.
+  OWNER_PASSWORD: ci-fake-owner-pass-2026
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-pass-2026
+  JWT_SECRET: ci-fake-jwt-secret-2026-0123456789
+  DB_PASSWORD: ci-fake-db-pass-2026
+  PGPASSWORD: ci-fake-db-pass-2026
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-pass-2026
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+  GLOBAL_RATE_LIMIT_IP: '12000'
+  GLOBAL_RATE_LIMIT_USER: '6000'
+jobs:
+  proof:
+    name: classifieds/realestate adversarial live HTTP/PG proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-db-pass-2026
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Secret scan first
+        run: |
+          if git grep -nE 'ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk_live_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' -- . ':!frontend/vendor' ':!backend/vendor'; then
+            echo "SECRET SCAN FAIL"; exit 1
+          fi
+          echo "SECRET SCAN CLEAN"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+      - name: ESLint first (changed files)
+        working-directory: backend
+        run: npx eslint src/ops/ops.module.ts src/owner-control-service-wiring.spec.ts test/classifieds-adv-20261222.cjs
+      - name: Build backend
+        working-directory: backend
+        run: npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Boot fresh seeded backend and run classifieds adversarial proof
+        env:
+          API_BASE: http://127.0.0.1:3000
+          PG_HOST: 127.0.0.1
+          PG_PORT: '5432'
+          PG_USER: diarbnegm
+          PG_DB: diarbnegm_ci_classifieds_adv
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh fresh diarbnegm_ci_classifieds_adv
+          cd backend
+          node test/classifieds-adv-20261222.cjs 2>&1 | tee /tmp/classifieds-adv.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### classifieds/realestate adversarial proof"
+            echo '```'
+            grep -E '^(PASS|FAIL|SUMMARY)' /tmp/classifieds-adv.log || echo "no proof log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
