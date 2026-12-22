@@ -202,7 +202,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              AND content_translations.manual
              AND content_translations."failureReason" =
                'manual_translation_preserved_stale'
-             AND EXCLUDED.manual
+             AND (EXCLUDED.manual OR $16::boolean)
              AND content_translations."attemptAt" <= EXCLUDED."attemptAt"
              AND ${targetMatches})`;
       const updateOrderGuard = reliableOrder
@@ -245,6 +245,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                  AND content_translations."failureReason"=
                    'manual_translation_preserved_stale'
                  AND NOT EXCLUDED.manual
+                 AND NOT $16::boolean
                  AND EXCLUDED.status='completed'
                THEN content_translations."translatedText"
                ELSE EXCLUDED."translatedText" END,
@@ -266,6 +267,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                  AND content_translations."failureReason"=
                    'manual_translation_preserved_stale'
                  AND NOT EXCLUDED.manual
+                 AND NOT $16::boolean
                  AND EXCLUDED.status='completed'
                THEN 'stale'
                WHEN content_translations.status='stale'
@@ -283,6 +285,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                  AND content_translations."failureReason"=
                    'manual_translation_preserved_stale'
                  AND NOT EXCLUDED.manual
+                 AND NOT $16::boolean
                  AND EXCLUDED.status='completed'
                THEN content_translations.manual
                WHEN content_translations."sourceText"
@@ -298,6 +301,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                  AND content_translations."failureReason"=
                    'manual_translation_preserved_stale'
                  AND NOT EXCLUDED.manual
+                 AND NOT $16::boolean
                  AND EXCLUDED.status='completed'
                THEN content_translations."failureReason"
                ELSE EXCLUDED."failureReason" END,
@@ -360,6 +364,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
             r.reviewedBy,
             r.reviewedAt,
             r.dictVersion ?? null,
+            r.targetEdited === true,
           ],
         );
         if (savepoint) {

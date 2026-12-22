@@ -63,6 +63,15 @@ export interface TranslationRecord {
   reviewedAt: Date | null;
   /** P2-5: نسخة القاموس اللي اتبنت عليها الترجمة المولدة. */
   dictVersion?: string | null;
+  /** Stage6 proof: the target text itself was edited in this save
+   *  (not merely regenerated): it differs from the old twin AND
+   *  the regenerated source carries target-script tokens from it
+   *  (applyContentI18n back-generates the source from a manual
+   *  target edit, which also makes manual detection see a
+   *  round-trip-stable generated text). Lets the subscriber tell
+   *  a new manual edit apart from a price-only/generated save
+   *  when replacing a preserved stale manual twin. */
+  targetEdited?: boolean;
 }
 
 export function sourceVersionOf(sourceText: string): string {
@@ -409,12 +418,19 @@ export function describeContentTranslations(
         detectContentLang(s.translated) !== 'none' &&
         detectContentLang(s.translated) !== s.targetLang &&
         s.translated !== s.source;
+      const targetEdited =
+        !!old &&
+        s.translated !== s.oldTranslated &&
+        s.translated
+          .split(/[^\p{L}\p{N}]+/u)
+          .filter((t) => t.length >= 3)
+          .some((t) => s.source.includes(t));
       const manual =
         !emptyResult &&
         !generatedIncomplete &&
         !wrongLanguage &&
         !!s.translated &&
-        s.translated !== generatedNow &&
+        (s.translated !== generatedNow || targetEdited) &&
         (!old ||
           s.translated !== s.oldTranslated ||
           s.translated !== generatedOld);
@@ -430,6 +446,7 @@ export function describeContentTranslations(
         targetLang: s.targetLang,
         translatedText: s.translated || null,
         manual,
+        targetEdited,
         attemptAt: at,
       });
       if (emptyResult || generatedIncomplete || wrongLanguage) {
@@ -482,7 +499,7 @@ export function describeContentTranslations(
           sourceVersion: sourceVersionOf(s.oldSource),
           failureReason: 'manual_translation_preserved_stale',
         };
-      } else if (manual && old && s.source !== s.oldSource) {
+      } else if (manual && old && s.source !== s.oldSource && !targetEdited) {
         // يدوية مبنية على نسخة أصل أقدم: stale ببصمة النسخة القديمة.
         rec = {
           ...rec,
