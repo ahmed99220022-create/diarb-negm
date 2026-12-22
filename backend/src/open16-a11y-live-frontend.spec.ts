@@ -35,7 +35,8 @@ describe('OPEN16 a11y-live — toast above dnAsk, Tab reaches toast, inert+Esc s
     const src = html.match(
       /function dnRefreshBackgroundInert\(\)\{[\s\S]*?\n\}/,
     )![0];
-    expect(src).toContain("document.querySelector('[data-dn-ask=\"1\"]')");
+    // stage7 union: a11y2 selector form (overlay sets data-dn-ask=1)
+    expect(src).toContain("document.querySelector('[data-dn-ask]')");
     const calls: boolean[] = [];
     const run = vm.compileFunction(
       `${src}; return dnRefreshBackgroundInert;`,
@@ -58,11 +59,13 @@ describe('OPEN16 a11y-live — toast above dnAsk, Tab reaches toast, inert+Esc s
 
   it('(3) Esc/Tab handler is document-level capture, removed on finish — focus theft cannot kill it', () => {
     expect(html).toContain(
-      "document.addEventListener('keydown', askKeys, true)",
+      "document.addEventListener('keydown', onDocKey, true)",
     );
     expect(html).toContain(
-      "document.removeEventListener('keydown', askKeys, true)",
+      "document.removeEventListener('keydown', onDocKey, true)",
     );
-    expect(html).not.toContain("overlay.addEventListener('keydown'");
+    // stage7 union: overlay keydown is Enter-only; Esc/Tab stay
+    // on the document capture handler above.
+    expect(html).toContain("ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input'");
   });
 });

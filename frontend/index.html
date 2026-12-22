@@ -5874,7 +5874,7 @@ dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.inne
 عند الإغلاق: فكّ الكل ثم dnRefreshBackgroundInert يعيد inert
 الخلفية الأصلية إن بقي sheet/افتتاح تحت الحوار. */
 function dnAskBackgroundEls(){
-return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link, #splash, #toastZone, #dnInlineBannerZone, #modalZone');
+return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link, #splash, #dnInlineBannerZone, #modalZone'); /* stage7 union: #toastZone excluded — open16 undo/close stay Tab-reachable, timers held */
 }
 function dnSetAskBackgroundInert(on){
 try{
@@ -6194,11 +6194,12 @@ function onDocKey(ev){
   if(ev.key === 'Escape'){ ev.preventDefault(); ev.stopPropagation(); cancel(); }
   else if(ev.key === 'Tab'){
     ev.stopPropagation();
-    if(!overlay.contains(document.activeElement)){
+    var tz = document.getElementById('toastZone');
+    if(!overlay.contains(document.activeElement) && !(tz && tz.contains(document.activeElement))){
       ev.preventDefault();
       var safe = overlay.querySelector('#dn-ask-input') || overlay.querySelector('[data-dn-ask-cancel]');
       if(safe) safe.focus();
-    } else dnTrapTab(ev, overlay.querySelector('.dn-ask-card'));
+    } else dnTrapTab(ev, dnFocusableIn(overlay.querySelector('.dn-ask-card')).concat(dnFocusableIn(document.getElementById('toastZone'))));
   }
  }
 document.addEventListener('keydown', onDocKey, true);
