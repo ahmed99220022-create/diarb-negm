@@ -1,0 +1,67 @@
+name: disposable assistant frontend semantic proof
+on:
+  push:
+    branches: [disposable/asst-frontend-proof-20261222]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: size budget (canonical script)
+        run: bash .github/ci/frontend-size-check.sh
+      - name: exact size pins
+        run: |
+          raw=$(wc -c < frontend/index.html | tr -d ' ')
+          gz=$(gzip -9 -c frontend/index.html | wc -c | tr -d ' ')
+          echo "raw=$raw gzip9=$gz"
+          test "$raw" = "6298798"
+          test "$gz" = "1697372"
+      - name: i18n gate 49 exact
+        run: node tools/i18n-coverage.mjs --max-untranslated=49 --strict-duplicates
+      - name: inline blocks syntax + sw + registry
+        run: |
+          python3 .github/ci/check-frontend-blocks.py frontend/index.html
+          node --check frontend/sw.js
+          node tools/check-screen-registry.mjs
+      - name: assistant public-gate pins
+        run: |
+          python3 - <<'PY'
+          import re
+          html = open('frontend/index.html', encoding='utf-8').read()
+          assert 'function asstBizPublic(b)' in html
+          s = html.index('function asstFieldBiz()')
+          e = html.index('/* ================= Phase 8 helpers')
+          region = html[s:e]
+          assert not re.findall(r'\.active(?![\w])', region), 'bare .active in assistant region'
+          assert region.count('asstBizPublic') >= 13
+          j = html.index('function asstJobsAnswer()')
+          assert 'asstBizPublic' in html[j:j+1600]
+          print('assistant pins OK')
+          PY
+      - name: backend deps
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: eslint frontend-adjacent count unchanged (51 inherited prettier/no-undef in sw+tools, untouched by this slice)
+        run: |
+          backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" > /tmp/eslint.out 2>&1 || true
+          tail -2 /tmp/eslint.out
+          grep -q '51 problems (51 errors, 0 warnings)' /tmp/eslint.out
+      - name: inline lint counts unchanged vs inherited baseline debt
+        run: |
+          node tools/lint-frontend-inline.mjs > /tmp/inline.out 2>&1 || true
+          tail -1 /tmp/inline.out
+          grep -q 'counts {"no-func-assign":595,"no-redeclare":23,"no-undef":19,"no-unused-vars":656,"no-useless-escape":205}' /tmp/inline.out
+          test "$(grep -c 'new violation' /tmp/inline.out)" = "3"
+          test "$(grep -c shrank /tmp/inline.out)" = "80"
+          echo "inline counts identical to base 74fe1612 (inherited 597!=596 debt, regenerate last at freeze)"
+      - name: jest directed frontend suites
+        working-directory: backend
+        run: TZ=Africa/Cairo npx jest src/i18n-coverage-gaps-frontend.spec.ts src/stage7-frontend-size.spec.ts src/ease-assistant-frontend.spec.ts src/colors-assistant-roles-frontend.spec.ts --runInBand
