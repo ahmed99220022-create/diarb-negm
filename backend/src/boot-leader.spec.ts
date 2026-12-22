@@ -269,11 +269,10 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     expect(main).not.toContain("reason: 'synchronize-on'");
     expect(main).toContain('acquireBootLeaderLock()');
     // Lock order: synchronize lock first, then boot leader; the
-    // synchronize lock is released after NestFactory.create and
-    // before the leader heals/listen.
+    // synchronize lock is released last, after the heals and the
+    // boot-leader release, before listen.
     const syncAt = main.indexOf('await acquireSynchronizeLock()');
     const leaderAt = main.indexOf('await acquireBootLeaderLock()');
-    const nestAt = main.indexOf('NestFactory.create<NestExpressApplication>');
     const syncReleaseAt = main.lastIndexOf('await syncLock.release();');
     expect(syncAt).toBeGreaterThan(-1);
     expect(leaderAt).toBeGreaterThan(syncAt);
