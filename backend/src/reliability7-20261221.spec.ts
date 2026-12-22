@@ -256,12 +256,12 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
     expect(sanitizeBoundedInt('999999', 450, 5000)).toBe(5000);
     expect(sanitizeBoundedInt('abc', 200, 2000)).toBe(200);
   });
-  it('failed send does not burn quota; retry succeeds', async () => {
+  it('failed send returns day quota but consumes hour attempt quota (stage5 P2-3)', async () => {
     process.env.GMAIL_CLIENT_ID = 'id';
     process.env.GMAIL_CLIENT_SECRET = 'secret';
     process.env.GMAIL_REFRESH_TOKEN = 'refresh';
     delete process.env.MAIL_HOST;
-    process.env.MAIL_GLOBAL_HOUR_CAP = '1';
+    process.env.MAIL_GLOBAL_HOUR_CAP = '2';
     process.env.MAIL_SEND_ATTEMPTS = '1';
     const svc = new MailerService();
     let sends = 0;
@@ -278,10 +278,16 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
     await expect(
       svc.sendActivationCode('a@example.com', '123456', 'A'),
     ).rejects.toThrow();
-    // Cap is 1/hour: if the failure had burned it, this would refuse.
+    // Hour cap 2: the failure consumed 1 hour slot, the retry
+    // takes the second and succeeds (day quota was returned)...
     await expect(
       svc.sendActivationCode('a@example.com', '123456', 'A'),
     ).resolves.toMatchObject({ sent: true, transport: 'gmail-api' });
+    // ...and a third attempt is refused by the hour cap instead
+    // of amplifying retries through a carrier outage.
+    await expect(
+      svc.sendActivationCode('a@example.com', '123456', 'A'),
+    ).rejects.toThrow();
   });
   it('notice mail queues to bounded outbox on failure, codes do not', async () => {
     process.env.GMAIL_CLIENT_ID = 'id';
