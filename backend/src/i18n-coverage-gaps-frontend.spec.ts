@@ -51,7 +51,9 @@ function translate(s: string): string {
   return out;
 }
 
-// The 67 intentional exclusions: every string the coverage tool may
+// The documented intentional exclusions (78 after the 2026-12-22
+// wider-frontend-i18n5 slice: +12 non-UI patterns, 8 real UI strings
+// got DICT entries instead): every string the coverage tool may
 // legitimately report as untranslated, with the reason per category.
 // Anything outside this list staying Arabic in EN mode is a bug.
 const EXCLUDED: string[] = [
@@ -136,12 +138,29 @@ const EXCLUDED: string[] = [
   'جراحه',
   // F. Extraction fragments — pieces of longer strings split by the
   //    extractor ('يا' is half of a dnPick pair whose EN side is supplied
-  //    at render; the other is a truncated escape). Not standalone UI.
+  //    at render; the other is a truncated escape; the «العميل fragment
+  //    is a code comment). Not standalone UI.
   'يا',
+  '» /\n   «العميل',
+  // G. Chrome-guard stopwords — the _chromeWords vocabulary in
+  //    translateStringUncached (function words that may remain after
+  //    phrase translation). Matching vocabulary, never displayed alone;
+  //    a DICT entry would rewrite user prose containing them.
+  'أن',
+  'أو',
+  'أي',
+  'إن',
+  'بين',
+  'ثم',
+  'لم',
+  'لن',
+  'ما',
+  'هو',
+  'هي',
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it('partial = 0 and none = exactly the 66 documented exclusions', () => {
+  it('partial = 0 and none = exactly the 78 documented exclusions', () => {
     const src = html
       .replace(/data:image[^"']+/g, '')
       .replace(/var DICT = \{[\s\S]*?\n\};/, '');
@@ -170,8 +189,8 @@ describe('i18n coverage — no real UI string left untranslated', () => {
     // every exclusion is still present (a stale entry fails too, so
     // the list is pruned deliberately, never silently).
     expect(none.sort()).toEqual([...EXCLUDED].sort());
-    expect(EXCLUDED.length).toBe(66);
-    expect(new Set(EXCLUDED).size).toBe(66);
+    expect(EXCLUDED.length).toBe(78);
+    expect(new Set(EXCLUDED).size).toBe(78);
   }, 120000);
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {

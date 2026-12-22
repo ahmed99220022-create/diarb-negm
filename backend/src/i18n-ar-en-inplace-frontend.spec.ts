@@ -208,7 +208,17 @@ describe('i18n ar/en in-place switch', () => {
     // dnPick renders EN on a fresh EN load, but setLang never
     // re-renders: pairs must register and merge into DICT, or the
     // estate inquiry form stayed Arabic after toggling in place.
-    expect(html).toMatch(/window\.__dnPickPairs\[String\(ar\)\.trim\(\)\]/);
+    // Registration is guarded (depths P2-2): trimmed locals, length /
+    // language / digit checks and a 3000-pair cap, so user content
+    // cannot inject itself into the global dictionary.
+    expect(html).toMatch(
+      /var _a = String\(ar \|\| ''\)\.trim\(\), _e = String\(en \|\| ''\)\.trim\(\);/,
+    );
+    expect(html).toMatch(/_a\.length <= 120 && _e\.length <= 160/);
+    expect(html).toMatch(
+      /Object\.keys\(window\.__dnPickPairs\)\.length < 3000/,
+    );
+    expect(html).toMatch(/window\.__dnPickPairs\[_a\] = _e;/);
     expect(moduleSrc).toMatch(/mergePickPairs/);
     const { sandbox } = loadModule();
     sandbox.__dnPickPairs = {

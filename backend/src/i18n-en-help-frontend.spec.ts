@@ -117,6 +117,16 @@ describe('EN residue help slice', () => {
     expect(t('اتضاف القسم «مطاعم»')).toContain('Section added');
     expect(t('تم تعطيل حساب «فلان»')).toContain('Account suspended');
     expect(t('ماقدرناش نلاقي هذا العنوان.')).not.toMatch(AR);
+    // Quoted names stay verbatim while the chrome around them
+    // translates (the P1-1 prose guard must not cancel on a name).
+    expect(t('اتضاف القسم «مطاعم»')).toBe('Section added «مطاعم»');
+    expect(t('تم تعطيل حساب «فلان»')).toContain('«فلان»');
+  });
+
+  it('unquoted user prose containing a UI phrase stays verbatim', () => {
+    const t = loadT();
+    const prose = 'اتضاف القسم الجديد عندنا في الحي امبارح ولسه بنجهزه';
+    expect(t(prose)).toBe(prose);
   });
 
   it('user names/content are not rewritten by single-word keys', () => {
