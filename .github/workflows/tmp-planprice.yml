@@ -31,7 +31,7 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: install
         working-directory: backend
-        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher && npm run build
+        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
       - name: race spec (live PG synthetic)
         working-directory: backend
         env:
