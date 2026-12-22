@@ -119,7 +119,7 @@ jobs:
           base_total=$(count_total "$BASE_SHA"); mailer_total=$(count_total "$MAILER_SHA"); ops_total=$(count_total "$OPS_SHA"); union_total=$(count_total HEAD)
           base_decl=$(count_decl "$BASE_SHA"); mailer_decl=$(count_decl "$MAILER_SHA"); ops_decl=$(count_decl "$OPS_SHA"); union_decl=$(count_decl HEAD)
           expected_total=$(( base_total + (mailer_total - base_total) + (ops_total - base_total) + 1 ))
-          expected_decl=$(( base_decl + (mailer_decl - base_decl) + (ops_decl - base_decl) ))
+          expected_decl=$(( base_decl + (mailer_decl - base_decl) + (ops_decl - base_decl) + 1 ))
           echo "sendSeq total: base=$base_total mailer=$mailer_total ops=$ops_total union=$union_total expected=$expected_total" | tee /tmp/sendseq.txt
           echo "sendSeq decl: base=$base_decl mailer=$mailer_decl ops=$ops_decl union=$union_decl expected=$expected_decl" | tee -a /tmp/sendseq.txt
           echo "sendSeq files in union (name:count):"
