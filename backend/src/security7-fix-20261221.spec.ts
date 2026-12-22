@@ -239,6 +239,6 @@ describe('adv7 P2-4: CSP narrowed where locally safe, residual bound documented'
     expect(headers).toContain('Residual bound');
     // still present — removing either locally would break the app
     expect(meta).toContain("script-src 'self' 'unsafe-inline'");
-    expect(meta).toContain("img-src 'self' https: data: blob:");
+    expect(meta).toContain("img-src 'self' https: data:;");
   });
 });

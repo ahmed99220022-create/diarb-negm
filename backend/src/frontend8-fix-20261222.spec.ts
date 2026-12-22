@@ -155,7 +155,7 @@ describe('P2-3 CSP residual is an open exception, never claimed closed', () => {
     // If a future change removes these, this pin must be updated
     // together with the exception register and owner approval.
     expect(HTML).toContain("script-src 'self' 'unsafe-inline'");
-    expect(HTML).toContain("img-src 'self' https: data: blob:");
+    expect(HTML).toContain("img-src 'self' https: data:;");
     const headers = fs.readFileSync(
       path.join(root, 'frontend', '_headers'),
       'utf-8',
