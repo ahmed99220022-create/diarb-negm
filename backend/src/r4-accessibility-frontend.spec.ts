@@ -137,7 +137,9 @@ describe('R4 accessibility A3 — focus trap, Escape, focus restore', () => {
       '<div id="splash" role="dialog" aria-modal="true" aria-label="شاشة افتتاحية">',
     );
     expect(html).toContain('splashBgInert(true)');
-    expect(html).toContain('splashBgInert(!!(mz0 && mz0.innerHTML));');
+    expect(html).toContain(
+      "splashBgInert(!!((mz0 && mz0.innerHTML) || document.querySelector('[data-dn-ask]')));",
+    );
     expect(html).toContain("document.getElementById('splashStartBtn')");
     expect(html).toContain("app.setAttribute('tabindex','-1')");
   });
@@ -365,13 +367,16 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
   it('inert is recomputed from splash/modal state, never blindly cleared', () => {
     const src = extract(/function dnRefreshBackgroundInert\(\)\{[\s\S]*?\n\}/);
     const calls: boolean[] = [];
-    const mk = (splashHide: boolean, modalHtml: string) =>
+    const mk = (splashHide: boolean, modalHtml: string, askOpen = false) =>
       (
         vm.compileFunction(`${src}; return dnRefreshBackgroundInert;`, [
           'document',
           'dnSetBackgroundInert',
         ]) as unknown as (
-          doc: { getElementById: (id: string) => unknown },
+          doc: {
+            getElementById: (id: string) => unknown;
+            querySelector: () => unknown;
+          },
           setInert: (on: boolean) => number,
         ) => () => void
       )(
@@ -380,14 +385,18 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
             id === 'splash'
               ? { classList: { contains: () => splashHide } }
               : { innerHTML: modalHtml },
+          querySelector: () => (askOpen ? {} : null),
         },
         (on: boolean) => calls.push(on),
       )();
     mk(false, ''); // افتتاح ظاهر
     mk(true, '<div class="overlay"></div>'); // حوار مفتوح
     mk(true, ''); // لا شيء
-    expect(calls).toEqual([true, true, false]);
-    expect(html).toContain('splashBgInert(!!(mz0 && mz0.innerHTML));');
+    mk(true, '', true); // dnAsk مفتوح (A11Y2-3)
+    expect(calls).toEqual([true, true, false, true]);
+    expect(html).toContain(
+      "splashBgInert(!!((mz0 && mz0.innerHTML) || document.querySelector('[data-dn-ask]')));",
+    );
   });
 });
 

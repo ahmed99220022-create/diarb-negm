@@ -30,9 +30,9 @@ describe('team E ease frontend', () => {
 
   it('toast zone is inline in page flow, close button tappable', () => {
     expect(html).toMatch(/\.toast-zone\{position:static;/);
-    expect(html).not.toMatch(
-      /^\s*\.toast-zone\{[^}]*position:fixed/m,
-    ); // U-01: fixed only under body.page-open (sheet open)
+    // fixed only under sheet/dnAsk modal context (A11Y2-1), not base
+    expect(html).not.toMatch(/(^|\n)\s*\.toast-zone\{[^}]*position:fixed/);
+    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
     expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
   });
 
