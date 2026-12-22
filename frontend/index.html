@@ -20774,7 +20774,7 @@ mine.forEach(function(r){
     (r.offers||[]).forEach(function(of, i){
       h += '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">'+escU(of.name)+'</b></div><b class="price">'+egp(of.price)+'</b><div class="row-actions"><button class="btn btn-gold btn-sm" onclick="chooseOffer(\''+escJs(r.id)+'\','+i+')">اختيار هذا العرض</button></div></div>';
     });
-    h += '</div>';
+    h += '</div>' + dnQuotesTruncNotice(r);
   }else if(r.status==='confirmed'){
     /* R35: guard — after a reload chosen is null (the server row
        carries no chosen offer), so a bare r.chosen.name crashed
@@ -20938,9 +20938,11 @@ toast('حُفظ طلبك على جهازك بس — لم يصل إلى المن�
 /* R15: map one server service-request row onto the local request shape
 the list renderer already reads. Server fields win; local offers stay
 as the fallback until the server returns offers (BD-NEW-1). */
+/* ADV9-JS-R4 quotes-truncated-notice: server caps quotes at 100/request and flags it — say so, never hide older quotes silently. */
+function dnQuotesTruncNotice(r){return r&&r.quotesTruncated?'<div class="notice" style="margin-top:10px">معروض أحدث 100 عرض سعر بس — فيه عروض أقدم مش ظاهرة هنا.</div>':'';}
 function w3SvcRequestFromServer(s, localOffers){
 if(!s) return null;
-return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), quotes:(s.quotes||[]), status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};}
+return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), quotes:(s.quotes||[]), quotesTruncated:!!s.quotesTruncated, status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};}
 /* R15: render home-service requests from the server (GET /service-requests/mine).
 Server rows replace same-number local rows; local rows still marked
 pendingSync are kept and re-sent. Called from w3RefreshAll and after submit. */
@@ -22589,6 +22591,7 @@ var _qHtml = '';
 if(_myQuotes.length){
   _qHtml += '<div class="small" style="margin-top:8px">عروضك على هذا الطلب: ' + _myQuotes.map(function(q){ return escU(q.productName||'')+' — '+egp(q.price)+' ('+(q.status==='chosen'?'مُختار':(q.status==='open'?'مفتوح':'مسحوب'))+')' + ((q.status==='open' && teamCan('manageServiceRequests')) ? ' <button class="btn btn-danger btn-sm" onclick="w8WithdrawSvcQuote(\''+escJs(r.id)+'\',\''+escJs(q.id)+'\')">سحب العرض</button>' : ''); }).join('؛ ') + '</div>';
  }
+_qHtml += dnQuotesTruncNotice(r);
 if(r.status==='open' && _mySvc.length && teamCan('manageServiceRequests')){
   _qHtml += '<div class="form-grid" style="margin-top:10px;grid-template-columns:1fr 120px">'
     + '<div class="field"><label for="qprod-'+r.id+'">خدمتك لهذا الطلب</label><select id="qprod-'+r.id+'">'+_mySvc.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
@@ -55890,6 +55893,7 @@ h += '<div class="sec-head"><h2>طلبات الخدمة (' + __w45.svcReq.length
     _srQuotes.forEach(function(q){ _srQuotesHtml += '<br /><span class="small">عرض سعر: <b>' + escU(q.vendorName || '') + '</b>' + (q.productName ? ' — ' + escU(q.productName) : '') + ' — <b>' + egp(q.price) + '</b>' + (q.note ? ' — ' + escU(q.note) : '') + '</span>'; });
     _srOffers.forEach(function(of){ _srQuotesHtml += '<br /><span class="small muted">عرض من الكتالوج: <b>' + escU(of.name || '') + '</b>' + (of.vendorName ? ' — ' + escU(of.vendorName) : '') + ' — <b>' + egp(of.price) + '</b></span>'; });
   }
+  _srQuotesHtml += dnQuotesTruncNotice(r);
   return '<div class="card row-card"><div class="grow"><b class="t">' + escU(r.customerName || r.customer || '') + '</b> <span class="demo-badge">' + esc(_srNo) + '</span><br /><span class="small muted">' + esc(kindLabelAr(r.kind || r.type)) + ' — ' + escU(r.area || '') + ' — الحالة: ' + esc(srLabels[r.status] || statusLabelAr(r.status)) + '</span>' + (r.description ? '<br /><span class="small">' + escU(r.description) + '</span>' : '') + _srQuotesHtml + '</div>'
     + '<div class="row-actions"><select onchange="w45SetSvcReqStatus(\'' + escJs(r.id) + '\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:16px" aria-label="حالة طلب الخدمة">'
     + Object.keys(srLabels).map(function(k){ return '<option value="' + k + '"' + (k === r.status ? ' selected' : '') + '>' + srLabels[k] + '</option>'; }).join('') + '</select>'
@@ -63819,6 +63823,7 @@ whole-node only; phrases are specific UI labels, not user names. */
 'لا توجد ملفات باحثين عن عمل.':'No job seeker profiles.',
 'لا توجد طلبات خدمة.':'No service requests.',
 'لا توجد عروض أسعار بعد.':'No price quotes yet.',
+'معروض أحدث 100 عرض سعر بس — فيه عروض أقدم مش ظاهرة هنا.':'Showing the latest 100 price quotes only — older quotes are not shown here.',
 'عرض من الكتالوج:':'Offer from the catalogue:',
 'لا توجد طلبات معاينة.':'No viewing requests.',
 'بحث داخل الأطباء':'Search doctors',

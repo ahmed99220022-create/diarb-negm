@@ -737,6 +737,10 @@ export class ServiceRequestsService {
     // rest. Cap 100 per request in the DB (open first, viewer's
     // own first, newest first); bounded find fallback for fakes /
     // a failed window query. quotesTruncated flags the cap.
+    // ADV9-JS-R4 quotes-truncated-truth: fetch CAP+1 as a sentinel
+    // so exactly-100 is NOT flagged (nothing was hidden), and the
+    // flag is per-viewer — a vendor whose own quotes all fit is
+    // not told (nor leaked) that competitors flooded the request.
     const QUOTE_CAP = 100;
     let quoteRows: ServiceRequestQuote[] | null = null;
     if (typeof this.ds?.query === 'function') {
@@ -744,7 +748,7 @@ export class ServiceRequestsService {
         const viewerIds = viewer.kind === 'vendor' ? [...viewer.vendorIds] : [];
         const raw: unknown = await this.ds.query(
           `SELECT id, "requestId", "vendorId", "productId", price, note,
-                  status, "createdAt"
+                  status, "createdAt", rn
              FROM (
                SELECT q.*,
                       ROW_NUMBER() OVER (
@@ -758,7 +762,7 @@ export class ServiceRequestsService {
              ) capped
             WHERE rn <= $3
             ORDER BY "createdAt" ASC`,
-          [rows.map((r) => r.id), viewerIds, QUOTE_CAP],
+          [rows.map((r) => r.id), viewerIds, QUOTE_CAP + 1],
         );
         if (Array.isArray(raw)) quoteRows = raw as ServiceRequestQuote[];
       } catch {
@@ -769,7 +773,7 @@ export class ServiceRequestsService {
       const found = await this.quotes.find({
         where: { requestId: In(rows.map((r) => r.id)) },
         order: { createdAt: 'DESC' },
-        take: rows.length * QUOTE_CAP,
+        take: rows.length * (QUOTE_CAP + 1),
       });
       const perRequest = new Map<string, ServiceRequestQuote[]>();
       for (const q of found) {
@@ -792,19 +796,60 @@ export class ServiceRequestsService {
             new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
         });
-        quoteRows.push(...list.slice(0, QUOTE_CAP));
+        quoteRows.push(...list.slice(0, QUOTE_CAP + 1));
       }
       quoteRows.sort(
         (a, b) =>
           new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
       );
     }
-    const quoteCountByRequest = new Map<string, number>();
-    for (const q of quoteRows)
-      quoteCountByRequest.set(
-        q.requestId,
-        (quoteCountByRequest.get(q.requestId) ?? 0) + 1,
+    // Sentinel trim: quoteRows may hold CAP+1 per request (window
+    // rn, or priority-sorted fallback order). The flag counts only
+    // what THIS viewer may see; display keeps the first CAP in
+    // priority order (own, open, newest), then chronological.
+    const quotesTruncatedByRequest = new Map<string, boolean>();
+    {
+      const byRequest = new Map<string, ServiceRequestQuote[]>();
+      for (const q of quoteRows) {
+        const list = byRequest.get(q.requestId) ?? [];
+        list.push(q);
+        byRequest.set(q.requestId, list);
+      }
+      const kept: ServiceRequestQuote[] = [];
+      for (const [requestId, list] of byRequest) {
+        const visible =
+          viewer.kind === 'vendor'
+            ? list.filter((q) => viewer.vendorIds.has(q.vendorId))
+            : list;
+        quotesTruncatedByRequest.set(requestId, visible.length > QUOTE_CAP);
+        const ranked = [...list].sort((a, b) => {
+          const rnA = Number(
+            (a as unknown as Record<string, unknown>).rn ?? NaN,
+          );
+          const rnB = Number(
+            (b as unknown as Record<string, unknown>).rn ?? NaN,
+          );
+          if (Number.isFinite(rnA) && Number.isFinite(rnB)) return rnA - rnB;
+          const own = (q: ServiceRequestQuote) =>
+            viewer.kind === 'vendor' && viewer.vendorIds.has(q.vendorId)
+              ? 0
+              : 1;
+          const open = (q: ServiceRequestQuote) =>
+            q.status === 'open' ? 0 : 1;
+          return (
+            own(a) - own(b) ||
+            open(a) - open(b) ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        });
+        kept.push(...ranked.slice(0, QUOTE_CAP));
+      }
+      kept.sort(
+        (a, b) =>
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
       );
+      quoteRows = kept;
+    }
     const qVendorIds = [...new Set(quoteRows.map((q) => q.vendorId))];
     const qProductIds = [...new Set(quoteRows.map((q) => q.productId))];
     const [qVendors, qProducts] = await Promise.all([
@@ -929,7 +974,7 @@ export class ServiceRequestsService {
         providerTitle: titleOf(target),
         offers,
         quotes,
-        quotesTruncated: (quoteCountByRequest.get(r.id) ?? 0) >= QUOTE_CAP,
+        quotesTruncated: quotesTruncatedByRequest.get(r.id) ?? false,
       });
     }
     return out;

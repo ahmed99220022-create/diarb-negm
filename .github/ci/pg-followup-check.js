@@ -32,10 +32,11 @@ async function main() {
      VALUES ($1,$2,$3,500,'open', now())`,
     [RID, VID, PID],
   );
-  // Exact window-cap SQL shape from presentMany.
+  // Exact window-cap SQL shape from presentMany (ADV9-JS-R4:
+  // CAP+1 sentinel + rn, flag only when viewer-visible > CAP).
   const capped = await c.query(
     `SELECT id, "requestId", "vendorId", "productId", price, note,
-            status, "createdAt"
+            status, "createdAt", rn
        FROM (
          SELECT q.*,
                 ROW_NUMBER() OVER (
@@ -49,10 +50,39 @@ async function main() {
        ) capped
       WHERE rn <= $3
       ORDER BY "createdAt" ASC`,
-    [[RID], [VID], 100],
+    [[RID], [VID], 101],
   );
-  console.log('capped rows:', capped.rows.length);
-  if (capped.rows.length !== 100) throw new Error('cap != 100');
+  console.log('sentinel rows:', capped.rows.length);
+  if (capped.rows.length !== 101) throw new Error('sentinel != 101');
+  const ownVisible = capped.rows.filter((r) => r.vendorId === VID);
+  console.log('vendor-visible in sentinel:', ownVisible.length);
+  if (ownVisible.length > 100) throw new Error('vendor flag would lie');
+  // Exactly-100 request: sentinel returns 100, flag must be false.
+  const RID2 = '66666666-6666-4666-8666-666666666667';
+  await c.query('INSERT INTO service_requests VALUES ($1, $2)', [RID2, 'open']);
+  for (let i = 0; i < 100; i++) {
+    await c.query(
+      `INSERT INTO service_request_quotes ("requestId","vendorId","productId",price,status,"createdAt")
+       VALUES ($1,$2,$3,$4,'open', now() - ($5 || ' minutes')::interval)`,
+      [RID2, VID2, PID, 100 + i, String(100 - i)],
+    );
+  }
+  const exact = await c.query(
+    `SELECT id, rn FROM (
+       SELECT q.*,
+              ROW_NUMBER() OVER (
+                PARTITION BY q."requestId"
+                ORDER BY (q."vendorId" = ANY($2::uuid[])) DESC,
+                         (q.status = 'open') DESC,
+                         q."createdAt" DESC
+              ) AS rn
+         FROM service_request_quotes q
+        WHERE q."requestId" = ANY($1::uuid[])
+     ) capped WHERE rn <= $3`,
+    [[RID2], [], 101],
+  );
+  console.log('exactly-100 sentinel rows:', exact.rows.length);
+  if (exact.rows.length !== 100) throw new Error('exact100 != 100');
   if (!capped.rows.some((r) => r.vendorId === VID && r.status === 'open'))
     throw new Error('viewer open quote crowded out');
   // Audit-ledger flood count SQL shape from updateQuote.

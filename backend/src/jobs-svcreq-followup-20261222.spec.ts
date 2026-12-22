@@ -130,7 +130,9 @@ describe('SR follow-up: presentMany quotes are capped per request', () => {
     const presented = out[0].quotes as Row[];
     expect(presented.length).toBeLessThanOrEqual(100);
     expect(presented.some((q) => q.id === QID)).toBe(true);
-    expect(out[0].quotesTruncated).toBe(true);
+    // ADV9-JS-R4: flag is per-viewer — this vendor's own quote
+    // fits, so competitor history neither flags nor leaks to him.
+    expect(out[0].quotesTruncated).toBe(false);
   });
 });
 

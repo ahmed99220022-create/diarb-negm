@@ -165,8 +165,8 @@ describe('remaining4: frontend carries and shows quotesTruncated', () => {
   });
   it('customer + owner + vendor views render the truncation notice', () => {
     expect(fe).toContain('ADV9-JS-R4 quotes-truncated-notice');
-    const hits = fe.split('quotesTruncated').length - 1;
-    expect(hits).toBeGreaterThanOrEqual(4);
+    const hits = fe.split('dnQuotesTruncNotice(r)').length - 1;
+    expect(hits).toBeGreaterThanOrEqual(3);
   });
   it('notice has an English dictionary entry (language switch in place)', () => {
     expect(fe).toContain('Showing the latest 100 price quotes');
