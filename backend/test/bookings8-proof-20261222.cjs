@@ -411,7 +411,7 @@ function cairoDatePlus(days) {
     const book = async (cust, date, startTime) => {
       const r = await req('POST', '/bookings', cust.token, {
         resourceId: docA.id, date, startTime, hoursCount: 1,
-        paymentMethod: 'orange_cash', patientName: 'مريض إثبات انتظار', patientPhone: cust.phone,
+        paymentMethod: 'orange_cash', patientName: 'مريض إثبات انتظار حجوزات', patientPhone: cust.phone,
       });
       if (!ok(r.status)) throw new Error('booking ' + r.status + JSON.stringify(r.body).slice(0, 250));
       return r.body;
