@@ -12,5 +12,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: locate money lock helpers
-        run: grep -rn 'withAdvisoryMoneyLock\|joinMoneyTx\|currentMoneyEm' backend/src --include='*.ts' | grep -v spec | head -n 40; true
+      - name: all priceHistory writers
+        run: grep -rn 'priceHistory\.\|priceHistory)\|PlanPriceHistory)' backend/src --include='*.ts' | grep -v '\.spec\.ts' | head -n 60; true
+      - name: existing tests mentioning updatePlan price history
+        run: grep -rln 'plan_price_history\|PlanPriceHistory\|priceAtMonth' backend/src --include='*.spec.ts'; true
