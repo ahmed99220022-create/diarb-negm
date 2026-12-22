@@ -30,7 +30,35 @@ const { Client } = require('pg') as {
   };
 };
 
-type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+// Typed view of the JSON this spec reads back (no blind any).
+type Row = {
+  [key: string]: unknown;
+  batch: Row | null;
+  batchId: string;
+  code: string;
+  createdCount: number;
+  deletedCount: number;
+  existingDuplicate: boolean;
+  failedCount: number;
+  fingerprint: string;
+  id: string;
+  idempotentReplay: boolean;
+  name: string;
+  phone: string;
+  row: number;
+  rows: Row[];
+  skippedCount: number;
+  slug: string;
+  status: string;
+  token: string;
+  totalRows: number;
+  undone: boolean;
+  undoneBatchId: string;
+  validCount: number;
+  vendorId: string;
+};
+type Actor = { id: string; phone: string; token: string; name: string };
+type VendorRef = { id: string };
 
 async function req(
   method: string,
@@ -64,11 +92,7 @@ async function upload(
   fields: Record<string, string> = {},
 ): Promise<{ status: number; body: Row }> {
   const fd = new FormData();
-  fd.append(
-    'file',
-    new Blob([content as BlobPart], { type: 'text/csv' }),
-    filename,
-  );
+  fd.append('file', new Blob([content], { type: 'text/csv' }), filename);
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
   const res = await fetch(BASE + path, {
     method: 'POST',
@@ -85,7 +109,10 @@ async function upload(
   return { status: res.status, body };
 }
 
-async function db(sql: string, params: unknown[] = []): Promise<Row[]> {
+async function db(
+  sql: string,
+  params: unknown[] = [],
+): Promise<Array<Record<string, unknown>>> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL required for live-api proof');
   const u = new URL(url);
@@ -95,7 +122,7 @@ async function db(sql: string, params: unknown[] = []): Promise<Row[]> {
   await c.connect();
   try {
     const r = await c.query(sql, params);
-    return r.rows as Row[];
+    return r.rows;
   } finally {
     await c.end();
   }
@@ -114,14 +141,14 @@ const idem = (tag: string) => `live-${tag}-${Date.now()}-${seq++}`;
 describe('product excel import — live API (union deb78c3f)', () => {
   let admin = '';
   let catId = '';
-  let ownerA: Row;
-  let vendorA: Row;
-  let ownerB: Row;
-  let vendorB: Row;
-  let empFull: Row; // products.create + products.delete on vendorA
-  let empCreate: Row; // products.create only on vendorA
-  let empNone: Row; // team member, no product permission
-  let stranger: Row;
+  let ownerA: Actor;
+  let vendorA: VendorRef;
+  let ownerB: Actor;
+  let vendorB: VendorRef;
+  let empFull: Actor; // products.create + products.delete on vendorA
+  let empCreate: Actor; // products.create only on vendorA
+  let empNone: Actor; // team member, no product permission
+  let stranger: Actor;
   // Shared state across the ordered cases below.
   let batch1 = '';
   let csv1 = '';
@@ -132,7 +159,7 @@ describe('product excel import — live API (union deb78c3f)', () => {
   let fpUndo = '';
   let keyUndo = '';
 
-  async function freshUser(name: string): Promise<Row> {
+  async function freshUser(name: string): Promise<Actor> {
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, {
       phone,
@@ -153,7 +180,7 @@ describe('product excel import — live API (union deb78c3f)', () => {
     };
   }
 
-  async function makeVendor(owner: Row, nameAr: string): Promise<Row> {
+  async function makeVendor(owner: Actor, nameAr: string): Promise<VendorRef> {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr,
       categoryId: catId,
@@ -164,7 +191,7 @@ describe('product excel import — live API (union deb78c3f)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendor = join.body;
+    const vendor: VendorRef = join.body;
     const ap = await req('POST', `/vendors/${vendor.id}/approve`, admin, {
       ownerId: owner.id,
       categoryId: catId,
@@ -176,22 +203,32 @@ describe('product excel import — live API (union deb78c3f)', () => {
     await req('POST', `/subscriptions/vendor/${vendor.id}/grant-trial`, admin, {
       days: 365,
     });
-    await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+    await req(
+      'POST',
+      `/subscriptions/vendor/${vendor.id}/agree-terms`,
+      owner.token,
+      {},
+    );
     return vendor;
   }
 
   async function inviteAccept(
-    vendor: Row,
-    owner: Row,
-    emp: Row,
+    vendor: VendorRef,
+    owner: Actor,
+    emp: Actor,
     permissions: string[],
   ) {
-    const invite = await req('POST', `/vendors/${vendor.id}/team`, owner.token, {
-      name: emp.name,
-      phone: emp.phone,
-      role: 'staff',
-      permissions,
-    });
+    const invite = await req(
+      'POST',
+      `/vendors/${vendor.id}/team`,
+      owner.token,
+      {
+        name: emp.name,
+        phone: emp.phone,
+        role: 'staff',
+        permissions,
+      },
+    );
     expect([200, 201]).toContain(invite.status);
     const mine = await req('GET', '/team-invitations/mine', emp.token);
     const inv = (mine.body as unknown as Row[]).find(
@@ -237,7 +274,8 @@ describe('product excel import — live API (union deb78c3f)', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    const cats = (await req('GET', '/categories', admin)).body as unknown as Row[];
+    const cats = (await req('GET', '/categories', admin))
+      .body as unknown as Row[];
     catId = cats.find((c) => c.slug === 'supermarkets')!.id;
 
     ownerA = await freshUser('صاحب نشاط الاستيراد الأول');
@@ -257,7 +295,11 @@ describe('product excel import — live API (union deb78c3f)', () => {
   });
 
   it('1) full cycle: preview -> confirm in tx -> latest -> replay same actor', async () => {
-    csv1 = csvOf(row('منتج حي أول', 10), row('منتج حي ثان', 20), row('منتج حي غلط', -5));
+    csv1 = csvOf(
+      row('منتج حي أول', 10),
+      row('منتج حي ثان', 20),
+      row('منتج حي غلط', -5),
+    );
     const prev = await upload(
       `/vendors/${vendorA.id}/products/import/preview`,
       ownerA.token,
@@ -501,18 +543,21 @@ describe('product excel import — live API (union deb78c3f)', () => {
     // preview not consumed.
     expect(await productCount(vendorA.id, 'منتج فشل تدقيق الاستيراد')).toBe(0);
     expect(await auditCount('product.imported', vendorA.id)).toBe(2);
-    const idemRows = await db(
-      `SELECT key FROM app_config WHERE key LIKE $1`,
-      [`%${key}%`],
-    );
+    const idemRows = await db(`SELECT key FROM app_config WHERE key LIKE $1`, [
+      `%${key}%`,
+    ]);
     expect(idemRows).toEqual([]);
     const previewRows = await db(
       `SELECT value FROM app_config
         WHERE key = $1`,
-      [`product-import-preview:${vendorA.id}:${ownerA.id}:${prev.body.fingerprint}`],
+      [
+        `product-import-preview:${vendorA.id}:${ownerA.id}:${prev.body.fingerprint}`,
+      ],
     );
     expect(previewRows).toHaveLength(1);
-    expect((previewRows[0].value as Row).consumedAt).toBeUndefined();
+    expect(
+      (previewRows[0].value as Record<string, unknown>).consumedAt,
+    ).toBeUndefined();
 
     // Identical confirm now succeeds exactly once.
     const good = await upload(
@@ -620,8 +665,12 @@ describe('product excel import — live API (union deb78c3f)', () => {
       `/vendors/${vendorA.id}/products/import/latest`,
     );
     expect(anon.status).toBe(401);
-    expect(await auditCount('product.imported', vendorA.id)).toBe(beforeImported);
-    expect(await auditCount('product.import_undone', vendorA.id)).toBe(beforeUndone);
+    expect(await auditCount('product.imported', vendorA.id)).toBe(
+      beforeImported,
+    );
+    expect(await auditCount('product.import_undone', vendorA.id)).toBe(
+      beforeUndone,
+    );
     expect(await productCount(vendorA.id)).toBe(beforeProducts);
     expect(await productCount(vendorA.id, 'منتج ممنوع حي')).toBe(0);
   });
@@ -687,7 +736,9 @@ describe('product excel import — live API (union deb78c3f)', () => {
       { batchId: imp.body.batchId },
     );
     expect(undo.status).toBe(403);
-    expect(await auditCount('product.import_undone', vendorA.id)).toBe(beforeUndone);
+    expect(await auditCount('product.import_undone', vendorA.id)).toBe(
+      beforeUndone,
+    );
     expect(await productCount(vendorA.id, 'منتج موظف إنشاء فقط')).toBe(1);
     // Owner cleans it up so later counts stay simple.
     const ownerUndo = await req(
@@ -701,7 +752,9 @@ describe('product excel import — live API (union deb78c3f)', () => {
   });
 
   it('11) corrupt / empty file rejected at preview and confirm, nothing written', async () => {
-    const garbage = Buffer.from('this is not a spreadsheet at all \x00\x01\x02');
+    const garbage = Buffer.from(
+      'this is not a spreadsheet at all \x00\x01\x02',
+    );
     const p = await upload(
       `/vendors/${vendorB.id}/products/import/preview`,
       ownerB.token,
@@ -729,7 +782,8 @@ describe('product excel import — live API (union deb78c3f)', () => {
   });
 
   it('12) oversize file (>2MB) and >500 rows rejected fail-closed', async () => {
-    const big = csvOf(row('منتج كبير حي', 10)) + '\n' + 'x'.repeat(2 * 1024 * 1024);
+    const big =
+      csvOf(row('منتج كبير حي', 10)) + '\n' + 'x'.repeat(2 * 1024 * 1024);
     const p = await upload(
       `/vendors/${vendorB.id}/products/import/preview`,
       ownerB.token,
@@ -919,10 +973,14 @@ describe('product excel import — live API (union deb78c3f)', () => {
     // Preview was not consumed by the rejected confirms.
     const previewRows = await db(
       `SELECT value FROM app_config WHERE key = $1`,
-      [`product-import-preview:${vendorA.id}:${ownerA.id}:${prev.body.fingerprint}`],
+      [
+        `product-import-preview:${vendorA.id}:${ownerA.id}:${prev.body.fingerprint}`,
+      ],
     );
     expect(previewRows).toHaveLength(1);
-    expect((previewRows[0].value as Row).consumedAt).toBeUndefined();
+    expect(
+      (previewRows[0].value as Record<string, unknown>).consumedAt,
+    ).toBeUndefined();
   });
 
   it('16) mapping changed between preview and confirm rejected; correct mapping works', async () => {
@@ -969,20 +1027,34 @@ describe('product excel import — live API (union deb78c3f)', () => {
     expect([200, 201]).toContain(prev.status);
     const beforeAudit = await auditCount('product.imported', vendorA.id);
     const [a, b] = await Promise.all([
-      upload(`/vendors/${vendorA.id}/products/import`, ownerA.token, 'race.csv', csv, {
-        fingerprint: prev.body.fingerprint,
-        idempotencyKey: idem('race-a'),
-      }),
-      upload(`/vendors/${vendorA.id}/products/import`, ownerA.token, 'race.csv', csv, {
-        fingerprint: prev.body.fingerprint,
-        idempotencyKey: idem('race-b'),
-      }),
+      upload(
+        `/vendors/${vendorA.id}/products/import`,
+        ownerA.token,
+        'race.csv',
+        csv,
+        {
+          fingerprint: prev.body.fingerprint,
+          idempotencyKey: idem('race-a'),
+        },
+      ),
+      upload(
+        `/vendors/${vendorA.id}/products/import`,
+        ownerA.token,
+        'race.csv',
+        csv,
+        {
+          fingerprint: prev.body.fingerprint,
+          idempotencyKey: idem('race-b'),
+        },
+      ),
     ]);
     const statuses = [a.status, b.status].sort();
     expect([200, 201]).toContain(statuses[0]);
     expect(statuses[1]).toBe(400);
     expect(await productCount(vendorA.id, 'منتج سباق حي')).toBe(1);
-    expect(await auditCount('product.imported', vendorA.id)).toBe(beforeAudit + 1);
+    expect(await auditCount('product.imported', vendorA.id)).toBe(
+      beforeAudit + 1,
+    );
   });
 
   it('18) undo of another vendor batch / unknown batch rejected, no audit', async () => {
@@ -1002,7 +1074,9 @@ describe('product excel import — live API (union deb78c3f)', () => {
       { batchId: '00000000-0000-4000-8000-000000000000' },
     );
     expect(unknown.status).toBe(400);
-    expect(await auditCount('product.import_undone', vendorB.id)).toBe(beforeUndone);
+    expect(await auditCount('product.import_undone', vendorB.id)).toBe(
+      beforeUndone,
+    );
     expect(await productCount(vendorA.id, 'منتج حي أول')).toBe(1);
   });
 });
