@@ -524,9 +524,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // محصّلًا لدى المنصة إلا بعد الاستحقاق (delivered) — التسليم
     // الحقيقي هنا، وجلسة البطاقة المسوّاة تُزرع لاحقًا عند (و).
     await deliverViaCourier(orderA.id);
-    const orderAAmount = Number(
-      orderA.onlinePayableTotal ?? orderA.total,
-    );
+    const orderAAmount = Number(orderA.onlinePayableTotal ?? orderA.total);
     expect(orderAAmount).toBe(120);
 
     // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
@@ -657,12 +655,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // على الطلب (أ) المسلَّم، بمبلغه 120. دلوقتي بس التسوية تنجح
     // وبصافٍ 120 بالضبط — لا عمولة مخصومة هنا (العمولة دفتر
     // مستحقات لوحده) ولا مبيعات تاجر مدفوعة تاني.
-    await seedSettledCardSession(
-      orderA.id,
-      customer.id,
-      orderAAmount,
-      'BRCN',
-    );
+    await seedSettledCardSession(orderA.id, customer.id, orderAAmount, 'BRCN');
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id,
       period,
@@ -849,19 +842,13 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
 
   test('إشعار التسوية يصل للمالك والتاجر الدائن فقط', async () => {
     // المنصة مدينة للتاجر بالتسوية: المالك + تاجر المطعم.
-    expect(bellHas(await bell(owner), settlementItemId, 'due_soon')).toBe(
-      true,
-    );
-    expect(bellHas(await bell(vTok), settlementItemId, 'due_soon')).toBe(
-      true,
-    );
+    expect(bellHas(await bell(owner), settlementItemId, 'due_soon')).toBe(true);
+    expect(bellHas(await bell(vTok), settlementItemId, 'due_soon')).toBe(true);
     // لا العميل ولا تاجر القاعة ولا المندوب ولا الغريب.
     expect(
       bellHas(await bell(customer.token), settlementItemId, 'due_soon'),
     ).toBe(false);
-    expect(bellHas(await bell(hTok), settlementItemId, 'due_soon')).toBe(
-      false,
-    );
+    expect(bellHas(await bell(hTok), settlementItemId, 'due_soon')).toBe(false);
     expect(
       bellHas(await bell(courier.token), settlementItemId, 'due_soon'),
     ).toBe(false);
@@ -870,9 +857,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     ).toBe(false);
     // نص الإشعار عربي ويذكر مبلغ التسوية.
     const row = must(
-      (await bell(vTok)).find(
-        (n) => n.data?.receivableId === settlementItemId,
-      ),
+      (await bell(vTok)).find((n) => n.data?.receivableId === settlementItemId),
       'settlement bell row',
     );
     expect(row.bodyAr).toContain('120');

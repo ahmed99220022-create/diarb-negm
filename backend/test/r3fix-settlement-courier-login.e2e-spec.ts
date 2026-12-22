@@ -383,9 +383,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
-    const paidAmount = Number(
-      order.body.amountDueOnline ?? order.body.total,
-    );
+    const paidAmount = Number(order.body.amountDueOnline ?? order.body.total);
     const rc = await req(
       'POST',
       `/orders/${order.body.id}/receipt`,
