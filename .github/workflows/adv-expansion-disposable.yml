@@ -5,18 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  discover:
+  adv:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Env and registry defs
-        run: |
-          echo "===spec env==="
-          grep -n "process.env" backend/src/expansion-center/expansion-center.spec.ts
-          echo "===master key fn==="
-          grep -rn -A 25 "function cardGatewayMasterKey" backend/src/card-gateway/card-gateway-credentials.ts | head -35
-          echo "===registry provider defs 390-510==="
-          sed -n '390,515p' backend/src/action-registry/action-registry.ts
-          echo "===handlers module 90-150==="
-          sed -n '90,155p' backend/src/action-registry/action-registry.module.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: ESLint first
+        working-directory: backend
+        run: npx eslint src/expansion-center/expansion-center.module.ts src/expansion-center/expansion-adv-20261222.spec.ts
+      - name: Adversarial + existing expansion spec
+        working-directory: backend
+        run: npx jest src/expansion-center/expansion-adv-20261222.spec.ts src/expansion-center/expansion-center.spec.ts --runInBand 2>&1 | tail -80
