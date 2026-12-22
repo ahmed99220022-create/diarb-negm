@@ -8396,6 +8396,12 @@ function tableDepositScreen(bizId){
   var time = parseInt(document.getElementById('tb-time').value,10);
   var guests = parseInt(document.getElementById('tb-guests').value,10);
   if(!date || isNaN(guests) || guests<1){ toast('أكمل بيانات الحجز (اليوم وعدد الأشخاص).', true); return; }
+  /* ADV8 P2-F2b: typed guests are checked against the chosen
+     table's seats here too (the input max is bypassed by typing),
+     not only in the availability wrapper below. */
+  var _selTb = null; (window.__w3tableResList||[]).forEach(function(r){ if(r.id===window.__w3tableResourceId) _selTb = r; });
+  var _seatCap = (_selTb && _selTb.seats) ? Math.min(100, Number(_selTb.seats)) : 100;
+  if(guests > _seatCap){ toast('عدد الأشخاص أكبر من سعة الطاولة ('+_seatCap+' أشخاص) — قلّل العدد أو اختر طاولة أكبر.', true); return; }
   /* إعادة الجدولة (2026-12-09): التاجر المقفول ماينفعش حجز طاولة منه —
      حارس ثانٍ بعد تعطيل الأوقات في w6TableAvail. */
   if(b && b.closedStatus && b.closedStatus.closed){ toast('المحل مقفول دلوقتي' + (b.closedStatus.messageAr ? ' — ' + b.closedStatus.messageAr : ' — ماينفعش الحجز دلوقتي.'), true); return; }
@@ -38291,7 +38297,11 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
       if(av && type==='outings' && typeof w3ApplyOutingsPrices==='function') w3ApplyOutingsPrices(biz.id, av);
       if(av && type==='table' && typeof w3ApplyTablePrices==='function') w3ApplyTablePrices(biz.id, av);
       var booked = (av && av.bookedStartTimes) || [];
-      if(booked.indexOf(startTime)>-1){
+      /* ADV8 P2-B2b: slotFull/bookedSlotTimes decide grid slots
+         (salon :30, anchored starts) — bookedStartTimes is hourly. */
+      var _slotFullHit = !!(av && av.slotFull && av.slotFull[startTime]);
+      var _bookedSlotHit = !!(av && av.bookedSlotTimes && av.bookedSlotTimes.indexOf(startTime) > -1);
+      if(_slotFullHit || _bookedSlotHit || booked.indexOf(startTime)>-1){
         toast('هذه الفترة محجوزة بالفعل — اختر وقت آخر.', true);
         if(onDone) onDone();
         return;
@@ -38348,6 +38358,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
         est = 0;
         for(var _k=0; _k<(hoursCount||1); _k++) est += w3HourPrice(startH+_k);
       }
+      else if(type==='salon' && av && av.priceBySlot && av.priceBySlot[startTime]!=null){ est = Number(av.priceBySlot[startTime]); }
       else { est = (startH >= nightFromH && hasNightRate && nightP!==null ? nightP : dayP) * (hoursCount||1); }
       /* R14 doctors: سعر التأكيد للطبيب هو سعر سبب الزيارة (كشف/إعادة) لا سعر الكشف دائمًا */
       if(visit){ est = (visit.expectedPrice==null ? (dayP!==null ? dayP : 0) : Number(visit.expectedPrice)); }
@@ -48158,6 +48169,11 @@ function w6FetchAvail(resId, date, cb){
   apiGet('/resources/' + resId + '/availability?date=' + encodeURIComponent(date)).then(function(av){
     if(!av){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); return; }
     var booked = (av.bookedStartTimes || []).map(function(x){ return String(x); });
+    /* ADV8 P2-B2b: cache the slot-grid truth beside the hourly view
+       (salon :30 / anchored grids live in slotFull, not booked). */
+    var slotFull = (av.slotFull && typeof av.slotFull === 'object') ? av.slotFull : {};
+    var priceBySlot = (av.priceBySlot && typeof av.priceBySlot === 'object') ? av.priceBySlot : {};
+    var bookedSlotTimes = (av.bookedSlotTimes || []).map(function(x){ return String(x); });
     /* إعادة الجدولة (2026-12-09): رد التوافر يحمل حالة إغلاق التاجر
        (vendorClosed + vendorClosedMessageAr) وساعات عمله
        (vendorWorkingHours {from,to}|null) — تُحفَظ في إدخال الكاش
@@ -48165,11 +48181,11 @@ function w6FetchAvail(resId, date, cb){
        فيعيد الويدجت الرسم عند وصولها. */
     var _vc = !!av.vendorClosed;
     var _vwh = (av.vendorWorkingHours && typeof av.vendorWorkingHours === 'object') ? {from: av.vendorWorkingHours.from || '', to: av.vendorWorkingHours.to || ''} : null;
-    var changed = !cur || JSON.stringify(cur.booked) !== JSON.stringify(booked) || !!cur.vendorClosed !== _vc || JSON.stringify(cur.vendorWorkingHours || null) !== JSON.stringify(_vwh);
+    var changed = !cur || JSON.stringify(cur.booked) !== JSON.stringify(booked) || JSON.stringify(cur.slotFull || {}) !== JSON.stringify(slotFull) || !!cur.vendorClosed !== _vc || JSON.stringify(cur.vendorWorkingHours || null) !== JSON.stringify(_vwh);
     /* الأسعار تُخزَّن في مخزن دائم مستقل (10 دقائق لكل مورد) فلا تنتهي
        بانتهاء إدخال الخانات قصير العمر، والخانات تبقى لكل مورد|تاريخ */
     W3.priceCache[resId] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()};
-    W3.availCache[key] = {booked: booked, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, vendorClosed: _vc, vendorClosedMessageAr: av.vendorClosedMessageAr || '', vendorWorkingHours: _vwh, at: Date.now()};
+    W3.availCache[key] = {booked: booked, slotFull: slotFull, priceBySlot: priceBySlot, bookedSlotTimes: bookedSlotTimes, slotMinutes: av.slotMinutes || null, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, vendorClosed: _vc, vendorClosedMessageAr: av.vendorClosedMessageAr || '', vendorWorkingHours: _vwh, at: Date.now()};
     w6PruneAvailCaches();
     w6Settle(W3.availCache[key], changed);
   }).catch(function(){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); });
@@ -48184,7 +48200,11 @@ function w6AvailFailed(key, cb){
 function w6SrvBooked(resId, date, startTimeStr){
   if(!W3.availCache) return false;
   var c = W3.availCache[w6AvailKey(resId, date)];
-  return !!(c && c.booked.indexOf(startTimeStr) > -1);
+  if(!c) return false;
+  /* ADV8 P2-B2b: slotFull is authoritative for its grid keys. */
+  if(c.slotFull && Object.prototype.hasOwnProperty.call(c.slotFull, startTimeStr)) return !!c.slotFull[startTimeStr];
+  if(c.bookedSlotTimes && c.bookedSlotTimes.indexOf(startTimeStr) > -1) return true;
+  return !!(c.booked && c.booked.indexOf(startTimeStr) > -1);
 }
 /* إعادة الجدولة (2026-12-09): قراءة إدخال التوافر المخزَّن (إغلاق
    التاجر + ساعات عمله) من غير جلب جديد — للويدجتس المتزامنة. */
@@ -48237,6 +48257,13 @@ if(__w6orig_medConflict){
     if(!W3.availCache) return false;
     var c = W3.availCache[w6AvailKey(doctorId, date)];
     if(!c) return false;
+    /* ADV8 P2-B2b: a full slot inside the period conflicts too. */
+    if(c.slotFull && Object.keys(c.slotFull).some(function(t){
+      if(!c.slotFull[t]) return false;
+      var p2 = String(t).split(':');
+      var mins2 = (parseInt(p2[0], 10) || 0) * 60 + (parseInt(p2[1], 10) || 0);
+      return mins2 >= from * 60 && mins2 < to * 60;
+    })) return true;
     return c.booked.some(function(t){
       var p = String(t).split(':');
       var mins = (parseInt(p[0], 10) || 0) * 60 + (parseInt(p[1], 10) || 0);
@@ -51759,9 +51786,12 @@ if(__w9orig_tableDepositScreen){
     var time = timeEl ? parseInt(timeEl.value, 10) : NaN;
     var guests = guestsEl ? parseInt(guestsEl.value, 10) : NaN;
     if(!date || isNaN(time) || isNaN(guests) || guests < 1){ toast('أكمل بيانات الحجز (اليوم وعدد الأشخاص).', true); return; }
-    /* ADV7 P2-F2: seat cap enforced before the deposit screen. */
+    /* ADV7 P2-F2 + ADV8 P2-F2b: seat cap enforced before the
+       deposit screen even when the table list has not loaded
+       (100 = the server seats ceiling; av.seats re-checks below). */
     var _selRes = null; (window.__w3tableResList||[]).forEach(function(r){ if(r.id===window.__w3tableResourceId) _selRes = r; });
-    if(_selRes && _selRes.seats && guests > Number(_selRes.seats)){ toast('عدد الأشخاص أكبر من سعة الطاولة ('+Number(_selRes.seats)+' أشخاص) — قلّل العدد أو اختر طاولة أكبر.', true); return; }
+    var _cap0 = (_selRes && _selRes.seats) ? Math.min(100, Number(_selRes.seats)) : 100;
+    if(guests > _cap0){ toast('عدد الأشخاص أكبر من سعة الطاولة ('+_cap0+' أشخاص) — قلّل العدد أو اختر طاولة أكبر.', true); return; }
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة — ' + escU(b.name) + '</h3><div class="empty">جاري قراءة سعر الحجز من المنصة…</div>');
     if(typeof w3ResourceFor !== 'function'){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة</h3><div class="empty">ماقدرناش نقرا سعر الحجز من المنصة — أعد المحاولة بعد لحظات.</div>');
@@ -51783,8 +51813,15 @@ if(__w9orig_tableDepositScreen){
         var price = dep;
         window.__w3tableDeposit = dep;
         try{ if(typeof w3ApplyTablePrices === 'function') w3ApplyTablePrices(bizId, av); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+        /* ADV8 P2-F2b: server seats from availability are the cap. */
+        if(av && av.seats && guests > Math.min(100, Number(av.seats))){
+          openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة</h3><div class="empty">عدد الأشخاص أكبر من سعة الطاولة ('+Math.min(100, Number(av.seats))+' أشخاص) — ارجع وقلّل العدد أو اختر طاولة أكبر.</div><div class="form-actions"><button class="btn btn-ghost" onclick="openTableBooking(\'' + escJs(bizId) + '\')">رجوع</button></div>');
+          return;
+        }
         var booked = (av && av.bookedStartTimes) || [];
-        if(booked.indexOf(String(time).padStart(2, '0') + ':00') > -1){
+        var _slotKey = String(time).padStart(2, '0') + ':00';
+        /* ADV8 P2-B2b: slotFull/bookedSlotTimes are the slot truth. */
+        if((av && av.slotFull && av.slotFull[_slotKey]) || (av && av.bookedSlotTimes && av.bookedSlotTimes.indexOf(_slotKey) > -1) || booked.indexOf(_slotKey) > -1){
           openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد حجز الطاولة</h3><div class="empty">هذه الفترة محجوزة بالفعل — ارجع واختر وقتًا آخر.</div><div class="form-actions"><button class="btn btn-ghost" onclick="openTableBooking(\'' + escJs(bizId) + '\')">رجوع</button></div>');
           return;
         }

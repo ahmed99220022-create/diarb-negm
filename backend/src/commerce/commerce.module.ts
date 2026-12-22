@@ -60,7 +60,7 @@ import {
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -629,6 +629,19 @@ export function bookingPastError(
   }
   return null;
 }
+/** ADV8 P2-E1b: package session idempotency key. Keys up to 120
+ *  chars keep the historical `${key}:s${i}` shape (replay compat);
+ *  longer keys (DTO allows 128) are HASHED whole — slicing at 120
+ *  made two different long keys sharing a prefix collide. */
+export function packageSessionIdempotencyKey(
+  key: string,
+  sessionIndex: number,
+): string {
+  if (key.length <= 120) return `${key}:s${sessionIndex}`;
+  const digest = createHash('sha256').update(key).digest('hex');
+  return `pkg:${digest}:s${sessionIndex}`;
+}
+
 /** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي) — R4-D464
  *  (train 19): same 2000–2100 window as input-limits.isRealDateStr,
  *  so commerce dates reject year 9999 like every other module. */
@@ -2227,7 +2240,9 @@ export class CreateBookingDto {
   @IsOptional() @IsString() @MaxLength(128) productId?: string;
   /** Food-extra F-04: party size (table bookings) — stored server-side
    *  and capped by the resource's seats when configured. */
-  @IsOptional() @IsInt() @Min(1) @Max(30) guests?: number;
+  /* ADV8 P2-F2b: DTO cap matches the seats cap (100) — a 40-seat
+     table must accept 35 guests; the service still caps by seats. */
+  @IsOptional() @IsInt() @Min(1) @Max(100) guests?: number;
   /** صالون (2026-12-21): مدة الموعد بالدقائق 15–480 بخطوات 15
    *  (قص 30/باقة 180)؛ غيابها = فترة المورد. ملاحظات/اسم ضيف. */
   @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
@@ -2321,6 +2336,9 @@ export class JoinBookingWaitlistDto {
   @IsString() @MaxLength(64) date!: string;
   @IsString() @MaxLength(16) startTime!: string;
   @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
+  /** ADV8 P2-X1: party size for a table wait (required + seat-capped
+   *  server-side for tables, stored on the waitlist row). */
+  @IsOptional() @IsInt() @Min(1) @Max(100) guests?: number;
 }
 export class CreateResourceDto {
   @IsString() @MaxLength(128) categoryId!: string;
@@ -21844,9 +21862,63 @@ export class CommerceService {
     const slotFull: Record<string, boolean> = {};
     const priceBySlot: Record<string, number> = {};
     const bookedSlotTimes: string[] = [];
-    for (let m = 0; m + _slotMins <= 24 * 60; m += _slotMins) {
+    // ADV8 P2-B2b: the grid is anchored like creation (salon/doctor:
+    // workingHours.from, so a 10:15 chair offers 10:15/10:45 keys,
+    // not midnight 10:00/10:30), and a slot is full when the DAY is
+    // closed for it — vendor closure/vacation, resource day-off /
+    // non-working weekday, emergency absence, disabled slot, outside
+    // working hours, or a start already past today — not capacity
+    // alone. A holiday slot must never read «free» in this field.
+    const _slotWh = workingHoursWindow(r);
+    const _slotAnchor =
+      (r.type === 'salon' || r.type === 'doctor') && _slotWh
+        ? minutesOf(_slotWh.from)
+        : 0;
+    const _slotDayOff = (doctorSettings?.daysOff ?? r.daysOff ?? []).includes(
+      date,
+    );
+    const _slotWorkingDays =
+      doctorSettings?.workingDays ??
+      (r.workingDays?.length ? r.workingDays : null);
+    const _slotNonWorkingDay =
+      _slotWorkingDays !== null && !_slotWorkingDays.includes(weekdayOf(date));
+    const _slotToday = date === cairoTodayStr();
+    const _slotNowMin = cairoNowMinutes();
+    const _slotClosedAt = (m: number): boolean => {
+      // vendor closure is judged per slot below (vendorSlotAvailable
+      // knows overnight windows belong to the previous working day).
+      if (!_bookable) return true;
+      if (_slotDayOff || _slotNonWorkingDay) return true;
+      if (_slotToday && m <= _slotNowMin) return true;
+      if (
+        r.type === 'doctor' &&
+        doctorSettings?.disabledSlots.includes(Math.floor(m / 60))
+      )
+        return true;
+      if (disabledSlotOverlaps(r.disabledSlots, m, m + _slotMins)) return true;
+      if (absenceOverlapsBooking(r.absenceWindows, date, hhmmOf(m), _slotMins))
+        return true;
+      if (_slotWh && !slotWithinWorkingHours(_slotWh, m, _slotMins))
+        return true;
+      if (
+        _availVendor &&
+        !vendorSlotAvailable(
+          _availVendor,
+          date,
+          hhmmOf(m),
+          hhmmOf(m + _slotMins),
+        ).ok
+      )
+        return true;
+      return false;
+    };
+    for (
+      let m = _slotAnchor % _slotMins;
+      m + _slotMins <= 24 * 60;
+      m += _slotMins
+    ) {
       const key = hhmmOf(m);
-      const full = !_bookable || _slotFullAt(m);
+      const full = _slotClosedAt(m) || _slotFullAt(m);
       slotFull[key] = full;
       if (full) bookedSlotTimes.push(key);
       priceBySlot[key] =
@@ -23283,11 +23355,66 @@ export class CommerceService {
       const startMin = toMinutes(newStart);
       const endMin = startMin + slotMinutes;
       if (vr.purpose === 'meeting') {
-        // adv5 P2-13: reschedule enforced no meeting hours while
-        // creation requires 8-22.
-        const h = Number(newStart.slice(0, 2));
-        if (h < 8 || h > 22)
-          throw new BadRequestException('مواعيد المقابلة من 8 صباحًا لـ10 مساءً');
+        // ADV8 P2-N6b: rescheduling a meeting re-runs EVERY creation
+        // gate (09:00–21:00 window incl. END, slot grid from 09:00,
+        // a live hall booking behind it, never during the party) —
+        // the old 8–22 start-hour check let a meeting move into a
+        // booked party, off-grid, ending 23:00.
+        if (startMin < 9 * 60 || endMin > 21 * 60) {
+          throw new BadRequestException(
+            'مواعيد مقابلة صاحب القاعة من 09:00 لـ21:00',
+          );
+        }
+        if ((startMin - 9 * 60) % slotMinutes !== 0) {
+          throw new BadRequestException(
+            `مواعيد المقابلة بتبدأ كل ${slotMinutes} دقيقة من 09:00`,
+          );
+        }
+        const meetingResource = vr.resourceId
+          ? await this.resources.findOne({ where: { id: vr.resourceId } })
+          : null;
+        if (
+          !meetingResource ||
+          meetingResource.type !== 'hall' ||
+          meetingResource.vendorId !== v.id
+        ) {
+          throw new BadRequestException(
+            'موعد المقابلة لقاعة محجوزة عند النشاط ده بس',
+          );
+        }
+        const hallBooking = await this.bookings.findOne({
+          where: {
+            userId: vr.userId,
+            vendorId: v.id,
+            resourceId: meetingResource.id,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+          order: { date: 'DESC' },
+        });
+        if (!hallBooking || String(hallBooking.date).slice(0, 10) < newDate) {
+          throw new BadRequestException(
+            'موعد مقابلة صاحب القاعة بيتحجز بعد حجز القاعة نفسه — احجز القاعة الأول',
+          );
+        }
+        const sameDayParty = await this.bookings.find({
+          where: {
+            vendorId: v.id,
+            resourceId: meetingResource.id,
+            date: newDate,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        });
+        const partyClash = sameDayParty
+          .filter((b) => !isStaleAwaitingBooking(b))
+          .some((b) => {
+            const iv = bookingInterval(b, 0);
+            return intervalsOverlap(startMin, endMin, iv.startMin, iv.endMin);
+          });
+        if (partyClash) {
+          throw new BadRequestException(
+            'المقابلة ماينفعش تكون وقت الحفلة المحجوزة نفسها — اختر وقتًا قبلها أو يومًا تاني',
+          );
+        }
       }
       if (vr.purpose !== 'meeting') {
         if (!hours) {
@@ -23924,8 +24051,17 @@ export class CommerceService {
             : '09:00'),
         workingTo: wh?.to ?? v.workingHours?.to ?? '23:00',
         slotMinutes: slotMins,
-        workingDays: ds?.workingDays ?? v.workingDays ?? null,
-        daysOff: ds?.daysOff ?? [],
+        // ADV8 P2-B3b: non-doctor resources carry their OWN
+        // workingDays/daysOff (salon chair / lesson); a legacy []
+        // is «every day», and the vendor list is only a fallback.
+        workingDays:
+          ds?.workingDays ??
+          (saved.workingDays?.length
+            ? saved.workingDays
+            : v.workingDays?.length
+              ? v.workingDays
+              : null),
+        daysOff: ds?.daysOff ?? saved.daysOff ?? [],
         disabledStartHours: ds?.disabledSlots ?? [],
         capacityPerSlot: resourceCapacity(saved).half,
         notBefore: new Date(),
@@ -28015,7 +28151,7 @@ export class CommerceService {
               date: shiftDateStr(dto.date, i * interval),
               quoteId: i === 0 ? dto.quoteId : undefined,
               idempotencyKey: dto.idempotencyKey
-                ? `${dto.idempotencyKey.slice(0, 120)}:s${i}`
+                ? packageSessionIdempotencyKey(dto.idempotencyKey, i)
                 : undefined,
             },
             { sessionIndex: i, packageSessions: sessions },
@@ -29200,13 +29336,135 @@ export class CommerceService {
     const duration = coerceServiceDurationMinutes(dto.durationMinutes, 60);
     if (duration === null)
       throw new BadRequestException('مدة الانتظار من 15 لـ480 بخطوات 15');
+    // ADV8 P2-X1: a wait is only for a slot that could actually be
+    // booked — same type/section binding, grid, working days,
+    // days off, disabled/absence and party-size gates as creation.
+    // A disguised chair under a restaurant (or a table under
+    // education), an off-grid salon start, a non-hour lesson, a
+    // holiday wait or an over-seat party can never free up.
+    let waitGuests: number | null = null;
     if (dto.resourceId) {
       const r = UUID_RE.test(dto.resourceId)
         ? await this.resources.findOne({ where: { id: dto.resourceId } })
         : null;
       if (!r || r.vendorId !== vendor.id || !r.isActive)
         throw new BadRequestException('المورد مش متاح للانتظار دلوقتي');
+      if (
+        !resourceTypeAllowedInSlug(waitCat.slug, r.type) ||
+        !resourceTypeAllowedInCategorySalon(
+          r.type,
+          waitCat.slug,
+          vendor.carsKind,
+        )
+      ) {
+        throw new BadRequestException(
+          'المورد ده مش من أنواع قسم النشاط — الانتظار غير متاح له',
+        );
+      }
+      const wh = workingHoursWindow(r);
+      const slotMins =
+        r.type === 'doctor'
+          ? (wh?.slotMinutes ?? 60)
+          : (r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60));
+      if (r.type === 'salon' || r.type === 'doctor') {
+        if (
+          !startAlignedToGrid(
+            minutesOf(startTime),
+            slotMins,
+            wh ? minutesOf(wh.from) : 0,
+          )
+        ) {
+          throw new BadRequestException(
+            `بداية الموعد لازم تكون على شبكة ${slotMins} دقيقة من بداية الدوام`,
+          );
+        }
+      } else if (!startOnHourGrid(startTime)) {
+        throw new BadRequestException(
+          r.type === 'lesson'
+            ? 'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة'
+            : 'مواعيد الحجز بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+        );
+      }
+      const ds = r.type === 'doctor' ? doctorSettingsOf(r) : null;
+      if ((ds?.daysOff ?? r.daysOff ?? []).includes(dto.date)) {
+        throw new BadRequestException(
+          'المورد ده إجازة في التاريخ ده — اختر يوم تاني',
+        );
+      }
+      const waitWorkingDays =
+        ds?.workingDays ?? (r.workingDays?.length ? r.workingDays : null);
+      if (
+        waitWorkingDays !== null &&
+        !waitWorkingDays.includes(weekdayOf(dto.date))
+      ) {
+        throw new BadRequestException(
+          `المورد ده مش بيشتغل يوم ${WEEKDAY_AR[weekdayOf(dto.date)]} — اختر يوم تاني`,
+        );
+      }
+      if (
+        ds?.disabledSlots.includes(hourNum(startTime) ?? -1) ||
+        disabledSlotOverlaps(
+          r.disabledSlots,
+          minutesOf(startTime),
+          minutesOf(startTime) + duration,
+        )
+      ) {
+        throw new BadRequestException(
+          'الموعد ده مقفول من النشاط — اختر وقت تاني',
+        );
+      }
+      if (
+        absenceOverlapsBooking(r.absenceWindows, dto.date, startTime, duration)
+      ) {
+        throw new BadRequestException(
+          `«${r.nameAr}» غير متاح في الموعد ده لظرف طارئ — اختر وقتًا آخر`,
+        );
+      }
+      if (wh && !slotWithinWorkingHours(wh, minutesOf(startTime), duration)) {
+        throw new BadRequestException(
+          `خارج مواعيد العمل (${wh.from}–${wh.to})`,
+        );
+      }
+      if (r.type === 'table') {
+        const seatCap = r.seats ?? 30;
+        if (dto.guests === undefined || dto.guests === null) {
+          throw new BadRequestException(
+            `عدد الأشخاص إجباري لانتظار الطاولة — من 1 لحد ${seatCap} (سعة الطاولة)`,
+          );
+        }
+        if (
+          !Number.isInteger(dto.guests) ||
+          dto.guests < 1 ||
+          dto.guests > seatCap
+        ) {
+          throw new BadRequestException(
+            `عدد الأشخاص لازم يكون من 1 لحد ${seatCap} (سعة الطاولة)`,
+          );
+        }
+        waitGuests = dto.guests;
+      }
+    } else if (waitCat.slug === 'education') {
+      if (!startOnHourGrid(startTime)) {
+        throw new BadRequestException(
+          'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+        );
+      }
+    } else if (!bookingStartAligned(startTime, 30)) {
+      throw new BadRequestException(
+        'وقت البدء لازم يكون على بداية ساعة أو نص ساعة — اختر وقتًا من المواعيد المعروضة',
+      );
     }
+    // Vendor-level days/hours/vacation gate every wait, resource or not.
+    const waitSlotOk = vendorSlotAvailable(
+      vendor,
+      dto.date,
+      startTime,
+      addMinutes(startTime, duration),
+    );
+    if (!waitSlotOk.ok)
+      throw new BadRequestException(
+        waitSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل',
+      );
     if (dto.productId) {
       const pr = UUID_RE.test(dto.productId)
         ? await this.products.findOne({ where: { id: dto.productId } })
@@ -29279,7 +29537,18 @@ export class CommerceService {
             (w.productId ?? null) === (dto.productId ?? null) &&
             w.durationMinutes === duration,
         );
-        if (dup) return dup;
+        if (dup) {
+          // Same slot, new party size: the stored wait follows the
+          // latest (already seat-validated) guests count.
+          if (waitGuests !== null && dup.guests !== waitGuests) {
+            await repo.update(
+              { id: dup.id, status: dup.status },
+              { guests: waitGuests },
+            );
+            dup.guests = waitGuests;
+          }
+          return dup;
+        }
         if (live.length >= 10)
           throw new BadRequestException(
             'عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا',
@@ -29293,6 +29562,7 @@ export class CommerceService {
             date: dto.date,
             startTime,
             durationMinutes: duration,
+            guests: waitGuests,
             status: 'waiting',
           }),
         );

@@ -221,6 +221,25 @@ export function serviceRequestExpired(r: {
   const d = String(r.date).slice(0, 10);
   return d < today || (d === today && r.timeHour <= hour);
 }
+/** ADV8 P2-S3b: one quote-expiry truth (7 days from creation) for
+ *  presentation, update and idempotent replay — an expired quote
+ *  can neither be chosen nor edited nor replayed as live. */
+export function serviceQuoteExpired(
+  q: { createdAt: Date | string },
+  now: number = Date.now(),
+): boolean {
+  return now > new Date(q.createdAt).getTime() + 7 * 86400000;
+}
+/** ADV8 P2-S1b: the status every list SHOWS — a stale open request
+ *  reads 'expired' everywhere, not only after its owner creates
+ *  another request (the lazy flip in create). */
+export function presentedServiceRequestStatus(r: {
+  status: string;
+  date: string;
+  timeHour: number;
+}): string {
+  return r.status === 'open' && serviceRequestExpired(r) ? 'expired' : r.status;
+}
 /** Who is looking at a presented request (P1-6): a vendor sees only
  *  his own offers/quotes and no customer name until the job is his. */
 export type ServiceRequestViewer =
@@ -647,8 +666,7 @@ export class ServiceRequestsService {
             expiresAt: new Date(
               new Date(q.createdAt).getTime() + 7 * 86400000,
             ).toISOString(),
-            expired:
-              Date.now() > new Date(q.createdAt).getTime() + 7 * 86400000,
+            expired: serviceQuoteExpired(q),
           };
         });
       // Depths P1-2: before assignment a matching vendor gets the
@@ -674,6 +692,8 @@ export class ServiceRequestsService {
         ...(hideCustomer
           ? { description: null, pickup: null, destination: null }
           : {}),
+        // ADV8 P2-S1b: derived expiry in EVERY presentation.
+        status: presentedServiceRequestStatus(r),
         no: r.requestNumber,
         customerName: hideCustomer ? null : (customer?.fullName ?? null),
         customerTitle:
@@ -983,26 +1003,43 @@ export class ServiceRequestsService {
           .map((c) => c.id);
         // ADV7 P2-S2: load is capped IN THE QUERY (the 100-notify
         // cap used to run only after loading every vendor/product
-        // in the section). Deterministic order; 500 candidate
-        // vendors / 2000 service products bound one broadcast.
-        const vs = await this.vendors.find({
-          where: { status: 'approved', categoryId: In(activeCatIds) },
-          order: { createdAt: 'ASC', id: 'ASC' },
-          take: 500,
-        });
+        // in the section). 500 candidate vendors / 2000 service
+        // products bound one broadcast.
+        // ADV8 P2-S2b: the cap must not starve newer activities —
+        // oldest-first meant vendor #501 NEVER got a broadcast.
+        // Order is a deterministic per-request rotation
+        // (md5(id || requestId)): every request shuffles who is
+        // inside the cap, reproducibly for that request. Products
+        // are additionally type-matched IN SQL before their cap,
+        // so 2000 unrelated services cannot crowd out the match.
+        const vs = await this.vendors
+          .createQueryBuilder('v')
+          .where('v.status = :status', { status: 'approved' })
+          .andWhere('v."categoryId" IN (:...activeCatIds)', { activeCatIds })
+          .orderBy('md5(v.id::text || :seed)', 'ASC')
+          .setParameter('seed', saved.id)
+          .take(500)
+          .getMany();
         const candidates = vs.filter(
           (v) => !isActivityFrozen(v) && v.ownerId !== user.id,
         );
         if (candidates.length) {
-          const serviceProducts = await this.products.find({
-            where: {
-              kind: 'service',
-              isAvailable: true,
-              vendorId: In(candidates.map((v) => v.id)),
-            },
-            order: { createdAt: 'ASC', id: 'ASC' },
-            take: 2000,
-          });
+          const typeLike = `%${saved.type.replace(/[%_\\]/g, '\\$&')}%`;
+          const serviceProducts = await this.products
+            .createQueryBuilder('p')
+            .where('p.kind = :kind', { kind: 'service' })
+            .andWhere('p."isAvailable" = true')
+            .andWhere('p."vendorId" IN (:...candidateIds)', {
+              candidateIds: candidates.map((v) => v.id),
+            })
+            .andWhere(
+              '(p."nameAr" ILIKE :typeLike OR p.description ILIKE :typeLike)',
+              { typeLike },
+            )
+            .orderBy('md5(p.id::text || :seed)', 'ASC')
+            .setParameter('seed', saved.id)
+            .take(2000)
+            .getMany();
           const slugById = new Map(typeCats.map((c) => [c.id, c.slug]));
           recipients = candidates.filter((v) =>
             this.vendorServiceTypes(
@@ -1104,15 +1141,31 @@ export class ServiceRequestsService {
       }
     }
     const { take, skip } = serviceRequestPage(limit, offset);
-    const rows = await this.requests.find({
-      where: {
-        ...(wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus }),
-        ...(scopeVendorId ? { vendorId: scopeVendorId } : {}),
-      },
-      order: { createdAt: 'DESC' },
-      take,
-      skip,
-    });
+    // ADV8 P2-S1b: the open queue excludes stale-open rows and the
+    // expired list includes them — expiry is a date/hour fact, not
+    // only the lazily-flipped stored status.
+    const { today, hour } = cairoNowParts();
+    const qb = this.requests
+      .createQueryBuilder('r')
+      .orderBy('r."createdAt"', 'DESC')
+      .take(take)
+      .skip(skip);
+    if (scopeVendorId)
+      qb.andWhere('r."vendorId" = :scopeVendorId', { scopeVendorId });
+    if (wanted === 'open') {
+      qb.andWhere(
+        `r.status = 'open' AND (r.date > :today OR (r.date = :today AND r."timeHour" > :hour))`,
+        { today, hour },
+      );
+    } else if (wanted === 'expired') {
+      qb.andWhere(
+        `(r.status = 'expired' OR (r.status = 'open' AND (r.date < :today OR (r.date = :today AND r."timeHour" <= :hour))))`,
+        { today, hour },
+      );
+    } else if (wanted !== 'all') {
+      qb.andWhere('r.status = :wanted', { wanted });
+    }
+    const rows = await qb.getMany();
     // P1-6: a scoped delegate reads as that vendor (own quotes only,
     // no customer names on open jobs); owner/unscoped staff full.
     return this.presentMany(
@@ -1157,7 +1210,8 @@ export class ServiceRequestsService {
       .createQueryBuilder('r')
       .where('r."userId" <> :uid', { uid: user.id })
       .andWhere(
-        `((r."vendorId" IN (:...myIds) AND r.status IN ('open','accepted','assigned','confirmed'))
+        `((r."vendorId" IN (:...myIds) AND (r.status IN ('accepted','assigned','confirmed')
+              OR (r.status = 'open' AND (r.date > :today OR (r.date = :today AND r."timeHour" > :hour)))))
           OR (r."vendorId" IS NULL AND r.status = 'open' AND r.type IN (:...types)
               AND (r.date > :today OR (r.date = :today AND r."timeHour" > :hour))))`,
         {
@@ -1207,7 +1261,10 @@ export class ServiceRequestsService {
           const mineEarly = await this.myServiceVendors(user.id, true);
           if (mineEarly.some((v) => v.id === earlyProduct.vendorId)) {
             const prior = await this.quotes.findOne({
-              where: { vendorId: earlyProduct.vendorId, idempotencyKey: earlyKey },
+              where: {
+                vendorId: earlyProduct.vendorId,
+                idempotencyKey: earlyKey,
+              },
             });
             if (prior) {
               if (
@@ -1218,6 +1275,17 @@ export class ServiceRequestsService {
               ) {
                 throw new ConflictException(
                   'مفتاح عدم التكرار ده اتستخدم لعرض سعر مختلف',
+                );
+              }
+              // ADV8 P2-S3b: a withdrawn (or expired) quote is never
+              // replayed as success — same rule as a cancelled
+              // booking (ADV7 P1-E1). Mint a new intent/key.
+              if (
+                prior.status === 'withdrawn' ||
+                (prior.status === 'open' && serviceQuoteExpired(prior))
+              ) {
+                throw new ConflictException(
+                  'عرض السعر الأصلي المرتبط بمفتاح عدم التكرار ده اتسحب أو انتهى — ابعت عرضًا جديدًا',
                 );
               }
               return (await this.presentQuotes(requestId)).find(
@@ -1305,6 +1373,15 @@ export class ServiceRequestsService {
         ) {
           throw new ConflictException(
             'مفتاح عدم التكرار ده اتستخدم لعرض سعر مختلف',
+          );
+        }
+        // ADV8 P2-S3b: withdrawn/expired replay is a 409, not success.
+        if (
+          prior.status === 'withdrawn' ||
+          (prior.status === 'open' && serviceQuoteExpired(prior))
+        ) {
+          throw new ConflictException(
+            'عرض السعر الأصلي المرتبط بمفتاح عدم التكرار ده اتسحب أو انتهى — ابعت عرضًا جديدًا',
           );
         }
         return (await this.presentQuotes(requestId)).find(
@@ -1487,6 +1564,14 @@ export class ServiceRequestsService {
     if (serviceRequestExpired(r)) {
       throw new BadRequestException('موعد الطلب ده فات');
     }
+    // ADV8 P2-S3b: the QUOTE's own 7-day expiry gates editing too —
+    // no price change (and no customer notice) for an offer that
+    // can no longer be chosen. Withdraw stays allowed (cleanup).
+    if (serviceQuoteExpired(quote)) {
+      throw new BadRequestException(
+        'عرض السعر ده انتهت صلاحيته (7 أيام) — ابعت عرضًا جديدًا بدل تعديله',
+      );
+    }
     // ADV6 P2-21: re-pricing carries submitQuote's gates — no quote
     // edits (or customer notices) inside a disabled section or from
     // a frozen activity. Withdraw stays allowed (cleanup).
@@ -1516,13 +1601,11 @@ export class ServiceRequestsService {
     }
     // ADV7 P2-S3: an empty note CLEARS it (null), and a patch that
     // changes nothing is refused — no phantom audit/notify.
-    if (dto.note !== undefined)
-      patch.note = (dto.note.trim() || null) as never;
+    if (dto.note !== undefined) patch.note = (dto.note.trim() || null) as never;
     const _changed =
       (patch.price !== undefined &&
         Number(patch.price) !== Number(quote.price)) ||
-      (dto.note !== undefined &&
-        (patch.note ?? null) !== (quote.note ?? null));
+      (dto.note !== undefined && (patch.note ?? null) !== (quote.note ?? null));
     if (!_changed) throw new BadRequestException('مفيش تعديل تبعته');
     const claim = await this.quotes.update(
       { id: quote.id, status: 'open' },
@@ -1631,7 +1714,13 @@ export class ServiceRequestsService {
     // Coverage P1-1: finishing an UNPINNED broadcast request must
     // name the activity that did the work — reports/money never
     // attach to an unconfirmed activity.
-    if (isOwner && !isMine && dto.status === 'done' && !r.vendorId && !pinVendorId) {
+    if (
+      isOwner &&
+      !isMine &&
+      dto.status === 'done' &&
+      !r.vendorId &&
+      !pinVendorId
+    ) {
       throw new BadRequestException(
         'حدد النشاط اللي نفّذ الطلب قبل تعليمه منجز — الطلب لسه مش مثبّت على نشاط',
       );
@@ -1971,21 +2060,21 @@ export class ServiceRequestsService {
     let claim: { affected?: number | null };
     try {
       claim = await this.requests.update(
-      // Pinning claims the still-unpinned row too: two vendors
-      // racing to accept/assign an owner-moved (accepted, unpinned)
-      // request — exactly one pins it, the loser 409s.
-      pinVendorId
-        ? { id: r.id, status: statusBefore, vendorId: IsNull() }
-        : { id: r.id, status: statusBefore },
-      {
-        status: dto.status,
-        ...(pinVendorId
-          ? { vendorId: pinVendorId }
-          : confirmVendorId && !r.vendorId
-            ? { vendorId: confirmVendorId }
-            : {}),
-        ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
-      },
+        // Pinning claims the still-unpinned row too: two vendors
+        // racing to accept/assign an owner-moved (accepted, unpinned)
+        // request — exactly one pins it, the loser 409s.
+        pinVendorId
+          ? { id: r.id, status: statusBefore, vendorId: IsNull() }
+          : { id: r.id, status: statusBefore },
+        {
+          status: dto.status,
+          ...(pinVendorId
+            ? { vendorId: pinVendorId }
+            : confirmVendorId && !r.vendorId
+              ? { vendorId: confirmVendorId }
+              : {}),
+          ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
+        },
       );
     } catch (e) {
       // Coverage P1-3: partial unique index on bookingId is the
