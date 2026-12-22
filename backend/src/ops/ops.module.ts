@@ -5528,6 +5528,9 @@ export class OpsService {
     // same-owner dedup. Legacy rows with receiptNumberNorm NULL are
     // still scanned and JS-verified below, so no pre-column row is
     // ever skipped; that set only shrinks.
+    // Stage5 catalog audit P1 union: exotic-script raw refs are
+    // also loaded (OR branch below) in case a stored norm was
+    // written by an older folding; JS re-verification is exact.
     const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
     const rows =
       typeof repo.createQueryBuilder === 'function'
@@ -5542,7 +5545,7 @@ export class OpsService {
               'a.createdById',
             ])
             .where(
-              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL))',
+              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL) OR a."receiptNumber" !~ '^[A-Za-z0-9٠-٩۰-۹０-９[:space:]\\-–—_.#/:;،٬']+$')',
               { norm },
             )
             .getMany()

@@ -9412,6 +9412,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       price: p.price,
       oldPrice: p.oldPrice,
       imageUrl: p.imageUrl,
+      // Stage5 independent audit P2: the AI label recomputed above
+      // (image changed to/from an approved AI URL) must ride the
+      // patch — without it the locked row kept the stale flag, so
+      // an AI image could lose its label (or an own photo keep a
+      // false one) on every image-changing edit.
+      imageAiGenerated: p.imageAiGenerated,
       quantityType: p.quantityType,
       menuSection: p.menuSection,
       menuSectionEn: p.menuSectionEn,
