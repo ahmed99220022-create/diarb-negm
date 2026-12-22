@@ -7462,8 +7462,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       else if (side === 'descriptionAr')
         p.descriptionAr = bilingualPair(null, p.descriptionEn).ar || null;
     };
-    if (typeof field === 'string' && field) {
+    // P3 (2026-12-22): only an ABSENT field means a full retry.
+    // A present non-string / empty / unknown field is a 400 with
+    // no DB/audit effect, matching translation/edit — previously
+    // e.g. field:123 silently ran the full retry.
+    if (field !== undefined) {
       if (
+        typeof field !== 'string' ||
         !['nameAr', 'nameEn', 'descriptionAr', 'descriptionEn'].includes(field)
       )
         throw new BadRequestException('حقل الترجمة مش معروف.');
