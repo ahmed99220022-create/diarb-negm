@@ -25,6 +25,13 @@ jobs:
         run: ./node_modules/.bin/eslint src/jobs/jobs.module.ts src/service-requests/service-requests.module.ts src/jobs-svcreq-adv-20261222.spec.ts src/jobs-svcreq-followup-20261222.spec.ts src/jobs-svcreq-remaining3-20261222.spec.ts src/jobs-svcreq-remaining4-20261222.spec.ts
       - name: Targeted jest
         run: TZ=Africa/Cairo ./node_modules/.bin/jest src/jobs-svcreq-remaining3-20261222.spec.ts src/jobs-svcreq-remaining4-20261222.spec.ts src/jobs-svcreq-followup-20261222.spec.ts src/jobs-svcreq-adv-20261222.spec.ts src/sections8-adv8-fix-20261222.spec.ts src/workflows-rerun.spec.ts src/coverage-service-20261221.spec.ts --runInBand
+      - name: tsc (classification: baseline mailer/ops break expected)
+        if: always()
+        continue-on-error: true
+        run: |
+          ./node_modules/.bin/tsc --noEmit > /tmp/tsc.txt 2>&1; echo "tsc exit: $?"
+          echo "tsc errors total: $(grep -c 'error TS' /tmp/tsc.txt || true)"
+          echo "tsc errors in touched files:"; grep -E '^(src/jobs/jobs|src/service-requests/service-requests|src/jobs-svcreq-)' /tmp/tsc.txt || echo none
       - name: Frontend static wiring check (not dynamic browser)
         if: always()
         working-directory: .
