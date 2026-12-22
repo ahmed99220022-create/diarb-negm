@@ -23,7 +23,14 @@
  *  NODE_ENV on the platform cannot re-enable synchronize.
  *
  *  Rollback of the flip itself is one env var:
- *  DB_SYNCHRONIZE=true + DB_ALLOW_PROD_SYNCHRONIZE=true, restart.
+ *  DB_SYNCHRONIZE=true + DB_ALLOW_PROD_SYNCHRONIZE=true, restart —
+ *  BUT since 2026-12-22 that opt-in is scoped to EMPTY /
+ *  synchronize-managed databases only: synchronize-guard.ts probes
+ *  the target read-only before any DDL and REFUSES the boot against
+ *  a migrated DB (schema_migrations present, or FK/CHECK hardening
+ *  fingerprint), with no env override, because one such boot was
+ *  measured dropping FK 46->5 / CHECK 223->17 / indexes 435->396
+ *  silently and run-all could not fully restore them.
  *  See backend/migrations/README.md § "Synchronize-off workflow". */
 export interface SynchronizeEnv {
   DB_SYNCHRONIZE?: string;
@@ -95,7 +102,9 @@ export function resolveSynchronize(env: SynchronizeEnv = process.env): boolean {
     ) {
       throw new Error(
         'DB_SYNCHRONIZE=true in production requires DB_ALLOW_PROD_SYNCHRONIZE=true ' +
-          '(deliberate temporary escape hatch). Production schema changes go through ' +
+          '(deliberate temporary escape hatch, EMPTY/synchronize-managed ' +
+          'databases only — synchronize-guard.ts refuses a migrated DB ' +
+          'regardless). Production schema changes go through ' +
           'backend/migrations/run-all.sh — see backend/migrations/README.md.',
       );
     }

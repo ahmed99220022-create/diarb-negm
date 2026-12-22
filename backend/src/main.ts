@@ -95,6 +95,7 @@ import {
   assertBootLeaderGateForBoot,
 } from './boot-leader';
 import { resolveDbSsl, resolveSynchronize } from './db-config';
+import { assertSynchronizeTargetSafe } from './synchronize-guard';
 import {
   dispatchExternalAlert,
   flushExternalAlerts,
@@ -543,6 +544,15 @@ async function bootstrap() {
   // with missing/unsafe required config or test-only switches
   // (prod-env.ts). Local dev/test is unaffected.
   assertProductionConfig();
+  // Synchronize drift guard (src/synchronize-guard.ts) BEFORE the
+  // boot-leader gate and every pre-boot mutation below: synchronize
+  // ON against a migrated DB is refused here, before dedupe/
+  // timestamp-conversion/TypeORM can alter or drop any migration
+  // FK/CHECK/index hardening (measured FK 46->5, CHECK 223->17,
+  // indexes 435->396 in one silent boot). Empty/synchronize-managed
+  // DBs boot as before; synchronize OFF never probes. app.module
+  // re-checks inside the TypeORM options factory for direct boots.
+  await assertSynchronizeTargetSafe();
   // D2 — boot leader gate (src/boot-leader.ts): seed, RLS and every
   // heal/backfill below run on ONE replica per boot wave instead of
   // every replica. Bypassed when synchronize will run (local dev /

@@ -8,6 +8,19 @@ double opt-in `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true`.
 Local dev/CI still default synchronize ON. The SQL files must
 converge with `src/entities.ts`: same columns, same index names.
 
+> **Synchronize drift guard (2026-12-22, `src/synchronize-guard.ts`):**
+> the opt-in above is scoped to **empty / synchronize-managed
+> databases only** (fresh local dev / CI / e2e). Before any pre-boot
+> mutation or TypeORM DDL, the boot probes the target read-only and
+> **refuses to start** with synchronize ON against a migrated DB
+> (`schema_migrations` present — even empty/interrupted — or an
+> FK/CHECK hardening fingerprint far above the entity baseline).
+> No environment variable overrides the refusal. Measured reason:
+> one synchronize boot on a chain DB silently dropped FK 46→5,
+> CHECK 223→17, indexes 435→396, and re-running `run-all.sh` only
+> partly restored them (41/46, 216/223, 400/435). Remedy on a
+> migrated DB is always `DB_SYNCHRONIZE=false`.
+
 > Verified 2026-12-12 on throwaway PG: a synchronize boot **drops**
 > any FK, CHECK constraint or index that is not declared in entity
 > metadata. That is why `ultimate-db-hardening.sql` (FK/CHECK) is
@@ -474,9 +487,11 @@ live data):
 5. Rollback: code rollback is a redeploy of the previous build (it
    boots synchronize-off against the migrated schema as long as the
    migration was additive); constraint rollback is
-   `ultimate-db-hardening-rollback.sql`; synchronize escape hatch is
-   `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true` (temporary
-   only — it drops FK/CHECK hardening on boot).
+   `ultimate-db-hardening-rollback.sql`; the synchronize escape
+   hatch `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true`
+   no longer works against a migrated DB at all — the drift guard
+   refuses that boot before any DDL (empty/synchronize-managed
+   scope only, see top of this file).
 
 `fk-classification.json` classifies all 203 relationship columns
 (5 existing FK / 31 uuid-ready — all 31 now have `FK_dbh_*`

@@ -18,7 +18,8 @@ import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
 import { ContentI18nSubscriber } from './content-i18n.subscriber';
-import { resolveSynchronize, resolveDbSsl } from './db-config';
+import { resolveDbSsl } from './db-config';
+import { assertSynchronizeTargetSafe } from './synchronize-guard';
 import { isProductionLike } from './prod-env';
 import { parseOpsBool } from './env-bool';
 import { AuthModule } from './auth/auth.module';
@@ -297,7 +298,14 @@ export class HealthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forRoot({
+    // forRootAsync so the synchronize drift guard
+    // (synchronize-guard.ts) probes the target DB read-only BEFORE
+    // TypeORM can run synchronize DDL: synchronize ON against a
+    // migrated DB is refused (it silently drops FK/CHECK/index
+    // hardening); empty/synchronize-managed DBs boot as before;
+    // synchronize OFF (production) never probes.
+    TypeOrmModule.forRootAsync({
+      useFactory: async () => ({
       type: 'postgres',
       // Hosted Postgres (e.g. Supabase): set DATABASE_URL (full URI, SSL on).
       // Local dev: DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME as before.
@@ -316,7 +324,10 @@ export class HealthController {
       entities: ALL_ENTITIES,
       // ترجمة المحتوى عربي/إنجليزي على كل حفظ (أحمد 2026-12-15).
       subscribers: [ContentI18nSubscriber],
-      synchronize: resolveSynchronize(), // db-config.ts — prod defaults OFF, migrations own schema
+      // db-config.ts resolves the flag (prod defaults OFF, migrations
+      // own schema); synchronize-guard.ts additionally refuses ON
+      // against a migrated DB before any DDL can drop hardening.
+      synchronize: await assertSynchronizeTargetSafe(),
       // Fix round 6, I8 — the Supabase pooler round-trip dominates every
       // heavy read, so the API keeps a larger pool (default pg max is 10:
       // parallel boot fetches queued behind one 25 s subscribers call).
@@ -358,6 +369,7 @@ export class HealthController {
         process.env.DB_LOGGING === 'true' && !isProductionLike()
           ? ['query', 'error']
           : false,
+      }),
     }),
     AuthModule,
     CatalogModule,
