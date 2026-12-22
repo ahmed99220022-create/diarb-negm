@@ -242,6 +242,9 @@ FILES=(
   # + one-open-report partial unique (no new table; RLS in-file),
   # before the deny-all sweep.
   classifieds8-20261222.sql
+  # sections7 proof (2026-12-21): 'expired' status CHECK union for
+  # service_requests/viewing_requests (ADV7 P2-S1/P2-N6 writes).
+  sections7-expired-status-20261221.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
