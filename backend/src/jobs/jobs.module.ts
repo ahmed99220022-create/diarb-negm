@@ -923,22 +923,22 @@ export class JobsService {
         (tx) =>
           (tx ? tx.getRepository(JobApplication) : this.apps).save(
             this.apps.create({
-          jobId,
-          userId: user.id,
-          name: dto.name,
-          phone: normalizeEgyptianPhone(dto.phone),
-          notes: dto.notes,
-          // R35 (S4-D03/D-55): the CV file (data URL) + filename +
-          // experience summary the applicant sent are stored now (they
-          // used to be whitelisted away, so the employer saw name +
-          // phone only — and a bare filename with no file to open).
-          cvFileName: dto.cv?.trim() || undefined,
-          // Magic-bytes type check (see validateCvDataUrl): a
-          // disguised HTML/SVG/executable CV is a 400, never stored.
-          cvData: dto.cvData?.trim()
-            ? validateCvDataUrl(dto.cvData)
-            : undefined,
-          summary: dto.summary?.trim() || undefined,
+              jobId,
+              userId: user.id,
+              name: dto.name,
+              phone: normalizeEgyptianPhone(dto.phone),
+              notes: dto.notes,
+              // R35 (S4-D03/D-55): the CV file (data URL) + filename +
+              // experience summary the applicant sent are stored now (they
+              // used to be whitelisted away, so the employer saw name +
+              // phone only — and a bare filename with no file to open).
+              cvFileName: dto.cv?.trim() || undefined,
+              // Magic-bytes type check (see validateCvDataUrl): a
+              // disguised HTML/SVG/executable CV is a 400, never stored.
+              cvData: dto.cvData?.trim()
+                ? validateCvDataUrl(dto.cvData)
+                : undefined,
+              summary: dto.summary?.trim() || undefined,
             }),
           ),
       );

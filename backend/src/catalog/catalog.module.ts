@@ -2026,9 +2026,7 @@ export class CatalogService {
       // guard children too — deleting the category orphaned them.
       const used =
         (await tx.getRepository(Vendor).count({ where: { categoryId: id } })) +
-        (await tx
-          .getRepository(Product)
-          .count({ where: { categoryId: id } }));
+        (await tx.getRepository(Product).count({ where: { categoryId: id } }));
       if (used > 0)
         throw new ConflictException(
           `القسم ده مستخدم في ${used} نشاط/منتج — ماينفعش يتمسح`,
@@ -2427,24 +2425,24 @@ export class CatalogService {
       (tx) =>
         (tx ? tx.getRepository(Vendor) : this.vendors).save(
           this.vendors.create({
-        ...business,
-        ownerId: dto.ownerId,
-        status: 'approved' as Vendor['status'],
-        carsKind,
-        // R65 — the model rides on the created row (default
-        // 'subscription' when omitted); a commission-only row gets NO
-        // subscription terms below (ensureTermsForVendor skips it).
-        revenueModel: (revenueModel ??
-          'subscription') as Vendor['revenueModel'],
-        // R35 (sections item 8 / D-48): no details passed -> {} — offer
-        // ONLY explicitly registered details (see createVendor above).
-        // Audit R1-A (F-A2): normalize the legacy nested bankAccount
-        // shape FIRST — see normalizePaymentDetails.
-        paymentDetails: hasPaymentDetail(
-          normalizePaymentDetails(dto.paymentDetails),
-        )
-          ? sanitizePaymentDetails(dto.paymentDetails)
-          : {},
+            ...business,
+            ownerId: dto.ownerId,
+            status: 'approved' as Vendor['status'],
+            carsKind,
+            // R65 — the model rides on the created row (default
+            // 'subscription' when omitted); a commission-only row gets NO
+            // subscription terms below (ensureTermsForVendor skips it).
+            revenueModel: (revenueModel ??
+              'subscription') as Vendor['revenueModel'],
+            // R35 (sections item 8 / D-48): no details passed -> {} — offer
+            // ONLY explicitly registered details (see createVendor above).
+            // Audit R1-A (F-A2): normalize the legacy nested bankAccount
+            // shape FIRST — see normalizePaymentDetails.
+            paymentDetails: hasPaymentDetail(
+              normalizePaymentDetails(dto.paymentDetails),
+            )
+              ? sanitizePaymentDetails(dto.paymentDetails)
+              : {},
           }),
         ),
     );
@@ -6539,30 +6537,30 @@ export class CatalogService {
       (tx) =>
         (tx ? tx.getRepository(Product) : this.products).save(
           this.products.create({
-        ...rest,
-        menuSection: rest.menuSection?.trim() || null,
-        sortOrder: rest.sortOrder ?? 0,
-        batchCode: rest.batchCode?.trim() || null,
-        vendorId,
-        sizes: normSizes,
-        sizePrices: normSizePrices,
-        extras: normalizeProductExtras(extras),
-        expiryDate: normalizeExpiryDate(expiryDate),
-        nameAr: rest.nameAr.trim(),
-        description,
-        price: roundPrice(rest.price),
-        oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
-        // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
-        // صاحب الصورة يحتفظ بها كما هي.
-        imageUrl: resolveProductImageForWrite(rest.imageUrl, {
-          nameAr: rest.nameAr,
-          description,
-          categorySlug: cat?.slug ?? null,
-          categoryName: cat?.nameAr ?? null,
-          kind: rest.kind ?? 'product',
-        }),
-        quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
-        imageAiGenerated,
+            ...rest,
+            menuSection: rest.menuSection?.trim() || null,
+            sortOrder: rest.sortOrder ?? 0,
+            batchCode: rest.batchCode?.trim() || null,
+            vendorId,
+            sizes: normSizes,
+            sizePrices: normSizePrices,
+            extras: normalizeProductExtras(extras),
+            expiryDate: normalizeExpiryDate(expiryDate),
+            nameAr: rest.nameAr.trim(),
+            description,
+            price: roundPrice(rest.price),
+            oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
+            // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
+            // صاحب الصورة يحتفظ بها كما هي.
+            imageUrl: resolveProductImageForWrite(rest.imageUrl, {
+              nameAr: rest.nameAr,
+              description,
+              categorySlug: cat?.slug ?? null,
+              categoryName: cat?.nameAr ?? null,
+              kind: rest.kind ?? 'product',
+            }),
+            quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
+            imageAiGenerated,
           }),
         ),
     );

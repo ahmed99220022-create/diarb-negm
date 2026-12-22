@@ -7731,8 +7731,7 @@ export class OpsService {
         {
           entity: Employee,
           id: dto.managerId ?? null,
-          missing: () =>
-            new NotFoundException('سجل موظف المدير غير موجود'),
+          missing: () => new NotFoundException('سجل موظف المدير غير موجود'),
         },
       ],
       async (tx, locked) => {
@@ -7741,11 +7740,13 @@ export class OpsService {
           throw new BadRequestException(
             'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
           );
-        const e = await (
-          tx ? tx.getRepository(Employee) : this.employees
+        const e = await (tx
+          ? tx.getRepository(Employee)
+          : this.employees
         ).save(create());
-        await (
-          tx ? tx.getRepository(EmployeeActivity) : this.empActivity
+        await (tx
+          ? tx.getRepository(EmployeeActivity)
+          : this.empActivity
         ).save(
           this.empActivity.create({
             employeeId: e.id,
