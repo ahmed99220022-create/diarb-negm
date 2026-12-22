@@ -77,6 +77,7 @@ import {
   dispatchExternalAlert,
   insertDedupedNotification,
   recordOpsOutcome,
+  type FencingGuard,
 } from '../reliability';
 
 export interface BackupActor {
@@ -2813,7 +2814,7 @@ export class BackupService {
     }
   }
 
-  async nightlyTick(now = new Date()): Promise<string> {
+  async nightlyTick(now = new Date(), ctx?: FencingGuard): Promise<string> {
     try {
       if (!this.enabled()) return 'disabled';
       // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
@@ -2866,6 +2867,7 @@ export class BackupService {
       );
       return 'schema-missing';
     }
+    ctx?.assertCurrent();
     await this.reapStale();
     const today = cairoParts(now).date;
     const tonight = await this.ds.query<TonightRow[]>(
@@ -2893,6 +2895,7 @@ export class BackupService {
         now.getTime() - lastMs >= 15 * 60 * 1000 &&
         cairoParts(now).hour >= cfg.schedule.hourCairo
       ) {
+        ctx?.assertCurrent();
         const ok = await this.exportExistingBackup(localOnly.id);
         return ok ? 'local-only-uploaded' : 'local-only-retry-failed';
       }
@@ -2939,6 +2942,7 @@ export class BackupService {
       );
       return 'alert-missing';
     }
+    ctx?.assertCurrent();
     try {
       await this.create(
         'nightly',
@@ -2948,6 +2952,7 @@ export class BackupService {
       );
       return 'created';
     } catch (e) {
+      if (ctx && !ctx.isCurrent()) throw e;
       // 409 = يدوي شغال دلوقتي؛ الحصة/الفشل مسجلان صفًا وتدقيقًا أصلًا.
       return `failed:${(e as Error).message.slice(0, 80)}`;
     }

@@ -66,6 +66,10 @@ export interface BootLeaderGate {
   /** Reliability7 P2-6: false once the lock heartbeat dies —
    *  another replica may have become boot leader concurrently. */
   isCurrent(): boolean;
+  /** P1-2 fencing: throw once the lock heartbeat died, so boot
+   *  steps stop between mutations instead of racing the replica
+   *  that became leader. Inert for gate-off/local fail-open. */
+  assertCurrent(): void;
   /** Unlock + close the lock connection. Idempotent, never throws. */
   release(): Promise<void>;
 }
@@ -200,6 +204,7 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'gate-off',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
@@ -224,6 +229,7 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'transaction-pooler-no-dedicated-lock',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
@@ -243,6 +249,9 @@ export async function acquireBootLeaderLock(
         runBootWork: false,
         reason: 'held-by-other',
         isCurrent: () => false,
+        assertCurrent: () => {
+          throw new Error('[boot-leader] lock held by another replica');
+        },
         release: noopRelease,
       };
     }
@@ -265,6 +274,7 @@ export async function acquireBootLeaderLock(
       runBootWork: true,
       reason: 'lock-error',
       isCurrent: () => true,
+      assertCurrent: () => undefined,
       release: noopRelease,
     };
   }
@@ -289,6 +299,7 @@ export async function acquireBootLeaderLock(
     runBootWork: true,
     reason: 'acquired',
     isCurrent: () => ctx.isCurrent(),
+    assertCurrent: () => ctx.assertCurrent(),
     release: async () => {
       if (released) return;
       released = true;

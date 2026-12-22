@@ -1,8 +1,11 @@
 // Distributed rate limiting (global flood cap). Default OFF:
 // main.ts keeps the synchronous in-process middleware from
 // rate-limit-window.ts. With SCALE_RATE_LIMIT_REDIS=true the same
-// limits are counted in Redis (one Lua fixed-window script, so
-// N replicas share one budget instead of multiplying it by N).
+// limits are counted in Redis (one Lua weighted-sliding-window
+// script mirroring FixedWindowLimiter, so N replicas share one
+// budget instead of multiplying it by N — and enabling Redis no
+// longer weakens the cap to a fixed window with a 2x boundary
+// burst, stage5 reliability P2-4).
 // Redis failure falls back to the in-process limiter — limits get
 // looser per-replica during an outage, never absent, and the
 // precise per-surface auth limiters still apply on top.
@@ -33,6 +36,13 @@ function settled<T>(fn: () => T): Promise<T> {
 export interface RateLimitStore {
   /** true = allowed. */
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
+  /** Allowed + honest Retry-After (ms until the sliding tail
+   *  admits again), same contract as the in-process limiter. */
+  hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }>;
 }
 
 export class InProcessRateLimitStore implements RateLimitStore {
@@ -40,17 +50,63 @@ export class InProcessRateLimitStore implements RateLimitStore {
   hit(key: string, limit: number, windowMs: number): Promise<boolean> {
     return settled(() => this.limiter.hit(key, limit, windowMs));
   }
+  hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }> {
+    return settled(() => this.limiter.hitWithRetry(key, limit, windowMs));
+  }
 }
 
-// PTTL repair: a key that exists without a TTL (pre-existing key,
-// manual SET, restored dump) would otherwise count forever and
-// block the IP permanently — INCR only sets expiry on c==1.
-const FIXED_WINDOW_LUA = `
-local c = redis.call('INCR', KEYS[1])
-if c == 1 or redis.call('PTTL', KEYS[1]) == -1 then
-  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+// P2-4 weighted sliding window in Lua, mirroring
+// FixedWindowLimiter.hitWithRetry exactly: previous window decays
+// linearly, a DENIED hit is not counted (a flood cannot extend
+// its own lockout), Retry-After is the real admission instant.
+// State is a hash {count, prev, resetAt} under a NEW key prefix
+// (old fixed-window string counters are never read as hashes).
+// Server TIME is the clock, so replicas cannot skew the window.
+export const SLIDING_WINDOW_LUA = `
+-- dn-rl-sliding
+local limit = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local count = tonumber(redis.call('HGET', KEYS[1], 'count') or '0')
+local prev = tonumber(redis.call('HGET', KEYS[1], 'prev') or '0')
+local resetAt = tonumber(redis.call('HGET', KEYS[1], 'resetAt') or '0')
+if resetAt == 0 then
+  count = 0
+  prev = 0
+  resetAt = now + windowMs
+elseif now >= resetAt then
+  local passed = math.floor((now - resetAt) / windowMs) + 1
+  prev = (passed == 1) and count or 0
+  count = 0
+  resetAt = resetAt + passed * windowMs
 end
-return c`;
+local frac = (resetAt - now) / windowMs
+if frac < 0 then frac = 0 end
+if frac > 1 then frac = 1 end
+local effective = prev * frac + count + 1
+if effective <= limit then
+  count = count + 1
+  redis.call('HSET', KEYS[1], 'count', count, 'prev', prev, 'resetAt', resetAt)
+  redis.call('PEXPIRE', KEYS[1], windowMs * 2)
+  return {1, 0}
+end
+redis.call('HSET', KEYS[1], 'count', count, 'prev', prev, 'resetAt', resetAt)
+redis.call('PEXPIRE', KEYS[1], windowMs * 2)
+local retry
+if count < limit and prev > 0 then
+  retry = resetAt - ((limit - count - 1) / prev) * windowMs - now
+elseif count > 0 then
+  retry = resetAt + windowMs - ((limit - 1) / count) * windowMs - now
+else
+  retry = resetAt - now
+end
+if retry < 1 then retry = 1 end
+return {0, math.ceil(retry)}`;
 
 export class RedisRateLimitStore implements RateLimitStore {
   private fallback = new InProcessRateLimitStore();
@@ -59,19 +115,36 @@ export class RedisRateLimitStore implements RateLimitStore {
     private prefix = 'dn:rl:',
   ) {}
   async hit(key: string, limit: number, windowMs: number): Promise<boolean> {
+    return (await this.hitWithRetry(key, limit, windowMs)).allowed;
+  }
+  async hitWithRetry(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }> {
     try {
-      const count = await this.redis.command(
+      const res = await this.redis.command(
         'EVAL',
-        FIXED_WINDOW_LUA,
+        SLIDING_WINDOW_LUA,
         1,
         // Coverage P2-16: keys carry IPs/subjects — hash them like
-        // the shared limiter, never cleartext in Redis.
-        this.prefix + createHash('sha256').update(key).digest('hex'),
+        // the shared limiter, never cleartext in Redis. ':sw:'
+        // keeps sliding hashes apart from legacy string counters.
+        this.prefix +
+          'sw:' +
+          createHash('sha256').update(key).digest('hex'),
+        limit,
         windowMs,
       );
-      return typeof count === 'number' && count <= limit;
+      if (
+        !Array.isArray(res) ||
+        (res[0] !== 0 && res[0] !== 1) ||
+        typeof res[1] !== 'number'
+      )
+        throw new Error('malformed sliding-limiter reply');
+      return { allowed: res[0] === 1, retryAfterMs: res[1] };
     } catch {
-      return this.fallback.hit(key, limit, windowMs);
+      return this.fallback.hitWithRetry(key, limit, windowMs);
     }
   }
 }
@@ -137,15 +210,26 @@ export function distributedGlobalRateLimitMiddleware(
     const ip = String(req?.ip ?? req?.socket?.remoteAddress ?? 'unknown');
     const sub = unverifiedJwtSubject(req?.headers?.authorization);
     void (async () => {
-      const ipOk = await store.hit(`ip:${ip}`, ipLimit, windowMs);
-      const userOk =
-        // Reliability7 P1-4: the sub is decoded WITHOUT signature
-        // verification, so the budget key MUST include the IP (as
-        // the in-process limiter always did) — a forged JWT naming
-        // a victim must not burn the victim's budget globally.
-        !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
-      if (!ipOk || !userOk) {
-        res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
+      const ipHit = await store.hitWithRetry(`ip:${ip}`, ipLimit, windowMs);
+      const userHit = !sub
+        ? { allowed: true, retryAfterMs: 0 }
+        : // Reliability7 P1-4: the sub is decoded WITHOUT signature
+          // verification, so the budget key MUST include the IP (as
+          // the in-process limiter always did) — a forged JWT naming
+          // a victim must not burn the victim's budget globally.
+          await store.hitWithRetry(`u:${ip}:${sub}`, userLimit, windowMs);
+      if (!ipHit.allowed || !userHit.allowed) {
+        res.set?.(
+          'Retry-After',
+          String(
+            Math.max(
+              1,
+              Math.ceil(
+                Math.max(ipHit.retryAfterMs, userHit.retryAfterMs) / 1000,
+              ),
+            ),
+          ),
+        );
         res.status(429).json({
           statusCode: 429,
           message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',

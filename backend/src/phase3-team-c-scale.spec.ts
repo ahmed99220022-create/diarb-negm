@@ -353,17 +353,19 @@ describe('cache coherence + rate-limit Lua + config honesty', () => {
     expect(await cache.get('k')).toBeNull();
   });
 
-  it('rate-limit Lua repairs a TTL-less key (PTTL check)', async () => {
+  it('rate-limit Lua is weighted sliding (P2-4), TTL always re-armed', async () => {
     let script = '';
     const stub = {
       command: (_cmd: string, lua: string) => {
         script = lua;
-        return Promise.resolve(1);
+        return Promise.resolve([1, 0]);
       },
     };
     const store = new RedisRateLimitStore(stub as unknown as RedisRespClient);
     expect(await store.hit('ip:1.2.3.4', 10, 60000)).toBe(true);
-    expect(script).toContain('PTTL');
+    expect(script).toContain('dn-rl-sliding');
+    expect(script).toContain('PEXPIRE');
+    expect(script).not.toContain('INCR');
   });
 
   it('cache flag warns it is seam-only; queue cap + instance id resolve', () => {

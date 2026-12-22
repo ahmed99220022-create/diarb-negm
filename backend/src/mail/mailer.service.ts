@@ -3,6 +3,7 @@ import {
   Logger,
   Optional,
   ServiceUnavailableException,
+  type OnModuleDestroy,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
@@ -128,8 +129,21 @@ export function mailGlobalCaps(
   };
 }
 
+/** P2-5: a send failure is AMBIGUOUS when the provider may have
+ *  accepted the message before the error surfaced (timeout/abort/
+ *  reset mid-flight). Ambiguous attempts keep their quota
+ *  reservation — releasing it would undercount real sends and
+ *  weaken the cap by the retry factor. Definitive failures
+ *  (auth, validation, quota-store) release theirs. */
+export function isAmbiguousMailSendError(e: unknown): boolean {
+  const msg = `${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? String(e ?? '')} ${(e as { code?: string })?.code ?? ''}`;
+  return /timed? ?out|abort|econnreset|econnaborted|etimedout|epipe|socket|network|fetch failed/i.test(
+    msg,
+  );
+}
+
 @Injectable()
-export class MailerService {
+export class MailerService implements OnModuleDestroy {
   private readonly log = new Logger(MailerService.name);
   private readonly from: string;
   private readonly outboxDir: string;
@@ -173,6 +187,36 @@ export class MailerService {
     nextAt: number;
   }> = [];
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private shuttingDown = false;
+
+  /** P2-6 shutdown drain: pending notice retries used to vanish
+   *  on every deploy (in-memory outbox, unref'd timer, no destroy
+   *  hook). On destroy: stop the timer, refuse new queueing, and
+   *  flush everything pending inside a bounded budget. Entries
+   *  still failing after the drain are logged as dropped — the
+   *  outbox is still not durable across a hard kill (documented). */
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.noticeTimer) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
+    if (!this.noticeOutbox.length) return;
+    const pending = this.noticeOutbox.length;
+    await Promise.race([
+      this.flushNoticeOutbox(Number.MAX_SAFE_INTEGER),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 10_000);
+        t.unref?.();
+      }),
+    ]);
+    if (this.noticeOutbox.length) {
+      this.log.warn(
+        `mail notice outbox shutdown drain: ${pending - this.noticeOutbox.length}/${pending} sent, ${this.noticeOutbox.length} dropped (in-memory outbox)`,
+      );
+      this.noticeOutbox = [];
+    }
+  }
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -760,6 +804,7 @@ export class MailerService {
     text: string,
     html: string,
     label: string,
+    reserveAttempt?: () => Promise<() => Promise<void>>,
   ): Promise<'gmail-api' | 'smtp' | null> {
     // P1-5: every configured transport is tried (Gmail API then
     // SMTP fallback), each with bounded retries + backoff, instead
@@ -788,15 +833,50 @@ export class MailerService {
           });
         },
       });
+    // P2-5 per-attempt quota: EVERY transport attempt reserves
+    // its own slot (the old shape reserved 1 for up to
+    // attempts x transports real sends, so the effective cap was
+    // weaker by that factor and an ambiguous timeout + retry
+    // double-sent uncounted). Definitive failures release their
+    // slot; ambiguous ones (provider may have accepted) and the
+    // successful attempt keep theirs — counted, never refunded.
+    const held: Array<{
+      release: () => Promise<void>;
+      ambiguous: boolean;
+    }> = [];
+    const settleHeld = async (keepLast: boolean): Promise<void> => {
+      for (let i = 0; i < held.length; i++) {
+        if (held[i].ambiguous) continue;
+        if (keepLast && i === held.length - 1) continue;
+        await held[i].release().catch(() => undefined);
+      }
+    };
+    let madeAttempt = false;
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
+        if (reserveAttempt) {
+          try {
+            const release = await reserveAttempt();
+            held.push({ release, ambiguous: false });
+          } catch (e) {
+            // Cap reached: before any attempt the caller must see
+            // the cap refusal; mid-retries we simply stop trying.
+            await settleHeld(false);
+            if (!madeAttempt) throw e;
+            return null;
+          }
+        }
+        madeAttempt = true;
         try {
           await tr.send();
           this.log.log(
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
+          await settleHeld(true);
           return tr.name;
         } catch (e) {
+          if (held.length && isAmbiguousMailSendError(e))
+            held[held.length - 1].ambiguous = true;
           this.log.warn(
             `${label} via ${tr.name} attempt ${attempt}/${attempts} failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
           );
@@ -805,6 +885,7 @@ export class MailerService {
         }
       }
     }
+    await settleHeld(false);
     return null;
   }
 
@@ -814,6 +895,10 @@ export class MailerService {
     text: string;
     html: string;
   }): void {
+    if (this.shuttingDown) {
+      this.log.warn('mail notice retry dropped — shutting down');
+      return;
+    }
     if (this.noticeOutbox.length >= 100) {
       this.log.warn('mail notice outbox full (100) — retry dropped');
       return;
@@ -826,6 +911,7 @@ export class MailerService {
     this.scheduleNoticeRetry();
   }
   private scheduleNoticeRetry(): void {
+    if (this.shuttingDown) return;
     if (this.noticeTimer || !this.noticeOutbox.length) return;
     const delay = Math.max(
       1000,
@@ -842,23 +928,17 @@ export class MailerService {
     const due = this.noticeOutbox.filter((x) => x.nextAt <= nowMs);
     this.noticeOutbox = this.noticeOutbox.filter((x) => x.nextAt > nowMs);
     for (const entry of due) {
-      // Stage5 union: retries are real sends — same durable quota.
-      let releaseRetryQuota: (() => Promise<void>) | null = null;
-      try {
-        releaseRetryQuota = await this.reserveMailQuota(entry.email);
-      } catch {
-        releaseRetryQuota = null;
-      }
-      const sent = !releaseRetryQuota
-        ? null
-        : await this.tryTransports(
+      // Stage5 union + P2-5: retries are real sends — per-attempt
+      // durable quota inside tryTransports. A cap refusal before
+      // any attempt throws and the entry retries later.
+      const sent = await this.tryTransports(
         entry.email,
         entry.subject,
         entry.text,
         entry.html,
-            'notice email (outbox)',
-          ).catch(() => null);
-      if (!sent && releaseRetryQuota) await releaseRetryQuota();
+        'notice email (outbox)',
+        () => this.reserveMailQuota(entry.email),
+      ).catch(() => null);
       if (sent) {
         recordOpsOutcome('mail', true);
         continue;
@@ -892,12 +972,11 @@ export class MailerService {
     },
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     const hasTransport = this.isGmailApi() || !!this.smtpHost;
-    // Stage5 union: notify7 durable cross-instance quota reserve
-    // (released on failure) + reliability7 bounded retries across
-    // every configured transport, ops outcome, notice outbox.
-    const releaseQuota = hasTransport
-      ? await this.reserveMailQuota(email)
-      : null;
+    // Stage5 union + P2-5: notify7 durable cross-instance quota,
+    // reserved PER ATTEMPT inside tryTransports (definitive
+    // failures release, ambiguous/success keep) + reliability7
+    // bounded retries, ops outcome, notice outbox. A cap refusal
+    // before the first attempt propagates as the cap 503.
     if (hasTransport) {
       const transport = await this.tryTransports(
         email,
@@ -905,13 +984,12 @@ export class MailerService {
         text,
         html,
         opts.label,
+        () => this.reserveMailQuota(email),
       );
       if (transport) {
         recordOpsOutcome('mail', true);
         return { sent: true, transport };
       }
-      // Release quota reservation: failed sends do not burn cap.
-      if (releaseQuota) await releaseQuota();
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are
       // never queued (see noticeOutbox) and fail retryable-503.

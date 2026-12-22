@@ -32,6 +32,7 @@
 // production-like envs). Migration mirror:
 // migrations/audit-hash-chain.sql. Idempotent.
 import type { DataSource } from 'typeorm';
+import type { FencingGuard } from './reliability';
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64);
 
@@ -850,7 +851,7 @@ export const AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export async function runAuditChainVerification(
   ds: DataSource,
   now = new Date(),
-  opts: { forceFull?: boolean } = {},
+  opts: { forceFull?: boolean; ctx?: FencingGuard } = {},
 ): Promise<AuditChainVerificationRun> {
   // Adv3 P2-2: ONE verifier at a time across boot-async, the 6h
   // scheduler task, replicas and scheduler zombies — a session
@@ -897,7 +898,7 @@ export async function runAuditChainVerification(
           skipped: true,
         };
       }
-      return await runAuditChainVerificationLocked(ds, now, opts.forceFull);
+      return await runAuditChainVerificationLocked(ds, now, opts.forceFull, opts.ctx);
     } finally {
       if (locked) {
         // Adv4 P2-4: failed unlock -> destroy the session, never
@@ -924,13 +925,14 @@ export async function runAuditChainVerification(
       await runner.release().catch(() => undefined);
     }
   }
-  return runAuditChainVerificationLocked(ds, now, opts.forceFull);
+  return runAuditChainVerificationLocked(ds, now, opts.forceFull, opts.ctx);
 }
 
 async function runAuditChainVerificationLocked(
   ds: DataSource,
   now: Date,
   forceFull = false,
+  ctx?: FencingGuard,
 ): Promise<AuditChainVerificationRun> {
   const head = await ds.query<
     Array<{
@@ -992,6 +994,9 @@ async function runAuditChainVerificationLocked(
   // never erase a recorded broken one unless it is a FULL verify
   // checked after the broken verdict covering its seq. The anchor
   // is appended only when the verdict write is accepted.
+  // P1-2 fencing: a stale scheduler holder must not write the
+  // verdict/anchor or notify after losing its lock mid-verify.
+  ctx?.assertCurrent();
   const updated = await ds.query<Array<{ id: number }>>(
     `UPDATE public.audit_chain_head
         SET verify_status = $1, verify_checked_at = $2,

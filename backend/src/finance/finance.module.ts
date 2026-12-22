@@ -29,6 +29,7 @@ import {
   redactAuditDetails,
   redactAuditText,
 } from '../observability';
+import type { FencingGuard } from '../reliability';
 import {
   parseOwnReceiptPhotoRef,
   RECEIPT_PHOTO_NOT_APP_ISSUED_AR,
@@ -5862,7 +5863,7 @@ export class FinanceService {
    *  only, so nobody pressing = zero alerts. Runs as the platform
    *  owner identity; each check is already idempotent (unique
    *  alert rows), and one failing check never blocks the others. */
-  async runScheduledFinanceChecks(): Promise<{
+  async runScheduledFinanceChecks(ctx?: FencingGuard): Promise<{
     ran: string[];
     failed: string[];
   }> {
@@ -5878,14 +5879,21 @@ export class FinanceService {
     const ran: string[] = [];
     const failed: string[] = [];
     for (const [name, fn] of [
-      ['receivables', () => this.checkReceivables(actor)],
-      ['recurring-reminders', () => this.checkRecurringReminders(actor)],
-      ['budget-alerts', () => this.checkBudgetAlerts(actor)],
+      ['receivables', () => this.checkReceivables(actor, ctx)],
+      [
+        'recurring-reminders',
+        () => this.checkRecurringReminders(actor, ctx),
+      ],
+      ['budget-alerts', () => this.checkBudgetAlerts(actor, undefined, ctx)],
     ] as Array<[string, () => Promise<unknown>]>) {
+      // P1-2 fencing: stop between checks (and inside their loops)
+      // when the scheduler lock was lost mid-run.
+      ctx?.assertCurrent();
       try {
         await fn();
         ran.push(name);
-      } catch {
+      } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         failed.push(name);
       }
     }
@@ -5895,7 +5903,7 @@ export class FinanceService {
   // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.
   // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
   // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
-  async checkRecurringReminders(user: AuthedUser) {
+  async checkRecurringReminders(user: AuthedUser, ctx?: FencingGuard) {
     const { today, month, items } = await this.recurringRemindersInternal();
     const sent = await this.recReminderAlerts.find();
     const sentKeys = new Set(
@@ -5921,6 +5929,7 @@ export class FinanceService {
       }
     > = [];
     for (const item of items) {
+      ctx?.assertCurrent();
       const level = item.status;
       const dueMonth = recurringReminderDueMonth(item);
       if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
@@ -5957,6 +5966,7 @@ export class FinanceService {
         failed: 0,
       };
       for (const userId of recipients) {
+        ctx?.assertCurrent();
         const _prep = prepareNotification(
           userId,
           'recurring_reminder',
@@ -6055,13 +6065,13 @@ export class FinanceService {
   /** Coverage1 P2-11: daily scheduled check (registered in main.ts).
    *  Actor = the platform-owner row when present (audit attribution);
    *  the alert unique key dedupes, so daily cadence never spams. */
-  async checkRecurringRemindersScheduled() {
+  async checkRecurringRemindersScheduled(ctx?: FencingGuard) {
     const admins = await this.users.find({
       where: { role: 'admin', status: 'active' },
     });
     const owner = admins.find((u) => isPlatformOwnerIdentity(u));
     if (!owner) return { skipped: true, reason: 'no-platform-owner-row' };
-    return this.checkRecurringReminders({ id: owner.id } as AuthedUser);
+    return this.checkRecurringReminders({ id: owner.id } as AuthedUser, ctx);
   }
 
   // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،
@@ -6149,6 +6159,7 @@ export class FinanceService {
     user: AuthedUser,
     categoryId: string,
     month: string,
+    ctx?: FencingGuard,
   ): Promise<
     Array<
       ReturnType<FinanceService['budgetAlertView']> & {
@@ -6195,6 +6206,7 @@ export class FinanceService {
       }
     > = [];
     for (const level of levels) {
+      ctx?.assertCurrent();
       let alert: BudgetAlert;
       try {
         alert = await this.alerts.save(
@@ -6239,6 +6251,7 @@ export class FinanceService {
         failed: 0,
       };
       for (const userId of recipients) {
+        ctx?.assertCurrent();
         const _prep = prepareNotification(
           userId,
           'budget_alert',
@@ -6354,7 +6367,7 @@ export class FinanceService {
   // صريح) لكل فئة لها ميزانية، ويُرسل العتبات المتجاوَزة التي لم
   // تُرسَل بعد — منها ميزانية حُددت بعد عبور المصروف لعتبتها.
   // لا يعيد إرسال عتبة مرسلة أبدًا (الحالة محفوظة في budget_alerts).
-  async checkBudgetAlerts(user: AuthedUser, month?: string) {
+  async checkBudgetAlerts(user: AuthedUser, month?: string, ctx?: FencingGuard) {
     if (month !== undefined && !isValidMonth(month)) {
       throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
@@ -6372,8 +6385,9 @@ export class FinanceService {
       }
     > = [];
     for (const b of budgets) {
+      ctx?.assertCurrent();
       created.push(
-        ...(await this.checkBudgetAlertsForCategory(user, b.categoryId, m)),
+        ...(await this.checkBudgetAlertsForCategory(user, b.categoryId, m, ctx)),
       );
     }
     await this.logExpense(user, 'budget.alerts_checked', 'budget_alert', m, {
@@ -7659,7 +7673,7 @@ export class FinanceService {
   // الفحص اليدوي: يعيد حساب كل المستحقات ويرسل الجديد فقط.
   // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
   // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
-  async checkReceivables(user: AuthedUser) {
+  async checkReceivables(user: AuthedUser, ctx?: FencingGuard) {
     const scope = await this.resolveScope(user);
     if (scope.kind !== 'all') {
       throw new ForbiddenException('فحص المستحقات محتاج نطاق المالك');
@@ -7697,6 +7711,7 @@ export class FinanceService {
       }
     > = [];
     for (const item of items) {
+      ctx?.assertCurrent();
       const level = receivableNotifyLevel(item, today);
       if (!level) continue;
       if (sentKeys.has(`${item.id}:${level}`)) continue;
@@ -7733,6 +7748,7 @@ export class FinanceService {
         failed: 0,
       };
       for (const userId of recipients) {
+        ctx?.assertCurrent();
         const _prep = prepareNotification(
           userId,
           'receivable_alert',

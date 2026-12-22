@@ -14,6 +14,7 @@ import { isLocalDevEnv } from './prod-env';
 import {
   fetchPinnedPublicUrl,
   isLoopbackHostLiteral,
+  isPublicHostLiteral,
   type DnsLookupFn,
 } from './ssrf-guard';
 import { redactLogString } from './observability';
@@ -120,23 +121,29 @@ export type ExternalAlertResult = 'disabled' | 'sent' | 'failed' | 'deduped';
 export function externalAlertConfig(
   env: Record<string, string | undefined> = process.env,
 ): { enabled: boolean; url: string | null } {
-  // OPS_* wins; BACKUP_* is the pre-existing owner-configured pair.
+  // P2-8 pair integrity: a pair is used whole or not at all. The
+  // old shape mixed OPS URL with BACKUP enable (backup alerts went
+  // to the OPS endpoint) and accepted credential/internal URLs
+  // that the pinned-SSRF sender then refused silently per alert.
+  // OPS pair wins when its ENABLED flag is set at all; otherwise
+  // the pre-existing BACKUP pair. OFF stays OFF.
   const opsEnabled = parseOpsBool(env.OPS_ALERT_WEBHOOK_ENABLED);
   const backupEnabled = parseOpsBool(env.BACKUP_ALERT_WEBHOOK_ENABLED);
-  const enabled =
-    opsEnabled.state === 'value'
-      ? opsEnabled.value
-      : backupEnabled.state === 'value' && backupEnabled.value;
+  const useOps = opsEnabled.state === 'value';
+  const enabled = useOps
+    ? opsEnabled.value
+    : backupEnabled.state === 'value' && backupEnabled.value;
   const url = (
-    env.OPS_ALERT_WEBHOOK_URL ??
-    env.BACKUP_ALERT_WEBHOOK_URL ??
-    ''
+    (useOps ? env.OPS_ALERT_WEBHOOK_URL : env.BACKUP_ALERT_WEBHOOK_URL) ?? ''
   ).trim();
   if (!enabled || !url) return { enabled: false, url: null };
   try {
     const u = new URL(url);
     const loopbackOk = isLocalDevEnv(env) && isLoopbackHostLiteral(u.hostname);
     if (u.protocol !== 'https:' && !loopbackOk)
+      return { enabled: false, url: null };
+    if (u.username || u.password) return { enabled: false, url: null };
+    if (!loopbackOk && !isPublicHostLiteral(u.hostname))
       return { enabled: false, url: null };
   } catch {
     return { enabled: false, url: null };
@@ -246,6 +253,14 @@ export interface FencingContext {
   verifyCurrent(): Promise<void>;
   signal: AbortSignal;
   stop(): void;
+}
+/** Minimal guard threaded into exclusive-task loops (P1-2):
+ *  commit points call assertCurrent() so a holder that lost its
+ *  lock mid-run stops BEFORE the next claim/notify instead of
+ *  duplicating the replica that took over. */
+export interface FencingGuard {
+  assertCurrent(): void;
+  isCurrent(): boolean;
 }
 export type LockQueryFn = (
   sql: string,

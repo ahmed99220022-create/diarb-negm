@@ -59,6 +59,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import type { FencingGuard } from '../reliability';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
@@ -14300,7 +14301,10 @@ export class CommerceService {
     );
   }
 
-  async sweepStaleOrders(now: Date = new Date()): Promise<{
+  async sweepStaleOrders(
+    now: Date = new Date(),
+    ctx?: FencingGuard,
+  ): Promise<{
     checked: number;
     stale: number;
     reminded: number;
@@ -14328,6 +14332,9 @@ export class CommerceService {
     out.checked = candidates.length;
     const staffIds = await this.staleOrderStaffUserIds();
     for (const o of candidates) {
+      // P1-2 fencing: lock lost mid-sweep -> stop before the next
+      // claim/notify; the replica that took over owns the rest.
+      ctx?.assertCurrent();
       const pricedAt = await this.orderPricedAt(o.id);
       const staleRow = { ...o, payableSince: pricedAt ?? o.createdAt };
       if (!isStaleOrderRow(staleRow, now)) {
@@ -14356,6 +14363,7 @@ export class CommerceService {
           reminderCount: count,
           actionKind: 'stale_order_reminder',
         };
+        ctx?.assertCurrent();
         // Gap-ops B (2026-12-17): conditional stamp, never a
         // full-entity save of the row read before the notifications
         // — a confirm/cancel/receipt landing while we notified was
@@ -14379,6 +14387,7 @@ export class CommerceService {
           out.skipped++;
           continue;
         }
+        ctx?.assertCurrent();
         const notified = new Set<string>([o.userId]);
 
         // العميل صاحب الطلب.
@@ -14442,6 +14451,8 @@ export class CommerceService {
         );
         out.reminded++;
       } catch (e: unknown) {
+        // Fencing loss is not a per-order error: abort the sweep.
+        if (ctx && !ctx.isCurrent()) throw e;
         console.error(
           `[stale-order-sweep] order ${o.id} failed:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
@@ -32562,7 +32573,7 @@ export class CommerceService {
    *  POST /bookings/expire-stale below is the owner-only manual
    *  trigger (same rule, same method) for tests and the owner panel.
    */
-  async expireStaleAwaitingBookings(): Promise<{
+  async expireStaleAwaitingBookings(ctx?: FencingGuard): Promise<{
     expired: number;
     bookingIds: string[];
     expiredAt: string;
@@ -32602,6 +32613,7 @@ export class CommerceService {
       [cutoff, todayStr, nowHHMM],
     );
     for (const cand of walletCandidates) {
+      ctx?.assertCurrent();
       try {
         const claimedRow = await this.ds.transaction(async (tx) => {
           const b = await tx.findOne(Booking, {
@@ -32640,6 +32652,7 @@ export class CommerceService {
         });
         if (claimedRow) walletClaimed.push(claimedRow);
       } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         walletErrors++;
         console.error(
           `[expire-stale-bookings] wallet booking ${cand.id} failed:`,
@@ -32653,6 +32666,7 @@ export class CommerceService {
     // iterated the tuple itself, so row.userId was undefined and the
     // notify insert blew up on notifications.userId NOT NULL — while
     // the UPDATE had already committed and the booking read cancelled).
+    ctx?.assertCurrent();
     const [claimedRows]: [ClaimedRow[], number] = await this.ds.query(
       // P2-2: expiry at 24h from creation OR at the appointment,
       // whichever comes first (Cairo wall clock, server-pinned).
@@ -32679,6 +32693,7 @@ export class CommerceService {
     }
     let errors = walletErrors;
     for (const row of claimed) {
+      ctx?.assertCurrent();
       // Gap-ops B (2026-12-17): per-row isolation — one row's audit/
       // notify failure used to abort the loop and silence every
       // remaining expiry notice (the UPDATE already committed, so
@@ -32804,6 +32819,7 @@ export class CommerceService {
           );
         }
       } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         errors++;
         console.error(
           `[expire-stale-bookings] ${row.id} failed:`,
