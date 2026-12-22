@@ -1620,6 +1620,7 @@ export class ServiceRequestsService {
       });
       if (
         freshVendor &&
+        freshVendor.id === product.vendorId &&
         (freshVendor.status !== 'approved' ||
           isActivityFrozen(freshVendor) ||
           !this.vendorPowersOn(freshVendor))
@@ -1633,6 +1634,7 @@ export class ServiceRequestsService {
       });
       if (
         freshProduct &&
+        freshProduct.id === product.id &&
         (freshProduct.kind !== 'service' ||
           !freshProduct.isAvailable ||
           !this.productNamesType(freshProduct, fresh.type ?? r.type))
