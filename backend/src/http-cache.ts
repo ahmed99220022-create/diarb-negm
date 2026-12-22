@@ -191,6 +191,15 @@ export function isUncacheablePublicQuery(rawQuery: string): boolean {
   return false;
 }
 
+/** بحث مرشح الفريق POST قرائي (2026-12-22، الاسم+الموبايل بالجسم لا
+ *  الـURL): لا يغيّر أي قائمة عامة، فنجاحه لا يُبطل الكاش العام —
+ *  وإلا كل بحث طرد /vendors و/products و/resources و/reviews. */
+export function isReadOnlyCandidateSearchPost(path: string): boolean {
+  return /^\/vendors\/[^/]+\/(team-invitations|delivery-company)\/search$/.test(
+    path,
+  );
+}
+
 const NO_INVALIDATE_PREFIXES = [
   '/auth',
   '/notifications',
@@ -522,6 +531,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     // مسح الكاش بعد أي mutation ناجحة ممكن تغيّر قائمة عامة.
     if (
       !isGetLike &&
+      !isReadOnlyCandidateSearchPost(path) &&
       !NO_INVALIDATE_PREFIXES.some(
         (p) => path === p || path.startsWith(`${p}/`),
       )

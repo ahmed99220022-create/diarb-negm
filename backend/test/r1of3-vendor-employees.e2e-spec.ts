@@ -284,11 +284,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
 
   it('(1) بحث: موبايل 100٪ (وصيغة +20 نفس الرقم) واسم ≥70٪، والاتنين إجباري', async () => {
     const search = (name: string, phone: string, tok = owner.token) =>
-      req(
-        'GET',
-        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`,
-        tok,
-      );
+      req('POST', `/vendors/${vendor.id}/team-invitations/search`, tok, {
+        name,
+        phone,
+      });
     expect((await search(String(e2.name), e2.phone)).body).toEqual({
       found: true,
       name: e2.name,
@@ -318,18 +317,20 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     expect(
       (
         await req(
-          'GET',
-          `/vendors/${vendor.id}/team-invitations/search?phone=${e2.phone}`,
+          'POST',
+          `/vendors/${vendor.id}/team-invitations/search`,
           owner.token,
+          { phone: e2.phone },
         )
       ).status,
     ).toBe(400);
     expect(
       (
         await req(
-          'GET',
-          `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(String(e2.name))}`,
+          'POST',
+          `/vendors/${vendor.id}/team-invitations/search`,
           owner.token,
+          { name: String(e2.name) },
         )
       ).status,
     ).toBe(400);
@@ -835,9 +836,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     attempt(
       await req(
-        'GET',
-        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(String(cand.name))}&phone=${cand.phone}`,
+        'POST',
+        `/vendors/${vendor.id}/team-invitations/search`,
         e2.token,
+        { name: String(cand.name), phone: cand.phone },
       ),
     );
     attempt(

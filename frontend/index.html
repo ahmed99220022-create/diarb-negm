@@ -45919,7 +45919,7 @@ var name = ((document.getElementById('i2-name') || {}).value || '').trim();
 var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
 var box = document.getElementById('i2-search-result');
 if(!name || !phone){ toast('البحث بالاسم الكامل ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
-apiGet('/vendors/' + bizId + '/delivery-company/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
+apiPost('/vendors/' + bizId + '/delivery-company/search', {name: name, phone: phone}, {__dnNoQueue: true})
 .then(function(r){
   I2.searchHit = r && r.found ? r.name : null;
   I2.inviteSearchOk = !!(r && r.found);
@@ -46136,7 +46136,7 @@ var box = document.getElementById('tm-search-result');
 if(!name || !phone){ toast('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
 TEAM_UI.inviteSearchMsg = 'جاري البحث…'; TEAM_UI.inviteSearchOk = true;
 if(box) box.innerHTML = '<span class="pill" role="status">جاري البحث…</span>';
-apiGet('/vendors/' + bizId + '/team-invitations/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
+apiPost('/vendors/' + bizId + '/team-invitations/search', {name: name, phone: phone}, {__dnNoQueue: true})
 .then(function(r){
   TEAM_UI.inviteSearchOk = !!(r && r.found);
   TEAM_UI.inviteSearchMsg = r && r.found

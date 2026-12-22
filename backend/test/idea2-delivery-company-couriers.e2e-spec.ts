@@ -341,9 +341,10 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     courierUser = await freshCustomer('مندوب شركة اختبار فكرة اثنين');
     const search = (name: string, phone: string) =>
       req(
-        'GET',
-        `/vendors/${companyVendor.id}/delivery-company/search?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`,
+        'POST',
+        `/vendors/${companyVendor.id}/delivery-company/search`,
         companyOwner.token,
+        { name, phone },
       );
     // اسم صح + رقم غلط = لا نتيجة؛ رقم صح + اسم غلط/ناقص = لا نتيجة.
     expect(
@@ -357,15 +358,17 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     );
     // واحد لوحده مرفوض أصلًا.
     const onlyPhone = await req(
-      'GET',
-      `/vendors/${companyVendor.id}/delivery-company/search?phone=${courierUser.phone}`,
+      'POST',
+      `/vendors/${companyVendor.id}/delivery-company/search`,
       companyOwner.token,
+      { phone: courierUser.phone },
     );
     expect(onlyPhone.status).toBe(400);
     const onlyName = await req(
-      'GET',
-      `/vendors/${companyVendor.id}/delivery-company/search?name=${encodeURIComponent('مندوب شركة اختبار فكرة اثنين')}`,
+      'POST',
+      `/vendors/${companyVendor.id}/delivery-company/search`,
       companyOwner.token,
+      { name: 'مندوب شركة اختبار فكرة اثنين' },
     );
     expect(onlyName.status).toBe(400);
     // الاتنين صح = يطلع، والاسم بس في العرض (لا معرّف ولا رقم).

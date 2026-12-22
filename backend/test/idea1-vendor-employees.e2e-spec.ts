@@ -245,9 +245,10 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
   it('(1) حدود البحث: موبايل 100٪ واسم ≥70٪', async () => {
     const search = (name: string, phone: string) =>
       req(
-        'GET',
-        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`,
+        'POST',
+        `/vendors/${vendor.id}/team-invitations/search`,
         vendorOwner.token,
+        { name, phone },
       );
     // رقم غلط + اسم مطابق تمامًا = لا نتيجة
     expect((await search(empB.name, '01099999999')).body).toEqual({
@@ -267,15 +268,17 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     ).toBe(true);
     // اسم ناقص أو رقم ناقص = خطأ
     const onlyPhone = await req(
-      'GET',
-      `/vendors/${vendor.id}/team-invitations/search?phone=${empB.phone}`,
+      'POST',
+      `/vendors/${vendor.id}/team-invitations/search`,
       vendorOwner.token,
+      { phone: empB.phone },
     );
     expect(onlyPhone.status).toBe(400);
     const onlyName = await req(
-      'GET',
-      `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(empB.name)}`,
+      'POST',
+      `/vendors/${vendor.id}/team-invitations/search`,
       vendorOwner.token,
+      { name: empB.name },
     );
     expect(onlyName.status).toBe(400);
   });

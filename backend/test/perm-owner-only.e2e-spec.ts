@@ -294,9 +294,10 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
     // بحث إضافة موظف = خطوة منح، مرفوض.
     expect403Ar(
       await req(
-        'GET',
-        `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(candidate.name)}&phone=${candidate.phone}`,
+        'POST',
+        `/vendors/${vendor.id}/team-invitations/search`,
         empAll.token,
+        { name: candidate.name, phone: candidate.phone },
       ),
       ACTIVITY_403,
     );

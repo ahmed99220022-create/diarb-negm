@@ -736,6 +736,27 @@ export class CompanyAddCourierDto {
   /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء العضوية/الصلاحيات (ISO) أو فاضي للدائم. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
+/** بحث مرشح الفريق (2026-12-22): الاسم+الموبايل في جسم POST لا في
+ *  الـURL — باراميترات GET قد تصل لسجلات وسيطة وكاش المتصفح بمفتاح
+ *  يحمل الاسم والرقم. نفس حدود DTO الدعوة، وقاعدة أحمد كما هي في
+ *  الخدمة: الاتنين معًا، موبايل 100٪، اسم ≥70٪، لا دعوة عمياء. */
+export class TeamCandidateSearchDto {
+  @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
+  @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
+}
+/** رد GET بحث المرشح القديم: 426 بنفس شكل client-version middleware
+ *  (code/message) حتى تفتح الواجهة القديمة تنبيه التحديث. */
+export function teamCandidateSearchUpdateRequired(): HttpException {
+  return new HttpException(
+    {
+      statusCode: 426,
+      code: 'CLIENT_UPDATE_REQUIRED',
+      message:
+        'فيه إصدار جديد من المنصة ولازم تحدّث الصفحة قبل ما تكمل — حمّل الصفحة تاني وحاول مرة أخرى.',
+    },
+    426,
+  );
+}
 /** دعوة فريق نشاط عامة (كل التجار): اسم كامل + موبايل بالظبط، دور،
  *  وصلاحيات جانب التاجر المعروضة مع الدعوة. */
 export class TeamInvitationDto {
@@ -17543,13 +17564,21 @@ export class CouriersController {
 @UseGuards(JwtAuthGuard)
 export class VendorTeamInvitationsController {
   constructor(private svc: PeopleService) {}
-  @Get('search') search(
+  /** بحث المرشح POST بالجسم (2026-12-22) — الاسم/الرقم لا يسافران
+   *  في الـURL بعد الآن. */
+  @Post('search') search(
     @Param('vendorId') vendorId: string,
     @CurrentUser() u: AuthedUser,
-    @Query('name') name?: string,
-    @Query('phone') phone?: string,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: TeamCandidateSearchDto,
   ) {
-    return this.svc.searchTeamCandidate(vendorId, u, name, phone);
+    return this.svc.searchTeamCandidate(vendorId, u, dto.name, dto.phone);
+  }
+  /** GET القديم بباراميترات name/phone: لا بحث ولا حرق ميزانية تعداد
+   *  — رد 426 بنفس شكل بوابة إصدار العميل فيفتح تنبيه التحديث عند
+   *  صفحة قديمة بدل 404 صامت. */
+  @Get('search') searchLegacyGet() {
+    throw teamCandidateSearchUpdateRequired();
   }
   @Get() list(
     @Param('vendorId') vendorId: string,
@@ -17605,14 +17634,20 @@ export class VendorDeliveryCompanyController {
   ) {
     return this.svc.getVendorDeliveryCompany(vendorId, u);
   }
-  /** بحث آمن بالاسم الكامل + الموبايل معًا بالظبط — النتيجة الاسم بس. */
-  @Get('search') search(
+  /** بحث آمن بالاسم الكامل + الموبايل معًا بالظبط — النتيجة الاسم
+   *  بس. POST بالجسم (2026-12-22) لا باراميترات URL. */
+  @Post('search') search(
     @Param('vendorId') vendorId: string,
     @CurrentUser() u: AuthedUser,
-    @Query('name') name?: string,
-    @Query('phone') phone?: string,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: TeamCandidateSearchDto,
   ) {
-    return this.svc.searchTeamCandidate(vendorId, u, name, phone);
+    return this.svc.searchTeamCandidate(vendorId, u, dto.name, dto.phone);
+  }
+  /** GET القديم: 426 تحديث، بلا بحث ولا حرق ميزانية (انظر
+   *  VendorTeamInvitationsController.searchLegacyGet). */
+  @Get('search') searchLegacyGet() {
+    throw teamCandidateSearchUpdateRequired();
   }
   /** دعوة مندوب (معلّقة لحد قبوله — مفيش إضافة مباشرة). */
   @Post('couriers') add(
