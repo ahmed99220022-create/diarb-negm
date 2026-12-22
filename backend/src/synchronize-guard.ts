@@ -27,10 +27,13 @@
  *  ('dn-run-all-migrations'), so synchronize-vs-synchronize and
  *  synchronize-vs-migrations are mutually exclusive:
  *  - main.ts acquires it before the boot-leader gate and every
- *    pre-ORM mutation, and releases it after NestFactory.create
- *    (pre-ORM + synchronize DDL serialized across replicas; the
- *    boot-leader gate then governs the post-ORM heals as in
- *    synchronize-off boots — no more synchronize-on bypass).
+ *    pre-ORM mutation, and releases it with the boot-leader lock
+ *    before listen (pre-ORM + synchronize DDL + heals serialized
+ *    across replicas — releasing earlier let a queued replica's
+ *    synchronize DROP heal DDL entity metadata does not declare,
+ *    measured wave CHECK 14 vs single-boot 15; the boot-leader
+ *    gate governs the post-ORM heals as in synchronize-off
+ *    boots — no more synchronize-on bypass).
  *  - app.module's TypeORM factory runs the synchronize DDL itself
  *    under the same hold (a temporary DataSource synchronize(),
  *    then options synchronize:false), so a direct AppModule boot
@@ -56,8 +59,9 @@
  *  heartbeat detects the loss and this boot then refuses to
  *  serve, but the overlapping-DDL window cannot be recalled.
  *  ensure-lock ('boot-ddl.ensure', ensure-concurrency sweep) is
- *  a different key taken later inside boot-leader heals, after
- *  this lock is released, so the two never nest or deadlock. */
+ *  a different key taken inside boot-leader heals, nested under
+ *  this lock in that one order only (synchronize -> boot leader
+ *  -> ensure), so the three never deadlock. */
 import { Client } from 'pg';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import {

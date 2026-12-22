@@ -37,9 +37,9 @@
 //    every replica keeps that alarm.
 //  - synchronize-on boots no longer bypass the gate (2026-12-22
 //    multi-instance slice): the synchronize advisory lock in
-//    synchronize-guard.ts serializes pre-ORM + synchronize DDL
-//    across replicas (lock order synchronize -> boot leader, the
-//    synchronize lock released before the heals), and this gate
+//    synchronize-guard.ts serializes pre-ORM + synchronize DDL +
+//    heals across replicas (lock order synchronize -> boot
+//    leader, released in reverse before listen), and this gate
 //    governs the post-ORM heals exactly as in synchronize-off
 //    boots. BOOT_LEADER_GATE=off still restores ungated heals by
 //    explicit operator choice; the synchronize DDL stays locked

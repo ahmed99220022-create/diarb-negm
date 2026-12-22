@@ -554,8 +554,10 @@ async function bootstrap() {
   // the pre-ORM steps and NestFactory.create — whose TypeORM
   // factory runs the synchronize DDL under this same hold — so
   // concurrent replicas (and a concurrent migration run) serialize
-  // instead of racing catalog DDL. Released right after
-  // NestFactory.create below; a fatal throw before that exits the
+  // instead of racing catalog DDL. Released with the boot-leader
+  // lock before listen (held across the heals so a queued
+  // replica's synchronize cannot drop heal DDL); a fatal throw
+  // before that exits the
   // process, which frees the session lock with it. Synchronize
   // OFF: null, no probe, no lock (production unchanged).
   const syncLock = await acquireSynchronizeLock();
@@ -566,8 +568,7 @@ async function bootstrap() {
   // pre-ORM steps that protect synchronize DDL still run on every
   // synchronize-on replica, serialized by the lock above; see
   // runPreOrmWork). Lock order is always synchronize -> boot
-  // leader, and the synchronize lock is released before the heals,
-  // so the two cannot deadlock. Lock-infra failure fails CLOSED in
+  // leader, released in reverse, so the two cannot deadlock. Lock-infra failure fails CLOSED in
   // production-like envs, open only locally (boot-leader.ts);
   // BOOT_LEADER_GATE=off remains the operator's explicit choice.
   const bootGate = await acquireBootLeaderLock();
@@ -635,17 +636,22 @@ async function bootstrap() {
     );
   }
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  // Synchronize DDL is done (app.module ran it under this hold);
-  // free the lock before the leader heals so a queued replica /
-  // run-all.sh can proceed. Lock death during the window refuses
-  // to serve: another instance may have synchronized concurrently.
-  if (syncLock) {
-    const syncLockCurrent = syncLock.isCurrent();
+  // Synchronize DDL is done (app.module ran it under this hold),
+  // but the lock is HELD across the leader heals below and only
+  // released with the boot-leader lock before listen: heal DDL
+  // that entity metadata does not declare (audit hash-chain
+  // CK_dbh_audit_log_seq / uq_audit_log_*) would otherwise be
+  // DROPPED by the next queued replica's synchronize — measured
+  // live 2026-12-22 (wave CHECK 14/indexes 365 vs single-boot
+  // 15/366). Holding it makes each synchronize-on replica boot
+  // fully sequentially (sync -> heal -> release), so the last
+  // replica's heals stand. Synchronize-on is dev/CI/emergency
+  // scope; correctness over boot-wave parallelism there.
+  if (syncLock && !syncLock.isCurrent()) {
     await syncLock.release();
-    if (!syncLockCurrent)
-      throw new Error(
-        '[synchronize-guard] lock lost during boot — refusing to serve from a possibly concurrently-synchronized schema; restart retries',
-      );
+    throw new Error(
+      '[synchronize-guard] lock lost during synchronize DDL — refusing to serve from a possibly concurrently-synchronized schema; restart retries',
+    );
   }
   // Money-adv8 P1-3: migration-order guard — wallet reversals write
   // wallet_ledger."reversesEntryId"; with DB_SYNCHRONIZE=false that
@@ -1553,6 +1559,18 @@ async function bootstrap() {
     );
   }
   await bootGate.release();
+  // Release the synchronize lock last (held across pre-ORM +
+  // synchronize DDL + heals; see NestFactory.create above). Lock
+  // death during the window refuses to serve in every env: a
+  // queued replica may have synchronized over this boot's heals.
+  if (syncLock) {
+    const syncLockCurrent = syncLock.isCurrent();
+    await syncLock.release();
+    if (!syncLockCurrent)
+      throw new Error(
+        '[synchronize-guard] lock lost during boot — refusing to serve from a possibly concurrently-synchronized schema; restart retries',
+      );
+  }
   // Phase6 Team D gauge providers for the gated /metrics endpoint
   // (OFF by default — registration alone exposes nothing). Counts
   // only, no ids/PII; each provider is defensive and collectGauges

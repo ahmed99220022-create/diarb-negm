@@ -277,6 +277,8 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     const syncReleaseAt = main.indexOf('await syncLock.release();', nestAt);
     expect(syncAt).toBeGreaterThan(-1);
     expect(leaderAt).toBeGreaterThan(syncAt);
-    expect(syncReleaseAt).toBeGreaterThan(nestAt);
+    expect(syncReleaseAt).toBeGreaterThan(
+      main.indexOf('await bootGate.release();'),
+    );
   });
 });
