@@ -608,9 +608,7 @@ export class ServiceRequestsService {
       const fresh = products.filter((p) => !seenProducts.has(p.id));
       for (const p of fresh) seenProducts.add(p.id);
       const needVendorIds = [
-        ...new Set(
-          fresh.map((p) => p.vendorId).filter((id) => !vById.has(id)),
-        ),
+        ...new Set(fresh.map((p) => p.vendorId).filter((id) => !vById.has(id))),
       ];
       if (needVendorIds.length) {
         const vendors = await this.vendors.find({
@@ -743,9 +741,8 @@ export class ServiceRequestsService {
     let quoteRows: ServiceRequestQuote[] | null = null;
     if (typeof this.ds?.query === 'function') {
       try {
-        const viewerIds =
-          viewer.kind === 'vendor' ? [...viewer.vendorIds] : [];
-        const raw = await this.ds.query(
+        const viewerIds = viewer.kind === 'vendor' ? [...viewer.vendorIds] : [];
+        const raw: unknown = await this.ds.query(
           `SELECT id, "requestId", "vendorId", "productId", price, note,
                   status, "createdAt"
              FROM (
@@ -763,8 +760,7 @@ export class ServiceRequestsService {
             ORDER BY "createdAt" ASC`,
           [rows.map((r) => r.id), viewerIds, QUOTE_CAP],
         );
-        if (Array.isArray(raw))
-          quoteRows = raw as ServiceRequestQuote[];
+        if (Array.isArray(raw)) quoteRows = raw as ServiceRequestQuote[];
       } catch {
         quoteRows = null;
       }
@@ -793,8 +789,7 @@ export class ServiceRequestsService {
           return (
             own(a) - own(b) ||
             open(a) - open(b) ||
-            new Date(b.createdAt).getTime() -
-              new Date(a.createdAt).getTime()
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
         });
         quoteRows.push(...list.slice(0, QUOTE_CAP));
@@ -934,8 +929,7 @@ export class ServiceRequestsService {
         providerTitle: titleOf(target),
         offers,
         quotes,
-        quotesTruncated:
-          (quoteCountByRequest.get(r.id) ?? 0) >= QUOTE_CAP,
+        quotesTruncated: (quoteCountByRequest.get(r.id) ?? 0) >= QUOTE_CAP,
       });
     }
     return out;
@@ -2097,14 +2091,14 @@ export class ServiceRequestsService {
             (patch.note ?? null) !== (freshQuote.note ?? null));
         if (!stillChanged) throw new BadRequestException('مفيش تعديل تبعته');
         if (typeof tx.query === 'function') {
-          const rows = (await tx.query(
+          const rows = await tx.query<Array<{ n: number }>>(
             `SELECT count(*)::int AS n FROM audit_log
               WHERE action = 'service_request.quote_updated'
                 AND "resourceId" = $1
                 AND details->>'quoteId' = $2
                 AND "createdAt" >= now() - interval '24 hours'`,
             [requestId, quote.id],
-          )) as Array<{ n: number }>;
+          );
           if (Number(rows?.[0]?.n ?? 0) >= 5) {
             throw new HttpException(
               'عدّلت عرض السعر ده كتير النهاردة — حاول مرة أخرى بكرة',
@@ -2530,8 +2524,7 @@ export class ServiceRequestsService {
           confirmQuoteCheck = {
             vendorId: bk.vendorId,
             productId: bk.productId,
-            bookingPrice:
-              bk.totalPrice != null ? Number(bk.totalPrice) : null,
+            bookingPrice: bk.totalPrice != null ? Number(bk.totalPrice) : null,
             productPrice: Number(prod.price),
           };
         }
