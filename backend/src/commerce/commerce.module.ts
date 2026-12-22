@@ -4089,20 +4089,29 @@ export class CommerceService {
    *  ORDER path, because only the courier's own status endpoint cleared
    *  it. */
   private async freeCourierIfIdle(courierId: string) {
-    const c = await this.couriers.findOne({ where: { id: courierId } });
-    if (!c) return;
-    const stillActive = await this.deliveries.findOne({
-      where: [
-        { courierId, status: 'accepted' },
-        { courierId, status: 'picked_up' },
-        { courierId, status: 'on_way' },
-      ],
-    });
-    if (!stillActive && c.availability !== 'available') {
-      c.availability = 'available';
-      c.availabilitySource = 'delivery';
-      await this.couriers.save(c);
-    }
+    // Stage6 courier-delete race (apologize/reassign post-commit):
+    // ONE conditional UPDATE, never read-then-save. TypeORM save()
+    // re-INSERTS an entity whose row vanished since the read
+    // (mustBeInserted when no databaseEntity), so an owner delete
+    // committing between the read and the save resurrected the
+    // courier row (orphan userId, no FK) after a successful
+    // delete. This UPDATE locks the courier row (serialising with
+    // accept/delete, which take the same lock), affects 0 rows
+    // when the courier is gone, and the NOT EXISTS guard is
+    // re-evaluated after any lock wait — a job accepted meanwhile
+    // keeps him busy.
+    await this.ds.query(
+      `UPDATE couriers
+          SET availability = 'available',
+              "availabilitySource" = 'delivery'
+        WHERE id = $1
+          AND availability <> 'available'
+          AND NOT EXISTS (
+            SELECT 1 FROM deliveries
+             WHERE "courierId" = $1
+               AND status IN ('accepted', 'picked_up', 'on_way'))`,
+      [courierId],
+    );
   }
 
   // ---- Fix round 14 (notes 27 + 31): ONE courier for a NEAR group ----
