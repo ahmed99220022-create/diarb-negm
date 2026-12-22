@@ -5,17 +5,24 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  adv:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - name: idor-methods
-        run: |
-          for m in listNotifications unreadCount markAllRead markRead deleteNotification clearAllNotifications; do echo "===== $m ====="; grep -n -A28 "async $m\| $m(" backend/src/people/people.module.ts | head -40; done
-      - name: ci-and-routes
-        run: |
-          echo "===== ci.yml ====="; cat .github/workflows/ci.yml
-          echo "===== push controllers ====="; grep -n -B2 -A6 "@Controller" backend/src/push/push.module.ts | head -80
-          echo "===== notif-pref routes ====="; grep -rn "notif-pref" backend/src --include='*.ts' | grep -v spec | head -30
-          echo "===== company-notify exports ====="; grep -n "^export\|async " backend/src/company-notify.ts | head -40
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: eslint-first
+        run: npx eslint src/notify-adv-20261222.spec.ts src/push/private-mask.ts src/whatsapp/whatsapp.module.ts src/push/push.module.ts
+      - name: adversarial-spec
+        run: npx jest src/notify-adv-20261222.spec.ts --runInBand 2>&1 | tail -120
+      - name: existing-notify-unit-specs
+        if: always()
+        run: npx jest src/push/push.service.spec.ts src/whatsapp/whatsapp.service.spec.ts src/notification-copy.spec.ts src/company-notify.spec.ts src/notify8-fix-20261222.spec.ts src/notify-extra-fix-20261221.spec.ts src/notify7-fix-20261221.spec.ts src/whatsapp-toggle-frontend.spec.ts --runInBand 2>&1 | tail -40
