@@ -94,6 +94,16 @@ const PgClient = Client as unknown as new (
 
 const defaultFactory: BootLockClientFactory = (config) => {
   const client = new PgClient(config);
+  // Chaos proof 2026-12-21: a terminated boot-lock backend emits
+  // pg 'error' with no query in flight; unhandled it crashes the
+  // process instead of letting the boot heartbeat fence this
+  // replica (same defect as scale/leader-lock.ts).
+  client.on?.('error', (err) => {
+    console.error(
+      '[boot-leader] lock connection error:',
+      redactLogString(err instanceof Error ? err.message : String(err)),
+    );
+  });
   return {
     connect: () => client.connect(),
     query: async (sql, params) => {
@@ -228,6 +238,12 @@ export async function acquireBootLeaderLock(
     };
   }
   const client = (opts.factory ?? defaultFactory)(bootLockClientConfig(env));
+  client.on?.('error', (err) => {
+    console.error(
+      '[boot-leader] lock connection error:',
+      redactLogString(err instanceof Error ? err.message : String(err)),
+    );
+  });
   try {
     await client.connect();
     const { rows } = await client.query(

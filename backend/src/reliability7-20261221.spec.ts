@@ -26,6 +26,8 @@ import { distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
 import { HealthController } from './app.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import { acquireBootLeaderLock } from './boot-leader';
+import { withLeaderLock } from './scale/leader-lock';
+import { EventEmitter } from 'events';
 import { MailerService } from './mail/mailer.service';
 import { BackupService } from './backup/backup.service';
 
@@ -74,6 +76,40 @@ describe('P1-1 fencing context + heartbeat', () => {
         throw new Error('no table');
       }, 'x'),
     ).resolves.toBeNull();
+  });
+  it('dedicated lock connection error event does not crash the process', async () => {
+    // Chaos proof 2026-12-21: pg_terminate_backend on the dedicated
+    // lock connection emitted pg 'error' with no query in flight;
+    // unhandled, Node crashed the replica before heartbeat fencing.
+    const emitter = new EventEmitter();
+    const factory = () => ({
+      connect: async () => undefined,
+      query: async (sql: string) => ({
+        rows: [
+          sql.includes('try_advisory')
+            ? { locked: true }
+            : sql.includes('scheduler_fencing_tokens')
+              ? { token: 1 }
+              : { ok: 1 },
+        ],
+      }),
+      end: async () => undefined,
+      on: (event: 'error', listener: (err: Error) => void) => {
+        emitter.on(event, listener);
+      },
+    });
+    const r = await withLeaderLock(
+      'proof-error-event',
+      async (ctx) => {
+        // Backend terminated mid-task: pg emits 'error' on the client.
+        emitter.emit('error', new Error('terminating connection'));
+        expect(ctx.isCurrent()).toBe(true); // heartbeat still fences
+        return 'survived';
+      },
+      { url: 'postgres://x/y', factory, heartbeatMs: 60_000 },
+    );
+    expect(r).toEqual({ acquired: true, result: 'survived' });
+    expect(emitter.listenerCount('error')).toBe(1);
   });
   it('scheduler passes ctx to tasks and asserts at commit points', () => {
     const src = read('backend/src/people/subscription-scheduler.service.ts');
