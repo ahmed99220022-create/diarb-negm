@@ -272,8 +272,9 @@ function cairoDatePlus(days) {
     await acceptJob(delivery.id);
     await db.query('BEGIN');
     await db.query('SELECT id FROM orders WHERE id=$1 FOR UPDATE', [order.id]);
-    const pRefund = refundFull(order.id);
-    const pPick = pickup(delivery.id);
+    let pRefund, pPick;
+    if (i % 2 === 0) { pPick = pickup(delivery.id); await sleep(150); pRefund = refundFull(order.id); }
+    else { pRefund = refundFull(order.id); pPick = pickup(delivery.id); }
     await sleep(400);
     await db.query('COMMIT');
     const [rf, pk] = await Promise.all([pRefund, pPick]);
@@ -396,7 +397,8 @@ function cairoDatePlus(days) {
 
   // ---------- P1-2: freed seat emergency before general, no double offer ----------
   {
-    const resources = (await req('GET', '/resources?type=doctor', customer.token)).body;
+    const resBody = (await req('GET', '/resources?type=doctor&limit=100', customer.token)).body;
+    const resources = Array.isArray(resBody) ? resBody : (resBody.items || resBody.data || []);
     const docA = resources.find((r) => r.nameAr === 'عيادة د. أحمد — أطفال') || resources[0];
     const clinicId = docA.vendorId;
     await req('POST', `/subscriptions/vendor/${clinicId}/grant-trial`, owner, { days: 365 });
