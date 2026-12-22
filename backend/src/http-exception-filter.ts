@@ -69,6 +69,50 @@ const ERROR_MESSAGE_EN: Record<string, string> = {
     'The mobile number or password is incorrect',
   'الاسم الكامل يجب أن يتكوّن من أربعة مقاطع':
     'The full name must consist of four parts',
+  // Mutations run4: human EN for dynamic messages hit live this run
+  // (were empty messageEn).
+  'كلمة المرور دي شائعة وسهلة التخمين — اختر كلمة مختلفة مش معروفة':
+    'This password is common and easy to guess — choose a different, uncommon one',
+  'مينفعش حذف استرداد معتمد أو مسوّى — ده سجل مال وسقفه بيتحسب منه':
+    'An approved or settled refund cannot be deleted — it is a money record its cap is computed from',
+  'صورة الإثبات مش بتفتح — ارفعها تاني أو اكتب رقم التحويل':
+    'The proof photo does not open — upload it again or enter the transfer number',
+  'التاجر لسه مأرفقش إثبات تحويل — الاعتراض بعد إرفاق الإثبات بس':
+    'The vendor has not attached transfer proof yet — you can dispute only after proof is attached',
+  'النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية':
+    'This business does not offer that payment method — choose another one',
+  'السبب إجباري عند إلغاء طلب متأخر — اكتب ليه الطلب اتلغى':
+    'A reason is required when cancelling a stale order — write why it was cancelled',
+  'صورة الروشتة لازم تكون صورة JPEG أو PNG أو WebP صحيحة':
+    'The prescription image must be a valid JPEG, PNG or WebP image',
+  'لم يُسند مسؤول توصيل للطلب بعد — يظهر الشات فور الإسناد':
+    'No courier has been assigned to this order yet — chat appears as soon as one is assigned',
+  'قائمة الشرائح فاضية — ده هيخلي اشتراك كل نشاط جديد مجاني. لو قصدك كده ابعت confirmEmpty: true':
+    'The tier list is empty — that would make every new business subscription free. Send confirmEmpty: true if that is intended',
+  'الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك':
+    'The password set at registration does not match — register again with the same email, set a new password, then enter the code you receive',
+  'مفيش ظرف طارئ مفتوح على الحجز ده':
+    'There is no open emergency on this booking',
+  'الحجز ده مش كاش — الباقي الأونلاين بيتأكد بالإيصال (confirm-receipt)':
+    'This booking is not cash — the online balance is confirmed by receipt (confirm-receipt)',
+  'مفيش عمولة مفتوحة على النشاط ده عشان تتمدد مهلتها':
+    'There is no open commission on this business to extend',
+  'النسخ الاحتياطي مش مفعّل لسه — التفعيل بعد فحص الأمان':
+    'Backups are not enabled yet — activation follows the security review',
+  'بيانات البوابة ناقصة أو شكلها مش مظبوط — راجع الخانات المطلوبة للبوابة المختارة':
+    'Gateway credentials are incomplete or malformed — check the fields required for the selected gateway',
+  'اكتب البديل واحفظه الأول، وبعدها اختبره':
+    'Enter and save the alternative first, then test it',
+  'الصق بيانات البوابة واحفظها الأول، وبعدها اختبر الاتصال':
+    'Paste and save the gateway credentials first, then test the connection',
+  'التسوية غير موجودة': 'The settlement was not found',
+  'لا يوجد طلب نقل رقم مفتوح': 'There is no open phone-number claim',
+  'كود التوصيل مش مقفول أصلًا': 'The delivery code is not locked',
+  'الطلب ده مش بتاعك': 'This order is not yours',
+  'كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة':
+    'The delivery code is locked after wrong attempts — contact platform administration',
+  'الحجوزات دفع مقدّم بس — اختر طريقة دفع مباشرة':
+    'Bookings are prepaid only — choose a direct payment method',
   'الإشعارات الفورية مش مهيأة على الخادم لسه — كلّم إدارة المنصة':
     'Push notifications are not configured on the server yet — contact the platform administration',
 };
@@ -79,6 +123,12 @@ const ERROR_MESSAGE_EN: Record<string, string> = {
  *  بترجمة بشرية. */
 export function errorMessageEn(m: string): string {
   const t = m.trim();
+  // Multi-part validation (««purpose» مطلوب | «referenceId» مطلوب»):
+  // translate each part; only if every part has human EN (mut4).
+  if (t.includes(' | ')) {
+    const parts = t.split(' | ').map((part) => errorMessageEn(part));
+    if (parts.every((part) => part)) return parts.join(' | ');
+  }
   const exact = ERROR_MESSAGE_EN[t];
   if (exact) return exact;
   // Dynamic suffixes («… (الصلاحية المطلوبة: admin.users)») keep the

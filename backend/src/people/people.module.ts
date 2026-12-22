@@ -5334,6 +5334,7 @@ export class PeopleService {
   async setCategoryTiers(
     tiers: { category: string; size?: string; amount: number }[],
     admin: AuthedUser,
+    opts?: { confirmEmpty?: boolean },
   ) {
     // Coverage1 P1-7: owner/delegated guard (same code as createPlan)
     // — step-up alone let any fresh-session admin rewrite all tiers.
@@ -17646,7 +17647,9 @@ export class SubscriptionsController {
     b: CategoryTiersBodyDto,
     @CurrentUser() u: AuthedUser,
   ) {
-    return this.svc.setCategoryTiers(b?.tiers ?? [], u);
+    return this.svc.setCategoryTiers(b?.tiers ?? [], u, {
+      confirmEmpty: b?.confirmEmpty === true,
+    });
   }
   /** R35 (P1-4/P1-5) — run the daily subscription job on demand
    *  (owner panel button + verifiers): grace expiry, past-due

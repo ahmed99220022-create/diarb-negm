@@ -364,6 +364,9 @@ export class CategoryTiersBodyDto {
     size?: string;
     amount: number;
   }>;
+  // Accepted for API compatibility (mutations5); stage6 union keeps
+  // the stricter rule: an empty tier list is rejected regardless.
+  @IsOptional() @IsBoolean() confirmEmpty?: boolean;
 }
 
 export class VendorFeesBodyDto {

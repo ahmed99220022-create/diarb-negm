@@ -6032,12 +6032,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       for (const sql of [
         'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',
-        'DELETE FROM products WHERE "vendorId" = $1',
+        'DELETE FROM products WHERE "vendorId"::text = $1',
         'DELETE FROM bookable_resources WHERE "vendorId" = $1',
         'DELETE FROM subscription_payments WHERE "vendorId" = $1',
         'DELETE FROM vendor_terms_history WHERE "vendorId" = $1',
@@ -6049,7 +6049,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'DELETE FROM vendor_team_members WHERE "vendorId" = $1',
         // Team-extra P1-2: option toggles + invitations die with
         // the activity (orphans used to outlive it).
-        'DELETE FROM option_toggles WHERE "vendorId" = $1',
+        'DELETE FROM option_toggles WHERE "vendorId"::text = $1',
         'DELETE FROM vendor_team_invitations WHERE "vendorId" = $1',
         'DELETE FROM vendor_verifications WHERE "vendorId" = $1',
         'DELETE FROM verification_documents WHERE "vendorId" = $1',
