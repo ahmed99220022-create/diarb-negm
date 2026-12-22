@@ -436,7 +436,9 @@ itDescribe('notify8 proof — real PG, synthetic only', () => {
       await ds.query(
         `DROP TRIGGER IF EXISTS union_proof_block_import_audit_trg ON ${auditTable}`,
       );
-      await ds.query('DROP FUNCTION IF EXISTS union_proof_block_import_audit()');
+      await ds.query(
+        'DROP FUNCTION IF EXISTS union_proof_block_import_audit()',
+      );
     }
     // No half state on real PG: no product, no batch/idem/latest
     // record, no audit row — and the preview was not consumed,

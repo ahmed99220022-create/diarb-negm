@@ -3942,8 +3942,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (
       v.status === 'approved' &&
       hasReservedOfficialName(v.nameAr) &&
-      (v.nameAr !== _identityBefore.nameAr ||
-        v.categoryId !== _categoryBefore)
+      (v.nameAr !== _identityBefore.nameAr || v.categoryId !== _categoryBefore)
     ) {
       const finalCat = await this.cats.findOne({
         where: { id: v.categoryId },
@@ -7317,8 +7316,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     let saved = p;
     if (changed.length) {
       await this.products.update({ id: p.id }, patch);
-      saved =
-        (await this.products.findOne({ where: { id: p.id } })) ?? p;
+      saved = (await this.products.findOne({ where: { id: p.id } })) ?? p;
     }
     await this.writeAudit(actorId, action, 'product', saved.id, saved.nameAr, {
       vendorId: saved.vendorId,
@@ -7434,7 +7432,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         field,
         before:
           typeof before[field] === 'string'
-            ? (before[field] as string).slice(0, 255)
+            ? before[field].slice(0, 255)
             : null,
         after: text.slice(0, 255),
       },
@@ -8841,7 +8839,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private async presentProductRows<T extends Product>(
     rows: T[],
     privileged = false,
-  ): Promise<Array<{ id: string } & Record<string, unknown> & { imageIsDefault: boolean }>> {
+  ): Promise<
+    Array<
+      { id: string } & Record<string, unknown> & { imageIsDefault: boolean }
+    >
+  > {
     if (!rows.length) return [];
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
     const cats = await this.cats.find({

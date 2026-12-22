@@ -666,8 +666,9 @@ export class MailerService {
       // Partial release: day quota returns, hour+distinct stay.
       // (Union: called only on a CONFIRMED failure — see deliver;
       // an ambiguous failure releases nothing at all.)
-      return async () => {
+      return () => {
         entry.failed = true;
+        return Promise.resolve();
       };
     }
     // bind()/call() return `any` in the TS lib; the guard above
@@ -862,11 +863,7 @@ export class MailerService {
     }
     return {
       transport: null,
-      failure: !sawFailure
-        ? null
-        : sawAmbiguous
-          ? 'ambiguous'
-          : 'confirmed',
+      failure: !sawFailure ? null : sawAmbiguous ? 'ambiguous' : 'confirmed',
     };
   }
 

@@ -1053,6 +1053,10 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     expect(saved.map((r) => r.nameAr)).toEqual(['كفتة']);
     const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
     expect(latest.batch).toMatchObject({ createdCount: 1, undone: true });
+    expect(auditRows.map((r) => r.action)).toEqual([
+      'product.imported',
+      'product.import_undone',
+    ]);
   });
   it('Notify8 P2-5: تأكيد معاينة غيرك يترفض', async () => {
     const { svc, auditRows } = makeService({
@@ -1079,7 +1083,9 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     // confirm succeeds once audit writes work again.
     expect(saved).toEqual([]);
     expect(auditRows).toEqual([]);
-    expect((await svc.latestImportBatch(VENDOR_ID, 'owner-1')).batch).toBeNull();
+    expect(
+      (await svc.latestImportBatch(VENDOR_ID, 'owner-1')).batch,
+    ).toBeNull();
     setAuditFail(false);
     const out = await importOk(svc, 'owner-1', FILE(csv), opts);
     expect(out.createdCount).toBe(2);

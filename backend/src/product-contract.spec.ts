@@ -232,16 +232,16 @@ function makeService(
                     save: (x: Record<string, unknown>) => Promise.resolve(x),
                   }
                 : {
-                  create: (x: Record<string, unknown>) => x,
-                  save: (rows: Array<Record<string, unknown>>) => {
-                    const withIds = rows.map((r, i) => ({
-                      ...r,
-                      id: `33333333-3333-4333-8333-${String(saved.length + i).padStart(12, '0')}`,
-                    }));
-                    saved.push(...withIds);
-                    return Promise.resolve(withIds);
+                    create: (x: Record<string, unknown>) => x,
+                    save: (rows: Array<Record<string, unknown>>) => {
+                      const withIds = rows.map((r, i) => ({
+                        ...r,
+                        id: `33333333-3333-4333-8333-${String(saved.length + i).padStart(12, '0')}`,
+                      }));
+                      saved.push(...withIds);
+                      return Promise.resolve(withIds);
+                    },
                   },
-                },
         } as never),
       ),
   };
@@ -535,6 +535,20 @@ async function pcConfirm(
     idempotencyKey: `pc-idem-${++pcIdemSeq}`,
   };
 }
+/** importProducts return is a union with the stored replay record,
+ *  so errors is error-typed here; narrow at runtime, no blind cast. */
+function importErrorText(out: unknown): string {
+  const errors =
+    out && typeof out === 'object' && 'errors' in out ? out.errors : null;
+  if (!Array.isArray(errors)) return '';
+  return errors
+    .flatMap((e: unknown): string[] =>
+      e && typeof e === 'object' && 'errors' in e && Array.isArray(e.errors)
+        ? e.errors.filter((x: unknown): x is string => typeof x === 'string')
+        : [],
+    )
+    .join(' ');
+}
 describe('Excel — دفعات وصورة ووصف', () => {
   const csv = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,,,منتج,نعم,\nعصير,30,,عصير قصب طازج,مفتوحة,,لتر,https://example.com/j.jpg,,منتج,نعم,`;
   it('دفعتا Excel بالاسم نفسه تدخلان؛ بلا صورة افتراضي وبصورة يحتفظ', async () => {
@@ -574,7 +588,7 @@ describe('Excel — دفعات وصورة ووصف', () => {
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);
-    expect(out.errors[0].errors.join(' ')).toMatch(/مكرر في الملف نفسه/);
+    expect(importErrorText(out)).toMatch(/مكرر في الملف نفسه/);
     const no = makeService({ teamPerms: [] });
     await expect(
       no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(csv), false),
@@ -668,7 +682,7 @@ describe('R3-D302 — http مرفوض في كل مسارات الصورة، وا
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);
-    expect(out.errors[0].errors.join(' ')).toMatch(/يبدأ بـ https:\/\//);
+    expect(importErrorText(out)).toMatch(/يبدأ بـ https:\/\//);
     expect(saved).toHaveLength(1);
     expect(saved[0].imageUrl).toBe('https://example.com/j.jpg');
   });
