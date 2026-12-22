@@ -100,6 +100,11 @@ export type SchedulerTaskOptions = {
    *  raising the global default for every sweep. Invalid values
    *  fall back to the env/default limit, never to "no timeout". */
   timeoutMs?: number;
+  /** Fencing P1 (OPEN-23, cherry-pick 1f80b7fa): per-call fencing
+   *  heartbeat period (ms) for the pooled/leader lock paths.
+   *  Default: SCHEDULER_LOCK_HEARTBEAT_MS env / 15000; tests
+   *  shrink it. 0 disables (not advised). */
+  heartbeatMs?: number;
 };
 /** Gap-ops H — a hung task used to freeze the scheduler forever:
  *  the interval in-flight guard skipped every later tick, a hung
@@ -543,7 +548,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     // connection is configured, leader election rides it instead
     // (same fail-closed rules). Unset = pooled lock, as before.
     if (leaderLockConfigured() && !(lockOff && !lockRequired)) {
-      const r = await withLeaderLock(name, fn);
+      const r = await withLeaderLock(name, fn, {
+        heartbeatMs: opts.heartbeatMs,
+      });
       if (r.acquired) return { acquired: true, result: r.result };
       if (r.reason === 'lock-held')
         return { acquired: false, reason: 'lock-held' };
@@ -614,7 +621,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       name,
       fencingToken,
       query,
-      heartbeatMs: resolveHeartbeatMs(process.env.SCHEDULER_LOCK_HEARTBEAT_MS),
+      heartbeatMs:
+        opts.heartbeatMs ??
+        resolveHeartbeatMs(process.env.SCHEDULER_LOCK_HEARTBEAT_MS),
       onLost: () => {
         void dispatchExternalAlert({
           type: 'scheduler_lock_lost',
