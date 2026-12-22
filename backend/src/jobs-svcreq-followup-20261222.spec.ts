@@ -424,8 +424,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
                 delete: txDelete,
                 update: txUpdate,
               };
-            if (e.name === 'Vendor')
-              return { createQueryBuilder: frozenQb };
+            if (e.name === 'Vendor') return { createQueryBuilder: frozenQb };
             return { count: () => Promise.resolve(0) };
           },
         };
@@ -467,10 +466,8 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
       transaction: async (fn: (tx: Row) => Promise<unknown>) => {
         const tx: Row = {
           getRepository: (e: { name: string }) => {
-            if (e.name === 'Vendor')
-              return { createQueryBuilder: frozenQb };
-            if (e.name === 'Job')
-              return { createQueryBuilder: qb({ ...job }) };
+            if (e.name === 'Vendor') return { createQueryBuilder: frozenQb };
+            if (e.name === 'Job') return { createQueryBuilder: qb({ ...job }) };
             return {
               createQueryBuilder: qb({ ...app }),
               update: txUpdate,
