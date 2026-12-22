@@ -1829,6 +1829,12 @@ nv_id = nv["id"]
 s, b = call("PATCH", f"/vendors/{nv_id}/status", admin, {"status": "approved"})
 s, terms = call("PATCH", f"/vendors/{nv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("F2 unpaid vendor terms set", s in (200, 201) and terms.get("subscription", {}).get("status") == "active", terms)
+# Fixture root (Python FULL P2): approval now opens first-activation
+# (pending_agreement), where no subscription accrues until it
+# completes (P1-5). This fixture is an ESTABLISHED vendor with terms
+# and no payment — complete activation in the fixture row (same
+# direct-row style as the G1 backdating below); assertions unchanged.
+psql(f"UPDATE vendors SET \"activationState\"='active', \"pendingTerms\"=NULL WHERE id='{nv_id}';")
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == nv_id] if s == 200 else []
 check("F2 unpaid vendor: pattern none, status owed, 1 owed month", s == 200 and mine and mine[0]["pattern"] == "none" and mine[0]["status"] == "owed" and mine[0]["owedMonths"] == 1 and float(mine[0]["owedAmount"]) == 500, mine[0] if mine else subs)
@@ -2437,6 +2443,14 @@ def _g4_mk_vendor(name, cat_id, amount):
     assert s == 200, b
     s, terms = call("PATCH", f"/vendors/{vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": amount})
     assert s in (200, 201), terms
+    # G1 fixture root (Python FULL P2): these are seeded-style
+    # ESTABLISHED vendors (backdated startsAt / planted ledger rows
+    # below), but approval now opens first-activation
+    # (pending_agreement) where dueForMonth is 0 until activation
+    # completes (P1-5) — so arrears never accrued and every G1/H1
+    # owed expectation read 0. Complete activation in the fixture
+    # row, like the startsAt backdating; assertions unchanged.
+    psql(f"UPDATE vendors SET \"activationState\"='active', \"pendingTerms\"=NULL WHERE id='{vid}';")
     return vid, terms["subscription"]["id"]
 
 # --- G1: seeded-style rows (vendors WITH subscriptions, NO ledger rows) ---

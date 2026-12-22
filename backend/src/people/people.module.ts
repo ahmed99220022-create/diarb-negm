@@ -7922,6 +7922,23 @@ export class PeopleService {
     else if (paidUntil && paidMonths.length > 0 && dayStr(now)! < paidUntil)
       status = 'paid';
     else if (owedMonths > 0) status = 'owed';
+    // False-paid root (Python FULL P2, 2026-12-22): a vendor who has
+    // NEVER paid a subscription month, on a priced plan, is not
+    // 'paid' — even while first activation is still pending
+    // (pending_agreement/pending_payment), where dueForMonth is 0 by
+    // design (no accrual before activation completes, P1-5) and the
+    // calendar rule below therefore fell through to 'paid'. His
+    // standing is 'owed' (the first subscription is what he owes to
+    // activate); owedMonths/owedAmount stay 0 until activation, so
+    // dues totals do not move. Trial vendors are exempt: their
+    // priced terms start after the trial and H1 pins trial != owed.
+    else if (
+      !paidMonths.length &&
+      amountMonthly != null &&
+      amountMonthly > 0 &&
+      v.activationState !== 'trial'
+    )
+      status = 'owed';
     // الشهر الحالي غير المدفوع «مستحق» بس لو استحقاقه فعلًا > 0 —
     // شهر تجربة/عمولة-فقط/صفر مش دين (كان بيوسم التاجر مدينًا
     // أثناء تجربته ويوقّفه المجدول).
