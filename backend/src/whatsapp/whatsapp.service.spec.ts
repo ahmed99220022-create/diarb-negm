@@ -13,6 +13,7 @@ type UserRow = {
   role: string;
   fullName: string;
   phone: string | null;
+  email?: string;
 };
 type SenderArgs = {
   url: string;

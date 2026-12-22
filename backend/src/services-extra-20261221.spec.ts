@@ -10,7 +10,7 @@ import {
 } from './service-requests/service-requests.module';
 
 type Row = Record<string, unknown> & { id?: string };
-type Svc = Record<string, never> & {
+type Svc = {
   [k: string]: unknown;
 };
 
@@ -240,6 +240,8 @@ describe('P1-1/P1-2/P2-5 create: targeted notify + validation + idempotency', ()
     const saved = srRow({ vendorId: target?.id ?? null });
     svc.requests = {
       findOne: () => Promise.resolve(null),
+      // P1-10 open-request cap reads open rows via find()
+      find: () => Promise.resolve([]),
       count: () => Promise.resolve(0),
       create: (x: Row) => ({ ...saved, ...x }),
       save: jest.fn((x: Row) => Promise.resolve({ ...saved, ...x })),

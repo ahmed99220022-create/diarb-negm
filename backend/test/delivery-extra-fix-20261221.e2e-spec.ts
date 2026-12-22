@@ -118,10 +118,10 @@ async function seedFixtures() {
   return { restaurant, meal };
 }
 async function freshCourier(
-  tag: string,
+  _tag: string,
   extra: Record<string, unknown> = {},
 ): Promise<ApiRow> {
-  const customer = await freshCustomer(tag);
+  const customer = await freshCustomer();
   const admin = await ownerToken();
   const { status, body } = await req(
     'POST',
