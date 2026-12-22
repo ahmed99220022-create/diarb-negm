@@ -315,7 +315,14 @@ describe('sec-phase4: negative authorization every role', () => {
   });
 
   it('push: SSRF endpoints rejected, steal refused, cap holds under concurrency', async () => {
-    const keys = { p256dh: 'A'.repeat(40), auth: 'B'.repeat(24) };
+    // Real on-curve P-256 point (generator) + 16-byte auth: since run5
+    // (41e588c9) subscribe() 400s off-curve keys before the SSRF/steal/
+    // cap behaviour under test here.
+    const keys = {
+      p256dh:
+        'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU',
+      auth: 'tBHItJI5svbpez7KI4CCXg',
+    };
     for (const endpoint of [
       'https://169.254.169.254/latest',
       'https://localhost/x',
@@ -347,7 +354,13 @@ describe('sec-phase4: negative authorization every role', () => {
       (
         await req('POST', '/push/subscriptions', thief.token, {
           endpoint: ep,
-          keys: { p256dh: 'C'.repeat(40), auth: 'D'.repeat(24) },
+          keys: {
+            // Valid-but-different point (2G) + auth: must hit D-5 403,
+            // not the 400 key gate.
+            p256dh:
+              'BHzyexiNA09-ilI4AwS1GsPAiWnid_IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E',
+            auth: 'BwcHBwcHBwcHBwcHBwcHBw',
+          },
         })
       ).status,
     ).toBe(403);

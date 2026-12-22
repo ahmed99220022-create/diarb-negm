@@ -46,6 +46,11 @@ function fakeRepo() {
 // Shared mutable store so findOne/find see the same rows.
 const fakeRepoStore: { rows: SubRow[] } = { rows: [] };
 
+// p256dh is the P-256 generator point (on-curve, 65 bytes): since
+// run5 (41e588c9) subscribe() rejects off-curve/truncated keys 400,
+// so fixtures must be real points. Attacker keys below are likewise
+// valid-but-different (2G / another 16-byte auth) so the D-5 403
+// proof-of-possession path — not the 400 key gate — is exercised.
 const SUB = {
   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-1',
   keys: {
