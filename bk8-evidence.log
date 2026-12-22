@@ -31,3 +31,14 @@ npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
 npm notice To update run: npm install -g npm@12.2.3
 npm notice
 --- STEP npm-ci exit=0 duration_s=11 ---
+evidence push exit=0 at 2026-12-22T01:32:49Z
+--- STEP pg-npm start 2026-12-22T01:32:49Z ---
+
+added 3 packages in 2s
+npm warn install-scripts 3 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   @parcel/watcher@2.6.0 (install: node-gyp rebuild)
+npm warn install-scripts   bcrypt@6.0.0 (install: node-gyp rebuild)
+npm warn install-scripts   @embedded-postgres/linux-x64@19.0.0-beta.20 (postinstall: node scripts/hydrate-symlinks.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+--- STEP pg-npm exit=0 duration_s=2 ---
