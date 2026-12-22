@@ -33,7 +33,7 @@ async function req(
   const text = await res.text();
   let body: Body;
   try {
-    body = JSON.parse(text) as Body;
+    body = JSON.parse(text) as Record<string, unknown> as Body;
   } catch {
     body = { raw: text };
   }
@@ -141,18 +141,20 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
   });
 
   it('uploads sweep-orphans: own succeeds, unauth 401', async () => {
-    const r = await req('POST', '/uploads/photo/sweep-orphans', custA.token, {});
+    const r = await req(
+      'POST',
+      '/uploads/photo/sweep-orphans',
+      custA.token,
+      {},
+    );
     expect(r.status).toBeLessThan(300);
     expect(
-      (await req('POST', '/uploads/photo/sweep-orphans', undefined, {}))
-        .status,
+      (await req('POST', '/uploads/photo/sweep-orphans', undefined, {})).status,
     ).toBe(401);
   });
 
   it('waitlist: join own, other cannot cancel (404), owner-of-row cancels', async () => {
-    const date = new Date(Date.now() + 7 * 86400000)
-      .toISOString()
-      .slice(0, 10);
+    const date = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
     const join = await req('POST', '/bookings/waitlist', custA.token, {
       vendorId,
       date,
@@ -165,9 +167,7 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
     const mine = await req('GET', '/bookings/waitlist/mine', custA.token);
     expect(mine.status).toBe(200);
     expect(
-      (mine.body as unknown as Array<{ id: string }>).some(
-        (w) => w.id === wid,
-      ),
+      (mine.body as unknown as Array<{ id: string }>).some((w) => w.id === wid),
     ).toBe(true);
     const otherMine = await req('GET', '/bookings/waitlist/mine', custB.token);
     expect(
@@ -256,14 +256,17 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
     expect([200, 201]).toContain(second.status);
     const listA = await req('GET', '/auth/sessions', custA.token);
     expect(listA.status).toBe(200);
-    const sessionsA = (
-      Array.isArray(listA.body) ? listA.body : (listA.body.sessions ?? [])
-    ) as Array<{ id: string; current?: boolean }>;
+    const sessionsA = (Array.isArray(listA.body)
+      ? listA.body
+      : (listA.body.sessions ?? [])) as unknown as Array<{
+      id: string;
+      current?: boolean;
+    }>;
     expect(sessionsA.length).toBeGreaterThanOrEqual(2);
     const listB = await req('GET', '/auth/sessions', custB.token);
-    const sessionsB = (
-      Array.isArray(listB.body) ? listB.body : (listB.body.sessions ?? [])
-    ) as Array<{ id: string }>;
+    const sessionsB = (Array.isArray(listB.body)
+      ? listB.body
+      : (listB.body.sessions ?? [])) as unknown as Array<{ id: string }>;
     expect(sessionsB.length).toBeGreaterThanOrEqual(1);
     // IDOR: A tries to revoke B's session.
     const idor = await req(
@@ -378,11 +381,21 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
   it('phone-claim object/finalize with no open claim: clean 400, never 500', async () => {
     const obj = await req('POST', '/auth/phone-claim/object', custA.token, {});
     expect(obj.status).toBe(400);
-    const objBogus = await req('POST', '/auth/phone-claim/object', custA.token, {
-      claimId: 'not-a-uuid',
-    });
+    const objBogus = await req(
+      'POST',
+      '/auth/phone-claim/object',
+      custA.token,
+      {
+        claimId: 'not-a-uuid',
+      },
+    );
     expect(objBogus.status).toBe(400);
-    const fin = await req('POST', '/auth/phone-claim/finalize', custA.token, {});
+    const fin = await req(
+      'POST',
+      '/auth/phone-claim/finalize',
+      custA.token,
+      {},
+    );
     expect(fin.status).toBe(400);
     expect(
       (await req('POST', '/auth/phone-claim/object', undefined, {})).status,
@@ -423,9 +436,13 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
   it('subscription tiers PATCH: owner (stepped up) rewrites same table, customer 403', async () => {
     const tiersRes = await req('GET', '/subscriptions/tiers', owner);
     expect(tiersRes.status).toBe(200);
-    const tiers = (
-      Array.isArray(tiersRes.body) ? tiersRes.body : (tiersRes.body.tiers ?? [])
-    ) as Array<{ category: string; size?: string; amount: number }>;
+    const tiers = (Array.isArray(tiersRes.body)
+      ? tiersRes.body
+      : (tiersRes.body.tiers ?? [])) as unknown as Array<{
+      category: string;
+      size?: string;
+      amount: number;
+    }>;
     const payload = tiers.length
       ? tiers
       : [{ category: 'pharmacies', size: 'standard', amount: 0 }];
@@ -461,7 +478,12 @@ describe('dynamic mutations 6 — uncovered mutation success + IDOR', () => {
   });
 
   it('backup restore-cancel: owner (stepped up) succeeds with no restore running, customer 403', async () => {
-    const asCust = await req('POST', '/admin/backups/restore-cancel', custA.token, {});
+    const asCust = await req(
+      'POST',
+      '/admin/backups/restore-cancel',
+      custA.token,
+      {},
+    );
     expect(asCust.status).toBe(403);
     await req('POST', '/auth/step-up', owner, {
       password: process.env.OWNER_PASSWORD,
