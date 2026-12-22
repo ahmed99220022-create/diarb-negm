@@ -251,6 +251,8 @@ import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, slimHeavyFields } from '../pagination';
 import {
   pickFields,
+  presentOrderHistory,
+  presentOrderItems,
   ORDER_FIELDS,
   BOOKING_FIELDS,
   REFUND_FIELDS,
@@ -5402,6 +5404,10 @@ export class CommerceService {
       // rxImageDataUrl are in no list (hasRxImage flag only; the
       // image itself is fetched via private-image).
       ...pickFields(o, ORDER_FIELDS[viewer]),
+      // Security8 P2-1: nested rows sanitised per viewer — history
+      // never carries changedBy (actor account id) except to owner.
+      items: presentOrderItems(o.items, viewer),
+      history: presentOrderHistory(o.history, viewer),
       id: o.id,
       orderNumber: o.orderNumber,
       hasRxImage: !!o.rxImageDataUrl,
