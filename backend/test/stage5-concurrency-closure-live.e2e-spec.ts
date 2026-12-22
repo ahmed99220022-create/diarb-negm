@@ -297,19 +297,27 @@ describe('stage5 concurrency closure — races', () => {
       );
       expect([200, 201]).toContain(acc.status);
       // TRUE concurrency: both requests in flight together.
-      const [respond, pickup] = await Promise.all([
-        req(
-          'POST',
-          `/partial-offers/${offer.body.id}/respond`,
-          customer.token,
-          {
-            accept: true,
-          },
-        ),
-        req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, {
+      // First half: fired in the same tick. Second half: accept
+      // fired first, pickup 30ms later — both still in flight
+      // together, biasing the other serial order.
+      const respondP = req(
+        'POST',
+        `/partial-offers/${offer.body.id}/respond`,
+        customer.token,
+        {
+          accept: true,
+        },
+      );
+      if (i >= 3) await new Promise((r) => setTimeout(r, 30));
+      const pickupP = req(
+        'PATCH',
+        `/deliveries/${delivery.id}/status`,
+        courier.token,
+        {
           status: 'picked_up',
-        }),
-      ]);
+        },
+      );
+      const [respond, pickup] = await Promise.all([respondP, pickupP]);
       expect(pickup.status).toBeLessThan(300);
       expect(respond.status).toBeLessThan(500);
       const seen = await req(
@@ -416,8 +424,8 @@ describe('stage5 concurrency closure — package replay race', () => {
       const payload = {
         vendorId,
         productId: prod.body.id,
-        date: datePlus(14 + i * 7),
-        timeSlot: '15:00',
+        date: datePlus(14),
+        timeSlot: `${15 + i}:00`,
         paymentMethod: 'instapay',
         sessionsCount: 3,
         sessionIntervalDays: 7,
