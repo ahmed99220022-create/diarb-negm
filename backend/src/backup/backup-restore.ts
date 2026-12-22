@@ -332,7 +332,7 @@ export async function ensureActionIdempotencyTable(
     }>
   >(
     `SELECT c.relrowsecurity AS rls,
-            (SELECT array_agg(a.attname ORDER BY k.ord)
+            (SELECT array_agg(a.attname::text ORDER BY k.ord)
                FROM pg_constraint con
                JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                  ON true
@@ -1014,6 +1014,26 @@ export interface RestoreUniqueIndex {
   nullsNotDistinct?: boolean;
 }
 
+/** Stage5 P2 live proof (2026-12-22): array_agg(attname) is a
+ *  name[] — node-pg has no parser for it and returns the raw
+ *  '{col1,col2}' literal string, so idx.keyColumns.some threw and
+ *  every in-app restore preview 500'd. The query now casts to
+ *  text[]; this normalizer also accepts the literal form so a
+ *  driver/type drift can never crash preview again. */
+export function normalizeRestoreKeyColumns(v: unknown): Array<string | null> {
+  if (Array.isArray(v)) {
+    return v.map((c) => (typeof c === 'string' ? c : null));
+  }
+  if (typeof v === 'string' && v.startsWith('{') && v.endsWith('}')) {
+    const inner = v.slice(1, -1);
+    if (!inner) return [];
+    return inner
+      .split(',')
+      .map((c) => (c === 'NULL' ? null : c.replace(/^"|"$/g, '')));
+  }
+  return [];
+}
+
 function stripSqlNoise(sql: string): string {
   return sql
     .replace(/::[a-zA-Z_][a-zA-Z0-9_ ]*(\([^)]*\))?/g, '')
@@ -1215,10 +1235,11 @@ export function restoreUniqueConstraintProblems(
   const carriedByTable = backupColumnNames(doc);
   for (const idx of indexes) {
     if (!replaceNames.has(idx.table)) continue;
+    const keyColumns = normalizeRestoreKeyColumns(idx.keyColumns);
     const carried = carriedByTable.get(idx.table);
     if (
       carried &&
-      (idx.keyColumns.some((c) => c !== null && !carried.has(c)) ||
+      (keyColumns.some((c) => c !== null && !carried.has(c)) ||
         missingReferencedColumns(idx.expression, carried).length ||
         missingReferencedColumns(idx.predicate, carried).length)
     ) {
@@ -1238,7 +1259,7 @@ export function restoreUniqueConstraintProblems(
       if (!pred) continue;
       const keyParts: unknown[] = [];
       let hasNull = false;
-      for (const col of idx.keyColumns) {
+      for (const col of keyColumns) {
         let v: unknown;
         if (col === null) {
           if (!idx.expression) {
@@ -1916,7 +1937,7 @@ export class OwnerRestoreService {
       }>
     >(
       `SELECT t.relname AS table, i.relname AS index,
-              (SELECT array_agg(a.attname ORDER BY k.ord)
+              (SELECT array_agg(a.attname::text ORDER BY k.ord)
                  FROM unnest(x.indkey) WITH ORDINALITY AS k(attnum, ord)
                  LEFT JOIN pg_attribute a
                    ON a.attrelid = x.indrelid AND a.attnum = k.attnum
@@ -1935,7 +1956,7 @@ export class OwnerRestoreService {
     return rows.map((r) => ({
       table: r.table,
       index: r.index,
-      keyColumns: r.key_columns ?? [],
+      keyColumns: normalizeRestoreKeyColumns(r.key_columns),
       expression: r.expression,
       predicate: r.predicate,
       nullsNotDistinct: r.nulls_not_distinct === true,
@@ -1975,13 +1996,13 @@ export class OwnerRestoreService {
       }>
     >(
       `SELECT t.relname AS table, c.conname AS constraint,
-              (SELECT array_agg(a.attname ORDER BY k.ord)
+              (SELECT array_agg(a.attname::text ORDER BY k.ord)
                  FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
                  JOIN pg_attribute a
                    ON a.attrelid = c.conrelid AND a.attnum = k.attnum)
                 AS columns,
               rt.relname AS ref_table,
-              (SELECT array_agg(a.attname ORDER BY k.ord)
+              (SELECT array_agg(a.attname::text ORDER BY k.ord)
                  FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
                  JOIN pg_attribute a
                    ON a.attrelid = c.confrelid AND a.attnum = k.attnum)
