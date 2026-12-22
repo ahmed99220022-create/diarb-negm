@@ -2925,7 +2925,11 @@ export class AuthService {
         'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
       );
     }
-    const existing = await this.users.findOne({ where: { phone } });
+    // passwordHash is select:false — the P2-9 same-credential compare
+    // below needs it loaded explicitly, or bcrypt.compare throws on
+    // undefined and re-registering an unverified account 500s
+    // (Python FULL R35, 2026-12-22).
+    const existing = await this.findUserWithHash({ phone });
     if (existing) {
       // Team L (pre-hijack, phone mirror of registerEmail): a still-
       // unverified phone account may be re-registered; the new
@@ -2950,6 +2954,7 @@ export class AuthService {
         // pending and must be proven at verify (pre-hijack intact).
         const sameCredential =
           dto.fullName === existing.fullName &&
+          !!existing.passwordHash &&
           (await bcrypt.compare(dto.password, existing.passwordHash));
         const pending = sameCredential
           ? undefined
@@ -3485,7 +3490,11 @@ export class AuthService {
         'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
       );
     }
-    const existing = await this.users.findOne({ where: { email } });
+    // passwordHash is select:false — the P2-9 same-credential compare
+    // below needs it loaded explicitly, or bcrypt.compare throws on
+    // undefined and re-registering an unverified email 500s
+    // (Python FULL R35, 2026-12-22).
+    const existing = await this.findUserWithHash({ email });
     if (existing) {
       // Ahmed 2026-12-12: no self-delete; a returning customer logs in
       // with the same email and finds his data/activity records intact.
@@ -3518,6 +3527,7 @@ export class AuthService {
       const sameCredential =
         dto.fullName === existing.fullName &&
         phone === existing.phone &&
+        !!existing.passwordHash &&
         (await bcrypt.compare(dto.password, existing.passwordHash));
       const pending = sameCredential
         ? undefined

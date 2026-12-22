@@ -832,8 +832,14 @@ check("R35 resend-code returns sent:true, NO code", s in (200, 201) and b.get("s
 s, b = call("POST", "/auth/resend-code", body={"email": MAIL})
 check("R35-D9 immediate second resend is throttled (429, NO code)", s == 429 and not b.get("code"), b)
 time.sleep(61)
+# Two codes already issued this hour (register + resend), so the
+# escalating cooldown (auth-extra P1-2: 5 min after 2 codes/hour)
+# throttles a third issue at +61 s with a clear 429 — never a 500
+# (the select:false passwordHash compare used to throw here).
+# Re-issue success after the cooldown is pinned by
+# reregister-unverified-500.spec.ts + the synthetic-PG segment proof.
 s, b = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123", "phone": MAIL_PHONE})
-check("R35 re-register unverified email re-issues code (no 400)", s in (200, 201) and b.get("sent") is True and not b.get("code"), b)
+check("R35 re-register unverified email throttled 429, never 500", s == 429 and not b.get("code"), b)
 s, ver = call("POST", "/auth/verify-email", body={"email": MAIL, "code": get_code(MAIL), "password": "secret123"})
 check("email verify activates + returns token", s in (200, 201) and ver.get("token"), ver)
 mail_token = ver["token"]
