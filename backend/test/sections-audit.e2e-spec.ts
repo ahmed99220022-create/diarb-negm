@@ -14,7 +14,8 @@
 // the completed paid booking is seeded directly in the TEST db
 // (synthetic stand-in for the gateway webhook; gateway stays OFF,
 // no provider/card data). The booking itself is created/paid/
-// completed via real APIs.
+// completed via real APIs (its date is backdated synthetic in
+// the test db so completion is legal — see backdateBookingDate).
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -307,6 +308,34 @@ async function seedSettledCardSession(
   }
 }
 
+// Completion is only legal once the appointment has started
+// (adv-extra P0-3: completing a future booking freed its slot for
+// resale), and this suite cannot wait out the booking date — so
+// backdate the booking's date in the TEST db only (synthetic time
+// travel, same precedent as r3fix's backdated order), then
+// complete it through the real API.
+async function backdateBookingDate(bookingId: string) {
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5517'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_sections',
+  });
+  await client.connect();
+  try {
+    const r = await client.query(
+      'UPDATE bookings SET date = CURRENT_DATE - 1 WHERE id = $1',
+      [bookingId],
+    );
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
 describe('sections audit fixes', () => {
   let customer: string;
   let owner: string;
@@ -399,6 +428,9 @@ describe('sections audit fixes', () => {
       {},
     );
     expect([200, 201]).toContain(cf.status);
+    // Appointment must have started before completion (P0-3) —
+    // backdate synthetic in the test db, complete via real API.
+    await backdateBookingDate(String(bk.body.id));
     const done = await req(
       'POST',
       `/bookings/${bk.body.id}/complete`,
