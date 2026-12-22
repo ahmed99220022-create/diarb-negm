@@ -2,7 +2,6 @@ name: notify-adv-probe
 on:
   push:
     branches: ['disposable/notify-adv-20261222']
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -11,16 +10,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: structure
+      - name: dump-core
         run: |
-          echo "== top =="; ls -la
-          echo "== package.json locations =="; find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'
-          for f in $(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'); do echo "--- $f scripts"; node -e "const p=require('./'+process.argv[1]);console.log(JSON.stringify(p.scripts||{},null,1))" "$f"; done
-          echo "== notif/push/whatsapp files =="
-          find . -path ./node_modules -prune -o -type f \( -iname '*notif*' -o -iname '*push*' -o -iname '*whatsapp*' \) -print | grep -v node_modules | head -100
-          echo "== grep whatsapp (files) =="
-          grep -ril --exclude-dir=node_modules --exclude-dir=.git -E 'whatsapp' . | head -60
-          echo "== grep push subscription/web-push/vapid =="
-          grep -ril --exclude-dir=node_modules --exclude-dir=.git -E 'web-push|vapid|pushSubscription|sendPush|pushNotification' . | head -60
-          echo "== test files notif =="
-          find . -type f \( -iname '*.spec.ts' -o -iname '*.e2e-spec.ts' -o -iname '*test*.py' \) -not -path '*/node_modules/*' | xargs grep -li -E 'notif|whatsapp|push' 2>/dev/null | head -60
+          wc -l backend/src/push/*.ts backend/src/whatsapp/*.ts backend/src/notification-copy.ts backend/src/company-notify.ts backend/src/option-toggles.ts
+          for f in backend/src/push/private-mask.ts backend/src/whatsapp/whatsapp.module.ts backend/src/notification-copy.ts; do echo "===== $f ====="; cat "$f"; done
+      - name: dump-push-head
+        run: |
+          echo "===== push.module.ts (1-400) ====="; sed -n '1,400p' backend/src/push/push.module.ts
+      - name: routes-and-entities
+        run: |
+          echo "== notification routes =="; grep -rn --include='*.ts' -E "@(Get|Post|Patch|Delete)\('[^']*notif|@Controller\('[^']*notif" backend/src | grep -v spec | head -40
+          echo "== Notification entity =="; grep -n -A30 "class Notification" backend/src/entities.ts | head -60
+          echo "== notify helpers signatures =="; grep -rn --include='*.ts' -E "async (notify|sendNotification|createNotification|pushTo|notifyUser|notifyUsers|broadcast)" backend/src | grep -v spec | head -60
+          echo "== whatsapp send call sites =="; grep -rn --include='*.ts' -iE "whatsapp\.(send|notify)|sendWhatsApp|waSend" backend/src | grep -v spec | head -60
+          echo "== dedupe/idempot in notif/push =="; grep -rn --include='*.ts' -iE "dedupe|dedup|idempoten" backend/src/push backend/src/whatsapp backend/src/notification-copy.ts backend/src/company-notify.ts | head -40
