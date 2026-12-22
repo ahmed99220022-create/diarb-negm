@@ -274,11 +274,11 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     const syncAt = main.indexOf('await acquireSynchronizeLock()');
     const leaderAt = main.indexOf('await acquireBootLeaderLock()');
     const nestAt = main.indexOf('NestFactory.create<NestExpressApplication>');
-    const syncReleaseAt = main.indexOf('await syncLock.release();', nestAt);
+    const syncReleaseAt = main.lastIndexOf('await syncLock.release();');
     expect(syncAt).toBeGreaterThan(-1);
     expect(leaderAt).toBeGreaterThan(syncAt);
     expect(syncReleaseAt).toBeGreaterThan(
-      main.indexOf('await bootGate.release();'),
+      main.lastIndexOf('await bootGate.release();'),
     );
   });
 });
