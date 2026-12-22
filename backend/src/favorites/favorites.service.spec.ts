@@ -208,25 +208,17 @@ describe('FavoritesService (F32 discovery)', () => {
     // SFB oracle 2026-12-22: success here distinguished a pending
     // business from a suspended/nonexistent one (both 404).
     await expect(
-      svc.pin(
-        'cust-1',
-        {
-          targetType: 'vendor',
-          targetId: '22222222-2222-4222-8222-222222222222',
-        },
-        CALLER,
-      ),
+      svc.pin('cust-1', {
+        targetType: 'vendor',
+        targetId: '22222222-2222-4222-8222-222222222222',
+      }, CALLER),
     ).rejects.toThrow('النشاط غير موجود');
     expect((await svc.listMine('cust-1', CALLER)).vendors).toEqual([]);
     // The platform owner still can pin it (panel visibility).
-    const adm = await svc.pin(
-      'admin-1',
-      {
-        targetType: 'vendor',
-        targetId: '22222222-2222-4222-8222-222222222222',
-      },
-      ADMIN,
-    );
+    const adm = await svc.pin('admin-1', {
+      targetType: 'vendor',
+      targetId: '22222222-2222-4222-8222-222222222222',
+    }, ADMIN);
     expect(adm.pinned).toBe(true);
     await expect(
       svc.pin(
