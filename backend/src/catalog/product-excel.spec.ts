@@ -18,7 +18,12 @@ import {
   normalizeAr,
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
-import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
+import {
+  PayloadTooLargeException,
+  ValidationPipe,
+  type ArgumentsHost,
+} from '@nestjs/common';
+import { ImportOptionsBodyDto } from '../body-dtos';
 import {
   AppConfig,
   AuditLog,
@@ -601,6 +606,28 @@ async function confirmOpts(
     idempotencyKey: `test-idem-${++idemSeq}`,
   };
 }
+
+describe('ImportOptionsBodyDto whitelist (p2-excel 2026-12-22)', () => {
+  it('confirm fields incl. idempotencyKey survive the pipe; undeclared stripped', async () => {
+    const pipe = new ValidationPipe({ whitelist: true, transform: true });
+    const out = (await pipe.transform(
+      {
+        mapping: '{"nameAr":0}',
+        onlyRows: '[2]',
+        duplicateStrategy: 'allow',
+        fingerprint: 'a'.repeat(64),
+        idempotencyKey: 'test-idem-1',
+        allowDuplicates: 'true',
+        injected: 'x',
+      },
+      { type: 'body', metatype: ImportOptionsBodyDto },
+    )) as Record<string, unknown>;
+    expect(out.idempotencyKey).toBe('test-idem-1');
+    expect(out.fingerprint).toBe('a'.repeat(64));
+    expect(out.mapping).toBe('{"nameAr":0}');
+    expect(out.injected).toBeUndefined();
+  });
+});
 
 describe('خدمة الاستيراد', () => {
   it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {

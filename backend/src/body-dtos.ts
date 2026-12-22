@@ -198,6 +198,10 @@ export class ImportOptionsBodyDto {
   @IsOptional() @Allow() onlyRows?: unknown;
   @IsOptional() @Allow() duplicateStrategy?: unknown;
   @IsOptional() @Allow() fingerprint?: unknown;
+  // p2-excel 2026-12-22: confirm sends idempotencyKey; undeclared,
+  // whitelist stripped it and EVERY confirm 400'd (EX-P1-2 guard
+  // could never be satisfied over HTTP, UI included).
+  @IsOptional() @Allow() idempotencyKey?: unknown;
   @IsOptional() @Allow() allowDuplicates?: unknown;
 }
 
