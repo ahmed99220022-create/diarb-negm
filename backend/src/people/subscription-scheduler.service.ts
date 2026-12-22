@@ -410,11 +410,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       released = true;
       this.lockSlotsInUse--;
       // Wake as many waiters as the (possibly raised) cap allows.
-      const rawCap = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
-      const capNow =
-        Number.isFinite(rawCap) && rawCap >= 1
-          ? Math.min(4, Math.floor(rawCap))
-          : 2;
+      const capNow = resolveSchedulerLockSlots(
+        process.env.SCHEDULER_MAX_CONCURRENT_LOCKS,
+      );
       while (this.lockSlotsInUse < capNow && this.lockSlotWaiters.length > 0) {
         const next = this.lockSlotWaiters.shift()!;
         clearTimeout(next.timer);

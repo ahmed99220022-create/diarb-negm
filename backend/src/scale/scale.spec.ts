@@ -245,7 +245,11 @@ describe('leader lock (dedicated connection)', () => {
       query: (sql: string) =>
         Promise.resolve({
           rows: [
-            sql.includes('try_advisory') ? { locked } : { unlocked: true },
+            sql.includes('try_advisory')
+              ? { locked }
+              : sql.includes('scheduler_fencing_tokens')
+                ? { token: 1 }
+                : { unlocked: true },
           ],
         }),
       end: () => Promise.resolve(undefined),
