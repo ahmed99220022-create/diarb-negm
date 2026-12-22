@@ -2826,10 +2826,13 @@ export class AdminService {
         // a group job with a deleted member id) and restocked
         // goods the courier holds. Ahmed's rule, every door: no
         // cancellation/deletion after courier receipt.
+        // deliveries."orderId" is varchar, orders.id is uuid — the
+        // id::text cast is load-bearing (live proof: without it
+        // every deleteUser 500s, varchar = uuid has no operator).
         const carrying = await tx.query<Array<{ n: string }>>(
           `SELECT COUNT(*)::text AS n FROM deliveries d
             WHERE d.status IN ('picked_up', 'on_way')
-              AND (d."orderId" IN (SELECT id FROM orders WHERE "userId" = $1)
+              AND (d."orderId" IN (SELECT id::text FROM orders WHERE "userId" = $1)
                    OR EXISTS (SELECT 1 FROM orders o
                                WHERE o."userId" = $1
                                  AND d."groupOrderIds" @> jsonb_build_array(o.id::text)))`,

@@ -49,6 +49,8 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
     const s = seg(admin(), 'async deleteUser(', 30000);
     expect(s).toContain("d.status IN ('picked_up', 'on_way')");
     expect(s).toContain('groupOrderIds');
+    // deliveries."orderId" varchar vs orders.id uuid: cast or 500.
+    expect(s).toContain('SELECT id::text FROM orders');
     expect(s).toContain('المندوب استلم طلب من طلباته');
   });
 });
