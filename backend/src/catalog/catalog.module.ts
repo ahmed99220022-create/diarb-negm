@@ -2023,10 +2023,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const row = c as unknown as Record<string, unknown>;
       const stale = staleFieldsMatchingRow(row, staleCats.get(c.id));
       if (!full) return fillContentI18nOnRead(row, stale);
-      const filledRow = fillContentI18nOnRead(row) as Record<
-        string,
-        unknown
-      >;
+      const filledRow = fillContentI18nOnRead<Record<string, unknown>>(row);
       for (const f of stale) filledRow[`${f}TranslationStale`] = true;
       if (stale.length) filledRow.translationStaleFields = stale;
       return filledRow;
@@ -3244,9 +3241,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         !!requester &&
         (requester.id === (r as { ownerId?: string }).ownerId ||
           requester.role === 'admin');
-      const filledRow = (
-        own ? fillContentI18nOnRead(row) : fillContentI18nOnRead(row, stale)
-      ) as Record<string, unknown>;
+      const filledRow = own
+        ? fillContentI18nOnRead(row)
+        : fillContentI18nOnRead(row, stale);
       if (own && stale.length) {
         for (const f of stale) filledRow[`${f}TranslationStale`] = true;
         filledRow.translationStaleFields = stale;
@@ -3347,25 +3344,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // F32 DISCOVERY — star state for the vendor page.
     // i18n8 P1-1: stale manual twins masked for customers.
     const staleVendor = staleFieldsMatchingRow(
-      row as unknown as Record<string, unknown>,
-      (
-        await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])
-      ).get(v.id),
+      row,
+      (await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])).get(v.id),
     );
     const ownVendor =
-      !!requester &&
-      (requester.id === v.ownerId || requester.role === 'admin');
-    const filledVendor = (
-      ownVendor
-        ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
-        : fillContentI18nOnRead(
-            row as unknown as Record<string, unknown>,
-            staleVendor,
-          )
-    ) as Record<string, unknown>;
+      !!requester && (requester.id === v.ownerId || requester.role === 'admin');
+    const filledVendor = ownVendor
+      ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
+      : fillContentI18nOnRead(
+          row as unknown as Record<string, unknown>,
+          staleVendor,
+        );
     if (ownVendor && staleVendor.length) {
-      for (const f of staleVendor)
-        filledVendor[`${f}TranslationStale`] = true;
+      for (const f of staleVendor) filledVendor[`${f}TranslationStale`] = true;
       filledVendor.translationStaleFields = staleVendor;
     }
     return {
@@ -7422,8 +7413,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     let saved = p;
     if (changed.length) {
       await this.products.update({ id: p.id }, patch);
-      saved =
-        (await this.products.findOne({ where: { id: p.id } })) ?? p;
+      saved = (await this.products.findOne({ where: { id: p.id } })) ?? p;
     }
     await this.writeAudit(actorId, action, 'product', saved.id, saved.nameAr, {
       vendorId: saved.vendorId,
@@ -8847,7 +8837,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private async presentProductRows<T extends Product>(
     rows: T[],
     privileged = false,
-  ): Promise<Array<{ id: string } & Record<string, unknown> & { imageIsDefault: boolean }>> {
+  ): Promise<
+    Array<
+      { id: string } & Record<string, unknown> & { imageIsDefault: boolean }
+    >
+  > {
     if (!rows.length) return [];
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
     const cats = await this.cats.find({
@@ -8928,10 +8922,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           categoryName: cat?.nameAr ?? null,
         }),
       }) as Record<string, unknown>;
-      const stale = staleFieldsMatchingRow(
-        presented,
-        staleProducts.get(p.id),
-      );
+      const stale = staleFieldsMatchingRow(presented, staleProducts.get(p.id));
       if (!stale.length) return presented;
       if (privileged) {
         for (const f of stale) presented[`${f}TranslationStale`] = true;
@@ -9464,7 +9455,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           rest.quantityType !== undefined
             ? rest.quantityType
             : locked.quantityType,
-          (rest.kind as Product['kind'] | undefined) ?? locked.kind,
+          rest.kind ?? locked.kind,
         );
       if (rest.menuSection === undefined && rest.menuSectionEn === undefined) {
         delete patch.menuSection;
@@ -9500,8 +9491,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         description: patch.description ?? locked.description,
         imageUrl: patch.imageUrl ?? locked.imageUrl ?? '',
       });
-      if (lockedContractErr)
-        throw new BadRequestException(lockedContractErr);
+      if (lockedContractErr) throw new BadRequestException(lockedContractErr);
       Object.assign(locked, patch);
       return tx.save(locked);
     });
@@ -9512,7 +9502,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // event); a >0 → 0 transition arms the next event. Best-effort:
     // a notification failure must never fail the product save itself.
     try {
-      await this.stockWatch.noteStockChange(saved.id, oldStock, lockedOldAvailable);
+      await this.stockWatch.noteStockChange(
+        saved.id,
+        oldStock,
+        lockedOldAvailable,
+      );
     } catch {
       /* best effort — the stock write already succeeded */
     }
@@ -9590,47 +9584,41 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // its reference is counted here) or waits and then 404s.
     // General-waitlist rows on the product are cancelled + their
     // owners notified, never orphaned.
-    const { watchers, waitlistRows } = await this.ds.transaction(
-      async (tx) => {
-        const locked = await tx.findOne(Product, {
-          where: { id },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (!locked) throw new NotFoundException('المنتج غير موجود');
-        const [itemRefs, bookingRefs] = await Promise.all([
-          tx.getRepository(OrderItem).count({ where: { productId: id } }),
-          tx.getRepository(Booking).count({ where: { productId: id } }),
-        ]);
-        if (itemRefs > 0 || bookingRefs > 0) {
-          throw new ConflictException(
-            'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
-          );
-        }
-        await tx.query(
-          `UPDATE service_request_quotes SET status = 'withdrawn'
-            WHERE "productId" = $1 AND status = 'open'`,
-          [id],
+    const { watchers, waitlistRows } = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Product, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المنتج غير موجود');
+      const [itemRefs, bookingRefs] = await Promise.all([
+        tx.getRepository(OrderItem).count({ where: { productId: id } }),
+        tx.getRepository(Booking).count({ where: { productId: id } }),
+      ]);
+      if (itemRefs > 0 || bookingRefs > 0) {
+        throw new ConflictException(
+          'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
         );
-        const waitRows = await tx.find(BookingWaitlist, {
-          where: { productId: id, status: In(['waiting', 'notified']) },
-        });
-        for (const w of waitRows)
-          await tx.update(
-            BookingWaitlist,
-            { id: w.id },
-            { status: 'cancelled' },
-          );
-        const watcherRows = await tx
-          .getRepository(StockWatcher)
-          .find({ where: { productId: id }, take: 5000 });
-        await tx.getRepository(StockWatcher).delete({ productId: id });
-        await tx
-          .getRepository(Favorite)
-          .delete({ targetType: 'product', targetId: id });
-        await tx.remove(locked);
-        return { watchers: watcherRows, waitlistRows: waitRows };
-      },
-    );
+      }
+      await tx.query(
+        `UPDATE service_request_quotes SET status = 'withdrawn'
+            WHERE "productId" = $1 AND status = 'open'`,
+        [id],
+      );
+      const waitRows = await tx.find(BookingWaitlist, {
+        where: { productId: id, status: In(['waiting', 'notified']) },
+      });
+      for (const w of waitRows)
+        await tx.update(BookingWaitlist, { id: w.id }, { status: 'cancelled' });
+      const watcherRows = await tx
+        .getRepository(StockWatcher)
+        .find({ where: { productId: id }, take: 5000 });
+      await tx.getRepository(StockWatcher).delete({ productId: id });
+      await tx
+        .getRepository(Favorite)
+        .delete({ targetType: 'product', targetId: id });
+      await tx.remove(locked);
+      return { watchers: watcherRows, waitlistRows: waitRows };
+    });
     for (const w of watchers) {
       const _prep = prepareNotification(
         w.userId,
