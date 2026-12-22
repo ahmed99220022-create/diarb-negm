@@ -7743,10 +7743,7 @@ export class OpsService {
         const e = await (tx ? tx.getRepository(Employee) : this.employees).save(
           create(),
         );
-        await (tx
-          ? tx.getRepository(EmployeeActivity)
-          : this.empActivity
-        ).save(
+        await (tx ? tx.getRepository(EmployeeActivity) : this.empActivity).save(
           this.empActivity.create({
             employeeId: e.id,
             action: 'employee.created',
