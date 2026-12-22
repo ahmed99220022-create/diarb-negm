@@ -12,13 +12,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: secret-pattern count only (no values printed)
+      - name: classify secret-pattern files (names only)
         run: |
-          set +e
-          c=$(grep -rIlE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}' --exclude-dir=.git . | wc -l)
-          echo "secret_pattern_files=$c"
-      - name: locate ensurePlanPriceHistory
+          grep -rIlE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}' --exclude-dir=.git . || true
+          echo ---which-pattern-per-file---
+          for f in $(grep -rIlE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}' --exclude-dir=.git .); do
+            for p in 'PRIVATE KEY' 'ghp_' 'github_pat_' 'AKIA' 'xox'; do grep -q "$p" "$f" && echo "$f pattern=$p"; done
+          done
+      - name: function and caller
         run: |
-          grep -rn 'ensurePlanPriceHistory\|PlanPriceHistory\|plan_price_history\|planPriceHistory' backend/src backend/test 2>/dev/null || echo NO_MATCH
-          echo ---CALLERS-CONTEXT---
-          grep -rn -B3 -A3 'ensurePlanPriceHistory' backend/src backend/test 2>/dev/null || true
+          sed -n '6080,6330p' backend/src/people/people.module.ts
+      - name: entity
+        run: |
+          sed -n '2420,2520p' backend/src/entities.ts
+      - name: moneyTx and locks
+        run: |
+          grep -n 'moneyTx\|moneyRepo\|pessimistic\|advisory\|withEnsureAdvisoryLock' backend/src/people/people.module.ts | head -n 80
