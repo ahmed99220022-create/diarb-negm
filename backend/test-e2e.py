@@ -598,13 +598,24 @@ _doc_url = f"{_storage}/storage/v1/object/photos-private/document/{_vendor_sub}/
 def _receipt_ref(token, fname="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg"):
     _sub = json.loads(_b64.urlsafe_b64decode(token.split(".")[1] + "=="))["sub"]
     return f"{_storage}/storage/v1/object/photos-private/receipt/{_sub}/{fname}"
-s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": "trade_license", "fileUrl": _doc_url})
-check("vendor submits verification doc", s in (200, 201) and doc.get("status") == "pending", doc)
-if doc.get("id"):
-    s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
-else:  # submit failed above: record, never crash the whole suite
-    s, b = 0, {"error": "no document id (submit failed)"}
-check("admin approves doc", s in (200, 201) and b.get("status") == "approved", b)
+# Spec-debt S1: the badge requires ALL THREE approved document types
+# (national_id + trade_license + tax_card, REQUIRED_DOC_TYPES) — one
+# arbitrary approved document must NOT complete it. Submit + approve
+# each type with its own file, proving incompleteness after the first.
+for _doc_i, _doc_type in enumerate(("national_id", "trade_license", "tax_card")):
+    _doc_url_i = f"{_storage}/storage/v1/object/photos-private/document/{_vendor_sub}/{_uuid.uuid4()}.jpg"
+    s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": _doc_type, "fileUrl": _doc_url_i})
+    check(f"vendor submits verification doc ({_doc_type})", s in (200, 201) and doc.get("status") == "pending", doc)
+    if doc.get("id"):
+        s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
+    else:  # submit failed above: record, never crash the whole suite
+        s, b = 0, {"error": "no document id (submit failed)"}
+    check(f"admin approves doc ({_doc_type})", s in (200, 201) and b.get("status") == "approved", b)
+    if _doc_i == 0:
+        s, badge = call("GET", f"/badges/vendors/{badge_vid}", admin)
+        check("one approved doc does NOT complete badge documents", s == 200 and badge["verification"].get("documentsComplete") is False, badge.get("verification"))
+s, badge = call("GET", f"/badges/vendors/{badge_vid}", admin)
+check("all 3 approved doc types complete badge documents", s == 200 and badge["verification"].get("documentsComplete") is True, badge.get("verification"))
 s, b = call("POST", f"/badges/vendors/{badge_vid}/verify-phone", admin)
 check("admin marks phone verified", s in (200, 201) and b.get("phoneVerified") is True, b)
 s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "verified"})
@@ -1534,12 +1545,13 @@ s, ok2 = call("POST", "/orders", d8c_buyer, {
 })
 check("D3 ordering works again after reactivate", s in (200, 201), ok2.get("status"))
 
-# D-GPS — courier live location
-s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+# D-GPS — courier live location (spec-debt S2: first location must
+# carry accuracy <= 100; every fixture post sends accuracy: 20)
+s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("D-GPS courier posts live location", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
 s, free = call("GET", "/deliveries/available-couriers", vendor)
 check("D-GPS available-couriers list carries lat/lng", s == 200 and any(float(c.get("lat") or 0) == 30.7515 for c in free), f"free={len(free)}")
-s, b = call("POST", "/couriers/me/location", courier, {"lat": 100, "lng": 31.4})
+s, b = call("POST", "/couriers/me/location", courier, {"lat": 100, "lng": 31.4, "accuracy": 20})
 check("D-GPS invalid latitude rejected", s == 400, b)
 
 # D-AVAIL — one availability truth across lists + order-path completion
@@ -1548,7 +1560,9 @@ seed_courier = next((c for c in team if c.get("status") == "approved"), None)
 check("D-AVAIL team list shows courier available after deliveries", s == 200 and seed_courier is not None and seed_courier.get("availability") == "available", (seed_courier or {}).get("availability"))
 s, free = call("GET", "/deliveries/available-couriers", vendor)
 check("D-AVAIL vendor free-courier list includes the same courier", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
-# order-path completion: vendor marks the order delivered -> courier freed
+# code-path completion (spec-debt S3): the vendor may NOT mark the
+# order delivered over a live courier (409, customer-code bypass);
+# completion runs courier stages -> handover -> customer code.
 # R15 (R-06): opt out of wallet credit — the seed customer holds a 120
 # refund balance with the restaurant (idempotency section's admin refund),
 # so without this the order would auto-confirm at creation and there
@@ -1559,6 +1573,10 @@ s, o6 = call("POST", "/orders", customer, {
     "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False,
 })
 assert s in (200, 201), f"o6 -> {s} {o6}"
+# picked_up is refused before readyAt (confirm + prepMinutes): zero the
+# prep for this courier flow, restore the seed 30 after completion.
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 0})
+assert s in (200, 201), f"D-AVAIL prep 0 -> {s} {b}"
 s, b = pay_order(o6, vendor, customer)
 assert s in (200, 201), f"confirm o6 -> {s} {b}"
 s, pool = call("GET", "/deliveries/pool", courier)
@@ -1568,9 +1586,22 @@ assert s in (200, 201), f"accept d6 -> {s} {b}"
 s, free = call("GET", "/deliveries/available-couriers", vendor)
 check("D-AVAIL courier busy (not in free list) while on a delivery", s == 200 and not any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
 s, b = call("PATCH", f"/orders/{o6['id']}/status", vendor, {"status": "delivered"})
-check("D-AVAIL vendor marks order delivered", s == 200 and b.get("status") == "delivered", b.get("status"))
+check("D-AVAIL vendor cannot mark delivered over a live courier (409)", s == 409, b)
+s, b = call("PATCH", "/couriers/me/availability", courier, {"availability": "busy"})
+check("D-AVAIL courier cannot toggle availability during a live task (409)", s == 409, b)
+for _st6 in ("picked_up", "on_way"):
+    s, b = call("PATCH", f"/deliveries/{d6['id']}/status", courier, {"status": _st6})
+    assert s == 200, f"D-AVAIL {_st6} -> {s} {b}"
+s, b = call("PATCH", f"/deliveries/{d6['id']}/status", courier, {"status": "delivered"})
+check("D-AVAIL courier delivered only requests handover", s == 200 and b.get("handoverPending") is True and b.get("status") == "on_way", b)
+s, track6 = call("GET", "/deliveries/my-orders", customer)
+t6 = next(x for x in track6 if x["orderId"] == o6["id"])
+s, b = call("POST", f"/deliveries/{d6['id']}/confirm-code", customer, {"code": str(t6["deliveryCode"])})
+check("D-AVAIL customer code completes the delivery", s in (200, 201) and b.get("status") == "delivered", b)
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 30, "pickupWindowMinutes": 30})
+assert s in (200, 201), f"D-AVAIL prep restore -> {s} {b}"
 s, free = call("GET", "/deliveries/available-couriers", vendor)
-check("D-AVAIL courier free again after order-path completion", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
+check("D-AVAIL courier free again after customer-code completion", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
 s, team = call("GET", "/couriers", admin)
 seed_courier2 = next((c for c in team if c.get("id") == (seed_courier or {}).get("id")), None)
 check("D-AVAIL team list agrees courier is available", s == 200 and (seed_courier2 or {}).get("availability") == "available", (seed_courier2 or {}).get("availability"))
@@ -1713,7 +1744,9 @@ if mine:
     check("R18 lifetime total paid == plan amount", abs(m["totalPaidLifetime"] - amt) < 0.01, m)
     check("R18 pattern is continuous after this month's payment", m["pattern"] == "continuous", m["pattern"])
     check("R18 nothing owed after payment", m["owedMonths"] == 0 and m["owedAmount"] == 0, m)
-    check("R18 subscriber row carries identity + amounts", all(k in m for k in ("businessName", "ownerName", "amountMonthly", "status", "startsAt", "paidMonths", "paymentsInRange")), list(m.keys()))
+    # Spec-debt S4: paymentsInRange array is gone by design — the row
+    # carries paymentsInRangeCount/Truncated + the capped payments array.
+    check("R18 subscriber row carries identity + amounts", all(k in m for k in ("businessName", "ownerName", "amountMonthly", "status", "startsAt", "paidMonths", "paymentsInRangeCount", "paymentsInRangeTruncated", "payments")) and "paymentsInRange" not in m and m["paymentsInRangeCount"] >= 1 and m["paymentsInRangeTruncated"] is False and len(m["payments"]) == min(m["paymentsInRangeCount"], 100), list(m.keys()))
 s, b = call("POST", f"/subscriptions/vendor/{sv_id}/commission-cash-paid", admin, {"amount": 100, "method": "cash"})
 check("R18 commission payment recorded", s in (200, 201), b)
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
@@ -1825,7 +1858,12 @@ check("F3 vendor's own approval notification has no approve/reject actions", s =
 check("F3 (R35 item-29) vendor's own order notification carries the view-only order_review deep-link", s == 200 and any((n.get("data") or {}).get("actionKind") == "order_review" for n in own_approval), own_approval[:1])
 
 # F6 — owner hard-deletes: order, booking, user
-s, jvp_now = call("GET", f"/products/{_jvp_id}")
+# Spec-debt S5: exact stock is competitive data hidden from the public
+# (stockAvailable capped instead) — read it with the platform-owner
+# token, and prove the public row carries no exact stock.
+s, jvp_pub = call("GET", f"/products/{_jvp_id}")
+check("F6 public product row hides exact stock", s == 200 and jvp_pub.get("stock") is None and jvp_pub.get("stockAvailable") is not None, {k: jvp_pub.get(k) for k in ("stock", "stockAvailable")})
+s, jvp_now = call("GET", f"/products/{_jvp_id}", admin)
 stock_before = float(jvp_now.get("stock")) if s == 200 and jvp_now.get("stock") is not None else None
 # CUS-101: scratch order on jv by the separate D8c buyer, not its owner.
 s, del_ord = call("POST", "/orders", d8c_buyer, {
@@ -1844,7 +1882,7 @@ else:
     check("F6 customer cannot delete an order", False, f"no scratch order id: {del_ord}")
     check("F6 owner hard-deletes the order", False, f"no scratch order id: {del_ord}")
     check("F6 deleted order is gone", False, f"no scratch order id: {del_ord}")
-s, jvp_after = call("GET", f"/products/{_jvp_id}")
+s, jvp_after = call("GET", f"/products/{_jvp_id}", admin)
 check("F6 deleted order returns its stock", s == 200 and stock_before is not None and jvp_after.get("stock") is not None and float(jvp_after.get("stock")) == stock_before, (stock_before, jvp_after.get("stock")))
 # Scratch booking by a FRESH user: the seed customer has accumulated
 # 5 awaiting-payment bookings by this point and the pending-hold cap
@@ -1960,7 +1998,7 @@ s, b = call("DELETE", f"/couriers/{free_aff['id']}", admin)
 check("F16 freelance-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
 
 # F17 — live location: stored + fresh couriers sort first in available-couriers
-s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("F17 courier posts live location, lastLocationAt stored", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
 s, me_cour = call("GET", "/couriers/me", courier)
 check("F17 courier profile carries the stored location", s == 200 and me_cour is not None and me_cour.get("lastLocationAt"), me_cour)
@@ -1985,7 +2023,7 @@ check("R53 seed restaurant carries place coordinates", s == 200 and rest53.get("
 s, me_cour53 = call("GET", "/couriers/me", courier)
 check("R53 seed courier GPS acknowledgement is true", s == 200 and me_cour53.get("gpsAcknowledged") is True, me_cour53.get("gpsAcknowledged"))
 # Near courier = seed courier, ~10 m from the restaurant.
-s, loc53 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+s, loc53 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("R53 near courier posts live location", s in (200, 201) and float(loc53.get("lat")) == 30.7515, loc53)
 # Far courier = fresh user, ~6 km away, company typed with a leading «شركة».
 _r53_far_phone = f"010053{int(time.time()) % 100000:05d}"
@@ -1999,7 +2037,7 @@ check("R53 far courier registered with company", s in (200, 201) and far53.get("
 check("R53 company typed with leading «شركة» is not doubled", s in (200, 201) and far53.get("affiliationLabel") == "شركة ترتيب", far53.get("affiliationLabel"))
 s, b = call("PATCH", f"/couriers/{far53['id']}/approve", admin)
 check("R53 far courier approved", s == 200 and b.get("status") == "approved", b.get("status"))
-s, loc53f = call("POST", "/couriers/me/location", _r53_far_tok, {"lat": 30.80, "lng": 31.50})
+s, loc53f = call("POST", "/couriers/me/location", _r53_far_tok, {"lat": 30.80, "lng": 31.50, "accuracy": 20})
 check("R53 far courier posts live location", s in (200, 201) and float(loc53f.get("lat")) == 30.80, loc53f)
 # Distance ordering with ?vendorId= : near first, both fresh, real distances.
 s, free53 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
@@ -2043,7 +2081,7 @@ s, _r53_pend_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_pend_p
 _r53_pend_tok = _r53_pend_ver.get("token")
 s, _r53_pend_c = call("POST", "/couriers/register", _r53_pend_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
 check("R53 pending courier registered", s in (200, 201) and _r53_pend_c.get("status") == "pending_approval", _r53_pend_c)
-s, b = call("POST", "/couriers/me/location", _r53_pend_tok, {"lat": 30.75, "lng": 31.45})
+s, b = call("POST", "/couriers/me/location", _r53_pend_tok, {"lat": 30.75, "lng": 31.45, "accuracy": 20})
 check("R53 non-approved courier POST location -> 403", s == 403, b)
 # Cleanup: the far courier + the pending courier leave no fixtures behind.
 s, b = call("DELETE", f"/couriers/{far53['id']}", admin)
@@ -2625,7 +2663,7 @@ for _ad in (_ad1, _ad3):
 check("G10 test ads cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # --- F17 (re-verify): stale location sorts AFTER a fresh location ---
-s, _loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+s, _loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("F17 seed courier posts a fresh location", s in (200, 201) and _loc.get("lastLocationAt"), _loc)
 psql(f"UPDATE couriers SET lat=30.7500, lng=31.4500, \"lastLocationAt\"=NOW() - interval '11 minutes' WHERE id='{_g7_cid}';")
 s, _me_cour = call("GET", "/auth/me", courier)
@@ -2831,7 +2869,7 @@ check("G7/F17 unified join-requests contains the courier request",
       s == 200 and any(r.get("kind") == "courier" and r.get("id") == _h5_cid for r in (_jr5.get("requests") or [])), _jr5.get("pendingCourierCount"))
 s, _b = call("PATCH", f"/couriers/{_h5_cid}/approve", admin)
 check("G7/F17 owner approves the courier", s == 200 and _b.get("status") == "approved", _b)
-s, _loc5 = call("POST", "/couriers/me/location", _h5c_tok, {"lat": 30.7515, "lng": 31.4574})
+s, _loc5 = call("POST", "/couriers/me/location", _h5c_tok, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("F17 approved courier posts a live location",
       s in (200, 201) and _loc5.get("lastLocationAt"), _loc5)
 s, _free5 = call("GET", "/deliveries/available-couriers", vendor)
@@ -5976,7 +6014,7 @@ check("R38 GET /couriers/me/location for a non-courier -> 200 documented empty s
 s, _r15_loc1 = call("GET", "/couriers/me/location", courier)
 check("R38 GET /couriers/me/location for the seed courier -> 200 (hasLocation flag)",
       s == 200 and "hasLocation" in _r15_loc1, _r15_loc1)
-s, _r15_loc2 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4575})
+s, _r15_loc2 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4575, "accuracy": 20})
 check("R38 courier posts his live location -> 200", s in (200, 201), _r15_loc2)
 s, _r15_loc3 = call("GET", "/couriers/me/location", courier)
 check("R38 GET /couriers/me/location returns the posted position",
@@ -8178,7 +8216,7 @@ check("R18 B-03 courier receives the suspend notification",
 s, _r18c_free = call("GET", "/deliveries/available-couriers", admin)
 check("R18 B-03 suspended courier excluded from available-couriers",
       s == 200 and all(c.get("id") != _r18c_id for c in _r18c_free), f"free={len(_r18c_free)}")
-s, _r18c_loc = call("POST", "/couriers/me/location", _r18c_tok, {"lat": 30.75, "lng": 31.45})
+s, _r18c_loc = call("POST", "/couriers/me/location", _r18c_tok, {"lat": 30.75, "lng": 31.45, "accuracy": 20})
 check("R18 B-03 suspended courier location -> 403", s == 403, _r18c_loc)
 s, _r18c_s2 = call("PATCH", f"/couriers/{_r18c_id}/suspend", admin)
 check("R18 B-03 second suspend -> 409", s == 409, _r18c_s2)
@@ -10041,9 +10079,9 @@ check("R35 non-owner cannot set place coordinates (403)", s == 403, _r35bad3)
 # --- D4: true nearest-by-distance (freshness must NOT outrank distance) ---
 # Seed courier posts NEAR first, courier A posts FAR after him (fresher) —
 # fresh-first order would rank the far courier first; distance must win.
-s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 assert s in (200, 201), f"R35 seed loc -> {s}"
-s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.85, "lng": 31.55})
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.85, "lng": 31.55, "accuracy": 20})
 assert s in (200, 201), f"R35 A loc -> {s}"
 s, _r35free = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
 _r35seed_row = next((c for c in _r35free if c.get("id") == (seed_courier or {}).get("id")), None)
@@ -10051,8 +10089,8 @@ _r35a_row = next((c for c in _r35free if c.get("id") == _r35a_id), None)
 check("R35 distanceKm computed vendor place -> courier", s == 200 and _r35seed_row is not None and _r35seed_row.get("distanceKm") is not None and float(_r35seed_row["distanceKm"]) < 0.1 and _r35a_row is not None and float(_r35a_row["distanceKm"]) > 10, (_r35seed_row or {}).get("distanceKm"))
 check("R35 nearest-first: near courier outranks fresher far courier (D4)", s == 200 and _r35seed_row is not None and _r35a_row is not None and _r35free.index(_r35seed_row) < _r35free.index(_r35a_row), [c.get("id") for c in _r35free[:3]])
 # Swap the positions: the order must flip with them (distance, not identity).
-s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.85, "lng": 31.55})
-s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7515, "lng": 31.4574})
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.85, "lng": 31.55, "accuracy": 20})
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 s, _r35free2 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
 _r35seed2 = next((c for c in _r35free2 if c.get("id") == (seed_courier or {}).get("id")), None)
 _r35a2 = next((c for c in _r35free2 if c.get("id") == _r35a_id), None)
@@ -10111,7 +10149,7 @@ _r35_finish(_r35d3["id"], _r35b_tok, customer, _r35o3["id"], "R35 deliver B")
 
 # --- S5-D6: customer tracking sees the courier's LIVE position (GET /deliveries/my-orders) ---
 _r35o4, _r35d4 = _r35_paid_order()
-s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7520, "lng": 31.4580})
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7520, "lng": 31.4580, "accuracy": 20})
 assert s in (200, 201), f"R35 A live loc -> {s}"
 s, _r35acc4 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35a_tok)
 check("R35 accept for tracking order (D-58 notify below)", s in (200, 201) and _r35acc4.get("status") == "accepted", _r35acc4)
@@ -10161,7 +10199,7 @@ check("R35 frontend: vendor mirror coerces lat/lng to numbers (decimal-string tr
 # --- restore seed state + cleanup ---
 s, _r35clr = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": None, "lng": None})
 check("R35 place coordinates cleared with nulls (seed restored)", s == 200 and _r35clr.get("lat") is None and _r35clr.get("lng") is None, _r35clr)
-s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("R35 seed courier location restored near", s in (200, 201), "")
 for _cid in (_r35a_id, _r35b_id):
     s, _b = call("DELETE", f"/couriers/{_cid}", admin)
