@@ -33,7 +33,7 @@ describeLive('ensurePlanPriceHistory concurrency live PG', () => {
   let ds: DataSource;
   let ensure: EnsureFn;
   const q = (sql: string, params?: unknown[]) =>
-    ds.query(sql, params) as Promise<Array<Record<string, unknown>>>;
+    ds.query<Array<Record<string, unknown>>>(sql, params);
 
   const mkPlan = () => ({
     id: randomUUID(),
@@ -90,9 +90,7 @@ describeLive('ensurePlanPriceHistory concurrency live PG', () => {
                "validTo" timestamptz NULL,
                "createdAt" timestamptz NOT NULL DEFAULT now())`);
     await q(`CREATE INDEX "IDX_pph_plan" ON plan_price_history ("planId")`);
-    await q(
-      `ALTER TABLE plan_price_history ENABLE ROW LEVEL SECURITY`,
-    );
+    await q(`ALTER TABLE plan_price_history ENABLE ROW LEVEL SECURITY`);
     // Real service method, constructor bypassed: ensure only touches
     // this.ds / this.priceHistory / moneyRepo.
     const svc = Object.create(PeopleService.prototype) as Record<
